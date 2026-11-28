@@ -288,6 +288,22 @@ public class ModuleTableCatalogTests
             Enum.GetNames<ModuleTableIsolation>().OrderBy(x => x, StringComparer.Ordinal));
     }
 
+    [Theory]
+    [InlineData(null, "core.catalog.read", "поля", "тип записи")]
+    [InlineData("Запись", " ", "поля", "не указано право")]
+    [InlineData("Запись", "core.catalog.read", " ", "причина недоступности")]
+    [InlineData("Запись", "probe", "поля", "«probe» политики полей не объявлено")]
+    [InlineData("Запись", "probe.fields.typo", "поля", "«probe.fields.typo» политики полей не объявлено")]
+    public void Негодная_политика_полей_останавливает_регистрацию(
+        string? recordType, string requires, string hides, string reason)
+    {
+        var table = Table() with { RecordType = recordType, RecordFieldAccess = new(requires, hides) };
+        var rights = new AppPermission[] { new("core.catalog.read", "Читать", "Данные ядра") };
+        var error = Assert.Throws<InvalidOperationException>(() => new ModuleTableCatalog([new ProbeModule(table)], rights));
+        Assert.Contains("«probe.registry»", error.Message);
+        Assert.Contains(reason, error.Message);
+    }
+
     private static ModuleTable Table(string requires = "probe") => new(
         "registry", "Реестр", "запись", requires, ModuleTableIsolation.None, ModuleTableBoundary.Only("Отдаёт всё"),
         [new("Номер", "Номер", ModuleTableColumnKind.Text)], typeof(ProbeRows));
