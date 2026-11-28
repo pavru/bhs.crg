@@ -265,8 +265,7 @@ public sealed class ReportDesk(
             if (report.SubmitRefusal() is { } refusal) throw new ConflictException(refusal);
             if (seen != db.VersionOf(report)) throw VersionConflict(viewer);
             delivery?.EnsureOwnReportEdit(report, body?.ConfirmManagerEdit == true);
-            var missing = await required.OfAsync(report, ct) ?? throw new WorkDirectoryMissingException(IModuleWorkTypes.NotSetUp);
-            if (missing.Count > 0) throw new RequiredMissingException(missing);
+            await required.EnsureManualAsync(report, ct);
 
             var executor = await people.ExecutorAsync(report.EmployeeId, ct);
             var now = time.GetUtcNow();

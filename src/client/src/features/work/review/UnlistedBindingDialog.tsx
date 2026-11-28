@@ -5,6 +5,7 @@ import { bindUnlistedReport, useUnlistedPreview, type BindingInput, type HoursSo
 import { formatDate, formatDayTime } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
 import { Modal, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
+import { ModalBanner } from '@/shared/ui/ModalBanner';
 import { RadioGroup } from '@/shared/ui/RadioGroup';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { apiError } from '@/shared/utils/apiError';
@@ -35,6 +36,7 @@ export function UnlistedBindingDialog({ detail, close, done }: {
     && !Object.hasOwn(sections, line.id));
   const confirmable = preview && !preview.periodClosed && !preview.hiddenDraft && !needsMapping && !missingSection
     && (!preview.hoursDiffer || !!hoursFrom);
+  const isDirty = hoursFrom !== undefined || Object.keys(sections).length > 0 || Object.keys(choices).length > 0;
 
   function resetChoice() {
     setHours(undefined);
@@ -56,7 +58,7 @@ export function UnlistedBindingDialog({ detail, close, done }: {
     bind.mutate({ input, changeId: retry.current.id, version: preview.source.version });
   }
 
-  return <Modal open wide busy={bind.isPending} title="Привязать отчёт" onOpenChange={open => { if (!open) close(); }}
+  return <Modal open wide busy={bind.isPending} isDirty={isDirty} title="Привязать отчёт" onOpenChange={open => { if (!open) close(); }}
     footer={<><ModalExit>Отмена</ModalExit><ModalPrimary disabled={!stale && !confirmable} loading={bind.isPending}
       onClick={stale ? () => { resetChoice(); void pending.refetch(); } : confirm}>
       {stale ? 'Обновить предпросмотр' : 'Подтвердить привязку'}</ModalPrimary></>}>
@@ -65,7 +67,7 @@ export function UnlistedBindingDialog({ detail, close, done }: {
       <Select label="Целевая стройка" value={site} disabled={bind.isPending} onValueChange={value => { resetChoice(); setSite(value); }}>
         {detail.targets.map(target => <SelectItem key={target.id} value={target.id}>{target.name}</SelectItem>)}
       </Select>
-      {bind.isError && <Banner tone="error">{apiError(bind.error, 'Не удалось привязать отчёт.')}</Banner>}
+      {bind.isError && <ModalBanner tone="error">{apiError(bind.error, 'Не удалось привязать отчёт.')}</ModalBanner>}
       {site && pending.isFetching && <p role="status" className="text-body-medium">Загрузка предпросмотра…</p>}
       {pending.isError && <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void pending.refetch() }]}>
         {apiError(pending.error, 'Не удалось получить предпросмотр.')}

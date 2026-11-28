@@ -49,7 +49,7 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         var targetId = Guid.NewGuid();
         var sharedLine = Guid.NewGuid();
         var sharedPhoto = Guid.NewGuid();
-        var standard = await SendAsync(client.CreateAsync(Report(targetId, sharedLine, sharedPhoto, 6m, 40m, "night", site)),
+        var standard = await SendAsync(client.CreateAsync(Report(targetId, sharedLine, sharedPhoto, 6m, 40m, "night", site, materialId: material.Id)),
             HttpStatusCode.Created);
         var submitted = await SendAsync(client.SubmitAsync(targetId, Version(standard), Guid.NewGuid(), Evening16), HttpStatusCode.OK);
         var accepted = await SendAsync(AcceptAsync(office, targetId, Version(submitted)), HttpStatusCode.OK);
@@ -73,6 +73,7 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         Assert.True(preview.GetProperty("hoursDiffer").GetBoolean());
         Assert.Equal("Прокладка кабеля", preview.GetProperty("labels").GetProperty("workTypes").GetProperty(World.WorkType.ToString()).GetString());
         Assert.Equal("м", preview.GetProperty("labels").GetProperty("units").GetProperty(World.Unit.ToString()).GetString());
+        Assert.Equal("Кабель", preview.GetProperty("labels").GetProperty("materials").GetProperty(material.Id.ToString()).GetString());
         Assert.Equal(8m, preview.GetProperty("source").GetProperty("hours").GetDecimal());
         Assert.Equal(6m, preview.GetProperty("target").GetProperty("hours").GetDecimal());
         Assert.Equal(Version(accepted), Version(preview.GetProperty("target")));
@@ -193,6 +194,64 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         Assert.Equal(Version(source), Version(await SendAsync(client.GetAsync(sourceId), HttpStatusCode.OK)));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("draft")]
+    [InlineData("returned")]
+    public async Task Binding_to_manual_submission_validates_resolved_work_type_before_writing(string? targetStatus)
+    {
+        await World.SeedAsync();
+        var employee = await World.EmployeeAsync("Монтажник");
+        var (_, manager) = await World.ManagerAsync("Менеджер", World.SiteA, WorkModule.DevicesManage);
+        using var office = manager;
+        using var phone = host.CreateClient();
+        await World.Assignments.AssignedAsync(employee, World.SiteA, AssignmentKind.Installer, "2026-10-01", "2026-11-16");
+        await ConnectAsync(office, phone, employee);
+        var client = new FieldReportClient(phone);
+        Guid? targetId = null;
+        JsonElement? target = null;
+        if (targetStatus is not null)
+        {
+            targetId = Guid.NewGuid();
+            target = await SendAsync(office.PostAsJsonAsync(EntryReportEndpoints.Path,
+                World.Draft(targetId.Value, World.SiteA, employee: employee)), HttpStatusCode.Created);
+            if (targetStatus == "returned")
+            {
+                using var submit = AssignmentWorld.Versioned(HttpMethod.Post, $"{EntryReportEndpoints.Path}/{targetId}/submit",
+                    Version(target.Value), new { deviceTime = Evening16 });
+                var submitted = await SendAsync(office.SendAsync(submit), HttpStatusCode.OK);
+                target = await SendAsync(ReturnAsync(office, targetId.Value, Version(submitted), "Уточните отчёт"), HttpStatusCode.OK);
+            }
+        }
+        var journalCount = targetId is { } id ? (await _period.Review.EntriesAsync(id)).Count : 0;
+        var sourceId = Guid.NewGuid();
+        var unresolved = Guid.NewGuid();
+        var draft = await SendAsync(client.CreateAsync(Report(sourceId, Guid.NewGuid(), Guid.NewGuid(), 8m, 12m, "day",
+            custom: new { id = unresolved, customName = "Обход трассы", unitId = World.Unit, volume = 2m })), HttpStatusCode.Created);
+        var source = await SendAsync(client.SubmitAsync(sourceId, Version(draft), Guid.NewGuid(), Evening16), HttpStatusCode.OK);
+        var body = new { constructionId = World.SiteA, changeId = Guid.NewGuid(), targetId,
+            targetVersion = target is { } found ? Version(found) : null,
+            workTypes = new[] { new { lineId = unresolved, workTypeId = World.WorkTypeNeedsPlace } } };
+
+        var rejected = await SendAsync(BindAsync(office, sourceId, Version(source), body), HttpStatusCode.UnprocessableEntity);
+        var missing = Assert.Single(rejected.GetProperty("requiredMissing").EnumerateArray());
+        Assert.Equal(unresolved, missing.GetProperty("lineId").GetGuid());
+        Assert.Equal("location", missing.GetProperty("field").GetString());
+        Assert.Equal(Version(source), Version(await SendAsync(client.GetAsync(sourceId), HttpStatusCode.OK)));
+        if (targetId is { } existing)
+        {
+            Assert.Equal(journalCount, (await _period.Review.EntriesAsync(existing)).Count);
+            Assert.Equal(Version(target!.Value), Version(await SendAsync(client.GetAsync(existing), HttpStatusCode.OK)));
+        }
+        else Assert.Equal(0, await World.ReportCountAsync());
+
+        var confirmed = await SendAsync(BindAsync(office, sourceId, Version(source), body with
+        {
+            workTypes = [new { lineId = unresolved, workTypeId = World.WorkType }],
+        }), HttpStatusCode.OK);
+        Assert.Equal("submitted", confirmed.GetProperty("status").GetString());
+    }
+
     [Fact]
     public async Task Closed_target_refuses_a_fresh_source_version_and_open_target_creates_one_submitted_report()
     {
@@ -249,12 +308,13 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
     }
 
     private object Report(Guid id, Guid line, Guid photo, decimal hours, decimal volume, string shift, Guid? site = null,
-        object? custom = null) => new
+        object? custom = null, Guid? materialId = null) => new
     {
         id, date = ReportWorld.Day16, shift, changeId = Guid.NewGuid(), hours, constructionId = site,
         unlistedSiteName = site is null ? "Подстанция" : null,
         lines = new object?[] { new { id = line, workTypeId = World.WorkType, unitId = World.Unit, volume,
-            photos = new[] { new { id = photo } } }, custom }.OfType<object>(),
+            photos = new[] { new { id = photo } }, materials = materialId is { } material ? new[] { new { nomenclatureId = material } } : null },
+            custom }.OfType<object>(),
     };
 
     private static Task<JsonElement> PreviewAsync(HttpClient office, Guid id, Guid site) =>

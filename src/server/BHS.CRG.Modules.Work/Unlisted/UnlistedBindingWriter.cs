@@ -6,6 +6,7 @@ using BHS.CRG.Modules.Work.Closing;
 using BHS.CRG.Modules.Work.Crew;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
+using BHS.CRG.Modules.Work.Submission;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -14,7 +15,7 @@ namespace BHS.CRG.Modules.Work.Unlisted;
 
 internal sealed class UnlistedBindingWriter(WorkDbContext db, UnlistedAccess access, UnlistedBindingPreview preview,
     ReportPeriods periods, ReportReads reads, ReportWriter writer, ReportPeople people, ReportJournal journal,
-    CrewInputs crew, IModuleCatalog catalog, TimeProvider time)
+    CrewInputs crew, IModuleCatalog catalog, RequiredFields required, TimeProvider time)
 {
     internal async Task<IResult> ConfirmAsync(ModuleReader reader, Guid id, UnlistedBindingRequest body, HttpRequest request,
         CancellationToken ct)
@@ -57,6 +58,8 @@ internal sealed class UnlistedBindingWriter(WorkDbContext db, UnlistedAccess acc
             var hoursConflict = target is not null && target.Hours != source.Hours;
             var headers = new ReportHeaderValues(site.Id, source.Date, source.Shift,
                 SelectHours(source, target, hoursConflict, body.HoursFrom), target?.Note ?? source.Note);
+            if (target is null || target.Status is ReportStatus.Draft or ReportStatus.Returned)
+                await required.EnsureBindingSubmissionAsync(transfer.Lines, ct);
             var previous = target is null ? null : ReportJournal.Capture(target);
             var previousStatus = target is null ? null : Report.StatusCode(target.Status);
             var previousHours = target?.Hours;

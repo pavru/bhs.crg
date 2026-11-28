@@ -23,7 +23,9 @@ export function BindingReportPane({ title, report, labels, lineAction }: {
             {line.photos.length > 0 && ` · Фото ${formatCount(line.photos.length)}`}</p>
           {line.location && <p>{line.location}</p>}
           {line.comment && <p className="whitespace-pre-wrap">{line.comment}</p>}
-          {line.materials.map((material, index) => material.note && <p key={index}>{material.note}</p>)}
+          {line.materials.map(({ nomenclatureId, note }, index) => <p key={index}>
+            {[nomenclatureId && (labels.materials?.[nomenclatureId] || 'Позиция номенклатуры недоступна'), note].filter(Boolean).join(' · ')}
+          </p>)}
           {lineAction?.(line, index)}
         </li>;
       })}

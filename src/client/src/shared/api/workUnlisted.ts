@@ -38,6 +38,7 @@ export interface BindingLabels {
   workTypes: Record<string, string>;
   workVariants: Record<string, string>;
   units: Record<string, string>;
+  materials: Record<string, string | null>;
 }
 
 interface BindingSite {
