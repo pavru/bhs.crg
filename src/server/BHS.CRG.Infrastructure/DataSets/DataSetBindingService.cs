@@ -32,7 +32,8 @@ public class DataSetBindingService(
             .AsNoTracking()
             .ToListAsync(ct);
         var counts = await BindingCountsAsync(bindings, ct);
-        var states = access is null ? null : await systemCounts.TableStatesAsync(bindings.Select(b => b.Source), access, ct);
+        var states = access is null ? null
+            : await systemCounts.TableStatesAsync(bindings.Select(b => b.Source), access, logger, ct);
         return bindings.Select(b => DataSetDtoMapper.MapBinding(
             b, counts, DataSetDtoMapper.LiveStateOf(states, b.SourceId))).ToList();
     }
@@ -205,9 +206,12 @@ public class DataSetBindingService(
     }
 
     private async Task<SystemSourceCounter.SystemSourceState?> ReadTableStateAsync(
-        DataSetSource source, DataAccess? access, CancellationToken ct) =>
-        access is not null && TableSourceMetadata.IsTable(source)
-            ? await systemCounts.StateAsync(source, source.File, access, ct) : null;
+        DataSetSource source, DataAccess? access, CancellationToken ct)
+    {
+        if (access is null || !TableSourceMetadata.IsTable(source)) return null;
+        var states = await systemCounts.TableStatesAsync([source], access, logger, ct);
+        return DataSetDtoMapper.LiveStateOf(states, source.Id);
+    }
 
     public async Task<bool> DeleteBindingAsync(Guid id, CancellationToken ct)
     {

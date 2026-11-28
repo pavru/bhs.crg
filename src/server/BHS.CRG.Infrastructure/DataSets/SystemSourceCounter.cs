@@ -1,6 +1,7 @@
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.DataSets;
+using Microsoft.Extensions.Logging;
 
 namespace BHS.CRG.Infrastructure.DataSets;
 
@@ -69,11 +70,12 @@ public class SystemSourceCounter(SystemDataProviderRegistry providers)
         ReadStatesAsync(files.Where(f => f.IsSystem).SelectMany(f => f.Sources.Select(s => (s, f))), access, ct);
 
     internal Task<IReadOnlyDictionary<Guid, SystemSourceState>> TableStatesAsync(
-        IEnumerable<DataSetSource> sources, DataAccess access, CancellationToken ct) =>
-        ReadStatesAsync(sources.Where(TableSourceMetadata.IsTable).Select(s => (s, s.File)), access, ct);
+        IEnumerable<DataSetSource> sources, DataAccess access, ILogger logger, CancellationToken ct) =>
+        ReadStatesAsync(sources.Where(TableSourceMetadata.IsTable).Select(s => (s, s.File)), access, ct, logger);
 
     private async Task<IReadOnlyDictionary<Guid, SystemSourceState>> ReadStatesAsync(
-        IEnumerable<(DataSetSource Source, DataSetFile File)> sources, DataAccess access, CancellationToken ct)
+        IEnumerable<(DataSetSource Source, DataSetFile File)> sources, DataAccess access, CancellationToken ct,
+        ILogger? optionalMetadataLogger = null)
     {
         var states = new Dictionary<Guid, SystemSourceState>();
         // Одни ответы на ВСЮ выборку, а не на набор: наборы одной области спрашивают об одном и том же.
@@ -82,7 +84,20 @@ public class SystemSourceCounter(SystemDataProviderRegistry providers)
         {
             var question = new Question(source.SheetOrPath, file.Scope, file.ScopeId);
             if (!answers.TryGetValue(question, out var state))
-                answers[question] = state = await StateAsync(source.SheetOrPath, file, access, ct);
+            {
+                try
+                {
+                    state = await StateAsync(source.SheetOrPath, file, access, ct);
+                }
+                catch (Exception ex) when (optionalMetadataLogger is not null && ex is not OperationCanceledException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    optionalMetadataLogger.LogWarning(ex,
+                        "Живые метаданные источника {SourceId} недоступны для ответа о привязке", source.Id);
+                    state = null;
+                }
+                answers[question] = state;
+            }
             if (state is not null) states[source.Id] = state.Value;
         }
         return states;
