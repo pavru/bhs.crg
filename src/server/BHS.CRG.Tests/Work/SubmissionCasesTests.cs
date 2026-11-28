@@ -112,7 +112,7 @@ public class SubmissionCasesTests
         return today == Day(Text(suggested, "date")).AddDays(1);
     }
 
-    private static List<JsonElement> Cases()
+    internal static List<JsonElement> Cases()
     {
         using var file = JsonDocument.Parse(File.ReadAllText(CasesFile));
         return [.. file.RootElement.GetProperty("cases").EnumerateArray().Select(c => c.Clone())];

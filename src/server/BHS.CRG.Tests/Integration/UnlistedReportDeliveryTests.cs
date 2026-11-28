@@ -6,6 +6,7 @@ using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
 using BHS.CRG.Modules.Work.Unlisted;
+using BHS.CRG.Tests.Work;
 using Microsoft.Extensions.DependencyInjection;
 using static BHS.CRG.Tests.Integration.FieldReportClient;
 using static BHS.CRG.Tests.Integration.ReviewWorld;
@@ -118,9 +119,7 @@ public sealed class UnlistedReportDeliveryTests(AssignmentHost host)
     public async Task Night_without_site_keeps_company_window_and_original_identifiers_on_replay()
     {
         await _world.SeedAsync();
-        using var cases = JsonDocument.Parse(await File.ReadAllTextAsync(
-            RepoPaths.File("src", "server", "BHS.CRG.Modules.Work", "Submission", "SubmissionCases.json")));
-        var example = Assert.Single(cases.RootElement.GetProperty("cases").EnumerateArray(),
+        var example = Assert.Single(SubmissionCasesTests.Cases(),
             item => item.GetProperty("siteZone").ValueKind == JsonValueKind.Null);
         using (var scope = host.Services.CreateScope())
             await scope.ServiceProvider.GetRequiredService<IAppSettingsStore>()
