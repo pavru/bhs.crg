@@ -126,7 +126,7 @@ public sealed class ReportWriter(
         if (lines.SelectMany(l => l.Photos ?? []).GroupBy(p => p.Id).FirstOrDefault(g => g.Count() > 1) is { } repeatedPhoto)
             throw new InvalidRequestException($"Одно фото ({repeatedPhoto.Key}) может быть названо только в одной строке отчёта.");
         if (lines.Count == 0) return site;
-        await EnsurePhotoCountAsync(lines, ct);
+        await LinePhotos.EnsureDeclaredCountsAsync(settings, lines, ct);
 
         var known = await workTypes.GetAsync([.. lines.Select(l => l.WorkTypeId).Distinct()], ct)
                     ?? throw new WorkDirectoryMissingException(IModuleWorkTypes.NotSetUp);
@@ -159,16 +159,6 @@ public sealed class ReportWriter(
         for (var i = 0; i < lines.Count; i++)
             if ((lines[i].Photos ?? []).Any(p => busy.Contains(p.Id)))
                 throw new ConflictException($"Строка {i + 1}: {LinePhotos.IdTaken}");
-    }
-
-    /// <summary>Фото на строку — не больше настройки модуля (ТЗ WORK-33): объявленные считаются вместе с пришедшими.</summary>
-    private async Task EnsurePhotoCountAsync(IReadOnlyList<ReportLineValues> lines, CancellationToken ct)
-    {
-        if (lines.All(l => l.Photos is not { Count: > 0 })) return;
-        var max = await LinePhotos.PerLineAsync(settings, ct);
-        for (var i = 0; i < lines.Count; i++)
-            if (lines[i].Photos is { } photos && photos.Count > max)
-                throw new InvalidRequestException($"Строка {i + 1}: {LinePhotos.TooMany(max)}");
     }
 
     /// <summary>

@@ -4,6 +4,7 @@ using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Devices;
 using BHS.CRG.Modules.Work.Endpoints;
+using BHS.CRG.Modules.Work.Photos;
 using BHS.CRG.Modules.Work.Submission;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
@@ -12,7 +13,7 @@ using Npgsql;
 namespace BHS.CRG.Modules.Work.Unlisted;
 
 internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, ReportReads reads, IModuleConstructions constructions,
-    TimeProvider time)
+    IModuleSettings settings, TimeProvider time)
 {
     internal async Task<IResult?> GetAsync(ReportViewer viewer, Guid id, CancellationToken ct)
     {
@@ -32,21 +33,22 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await delivery.LockAsync(ct);
             delivery.EnsureDate(employeeId, date);
-            await db.LockReportsAsync(employeeId, ct);
+            await db.LockReportCreationAsync(employeeId, id, ct);
             if (await Own(viewer).SingleOrDefaultAsync(r => r.Id == id, ct) is { } existing)
             {
                 delivery.EnsureDate(employeeId, existing.Date);
                 return await ReplyAsync(viewer, existing, ct, replayed: true);
             }
-            if (await access.IdTakenAsync(id, ct) || await reads.HolderOfIdAsync(id, ct) is not null)
-                throw new ConflictException("Идентификатор отчёта занят.");
+            if (await UnlistedAccess.IdTakenAsync(db, id, ct) || await reads.HolderOfIdAsync(id, ct) is not null
+                || await reads.DeletedHolderAsync(id, ct) is not null)
+                throw new ConflictException(ReportDesk.IdTaken);
             var now = time.GetUtcNow();
             var seq = await db.NextReportSeqAsync(employeeId, ct);
             var shift = Report.ParseShift(body.Shift);
             var zone = await constructions.CompanyTimeZoneIdAsync(ct);
             var report = UnlistedReport.Create(id, employeeId, delivery.DeviceId, date, shift, zone,
                 SubmissionWindow.EndsAt(zone, date, shift), seq, now);
-            Apply(report, body, created: true, seq, now);
+            await ApplyAsync(report, body, created: true, seq, now, ct);
             db.Add(report);
             Append(report, changeId, "created", body.DeviceTime, now);
             await db.SaveChangesAsync(ct);
@@ -55,20 +57,22 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
         }
         catch (DbUpdateException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            throw new ConflictException("Идентификатор отчёта занят.");
+            throw new ConflictException(ReportDesk.IdTaken);
         }
     }
 
     internal Task<IResult?> EditAsync(ReportViewer viewer, Guid id, ReportRequest body, HttpRequest request,
         CancellationToken ct) => ChangeAsync(viewer, id, "updated", body.ChangeId, body.DeviceTime, request,
-        (report, seq, now) => Apply(report, body, created: false, seq, now), ct);
+        (report, seq, now) => ApplyAsync(report, body, created: false, seq, now, ct), ct);
 
     internal Task<IResult?> SubmitAsync(ReportViewer viewer, Guid id, SubmitRequest body, HttpRequest request,
         CancellationToken ct) => ChangeAsync(viewer, id, "submitted", body.ChangeId, body.DeviceTime, request,
-        (report, seq, now) =>
+        async (report, seq, now) =>
         {
-            if (report.Hours is null || UnlistedPayload.Lines(report) is not { Length: > 0 })
+            var lines = UnlistedPayload.Lines(report);
+            if (report.Hours is null || lines.Length == 0)
                 throw new InvalidRequestException("Для подачи укажите часы и добавьте хотя бы одну работу.");
+            await LinePhotos.EnsureDeclaredCountsAsync(settings, [.. lines.Select(line => line.Values)], ct);
             report.Submit(SubmissionWindow.MomentOfManual(body.DeviceTime ?? now, report.WindowEndsAt), seq, now);
         }, ct);
 
@@ -77,7 +81,7 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
     internal static string Version(uint value) => value.ToString(CultureInfo.InvariantCulture);
 
     private async Task<IResult?> ChangeAsync(ReportViewer viewer, Guid id, string operation, Guid? changeId,
-        DateTimeOffset? deviceTime, HttpRequest request, Action<UnlistedReport, long, DateTimeOffset> apply,
+        DateTimeOffset? deviceTime, HttpRequest request, Func<UnlistedReport, long, DateTimeOffset, Task> apply,
         CancellationToken ct)
     {
         // Обычные отчёты продолжают идти через ReportDesk с его порядком замков и правилом версии.
@@ -106,14 +110,14 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
         if (seen != version) throw new ReportVersionConflictException();
         var seq = await db.NextReportSeqAsync(report.EmployeeId, ct);
         var now = time.GetUtcNow();
-        apply(report, seq, now);
+        await apply(report, seq, now);
         Append(report, change, operation, deviceTime, now);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return Results.Ok(UnlistedPayload.Body(report, db.VersionOf(report)));
     }
 
-    private static void Apply(UnlistedReport report, ReportRequest body, bool created, long seq, DateTimeOffset now)
+    private async Task ApplyAsync(UnlistedReport report, ReportRequest body, bool created, long seq, DateTimeOffset now, CancellationToken ct)
     {
         if (body.ConstructionId is not null || body.Id is { } id && id != report.Id
             || body.EmployeeId is { } employee && employee != report.EmployeeId
@@ -124,8 +128,9 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
         if (name is null || name.Length > 300 || name.Any(char.IsControl))
             throw new InvalidRequestException("Укажите название объекта до 300 знаков.");
         ReportRules.EnsureHours(body.Hours);
-        report.Edit(name, body.Hours, ReportRules.Text(body.Note), UnlistedPayload.Serialize(UnlistedPayload.Parse(body,
-            created ? null : report)), seq, now);
+        var lines = UnlistedPayload.Parse(body, created ? null : report);
+        await LinePhotos.EnsureDeclaredCountsAsync(settings, [.. lines.Select(line => line.Values)], ct);
+        report.Edit(name, body.Hours, ReportRules.Text(body.Note), UnlistedPayload.Serialize(lines), seq, now);
     }
 
     private void Append(UnlistedReport report, Guid change, string operation, DateTimeOffset? deviceTime, DateTimeOffset now) =>

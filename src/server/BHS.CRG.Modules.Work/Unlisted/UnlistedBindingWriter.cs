@@ -93,7 +93,12 @@ internal sealed class UnlistedBindingWriter(WorkDbContext db, UnlistedAccess acc
     {
         if (target is null)
         {
-            var report = await writer.CreateAsync(Guid.NewGuid(), source.EmployeeId, header, transfer.Lines, seq, now, ct,
+            var id = Guid.NewGuid();
+            await db.LockReportCreationAsync(source.EmployeeId, id, ct);
+            if (await UnlistedAccess.IdTakenAsync(db, id, ct) || await reads.HolderOfIdAsync(id, ct) is not null
+                || await reads.DeletedHolderAsync(id, ct) is not null)
+                throw new ReportVersionConflictException();
+            var report = await writer.CreateAsync(id, source.EmployeeId, header, transfer.Lines, seq, now, ct,
                 inheritedWindow: source.WindowEndsAt);
             report.Submit(source.SubmittedAt!.Value, ReportSubmitter.Manual, null, seq, now);
             await crew.SubmissionChangedAsync(report, ct);

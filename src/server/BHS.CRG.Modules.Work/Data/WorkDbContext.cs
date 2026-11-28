@@ -85,6 +85,14 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
     /// <summary>Ключ замка отчётов сотрудника — им же пользуется тест очерёдности.</summary>
     public static string ReportLockKey(Guid employeeId) => $"work.reports:{employeeId}";
 
+    // Общий идентификатор обычных и непривязанных отчётов. Порядок всегда один: сотрудник, затем ID.
+    internal async Task LockReportCreationAsync(Guid employeeId, Guid id, CancellationToken ct)
+    {
+        await LockReportsAsync(employeeId, ct);
+        var key = $"work.report-id:{id}";
+        await Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
+    }
+
     // Всегда перед замком сотрудника: утверждение записывает журнал сразу нескольких сотрудников.
     internal Task LockCrewShiftAsync(Guid site, DateOnly date, ReportShift shift, CancellationToken ct)
     {

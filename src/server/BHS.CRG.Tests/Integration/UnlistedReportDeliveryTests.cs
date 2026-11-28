@@ -4,6 +4,7 @@ using System.Text.Json;
 using BHS.CRG.Application.Settings;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
+using BHS.CRG.Modules.Work.Endpoints;
 using BHS.CRG.Modules.Work.Unlisted;
 using Microsoft.Extensions.DependencyInjection;
 using static BHS.CRG.Tests.Integration.FieldReportClient;
@@ -15,6 +16,103 @@ namespace BHS.CRG.Tests.Integration;
 public sealed class UnlistedReportDeliveryTests(AssignmentHost host)
 {
     private readonly ReportWorld _world = new(host);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Report_id_is_reserved_across_field_and_web_creation(bool unlistedFirst)
+    {
+        await _world.SeedAsync();
+        var (employee, installer) = await _world.InstallerAsync("Монтажник");
+        using var web = installer;
+        using var office = await DeviceManagerAsync();
+        using var phone = host.CreateClient();
+        await ConnectAsync(office, phone, employee);
+        var client = new FieldReportClient(phone);
+        var id = Guid.NewGuid();
+        var unlisted = Draft(id, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "day");
+        var ordinary = _world.Draft(id, _world.SiteA, changeId: Guid.NewGuid());
+
+        if (unlistedFirst)
+        {
+            await SendAsync(client.CreateAsync(unlisted), HttpStatusCode.Created);
+            await RefusedAsync(client.CreateAsync(ordinary), HttpStatusCode.Conflict, "report-conflict");
+            using var conflict = await web.PostAsJsonAsync(ReportEndpoints.Path, ordinary);
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        }
+        else
+        {
+            await SendAsync(web.PostAsJsonAsync(ReportEndpoints.Path, ordinary), HttpStatusCode.Created);
+            await RefusedAsync(client.CreateAsync(unlisted), HttpStatusCode.Conflict, "report-conflict");
+        }
+
+        var item = FirstItem(await client.FeedAsync());
+        Assert.Equal(id, item.GetProperty("id").GetGuid());
+        Assert.Equal(unlistedFirst, item.GetProperty("constructionId").ValueKind == JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task Concurrent_creations_of_different_kinds_and_employees_share_the_id_lock()
+    {
+        await _world.SeedAsync();
+        var ordinaryEmployee = await _world.EmployeeAsync("Монтажник на стройке");
+        var unlistedEmployee = await _world.EmployeeAsync("Монтажник без стройки");
+        using var office = await DeviceManagerAsync();
+        using var ordinaryPhone = host.CreateClient();
+        using var unlistedPhone = host.CreateClient();
+        await ConnectAsync(office, ordinaryPhone, ordinaryEmployee);
+        await ConnectAsync(office, unlistedPhone, unlistedEmployee);
+        var ordinary = new FieldReportClient(ordinaryPhone);
+        var unlisted = new FieldReportClient(unlistedPhone);
+        var id = Guid.NewGuid();
+        var responses = await Task.WhenAll(ordinary.CreateAsync(_world.Draft(id, _world.SiteA, changeId: Guid.NewGuid())),
+            unlisted.CreateAsync(Draft(id, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "day")));
+        using var first = responses[0];
+        using var second = responses[1];
+        Assert.Equal(new[] { HttpStatusCode.Created, HttpStatusCode.Conflict }, responses.Select(r => r.StatusCode).Order());
+        var normalItems = (await ordinary.FeedAsync()).GetProperty("items").EnumerateArray();
+        var unlistedItems = (await unlisted.FeedAsync()).GetProperty("items").EnumerateArray();
+        Assert.Equal(id, Assert.Single(normalItems.Concat(unlistedItems)).GetProperty("id").GetGuid());
+    }
+
+    [Fact]
+    public async Task Photo_limit_is_checked_on_create_edit_and_submit_after_the_limit_changes()
+    {
+        await _world.SeedAsync();
+        var employee = await _world.EmployeeAsync("Монтажник");
+        using var office = await DeviceManagerAsync();
+        using var phone = host.CreateClient();
+        await ConnectAsync(office, phone, employee);
+        var client = new FieldReportClient(phone);
+        using var scope = host.Services.CreateScope();
+        var settings = scope.ServiceProvider.GetRequiredService<IAppSettingsStore>();
+        var id = Guid.NewGuid();
+        var lineId = Guid.NewGuid();
+        var photos = new[] { new { id = Guid.NewGuid() }, new { id = Guid.NewGuid() }, new { id = Guid.NewGuid() } };
+        object Input(int count) => new
+        {
+            id, date = ReportWorld.Day16, shift = "day", changeId = Guid.NewGuid(), hours = 8, unlistedSiteName = "Новый объект",
+            lines = new[] { new { id = lineId, workTypeId = _world.WorkType, unitId = _world.Unit, volume = 1m, photos = photos.Take(count) } },
+        };
+
+        await settings.SetAsync(WorkSettings.PhotosPerLine.Key, "2");
+        await RefusedAsync(client.CreateAsync(Input(3)), HttpStatusCode.BadRequest, "invalid-request");
+        await RefusedAsync(client.GetAsync(id), HttpStatusCode.NotFound, "report-not-found");
+        var draft = await SendAsync(client.CreateAsync(Input(2)), HttpStatusCode.Created);
+        await RefusedAsync(client.ChangeAsync(id, Version(draft), Input(3)), HttpStatusCode.BadRequest, "invalid-request");
+        await settings.SetAsync(WorkSettings.PhotosPerLine.Key, "1");
+        var submission = Guid.NewGuid();
+        await RefusedAsync(client.SubmitAsync(id, Version(draft), submission), HttpStatusCode.BadRequest, "invalid-request");
+        var unchanged = await SendAsync(client.GetAsync(id), HttpStatusCode.OK);
+        Assert.Equal(Version(draft), Version(unchanged));
+        Assert.Equal("draft", unchanged.GetProperty("status").GetString());
+        Assert.Equal(2, unchanged.GetProperty("lines")[0].GetProperty("photos").GetArrayLength());
+        var repaired = await SendAsync(client.ChangeAsync(id, Version(draft), Input(1)), HttpStatusCode.OK);
+        var submitted = await SendAsync(client.SubmitAsync(id, Version(repaired), submission), HttpStatusCode.OK);
+        Assert.Equal("submitted", submitted.GetProperty("status").GetString());
+        Assert.Equal(photos[0].id, Assert.Single(submitted.GetProperty("lines")[0].GetProperty("photos").EnumerateArray())
+            .GetProperty("id").GetGuid());
+    }
 
     [Fact]
     public async Task Night_without_site_keeps_company_window_and_original_identifiers_on_replay()

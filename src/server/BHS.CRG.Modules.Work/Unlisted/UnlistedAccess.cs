@@ -11,7 +11,8 @@ internal sealed class UnlistedAccess(WorkDbContext db, IModuleEmployees employee
         .Where(r => r.EmployeeId == employeeId && r.DeviceId == deviceId);
 
     // При заведении глобальный ключ можно проверить только на занятость. Чужое тело остаётся за охватом.
-    internal Task<bool> IdTakenAsync(Guid id, CancellationToken ct) => db.Set<UnlistedReport>().AnyAsync(r => r.Id == id, ct);
+    internal static Task<bool> IdTakenAsync(WorkDbContext db, Guid id, CancellationToken ct) =>
+        db.Set<UnlistedReport>().AnyAsync(r => r.Id == id, ct);
 
     internal Task<string?> AppliedOperationAsync(Guid employeeId, Guid deviceId, Guid id, Guid changeId, CancellationToken ct) =>
         db.Set<UnlistedReportChange>().AsNoTracking()
