@@ -11,6 +11,10 @@ function equals(column: string, value: string): FilterCondition {
   return { type: 'condition', column, op: 'eq', value };
 }
 
+export function estimateRowsTableLink(estimateId: string): string {
+  return tableLink('estimate-rows/rows', [equals('КлючСметы', estimateId)]);
+}
+
 export function offerTableLink(number: string): string {
   return tableLink('offers/registry', [equals('Номер', number)]);
 }

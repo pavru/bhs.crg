@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseView } from '@/features/tables/tableViewState';
-import { offersTableLink, offerTableLink, scheduleTableLink } from './planTableLinks';
+import { estimateRowsTableLink, offersTableLink, offerTableLink, scheduleTableLink } from './planTableLinks';
 
 function address(link: string) {
   const url = new URL(link, 'http://localhost');
@@ -8,6 +8,13 @@ function address(link: string) {
 }
 
 describe('Открыть таблицей', () => {
+  it('открывает строки действующей редакции выбранной сметы', () => {
+    expect(address(estimateRowsTableLink('estimate-id'))).toEqual({
+      path: '/tables/plan.estimate-rows/rows',
+      filter: { type: 'condition', column: 'КлючСметы', op: 'eq', value: 'estimate-id' },
+    });
+  });
+
   it('открывает текущую версию выбранного КП по его номеру', () => {
     expect(address(offerTableLink('КП-2026-014'))).toEqual({
       path: '/tables/plan.offers/registry',

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -12,7 +13,7 @@ using static BHS.CRG.Tests.Plan.OfferDerivativeScenario;
 namespace BHS.CRG.Tests.Plan;
 
 [Collection(PlanOnlyCollection.Name)]
-public class PlanTablesTests(PlanOnlyHost host)
+public partial class PlanTablesTests(PlanOnlyHost host)
 {
     [Fact]
     public async Task Реестр_КП_отдаёт_действующую_версию_и_итог_продажи_по_праву_чтения()
@@ -37,8 +38,10 @@ public class PlanTablesTests(PlanOnlyHost host)
         Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(address)).StatusCode);
         Assert.DoesNotContain(await SystemCandidatesAsync(denied), c => Marker(c) == "system:table:plan.offers");
 
-        using var reader = await GrantedSignIn.WithPermissionsAsync(host, PlanModule.OfferRead, CorePermissions.DataSetsRead);
-        var table = await ReadAsync(reader.GetAsync($"{address}?totals=Итого&filter={Condition("Номер", "eq", offer.GetProperty("number").GetString()!)}"));
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host,
+            PlanModule.OfferRead, CorePermissions.DataSetsRead, CorePermissions.DataSetsEdit);
+        var number = offer.GetProperty("number").GetString()!;
+        var table = await ReadAsync(reader.GetAsync($"{address}?totals=Итого&filter={Condition("Номер", "eq", number)}"));
         var row = Assert.Single(table.GetProperty("rows").EnumerateArray());
         Assert.Equal(2m, row.GetProperty("Версия").GetDecimal());
         Assert.Equal(150m, row.GetProperty("Итого").GetDecimal());
@@ -52,6 +55,19 @@ public class PlanTablesTests(PlanOnlyHost host)
             row.EnumerateObject().Select(p => p.Name).Order());
         var candidate = Assert.Single(await SystemCandidatesAsync(reader), c => Marker(c) == "system:table:plan.offers");
         Assert.DoesNotContain("Себестоимость", candidate.GetRawText());
+
+        var published = await ReadAsync(reader.PostAsJsonAsync($"{address}/dataset", new
+        {
+            name = "Проверка метаданных реестра КП", filter = JsonSerializer.Serialize(Clause("Номер", "eq", number)),
+        }));
+        var sourceId = published.GetProperty("sourceId").GetGuid();
+        var source = await ReadMcpAsync(reader, "get_source", sourceId);
+        var amount = Assert.Single(source.GetProperty("columns").EnumerateArray(), c => c.GetProperty("name").GetString() == "Итого");
+        Assert.Contains(amount.GetProperty("sampleValues").EnumerateArray(),
+            value => decimal.TryParse(value.GetString(), CultureInfo.InvariantCulture, out var sample) && sample == 150m);
+        var inaccessible = await ReadMcpAsync(denied, "get_source", sourceId);
+        Assert.Empty(inaccessible.GetProperty("columns").EnumerateArray());
+        Assert.False(inaccessible.TryGetProperty("rawRowCount", out var count) && count.ValueKind != JsonValueKind.Null);
     }
 
     [Fact]

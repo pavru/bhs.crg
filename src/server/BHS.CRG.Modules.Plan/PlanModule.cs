@@ -210,7 +210,7 @@ public sealed class PlanModule : IAppModule
     /// <summary>Тип сметного наполнения строки — <see cref="PlanRecordTypes" /> (ТЗ TYPE-16).</summary>
     public IReadOnlyList<ModuleRecordType> RecordTypes => PlanRecordTypes.All;
 
-    public IReadOnlyList<ModuleTable> Tables => [OfferTable.Declaration, ScheduleWorksTable.Declaration];
+    public IReadOnlyList<ModuleTable> Tables => [EstimateRowsTable.Declaration, OfferTable.Declaration, ScheduleWorksTable.Declaration];
 
     public IReadOnlyList<ModulePrintForm> PrintForms =>
     [
@@ -278,6 +278,7 @@ public sealed class PlanModule : IAppModule
         services.AddSingleton<IModuleActivityActions, OfferActions>();
         services.AddScoped<Offers.OfferDesk>();
         services.AddScoped<OfferTable>();
+        services.AddScoped<EstimateRowsTable>();
         services.AddScoped<ScheduleWorksTable>();
         services.AddKeyedScoped<IModulePrintContext, OfferPrintContext>(PlanRecordTypes.OfferCode);
         services.AddKeyedScoped<IModulePrintContext, ScheduleWorksPrintContext>(PlanRecordTypes.ScheduleCode);

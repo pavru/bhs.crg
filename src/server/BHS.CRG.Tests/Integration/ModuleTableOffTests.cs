@@ -117,6 +117,7 @@ public class ModuleTableOffTests(IntegrationTestFixture fixture)
     }
 
     [Theory]
+    [InlineData("plan.estimate-rows")]
     [InlineData("plan.offers")]
     [InlineData("plan.schedule-works")]
     public async Task Без_планирования_таблица_не_отдаёт_строки_и_набор_не_предлагается(string address)
