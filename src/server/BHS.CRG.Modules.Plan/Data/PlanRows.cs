@@ -19,13 +19,22 @@ namespace BHS.CRG.Modules.Plan.Data;
 /// </summary>
 public static class PlanRows
 {
+    /// <summary>Строки действующих редакций смет, включая материалы и несопоставленные работы.</summary>
+    internal static IQueryable<EstimateRow> CurrentRevisionRows(PlanDbContext db, Guid? constructionId = null)
+    {
+        var estimates = db.Estimates.AsQueryable();
+        if (constructionId is { } site)
+            estimates = estimates.Where(estimate => estimate.ConstructionId == site);
+
+        return from row in db.EstimateRows
+               join estimate in estimates on (Guid?)row.RevisionId equals estimate.CurrentRevisionId
+               select row;
+    }
+
     /// <summary>Сопоставленные строки действующих редакций всех смет стройки.</summary>
     public static IQueryable<EstimateRow> Current(PlanDbContext db, Guid constructionId) =>
-        from row in db.EstimateRows
-        join estimate in db.Estimates on (Guid?)row.RevisionId equals estimate.CurrentRevisionId
-        where estimate.ConstructionId == constructionId
-              && row.Kind == EstimateRowKind.Work && row.WorkTypeId != null && row.PlanItemId != null
-        select row;
+        CurrentRevisionRows(db, constructionId)
+            .Where(row => row.Kind == EstimateRowKind.Work && row.WorkTypeId != null && row.PlanItemId != null);
 
     /// <summary>
     /// Несопоставленные строки-работы действующих редакций всех смет стройки — то, что в план НЕ вошло
@@ -33,10 +42,7 @@ public static class PlanRows
     /// полный. Правило несопоставленной — одно, <see cref="EstimateRowCounts.Unmatched" />.
     /// </summary>
     public static IQueryable<EstimateRow> Unmatched(PlanDbContext db, Guid constructionId) =>
-        from row in db.EstimateRows.Where(EstimateRowCounts.Unmatched)
-        join estimate in db.Estimates on (Guid?)row.RevisionId equals estimate.CurrentRevisionId
-        where estimate.ConstructionId == constructionId
-        select row;
+        CurrentRevisionRows(db, constructionId).Where(EstimateRowCounts.Unmatched);
 
     internal sealed record UnmatchedRevision(Guid EstimateId, string EstimateName, Guid RevisionId, int Number, int Count);
 
@@ -59,8 +65,5 @@ public static class PlanRows
     /// материалов.
     /// </summary>
     public static IQueryable<EstimateRow> CurrentMaterialRows(PlanDbContext db, Guid constructionId) =>
-        from row in db.EstimateRows
-        join estimate in db.Estimates on (Guid?)row.RevisionId equals estimate.CurrentRevisionId
-        where estimate.ConstructionId == constructionId && row.Kind == EstimateRowKind.Material
-        select row;
+        CurrentRevisionRows(db, constructionId).Where(row => row.Kind == EstimateRowKind.Material);
 }
