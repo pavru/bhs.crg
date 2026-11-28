@@ -55,7 +55,8 @@ internal static class UnlistedOfficeEndpoints
         });
 
     private static Task<IResult> GetAsync(Guid id, IModuleReaders readers, UnlistedAccess access, WorkDbContext db,
-        IModuleEmployees employees, IModuleConstructions constructions, ManagerSites managerSites, CancellationToken ct) =>
+        IModuleEmployees employees, IModuleConstructions constructions, ManagerSites managerSites,
+        IModuleWorkTypes workTypes, IModuleUnits units, CancellationToken ct) =>
         ReportRefusals.RunAsync(async () =>
         {
             var reader = await readers.ForRequestAsync(ct);
@@ -74,7 +75,9 @@ internal static class UnlistedOfficeEndpoints
             {
                 Header = Header(report, db.VersionOf(report), person?.FullName),
                 Report = UnlistedPayload.Body(report, db.VersionOf(report)),
-                Targets = sites.Select(site => new { site.Id, site.Name, site.Sections }),
+                Targets = sites.Select(site => new { site.Id, site.Name, site.Sections, site.TimeZoneId }),
+                Labels = await UnlistedLabels.ReadAsync(UnlistedPayload.Lines(report).Select(l => (l.Values.WorkTypeId, l.Values.UnitId)),
+                    workTypes, units, ct),
             });
         });
 

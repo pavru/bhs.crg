@@ -61,6 +61,8 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         var preview = await PreviewAsync(office, sourceId, site);
         Assert.True(preview.GetProperty("needsReacceptance").GetBoolean());
         Assert.True(preview.GetProperty("hoursDiffer").GetBoolean());
+        Assert.Equal("Прокладка кабеля", preview.GetProperty("labels").GetProperty("workTypes").GetProperty(World.WorkType.ToString()).GetString());
+        Assert.Equal("м", preview.GetProperty("labels").GetProperty("units").GetProperty(World.Unit.ToString()).GetString());
         Assert.Equal(8m, preview.GetProperty("source").GetProperty("hours").GetDecimal());
         Assert.Equal(6m, preview.GetProperty("target").GetProperty("hours").GetDecimal());
         Assert.Equal(Version(accepted), Version(preview.GetProperty("target")));

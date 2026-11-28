@@ -12,7 +12,7 @@ namespace BHS.CRG.Modules.Work.Unlisted;
 
 internal sealed class UnlistedBindingPreview(WorkDbContext db, UnlistedAccess access, ReportReads reports,
     ManagerSites managerSites, IModuleConstructions constructions, ReportPeriods periods, IModuleEmployees employees,
-    ReportViews views)
+    ReportViews views, IModuleWorkTypes workTypes, IModuleUnits units)
 {
     internal async Task<object> GetAsync(ModuleReader reader, Guid id, Guid constructionId, CancellationToken ct)
     {
@@ -22,11 +22,14 @@ internal sealed class UnlistedBindingPreview(WorkDbContext db, UnlistedAccess ac
         var target = await MatchingAsync(viewer, source, site.Id, ct);
         var periodClosed = ReportPeriods.IsClosed(await periods.CurrentAsync(ct), site.Id, source.Date);
         var hidden = IsHidden(reader, viewer, target);
+        var lineKeys = UnlistedPayload.Lines(source).Select(l => (l.Values.WorkTypeId, l.Values.UnitId));
+        if (!hidden && target is not null)
+            lineKeys = lineKeys.Concat(target.Lines.Select(l => (l.WorkTypeId, l.UnitId)));
 
         return new
         {
             Source = UnlistedPayload.Body(source, db.VersionOf(source)),
-            Site = new { site.Id, site.Name, site.Sections },
+            Site = new { site.Id, site.Name, site.Sections, site.TimeZoneId },
             PeriodClosed = periodClosed,
             Match = target is not null,
             HiddenDraft = hidden,
@@ -34,6 +37,7 @@ internal sealed class UnlistedBindingPreview(WorkDbContext db, UnlistedAccess ac
             NeedsReacceptance = target?.Status == ReportStatus.Accepted,
             HoursDiffer = !hidden && target is not null && target.Hours != source.Hours,
             Target = !hidden && target is not null ? await views.OneAsync(viewer, target, ct: ct) : null,
+            Labels = await UnlistedLabels.ReadAsync(lineKeys, workTypes, units, ct),
         };
     }
 
