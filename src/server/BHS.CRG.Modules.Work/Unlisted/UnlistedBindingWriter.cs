@@ -1,6 +1,7 @@
 using System.Globalization;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Access;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Closing;
 using BHS.CRG.Modules.Work.Crew;
 using BHS.CRG.Modules.Work.Data;
@@ -13,7 +14,7 @@ namespace BHS.CRG.Modules.Work.Unlisted;
 
 internal sealed class UnlistedBindingWriter(WorkDbContext db, UnlistedAccess access, UnlistedBindingPreview preview,
     ReportPeriods periods, ReportReads reads, ReportWriter writer, ReportPeople people, ReportJournal journal,
-    CrewInputs crew, TimeProvider time)
+    CrewInputs crew, IModuleCatalog catalog, TimeProvider time)
 {
     internal async Task<IResult> ConfirmAsync(ModuleReader reader, Guid id, UnlistedBindingRequest body, HttpRequest request,
         CancellationToken ct)
@@ -52,7 +53,7 @@ internal sealed class UnlistedBindingWriter(WorkDbContext db, UnlistedAccess acc
             if (target?.Id != body.TargetId || (target is null ? null : db.VersionOf(target)) != body.TargetVersion)
                 throw new ReportVersionConflictException();
 
-            var transfer = await UnlistedBindingLines.ResolveAsync(reads, source, target, body.Sections, ct);
+            var transfer = await UnlistedBindingLines.ResolveAsync(reads, source, target, body, catalog, ct);
             var hoursConflict = target is not null && target.Hours != source.Hours;
             var headers = new ReportHeaderValues(site.Id, source.Date, source.Shift,
                 SelectHours(source, target, hoursConflict, body.HoursFrom), target?.Note ?? source.Note);
@@ -70,7 +71,8 @@ internal sealed class UnlistedBindingWriter(WorkDbContext db, UnlistedAccess acc
             var executor = await people.ExecutorAsync(source.EmployeeId, ct);
             journal.Append(hoursConflict ? ReportJournalKinds.UnlistedBoundWithHoursConflict : ReportJournalKinds.UnlistedBound,
                 resultReport, previous, actor, executor, body.ChangeId, seq, null, now,
-                JournalNote(source, resultReport, previousStatus, previousHours, body.HoursFrom));
+                string.Join(" ", new[] { JournalNote(source, resultReport, previousStatus, previousHours, body.HoursFrom) }
+                    .Concat(transfer.OriginalTexts)));
             await db.SaveChangesAsync(ct);
             db.Add(ReportChange.Of(seq, resultReport, body.ChangeId,
                 target is null ? ReportChangeKind.Created : ReportChangeKind.Updated, null, now, db.VersionOf(resultReport)));

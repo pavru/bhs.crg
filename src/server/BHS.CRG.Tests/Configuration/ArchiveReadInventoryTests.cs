@@ -276,7 +276,8 @@ public partial class ArchiveReadInventoryTests
                 typeof(BHS.CRG.Tests.Plan.ResourceMatchEndpointsTests), typeof(BHS.CRG.Tests.Plan.OfferEndpointsTests),
                 typeof(OrganizationShortNamePortTests),
                 typeof(EmployeeAccountLinkTests), typeof(EntryReportEndpointsTests), typeof(WorkReportAcceptanceFieldsTests),
-                typeof(WorkMaterialsHintTests), typeof(WorkMaterialsHintWorkOnlyTests), typeof(FieldReferenceSyncTests) }
+                typeof(WorkMaterialsHintTests), typeof(WorkMaterialsHintWorkOnlyTests), typeof(FieldReferenceSyncTests),
+                typeof(UnlistedReportBindingTests) }
             .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance))
             .Where(m => m.GetCustomAttributes<FactAttribute>().Any())
             .Select(m => m.Name).ToHashSet(StringComparer.Ordinal);

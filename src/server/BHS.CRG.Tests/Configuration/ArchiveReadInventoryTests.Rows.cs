@@ -442,6 +442,9 @@ public partial class ArchiveReadInventoryTests
                 nameof(WorkMaterialsHintTests.Field_device_without_office_account_gets_narrow_hints_only_for_its_assignment)),
         ["BHS.CRG.Modules.Work/Endpoints/ReportEntryCatalog.cs|var selected = ids.Length == 0 ? [] : await catalog.RefsAsync(FunctionalTag.RoleNomenclature, ids, ct) ?? [];"] =
             Shown("номенклатура сохранённых строк доступного отчёта (work-22): признак в selected[].archived"),
+        ["BHS.CRG.Modules.Work/Unlisted/UnlistedBinding.cs|var found = await catalog.RefsAsync(FunctionalTag.RoleNomenclature, ids, ct) ?? [];"] =
+            Choice("подтверждение новой ссылки текстового материала (MOB-05): архивная позиция и запись другого вида отвергаются",
+                nameof(UnlistedReportBindingTests.Concurrent_binding_reopens_accepted_night_and_maps_colliding_ids_once)),
         ["BHS.CRG.Modules.Work/Endpoints/MaterialHintChoices.cs|var search = await catalog.SearchAsync(Role, q, Limit + 1, ct, exceptIds: above);"] =
             Choice("подсказка материалов отчёта (work-26): из поиска архивные позиции исключены, их число приходит отдельно",
                 nameof(WorkMaterialsHintWorkOnlyTests.Неполный_справочник_и_архив_обозначены)),

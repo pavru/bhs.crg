@@ -73,6 +73,8 @@ export interface BindingInput {
   targetVersion: string | null;
   hoursFrom?: HoursSource;
   sections: { lineId: string; sectionId: string | null }[];
+  workTypes: { lineId: string; workTypeId: string }[];
+  materials: { lineId: string; materialIndex: number; nomenclatureId: string }[];
 }
 
 export function useUnlistedQueue(offset: number) {

@@ -30,6 +30,12 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
             await scope.ServiceProvider.GetRequiredService<IAppSettingsStore>()
                 .SetAsync(AppSettingKeys.CompanyTimeZone, "Asia/Vladivostok");
         var site = await World.Assignments.SiteAsync("Окленд", "Pacific/Auckland");
+        var seed = new WorkTypeSeed(host);
+        var nomenclature = await seed.TypeAsync(TestDirectories.NomenclatureCode, "Номенклатура");
+        using (var scope = host.Services.CreateScope()) await TestDirectories.AssignRolesAsync(scope.ServiceProvider);
+        var material = await seed.RecordAsync(nomenclature.Id, "Кабель");
+        var archivedMaterial = await seed.RecordAsync(nomenclature.Id, "Архивный кабель");
+        await seed.ArchiveAsync(archivedMaterial.Id);
         var (employee, installer) = await World.InstallerAsync("Монтажник");
         var (_, firstManager) = await World.ManagerAsync("Первый менеджер", site, WorkModule.DevicesManage);
         var (_, secondManager) = await World.ManagerAsync("Второй менеджер", site);
@@ -50,7 +56,11 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         Assert.Single((await FactsAsync(site)).Items);
 
         var sourceId = Guid.NewGuid();
-        var draft = await SendAsync(client.CreateAsync(Report(sourceId, sharedLine, sharedPhoto, 8m, 12m, "night")), HttpStatusCode.Created);
+        var customLine = Guid.NewGuid();
+        var customPhoto = Guid.NewGuid();
+        var draft = await SendAsync(client.CreateAsync(Report(sourceId, sharedLine, sharedPhoto, 8m, 12m, "night",
+            custom: new { id = customLine, customName = "Обход трассы", unitId = World.Unit, volume = 2m,
+                materials = new[] { new { note = "кабель из остатка" } }, photos = new[] { new { id = customPhoto } } })), HttpStatusCode.Created);
         var afterMidnight = new DateTimeOffset(2026, 11, 17, 2, 0, 0, TimeSpan.FromHours(10));
         var submitId = Guid.NewGuid();
         var source = await SendAsync(client.SubmitAsync(sourceId, Version(draft), submitId, afterMidnight), HttpStatusCode.OK);
@@ -72,10 +82,22 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         await SendAsync(outside.GetAsync($"{UnlistedOfficeEndpoints.Path}/{sourceId}"), HttpStatusCode.OK);
         await SendAsync(outside.GetAsync($"{UnlistedOfficeEndpoints.Path}/{sourceId}/preview?constructionId={site}"), HttpStatusCode.NotFound);
 
-        var body = new { constructionId = site, changeId = Guid.NewGuid(), targetId, targetVersion = Version(accepted), hoursFrom = "source" };
+        var body = new { constructionId = site, changeId = Guid.NewGuid(), targetId, targetVersion = Version(accepted), hoursFrom = "source",
+            workTypes = new[] { new { lineId = customLine, workTypeId = World.WorkType } },
+            materials = new[] { new { lineId = customLine, materialIndex = 0, nomenclatureId = material.Id } } };
         await SendAsync(BindAsync(outside, sourceId, Version(source), body), HttpStatusCode.NotFound);
         await SendAsync(BindAsync(office, sourceId, null, body), HttpStatusCode.BadRequest);
         await SendAsync(BindAsync(office, sourceId, Version(source), body with { targetVersion = Version(standard) }), HttpStatusCode.Conflict);
+        await SendAsync(BindAsync(office, sourceId, Version(source), body with { workTypes = [] }), HttpStatusCode.BadRequest);
+        await SendAsync(BindAsync(office, sourceId, Version(source), body with { materials = [] }), HttpStatusCode.BadRequest);
+        await SendAsync(BindAsync(office, sourceId, Version(source), body with
+        {
+            materials = [new { lineId = customLine, materialIndex = 0, nomenclatureId = World.Unit }],
+        }), HttpStatusCode.BadRequest);
+        await SendAsync(BindAsync(office, sourceId, Version(source), body with
+        {
+            materials = [new { lineId = customLine, materialIndex = 0, nomenclatureId = archivedMaterial.Id }],
+        }), HttpStatusCode.BadRequest);
         Assert.Equal(3, (await _period.Review.EntriesAsync(targetId)).Count);
         var otherBody = body with { changeId = Guid.NewGuid(), hoursFrom = "target" };
         var results = await Task.WhenAll(BindAsync(office, sourceId, Version(source), body), BindAsync(secondOffice, sourceId, Version(source), otherBody));
@@ -100,8 +122,16 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         Assert.Equal(ReportWorld.Day16, result.GetProperty("date").GetString());
         Assert.Equal("night", result.GetProperty("shift").GetString());
         Assert.Equal(winningBody.hoursFrom == "source" ? 8m : 6m, result.GetProperty("hours").GetDecimal());
-        Assert.Equal(new[] { sharedLine, finalLine }, result.GetProperty("lines").EnumerateArray().Select(l => l.GetProperty("id").GetGuid()));
+        var finalCustom = Mapped(binding, "lines", customLine);
+        Assert.Equal(new[] { sharedLine, finalLine, finalCustom }, result.GetProperty("lines").EnumerateArray().Select(l => l.GetProperty("id").GetGuid()));
         Assert.Equal(finalPhoto, result.GetProperty("lines")[1].GetProperty("photos")[0].GetProperty("id").GetGuid());
+        var resolved = result.GetProperty("lines")[2];
+        Assert.Equal(World.WorkType, resolved.GetProperty("workTypeId").GetGuid());
+        Assert.Equal(World.Unit, resolved.GetProperty("unitId").GetGuid());
+        Assert.Equal(2m, resolved.GetProperty("volume").GetDecimal());
+        Assert.Equal(material.Id, resolved.GetProperty("materials")[0].GetProperty("nomenclatureId").GetGuid());
+        Assert.Equal("кабель из остатка", resolved.GetProperty("materials")[0].GetProperty("note").GetString());
+        Assert.Equal(Mapped(binding, "photos", customPhoto), resolved.GetProperty("photos")[0].GetProperty("id").GetGuid());
         var bound = await SendAsync(client.SubmitAsync(sourceId, Version(draft), submitId, afterMidnight), HttpStatusCode.OK);
         Assert.True(bound.GetProperty("replayed").GetBoolean());
         Assert.Equal(targetId, bound.GetProperty("id").GetGuid());
@@ -125,10 +155,12 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         Assert.Contains(sourceId.ToString(), journal.Comment);
         Assert.Contains(targetId.ToString(), journal.Comment);
         Assert.Contains("Прежний статус: accepted", journal.Comment);
+        Assert.Contains("Обход трассы", journal.Comment);
+        Assert.Contains("кабель из остатка", journal.Comment);
         var queue = await office.GetFromJsonAsync<JsonElement>(ReviewQueue.Path);
         Assert.Equal(1, queue.GetProperty("counts").GetProperty(ReviewMarks.HoursReview).GetInt32());
         await SendAsync(AcceptAsync(office, targetId, Version(result)), HttpStatusCode.OK);
-        Assert.Equal(52m, (await FactsAsync(site)).Items.Sum(item => item.Volume));
+        Assert.Equal(54m, (await FactsAsync(site)).Items.Sum(item => item.Volume));
     }
 
     [Fact]
@@ -216,11 +248,13 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         return Assert.IsType<ContractAnswer<ActualWorksAnswer>.Shown>(await contract.ReadAsync(reader, new(site))).Value;
     }
 
-    private object Report(Guid id, Guid line, Guid photo, decimal hours, decimal volume, string shift, Guid? site = null) => new
+    private object Report(Guid id, Guid line, Guid photo, decimal hours, decimal volume, string shift, Guid? site = null,
+        object? custom = null) => new
     {
         id, date = ReportWorld.Day16, shift, changeId = Guid.NewGuid(), hours, constructionId = site,
         unlistedSiteName = site is null ? "Подстанция" : null,
-        lines = new[] { new { id = line, workTypeId = World.WorkType, unitId = World.Unit, volume, photos = new[] { new { id = photo } } } },
+        lines = new object?[] { new { id = line, workTypeId = World.WorkType, unitId = World.Unit, volume,
+            photos = new[] { new { id = photo } } }, custom }.OfType<object>(),
     };
 
     private static Task<JsonElement> PreviewAsync(HttpClient office, Guid id, Guid site) =>
