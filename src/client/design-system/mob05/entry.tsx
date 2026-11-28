@@ -113,7 +113,7 @@ function Demo({ variant, scenario }: { variant: string; scenario: string }) {
   </section>;
 }
 
-function Review() {
+export function Review() {
   const [variant, setVariant] = useState(variants.find(item => item.id === params.get('page'))?.id ?? 'a');
   const [scenario, setScenario] = useState('merge');
   return <main className="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">

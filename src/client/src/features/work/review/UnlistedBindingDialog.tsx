@@ -8,8 +8,10 @@ import { Modal, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { RadioGroup } from '@/shared/ui/RadioGroup';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { apiError } from '@/shared/utils/apiError';
-import { BindingReportPane, bindingHours } from './BindingReportPane';
-import { bindingChoices, hasUnmappedInputs, UnlistedLineMapping, type LineChoices } from './UnlistedLineMapping';
+import { newUuid } from '@/shared/utils/localId';
+import { BindingReportPane } from './BindingReportPane';
+import { UnlistedLineMapping } from './UnlistedLineMapping';
+import { bindingChoices, bindingHours, hasUnmappedInputs, type LineChoices } from './unlistedBindingForm';
 
 type Detail = NonNullable<ReturnType<typeof useUnlistedDetail>['data']>;
 const EMPTY_SECTION = 'without-section';
@@ -50,7 +52,7 @@ export function UnlistedBindingDialog({ detail, close, done }: {
       ...bindingChoices(choices),
     };
     const key = JSON.stringify([preview.source.version, input]);
-    if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
+    if (retry.current?.key !== key) retry.current = { key, id: newUuid() };
     bind.mutate({ input, changeId: retry.current.id, version: preview.source.version });
   }
 

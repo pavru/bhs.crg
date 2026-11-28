@@ -2,7 +2,7 @@ import { formatCount, formatNumber } from '@/shared/format/format';
 import type { BindingLabels, BindingReport } from '@/shared/api/workUnlisted';
 import type { ReactNode } from 'react';
 
-export const bindingHours = (hours: number | null) => hours === null ? 'часы не указаны' : `${formatNumber(hours)} ч`;
+import { bindingHours } from './unlistedBindingForm';
 
 export function BindingReportPane({ title, report, labels, lineAction }: {
   title: string;
