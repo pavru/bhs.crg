@@ -292,7 +292,7 @@ public class SystemDataSetDeclarationTests(IntegrationTestFixture fixture) : IAs
             db,
             scope.ServiceProvider.GetRequiredService<IDataSetRowLoader>(),
             providers,
-            new SystemSourceCounter(providers),
+            new SystemSourceCounter(providers, NullLogger<SystemSourceCounter>.Instance),
             NullLogger<DataSetBindingService>.Instance);
 
         var refusal = await Assert.ThrowsAsync<ConflictException>(() => isolated.CreateBindingAsync(
@@ -319,7 +319,8 @@ public class SystemDataSetDeclarationTests(IntegrationTestFixture fixture) : IAs
 
         var providers = new SystemDataProviderRegistry([provider]);
         var service = new DataSetBindingService(db, scope.ServiceProvider.GetRequiredService<IDataSetRowLoader>(),
-            providers, new SystemSourceCounter(providers), NullLogger<DataSetBindingService>.Instance);
+            providers, new SystemSourceCounter(providers, NullLogger<SystemSourceCounter>.Instance),
+            NullLogger<DataSetBindingService>.Instance);
         var created = await service.CreateBindingAsync(new CreateBindingInput(document, first.Id, "Таблица", null),
             default, TestAccess.All);
         Assert.NotNull(created?.Source);

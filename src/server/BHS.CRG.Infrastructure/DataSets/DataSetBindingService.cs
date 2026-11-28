@@ -33,7 +33,7 @@ public class DataSetBindingService(
             .ToListAsync(ct);
         var counts = await BindingCountsAsync(bindings, ct);
         var states = access is null ? null
-            : await systemCounts.TableStatesAsync(bindings.Select(b => b.Source), access, logger, ct);
+            : await systemCounts.TableStatesAsync(bindings.Select(b => b.Source), access, ct);
         return bindings.Select(b => DataSetDtoMapper.MapBinding(
             b, counts, DataSetDtoMapper.LiveStateOf(states, b.SourceId))).ToList();
     }
@@ -209,7 +209,7 @@ public class DataSetBindingService(
         DataSetSource source, DataAccess? access, CancellationToken ct)
     {
         if (access is null || !TableSourceMetadata.IsTable(source)) return null;
-        var states = await systemCounts.TableStatesAsync([source], access, logger, ct);
+        var states = await systemCounts.TableStatesAsync([source], access, ct);
         return DataSetDtoMapper.LiveStateOf(states, source.Id);
     }
 

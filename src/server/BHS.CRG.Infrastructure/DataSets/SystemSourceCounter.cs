@@ -29,7 +29,7 @@ namespace BHS.CRG.Infrastructure.DataSets;
 /// разу на каждый, провайдер собирал строки столько раз, сколько источников в списке: на 603
 /// источниках одной таблицы запрос списка наборов не уложился в сто секунд.
 /// </summary>
-public class SystemSourceCounter(SystemDataProviderRegistry providers)
+public class SystemSourceCounter(SystemDataProviderRegistry providers, ILogger<SystemSourceCounter> logger)
 {
     /// <summary>
     /// Что определяет ответ провайдера — ровно параметры <c>ProvideAsync</c>, кроме доступа: он один
@@ -38,7 +38,7 @@ public class SystemSourceCounter(SystemDataProviderRegistry providers)
     private readonly record struct Question(string Marker, CatalogScope Scope, Guid? ScopeId);
 
     /// <summary>
-    /// Ответы, уже полученные в ЭТОМ вызове; null — провайдер отказал или его нет, и переспрашивать о
+    /// Ответы, уже полученные в ЭТОМ вызове; null — живое состояние не получено, и переспрашивать о
     /// том же незачем.
     ///
     /// <para>⚠️ Словарь заводит каждый вызов заново, и в поле его переносить нельзя. Счётчик живёт
@@ -70,12 +70,11 @@ public class SystemSourceCounter(SystemDataProviderRegistry providers)
         ReadStatesAsync(files.Where(f => f.IsSystem).SelectMany(f => f.Sources.Select(s => (s, f))), access, ct);
 
     internal Task<IReadOnlyDictionary<Guid, SystemSourceState>> TableStatesAsync(
-        IEnumerable<DataSetSource> sources, DataAccess access, ILogger logger, CancellationToken ct) =>
-        ReadStatesAsync(sources.Where(TableSourceMetadata.IsTable).Select(s => (s, s.File)), access, ct, logger);
+        IEnumerable<DataSetSource> sources, DataAccess access, CancellationToken ct) =>
+        ReadStatesAsync(sources.Where(TableSourceMetadata.IsTable).Select(s => (s, s.File)), access, ct);
 
     private async Task<IReadOnlyDictionary<Guid, SystemSourceState>> ReadStatesAsync(
-        IEnumerable<(DataSetSource Source, DataSetFile File)> sources, DataAccess access, CancellationToken ct,
-        ILogger? optionalMetadataLogger = null)
+        IEnumerable<(DataSetSource Source, DataSetFile File)> sources, DataAccess access, CancellationToken ct)
     {
         var states = new Dictionary<Guid, SystemSourceState>();
         // Одни ответы на ВСЮ выборку, а не на набор: наборы одной области спрашивают об одном и том же.
@@ -89,11 +88,11 @@ public class SystemSourceCounter(SystemDataProviderRegistry providers)
                 {
                     state = await StateAsync(source.SheetOrPath, file, access, ct);
                 }
-                catch (Exception ex) when (optionalMetadataLogger is not null && ex is not OperationCanceledException)
+                catch (Exception ex) when (TableSourceMetadata.IsTableMarker(question.Marker)
+                                           && ex is not OperationCanceledException)
                 {
                     ct.ThrowIfCancellationRequested();
-                    optionalMetadataLogger.LogWarning(ex,
-                        "Живые метаданные источника {SourceId} недоступны для ответа о привязке", source.Id);
+                    logger.LogWarning(ex, "Живые метаданные табличного источника {SourceId} недоступны", source.Id);
                     state = null;
                 }
                 answers[question] = state;
