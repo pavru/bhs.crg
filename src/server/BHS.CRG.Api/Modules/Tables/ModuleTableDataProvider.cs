@@ -37,7 +37,7 @@ public sealed class ModuleTableDataProvider(ModuleTableEntry entry, ModuleTableS
         // Все строки границы — по исходу каждая (work-07); какая подписала эти данные, говорит результат
         // чтения (DataSetParseResult.Boundary), и выбирает её ворота набора (BoundaryFor).
         [.. entry.Table.Boundaries.Select(b => b.Text)],
-        ColumnsByRight: entry.Table.Columns.Any(c => c.Requires is not null));
+        ColumnsByRight: entry.Table.RecordFieldAccess is not null || entry.Table.Columns.Any(c => c.Requires is not null));
 
     /// <summary>Адрес таблицы — для сторожа объявлений: имя класса у всех таблиц одно.</summary>
     public string Address => entry.Address;

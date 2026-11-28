@@ -151,6 +151,8 @@ public sealed record ModuleTableColumn(
 /// <param name="Shortcuts">Готовые отборы таблицы — условия, которые модуль предлагает поставить одним
 /// нажатием, с числом строк под каждым (<see cref="ModuleTableShortcut" />). null — готовых нет.</param>
 /// <param name="MissingRowIsNotFound">Пустой результат при чтении по ключу возвращается как 404.</param>
+/// <param name="RecordFieldAccess">Общее право полей эффективной схемы записи. Явная колонка с
+/// совпадающим ключом также требует это право.</param>
 public sealed record ModuleTable(
     string Code,
     string Title,
@@ -164,7 +166,8 @@ public sealed record ModuleTable(
     IReadOnlyList<ModuleTableView>? Views = null,
     ModuleTableBreakdown? Breakdown = null,
     IReadOnlyList<ModuleTableShortcut>? Shortcuts = null,
-    bool MissingRowIsNotFound = false)
+    bool MissingRowIsNotFound = false,
+    ModuleTableFieldAccess? RecordFieldAccess = null)
 {
     /// <summary>Полный адрес таблицы: <c>модуль.таблица</c>.</summary>
     public static string Address(string module, string code) => $"{module}.{code}";
@@ -180,6 +183,12 @@ public sealed record ModuleTable(
             problems.Add("не назван параметр доступа (право или код модуля): без него таблица отдавала бы " +
                          "строки всем, кто вошёл");
         if (Isolation == ModuleTableIsolation.Unset) problems.Add("не объявлен вид отбора строк");
+        if (RecordFieldAccess is { } fieldAccess)
+        {
+            if (string.IsNullOrWhiteSpace(RecordType)) problems.Add("для политики полей не указан тип записи");
+            if (string.IsNullOrWhiteSpace(fieldAccess.Requires)) problems.Add("для политики полей не указано право");
+            if (string.IsNullOrWhiteSpace(fieldAccess.Hides)) problems.Add("для политики полей не указана причина недоступности");
+        }
         BoundaryProblems(problems);
         // null у ссылочных полей — тоже негодное объявление, а не NullReferenceException без имени
         // таблицы: модуль может собираться без проверки nullable (ревью PR #1130).
@@ -274,3 +283,6 @@ public sealed record ModuleTable(
     /// </summary>
     public string? StaticBoundary => Boundaries is [{ CountsSites: false } only] ? only.Text : null;
 }
+
+/// <summary>Объявленное право полей схемы и то, что оно закрывает.</summary>
+public sealed record ModuleTableFieldAccess(string Requires, string Hides);
