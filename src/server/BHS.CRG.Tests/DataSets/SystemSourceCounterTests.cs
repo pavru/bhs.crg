@@ -3,6 +3,7 @@ using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Infrastructure.DataSets;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BHS.CRG.Tests.DataSets;
 
@@ -73,7 +74,7 @@ public class SystemSourceCounterTests
     private static (SystemSourceCounter Counter, CountingProvider Provider) Counter()
     {
         var provider = new CountingProvider();
-        return (new SystemSourceCounter(new SystemDataProviderRegistry([provider])), provider);
+        return (new SystemSourceCounter(new SystemDataProviderRegistry([provider]), NullLogger<SystemSourceCounter>.Instance), provider);
     }
 
     private static DataSetFile SystemFile(Guid? scopeId = null) =>
@@ -192,7 +193,7 @@ public class SystemSourceCounterTests
         {
             Declaration = new("id", "core.catalog.read", SystemDataSetIsolation.None, ["Строки таблицы"]),
         };
-        var counter = new SystemSourceCounter(new SystemDataProviderRegistry([provider]));
+        var counter = new SystemSourceCounter(new SystemDataProviderRegistry([provider]), NullLogger<SystemSourceCounter>.Instance);
         var file = SystemFile();
         var source = file.AddSource("Таблица", Table, "[]", 0);
         provider.RowsOf[file.ScopeId!.Value] = 0;
@@ -210,7 +211,7 @@ public class SystemSourceCounterTests
         Assert.Empty(await counter.StateAsync([file], Reader, default));
         Assert.Equal(2, provider.Asked.Count);
 
-        var unavailable = new SystemSourceCounter(new SystemDataProviderRegistry([]));
+        var unavailable = new SystemSourceCounter(new SystemDataProviderRegistry([]), NullLogger<SystemSourceCounter>.Instance);
         Assert.Empty(await unavailable.StateAsync([file], Reader, default));
     }
 

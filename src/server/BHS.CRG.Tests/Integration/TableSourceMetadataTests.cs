@@ -11,6 +11,7 @@ using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -101,6 +102,76 @@ public sealed class TableSourceMetadataTests(InvoiceLineHost host) : InvoiceLine
             .DataSetSources.AsNoTracking().SingleAsync(s => s.Id == direct);
         Assert.Equal(DataSetSource.UnstoredRowCount, unchanged.CachedRowCount);
         Assert.All(Schema(unchanged.CachedSchema).EnumerateArray(), c => Assert.Empty(Samples(c)));
+    }
+
+    [Fact]
+    public async Task Списки_метаданных_продолжают_чтение_при_сбое_табличного_провайдера()
+    {
+        using var admin = (await SignInAsync("Admin")).Client;
+        var provider = new MetadataListProvider();
+        await using var testHost = host.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.AddSingleton<ISystemDataProvider>(provider)));
+        using var reader = testHost.CreateClient();
+        reader.DefaultRequestHeaders.Authorization = admin.DefaultRequestHeaders.Authorization;
+        var file = DataSetFile.CreateSystem("Табличные метаданные", CatalogScope.System, null);
+        const string stored = """[{"name":"Прежняя колонка","sampleValues":[]}]""";
+        var first = file.AddSource("Первый", MetadataListProvider.Failing, stored, DataSetSource.UnstoredRowCount);
+        var second = file.AddSource("Второй", MetadataListProvider.Failing, stored, DataSetSource.UnstoredRowCount);
+        var healthy = file.AddSource("Третий", MetadataListProvider.Healthy, stored, DataSetSource.UnstoredRowCount);
+        using (var scope = testHost.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DataSetFiles.Add(file);
+            await db.SaveChangesAsync();
+        }
+
+        var files = await reader.GetFromJsonAsync<JsonElement>($"{Files}?scope=System");
+        var listed = Assert.Single(files.EnumerateArray(), f => f.GetProperty("id").GetGuid() == file.Id);
+        var sources = await reader.GetFromJsonAsync<JsonElement>($"{Files}/{file.Id}/sources");
+        foreach (var list in new[] { listed.GetProperty("sources"), sources })
+        {
+            var entries = list.EnumerateArray().ToDictionary(e => e.GetProperty("id").GetGuid());
+            AssertNoMetadata(entries[first.Id]);
+            AssertNoMetadata(entries[second.Id]);
+            Assert.Equal(0, entries[healthy.Id].GetProperty("cachedRowCount").GetInt32());
+            Assert.Equal("Действующая колонка", Assert.Single(Schema(entries[healthy.Id]
+                .GetProperty("cachedSchema").GetString()!).EnumerateArray()).GetProperty("name").GetString());
+        }
+
+        var dataset = await McpAsync(reader, "get_dataset", new { datasetId = file.Id });
+        var metadata = dataset.GetProperty("sources").EnumerateArray()
+            .ToDictionary(e => e.GetProperty("id").GetGuid());
+        foreach (var id in new[] { first.Id, second.Id })
+        {
+            AssertUnknown(metadata[id], "rawRowCount");
+            Assert.Empty(metadata[id].GetProperty("columns").EnumerateArray());
+        }
+        Assert.Equal(0, metadata[healthy.Id].GetProperty("rawRowCount").GetInt32());
+        Assert.Equal("Действующая колонка",
+            Assert.Single(metadata[healthy.Id].GetProperty("columns").EnumerateArray()).GetString());
+        Assert.Equal(3, provider.FailedCalls);
+    }
+
+    private sealed class MetadataListProvider : ISystemDataProvider
+    {
+        public const string Failing = "system:table:id.probe-metadata-failing";
+        public const string Healthy = "system:table:id.probe-metadata-healthy";
+        public int FailedCalls { get; private set; }
+        public SystemDataSetDeclaration Declaration { get; } = new(
+            SystemDataSetDeclaration.CoreModule, "core.catalog.read", SystemDataSetIsolation.None, ["Строки пробы"]);
+        public bool Handles(string marker) => marker is Failing or Healthy;
+
+        public Task<IReadOnlyList<DataSetSourceInfo>> GetCandidatesAsync(
+            CatalogScope scope, Guid? scopeId, DataAccess access, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<DataSetSourceInfo>>([]);
+
+        public Task<DataSetParseResult> ProvideAsync(
+            string marker, CatalogScope scope, Guid? scopeId, DataAccess access, CancellationToken ct)
+        {
+            if (marker == Healthy) return Task.FromResult(new DataSetParseResult([new("Действующая колонка", [])], []));
+            FailedCalls++;
+            return Task.FromException<DataSetParseResult>(new TimeoutException());
+        }
     }
 
     [Fact]
