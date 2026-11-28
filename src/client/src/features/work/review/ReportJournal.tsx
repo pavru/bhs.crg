@@ -11,6 +11,8 @@ const titleByKind: Record<string, string> = {
   corrected: 'Отчёт исправлен после закрытия', 'accepted-changed': 'Принятый отчёт изменён',
   'manager-edited': 'Правка строк менеджером', 'same-person': 'Ввёл и принял один человек',
   'notify-none': 'Сотрудника не удалось уведомить',
+  'unlisted-bound': 'Отчёт без стройки привязан',
+  'unlisted-bound-hours-conflict': 'Отчёт без стройки привязан. Проверьте часы',
 };
 
 export function ReportJournal({ id }: { id: string }) {

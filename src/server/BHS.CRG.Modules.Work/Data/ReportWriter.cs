@@ -59,14 +59,14 @@ public sealed class ReportWriter(
     /// <summary>Завести отчёт со строками в контекст модуля (без сохранения).</summary>
     public async Task<Report> CreateAsync(
         Guid reportId, Guid employeeId, ReportHeaderValues header, IReadOnlyList<ReportLineValues> lines, long seq,
-        DateTimeOffset now, CancellationToken ct)
+        DateTimeOffset now, CancellationToken ct, DateTimeOffset? inheritedWindow = null)
     {
         var site = await CheckAsync(header, lines, ct);
         await references.EnsureAsync([],
             [.. ReportReferenceCheck.OfHeader(employeeId, header.ConstructionId), .. LineReferences(lines)], ct);
         await EnsureFreeAsync(reportId, employeeId, header, lines, ct);
 
-        var report = NewReport(reportId, employeeId, header, seq, now, site);
+        var report = NewReport(reportId, employeeId, header, seq, now, site, inheritedWindow);
         await PlaceLinesAsync(report, site, storedSite: site.Id, lines, now, closingId: null, ct);
         db.Add(report);
         return report;
@@ -100,9 +100,10 @@ public sealed class ReportWriter(
     // Шапка — колонки закрытого типа: данных по схеме у неё нет, охране сверять нечего (перепись: Free). Конец окна
     // подачи — по поясу стройки отчёта (ТЗ WORK-52): стройка в другом поясе со старым окном подала бы по чужим суткам.
     private static Report NewReport(
-        Guid id, Guid employeeId, ReportHeaderValues h, long seq, DateTimeOffset now, ModuleConstruction site) =>
+        Guid id, Guid employeeId, ReportHeaderValues h, long seq, DateTimeOffset now, ModuleConstruction site,
+        DateTimeOffset? inheritedWindow) =>
         Report.Create(id, employeeId, h.ConstructionId, h.Date, h.Shift, h.Hours, h.Note, seq, now,
-            SubmissionWindow.EndsAt(site.TimeZoneId, h.Date, h.Shift));
+            inheritedWindow ?? SubmissionWindow.EndsAt(site.TimeZoneId, h.Date, h.Shift));
 
     private static void ChangeHeader(Report report, ReportHeaderValues h, long seq, DateTimeOffset now, ModuleConstruction site) =>
         report.ChangeHeader(h.ConstructionId, h.Date, h.Shift, h.Hours, h.Note, seq, now,

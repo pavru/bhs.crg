@@ -188,6 +188,11 @@ public sealed partial class ReportReads(WorkDbContext db)
             merged.Count > limit);
     }
 
+    internal Task<Dictionary<Guid, uint>> VersionsOfAsync(ReportViewer viewer, Guid[] ids, CancellationToken ct) =>
+        Visible(viewer).AsNoTracking().Where(r => ids.Contains(r.Id))
+            .Select(r => new { r.Id, Version = EF.Property<uint>(r, WorkDbContext.RowVersion) })
+            .ToDictionaryAsync(r => r.Id, r => r.Version, ct);
+
     private IQueryable<ReportChange> VisibleDeletions(ReportViewer viewer)
     {
         var deleted = db.Set<ReportChange>().AsNoTracking().Where(c => c.Kind == ReportChangeKind.Deleted);

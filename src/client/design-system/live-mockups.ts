@@ -167,6 +167,19 @@ export const liveMockups = [
   duplicatePaymentMockup, paymentRequisitesMockup, workEntryMockup, planOffersMockup, planCalendarsMockup,
   planSchedulesMockup, planProgressMockup, workSummaryMockup, workCustomerFieldsMockup, workMaterialsMockup,
   {
+    id: 'mob-05-unlisted-site',
+    title: 'Привязка отчёта без стройки · MOB-05',
+    kind: 'design',
+    entry: 'mob05.html',
+    pages: [
+      { path: 'a', title: 'А · Сравнение в одном окне' },
+      { path: 'b', title: 'Б · Привязка по шагам' },
+      { path: 'c', title: 'В · Выбор в карточке отчёта' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/mob-05-unlisted-site/design.md · Макеты привязки',
+  },
+  {
     id: 'mob-06-offline-entry',
     title: 'Мои отчёты · Полевой ввод MOB-06',
     kind: 'design',

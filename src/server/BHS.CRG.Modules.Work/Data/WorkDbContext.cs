@@ -2,6 +2,7 @@ using System.Globalization;
 using BHS.CRG.Modules.Data;
 using BHS.CRG.Modules.Work.Crew;
 using BHS.CRG.Modules.Work.Devices;
+using BHS.CRG.Modules.Work.Unlisted;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Modules.Work.Data;
@@ -102,6 +103,8 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
 
     internal string VersionOf(DeviceSession session) => TrackedVersion(session, "устройства");
 
+    internal string VersionOf(UnlistedReport report) => TrackedVersion(report, "непривязанного отчёта");
+
     private string TrackedVersion(object entity, string what)
     {
         var entry = Entry(entity);
@@ -173,6 +176,7 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
         ReportVersion.Configure(builder);
         CrewGroupRecord.Configure(builder);
         DeviceModel.Configure(builder);
+        UnlistedModel.Configure(builder);
     }
 
     /// <summary>

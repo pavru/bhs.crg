@@ -13,6 +13,7 @@ using BHS.CRG.Modules.Work.Review;
 using BHS.CRG.Modules.Work.Closing;
 using BHS.CRG.Modules.Work.Submission;
 using BHS.CRG.Modules.Work.Tables;
+using BHS.CRG.Modules.Work.Unlisted;
 using BHS.CRG.Modules.Tables;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Routing;
@@ -72,6 +73,9 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
     /// <see cref="ReadAllMark.In" />, а не именем.</para>
     /// </summary>
     public const string ReportRead = "work.report.read";
+
+    /// <summary>Административное чтение поданных отчётов без стройки, включая смены без общих назначений.</summary>
+    public const string UnlistedRead = "work.unlisted.read";
 
     public const string FactsRead = "work.facts.read";
     public const string DevicesManage = "work.devices.manage";
@@ -152,6 +156,12 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
             PhotoGeolocationNote,
             ["core.constructions.read", "core.employees.read"],
             ReadAllMark.In),
+
+        new(UnlistedRead,
+            "читать все поданные отчёты без стройки",
+            "открывает непривязанный отчёт, даже если на дату смены нет общей стройки с монтажником. " +
+            "Для привязки нужны право приёмки и доступ к целевой стройке.",
+            ["core.employees.read"], ReadAllMark.Out("административная очередь отчётов без стройки")),
 
         new(FactsRead,
             "читать принятые объёмы и выработку по всем стройкам",
@@ -246,6 +256,11 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         services.AddScoped<WorkPlanItemLink>();
         services.AddScoped<ReportReferenceCheck>();
         services.AddScoped<ReportReads>();
+        services.AddScoped<UnlistedAccess>();
+        services.AddScoped<UnlistedDelivery>();
+        services.AddScoped<UnlistedBindingPreview>();
+        services.AddScoped<UnlistedBindingWriter>();
+        services.AddScoped<FieldReportFeed>();
         services.AddScoped<IOwnReportReader, OwnReportReader>();
         services.AddModuleContract<IActualWorks, ActualWorksProvider>(ModuleCode);
         services.AddModuleContract<IWorkProductivity, WorkProductivityProvider>(ModuleCode);
@@ -326,6 +341,7 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         ReportJournalEndpoint.Map(endpoints);
         LaborEndpoints.Map(endpoints);
         ReportReviewEndpoints.Map(endpoints);
+        UnlistedOfficeEndpoints.Map(endpoints);
         ReportCorrection.Map(endpoints);
         ReviewQueue.Map(endpoints);
         ReviewCard.Map(endpoints);
