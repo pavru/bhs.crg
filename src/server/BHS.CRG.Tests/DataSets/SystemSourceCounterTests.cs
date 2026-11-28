@@ -3,6 +3,7 @@ using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Infrastructure.DataSets;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BHS.CRG.Tests.DataSets;
 
@@ -24,6 +25,7 @@ public class SystemSourceCounterTests
 {
     private const string Documents = "system:проба-документы";
     private const string Materials = "system:проба-материалы";
+    private const string Table = "system:table:id.test";
 
     /// <summary>
     /// Поставщик, который записывает каждое обращение. Число строк в ответе своё у каждой области —
@@ -42,11 +44,11 @@ public class SystemSourceCounterTests
         /// <summary>Отдавать строки без единой колонки — так выглядит консолидация, которой нечего показать.</summary>
         public bool NoColumns { get; set; }
 
-        public SystemDataSetDeclaration Declaration { get; } = new(
+        public SystemDataSetDeclaration Declaration { get; init; } = new(
             SystemDataSetDeclaration.CoreModule, "core.catalog.read",
             SystemDataSetIsolation.None, ["Отдаёт записи общих данных"]);
 
-        public bool Handles(string marker) => marker is Documents or Materials;
+        public bool Handles(string marker) => marker is Documents or Materials or Table;
 
         public Task<IReadOnlyList<DataSetSourceInfo>> GetCandidatesAsync(
             CatalogScope scope, Guid? scopeId, DataAccess access, CancellationToken ct)
@@ -72,7 +74,7 @@ public class SystemSourceCounterTests
     private static (SystemSourceCounter Counter, CountingProvider Provider) Counter()
     {
         var provider = new CountingProvider();
-        return (new SystemSourceCounter(new SystemDataProviderRegistry([provider])), provider);
+        return (new SystemSourceCounter(new SystemDataProviderRegistry([provider]), NullLogger<SystemSourceCounter>.Instance), provider);
     }
 
     private static DataSetFile SystemFile(Guid? scopeId = null) =>
@@ -182,6 +184,35 @@ public class SystemSourceCounterTests
 
         Assert.Null(states[source.Id].Schema);
         Assert.Equal(1, states[source.Id].RowCount);
+    }
+
+    [Fact]
+    public async Task Пустая_схема_таблицы_отличается_от_отсутствия_живого_ответа()
+    {
+        var provider = new CountingProvider
+        {
+            Declaration = new("id", "core.catalog.read", SystemDataSetIsolation.None, ["Строки таблицы"]),
+        };
+        var counter = new SystemSourceCounter(new SystemDataProviderRegistry([provider]), NullLogger<SystemSourceCounter>.Instance);
+        var file = SystemFile();
+        var source = file.AddSource("Таблица", Table, "[]", 0);
+        provider.RowsOf[file.ScopeId!.Value] = 0;
+        provider.NoColumns = true;
+
+        var live = await counter.StateAsync([file], Reader, default);
+        Assert.Equal(0, live[source.Id].RowCount);
+        Assert.Equal("[]", live[source.Id].Schema);
+        Assert.Single(provider.Asked);
+
+        Assert.Empty(await counter.StateAsync([file], TestAccess.WithoutModules("core.catalog.read"), default));
+        Assert.Single(provider.Asked);
+
+        provider.Refuses = true;
+        Assert.Empty(await counter.StateAsync([file], Reader, default));
+        Assert.Equal(2, provider.Asked.Count);
+
+        var unavailable = new SystemSourceCounter(new SystemDataProviderRegistry([]), NullLogger<SystemSourceCounter>.Instance);
+        Assert.Empty(await unavailable.StateAsync([file], Reader, default));
     }
 
     /// <summary>

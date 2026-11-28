@@ -292,10 +292,12 @@ public class SystemDataSetDeclarationTests(IntegrationTestFixture fixture) : IAs
 
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var marker = (await db.DataSetSources.AsNoTracking().FirstAsync(x => x.Id == sourceId)).SheetOrPath;
+        var providers = new SystemDataProviderRegistry([new IsolatedProvider(marker)]);
         var isolated = new DataSetBindingService(
             db,
             scope.ServiceProvider.GetRequiredService<IDataSetRowLoader>(),
-            new SystemDataProviderRegistry([new IsolatedProvider(marker)]),
+            providers,
+            new SystemSourceCounter(providers, NullLogger<SystemSourceCounter>.Instance),
             NullLogger<DataSetBindingService>.Instance);
 
         var refusal = await Assert.ThrowsAsync<ConflictException>(() => isolated.CreateBindingAsync(
@@ -303,6 +305,82 @@ public class SystemDataSetDeclarationTests(IntegrationTestFixture fixture) : IAs
 
         Assert.Contains("печатная форма", refusal.Message);
         Assert.Contains("после подписи", refusal.Message);
+    }
+
+    [Fact]
+    public async Task Сбой_чтения_метаданных_не_прерывает_операции_с_привязками()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var document = await SeedDocumentAsync(scope);
+        var provider = new BindingMetadataProvider();
+        var file = DataSetFile.CreateSystem("Табличные источники", CatalogScope.System, null);
+        const string storedSchema = """[{"name":"Колонка","sampleValues":[]}]""";
+        var first = file.AddSource("Первый", BindingMetadataProvider.Failing, storedSchema, DataSetSource.UnstoredRowCount);
+        var second = file.AddSource("Второй", BindingMetadataProvider.Failing, storedSchema, DataSetSource.UnstoredRowCount);
+        var healthy = file.AddSource("Третий", BindingMetadataProvider.Healthy, storedSchema, DataSetSource.UnstoredRowCount);
+        db.DataSetFiles.Add(file);
+        await db.SaveChangesAsync();
+
+        var providers = new SystemDataProviderRegistry([provider]);
+        var service = new DataSetBindingService(db, scope.ServiceProvider.GetRequiredService<IDataSetRowLoader>(),
+            providers, new SystemSourceCounter(providers, NullLogger<SystemSourceCounter>.Instance),
+            NullLogger<DataSetBindingService>.Instance);
+        var created = await service.CreateBindingAsync(new CreateBindingInput(document, first.Id, "Таблица", null),
+            default, TestAccess.All);
+        Assert.NotNull(created?.Source);
+        Assert.Equal("[]", created.Source.CachedSchema);
+        Assert.Null(created.Source.CachedRowCount);
+        var updated = await service.UpdateBindingAsync(created.Id, new UpdateBindingInput("Обновлено", null),
+            default, TestAccess.All);
+        Assert.NotNull(updated?.Source);
+        Assert.Equal("[]", updated.Source.CachedSchema);
+        Assert.Null(updated.Source.CachedRowCount);
+        await service.CreateBindingAsync(new CreateBindingInput(document, second.Id, "Вторая", null), default);
+        await service.CreateBindingAsync(new CreateBindingInput(document, healthy.Id, "Третья", null), default);
+
+        var callsBeforeList = provider.FailedCalls;
+        var bindings = await service.ListBindingsAsync(document, default, TestAccess.All);
+        Assert.Equal(3, bindings.Count);
+        Assert.All(bindings.Where(b => b.SourceId != healthy.Id), b =>
+        {
+            Assert.Equal("[]", b.Source!.CachedSchema);
+            Assert.Null(b.Source.CachedRowCount);
+        });
+        var live = Assert.Single(bindings, b => b.SourceId == healthy.Id).Source!;
+        Assert.Equal(0, live.CachedRowCount);
+        using var schema = JsonDocument.Parse(live.CachedSchema);
+        Assert.Equal("Действующая", schema.RootElement[0].GetProperty("name").GetString());
+        Assert.Equal(callsBeforeList + 1, provider.FailedCalls);
+
+        provider.Failure = new OperationCanceledException();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.UpdateBindingAsync(created.Id, new UpdateBindingInput("Не сохранено", null), default, TestAccess.All));
+        var saved = await db.DataSetBindings.AsNoTracking().SingleAsync(b => b.Id == created.Id);
+        Assert.Equal("Обновлено", saved.TargetFieldKey);
+    }
+
+    private sealed class BindingMetadataProvider : ISystemDataProvider
+    {
+        public const string Failing = "system:table:id.failing-test";
+        public const string Healthy = "system:table:id.healthy-test";
+        public int FailedCalls { get; private set; }
+        public Exception Failure { get; set; } = new TimeoutException();
+        public SystemDataSetDeclaration Declaration { get; } = new(
+            SystemDataSetDeclaration.CoreModule, "core.catalog.read", SystemDataSetIsolation.None, ["Строки таблицы"]);
+        public bool Handles(string marker) => marker is Failing or Healthy;
+
+        public Task<IReadOnlyList<DataSetSourceInfo>> GetCandidatesAsync(
+            CatalogScope scope, Guid? scopeId, DataAccess access, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<DataSetSourceInfo>>([]);
+
+        public Task<DataSetParseResult> ProvideAsync(
+            string marker, CatalogScope scope, Guid? scopeId, DataAccess access, CancellationToken ct)
+        {
+            if (marker == Healthy) return Task.FromResult(new DataSetParseResult([new("Действующая", [])], []));
+            FailedCalls++;
+            return Task.FromException<DataSetParseResult>(Failure);
+        }
     }
 
     [Theory]

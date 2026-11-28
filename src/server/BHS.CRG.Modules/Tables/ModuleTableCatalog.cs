@@ -32,15 +32,19 @@ public sealed class ModuleTableCatalog
         var all = modules.ToList();
         All = [.. all.SelectMany(m => m.Tables.Select(t => new ModuleTableEntry(m.Code, m.Title, t)))];
 
-        // Ключи доступа сборки: коды модулей и права — всех модулей, включая выключенные, и ядра.
-        var keys = all.Select(m => m.Code)
-            .Concat(all.SelectMany(m => m.Permissions).Concat(corePermissions ?? []).Select(p => p.Code))
+        var permissions = all.SelectMany(m => m.Permissions).Concat(corePermissions ?? []).Select(p => p.Code)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Готовый отбор принимает и код модуля. Политика полей требует объявленное право.
+        var keys = all.Select(m => m.Code).Concat(permissions)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var broken = new List<string>();
         foreach (var entry in All)
         {
             broken.AddRange(entry.Table.Problems().Select(p => $"«{entry.Address}»: {p}"));
+            if (entry.Table.RecordFieldAccess is { } fieldAccess && !string.IsNullOrWhiteSpace(fieldAccess.Requires)
+                && !permissions.Contains(fieldAccess.Requires))
+                broken.Add($"«{entry.Address}»: право «{fieldAccess.Requires}» политики полей не объявлено");
 
             // Ключа, которого нет в сборке, нет ни у кого: отбор с опечаткой в коде права не предлагался
             // бы НИКОМУ, и экран читался бы как «наводить нечего» (ревью PR #1240). Проверяется здесь,

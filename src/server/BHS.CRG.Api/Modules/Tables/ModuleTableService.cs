@@ -213,12 +213,14 @@ public sealed partial class ModuleTableService(ModuleTableCatalog catalog, AppDb
 
         // Причина «нет права» ставится ВСЕМ колонкам таблицы, а не только запрошенным: отбирать и
         // сортировать можно и по колонке, которой на экране нет, — и по закрытой нельзя всё равно.
-        var columns = (await ColumnsAsync(table, ct))
-            .Select(c => Closed(table, c.Key, access) is { } closed
+        var (availableColumns, schemaKeys) = await ColumnsAsync(table, ct);
+        var fieldAccess = table.RecordFieldAccess is { } policy && !access.Allows(policy.Requires) ? policy : null;
+        var columns = availableColumns
+            .Select(c => Closed(table, c.Key, access, schemaKeys.Contains(c.Key) ? fieldAccess : null) is { } closed
                 ? c with
                 {
                     Unavailable = TableColumnReasons.NoRight,
-                    Reason = TableColumnReasons.NoRightText(closed.Hides!),
+                    Reason = TableColumnReasons.NoRightText(closed.Hides),
                     Requires = closed.Requires,
                 }
                 : c)
@@ -227,18 +229,20 @@ public sealed partial class ModuleTableService(ModuleTableCatalog catalog, AppDb
     }
 
     /// <summary>Колонки таблицы: системные модуля, затем поля схемы типа, которых среди системных нет.</summary>
-    private async Task<List<TableColumnDto>> ColumnsAsync(ModuleTable table, CancellationToken ct)
+    private async Task<(List<TableColumnDto> Columns, HashSet<string> SchemaKeys)> ColumnsAsync(
+        ModuleTable table, CancellationToken ct)
     {
         var columns = Declared(table);
-        if (table.RecordType is null) return columns;
+        if (table.RecordType is null) return (columns, []);
 
         // Типов немного, а эффективная схема требует цепочки предков — грузим все разом.
         var types = await db.DocumentTypes.AsNoTracking().ToDictionaryAsync(t => t.Id, ct);
         var type = types.Values.FirstOrDefault(t => t.Code == table.RecordType);
-        if (type is null) return columns;
+        if (type is null) return (columns, []);
 
         var system = columns.Select(c => c.Key).ToHashSet(StringComparer.Ordinal);
-        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, types)
+        var schemaFields = DocumentTypeSchemaReader.EffectiveFields(type.Id, types);
+        var fields = schemaFields
             // Расчётное поле в данных не лежит, нескалярное в клетку не ложится.
             .Where(f => !system.Contains(f.Key) && !f.Computed && SchemaFieldKinds.IsScalar(f.Type))
             .ToList();
@@ -258,7 +262,7 @@ public sealed partial class ModuleTableService(ModuleTableCatalog catalog, AppDb
             return new TableColumnDto(
                 f.Key, string.IsNullOrWhiteSpace(f.Title) ? f.Key : f.Title, kind, TableOperators.For(kind), false);
         }));
-        return columns;
+        return (columns, table.RecordFieldAccess is null ? [] : schemaFields.Select(f => f.Key).ToHashSet(StringComparer.Ordinal));
     }
 
     /// <summary>Системные колонки модуля — то, что лежит в его коде, без схемы заказчика.</summary>
@@ -291,14 +295,16 @@ public sealed partial class ModuleTableService(ModuleTableCatalog catalog, AppDb
     }
 
     /// <summary>
-    /// Объявление колонки, закрытой правом, которого у спрашивающего нет; null — колонка открыта. Из
-    /// него берутся и слова причины («суммы»), и код права — тот, по которому его ищет администратор.
+    /// Код недостающего права и слова причины; null — колонка открыта. При совпадении ключей сначала
+    /// применяется политика схемы, затем собственное право явной колонки.
     /// </summary>
-    private static ModuleTableColumn? Closed(ModuleTable table, string key, DataAccess access) =>
-        table.Columns.FirstOrDefault(c => c.Key == key) is { Requires: { } requires, Hides: not null } column
-        && !access.Allows(requires)
-            ? column
-            : null;
+    private static (string Requires, string Hides)? Closed(
+        ModuleTable table, string key, DataAccess access, ModuleTableFieldAccess? deniedField)
+    {
+        if (deniedField is not null) return (deniedField.Requires, deniedField.Hides);
+        return table.Columns.FirstOrDefault(c => c.Key == key) is { Requires: { } requires, Hides: { } hides }
+            && !access.Allows(requires) ? (requires, hides) : null;
+    }
 
     private static IReadOnlyDictionary<string, object?> Only(IReadOnlyDictionary<string, object?> row, ISet<string> open) =>
         row.Where(p => open.Contains(p.Key)).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
