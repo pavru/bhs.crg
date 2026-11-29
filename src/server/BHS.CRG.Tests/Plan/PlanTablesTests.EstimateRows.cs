@@ -22,6 +22,7 @@ public partial class PlanTablesTests
 {
     private const string EstimateAddress = "/api/tables/plan.estimate-rows";
     private const string CustomCost = "ДополнительнаяСумма";
+    private const string EstimateRowName = "НаименованиеСтроки";
     private static readonly string[] ProtectedEstimateColumns = ["СтоимостьЕдиницы", "Итого", CustomCost, "Шифр"];
 
     [Fact]
@@ -43,7 +44,7 @@ public partial class PlanTablesTests
         using var reader = await GrantedSignIn.WithPermissionsAsync(host, PlanModule.EstimateRead);
         var filter = Condition("КлючСметы", "eq", estimate.ToString());
         var before = await ReadAsync(reader.GetAsync($"{EstimateAddress}?filter={filter}"));
-        Assert.Equal("Прежняя строка", Assert.Single(before.GetProperty("rows").EnumerateArray()).GetProperty("Наименование").GetString());
+        Assert.Equal("Прежняя строка", Assert.Single(before.GetProperty("rows").EnumerateArray()).GetProperty(EstimateRowName).GetString());
         var firstRowId = (await DistributionFlow.RowIdsAsync(host, first.Id))[0];
         var version = Version(await ReadAsync(editor.GetAsync($"/api/plan/estimates/{estimate}")));
         await ReadAsync(SendAsync(editor, HttpMethod.Post, $"/api/plan/estimates/{estimate}/current-revision",
@@ -95,7 +96,7 @@ public partial class PlanTablesTests
             var hidden = await ReadAsync(reader.PostAsJsonAsync($"{EstimateAddress}/query",
                 new { filter = filterJson, totals = ProtectedEstimateColumns.Append("Объём") }));
             var restrictedRow = Assert.Single(hidden.GetProperty("rows").EnumerateArray());
-            Assert.Equal("Проверочная строка", restrictedRow.GetProperty("Наименование").GetString());
+            Assert.Equal("Проверочная строка", restrictedRow.GetProperty(EstimateRowName).GetString());
             foreach (var key in ProtectedEstimateColumns)
             {
                 var column = Assert.Single(hidden.GetProperty("columns").EnumerateArray(), c => c.GetProperty("key").GetString() == key);
@@ -126,7 +127,7 @@ public partial class PlanTablesTests
             var narrowMcp = await ReadMcpAsync(reader, "get_rows", sourceId);
             AssertNoEstimateCosts(narrowMcp.GetRawText());
             Assert.Equal("Проверочная строка", Assert.Single(narrowMcp.GetProperty("rows").EnumerateArray())
-                .GetProperty("Наименование").GetString());
+                .GetProperty(EstimateRowName).GetString());
             var fullMcp = await ReadMcpAsync(open, "get_rows", sourceId);
             Assert.Equal("61743", Assert.Single(fullMcp.GetProperty("rows").EnumerateArray()).GetProperty(CustomCost).GetString());
         }
@@ -143,7 +144,7 @@ public partial class PlanTablesTests
         {
             using var response = await client.PostAsJsonAsync($"{EstimateAddress}/export", new
             {
-                filter, columns = ProtectedEstimateColumns.Prepend("Наименование").ToArray(),
+                filter, columns = ProtectedEstimateColumns.Prepend(EstimateRowName).ToArray(),
             });
             response.EnsureSuccessStatusCode();
             using var book = new XSSFWorkbook(await response.Content.ReadAsStreamAsync());
@@ -176,7 +177,7 @@ public partial class PlanTablesTests
         AssertNoEstimateCosts(JsonSerializer.Serialize(metadata));
         var rows = await snapshot.GetRowsAsync(sourceId, 0, 50, restricted, ct: default);
         var safeRow = Assert.Single(rows!.Rows);
-        Assert.Equal("Проверочная строка", safeRow["Наименование"]);
+        Assert.Equal("Проверочная строка", safeRow[EstimateRowName]);
         Assert.All(ProtectedEstimateColumns, key => Assert.False(safeRow.ContainsKey(key)));
         AssertNoEstimateCosts(JsonSerializer.Serialize(rows));
     }

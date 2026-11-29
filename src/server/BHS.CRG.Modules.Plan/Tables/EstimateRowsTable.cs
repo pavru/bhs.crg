@@ -12,7 +12,7 @@ internal sealed class EstimateRowsTable(
     IModulePlanItems planItems, IModuleUnits units) : IModuleTableRows
 {
     private const string Site = "Стройка", EstimateName = "Смета", Revision = "Редакция", Section = "РазделЛСР";
-    private const string Rate = "Шифр", Name = "Наименование", WorkType = "ВидРаботы", Item = "ПозицияПеречня";
+    private const string Rate = "Шифр", Name = "НаименованиеСтроки", WorkType = "ВидРаботы", Item = "ПозицияПеречня";
     private const string Volume = "Объём", Unit = "Единица", Distributed = "Распределено", Match = "Сопоставлено";
     private const string UnitCost = "СтоимостьЕдиницы", Total = "Итого", EstimateKey = "КлючСметы";
     private const string Matched = "Да", NoWorkType = "Нет вида работы", NoPosition = "Нет позиции перечня";
@@ -27,7 +27,7 @@ internal sealed class EstimateRowsTable(
             new(Revision, "Редакция", Number),
             new(Section, "Раздел ЛСР", Text),
             new(Rate, "Шифр", Text),
-            new(Name, "Наименование", Text),
+            new(Name, "Наименование строки", Text),
             new(WorkType, "Вид работы", Text),
             new(Item, "Позиция перечня", Text),
             new(Volume, "Объём", Number),
