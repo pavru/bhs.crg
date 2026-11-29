@@ -19,8 +19,15 @@ namespace BHS.CRG.Modules.Plan.Data;
 /// </summary>
 internal static class EstimateModel
 {
+    internal static string? FieldText(string? data, string key) =>
+        throw new NotSupportedException("Чтение поля JSON сметы выполняется запросом PostgreSQL.");
+
     public static void Configure(ModelBuilder builder)
     {
+        builder.HasDbFunction(() => FieldText(null, ""))
+            .HasName("jsonb_extract_path_text").IsBuiltIn()
+            .HasParameter("data").HasStoreType("jsonb");
+
         var estimate = builder.Entity<Estimate>();
         estimate.ToTable("estimates");
         estimate.HasKey(e => e.Id);

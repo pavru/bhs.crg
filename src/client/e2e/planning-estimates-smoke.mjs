@@ -253,6 +253,23 @@ try {
     for (const name of ['Новая редакция', 'Сопоставить раздел', 'Сопоставить материалы…', 'Сделать действующей'])
       if (await page.getByRole('button', { name }).count()) throw new Error(`у читающего смету есть действие «${name}»`);
   });
+  await check('reader-opens-current-estimate-table-and-exports-without-cost', async () => {
+    const current = (await seededEstimate()).currentRevisionNumber;
+    const tab = page.getByRole('tab', { name: `Ред. ${current} · действующая`, exact: true });
+    await tab.click();
+    await page.getByRole('link', { name: 'Открыть таблицей', exact: true }).click();
+    await page.waitForURL(url => url.pathname === '/tables/plan.estimate-rows/rows');
+    await page.getByRole('cell', { name: ESTIMATE_NAME, exact: true }).first().waitFor();
+    await page.getByText(/нет права на себестоимость сметы/i).first().waitFor();
+    await page.getByRole('button', { name: 'Выгрузить', exact: true }).click();
+    const [response, download] = await Promise.all([
+      page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/tables/plan.estimate-rows/export'),
+      page.waitForEvent('download'),
+      page.getByRole('menuitem', { name: /^В XLSX/ }).click(),
+    ]);
+    if (!response.ok() || !download.suggestedFilename().endsWith('.xlsx'))
+      throw new Error(`Выгрузка строк смет: ${response.status()} ${download.suggestedFilename()}`);
+  });
 
   // ── 5. Инженер ИД смет не видит ──────────────────────────────────────────────────────────────
   await clearSession(page);

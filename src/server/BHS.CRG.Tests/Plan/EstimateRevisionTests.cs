@@ -34,6 +34,28 @@ public class EstimateRevisionTests(PlanOnlyHost host)
         Assert.Equal(first.Id, await EstimateSeed.CurrentRevisionAsync(host, estimate));
     }
 
+    [Fact]
+    public async Task Запросы_плана_не_смешивают_виды_строк_прежние_редакции_и_стройки()
+    {
+        var site = await EstimateSeed.SiteAsync(host);
+        var otherSite = await EstimateSeed.SiteAsync(host);
+        var estimate = await EstimateSeed.EstimateAsync(host, site.Construction);
+        var other = await EstimateSeed.EstimateAsync(host, otherSite.Construction);
+        await EstimateSeed.RevisionAsync(host, estimate, new EstimateRowDraft("Прежняя строка"));
+        var current = await EstimateSeed.RevisionAsync(host, estimate, new EstimateRowDraft("Несопоставленная работа"),
+            new EstimateRowDraft("Материал", Kind: EstimateRowKind.Material));
+        await EstimateSeed.RevisionAsync(host, other, new EstimateRowDraft("Работа другой стройки"));
+        using var editor = await EditorAsync();
+        using var response = await MakeCurrentAsync(editor, estimate, current.Id, await VersionAsync(editor, estimate));
+        response.EnsureSuccessStatusCode();
+
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PlanDbContext>();
+        Assert.Equal("Материал", await PlanRows.CurrentMaterialRows(db, site.Construction).Select(row => row.Name).SingleAsync());
+        Assert.Equal("Несопоставленная работа", await PlanRows.Unmatched(db, site.Construction).Select(row => row.Name).SingleAsync());
+        Assert.Empty(await PlanRows.Current(db, site.Construction).ToListAsync());
+    }
+
     /// <summary>
     /// Смена действующей меняет план стройки и пишется в журнал «редакция 1 → редакция 2» (ТЗ PLAN-5.2).
     /// </summary>

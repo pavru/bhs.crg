@@ -7,6 +7,7 @@ import { costHidden, useEstimate, type Estimate, type EstimateRevision } from '@
 import { Button } from '@/shared/ui/Button';
 import { Chip } from '@/shared/ui/Chip';
 import { CountText } from '@/shared/ui/CountText';
+import { useGuardedNavClick } from '@/shared/ui/NavigationGuard';
 import { SegmentedButton } from '@/shared/ui/SegmentedButton';
 import { StatusText } from '@/shared/ui/StatusText';
 import { TabPanel, Tabs } from '@/shared/ui/Tabs';
@@ -22,6 +23,7 @@ import { openingOf, type RevisionOpening } from './importReport';
 import { MakeCurrentDialog } from './MakeCurrentDialog';
 import { PendingImports } from './PendingImports';
 import { RevisionDistribution } from '../distribution/RevisionDistribution';
+import { estimateRowsTableLink } from '../planTableLinks';
 import { RevisionLines } from './RevisionLines';
 import { useAttachmentsOf } from './useAttachmentsOf';
 import { useEstimateEdit } from './useEstimateEdit';
@@ -198,6 +200,8 @@ function RevisionBand({ estimate, revision }: { estimate: Estimate; revision: Es
   const editable = useEstimateEdit();
   const closed = costHidden(estimate.hidden);
   const current = estimate.revisions.find(r => r.current) ?? null;
+  const guardedClick = useGuardedNavClick();
+  const table = estimateRowsTableLink(estimate.id);
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-sm bg-surface-container px-3 py-2 text-body-medium text-on-surface-variant">
@@ -227,6 +231,9 @@ function RevisionBand({ estimate, revision }: { estimate: Estimate; revision: Es
       {estimate.sectionId === null && <DistributedText counts={revision.distribution} />}
       {/* Итог — только с правом: без него суммы нет вовсе, причину называет колонка стоимости таблицы. */}
       {!closed && revision.cost && <span>итог <span className="font-medium text-on-surface">{formatMoney(revision.cost.total)}</span></span>}
+      {revision.current && <Link className="text-primary hover:underline" to={table} onClick={guardedClick(table)}>
+        Открыть таблицей
+      </Link>}
 
       {editable && !revision.current && (
         <Button variant="tonal" className="ml-auto" onClick={() => setAsked({ id: revision.id, number: revision.number })}>

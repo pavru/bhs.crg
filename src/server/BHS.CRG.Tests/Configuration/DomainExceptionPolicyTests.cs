@@ -46,6 +46,8 @@ public class DomainExceptionPolicyTests
         ["BHS.CRG.Modules.Plan/Import/EstimateRowMatching.cs"] = "сопоставление строк вернуло не столько строк, сколько получило (plan-07): промах реализации IEstimateRowMatcher (plan-08), а не отказ человеку",
         ["BHS.CRG.Modules.Plan/Data/EstimateAttachment.cs"] = "приложение из импорта без сметы (plan-11): EstimateAttach отказывает раньше по EstimateImport.NotAttachable — промах кода принятия, а не отказ человеку",
         ["BHS.CRG.Modules.Plan/Data/EstimateRevision.cs"] = "фиксация редакции без вида или названия производной (plan-06): промах кода КП и графика, который фиксирует, — человек фиксацию не зовёт",
+        ["BHS.CRG.Modules.Plan/Data/EstimateModel.cs"] =
+            "FieldText обозначает SQL-функцию PostgreSQL (Plan-28). Вызов тела в CLR означает ошибку построения запроса.",
         ["BHS.CRG.Modules.Plan/Exchange/PlanProgressContribution.cs"] =
             "свой IPlannedWorks отказал в объёмах после проверки plan.estimate.read (Plan-25): нарушен договор провайдера; штатный отказ читателю возвращается состоянием hidden",
         ["BHS.CRG.Modules.Plan/Schedules/ScheduleFacts.cs"] =

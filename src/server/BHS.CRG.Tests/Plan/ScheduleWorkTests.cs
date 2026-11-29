@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
@@ -121,7 +122,7 @@ public class ScheduleWorkTests(PlanOnlyHost host)
         Assert.Contains("исполнители работ графиков", await occupied.Content.ReadAsStringAsync());
     }
 
-    internal static async Task<Guid> EmployeeAsync(PlanOnlyHost host, string? displayName = null)
+    internal static async Task<Guid> EmployeeAsync(PlanOnlyHost host, string? displayName = null, string? personnelNumber = null)
     {
         var seed = new WorkTypeSeed(host);
         using var scope = host.Services.CreateScope();
@@ -130,6 +131,7 @@ public class ScheduleWorkTests(PlanOnlyHost host)
             await seed.TypeAsync(CoreRecordTypes.PersonCode, "Лицо");
         var type = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Employee)))!;
         var name = displayName ?? $"Исполнитель {Guid.NewGuid():N}";
-        return (await seed.RecordAsync(type.Id, name)).Id;
+        var data = personnelNumber is null ? "{}" : JsonSerializer.Serialize(new { ТабельныйНомер = personnelNumber });
+        return (await seed.RecordAsync(type.Id, name, data)).Id;
     }
 }
