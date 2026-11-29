@@ -17,6 +17,9 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class FieldDeviceSessionTests
 {
+    private const string RestoreTarget = "instance_target";
+    private const string LateWorkTarget = "instance_late_work";
+
     [Fact]
     public async Task InstanceIdentity_import_while_work_is_disabled_cannot_activate_grants_on_later_start()
     {
@@ -31,6 +34,7 @@ public sealed partial class FieldDeviceSessionTests
         var source = sourceScope.ServiceProvider.GetRequiredService<BackupService>();
         await using var full = (await source.ExportAsync(BackupScope.Full)).ZipStream;
 
+        await using var targetClaim = new RestoreTargetClaim(LateWorkTarget);
         InstanceIdentityState forked;
         await using (var disabled = new InstanceIdentityWorkOffTargetHost())
         {
@@ -93,6 +97,7 @@ public sealed partial class FieldDeviceSessionTests
             manifest["OmittedModules"] = new JsonArray(JsonValue.Create("costs"));
         });
 
+        await using var targetClaim = new RestoreTargetClaim(RestoreTarget);
         await using var target = new InstanceIdentityWorkTargetHost();
         await target.InitializeAsync();
         var targetWorld = new AssignmentWorld(target);
@@ -259,19 +264,27 @@ public sealed partial class FieldDeviceSessionTests
 
     private sealed class InstanceIdentityWorkTargetHost : AssignmentHost
     {
-        protected override string DatabaseSuffix => "instance_target";
+        protected override string DatabaseSuffix => RestoreTarget;
+        protected override bool UseConnectionPooling => false;
         protected override IReadOnlyList<string> SchemasDroppedBeforeStart => ["work", "public"];
     }
 
     private sealed class InstanceIdentityWorkOffTargetHost : ModuleOnlyHost
     {
         protected override string ModuleCode => "id";
-        protected override string DatabaseSuffix => "instance_late_work";
+        protected override string DatabaseSuffix => LateWorkTarget;
+        protected override bool UseConnectionPooling => false;
         protected override IReadOnlyList<string> SchemasDroppedBeforeStart => ["work", "public"];
     }
 
     private sealed class InstanceIdentityReenabledTargetHost : AssignmentHost
     {
-        protected override string DatabaseSuffix => "instance_late_work";
+        protected override string DatabaseSuffix => LateWorkTarget;
+        protected override bool UseConnectionPooling => false;
+    }
+
+    private sealed class RestoreTargetClaim(string suffix) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => TestRunDatabase.ReleaseClaimAsync(TestDatabases.ConnectionString(suffix));
     }
 }
