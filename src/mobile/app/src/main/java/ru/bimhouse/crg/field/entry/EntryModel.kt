@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import ru.bimhouse.crg.field.join.FieldBinding
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -56,6 +57,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         private set
 
     private var store: OfflineReportStore? = null
+    private var realBinding = false
     private val writes = Mutex()
     val current: LocalReport? get() = reports.find { it.report.id == selected }
     fun night(now: Instant): LocalReport? = reports.firstOrNull {
@@ -68,16 +70,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     init {
         viewModelScope.launch {
             try {
-                val profile = EntryBootstrap.load(application)
-                if (profile != null) {
-                    val opened = OfflineReportStore.open(application, profile.owner)
-                    store = opened
-                    refresh(opened)
-                    reports.firstOrNull()?.let {
-                        selected = it.report.id
-                        hoursText = it.report.hours.orEmpty()
-                    }
-                    session = profile
+                writes.withLock {
+                    if (!realBinding) changeProfile(EntryBootstrap.load(application))
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -87,6 +81,53 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
                 loading = false
             }
         }
+    }
+
+    suspend fun applyBinding(binding: FieldBinding?) {
+        writes.withLock {
+            if (binding == null && !realBinding) return
+            realBinding = binding != null
+            val profile = binding?.let {
+                FieldSession(
+                    checkNotNull(it.reportOwner), it.organizationName, "",
+                    ZoneId.of(checkNotNull(it.companyZoneId)), emptyList(), emptyList(), emptyList(),
+                )
+            }
+            if (profile == session) return
+            try {
+                changeProfile(profile)
+                message = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                changeProfile(null)
+                message = "Не удалось открыть отчёты этой компании на телефоне."
+            }
+        }
+    }
+
+    private suspend fun changeProfile(profile: FieldSession?) {
+        val opened = profile?.let { OfflineReportStore.open(getApplication(), it.owner) }
+        val saved: List<LocalReport>
+        val queue: Set<String>
+        try {
+            saved = opened?.reports().orEmpty()
+            queue = opened?.pendingActions()?.mapTo(mutableSetOf()) { it.reportId }.orEmpty()
+        } catch (error: Exception) {
+            opened?.close()
+            throw error
+        }
+        store?.close()
+        store = opened
+        reports = saved
+        pendingIds = queue
+        selected = saved.firstOrNull()?.report?.id
+        hoursText = saved.firstOrNull()?.report?.hours.orEmpty()
+        showReport = false
+        page = EntryPage.REPORTS
+        editor = null
+        creating = false
+        session = profile
     }
 
     fun openNight() {
@@ -238,6 +279,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             writes.withLock {
                 try {
+                    if (store !== openStore) return@withLock
                     if (!quiet) message = null
                     openStore.block()
                     refresh(openStore)

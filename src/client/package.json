@@ -11,7 +11,7 @@
     "ui:catalog:browser": "node design-system/browser-check.mjs",
     "ui:mockups:browser": "node design-system/mockup-browser-check.mjs",
     "build": "tsc -b && npm run build:bundle",
-    "build:bundle": "vite build",
+    "build:bundle": "vite build && vite build --config vite.field.config.ts",
     "lint": "eslint .",
     "lint:ratchet": "node scripts/lint-ratchet.mjs",
     "lint:ratchet:update": "node scripts/lint-ratchet.mjs --update",

@@ -1,6 +1,6 @@
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { Plugin } from 'vite';
+import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
 
 /**
  * Помощники сборки, которым нужен Node: файлы pdf.js рядом с библиотекой и политика содержимого
@@ -116,4 +116,15 @@ export function deliveryCspOnPreview(): Plugin {
       });
     },
   };
+}
+
+/** Повторяет точный публичный маршрут поставки в dev и preview. */
+export function fieldJoinPath(): Plugin {
+  const install = (server: ViteDevServer | PreviewServer) => {
+    server.middlewares.use((req, _res, next) => {
+      if (req.url?.split('?')[0] === '/m/join') req.url = '/m/join.html';
+      next();
+    });
+  };
+  return { name: 'bhs-field-join-path', configureServer: install, configurePreviewServer: install };
 }

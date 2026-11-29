@@ -180,6 +180,19 @@ export const liveMockups = [
     reference: 'openspec/changes/mob-05-unlisted-site/design.md · Макеты привязки',
   },
   {
+    id: 'mob-07-android-join',
+    title: 'Подключение Android · MOB-07',
+    kind: 'design',
+    entry: 'mob07.html',
+    pages: [
+      { path: 'a', title: 'А · Подключение по шагам' },
+      { path: 'b', title: 'Б · Ручной ввод сразу' },
+      { path: 'c', title: 'В · Сначала профиль' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/mob-07-android-join/design.md',
+  },
+  {
     id: 'mob-06-offline-entry',
     title: 'Мои отчёты · Полевой ввод MOB-06',
     kind: 'design',

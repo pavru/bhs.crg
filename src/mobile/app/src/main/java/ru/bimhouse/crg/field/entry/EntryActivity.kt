@@ -1,5 +1,9 @@
 package ru.bimhouse.crg.field.entry
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -7,31 +11,91 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
+import ru.bimhouse.crg.field.join.JoinModel
+import ru.bimhouse.crg.field.join.JoinScreen
 
 class EntryActivity : ComponentActivity() {
     private val model: EntryModel by viewModels()
+    private val join: JoinModel by viewModels()
+    private val scanner = registerForActivityResult(ScanContract()) { result ->
+        result.contents?.let(join::invitationReceived)
+    }
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) launchScanner()
+        else join.openManual("Камера недоступна. Используйте данные из приглашения.")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val connection = observeConnection(connectivity)
+        if (savedInstanceState == null) receiveInvitation(intent)
         setContent {
             val online by connection.collectAsState(initial = false)
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) nightColors else dayColors) {
-                FieldEntry(model, online)
+                val binding = join.binding
+                val ready = binding?.takeIf { it.companyZoneId != null && it.reportOwner != null }
+                val owner = model.session?.owner
+                LaunchedEffect(ready) { model.applyBinding(ready) }
+                LaunchedEffect(join.changeRequested, owner, ready) {
+                    if (join.changeRequested && ready != null && owner == ready.reportOwner) {
+                        model.navigate(EntryPage.PROFILE)
+                        join.profileOpened()
+                    }
+                }
+                when {
+                    ready != null && owner == ready.reportOwner -> FieldEntry(model, online, join, ready)
+                    join.requested || binding != null || (owner == null && !model.loading) ->
+                        JoinScreen(join, ::scanInvitation, model.message.takeIf { binding != null })
+                    else -> FieldEntry(model, online, join, null)
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveInvitation(intent)
+    }
+
+    private fun receiveInvitation(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let(join::invitationReceived)
+    }
+
+    private fun scanInvitation() {
+        val hasCamera = packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) &&
+            runCatching { getSystemService(CameraManager::class.java)?.cameraIdList?.isNotEmpty() == true }
+                .getOrDefault(false)
+        when {
+            !hasCamera ->
+                join.openManual("Камера недоступна. Используйте данные из приглашения.")
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> launchScanner()
+            else -> cameraPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun launchScanner() {
+        scanner.launch(ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Наведите камеру на QR приглашения")
+            setBeepEnabled(false)
+            setOrientationLocked(false)
+        })
     }
 }
 
