@@ -26,6 +26,7 @@ public sealed partial class FieldDeviceSessionTests(AssignmentHost host)
     {
         var (employee, manager, directory) = await SetupAsync();
         using var office = manager;
+        var project = await _world.SiteAsync("Стройка после отделения");
         var (_, systemManager) = await _world.UserAsync("Администратор экземпляра", CorePermissions.SystemManage);
         using var admin = systemManager;
         using var phone = host.CreateClient();
@@ -47,15 +48,16 @@ public sealed partial class FieldDeviceSessionTests(AssignmentHost host)
         var current = await CredentialsAsync(rotated);
         var unused = await InviteAsync(office, employee);
 
+        using var scope = host.Services.CreateScope();
+        var audit = scope.ServiceProvider.GetRequiredService<IActivityLog>();
+        var previousEvent = await audit.LastAsync(ActivityActions.InstanceForked);
         using var forbidden = await ForkAsync(office, before.Version);
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         using var missing = await ForkAsync(admin, null);
         Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
         using var stale = await ForkAsync(admin, before.Version - 1);
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
-        using var scope = host.Services.CreateScope();
-        var audit = scope.ServiceProvider.GetRequiredService<IActivityLog>();
-        var previousEvent = await audit.LastAsync(ActivityActions.InstanceForked);
+        Assert.Equal(previousEvent?.Id, (await audit.LastAsync(ActivityActions.InstanceForked))?.Id);
         Assert.Equal(before, await admin.GetFromJsonAsync<InstanceIdentityState>("/api/settings/instance-identity"));
 
         var raceCode = await InviteAsync(office, employee);
@@ -75,6 +77,7 @@ public sealed partial class FieldDeviceSessionTests(AssignmentHost host)
         Assert.Equal("Администратор экземпляра", latest.ActorName);
         Assert.Equal(before.InstanceId.ToString(), latest.Before);
         Assert.Equal(after.InstanceId.ToString(), latest.After);
+        Assert.True(await scope.ServiceProvider.GetRequiredService<AppDbContext>().Constructions.AnyAsync(row => row.Id == project));
 
         using var concurrentJoin = await racingJoin;
         using var concurrentRefresh = await racingRefresh;

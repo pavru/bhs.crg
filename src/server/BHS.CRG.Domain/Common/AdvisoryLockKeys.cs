@@ -48,4 +48,7 @@ public static class AdvisoryLockKeys
     /// лежит в JSON), и два одновременных нажатия «Создать» завели бы два «в лотке» одного вида.
     /// </summary>
     public const long WorkVariantName = 1966_2026;
+
+    /// <summary>Миграции, сидинг и инициализация составляют один стартовый участок на базе.</summary>
+    public const long DatabaseStartup = 38_311_2026;
 }

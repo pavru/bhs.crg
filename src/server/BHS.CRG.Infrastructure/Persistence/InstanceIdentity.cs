@@ -1,5 +1,4 @@
 using BHS.CRG.Application.Activity;
-using BHS.CRG.Domain.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -51,29 +50,29 @@ public sealed class InstanceIdentityStore(AppDbContext db, IActivityLog activity
         return result;
     }
 
-    internal async Task<InstanceIdentity> LockAsync(long version, CancellationToken ct)
+    internal async Task<InstanceIdentityState> LockAsync(long version, CancellationToken ct)
     {
         var rows = await db.Set<InstanceIdentity>().FromSqlRaw("""
             SELECT * FROM public.instance_identity WHERE "Id" = 1 FOR UPDATE
-            """).ToListAsync(ct);
+            """).AsNoTracking().ToListAsync(ct);
         var current = rows.Single();
         if (current.Version != version)
             throw new ConflictException("Идентичность экземпляра уже изменилась. Прочитайте её актуальную версию.");
-        return current;
+        return new(current.InstanceId, current.Version);
     }
 
     internal async Task<InstanceIdentityState> ChangeAsync(
-        InstanceIdentity current, Guid next, ActivityAction action, CancellationToken ct)
+        InstanceIdentityState current, Guid next, ActivityAction action, CancellationToken ct)
     {
-        if (current.InstanceId != next)
-        {
-            var previous = current.InstanceId;
-            current.InstanceId = next;
-            current.Version++;
-            await activity.RecordAsync(action, targetLabel: "Идентичность экземпляра",
-                before: previous.ToString(), after: next.ToString(), ct: ct);
-        }
-
-        return new(current.InstanceId, current.Version);
+        if (current.InstanceId == next) return current;
+        var version = current.Version + 1;
+        var updated = await db.Set<InstanceIdentity>().Where(row => row.Id == 1 && row.Version == current.Version)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.InstanceId, next)
+                .SetProperty(row => row.Version, version), ct);
+        if (updated != 1)
+            throw new ConflictException("Идентичность экземпляра уже изменилась. Прочитайте её актуальную версию.");
+        await activity.RecordAsync(action, targetLabel: "Идентичность экземпляра",
+            before: current.InstanceId.ToString(), after: next.ToString(), ct: ct);
+        return new(next, version);
     }
 }

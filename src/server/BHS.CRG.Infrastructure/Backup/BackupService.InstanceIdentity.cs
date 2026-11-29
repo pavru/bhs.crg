@@ -16,6 +16,9 @@ public partial class BackupService
             throw new ConflictException("В полной копии нет действительного UUID источника.");
         if (manifest.SchemaVersion != CurrentSchemaVersion)
             throw new ConflictException("Для продолжения экземпляра требуется совместимая полная копия.");
+        if (manifest.OmittedModules is { Length: > 0 } omitted)
+            throw new ConflictException(
+                $"В копию не вошли данные выключенных модулей: {string.Join(", ", omitted)}. Включите их на источнике и снимите копию снова.");
         if (manifest is not
             {
                 Constructions: not null, Sections: not null, DocumentSets: not null, Documents: not null,
@@ -31,10 +34,12 @@ public partial class BackupService
 
         if (source != current.InstanceId)
         {
+            if (await periods.HasHistoryForContinuationAsync(ct))
+                throw new ConflictException("Продолжить другой экземпляр можно только на чистом назначении.");
             await db.Database.ExecuteSqlRawAsync("""
                 LOCK TABLE constructions, sections, document_sets, document_set_plans, work_plan_items,
                     document_facets, generated_files, domain_objects, dataset_files, dataset_sources,
-                    dataset_bindings, reconciliations, quality_documents, material_quality_links, period_closures
+                    dataset_bindings, reconciliations, quality_documents, material_quality_links
                     IN SHARE ROW EXCLUSIVE MODE
                 """, ct);
             var occupied = await db.Database.SqlQueryRaw<bool>("""
@@ -49,8 +54,7 @@ public partial class BackupService
                      OR EXISTS (SELECT 1 FROM reconciliations)
                      OR EXISTS (SELECT 1 FROM material_quality_links)
                      OR EXISTS (SELECT 1 FROM domain_objects WHERE "ScopeLevel" <> 'System')
-                     OR EXISTS (SELECT 1 FROM quality_documents WHERE "Scope" <> 'System')
-                     OR EXISTS (SELECT 1 FROM period_closures)) AS "Value"
+                     OR EXISTS (SELECT 1 FROM quality_documents WHERE "Scope" <> 'System')) AS "Value"
                 """).SingleAsync(ct);
             if (occupied || await HasModuleDataAsync(ct))
                 throw new ConflictException("Продолжить другой экземпляр можно только на чистом назначении.");

@@ -45,7 +45,8 @@ public sealed partial class ModuleSchemaBackup(ModuleRegistry registry, IService
         [.. WithSchema().Select(m => new BackupModuleName(m.Module.Code, m.Module.Title))];
 
     public async Task<BackupModuleSchema[]> ReadAsync(
-        DbTransaction transaction, List<string> warnings, CancellationToken ct)
+        DbTransaction transaction, List<string> warnings, CancellationToken ct,
+        ICollection<string>? omittedModules = null)
     {
         var sections = new List<BackupModuleSchema>();
 
@@ -78,11 +79,12 @@ public sealed partial class ModuleSchemaBackup(ModuleRegistry registry, IService
             if (module.Schema is not { } schema) continue;
 
             var live = await NonEmptyTablesAsync(transaction, schema.Name, ct);
-            if (live.Count > 0)
-                warnings.Add(
-                    $"Модуль «{module.Code}» выключен, а в его схеме «{schema.Name}» есть данные " +
-                    $"({string.Join(", ", live)}). В копию они НЕ вошли: копия снимает схемы только " +
-                    "включённых модулей. Чтобы копия была полной, включите модуль и снимите её снова.");
+            if (live.Count == 0) continue;
+            omittedModules?.Add(module.Code);
+            warnings.Add(
+                $"Модуль «{module.Code}» выключен, а в его схеме «{schema.Name}» есть данные " +
+                $"({string.Join(", ", live)}). В копию они НЕ вошли: копия снимает схемы только " +
+                "включённых модулей. Чтобы копия была полной, включите модуль и снимите её снова.");
         }
 
         return [.. sections];

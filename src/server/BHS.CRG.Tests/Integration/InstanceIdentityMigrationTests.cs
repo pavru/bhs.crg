@@ -49,8 +49,42 @@ public sealed class InstanceIdentityMigrationTests : IAsyncLifetime
         Assert.Equal(state, await store3.ReadAsync(default));
     }
 
-    private static AppDbContext OpenContext() => new(new DbContextOptionsBuilder<AppDbContext>()
-        .UseNpgsql(new NpgsqlConnectionStringBuilder(TestDatabases.ConnectionString(Suffix)) { Pooling = false }
+    [Fact]
+    public async Task Startup_lock_serializes_one_database_and_releases_after_an_error()
+    {
+        const string otherSuffix = "instance_start_other";
+        var other = TestDatabases.Name(otherSuffix);
+        await AdminAsync($"DROP DATABASE IF EXISTS {TestDatabases.Quote(other)} WITH (FORCE)");
+        await AdminAsync($"CREATE DATABASE {TestDatabases.Quote(other)}");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await using var first = OpenContext();
+            await using var second = OpenContext();
+            await using var independent = OpenContext(otherSuffix);
+            Task<NpgsqlConnection>? waiting = null;
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                await using var held = await DatabaseStartupLock.AcquireAsync(first, timeout.Token);
+                Assert.False(new NpgsqlConnectionStringBuilder(held.ConnectionString).Pooling);
+                waiting = DatabaseStartupLock.AcquireAsync(second, timeout.Token);
+                await using var separate = await DatabaseStartupLock.AcquireAsync(independent, timeout.Token);
+                Assert.False(waiting.IsCompleted);
+                await DatabaseStartupLock.VerifyAsync(separate, timeout.Token);
+                throw new InvalidOperationException("Ошибка держателя");
+            });
+
+            await using var next = await waiting!;
+            await DatabaseStartupLock.VerifyAsync(next, timeout.Token);
+        }
+        finally
+        {
+            await AdminAsync($"DROP DATABASE {TestDatabases.Quote(other)} WITH (FORCE)");
+        }
+    }
+
+    private static AppDbContext OpenContext(string suffix = Suffix) => new(new DbContextOptionsBuilder<AppDbContext>()
+        .UseNpgsql(new NpgsqlConnectionStringBuilder(TestDatabases.ConnectionString(suffix)) { Pooling = false }
             .ConnectionString).Options);
 
     private static Task DropAsync() => AdminAsync($"DROP DATABASE IF EXISTS {TestDatabases.Quote(Name)} WITH (FORCE)");

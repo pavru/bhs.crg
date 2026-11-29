@@ -4,10 +4,12 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Activity;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Tests.Support;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -15,6 +17,45 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class FieldDeviceSessionTests
 {
+    [Fact]
+    public async Task InstanceIdentity_import_while_work_is_disabled_cannot_activate_grants_on_later_start()
+    {
+        var (employee, manager, _) = await SetupAsync();
+        using var office = manager;
+        using var phone = host.CreateClient();
+        var pending = await InviteAsync(office, employee);
+        var initial = await ConnectAsync(office, phone, employee);
+        using var rotation = await RefreshAsync(phone, initial.RefreshToken);
+        var current = await CredentialsAsync(rotation);
+        using var sourceScope = host.Services.CreateScope();
+        var source = sourceScope.ServiceProvider.GetRequiredService<BackupService>();
+        await using var full = (await source.ExportAsync(BackupScope.Full)).ZipStream;
+
+        InstanceIdentityState forked;
+        await using (var disabled = new InstanceIdentityWorkOffTargetHost())
+        {
+            await disabled.InitializeAsync();
+            using var admin = await GrantedSignIn.WithPermissionsAsync(disabled, CorePermissions.SystemManage);
+            using var scope = disabled.Services.CreateScope();
+            var store = scope.ServiceProvider.GetRequiredService<BackupFileStore>();
+            var before = (await admin.GetFromJsonAsync<InstanceIdentityState>("/api/settings/instance-identity"))!;
+            var import = await RestoreArchiveAsync(admin, store, full);
+            Assert.True(import.Success, string.Join('\n', import.Warnings));
+            Assert.Contains(import.Warnings, warning => warning.Contains("«work»", StringComparison.Ordinal));
+            Assert.Equal(before, await admin.GetFromJsonAsync<InstanceIdentityState>("/api/settings/instance-identity"));
+            using var response = await ForkAsync(admin, before.Version);
+            response.EnsureSuccessStatusCode();
+            forked = (await response.Content.ReadFromJsonAsync<InstanceIdentityState>())!;
+        }
+
+        await using var reenabled = new InstanceIdentityReenabledTargetHost();
+        await reenabled.InitializeAsync();
+        using var target = reenabled.CreateClient();
+        var info = await target.GetFromJsonAsync<JsonElement>("/api/field/info");
+        Assert.Equal(forked.InstanceId, info.GetProperty("instanceId").GetGuid());
+        await AssertForeignCredentialsAsync(target, pending, initial, current);
+    }
+
     [Fact]
     public async Task InstanceIdentity_full_archive_import_and_continuation_keep_distinct_provenance()
     {
@@ -46,20 +87,28 @@ public sealed partial class FieldDeviceSessionTests
             var sessions = work!["Tables"]!.AsArray().Single(node => node!["Table"]!.GetValue<string>() == "device_sessions");
             sessions!["Rows"]![0]!["InvitationId"] = Guid.NewGuid();
         });
+        full.Position = 0;
+        await using var incomplete = await RewriteFullAsync(full, manifest =>
+        {
+            manifest["OmittedModules"] = new JsonArray(JsonValue.Create("costs"));
+        });
 
         await using var target = new InstanceIdentityWorkTargetHost();
         await target.InitializeAsync();
         var targetWorld = new AssignmentWorld(target);
         await targetWorld.ResetAsync();
         using var targetPhone = target.CreateClient();
+        targetPhone.BaseAddress = new Uri("https://moved.example.test");
         using var targetScope = target.Services.CreateScope();
         var importing = targetScope.ServiceProvider.GetRequiredService<BackupService>();
         var identity = targetScope.ServiceProvider.GetRequiredService<InstanceIdentityStore>();
+        var journal = targetScope.ServiceProvider.GetRequiredService<IActivityLog>();
         var before = await identity.ReadAsync(default);
         Assert.NotEqual(initial.InstanceId, before.InstanceId);
 
         var (_, systemManager) = await targetWorld.UserAsync("Администратор резервных копий", CorePermissions.SystemManage);
         using var admin = systemManager;
+        using var restricted = await GrantedSignIn.WithPermissionsAsync(target, CorePermissions.EmployeesRead);
         var fileStore = targetScope.ServiceProvider.GetRequiredService<BackupFileStore>();
         full.Position = 0;
         var copied = await fileStore.AcceptUploadAsync(full, "mob071-full.zip", default);
@@ -71,6 +120,8 @@ public sealed partial class FieldDeviceSessionTests
             Assert.Equal(HttpStatusCode.Conflict, staleVersion.StatusCode);
             using var blocked = await RequestRestoreAsync(targetPhone, copied.FileName, before.Version);
             Assert.Equal(HttpStatusCode.Unauthorized, blocked.StatusCode);
+            using var denied = await RequestRestoreAsync(restricted, copied.FileName, before.Version);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         }
         finally
         {
@@ -81,20 +132,31 @@ public sealed partial class FieldDeviceSessionTests
             () => importing.ImportAsync(config, continueAtVersion: before.Version));
         await Assert.ThrowsAsync<ConflictException>(
             () => importing.ImportAsync(old, continueAtVersion: before.Version));
+        await Assert.ThrowsAsync<ConflictException>(
+            () => importing.ImportAsync(incomplete, continueAtVersion: before.Version));
         Assert.Equal(before, await identity.ReadAsync(default));
         var refused = await importing.ImportAsync(corrupted, continueAtVersion: before.Version);
         Assert.False(refused.Success);
         Assert.Equal(before, await identity.ReadAsync(default));
+        Assert.Null(await journal.LastAsync(ActivityActions.InstanceContinued));
         Assert.False(await targetScope.ServiceProvider.GetRequiredService<AppDbContext>().Constructions.AnyAsync());
+
+        config.Position = 0;
+        var configuration = await RestoreArchiveAsync(admin, fileStore, config);
+        Assert.True(configuration.Success, string.Join('\n', configuration.Warnings));
+        Assert.Equal(before, await identity.ReadAsync(default));
 
         old.Position = 0;
         var oldReport = await RestoreArchiveAsync(admin, fileStore, old);
         Assert.True(oldReport.Success, string.Join('\n', oldReport.Warnings));
         Assert.Contains(oldReport.Warnings, warning => warning.Contains("UUID источника", StringComparison.Ordinal));
         await AssertForeignCredentialsAsync(targetPhone, pending, initial, current);
+        var localProject = await targetWorld.SiteAsync("Стройка назначения");
         full.Position = 0;
         var ordinary = await importing.ImportAsync(full);
         Assert.True(ordinary.Success, string.Join('\n', ordinary.Warnings));
+        Assert.True(await targetScope.ServiceProvider.GetRequiredService<AppDbContext>()
+            .Constructions.AnyAsync(row => row.Id == localProject));
         Assert.Equal(before, await identity.ReadAsync(default));
         await AssertForeignCredentialsAsync(targetPhone, pending, initial, current);
         full.Position = 0;
@@ -108,12 +170,19 @@ public sealed partial class FieldDeviceSessionTests
         Assert.True(continued.Success, string.Join('\n', continued.Warnings));
         var after = await identity.ReadAsync(default);
         Assert.Equal(new InstanceIdentityState(initial.InstanceId, before.Version + 1), after);
+        var continuation = (await journal.LastAsync(ActivityActions.InstanceContinued))!;
+        Assert.Equal("Администратор резервных копий", continuation.ActorName);
+        Assert.Equal(before.InstanceId.ToString(), continuation.Before);
+        Assert.Equal(after.InstanceId.ToString(), continuation.After);
         full.Position = 0;
         var repeated = await importing.ImportAsync(full, continueAtVersion: after.Version);
         Assert.True(repeated.Success, string.Join('\n', repeated.Warnings));
         Assert.Equal(after, await identity.ReadAsync(default));
+        Assert.Equal(continuation.Id, (await journal.LastAsync(ActivityActions.InstanceContinued))!.Id);
         using var joined = await JoinAsync(targetPhone, pending);
         Assert.Equal(after.InstanceId, (await CredentialsAsync(joined)).InstanceId);
+        using var replay = await RefreshAsync(targetPhone, initial.RefreshToken);
+        Assert.Equal(current, await CredentialsAsync(replay));
         using var refreshed = await RefreshAsync(targetPhone, current.RefreshToken);
         Assert.Equal(after.InstanceId, (await CredentialsAsync(refreshed)).InstanceId);
         using var stillSource = await RefreshAsync(phone, current.RefreshToken);
@@ -158,6 +227,10 @@ public sealed partial class FieldDeviceSessionTests
         using var active = await RefreshAsync(phone, current.RefreshToken);
         await ReasonAsync(previous, HttpStatusCode.Unauthorized, "invalid-session");
         await ReasonAsync(active, HttpStatusCode.Unauthorized, "invalid-session");
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/field/v1/reports");
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", current.AccessToken);
+        using var access = await phone.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Unauthorized, access.StatusCode);
     }
 
     private static async Task<Stream> RewriteFullAsync(Stream source, Action<JsonObject> change)
@@ -188,5 +261,17 @@ public sealed partial class FieldDeviceSessionTests
     {
         protected override string DatabaseSuffix => "instance_target";
         protected override IReadOnlyList<string> SchemasDroppedBeforeStart => ["work", "public"];
+    }
+
+    private sealed class InstanceIdentityWorkOffTargetHost : ModuleOnlyHost
+    {
+        protected override string ModuleCode => "id";
+        protected override string DatabaseSuffix => "instance_late_work";
+        protected override IReadOnlyList<string> SchemasDroppedBeforeStart => ["work", "public"];
+    }
+
+    private sealed class InstanceIdentityReenabledTargetHost : AssignmentHost
+    {
+        protected override string DatabaseSuffix => "instance_late_work";
     }
 }

@@ -181,6 +181,12 @@ public sealed class PeriodClosureService(
     public async Task<IReadOnlyList<PeriodClosure>> ExportAsync(CancellationToken ct = default) =>
         await db.PeriodClosures.AsNoTracking().OrderBy(r => r.EventOrder).ToListAsync(ct);
 
+    public async Task<bool> HasHistoryForContinuationAsync(CancellationToken ct)
+    {
+        await LockOutWritersAsync(ct);
+        return await db.PeriodClosures.AnyAsync(ct);
+    }
+
     public async Task<int> ImportAsync(IReadOnlyList<PeriodClosure> records, CancellationToken ct = default)
     {
         if (records.Count == 0) return 0;

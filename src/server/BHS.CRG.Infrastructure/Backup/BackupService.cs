@@ -424,7 +424,12 @@ public partial class BackupService(AppDbContext db, IBlobStorage blob, ILogger<B
     {
         var manifest = await ReadManifestAsync(scope, warnings, ct);
         if (scope != BackupScope.Full) return manifest;
-        var data = await modules.ReadAsync(tx, warnings, ct);
-        return await WithFileOwnersAsync(manifest with { ModuleData = data }, ct);
+        var omitted = new List<string>();
+        var data = await modules.ReadAsync(tx, warnings, ct, omitted);
+        return await WithFileOwnersAsync(manifest with
+        {
+            ModuleData = data,
+            OmittedModules = omitted.Count > 0 ? [.. omitted] : null,
+        }, ct);
     }
 }

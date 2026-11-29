@@ -48,6 +48,9 @@ public interface IPeriodClosures
     /// <summary>Все записи — для резервной копии.</summary>
     Task<IReadOnlyList<PeriodClosure>> ExportAsync(CancellationToken ct = default);
 
+    /// <summary>Проверить наличие истории под блокировкой записи в транзакции продолжения из копии.</summary>
+    Task<bool> HasHistoryForContinuationAsync(CancellationToken ct);
+
     /// <summary>
     /// Записи из копии: дописываются только недостающие. Обновления нет и быть не может — запись
     /// неизменяема, и upsert поверх собственной истории экземпляра стёр бы её. Возвращает число
