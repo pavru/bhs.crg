@@ -32,6 +32,7 @@ internal data class FieldSession(
     val sites: List<EntrySite>,
     val works: List<EntryWork>,
     val units: List<EntryChoice>,
+    val materials: List<EntryChoice> = emptyList(),
 ) {
     fun site(id: String?): EntrySite? = sites.find { it.id.toString() == id }
     fun work(id: String?): EntryWork? = works.find { it.id == id }

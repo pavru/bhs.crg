@@ -171,8 +171,9 @@ public sealed class ReportDesk(
         if (!replayed && body.ConstructionId is { } destination)
         {
             if (!viewer.Covers(destination, report.EmployeeId)) throw new NotFoundException(SiteNotYours);
-            if (body.Date is { } date && ReportPeriods.IsClosed(boundaries, destination, date))
-                throw new ReportPeriodClosedException("Период закрыт: перенести отчёт на эту дату нельзя.");
+            if (body.Date is { } date &&
+                boundaries.ClosedThrough(new PeriodContour.Construction(destination)) is { } through && date <= through)
+                throw new ReportPeriodClosedException("Период закрыт: перенести отчёт на эту дату нельзя.", through);
         }
         var seen = SeenVersions.Required(request, "отчёта");
         var changeId = body.ChangeId ?? throw new InvalidRequestException(

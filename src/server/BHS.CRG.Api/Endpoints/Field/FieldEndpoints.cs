@@ -14,7 +14,7 @@ internal static class FieldEndpoints
 
         var field = app.MapGroup("/api/field");
         exchange.MapReports(field.MapGroup("/v1"));
-        field.MapGet("/info", async (IBrandingService branding, InstanceIdentityStore identity,
+        field.MapGet("/info", async (IBrandingService branding, InstanceIdentityStore identity, IConfiguration configuration,
             HttpResponse response, CancellationToken ct) =>
         {
             var info = await branding.GetAsync(ct);
@@ -27,6 +27,7 @@ internal static class FieldEndpoints
                 protocolVersions = new[] { 1 },
                 minimumSenderVersionCode = exchange.MinimumSenderVersionCode,
                 instanceId = instance.InstanceId,
+                officeNetworkOnly = configuration.GetValue<bool>("Field:OfficeNetworkOnly"),
             });
         }).AllowAnonymous().RequireRateLimiting("field-info");
 

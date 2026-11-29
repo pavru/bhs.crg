@@ -18,6 +18,7 @@ android {
         applicationId = "ru.bimhouse.crg.field"
         minSdk = 26
         targetSdk = 36
+        versionCode = 1
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -53,6 +54,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")
     implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.work:work-runtime-ktx:2.11.2")
     ksp("androidx.room:room-compiler:2.8.5")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")

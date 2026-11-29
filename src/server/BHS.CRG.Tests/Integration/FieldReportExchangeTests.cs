@@ -217,8 +217,11 @@ public sealed class FieldReportExchangeTests(AssignmentHost host)
             var stale = Guid.NewGuid();
             var info = await phone.GetFromJsonAsync<JsonElement>("/api/field/info");
             var minimum = info.GetProperty("minimumSenderVersionCode").GetInt32();
-            await RefusedAsync(field.CreateAsync(World.Draft(closed, World.SiteA, date: WorkPeriodWorld.OctoberEnd,
-                changeId: Guid.NewGuid()), minimum), HttpStatusCode.Conflict, "period-closed");
+            using var refused = await field.CreateAsync(World.Draft(closed, World.SiteA, date: WorkPeriodWorld.OctoberEnd,
+                changeId: Guid.NewGuid()), minimum);
+            var refusal = await ReadAsync(refused, HttpStatusCode.Conflict);
+            Assert.Equal("period-closed", refusal.GetProperty("reason").GetString());
+            Assert.Equal(WorkPeriodWorld.OctoberEnd, refusal.GetProperty("closedThrough").GetString());
             await RefusedAsync(field.CreateAsync(World.Draft(stale, World.SiteA, changeId: Guid.NewGuid()), minimum - 1),
                 HttpStatusCode.Conflict, "client-outdated");
             Assert.Equal(0, await World.ReportCountAsync());

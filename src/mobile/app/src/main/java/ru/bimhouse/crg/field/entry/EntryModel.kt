@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,9 +56,20 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         private set
     var hoursText by mutableStateOf("")
         private set
+    var exchange by mutableStateOf<FieldExchangeState?>(null)
+        private set
+    var deliveries by mutableStateOf(emptyMap<String, FieldDeliveryState>())
+        private set
+    var reminderTime by mutableStateOf<java.time.LocalTime?>(null)
+        private set
+    var managerReport by mutableStateOf<LocalReport?>(null)
+        private set
+    var catalogMappingId by mutableStateOf<String?>(null)
+        private set
 
     private var store: OfflineReportStore? = null
     private var realBinding = false
+    private var exchangeObserver: Job? = null
     private val writes = Mutex()
     val current: LocalReport? get() = reports.find { it.report.id == selected }
     fun night(now: Instant): LocalReport? = reports.firstOrNull {
@@ -93,9 +105,22 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
                     ZoneId.of(checkNotNull(it.companyZoneId)), emptyList(), emptyList(), emptyList(),
                 )
             }
-            if (profile == session) return
+            if (profile != null && profile.owner == session?.owner && profile.productName == session?.productName &&
+                exchangeObserver != null
+            ) return
+            val oldOwner = session?.owner
             try {
                 changeProfile(profile)
+                if (oldOwner != null && oldOwner != profile?.owner) {
+                    reminders().stop(oldOwner)
+                    exchangeSchedule().stop(oldOwner)
+                }
+                if (profile != null) {
+                    exchangeSchedule().start(profile.owner)
+                    reminderTime = reminders().time(profile.owner)
+                    reminders().restore(profile)
+                    observeExchange()
+                }
                 message = null
             } catch (error: CancellationException) {
                 throw error
@@ -107,6 +132,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     }
 
     private suspend fun changeProfile(profile: FieldSession?) {
+        exchangeObserver?.cancel()
+        exchangeObserver = null
         val opened = profile?.let { OfflineReportStore.open(getApplication(), it.owner) }
         val saved: List<LocalReport>
         val queue: Set<String>
@@ -128,6 +155,93 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         editor = null
         creating = false
         session = profile
+        exchange = null
+        deliveries = emptyMap()
+        reminderTime = null
+        managerReport = null
+        catalogMappingId = null
+    }
+
+    private fun exchangeSchedule() = FieldExchangeSchedule(getApplication())
+
+    fun requestExchange() {
+        if (realBinding) session?.let { exchangeSchedule().request(it.owner) }
+    }
+
+    private fun reminders() = FieldReminder(getApplication())
+
+    fun changeReminder(time: java.time.LocalTime?) {
+        if (!realBinding) return
+        val profile = session ?: return
+        reminders().change(profile, time)
+        reminderTime = time
+    }
+
+    fun viewManagerReport(localId: String) {
+        val id = deliveries[localId]?.managerId() ?: return
+        val openStore = store ?: return
+        val profile = session ?: return
+        viewModelScope.launch {
+            val remote = openStore.remoteReport(id)?.toLocalReport(profile, null, emptyMap())
+            if (store !== openStore) return@launch
+            if (remote == null) {
+                message = "Обновите связь, чтобы открыть отчёт менеджера."
+                requestExchange()
+            } else managerReport = remote
+        }
+    }
+
+    fun closeManagerReport() { managerReport = null }
+
+    fun sendManagerEdit(localId: String) {
+        val state = deliveries[localId] ?: return
+        val managerId = state.managerId() ?: return
+        runWrite(scheduleExchange = true) { confirmManagerEdit(localId, managerId) }
+    }
+
+    fun mapWork(localId: String, lineId: String, workId: String, variantId: String?) {
+        val kind = session?.work(workId) ?: return
+        runWrite { mapCatalogLine(localId, lineId) { it.chooseCatalogWork(kind, variantId) } }
+    }
+
+    fun mapMaterial(localId: String, lineId: String, index: Int, materialId: String) {
+        val choice = session?.materials?.find { it.id == materialId } ?: return
+        runWrite { mapCatalogLine(localId, lineId) { it.chooseCatalogMaterial(index, choice) } }
+    }
+
+    fun beginCatalogMapping(id: String) { catalogMappingId = id }
+    fun closeCatalogMapping() { catalogMappingId = null }
+
+    fun submitCatalogMapping(id: String) {
+        val local = reports.find { it.report.id == id } ?: return
+        if (local.lines.any(WorkLine::needsCatalogMapping)) return
+        closeCatalogMapping()
+        open(id)
+        if (local.report.status.keyEditable) submit() else requestExchange()
+    }
+
+    private suspend fun OfflineReportStore.mapCatalogLine(localId: String, lineId: String, map: (WorkLine) -> WorkLine) {
+        val local = requireNotNull(report(UUID.fromString(localId)))
+        check(local.report.constructionId != null) { "Сопоставление доступно для известной стройки." }
+        rewrite(localId) { input -> input.copy(lines = input.lines.map { if (it.id == lineId) map(it) else it }) }
+    }
+
+    private fun observeExchange() {
+        val currentStore = store ?: return
+        exchangeObserver = viewModelScope.launch {
+            currentStore.exchangeChanges().collect {
+                writes.withLock {
+                    if (store !== currentStore) return@withLock
+                    val profile = session ?: return@withLock
+                    val updatedProfile = currentStore.receivedDirectory(profile, Instant.now())
+                    session = updatedProfile
+                    currentStore.reconcileReports(updatedProfile)
+                    exchange = currentStore.exchangeState()
+                    deliveries = currentStore.deliveryStates().associateBy { it.reportId }
+                    refresh(currentStore)
+                }
+            }
+        }
     }
 
     fun openNight() {
@@ -261,18 +375,26 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             message = "Добавьте хотя бы одну работу."
             return
         }
+        if (realBinding && report.report.constructionId != null && report.lines.any(WorkLine::needsCatalogMapping)) {
+            beginCatalogMapping(report.report.id)
+            return
+        }
         val incomplete = report.lines.firstOrNull { lineErrors(it, report).isNotEmpty() }
         if (incomplete != null) {
             message = "Проверьте работу «${session?.lineName(incomplete)}»: ${lineErrors(incomplete, report).joinToString()}."
             return
         }
-        runWrite {
+        runWrite(scheduleExchange = true) {
             val saved = rewrite(report.report.id) { it.copy(hours = enteredHours) }
             submit(UUID.fromString(saved.report.id), saved.report.revision, action())
         }
     }
 
-    private fun runWrite(quiet: Boolean = false, block: suspend OfflineReportStore.() -> Unit) {
+    private fun runWrite(
+        quiet: Boolean = false,
+        scheduleExchange: Boolean = false,
+        block: suspend OfflineReportStore.() -> Unit,
+    ) {
         val openStore = store ?: return
         if (!quiet && saving) return
         if (!quiet) saving = true
@@ -283,6 +405,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
                     if (!quiet) message = null
                     openStore.block()
                     refresh(openStore)
+                    if (scheduleExchange && realBinding) session?.let { exchangeSchedule().request(it.owner, afterLocalWrite = true) }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: IllegalStateException) {
@@ -317,5 +440,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
 
     private fun action() = LocalAction(UUID.randomUUID(), Instant.now())
 
-    override fun onCleared() { store?.close() }
+    override fun onCleared() {
+        exchangeObserver?.cancel()
+        store?.close()
+    }
 }

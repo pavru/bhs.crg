@@ -14,8 +14,13 @@ import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-internal class FieldHttpFailure(val status: Int, val reason: String?) : IOException("Полевой API: $status")
+internal class FieldHttpFailure(
+    val status: Int,
+    val reason: String?,
+    val response: ByteArray = byteArrayOf(),
+) : IOException("Полевой API: $status")
 internal class FieldTransportRejected(message: String) : IOException(message)
+internal class FieldKeyMismatch : CertificateException("Ключ сервера не совпал.")
 
 internal class FieldClient(
     private val transport: Transport,
@@ -76,10 +81,39 @@ internal class FieldClient(
         return reply.body
     }
 
-    private fun request(endpoint: URI, body: ByteArray? = null, limit: Int, accessToken: String? = null): FieldReply {
+    fun exchange(
+        origin: FieldOrigin,
+        path: String,
+        accessToken: String,
+        method: String = "GET",
+        body: ByteArray? = null,
+        version: String? = null,
+        versionCode: Int? = null,
+    ): ByteArray {
+        val destination = origin.endpoint(path).normalize()
+        require(destination.rawPath.startsWith("/api/field/v1/") && destination.rawFragment == null &&
+            destination.resolve("/") == origin.uri.resolve("/"))
+        require(method in setOf("GET", "POST", "PUT") && (method == "GET") == (body == null))
+        val reply = request(destination, body, EXCHANGE_LIMIT, accessToken, method, version, versionCode)
+        if (reply.status in redirects) throw FieldTransportRejected("Сервер перенаправил полевой запрос.")
+        if (reply.status !in 200..299) throw failure(reply)
+        return reply.body
+    }
+
+    private fun request(
+        endpoint: URI,
+        body: ByteArray? = null,
+        limit: Int,
+        accessToken: String? = null,
+        method: String = if (body == null) "GET" else "POST",
+        version: String? = null,
+        versionCode: Int? = null,
+    ): FieldReply {
+        require(version == null || version.matches(Regex("[A-Za-z0-9_-]{1,256}")))
+        require(versionCode == null || versionCode > 0)
         if (endpoint.scheme == "http") {
             val client = cleartext ?: throw FieldTransportRejected("Открытое соединение не разрешено.")
-            return client.request(endpoint, body, limit, accessToken)
+            return client.request(endpoint, body, limit, accessToken, method, version, versionCode)
         }
         require(endpoint.scheme == "https")
         val connection = endpoint.toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
@@ -89,9 +123,11 @@ internal class FieldClient(
             connection.useCaches = false
             connection.connectTimeout = 10_000
             connection.readTimeout = 10_000
+            connection.requestMethod = method
             accessToken?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+            version?.let { connection.setRequestProperty("If-Match", it) }
+            versionCode?.let { connection.setRequestProperty("X-Field-Version-Code", it.toString()) }
             if (body != null) {
-                connection.requestMethod = "POST"
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.setFixedLengthStreamingMode(body.size)
                 connection.doOutput = true
@@ -132,7 +168,7 @@ private class LeafKeyTrust(private val expected: ByteArray) : X509TrustManager {
         val leaf = chain?.firstOrNull() ?: throw CertificateException("Missing server certificate")
         leaf.checkValidity()
         val actual = MessageDigest.getInstance("SHA-256").digest(leaf.publicKey.encoded)
-        if (!MessageDigest.isEqual(expected, actual)) throw CertificateException("Ключ сервера не совпал.")
+        if (!MessageDigest.isEqual(expected, actual)) throw FieldKeyMismatch()
     }
 }
 
@@ -140,7 +176,7 @@ internal data class FieldReply(val status: Int, val location: String?, val body:
 internal class FieldLogo(val bytes: ByteArray, val svg: Boolean)
 
 private fun failure(reply: FieldReply): FieldHttpFailure =
-    FieldHttpFailure(reply.status, readFailureReason(reply.body))
+    FieldHttpFailure(reply.status, readFailureReason(reply.body), reply.body)
 
 internal fun infoDestination(current: URI, location: String?): FieldOrigin {
     val next = location?.let { runCatching { current.resolve(it) }.getOrNull() }
@@ -167,4 +203,5 @@ internal const val LOGO_PATH = "/api/field/info/logo"
 internal const val JOIN_PATH = "/api/field/join"
 internal const val REFRESH_PATH = "/api/field/refresh"
 private const val JSON_LIMIT = 64 * 1024
+private const val EXCHANGE_LIMIT = 8 * 1024 * 1024
 private const val LOGO_LIMIT = 5 * 1024 * 1024

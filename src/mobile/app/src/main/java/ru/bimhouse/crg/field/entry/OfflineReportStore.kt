@@ -2,7 +2,11 @@ package ru.bimhouse.crg.field.entry
 
 import android.content.Context
 import androidx.room.withTransaction
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
@@ -22,6 +26,62 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
     }
 
     suspend fun pendingActions(): List<PendingReportAction> = dao.pending()
+
+    internal fun exchangeChanges(): Flow<Set<String>> = db.invalidationTracker.createFlow(
+        "field_exchange", "field_delivery", "reference_sync", "report_feed", "report_outbox",
+    )
+
+    internal suspend fun receivedDirectory(session: FieldSession, now: Instant): FieldSession =
+        FieldSyncStore(db).directory(session, now)
+
+    internal suspend fun exchangeState() = FieldDeliveryStore(db).exchange()
+
+    internal suspend fun deliveryStates() = FieldDeliveryStore(db).states()
+
+    internal suspend fun remoteReport(id: String) = FieldSyncStore(db).fieldReport(id)
+
+    internal suspend fun confirmManagerEdit(reportId: String, managerId: String) =
+        FieldDeliveryStore(db).confirmManagerEdit(reportId, managerId)
+
+    internal suspend fun reconcileReports(profile: FieldSession) = db.withTransaction {
+        val queued = dao.pending().mapTo(mutableSetOf()) { it.reportId }
+        val deliveries = db.deliveryDao().states().groupBy { it.remoteId }
+        val local = dao.reports().associateBy { it.id }.toMutableMap()
+        for (cached in db.syncDao().fieldReports()) {
+            val records = deliveries[cached.id].orEmpty()
+            val owner = records.firstOrNull { it.reportId != cached.id } ?: records.firstOrNull()
+            val id = owner?.reportId ?: cached.id
+            if (id in queued) continue
+            val json = cached.body
+            if (json == null) {
+                if (owner?.version != null && local.remove(id) != null) {
+                    dao.deleteAcknowledged(id)
+                    dao.deleteReport(id)
+                }
+                continue
+            }
+            val body = fieldSyncJson.decodeFromString<JsonObject>(json)
+            val previous = local[id]?.let { load(it) }
+            val binding = owner?.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+            val lineIds = binding?.get("lines")?.jsonArray.orEmpty().associate {
+                requireNotNull(it.jsonObject.fieldText("targetId")) to requireNotNull(it.jsonObject.fieldText("sourceId"))
+            }
+            val received = body.toLocalReport(profile, previous, lineIds) ?: continue
+            val record = received.report
+            // Черновик с тем же ключом остаётся отдельным до разбора конфликта.
+            if (record.constructionId != null && local.values.any {
+                    it.id != id && it.constructionId == record.constructionId && it.date == record.date && it.shift == record.shift
+                }) continue
+            if (received != previous) {
+                if (previous == null) dao.insert(record) else dao.update(record.copy(revision = record.revision + 1))
+                local[id] = record
+                replaceLines(id, received.lines)
+            }
+            val version = body.fieldText("version")
+            val state = owner ?: FieldDeliveryState(id)
+            if (version != null && state.version != version) db.deliveryDao().save(state.copy(version = version))
+        }
+    }
 
     suspend fun suggested(placement: ReportPlacement, now: Instant): SuggestedShift {
         val zone = SubmissionWindow.effectiveZone(placement.companyZone, placement.siteZone)

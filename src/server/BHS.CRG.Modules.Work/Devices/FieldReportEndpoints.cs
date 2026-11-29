@@ -113,7 +113,10 @@ internal static class FieldReportEndpoints
     {
         try { return await run(); }
         catch (FieldReportRefusal e) { return Refusal(e.Status, e.Reason); }
-        catch (ReportPeriodClosedException) { return Refusal(409, "period-closed"); }
+        catch (ReportPeriodClosedException e)
+        {
+            return Results.Conflict(new { reason = "period-closed", e.ClosedThrough });
+        }
         catch (ReportVersionConflictException) { return Refusal(409, "version-conflict"); }
         catch (NotFoundException) { return Refusal(404, "report-not-found"); }
         catch (InvalidRequestException) { return Refusal(400, "invalid-request"); }

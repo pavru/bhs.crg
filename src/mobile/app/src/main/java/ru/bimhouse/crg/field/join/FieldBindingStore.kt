@@ -25,6 +25,7 @@ internal data class FieldBinding(
     val organizationName: String,
     val credentials: FieldCredentials,
     val companyZoneId: String? = null,
+    val officeNetworkOnly: Boolean = false,
 ) {
     val reportOwner: ReportOwner?
         get() = credentials.instance?.let { ReportOwner(it.toString(), UUID.fromString(credentials.employeeId)) }

@@ -19,6 +19,7 @@ internal data class FieldInfo(
     val protocolVersions: List<Int>,
     val minimumSenderVersionCode: Int,
     val instanceId: String? = null,
+    val officeNetworkOnly: Boolean = false,
 )
 
 @Serializable

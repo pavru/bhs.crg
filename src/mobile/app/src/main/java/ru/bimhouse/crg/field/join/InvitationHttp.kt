@@ -16,7 +16,15 @@ internal class InvitationHttp(private val allowedOrigin: FieldOrigin) {
         require(allowedOrigin.uri.scheme == "http")
     }
 
-    fun request(endpoint: URI, body: ByteArray?, limit: Int, accessToken: String?): FieldReply {
+    fun request(
+        endpoint: URI,
+        body: ByteArray?,
+        limit: Int,
+        accessToken: String?,
+        method: String = if (body == null) "GET" else "POST",
+        version: String? = null,
+        versionCode: Int? = null,
+    ): FieldReply {
         if (endpoint.scheme != "http" || endpoint.rawFragment != null ||
             FieldOrigin.parse(endpoint.resolve("/").toString()) != allowedOrigin
         ) throw FieldTransportRejected("Открытое соединение разрешено только по адресу приглашения.")
@@ -25,11 +33,12 @@ internal class InvitationHttp(private val allowedOrigin: FieldOrigin) {
         val port = origin.port.takeIf { it != -1 } ?: 80
         val target = endpoint.toASCIIString().removePrefix(allowedOrigin.address)
         require(target.startsWith("/"))
-        val method = if (body == null) "GET" else "POST"
         val headers = buildString {
             append("$method $target HTTP/1.1\r\n")
             append("Host: ${origin.rawAuthority}\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
             if (accessToken != null) append("Authorization: Bearer $accessToken\r\n")
+            if (version != null) append("If-Match: $version\r\n")
+            if (versionCode != null) append("X-Field-Version-Code: $versionCode\r\n")
             if (body != null) append("Content-Type: application/json\r\nContent-Length: ${body.size}\r\n")
             append("\r\n")
         }
