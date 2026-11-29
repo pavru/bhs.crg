@@ -72,12 +72,48 @@
         }
       ]
     },
+    "mob-08-1-device-replacement": {
+      "after": [
+        "mob-02-device-sessions",
+        "mob-03-report-exchange",
+        "mob-05-unlisted-site",
+        "mob-07-1-instance-identity"
+      ],
+      "parts": {
+        "1": {
+          "after": [
+            {
+              "tasks": ["0.1"],
+              "label": "Владелец выбрал один из трёх офисных макетов",
+              "for": ["1.4"]
+            }
+          ]
+        }
+      }
+    },
     "mob-08-background-sync": {
       "after": [
         "mob-03-report-exchange",
         "mob-04-reference-sync",
         "mob-05-unlisted-site",
-        "mob-07-android-join"
+        "mob-07-android-join",
+        {
+          "ref": "mob-08-1-device-replacement",
+          "tasks": ["0.2"],
+          "label": "Код передачи в master, подтверждён фактический коммит бота с версией",
+          "for": ["1.6"]
+        },
+        {
+          "ref": "mob-08-1-device-replacement",
+          "label": "Слит архив передачи прежнего допуска",
+          "for": ["1.6"]
+        },
+        {
+          "ref": "mob-00-epic",
+          "tasks": ["3.1a"],
+          "label": "Поставка и архив передачи отмечены в эпике",
+          "for": ["1.6"]
+        }
       ]
     },
     "mob-09-photo-outbox": {

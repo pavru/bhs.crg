@@ -81,6 +81,51 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(part(consumer)['state'], 'ready')
         self.assertEqual(part(consumer)['startable'], ['1.1', '1.2', '1.3'])
 
+    def test_mobile_replacement_blocks_only_queue_recovery_until_release_and_archive(self):
+        mobile = load(MOBILE_CHANGE)
+        definitions = json.loads((HERE / 'milestones-5.json').read_text(encoding='utf-8'))['changes']
+        provider = 'mob-08-1-device-replacement'
+        consumer = 'mob-08-background-sync'
+        epic = 'mob-00-epic'
+        for name in (provider, consumer):
+            mobile[name]['archived'] = False
+            for task in tasks(mobile, name):
+                task['done'] = False
+
+        def task(name, number):
+            return next(t for t in tasks(mobile, name) if t['n'] == number)
+
+        def part(name):
+            attach_milestones(mobile, definitions)
+            return mobile[name]['milestones'][0]
+
+        epic_mark = task(epic, '3.1a')
+        epic_mark['done'] = False
+        bump = task(provider, '0.2')
+        independent = ['1.1', '1.2', '1.3', '1.4', '1.5']
+        self.assertEqual(part(provider)['startable'], ['1.1', '1.2', '1.3', '1.5'])
+        self.assertEqual(part(consumer)['startable'], independent)
+        self.assertIn('2.1', mobile[consumer]['commonTasks'])
+        task(provider, '0.1')['done'] = True
+        self.assertIn('1.4', part(provider)['startable'])
+
+        for number in independent:
+            task(consumer, number)['done'] = True
+        task(consumer, '2.1')['done'] = True
+        for provider_task in tasks(mobile, provider):
+            provider_task['done'] = provider_task['n'] != '0.2'
+        self.assertEqual(part(provider)['state'], 'done')
+        self.assertEqual(part(consumer)['state'], 'waiting')
+        bump['done'] = True
+        self.assertEqual(part(consumer)['startable'], [])
+
+        mobile[provider]['archived'] = True
+        self.assertEqual(part(consumer)['startable'], [])
+        epic_mark['done'] = True
+        self.assertEqual(part(consumer)['startable'], ['1.6'])
+        bump['done'] = False
+        self.assertEqual(part(consumer)['startable'], [])
+
     @classmethod
     def setUpClass(cls):
         cls.base = load()
