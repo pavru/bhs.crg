@@ -222,6 +222,10 @@ public partial class ArchiveReadInventoryTests
         ["BHS.CRG.Application/Templates/Handlers.cs|var pinned = (await objRepo.GetDocumentsOfTypeAsync(source.DocumentTypeId, ct))"] =
             Documents("документы типа — пересадка закреплённых на новую версию шаблона (#1923)"),
 
+        ["BHS.CRG.Infrastructure/Backup/BackupService.InstanceIdentity.cs|document_facets, generated_files, domain_objects, dataset_files, dataset_sources,"] =
+            Service("блокировка записи на время проверки чистоты назначения при продолжении из копии"),
+        ["""BHS.CRG.Infrastructure/Backup/BackupService.InstanceIdentity.cs|OR EXISTS (SELECT 1 FROM domain_objects WHERE "ScopeLevel" <> 'System')"""] =
+            Service("наличие проектных записей, включая архивные, запрещает смену UUID при восстановлении"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.Manifest.cs|? await db.DomainObjects.AsNoTracking().Include(o => o.Facet)"] =
             Documents("копия: документы"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.Manifest.cs|var commonDataEntries = await db.DomainObjects.AsNoTracking().Where(o => o.Facet == null).ToListAsync(ct);"] =

@@ -20,8 +20,12 @@ public static class WorkReferences
     [
         ModuleReference.Remembering("device_invitations", "EmployeeId", ReferenceTarget.Record,
             "приглашение можно погасить только для существующего сотрудника; история приглашений сохраняется"),
+        ModuleReference.Remembering("device_invitations", "InstanceId", target: null,
+            "идентичность экземпляра, выдавшего приглашение; на удаление записей справочника не влияет"),
         ModuleReference.Remembering("device_sessions", "EmployeeId", ReferenceTarget.Record,
             "полевой доступ требует существующего сотрудника; запись устройства хранит историю отзыва"),
+        ModuleReference.Remembering("device_sessions", "InstanceId", target: null,
+            "идентичность экземпляра, выдавшего сессию; принадлежность проверяется при полевом доступе"),
         ModuleReference.Remembering("device_sessions", "RevokedBy", ReferenceTarget.User,
             "идентификатор автора отзыва; удаление учётной записи не меняет историю"),
 
