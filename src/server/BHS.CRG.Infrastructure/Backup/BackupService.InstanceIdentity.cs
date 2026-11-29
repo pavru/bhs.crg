@@ -7,7 +7,9 @@ namespace BHS.CRG.Infrastructure.Backup;
 
 public partial class BackupService
 {
-    private async Task<Guid> CheckContinuationAsync(BackupManifest manifest, long version, CancellationToken ct)
+    private sealed record InstanceContinuation(Guid Source, bool ChangesInstance);
+
+    private async Task<InstanceContinuation> CheckContinuationAsync(BackupManifest manifest, long version, CancellationToken ct)
     {
         var current = await _identity.LockAsync(version, ct);
         if (manifest.IncludesProjectData is not true || manifest.ModuleData is null)
@@ -60,7 +62,38 @@ public partial class BackupService
                 throw new ConflictException("Продолжить другой экземпляр можно только на чистом назначении.");
         }
 
-        return source;
+        return new(source, source != current.InstanceId);
+    }
+
+    private static void RequireRestoredProjects(BackupManifest manifest, RestoreStats stats)
+    {
+        // При переносе на чистое назначение все проектные записи должны вернуться из копии.
+        // Сверяем счётчики операций, чтобы обычные предупреждения импорта оставались объяснением отказа.
+        (string Label, int Expected)[] expected =
+        [
+            ("Стройки", manifest.Constructions!.Length),
+            ("Разделы", manifest.Sections!.Length),
+            ("Комплекты", manifest.DocumentSets!.Length),
+            ("Строки плана", manifest.DocumentSetPlans!.Length),
+            ("Позиции перечня работ", manifest.WorkPlanItems!.Length),
+            ("Документы комплектов", manifest.Documents!.Length),
+            ("Выпущенные файлы", manifest.Documents.Sum(document => document.GeneratedFiles.Length)),
+            ("Наборы данных", manifest.DataSetFiles!.Length),
+            ("Источники данных", manifest.DataSetSources!.Length),
+            ("Привязки наборов", manifest.DataSetBindings!.Length),
+            ("Сверки", manifest.Reconciliations!.Length),
+            ("Связки с материалами", manifest.MaterialQualityLinks!.Length),
+            ("Закрытия периода", manifest.PeriodClosures!.Length),
+        ];
+        var restored = (stats.ProjectSections() ?? []).ToDictionary(row => row.Label, row => row.Created + row.Updated);
+        var incomplete = expected.Where(row => restored.GetValueOrDefault(row.Label) != row.Expected)
+            .Select(row => row.Label).ToList();
+        if (stats.QualityDocumentsCreated + stats.QualityDocumentsUpdated != (manifest.QualityDocuments?.Length ?? 0))
+            incomplete.Add("Документы качества");
+        if (stats.CommonDataEntriesCreated + stats.CommonDataEntriesUpdated != manifest.CommonDataEntries.Length)
+            incomplete.Add("Общие данные");
+        if (incomplete.Count > 0)
+            throw new ConflictException($"Не все записи полной копии восстановлены: {string.Join(", ", incomplete)}.");
     }
 
     private async Task<bool> HasModuleDataAsync(CancellationToken ct)

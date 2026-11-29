@@ -83,9 +83,45 @@ public sealed class InstanceIdentityMigrationTests : IAsyncLifetime
         }
     }
 
-    private static AppDbContext OpenContext(string suffix = Suffix) => new(new DbContextOptionsBuilder<AppDbContext>()
-        .UseNpgsql(new NpgsqlConnectionStringBuilder(TestDatabases.ConnectionString(suffix)) { Pooling = false }
-            .ConnectionString).Options);
+    [Fact]
+    public async Task Lost_startup_session_blocks_later_writes_and_rollback_drains_the_successor()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        await using var bootstrap = OpenContext();
+        await bootstrap.Database.ExecuteSqlRawAsync("CREATE TABLE startup_probe (value integer NOT NULL)", ct);
+        await using var holder = await DatabaseStartupLock.AcquireAsync(bootstrap, ct);
+        using var fence = StartupDatabaseWrites.Enter(holder);
+        await using var stale = OpenContext();
+        await using (var tx = await stale.Database.BeginTransactionAsync(ct))
+        {
+            await stale.Database.ExecuteSqlRawAsync("INSERT INTO startup_probe VALUES (1)", ct);
+            await bootstrap.Database.ExecuteSqlAsync($"SELECT pg_terminate_backend({holder.ProcessID})", ct);
+            var successor = DatabaseStartupLock.AcquireAsync(bootstrap, ct);
+            var stopped = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => stale.Database.ExecuteSqlRawAsync("INSERT INTO startup_probe VALUES (2)", ct));
+            Assert.Contains("Потеряна блокировка", stopped.Message);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tx.CommitAsync(ct));
+            Assert.False(successor.IsCompleted);
+            await tx.RollbackAsync(ct);
+
+            await using var next = await successor;
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => stale.Database.ExecuteSqlRawAsync("INSERT INTO startup_probe VALUES (3)", ct));
+            using var active = StartupDatabaseWrites.Enter(next);
+            await using var actual = OpenContext();
+            await actual.Database.ExecuteSqlRawAsync("INSERT INTO startup_probe VALUES (4)", ct);
+        }
+        Assert.Equal([4], await bootstrap.Database.SqlQueryRaw<int>("SELECT value AS \"Value\" FROM startup_probe").ToListAsync(ct));
+    }
+
+    private static AppDbContext OpenContext(string suffix = Suffix)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(
+            new NpgsqlConnectionStringBuilder(TestDatabases.ConnectionString(suffix)) { Pooling = false }.ConnectionString);
+        StartupDatabaseWrites.Configure(options);
+        return new(options.Options);
+    }
 
     private static Task DropAsync() => AdminAsync($"DROP DATABASE IF EXISTS {TestDatabases.Quote(Name)} WITH (FORCE)");
 

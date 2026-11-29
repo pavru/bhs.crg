@@ -102,7 +102,10 @@ public class PeriodClosureInventoryTests
             .Select(SourceTree.Relative)
             .ToList();
 
-        Assert.Equal(["BHS.CRG.Infrastructure/Persistence/DatabaseStartupLock.cs"], found);
+        Assert.Equal([
+            "BHS.CRG.Infrastructure/Persistence/DatabaseStartupLock.cs",
+            "BHS.CRG.Infrastructure/Persistence/StartupDatabaseWrites.cs",
+        ], found.Order(StringComparer.Ordinal));
     }
 
     [Fact]

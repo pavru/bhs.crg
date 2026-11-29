@@ -51,4 +51,7 @@ public static class AdvisoryLockKeys
 
     /// <summary>Миграции, сидинг и инициализация составляют один стартовый участок на базе.</summary>
     public const long DatabaseStartup = 38_311_2026;
+
+    /// <summary>Барьер между стартовыми записями уходящего и следующего владельцев.</summary>
+    public const long DatabaseStartupWrites = 38_312_2026;
 }

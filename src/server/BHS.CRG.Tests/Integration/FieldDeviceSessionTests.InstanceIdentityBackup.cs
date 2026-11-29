@@ -96,6 +96,12 @@ public sealed partial class FieldDeviceSessionTests
         {
             manifest["OmittedModules"] = new JsonArray(JsonValue.Create("costs"));
         });
+        full.Position = 0;
+        await using var orphanedSection = await RewriteFullAsync(full, manifest =>
+        {
+            manifest["Sections"]!.AsArray().Add(JsonSerializer.SerializeToNode(new BackupSection(
+                Guid.NewGuid(), Guid.NewGuid(), "Раздел без стройки", null, AssignmentHost.Now, AssignmentHost.Now)));
+        });
 
         await using var targetClaim = new RestoreTargetClaim(RestoreTarget);
         await using var target = new InstanceIdentityWorkTargetHost();
@@ -146,6 +152,13 @@ public sealed partial class FieldDeviceSessionTests
         Assert.Null(await journal.LastAsync(ActivityActions.InstanceContinued));
         Assert.False(await targetScope.ServiceProvider.GetRequiredService<AppDbContext>().Constructions.AnyAsync());
 
+        var orphaned = await RestoreArchiveAsync(admin, fileStore, orphanedSection, before.Version);
+        Assert.False(orphaned.Success);
+        Assert.Contains(orphaned.Warnings, warning => warning.Contains("Не все записи полной копии", StringComparison.Ordinal));
+        Assert.Equal(before, await identity.ReadAsync(default));
+        Assert.Null(await journal.LastAsync(ActivityActions.InstanceContinued));
+        Assert.False(await targetScope.ServiceProvider.GetRequiredService<AppDbContext>().Constructions.AnyAsync());
+
         config.Position = 0;
         var configuration = await RestoreArchiveAsync(admin, fileStore, config);
         Assert.True(configuration.Success, string.Join('\n', configuration.Warnings));
@@ -164,6 +177,11 @@ public sealed partial class FieldDeviceSessionTests
             .Constructions.AnyAsync(row => row.Id == localProject));
         Assert.Equal(before, await identity.ReadAsync(default));
         await AssertForeignCredentialsAsync(targetPhone, pending, initial, current);
+        orphanedSection.Position = 0;
+        var partial = await RestoreArchiveAsync(admin, fileStore, orphanedSection);
+        Assert.True(partial.Success, string.Join('\n', partial.Warnings));
+        Assert.Contains(partial.Warnings, warning => warning.Contains("их стройки нет", StringComparison.Ordinal));
+        Assert.Equal(before, await identity.ReadAsync(default));
         full.Position = 0;
         await Assert.ThrowsAsync<ConflictException>(
             () => importing.ImportAsync(full, continueAtVersion: before.Version));

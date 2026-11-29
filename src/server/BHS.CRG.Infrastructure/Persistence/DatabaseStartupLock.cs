@@ -18,7 +18,7 @@ public static class DatabaseStartupLock
             Multiplexing = false,
             Enlist = false,
             KeepAlive = 5,
-            ApplicationName = $"BHS.CRG startup {Environment.ProcessId}",
+            ApplicationName = $"BHS.CRG startup {Guid.NewGuid():N}",
         };
         var connection = new NpgsqlConnection(options.ConnectionString);
         try
@@ -44,6 +44,17 @@ public static class DatabaseStartupLock
             };
             command.Parameters.AddWithValue("key", AdvisoryLockKeys.DatabaseStartup);
             await command.ExecuteNonQueryAsync(ct);
+
+            // Если сеанс прежнего владельца уже исчез, его рабочие соединения ещё могут
+            // завершать ранее отправленные команды. Дождаться их до первой команды нового старта.
+            await using var drain = await connection.BeginTransactionAsync(ct);
+            await using var barrier = new NpgsqlCommand("SELECT pg_advisory_xact_lock(@key)", connection, drain)
+            {
+                CommandTimeout = 0,
+            };
+            barrier.Parameters.AddWithValue("key", AdvisoryLockKeys.DatabaseStartupWrites);
+            await barrier.ExecuteNonQueryAsync(ct);
+            await drain.CommitAsync(ct);
             return connection;
         }
         catch

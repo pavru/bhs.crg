@@ -31,11 +31,15 @@ internal static class StartupTasks
     // ExcelDataReader требует регистрации кодировок для .xls файлов
     System.Text.Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
+    using var bootstrap = app.Services.CreateScope();
+    var stopping = app.Lifetime.ApplicationStopping;
+    await using var startupLock = await DatabaseStartupLock.AcquireAsync(
+        bootstrap.ServiceProvider.GetRequiredService<AppDbContext>(), stopping);
+    using var fencedWrites = StartupDatabaseWrites.Enter(startupLock);
+
     using (var scope = app.Services.CreateScope())
     {
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var stopping = app.Lifetime.ApplicationStopping;
-        await using var startupLock = await DatabaseStartupLock.AcquireAsync(db, stopping);
 
         // Перепись справочника ядра до и после миграции (ТЗ CORE-29/CORE-31, issue #960).
         // Расхождение — отказ старта: см. MigrationCensus, там записано почему.

@@ -47,7 +47,8 @@ public partial class BackupService
 
         await using var continuation = continueAtVersion.HasValue
             ? await db.Database.BeginTransactionAsync(ct) : null;
-        Guid? source = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
+        var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
+        var source = plan?.Source;
         if (source is null && manifest.IncludesProjectData == true && (manifest.InstanceId is null || manifest.InstanceId == Guid.Empty))
             warnings.Add("В полной копии нет UUID источника. Прежние полевые подключения из неё продолжить нельзя.");
 
@@ -168,6 +169,7 @@ public partial class BackupService
             await RestorePrintProfilesAsync(manifest.PrintProfiles ?? [], stats, warnings, ct);
             await RestoreActivityLogAsync(manifest.ActivityLog ?? [], stats, ct);
             await RestorePeriodClosuresAsync(manifest.PeriodClosures ?? [], stats, warnings, ct);
+            if (plan is { ChangesInstance: true }) RequireRestoredProjects(manifest, stats);
             // Схемы модулей — ПОСЛЕДНИМИ и в ЭТОЙ ЖЕ транзакции (issue #1073). Последними потому,
             // что строка модуля адресует объект ядра идентификатором: до объектов ей ссылаться не на
             // что. В той же транзакции потому, что отказ на данных модуля обязан откатить
