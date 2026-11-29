@@ -897,6 +897,133 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.ToTable("device_sessions", "work");
                 });
 
+            modelBuilder.Entity("BHS.CRG.Modules.Work.Unlisted.UnlistedReport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Binding")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("binding");
+
+                    b.Property<Guid?>("BoundReportId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("bound_report_id");
+
+                    b.Property<string>("CompanyTimeZoneId")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("company_time_zone_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date")
+                        .HasColumnName("date");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("employee_id");
+
+                    b.Property<decimal?>("Hours")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("hours");
+
+                    b.Property<string>("Lines")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("lines");
+
+                    b.Property<string>("Note")
+                        .HasColumnType("text")
+                        .HasColumnName("note");
+
+                    b.Property<uint>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.Property<long>("Seq")
+                        .HasColumnType("bigint")
+                        .HasColumnName("seq");
+
+                    b.Property<string>("Shift")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)")
+                        .HasColumnName("shift");
+
+                    b.Property<string>("SiteName")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("site_name");
+
+                    b.Property<DateTimeOffset?>("SubmittedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("submitted_at");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<DateTimeOffset>("WindowEndsAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("window_ends_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubmittedAt", "Id")
+                        .HasFilter("submitted_at IS NOT NULL AND bound_report_id IS NULL");
+
+                    b.HasIndex("EmployeeId", "DeviceId", "Seq");
+
+                    b.ToTable("unlisted_reports", "work");
+                });
+
+            modelBuilder.Entity("BHS.CRG.Modules.Work.Unlisted.UnlistedReportChange", b =>
+                {
+                    b.Property<long>("Seq")
+                        .HasColumnType("bigint")
+                        .HasColumnName("seq");
+
+                    b.Property<Guid>("ChangeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("change_id");
+
+                    b.Property<DateTimeOffset?>("DeviceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("device_time");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("operation");
+
+                    b.Property<Guid>("ReportId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("report_id");
+
+                    b.Property<DateTimeOffset>("ServerTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("server_time");
+
+                    b.HasKey("Seq");
+
+                    b.HasIndex("ReportId", "ChangeId")
+                        .IsUnique();
+
+                    b.ToTable("unlisted_report_changes", "work");
+                });
+
             modelBuilder.Entity("BHS.CRG.Modules.Work.Data.LinePhoto", b =>
                 {
                     b.HasOne("BHS.CRG.Modules.Work.Data.ReportLine", null)

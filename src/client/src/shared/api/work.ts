@@ -28,6 +28,7 @@ export const WORK_MARK_CODES = [
   'clock-went-back',
   'fields-missing',
   'required-missing',
+  'hours-review',
 ] as const;
 
 export type WorkMarkCode = (typeof WORK_MARK_CODES)[number];

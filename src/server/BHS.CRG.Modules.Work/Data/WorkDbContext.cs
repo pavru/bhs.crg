@@ -2,6 +2,7 @@ using System.Globalization;
 using BHS.CRG.Modules.Data;
 using BHS.CRG.Modules.Work.Crew;
 using BHS.CRG.Modules.Work.Devices;
+using BHS.CRG.Modules.Work.Unlisted;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Modules.Work.Data;
@@ -84,6 +85,14 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
     /// <summary>Ключ замка отчётов сотрудника — им же пользуется тест очерёдности.</summary>
     public static string ReportLockKey(Guid employeeId) => $"work.reports:{employeeId}";
 
+    // Общий идентификатор обычных и непривязанных отчётов. Порядок всегда один: сотрудник, затем ID.
+    internal async Task LockReportCreationAsync(Guid employeeId, Guid id, CancellationToken ct)
+    {
+        await LockReportsAsync(employeeId, ct);
+        var key = $"work.report-id:{id}";
+        await Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
+    }
+
     // Всегда перед замком сотрудника: утверждение записывает журнал сразу нескольких сотрудников.
     internal Task LockCrewShiftAsync(Guid site, DateOnly date, ReportShift shift, CancellationToken ct)
     {
@@ -101,6 +110,8 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
     public string VersionOf(Report report) => TrackedVersion(report, "отчёта");
 
     internal string VersionOf(DeviceSession session) => TrackedVersion(session, "устройства");
+
+    internal string VersionOf(UnlistedReport report) => TrackedVersion(report, "непривязанного отчёта");
 
     private string TrackedVersion(object entity, string what)
     {
@@ -173,6 +184,7 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
         ReportVersion.Configure(builder);
         CrewGroupRecord.Configure(builder);
         DeviceModel.Configure(builder);
+        UnlistedModel.Configure(builder);
     }
 
     /// <summary>

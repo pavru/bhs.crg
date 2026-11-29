@@ -36,6 +36,10 @@ public static class ReportJournalKinds
 
     public const string AcceptedChanged = "accepted-changed";
 
+    public const string UnlistedBound = "unlisted-bound";
+
+    public const string UnlistedBoundWithHoursConflict = "unlisted-bound-hours-conflict";
+
     /// <summary>
     /// Правка менеджером поданного отчёта адресом ввода за сотрудника (<c>work-16</c>, ТЗ WORK-14) — запасной ход:
     /// протокол пишет её обычной правкой, а журнал называет отдельно, и по этой записи отчёт несёт пометку.

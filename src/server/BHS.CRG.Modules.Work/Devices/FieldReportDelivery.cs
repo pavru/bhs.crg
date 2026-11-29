@@ -10,6 +10,8 @@ internal sealed class FieldReportRefusal(int status, string reason) : Exception(
 
 internal sealed class FieldReportDelivery(DeviceSessions sessions, Guid deviceId, string token)
 {
+    internal Guid DeviceId => deviceId;
+
     private FieldDeviceAccess _access = null!;
     private DateTimeOffset _checkedAt;
 

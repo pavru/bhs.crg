@@ -29,6 +29,7 @@ internal sealed partial class WorkIsolationScenario
         ["ReportLineParticipant"] = "Связь строки с идентификатором сотрудника, без его реквизитов.",
         ["ReviewDigestMark"] = "Отметка отправки сводки по идентификатору отчёта и времени подачи.",
         ["ReviewDigestRetry"] = "Очередь повторов по идентификаторам отчёта и адресата.",
+        ["UnlistedReportChange"] = "Курсор, идентификаторы и время действий над непривязанным отчётом.",
     };
 
     private static readonly IReadOnlyDictionary<string, string[]> PayloadColumns = new Dictionary<string, string[]>
@@ -39,6 +40,7 @@ internal sealed partial class WorkIsolationScenario
         ["LinePhoto"] = ["original_name"],
         ["ReportJournalEntry"] = ["changes"],
         ["ReportVersion"] = ["content"],
+        ["UnlistedReport"] = ["site_name", "note", "lines"],
     };
 
     internal async Task CheckStorageAsync()

@@ -100,5 +100,19 @@ public static class WorkReferences
             "неизменяемое закрытие, в котором исправление объявило фото"),
         ModuleReference.Remembering("line_photos", "stored_in_closing_id", target: null,
             "неизменяемое закрытие, в котором получен файл фото"),
+
+        ModuleReference.Holding("unlisted_reports", "employee_id", ReferenceTarget.Record, "отчёты без стройки"),
+        ModuleReference.Remembering("unlisted_reports", "device_id", target: null,
+            "сессия устройства модуля; ключ области исходного отчёта"),
+        ModuleReference.Remembering("unlisted_reports", "bound_report_id", target: null,
+            "идентификатор итогового отчёта Work для повторов мобильной очереди"),
+        ModuleReference.Remembering("unlisted_reports", "lines", target: null,
+            "исходный полевой ввод и идентификаторы клиента; при привязке действующие ссылки проверяет обычный отчёт"),
+        ModuleReference.Remembering("unlisted_reports", "binding", target: null,
+            "снимок соответствий отчёта, строк и объявленных фото до и после привязки"),
+        ModuleReference.Remembering("unlisted_report_changes", "report_id", target: null,
+            "идентификатор исходного отчёта Work для повтора операции"),
+        ModuleReference.Remembering("unlisted_report_changes", "change_id", target: null,
+            "идентификатор клиентской операции для повтора"),
     ];
 }

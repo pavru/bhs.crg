@@ -6,6 +6,7 @@ import { useConstructionDirectory } from '@/shared/api/constructions';
 import { useEmployees } from '@/shared/api/employees';
 import { WORK_REVIEW_REPORT_PERMISSIONS, type ReviewEmptyReason, type ReviewQueuePage as QueuePage, type ReviewQueueRow } from '@/shared/api/work';
 import { REVIEW_QUEUE_LIMIT, useReviewQueue, useReviewSites, type ReviewQueueFilters } from '@/shared/api/workReview';
+import { WORK_UNLISTED_PERMISSIONS } from '@/shared/api/workUnlisted';
 import { formatCount, formatDate, formatNumber } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
 import { Button, IconButton } from '@/shared/ui/Button';
@@ -24,6 +25,7 @@ import { Tabs, TabPanel } from '@/shared/ui/Tabs';
 import { apiError } from '@/shared/utils/apiError';
 import { CrewReconciliationPanel } from '../crew/CrewReconciliationPanel';
 import { reviewMarkStyle, useReviewMarkFilters } from './reviewMarks';
+import { UnlistedQueue } from './UnlistedQueue';
 
 const emptyTitle: Record<ReviewEmptyReason, string> = {
   'not-assigned': 'Вы не назначены ни на одну стройку',
@@ -99,7 +101,11 @@ export function ReviewQueuePage() {
   const go = useGuardedNavigate();
   const canReadReports = WORK_REVIEW_REPORT_PERMISSIONS.some(permission);
   const canReadCrew = canReadReports || permission('work.crew.approve');
-  const tab = canReadReports && params.get('tab') !== 'crew' ? 'reports' : 'crew';
+  const canReadUnlisted = WORK_UNLISTED_PERMISSIONS.some(permission);
+  const requestedTab = params.get('tab');
+  const tab = requestedTab === 'unlisted' && canReadUnlisted ? 'unlisted'
+    : requestedTab === 'crew' && canReadCrew ? 'crew'
+      : canReadReports ? 'reports' : canReadUnlisted ? 'unlisted' : 'crew';
   const showReports = tab === 'reports';
   const written = useRef(params);
   useEffect(() => { written.current = params; }, [params]);
@@ -150,9 +156,9 @@ export function ReviewQueuePage() {
     if (queueScroll?.search === queueSearch) scroller.current.scrollTop = queueScroll.top;
   }, [showReports, loading, queueSearch]);
 
-  function switchTab(nextTab: 'reports' | 'crew') {
+  function switchTab(nextTab: 'reports' | 'crew' | 'unlisted') {
     const next = new URLSearchParams(params);
-    if (nextTab === 'crew') next.set('tab', 'crew'); else next.delete('tab');
+    if (nextTab === 'reports') next.delete('tab'); else next.set('tab', nextTab);
     setParams(next, { replace: true });
   }
 
@@ -170,7 +176,7 @@ export function ReviewQueuePage() {
   const resetButton = <Button variant="text" onClick={reset}>Сбросить отбор</Button>;
   const gridIcon = <Icon icon={Assignment} size={24} />;
 
-  if (!canReadCrew) return null;
+  if (!canReadCrew && !canReadUnlisted) return null;
 
   const reports = <>
     <div className="flex flex-wrap items-end gap-3">
@@ -217,10 +223,11 @@ export function ReviewQueuePage() {
     <Tabs id="work-review-tabs" aria-label="Разделы приёмки" value={tab} onChange={switchTab}
       items={[
         ...(canReadReports ? [{ value: 'reports' as const, label: 'Отчёты' }] : []),
-        { value: 'crew', label: 'Сверка бригад', icon: Group },
+        ...(canReadUnlisted ? [{ value: 'unlisted' as const, label: 'Без стройки' }] : []),
+        ...(canReadCrew ? [{ value: 'crew' as const, label: 'Сверка бригад', icon: Group }] : []),
       ]} />
     <TabPanel id="work-review-tabs" value={tab} className="space-y-4">
-      {showReports ? reports : <CrewReconciliationPanel canReadReports={canReadReports} />}
+      {showReports ? reports : tab === 'unlisted' ? <UnlistedQueue /> : <CrewReconciliationPanel canReadReports={canReadReports} />}
     </TabPanel>
   </div>;
 }

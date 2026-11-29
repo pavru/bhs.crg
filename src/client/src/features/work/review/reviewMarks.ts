@@ -17,6 +17,7 @@ const catalog: Record<WorkMarkCode, { label: string; icon: IconDef; tone: Status
   'clock-went-back': { label: 'время действия раньше предыдущего', icon: Schedule, tone: 'neutral' },
   'fields-missing': { label: 'не заполнены поля', icon: Warning, tone: 'warning' },
   'required-missing': { label: 'не заполнены место или материалы', icon: Warning, tone: 'warning' },
+  'hours-review': { label: 'неполный: проверьте часы', icon: Warning, tone: 'warning' },
 };
 
 function knownMark(code: string): code is WorkMarkCode {

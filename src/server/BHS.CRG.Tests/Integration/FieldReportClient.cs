@@ -61,7 +61,8 @@ internal sealed class FieldReportClient(HttpClient client)
 
     internal Task<HttpResponseMessage> GetAsync(Guid id) => client.GetAsync($"{Path}/{id}");
 
-    internal Task<JsonElement> FeedAsync(long since = 0) => client.GetFromJsonAsync<JsonElement>($"{Path}?since={since}");
+    internal Task<JsonElement> FeedAsync(long since = 0, int? limit = null) =>
+        client.GetFromJsonAsync<JsonElement>($"{Path}?since={since}" + (limit is { } take ? $"&limit={take}" : ""));
 
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod verb, string path, string? version, object body, int code = WorkModule.MinimumFieldSenderVersionCode)

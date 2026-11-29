@@ -60,6 +60,10 @@ public class IsolatedReadInventoryTests
             "история исправлений (work-19) читается только в охвате отчёта и с учётом видимости его содержимого",
         ["BHS.CRG.Modules.Work/Data/ReportReads.ActualWorks.cs"] =
             "факт без людей (WORK-39, work-27): стройка и даты по праву контракта, наружу только объёмы и счётчики",
+        ["BHS.CRG.Modules.Work/Unlisted/UnlistedAccess.cs"] =
+            "MOB-05: полевые отчёты без стройки и протокол изменений только по сотруднику и устройству; " +
+            "поданные в офисе — по отдельному административному праву или общим назначениям на дату смены; " +
+            "заведение видит лишь занятость глобального ключа",
     };
 
     /// <summary>Изолированная запись: имя типа и её таблица (или представление); null — таблицы нет.</summary>
@@ -248,7 +252,7 @@ public class IsolatedReadInventoryTests
 
         Assert.Equal(
             ["CrewGroupRecord", "LinePhoto", "Report", "ReportChange", "ReportJournalEntry", "ReportLine", "ReportLineMaterial",
-                "ReportLineParticipant", "ReportVersion", "ReviewDigestMark", "ReviewDigestRetry"],
+                "ReportLineParticipant", "ReportVersion", "ReviewDigestMark", "ReviewDigestRetry", "UnlistedReport", "UnlistedReportChange"],
             IsolatedOf(work).Select(r => r.Type).Order(StringComparer.Ordinal));
         Assert.All(IsolatedOf(work), r => Assert.Equal("work", r.Schema));
     }
