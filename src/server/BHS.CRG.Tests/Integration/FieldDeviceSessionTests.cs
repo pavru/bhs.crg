@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Activity;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Devices;
@@ -15,9 +17,93 @@ using static BHS.CRG.Tests.Integration.AssignmentWorld;
 namespace BHS.CRG.Tests.Integration;
 
 [Collection(AssignmentHost.Collection)]
-public sealed class FieldDeviceSessionTests(AssignmentHost host)
+public sealed partial class FieldDeviceSessionTests(AssignmentHost host)
 {
     private readonly AssignmentWorld _world = new(host);
+
+    [Fact]
+    public async Task InstanceIdentity_pair_survives_new_device_and_fork_rejects_old_credentials()
+    {
+        var (employee, manager, directory) = await SetupAsync();
+        using var office = manager;
+        var (_, systemManager) = await _world.UserAsync("Администратор экземпляра", CorePermissions.SystemManage);
+        using var admin = systemManager;
+        using var phone = host.CreateClient();
+        var info = await phone.GetFromJsonAsync<JsonElement>("/api/field/info");
+        var before = (await admin.GetFromJsonAsync<InstanceIdentityState>("/api/settings/instance-identity"))!;
+        Assert.Equal(before.InstanceId, info.GetProperty("instanceId").GetGuid());
+        using var readerRefused = await office.GetAsync("/api/settings/instance-identity");
+        Assert.Equal(HttpStatusCode.Forbidden, readerRefused.StatusCode);
+
+        var first = await ConnectAsync(office, phone, employee);
+        var next = await ConnectAsync(office, phone, employee);
+        Assert.Equal((before.InstanceId, employee), (first.InstanceId, first.EmployeeId));
+        Assert.Equal((first.InstanceId, first.EmployeeId), (next.InstanceId, next.EmployeeId));
+        Assert.NotEqual(first.DeviceId, next.DeviceId);
+        var other = await _world.EmployeeAsync(directory, "Другой сотрудник");
+        var otherDevice = await ConnectAsync(office, phone, other);
+        Assert.Equal((before.InstanceId, other), (otherDevice.InstanceId, otherDevice.EmployeeId));
+        using var rotated = await RefreshAsync(phone, first.RefreshToken);
+        var current = await CredentialsAsync(rotated);
+        var unused = await InviteAsync(office, employee);
+
+        using var forbidden = await ForkAsync(office, before.Version);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        using var missing = await ForkAsync(admin, null);
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        using var stale = await ForkAsync(admin, before.Version - 1);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var scope = host.Services.CreateScope();
+        var audit = scope.ServiceProvider.GetRequiredService<IActivityLog>();
+        var previousEvent = await audit.LastAsync(ActivityActions.InstanceForked);
+        Assert.Equal(before, await admin.GetFromJsonAsync<InstanceIdentityState>("/api/settings/instance-identity"));
+
+        var raceCode = await InviteAsync(office, employee);
+        var racingJoin = JoinAsync(phone, raceCode);
+        var racingRefresh = RefreshAsync(phone, next.RefreshToken);
+        var fork = ForkAsync(admin, before.Version);
+        await Task.WhenAll(racingJoin, racingRefresh, fork);
+        using var forked = await fork;
+        forked.EnsureSuccessStatusCode();
+        var after = (await forked.Content.ReadFromJsonAsync<InstanceIdentityState>())!;
+        Assert.NotEqual(before.InstanceId, after.InstanceId);
+        Assert.Equal(before.Version + 1, after.Version);
+        using var repeated = await ForkAsync(admin, before.Version);
+        Assert.Equal(HttpStatusCode.Conflict, repeated.StatusCode);
+        var latest = (await audit.LastAsync(ActivityActions.InstanceForked))!;
+        Assert.NotEqual(previousEvent?.Id, latest.Id);
+        Assert.Equal("Администратор экземпляра", latest.ActorName);
+        Assert.Equal(before.InstanceId.ToString(), latest.Before);
+        Assert.Equal(after.InstanceId.ToString(), latest.After);
+
+        using var concurrentJoin = await racingJoin;
+        using var concurrentRefresh = await racingRefresh;
+        foreach (var concurrent in new[] { concurrentJoin, concurrentRefresh })
+        {
+            if (!concurrent.IsSuccessStatusCode) continue;
+            var credentials = await CredentialsAsync(concurrent);
+            Assert.Equal(before.InstanceId, credentials.InstanceId);
+            Assert.False((await AuthenticateAsync(credentials.AccessToken)).Result.Succeeded);
+        }
+
+        using var oldInvite = await JoinAsync(phone, unused);
+        await ReasonAsync(oldInvite, HttpStatusCode.Forbidden, "invitation-invalid");
+        Assert.False((await AuthenticateAsync(current.AccessToken)).Result.Succeeded);
+        using var oldCurrent = await RefreshAsync(phone, current.RefreshToken);
+        using var oldReplay = await RefreshAsync(phone, first.RefreshToken);
+        await ReasonAsync(oldCurrent, HttpStatusCode.Unauthorized, "invalid-session");
+        await ReasonAsync(oldReplay, HttpStatusCode.Unauthorized, "invalid-session");
+        var attached = await ConnectAsync(office, phone, employee);
+        Assert.Equal((after.InstanceId, employee), (attached.InstanceId, attached.EmployeeId));
+    }
+
+    private static async Task<HttpResponseMessage> ForkAsync(HttpClient client, long? version)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/settings/instance-identity/fork");
+        if (version is { } seen)
+            request.Headers.TryAddWithoutValidation("If-Match", seen.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return await client.SendAsync(request);
+    }
 
     [Fact]
     public async Task Invitation_connects_one_device_for_an_employee_without_an_account()

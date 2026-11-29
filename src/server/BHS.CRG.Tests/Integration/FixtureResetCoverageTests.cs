@@ -25,6 +25,7 @@ public class FixtureResetCoverageTests(IntegrationTestFixture fixture)
     /// </summary>
     private static readonly Dictionary<string, string> DeliberatelyKept = new()
     {
+        ["instance_identity"] = "идентичность создаётся на старте и переживает обычную очистку данных; миграционные тесты пользуются отдельной базой",
         // Встроенные профили создаёт сидер, и только при старте хоста. TRUNCATE снёс бы их на весь
         // оставшийся прогон, а на них рассчитывают тесты распознавания. Тесты, которым мешают
         // ПОЛЬЗОВАТЕЛЬСКИЕ профили, убирают их у себя точечно.

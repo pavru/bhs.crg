@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Branding;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using BHS.CRG.Modules.Work.Devices;
 using BHS.CRG.Tests.Support;
@@ -126,12 +128,16 @@ public class FieldContractTests(WorkOnlyHost host)
         using var scope = host.Services.CreateScope();
         var branding = scope.ServiceProvider.GetRequiredService<IBrandingService>();
         using var initial = await FirstFieldClient.SendAsync(client, "info");
-        await FirstFieldClient.ReadAsync(initial, FirstFieldClient.DefaultInfo);
+        var oldInfo = await FirstFieldClient.ReadAsync(initial, FirstFieldClient.DefaultInfo);
         try
         {
             await branding.SetProductNameAsync("Пример-Строй");
-            using var configured = await FirstFieldClient.SendAsync(client, "info");
-            await FirstFieldClient.ReadAsync(configured, FirstFieldClient.Operation("info"));
+            using var moved = host.CreateClient();
+            moved.BaseAddress = new Uri("https://moved.example.test");
+            using var configured = await FirstFieldClient.SendAsync(moved, "info");
+            var newInfo = await FirstFieldClient.ReadAsync(configured, FirstFieldClient.Operation("info"));
+            Assert.NotEqual(Guid.Empty, newInfo.GetProperty("instanceId").GetGuid());
+            Assert.Equal(oldInfo.GetProperty("instanceId").GetGuid(), newInfo.GetProperty("instanceId").GetGuid());
             Assert.True(configured.Headers.CacheControl?.NoStore);
         }
         finally
@@ -198,6 +204,21 @@ public class FieldContractTests(WorkOnlyHost host)
 [Collection(PlanOnlyCollection.Name)]
 public class FieldContractWorkOffTests(PlanOnlyHost host)
 {
+    [Fact]
+    public async Task Instance_identity_read_and_fork_remain_available_without_work()
+    {
+        using var client = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.SystemManage);
+        var before = (await client.GetFromJsonAsync<InstanceIdentityState>("/api/settings/instance-identity"))!;
+        using var fork = new HttpRequestMessage(HttpMethod.Post, "/api/settings/instance-identity/fork");
+        fork.Headers.TryAddWithoutValidation("If-Match", before.Version.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        using var reply = await client.SendAsync(fork);
+        reply.EnsureSuccessStatusCode();
+        var after = (await reply.Content.ReadFromJsonAsync<InstanceIdentityState>())!;
+        Assert.NotEqual(before.InstanceId, after.InstanceId);
+        Assert.Equal(before.Version + 1, after.Version);
+        Assert.Equal(after, await client.GetFromJsonAsync<InstanceIdentityState>("/api/settings/instance-identity"));
+    }
+
     [Fact]
     public void Common_gate_inventory_accounts_for_disabled_field_routes() =>
         EndpointGateInventoryTests.AssertInventory(host);

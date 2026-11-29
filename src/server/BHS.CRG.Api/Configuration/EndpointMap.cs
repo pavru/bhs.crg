@@ -98,6 +98,7 @@ internal static class EndpointMap
     app.MapObservationEndpoints();
     app.MapObjectResolveEndpoints();
     app.MapSettingsEndpoints();
+    app.MapInstanceIdentityEndpoints();
     app.MapModuleSettingsEndpoints();
     app.MapFieldMappingEndpoints();
     app.MapAccountingCurrencyEndpoints();

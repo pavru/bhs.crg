@@ -9,6 +9,7 @@ using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Updates;
 
 using BHS.CRG.Api.Configuration;
+using BHS.CRG.Api.Endpoints.Settings;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace BHS.CRG.Api.Endpoints.Backup;
@@ -175,10 +176,22 @@ public static class BackupEndpoints
         // размера этому пути не нужно вовсе (issue #831). Имя проверяет хранилище (простое имя
         // файла внутри каталога), поэтому отсюда путь наружу не адресуется.
         g.MapPost("/restore", async (
-            RestoreRequest req, BackupService svc, BackupFileStore store, CancellationToken ct) =>
+            RestoreRequest req, HttpRequest request, BackupService svc, BackupFileStore store, CancellationToken ct) =>
         {
+            long? version = null;
+            switch (req.IdentityMode)
+            {
+                case null or "preserve-target":
+                    break;
+                case "continue-source":
+                    if (InstanceIdentityEndpoints.RequireVersion(request, out var seen) is { } refused) return refused;
+                    version = seen;
+                    break;
+                default:
+                    return Results.BadRequest(new { error = "Режим идентичности: preserve-target или continue-source." });
+            }
             await using var stream = store.OpenRead(req.FileName);
-            var report = await svc.ImportAsync(stream, ct);
+            var report = await svc.ImportAsync(stream, ct, continueAtVersion: version);
             return Results.Ok(report);
         });
     }
@@ -199,5 +212,5 @@ public static class BackupEndpoints
     private static Guid UserId(ClaimsPrincipal user)
         => Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub")!);
 
-    private record RestoreRequest(string FileName);
+    private record RestoreRequest(string FileName, string? IdentityMode);
 }

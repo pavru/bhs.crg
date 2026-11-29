@@ -3,6 +3,7 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Jobs;
 using BHS.CRG.Domain.Storage;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using BHS.CRG.Modules.Ports;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -112,6 +113,8 @@ public static class ModulePorts
         // проверить. TryAdd — часы мог уже зарегистрировать сам ASP.NET.
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IModuleClock, ModuleClockPort>();
+        services.AddScoped<InstanceIdentityStore>();
+        services.AddScoped<IModuleInstanceIdentity, ModuleInstanceIdentityPort>();
 
         // Настройки модуля (M1, issue #1070). Scoped: значения читаются из базы один раз на запрос.
         services.AddScoped<IModuleSettings, ModuleSettingsPort>();

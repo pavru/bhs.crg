@@ -7,6 +7,7 @@ internal sealed class DeviceInvitation
 {
     public Guid Id { get; init; } = Guid.NewGuid();
     public required Guid EmployeeId { get; init; }
+    public Guid? InstanceId { get; init; }
     public required string CodeHash { get; init; }
     public required DateTimeOffset ExpiresAt { get; init; }
     public DateTimeOffset? RedeemedAt { get; set; }
@@ -17,6 +18,7 @@ internal sealed class DeviceSession
     public Guid Id { get; init; } = Guid.NewGuid();
     public required Guid InvitationId { get; init; }
     public required Guid EmployeeId { get; init; }
+    public Guid? InstanceId { get; init; }
     public required DateTimeOffset JoinedAt { get; init; }
     public required DateTimeOffset SessionExpiresAt { get; set; }
     public required string Grant { get; init; }

@@ -1,4 +1,5 @@
 using BHS.CRG.Application.Branding;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using Microsoft.Net.Http.Headers;
 
@@ -13,9 +14,11 @@ internal static class FieldEndpoints
 
         var field = app.MapGroup("/api/field");
         exchange.MapReports(field.MapGroup("/v1"));
-        field.MapGet("/info", async (IBrandingService branding, HttpResponse response, CancellationToken ct) =>
+        field.MapGet("/info", async (IBrandingService branding, InstanceIdentityStore identity,
+            HttpResponse response, CancellationToken ct) =>
         {
             var info = await branding.GetAsync(ct);
+            var instance = await identity.ReadAsync(ct);
             response.Headers.CacheControl = "no-store";
             return Results.Ok(new
             {
@@ -23,6 +26,7 @@ internal static class FieldEndpoints
                 logoUrl = info.HasLogo ? "/api/field/info/logo" : null,
                 protocolVersions = new[] { 1 },
                 minimumSenderVersionCode = exchange.MinimumSenderVersionCode,
+                instanceId = instance.InstanceId,
             });
         }).AllowAnonymous().RequireRateLimiting("field-info");
 

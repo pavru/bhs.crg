@@ -56,10 +56,20 @@
         }
       }
     },
+    "mob-07-1-instance-identity": {
+      "after": [
+        "mob-02-device-sessions"
+      ]
+    },
     "mob-07-android-join": {
       "after": [
         "mob-02-device-sessions",
-        "mob-06-offline-entry"
+        "mob-06-offline-entry",
+        {
+          "ref": "mob-07-1-instance-identity",
+          "label": "Серверная идентичность поставлена и change архивирован; возврат очереди и итоговая приёмка ждут её, макеты и транспорт независимы",
+          "for": ["1.3"]
+        }
       ]
     },
     "mob-08-background-sync": {

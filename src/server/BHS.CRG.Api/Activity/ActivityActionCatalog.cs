@@ -56,6 +56,7 @@ public sealed class ActivityActionCatalog : IActivityActionLookup
         ActivityActions.RoleCreated.Code, ActivityActions.RolePermissionsChanged.Code,
         ActivityActions.RoleRenamed.Code, ActivityActions.RoleDeleted.Code,
         ActivityActions.ModulesChanged.Code, ActivityActions.PeriodClosed.Code, ActivityActions.PeriodReopened.Code,
+        ActivityActions.InstanceForked.Code, ActivityActions.InstanceContinued.Code,
         ActivityActions.RecordArchived.Code, ActivityActions.RecordUnarchived.Code,
         ActivityActions.RecordPurged.Code, ActivityActions.ScopePurged.Code, ActivityActions.TableViewDeleted.Code,
     };
