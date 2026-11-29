@@ -1,4 +1,6 @@
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using BHS.CRG.Api.Updates;
 using BHS.CRG.Application.Updates;
 using BHS.CRG.Infrastructure.Updates;
@@ -192,6 +194,7 @@ internal static class WorkerRegistration
     // Состав поставки назван в DeliveredModules — единственном месте, где ядро знает модули по именам.
     builder.Services.AddAppModules(
         builder.Configuration, CorePermissions.All, DeliveredModules.All());
+    builder.Services.AddSingleton(typeof(IDbContextOptionsConfiguration<>), typeof(StartupDatabaseOptions<>));
     // Порты ядра — то, через что модуль работает с данными, не ссылаясь на слои приложения (задача M2
     // этапа 2, issue #1069). Сразу за регистрацией модулей: службы модулей их спрашивают, а сами
     // порты опираются на зарегистрированное выше.

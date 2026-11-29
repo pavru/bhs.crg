@@ -31,6 +31,12 @@ internal static class StartupTasks
     // ExcelDataReader требует регистрации кодировок для .xls файлов
     System.Text.Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
+    using var bootstrap = app.Services.CreateScope();
+    var stopping = app.Lifetime.ApplicationStopping;
+    await using var startupLock = await DatabaseStartupLock.AcquireAsync(
+        bootstrap.ServiceProvider.GetRequiredService<AppDbContext>(), stopping);
+    using var fencedWrites = StartupDatabaseWrites.Enter(startupLock);
+
     using (var scope = app.Services.CreateScope())
     {
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -52,6 +58,7 @@ internal static class StartupTasks
         if (migrating && db.Database.GetDbConnection() is Npgsql.NpgsqlConnection npgsql)
             npgsql.Notice += (_, e) => app.Logger.LogInformation("Миграция: {Notice}", e.Notice.MessageText);
         await db.Database.MigrateAsync();
+        await scope.ServiceProvider.GetRequiredService<InstanceIdentityStore>().InitializeAsync();
         await WorkContentMaintenance.AtStartupAsync(db, app.Logger);
 
         if (migrating)
@@ -233,6 +240,7 @@ internal static class StartupTasks
             scope.ServiceProvider.GetRequiredService<IActivityLog>(),
             scope.ServiceProvider.GetRequiredService<ModuleRegistry>(),
             scope.ServiceProvider.GetRequiredService<BHS.CRG.Infrastructure.Updates.ServiceStateStore>());
+        await DatabaseStartupLock.VerifyAsync(startupLock, stopping);
     }
     }
 }

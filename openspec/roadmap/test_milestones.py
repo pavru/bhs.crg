@@ -55,6 +55,32 @@ class RoadmapTests(unittest.TestCase):
         transition['done'] = True
         self.assertEqual(states()['mob-06-offline-entry#2'], 'ready')
 
+    def test_mobile_instance_identity_blocks_queue_until_provider_archive(self):
+        mobile = load(MOBILE_CHANGE)
+        definitions = json.loads((HERE / 'milestones-5.json').read_text(encoding='utf-8'))['changes']
+        provider = 'mob-07-1-instance-identity'
+        consumer = 'mob-07-android-join'
+        mobile[provider]['archived'] = False
+        mobile[consumer]['archived'] = False
+        for name in (provider, consumer):
+            for task in tasks(mobile, name):
+                task['done'] = False
+
+        def part(name):
+            attach_milestones(mobile, definitions)
+            return mobile[name]['milestones'][0]
+
+        self.assertEqual(part(provider)['state'], 'ready')
+        self.assertEqual(part(consumer)['state'], 'partial')
+        self.assertEqual(part(consumer)['startable'], ['1.1', '1.2'])
+        for task in tasks(mobile, provider):
+            task['done'] = True
+        self.assertEqual(part(provider)['state'], 'done')
+        self.assertEqual(part(consumer)['state'], 'partial')
+        mobile[provider]['archived'] = True
+        self.assertEqual(part(consumer)['state'], 'ready')
+        self.assertEqual(part(consumer)['startable'], ['1.1', '1.2', '1.3'])
+
     @classmethod
     def setUpClass(cls):
         cls.base = load()

@@ -173,6 +173,7 @@ public partial class BackupService
                 q.ScanBlobPath, q.ScanFileName, q.ScanMimeType,
                 q.CreatedAt, q.UpdatedAt)).ToArray(),
             IncludesProjectData: full,
+            InstanceId: full ? (await _identity.ReadAsync(ct)).InstanceId : null,
             KnowsRecordArchive: true,
             KnowsDirectoryRoles: true,
             KnowsOrgShortName: true,

@@ -2187,7 +2187,8 @@ namespace BHS.CRG.Infrastructure.Migrations
                     b.Property<int>("Version")
                         .HasColumnType("integer");
 
-                    b.HasKey("Id");
+                    b.HasKey("Id")
+                        .HasName("PK_templates");
 
                     b.HasIndex("DocumentTypeId", "IsActive");
 
@@ -2338,6 +2339,26 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasDatabaseName("UserNameIndex");
 
                     b.ToTable("AspNetUsers", (string)null);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Persistence.InstanceIdentity", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("InstanceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("instance_identity", "public", t =>
+                        {
+                            t.HasCheckConstraint("CK_instance_identity_singleton", "\"Id\" = 1 AND \"InstanceId\" <> '00000000-0000-0000-0000-000000000000' AND \"Version\" > 0");
+                        });
                 });
 
             modelBuilder.Entity("BHS.CRG.Infrastructure.Persistence.RefreshToken", b =>

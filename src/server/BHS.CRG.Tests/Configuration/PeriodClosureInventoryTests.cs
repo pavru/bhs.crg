@@ -87,13 +87,14 @@ public class PeriodClosureInventoryTests
     /// бы ничего; совпади ключ с замком прогона тестов — закрытие в тесте ждало бы весь прогон.
     /// </summary>
     /// <summary>
-    /// Совещательные замки в коде — только транзакционные (<c>pg_advisory_xact_lock*</c>). Сессионный
+    /// Совещательные замки операций — транзакционные (<c>pg_advisory_xact_lock*</c>). Сессионный
     /// живёт, пока живёт соединение, а соединение возвращается в пул: замок записи в учёт, взятый так,
     /// остался бы на чужом запросе — и <c>OpenPeriodWrite.EnsureHeldAsync</c>, которая сессионный от
     /// транзакционного не отличает, ответила бы «держится» вне всякой записи (ревью PR #1357).
+    /// Общий старт держит отдельный сессионный замок на подключении без пула (MOB-07.1).
     /// </summary>
     [Fact]
-    public void Совещательные_замки_только_транзакционные()
+    public void Сессионный_совещательный_замок_только_у_запуска()
     {
         var session = new System.Text.RegularExpressions.Regex(@"\bpg_(try_)?advisory_lock(_shared)?\s*\(");
         var found = Projects.SelectMany(SourceTree.Files)
@@ -101,10 +102,10 @@ public class PeriodClosureInventoryTests
             .Select(SourceTree.Relative)
             .ToList();
 
-        Assert.True(found.Count == 0,
-            "Сессионный совещательный замок в коде: " + string.Join(", ", found) + ".\n\nОн переживает " +
-            "транзакцию и уходит с соединением в пул — берите pg_advisory_xact_lock(_shared): он снимается с " +
-            "концом транзакции сам.");
+        Assert.Equal([
+            "BHS.CRG.Infrastructure/Persistence/DatabaseStartupLock.cs",
+            "BHS.CRG.Infrastructure/Persistence/StartupDatabaseWrites.cs",
+        ], found.Order(StringComparer.Ordinal));
     }
 
     [Fact]

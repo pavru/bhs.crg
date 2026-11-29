@@ -77,6 +77,14 @@ internal static class TestRunDatabase
         if (!Claims.TryAdd(key, connection)) await connection.DisposeAsync();
     }
 
+    /// <summary>Освободить замок частной базы после остановки всех хостов сценария.</summary>
+    internal static async ValueTask ReleaseClaimAsync(string connectionString)
+    {
+        EnsureTestName(connectionString);
+        if (Claims.TryRemove(KeyOf(connectionString), out var connection))
+            await connection.DisposeAsync();
+    }
+
     /// <summary>
     /// Взять замок прогона новым подключением; оно и есть замок — закрыть его значит отпустить базу.
     /// Ждём недолго: тестовый процесс прошлого прогона доживает секунды после его конца.

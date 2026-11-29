@@ -358,5 +358,7 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
     /// проекта») заводит ядро (<c>SystemRoles</c>) — их составы названы там целиком, включая права этого
     /// модуля, и наполняются ими, как только права объявлены здесь.
     /// </summary>
-    public Task InitializeAsync(IServiceProvider services, CancellationToken ct) => Task.CompletedTask;
+    public Task InitializeAsync(IServiceProvider services, CancellationToken ct) =>
+        DeviceIdentityUpgrade.CompleteAsync(services.GetRequiredService<WorkDbContext>(),
+            services.GetRequiredService<IModuleInstanceIdentity>(), ct);
 }

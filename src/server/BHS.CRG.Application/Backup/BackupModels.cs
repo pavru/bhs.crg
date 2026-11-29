@@ -84,7 +84,12 @@ public record BackupManifest(
     bool? KnowsOrgShortName = null,
     // Запись модуля может ссылаться на файл другого владельца. Реестр знает владельца файла,
     // а секция модуля — только владельца записи, которая на него ссылается.
-    Dictionary<string, string>? FileOwnerOverrides = null);
+    Dictionary<string, string>? FileOwnerOverrides = null,
+    [property: System.Text.Json.Serialization.JsonPropertyName("instanceId")]
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? InstanceId = null,
+    // Сохранённые схемы, пропущенные при снятии Full, делают копию непригодной для продолжения.
+    string[]? OmittedModules = null);
 
 /// <summary>
 /// Профиль печати (issue #1454). Перечни — именами, как в базе. Системный узнаётся по признаку и по

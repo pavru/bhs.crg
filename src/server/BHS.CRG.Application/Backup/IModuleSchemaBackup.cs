@@ -41,11 +41,13 @@ public interface IModuleSchemaBackup
     /// читаются ЕЁ соединением — иначе снимок не один.</param>
     /// <param name="warnings">Предупреждения паспорта копии — пополняется на месте. Сюда попадает
     /// выключенный модуль, в схеме которого есть данные: в копию они не входят (issue #1158).</param>
+    /// <param name="omittedModules">Коды выключенных модулей с сохранёнными данными для манифеста.</param>
     /// <returns>По записи на модуль, у которого объявлена схема. Пустой массив — модулей со схемой
     /// нет; это не то же, что <c>null</c> в манифесте (там <c>null</c> означает «копия снята
     /// версией, которая схем модулей не знала»).</returns>
     Task<BackupModuleSchema[]> ReadAsync(
-        DbTransaction transaction, List<string> warnings, CancellationToken ct);
+        DbTransaction transaction, List<string> warnings, CancellationToken ct,
+        ICollection<string>? omittedModules = null);
 
     /// <summary>
     /// Восстановить данные схем модулей в транзакции ядра — ПОСЛЕ таблиц ядра: строка модуля

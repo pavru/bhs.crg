@@ -658,10 +658,11 @@ public partial class ModuleDataBackupTests(IntegrationTestFixture fixture) : IAs
         public IReadOnlyList<BackupModuleName> Modules => inner.Modules;
 
         public async Task<BackupModuleSchema[]> ReadAsync(
-            DbTransaction transaction, List<string> warnings, CancellationToken ct)
+            DbTransaction transaction, List<string> warnings, CancellationToken ct,
+            ICollection<string>? omittedModules = null)
         {
             await insert();
-            return await inner.ReadAsync(transaction, warnings, ct);
+            return await inner.ReadAsync(transaction, warnings, ct, omittedModules);
         }
 
         public Task WarnAboutMissingFilesAsync(

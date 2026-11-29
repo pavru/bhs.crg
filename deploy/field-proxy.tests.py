@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from uuid import UUID
 
 
 DEPLOY = Path(__file__).resolve().parent
@@ -60,6 +61,11 @@ def verify(base, work_disabled, invitation):
 
 
 def verify_session(base, operations, invitation):
+    with urlopen(base + "/api/field/info", timeout=15) as response:
+        instance_id = UUID(json.load(response)["instanceId"])
+        if not instance_id.int:
+            raise ValueError("Полевые сведения вернули пустой UUID")
+
     def post(name, body):
         case = operations[name]
         saved = case["request"]
@@ -74,6 +80,8 @@ def verify_session(base, operations, invitation):
             raise ValueError(f"{name}: HTTP {error.code}") from error
         if received["employeeId"] != invitation["employeeId"]:
             raise ValueError(f"{name}: другой сотрудник")
+        if UUID(received["instanceId"]) != instance_id:
+            raise ValueError(f"{name}: другой экземпляр")
         if not received["accessToken"] or not received["refreshToken"]:
             raise ValueError(f"{name}: пустые учётные данные")
         return received

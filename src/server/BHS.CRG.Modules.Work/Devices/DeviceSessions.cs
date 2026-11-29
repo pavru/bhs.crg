@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace BHS.CRG.Modules.Work.Devices;
 
 internal sealed record DeviceCredentials(Guid DeviceId, Guid EmployeeId, string AccessToken,
-    string RefreshToken, DateTimeOffset ExpiresAt);
+    string RefreshToken, DateTimeOffset ExpiresAt, Guid InstanceId);
 
 internal sealed record DeviceSessionResult(DeviceCredentials? Credentials, string? Reason)
 {
@@ -19,7 +19,7 @@ internal sealed record DeviceSessionResult(DeviceCredentials? Credentials, strin
 }
 
 internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModuleEmployees employees,
-    IDataProtectionProvider protection)
+    IDataProtectionProvider protection, IModuleInstanceIdentity identity)
 {
     private static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(90);
     private static readonly TimeSpan AccessLifetime = TimeSpan.FromHours(12);
@@ -32,6 +32,7 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         var invitation = new DeviceInvitation
         {
             CodeHash = Hash(code), EmployeeId = employeeId, ExpiresAt = clock.UtcNow().AddHours(24),
+            InstanceId = await identity.ReadAsync(ct),
         };
         db.DeviceInvitations.Add(invitation);
         await db.SaveChangesAsync(ct);
@@ -46,6 +47,8 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         var invitation = await db.DeviceInvitations.SingleOrDefaultAsync(i => i.CodeHash == hash, ct);
         if (invitation is null || invitation.RedeemedAt.HasValue || invitation.ExpiresAt <= clock.UtcNow())
             return DeviceSessionResult.Refused("invitation-invalid");
+        var instanceId = await identity.ReadAsync(ct);
+        if (invitation.InstanceId != instanceId) return DeviceSessionResult.Refused("invitation-invalid");
 
         var today = await clock.TodayAsync(ct);
         var employee = (await employees.GetAsync([invitation.EmployeeId], ct))?.SingleOrDefault();
@@ -56,9 +59,10 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         var session = new DeviceSession
         {
             InvitationId = invitation.Id, EmployeeId = invitation.EmployeeId,
+            InstanceId = instanceId,
             JoinedAt = now, SessionExpiresAt = now.Add(SessionLifetime), Grant = WorkModule.ReportOwn,
         };
-        var credentials = Issue(session, now);
+        var credentials = Issue(session, instanceId, now);
         invitation.RedeemedAt = now;
         db.DeviceSessions.Add(session);
         await db.SaveChangesAsync(ct);
@@ -76,8 +80,10 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await LockSessionAsync(id.Value, ct);
-        var session = await db.DeviceSessions.SingleAsync(s => s.Id == id, ct);
-        if (session.RefreshHash != hash && session.PreviousRefreshHash != hash)
+        var session = await db.DeviceSessions.SingleOrDefaultAsync(s => s.Id == id, ct);
+        var instanceId = await identity.ReadAsync(ct);
+        if (session is null || session.InstanceId != instanceId ||
+            (session.RefreshHash != hash && session.PreviousRefreshHash != hash))
             return DeviceSessionResult.Refused("invalid-session");
 
         var employeeExists = await EmployeeExistsAsync(session, ct);
@@ -86,11 +92,11 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         if (session.SessionExpiresAt <= now || !employeeExists) return DeviceSessionResult.Refused("invalid-session");
 
         if (session.PreviousRefreshHash == hash)
-            return Replay(session, now);
+            return Replay(session, instanceId, now);
 
         if (session.RevokedAt is null) session.SessionExpiresAt = now.Add(SessionLifetime);
         session.PreviousRefreshHash = session.RefreshHash;
-        var credentials = Issue(session, now);
+        var credentials = Issue(session, instanceId, now);
         session.RetryUntil = now.Add(RetryWindow);
         // Предыдущее значение даёт тот же ответ после потери связи. Открытые токены в базе не хранятся.
         session.ProtectedRotationResponse = _replay.Protect(JsonSerializer.Serialize(credentials));
@@ -103,7 +109,8 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
     {
         var hash = Hash(token);
         var session = await db.DeviceSessions.AsNoTracking().SingleOrDefaultAsync(s => s.AccessHash == hash, ct);
-        return session is not null && await EmployeeExistsAsync(session, ct) ? session : null;
+        return session is not null && session.InstanceId == await identity.ReadAsync(ct)
+            && await EmployeeExistsAsync(session, ct) ? session : null;
     }
 
     private async Task<bool> EmployeeExistsAsync(DeviceSession session, CancellationToken ct) =>
@@ -129,14 +136,16 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
     private Task LockAsync(string key, CancellationToken ct) =>
         db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
 
-    private DeviceSessionResult Replay(DeviceSession session, DateTimeOffset now)
+    private DeviceSessionResult Replay(DeviceSession session, Guid instanceId, DateTimeOffset now)
     {
         if (session.RetryUntil is not { } until || now >= until || session.ProtectedRotationResponse is not { } saved)
             return DeviceSessionResult.Refused("invalid-session");
         try
         {
             var credentials = JsonSerializer.Deserialize<DeviceCredentials>(_replay.Unprotect(saved));
-            return credentials is null ? DeviceSessionResult.Refused("invalid-session") : DeviceSessionResult.Issued(credentials);
+            if (credentials is null || (credentials.InstanceId != Guid.Empty && credentials.InstanceId != instanceId))
+                return DeviceSessionResult.Refused("invalid-session");
+            return DeviceSessionResult.Issued(credentials with { InstanceId = instanceId });
         }
         catch (CryptographicException)
         {
@@ -144,7 +153,7 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         }
     }
 
-    private static DeviceCredentials Issue(DeviceSession session, DateTimeOffset now)
+    private static DeviceCredentials Issue(DeviceSession session, Guid instanceId, DateTimeOffset now)
     {
         var access = NewSecret(32);
         var refresh = NewSecret(32);
@@ -153,7 +162,7 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         session.AccessHash = Hash(access);
         session.AccessExpiresAt = expires;
         session.RefreshHash = Hash(refresh);
-        return new DeviceCredentials(session.Id, session.EmployeeId, access, refresh, expires);
+        return new DeviceCredentials(session.Id, session.EmployeeId, access, refresh, expires, instanceId);
     }
 
     private static string NewSecret(int bytes) => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(bytes));

@@ -42,8 +42,12 @@ public abstract class ModuleOnlyHost : IntegrationTestFixture
     /// <summary>Снос до старта действительно был — тесты опираются на него и проверяют это.</summary>
     internal bool SchemaDroppedBeforeStart { get; }
 
+    /// <summary>Краткоживущий хост может закрывать подключения вместе с запросами.</summary>
+    protected virtual bool UseConnectionPooling => true;
+
     /// <summary>База хоста. Создаётся сама: приложение мигрирует схему при старте, а миграция создаёт базу.</summary>
-    internal string ConnectionString => TestDatabases.ConnectionString(DatabaseSuffix);
+    internal string ConnectionString => TestDatabases.ConnectionString(DatabaseSuffix) +
+        (UseConnectionPooling ? "" : ";Pooling=false");
 
     protected override string HostConnectionString => ConnectionString;
 

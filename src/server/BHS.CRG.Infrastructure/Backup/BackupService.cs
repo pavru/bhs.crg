@@ -23,6 +23,8 @@ public partial class BackupService(AppDbContext db, IBlobStorage blob, ILogger<B
     IRestoreAftercare aftercare,
     BHS.CRG.Application.Objects.IRecordHolders holders)
 {
+    private readonly InstanceIdentityStore _identity = new(db, journal);
+
     /// <summary>
     /// Владелец восстанавливаемого профиля распознавания — по каталогу ЭТОЙ сборки, а не из копии
     /// (ревью PR #1254). Копия помнит владельца на день снятия, а вид мог сменить хозяина: «Счёт на
@@ -422,7 +424,12 @@ public partial class BackupService(AppDbContext db, IBlobStorage blob, ILogger<B
     {
         var manifest = await ReadManifestAsync(scope, warnings, ct);
         if (scope != BackupScope.Full) return manifest;
-        var data = await modules.ReadAsync(tx, warnings, ct);
-        return await WithFileOwnersAsync(manifest with { ModuleData = data }, ct);
+        var omitted = new List<string>();
+        var data = await modules.ReadAsync(tx, warnings, ct, omitted);
+        return await WithFileOwnersAsync(manifest with
+        {
+            ModuleData = data,
+            OmittedModules = omitted.Count > 0 ? [.. omitted] : null,
+        }, ct);
     }
 }
