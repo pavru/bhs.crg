@@ -147,6 +147,40 @@ public partial class PlanTablesTests(PlanOnlyHost host)
             key => key.GetString() == ScheduleScenario.Id(otherUndated).ToString());
     }
 
+    [Fact]
+    public async Task Работы_графика_показывают_обоих_исполнителей_с_одинаковым_ФИО()
+    {
+        const string name = "Иванов Иван Иванович";
+        const string address = "/api/tables/plan.schedule-works";
+        var scene = await ScheduleScenario.CreateAsync(host);
+        using var editor = scene.Editor;
+        var schedule = await scene.BuildAsync();
+        var classifier = await EstimateSeed.ClassifierAsync(host);
+        var first = await ScheduleWorkTests.EmployeeAsync(host, name, "501");
+        var second = await ScheduleWorkTests.EmployeeAsync(host, name, "502");
+        await ReadAsync(editor.PostAsJsonAsync($"{ScheduleScenario.ScheduleUrl(schedule)}/works", new
+        {
+            workTypeId = classifier.WorkType,
+            work = new { volume = 1m, employeeIds = new[] { first, second } },
+        }));
+
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host, PlanModule.ScheduleRead);
+        var filter = Condition("КлючГрафика", "eq", ScheduleScenario.Id(schedule).ToString());
+        var table = await ReadAsync(reader.GetAsync($"{address}?filter={filter}"));
+        var row = Assert.Single(table.GetProperty("rows").EnumerateArray());
+        Assert.Equal(new[] { name, name }, row.GetProperty("Исполнители").EnumerateArray().Select(e => e.GetString()));
+
+        using var export = await reader.PostAsJsonAsync($"{address}/export", new
+        {
+            columns = new[] { "Исполнители" },
+            filter = JsonSerializer.Serialize(Clause("КлючГрафика", "eq", ScheduleScenario.Id(schedule).ToString())),
+        });
+        export.EnsureSuccessStatusCode();
+        using var workbook = new XSSFWorkbook(await export.Content.ReadAsStreamAsync());
+        Assert.Contains(workbook.GetSheetAt(0).Cast<NPOI.SS.UserModel.IRow>(),
+            r => r.GetCell(0)?.ToString() == $"{name}, {name}");
+    }
+
     private static object Clause(string column, string op, string value) =>
         new { type = "condition", column, op, value };
 

@@ -114,7 +114,7 @@ internal sealed class ScheduleWorksTable(
             [Start] = r.Work.Start,
             [End] = r.Work.End,
             [Volume] = r.Work.Volume,
-            [Assignees] = assigned[r.Work.Id].Distinct().Order(StringComparer.CurrentCulture).ToArray(),
+            [Assignees] = assigned[r.Work.Id].Order(StringComparer.CurrentCulture).ToArray(),
             [Warnings] = warnings.GetValueOrDefault(r.Work.Id),
             [ScheduleKey] = r.Schedule.Id.ToString(),
             [SectionKey] = r.Work.SectionId?.ToString(),

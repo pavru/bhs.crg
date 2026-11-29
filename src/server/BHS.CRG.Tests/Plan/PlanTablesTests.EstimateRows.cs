@@ -2,14 +2,17 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Api.Modules.Ports;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.DataSnapshots;
 using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Plan;
 using BHS.CRG.Modules.Plan.Data;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Tests.Integration;
 using BHS.CRG.Tests.Support;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NPOI.SS.UserModel;
@@ -24,6 +27,72 @@ public partial class PlanTablesTests
     private const string CustomCost = "ДополнительнаяСумма";
     private const string EstimateRowName = "НаименованиеСтроки";
     private static readonly string[] ProtectedEstimateColumns = ["СтоимостьЕдиницы", "Итого", CustomCost, "Шифр"];
+
+    [Fact]
+    public async Task Подписи_позиций_читаются_для_страницы_отобранной_сметы()
+    {
+        var site = await EstimateSeed.SiteAsync(host);
+        var estimate = await EstimateSeed.EstimateAsync(host, site.Construction);
+        var first = await EstimateSeed.MatchedRowAsync(host, site, 100m, "Первая строка");
+        var classifier = await EstimateSeed.ClassifierAsync(host);
+        using var scope = host.Services.CreateScope();
+        var items = scope.ServiceProvider.GetRequiredService<IModulePlanItems>();
+        var wholeSite = await items.FindOrCreateAsync(new(classifier.WorkType, site.Construction, null, classifier.Unit));
+        await EstimateSeed.RevisionAsync(host, estimate, first,
+            first with { Name = "Вторая строка", PlanItemId = wholeSite.Item!.Id });
+        var otherSite = await EstimateSeed.SiteAsync(host);
+        var otherEstimate = await EstimateSeed.EstimateAsync(host, otherSite.Construction);
+        await EstimateSeed.RevisionAsync(host, otherEstimate, await EstimateSeed.MatchedRowAsync(host, otherSite, 100m));
+
+        var requested = new List<Guid>();
+        using var factory = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddScoped<ModulePlanItemsPort>();
+            services.AddScoped<IModulePlanItems>(provider => new TracedPlanItems(
+                provider.GetRequiredService<ModulePlanItemsPort>(), requested));
+        }));
+        using var reader = await GrantedSignIn.WithPermissionsAsync(factory, PlanModule.EstimateRead);
+        var filter = Condition("КлючСметы", "eq", estimate.ToString());
+        var table = await ReadAsync(reader.GetAsync($"{EstimateAddress}?filter={filter}&limit=1"));
+        var row = Assert.Single(table.GetProperty("rows").EnumerateArray());
+        Assert.Equal(2, table.GetProperty("count").GetInt32());
+        Assert.Equal("Первая строка", row.GetProperty(EstimateRowName).GetString());
+        Assert.Contains("ЭОМ-1", row.GetProperty("ПозицияПеречня").GetString());
+        Assert.Equal(first.PlanItemId!.Value, Assert.Single(requested));
+
+        var byPosition = Uri.EscapeDataString(JsonSerializer.Serialize(new
+        {
+            type = "group", logic = "and",
+            children = new[] { Clause("КлючСметы", "eq", estimate.ToString()), Clause("ПозицияПеречня", "contains", "Стройка в целом") },
+        }));
+        var filtered = await ReadAsync(reader.GetAsync($"{EstimateAddress}?filter={byPosition}&limit=1"));
+        var selected = Assert.Single(filtered.GetProperty("rows").EnumerateArray());
+        Assert.Equal("Вторая строка", selected.GetProperty(EstimateRowName).GetString());
+
+        var sorted = await ReadAsync(reader.GetAsync(
+            $"{EstimateAddress}?filter={filter}&sort=ПозицияПеречня&totals=ПозицияПеречня&limit=1"));
+        Assert.Equal("Вторая строка", Assert.Single(sorted.GetProperty("rows").EnumerateArray())
+            .GetProperty(EstimateRowName).GetString());
+        Assert.Equal(2, sorted.GetProperty("totals").GetProperty("ПозицияПеречня").GetProperty("count").GetInt32());
+    }
+
+    private sealed class TracedPlanItems(IModulePlanItems inner, List<Guid> requested) : IModulePlanItems
+    {
+        public Task<PlanItemOutcome> FindOrCreateAsync(PlanItemKey key, CancellationToken ct) =>
+            inner.FindOrCreateAsync(key, ct);
+
+        public Task<PlanItemBatch> FindOrCreateManyAsync(IReadOnlyCollection<PlanItemKey> keys, CancellationToken ct) =>
+            inner.FindOrCreateManyAsync(keys, ct);
+
+        public Task<IReadOnlyList<ModulePlanItem>> GetAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct)
+        {
+            requested.AddRange(ids);
+            return inner.GetAsync(ids, ct);
+        }
+
+        public Task<IReadOnlyList<ModulePlanItem>> ForSitesAsync(IReadOnlyCollection<Guid> siteIds, CancellationToken ct) =>
+            inner.ForSitesAsync(siteIds, ct);
+    }
 
     [Fact]
     public async Task Строки_сметы_читаются_по_действующей_редакции_с_текущими_частями()

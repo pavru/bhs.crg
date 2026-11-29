@@ -80,10 +80,18 @@ internal sealed class EstimateRowsTable(
                 ? rows.Where(r => r.Id == id)
                 : rows.Where(_ => false);
 
-        var sites = await constructions.ListAsync(ct);
-        var labels = await LabelsAsync(rows, sites, ct);
+        var constructionsList = await constructions.ListAsync(ct);
+        var sites = constructionsList.ToDictionary(s => s.Id, s => s.Name);
+        var needsLabels = UsesLookup(query, WorkType) || UsesLookup(query, Item);
+        var labels = LookupLabels.Empty;
+        if (needsLabels)
+        {
+            var itemIds = await rows.Where(r => r.PlanItemId != null).Select(r => r.PlanItemId!.Value).Distinct().ToArrayAsync(ct);
+            var typeIds = await rows.Where(r => r.WorkTypeId != null).Select(r => r.WorkTypeId!.Value).Distinct().ToArrayAsync(ct);
+            labels = await LabelsAsync(itemIds, typeIds, constructionsList, ct);
+        }
         var sql = TableSql<Cells>.Describe(Declaration, columns => columns
-            .Lookup(Site, r => (Guid?)r.SiteId, labels.Sites)
+            .Lookup(Site, r => (Guid?)r.SiteId, sites)
             .Text(EstimateName, r => r.EstimateName)
             .Number(Revision, r => r.Revision)
             .Text(Section, r => r.Section)
@@ -107,22 +115,31 @@ internal sealed class EstimateRowsTable(
         var page = sorted.Skip(query.Offset);
         if (query.Limit is { } limit) page = page.Take(limit);
         var read = await page.ToListAsync(ct);
-        return new([.. read.Select(r => Values(r, labels, query.Columns))], count, totals,
+        if (!needsLabels && read.Count > 0 && (query.Columns.Contains(WorkType) || query.Columns.Contains(Item)))
+        {
+            var itemIds = read.Select(r => r.PlanItemId).OfType<Guid>().Distinct().ToArray();
+            var typeIds = read.Select(r => r.WorkTypeId).OfType<Guid>().Distinct().ToArray();
+            labels = await LabelsAsync(itemIds, typeIds, constructionsList, ct);
+        }
+        return new([.. read.Select(r => Values(r, sites, labels, query.Columns))], count, totals,
             Keys: [.. read.Select(r => r.Id.ToString())]);
     }
 
-    private async Task<Labels> LabelsAsync(IQueryable<Cells> rows, IReadOnlyList<ModuleConstruction> sites, CancellationToken ct)
+    private static bool UsesLookup(ModuleTableQuery query, string column) =>
+        TableFilters.Mentions(query.Filter, column) || query.Sort?.Any(s => s.Column == column) == true
+        || query.Totals?.ContainsKey(column) == true;
+
+    private async Task<LookupLabels> LabelsAsync(Guid[] itemIds, Guid[] typeIds,
+        IReadOnlyList<ModuleConstruction> sites, CancellationToken ct)
     {
-        var itemIds = await rows.Where(r => r.PlanItemId != null).Select(r => r.PlanItemId!.Value).Distinct().ToArrayAsync(ct);
         var items = itemIds.Length == 0 ? [] : await planItems.GetAsync(itemIds, ct);
-        var typeIds = await rows.Where(r => r.WorkTypeId != null).Select(r => r.WorkTypeId!.Value).Distinct().ToArrayAsync(ct);
         var types = typeIds.Length == 0 ? [] : await workTypes.GetAsync(typeIds, ct) ?? [];
         var unitIds = items.Select(i => i.Key.UnitId).Distinct().ToArray();
         var knownUnits = unitIds.Length == 0 ? [] : await units.GetAsync(unitIds, ct) ?? [];
         var sectionNames = sites.SelectMany(s => s.Sections).ToDictionary(s => s.Id, s => s.Name);
         var typeNames = types.ToDictionary(t => t.Id, t => t.DisplayName);
         var unitNames = knownUnits.ToDictionary(u => u.Id, u => u.Name);
-        return new(sites.ToDictionary(s => s.Id, s => s.Name), typeNames, items.ToDictionary(i => i.Id, i =>
+        return new(typeNames, items.ToDictionary(i => i.Id, i =>
         {
             var type = typeNames.GetValueOrDefault(i.Key.WorkTypeId, "Вид работы недоступен");
             var section = i.Key.SectionId is { } id ? sectionNames.GetValueOrDefault(id, "Раздел недоступен") : "Стройка в целом";
@@ -130,11 +147,12 @@ internal sealed class EstimateRowsTable(
         }));
     }
 
-    private static IReadOnlyDictionary<string, object?> Values(Cells row, Labels labels, IReadOnlySet<string> columns)
+    private static IReadOnlyDictionary<string, object?> Values(Cells row, IReadOnlyDictionary<Guid, string> sites,
+        LookupLabels labels, IReadOnlySet<string> columns)
     {
         var values = new Dictionary<string, object?>
         {
-            [Site] = labels.Sites.GetValueOrDefault(row.SiteId),
+            [Site] = sites.GetValueOrDefault(row.SiteId),
             [EstimateName] = row.EstimateName,
             [Revision] = (decimal)row.Revision,
             [Section] = row.Section,
@@ -180,8 +198,10 @@ internal sealed class EstimateRowsTable(
         [MatchState.Material] = Material,
     };
 
-    private sealed record Labels(IReadOnlyDictionary<Guid, string> Sites, IReadOnlyDictionary<Guid, string> WorkTypes,
-        IReadOnlyDictionary<Guid, string> Items);
+    private sealed record LookupLabels(IReadOnlyDictionary<Guid, string> WorkTypes, IReadOnlyDictionary<Guid, string> Items)
+    {
+        public static readonly LookupLabels Empty = new(new Dictionary<Guid, string>(), new Dictionary<Guid, string>());
+    }
 
     private sealed class Cells
     {
