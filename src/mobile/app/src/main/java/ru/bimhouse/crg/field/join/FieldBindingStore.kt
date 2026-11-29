@@ -34,6 +34,7 @@ internal data class FieldBinding(
 internal class FieldBindingStore(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "field-binding.v1"))
     private val json = Json { ignoreUnknownKeys = true }
+    private val cipher = FieldStateCipher("field-binding.v1")
 
     fun load(): FieldBinding? {
         val bytes = try {
@@ -42,23 +43,14 @@ internal class FieldBindingStore(context: Context) {
             if (file.baseFile.exists()) throw error
             return null
         }
-        if (bytes.size !in (NONCE_SIZE + 17)..MAX_SIZE) throw IOException("Повреждена привязка устройства.")
-        val cipher = Cipher.getInstance(CIPHER)
-        cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, bytes, 0, NONCE_SIZE))
-        val plain = cipher.doFinal(bytes, NONCE_SIZE, bytes.size - NONCE_SIZE)
-        return json.decodeFromString<FieldBinding>(plain.decodeToString()).also {
+        return json.decodeFromString<FieldBinding>(cipher.decrypt(bytes)).also {
             require(FieldOrigin.parse(it.address).uri.scheme == it.transport.scheme)
             it.credentials.validate()
         }
     }
 
     fun save(binding: FieldBinding) {
-        val cipher = Cipher.getInstance(CIPHER)
-        cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
-        check(cipher.iv.size == NONCE_SIZE)
-        val plain = json.encodeToString(binding).encodeToByteArray()
-        val encrypted = cipher.iv + cipher.doFinal(plain)
-        require(encrypted.size <= MAX_SIZE)
+        val encrypted = cipher.encrypt(json.encodeToString(binding))
         val output = file.startWrite()
         try {
             output.write(encrypted)
@@ -79,14 +71,30 @@ internal class FieldBindingStore(context: Context) {
         }
         throw IOException("Не удалось удалить активную привязку.")
     }
+}
+
+internal class FieldStateCipher(private val alias: String) {
+    fun encrypt(value: String): ByteArray {
+        val cipher = Cipher.getInstance(CIPHER)
+        cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
+        check(cipher.iv.size == NONCE_SIZE)
+        return (cipher.iv + cipher.doFinal(value.encodeToByteArray())).also { require(it.size <= MAX_SIZE) }
+    }
+
+    fun decrypt(bytes: ByteArray): String {
+        if (bytes.size !in (NONCE_SIZE + 17)..MAX_SIZE) throw IOException("Повреждены данные подключения.")
+        val cipher = Cipher.getInstance(CIPHER)
+        cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, bytes, 0, NONCE_SIZE))
+        return cipher.doFinal(bytes, NONCE_SIZE, bytes.size - NONCE_SIZE).decodeToString()
+    }
 
     private fun key(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(KEY_NAME, null) as? SecretKey)?.let { return it }
-        if (!create) throw IOException("Ключ активной привязки недоступен.")
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        if (!create) throw IOException("Ключ подключения недоступен.")
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         val parameters = KeyGenParameterSpec.Builder(
-            KEY_NAME,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -97,7 +105,6 @@ internal class FieldBindingStore(context: Context) {
     }
 
     private companion object {
-        const val KEY_NAME = "field-binding.v1"
         const val CIPHER = "AES/GCM/NoPadding"
         const val NONCE_SIZE = 12
         const val MAX_SIZE = 64 * 1024

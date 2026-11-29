@@ -53,6 +53,11 @@ internal class Invitation private constructor(
     val keyFingerprint: String?,
     val expiresAt: Instant?,
 ) {
+    fun encode(): String = json.encodeToString(InvitationWire(
+        serverUrl = origin.address, transport = transport.wireValue, keyFingerprint = keyFingerprint,
+        invitationCode = invitationCode, expiresAt = expiresAt?.toString(),
+    ))
+
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
         private val codePattern = Regex("[A-Za-z0-9_-]{1,256}")

@@ -72,23 +72,23 @@ function ConnectionFlow({ variant, scenario }: { variant: string; scenario: Scen
     move('confirm');
   }
 
-  const confirmation = <div className="grid gap-4 rounded-large bg-surface-container p-4" aria-label="Подтверждение компании">
+  const confirmation = <div className="grid gap-4 rounded-lg bg-surface-container p-4" aria-label="Подтверждение компании">
     <h3 className="text-title-large">Подключиться к компании?</h3>
     <div className="flex items-center gap-3">
-      <span aria-hidden="true" className="grid size-12 place-items-center rounded-medium bg-primary-container text-on-primary-container">{organization[0]}</span>
+      <span aria-hidden="true" className="grid size-12 place-items-center rounded-md bg-primary-container text-on-primary-container">{organization[0]}</span>
       <div className="min-w-0">
         <strong>{organization}</strong>
         <p className="break-all text-body-medium text-on-surface-variant">{address}</p>
       </div>
     </div>
-    {transport === 'http' && <p role="status" className="rounded-medium bg-error-container p-3 text-on-error-container">HTTP · Данные передаются без шифрования</p>}
+    {transport === 'http' && <p role="status" className="rounded-md bg-error-container p-3 text-on-error-container">HTTP · Данные передаются без шифрования</p>}
     <div className="flex flex-wrap gap-2">
       <Button onClick={() => move('connected')}>Подключиться</Button>
       <Button variant="text" onClick={() => move(start)}>Отказаться</Button>
     </div>
   </div>;
 
-  return <section className="mx-auto grid w-full max-w-lg gap-4 rounded-extra-large border border-outline-variant bg-surface p-5 text-on-surface">
+  return <section className="mx-auto grid w-full max-w-lg gap-4 rounded-xl border border-outline-variant bg-surface p-5 text-on-surface">
     {step === 'install' && <>
       <h2 className="text-headline-small">Приглашение в BHS.CRG</h2>
       <p>{address}</p>
@@ -102,14 +102,14 @@ function ConnectionFlow({ variant, scenario }: { variant: string; scenario: Scen
     {(step === 'profile' || step === 'connected') && <>
       <h2 className="text-headline-small">Профиль</h2>
       {step === 'connected' ? <>
-        <div className="grid gap-1 rounded-large bg-surface-container p-4">
+        <div className="grid gap-1 rounded-lg bg-surface-container p-4">
           <strong>{oldProfile ? 'Монтаж‑Восток' : organization}</strong>
           <p className="break-all text-body-medium text-on-surface-variant">{oldProfile ? 'https://montazh.example' : address}</p>
-          {!oldProfile && transport === 'http' && <p className="rounded-medium bg-error-container p-3 text-on-error-container">HTTP · Данные передаются без шифрования</p>}
+          {!oldProfile && transport === 'http' && <p className="rounded-md bg-error-container p-3 text-on-error-container">HTTP · Данные передаются без шифрования</p>}
         </div>
         {oldProfile && <p>На телефоне ждут отправки 2 отчёта этой компании.</p>}
         {scenario.id === 'change' && !oldProfile && <p>На телефоне сохранены 2 отчёта прежней компании «Монтаж‑Восток».</p>}
-        {disconnect ? <div className="grid gap-3 rounded-large bg-surface-container p-4">
+        {disconnect ? <div className="grid gap-3 rounded-lg bg-surface-container p-4">
           <p>Отчёты и очередь останутся на телефоне в прежней компании.</p>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => { setOldProfile(false); askDisconnect(false); move(start); }}>Отключиться</Button>
