@@ -143,8 +143,10 @@
 
 ## 6. Данные и проверка
 
-- [ ] 6.1 `plan-28-tables-dataset` (1) — таблицы и наборы модуля [CORE-33] [CORE-24] [STG-6.2].
-  Проверка — change заархивирован
+- [x] 6.1 `plan-28-tables-dataset` (1) — таблицы и наборы модуля [CORE-33] [CORE-24] [STG-6.2].
+  Слит [PR #2156](https://github.com/pavru/bhs.crg/pull/2156) (`0aeb2a282`), версия `2.142.28` подтверждена ботом `36db799a9`.
+  Выполнено 11 из 11 задач, [CI на master](https://github.com/pavru/bhs.crg/actions/runs/46209739379) прошёл.
+  [Архив Plan-28](../archive/2026-11-29-plan-28-tables-dataset/tasks.md).
 - [ ] 6.2 `plan-29-roles-e2e-violation` (1) — роли в посеве, живой прогон, проверка нарушением [STG-6]
   [PLAN-2] [PLAN-Q8]. Проверка — тест нарушения сначала падает, потом зелёный в CI
 - [ ] 6.3 `plan-30-plan-item-force-delete` (1) — принудительное удаление позиций перечня, занятых только
