@@ -47,13 +47,18 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import ru.bimhouse.crg.field.join.FieldBinding
+import ru.bimhouse.crg.field.join.FieldProfile
+import ru.bimhouse.crg.field.join.HttpWarning
+import ru.bimhouse.crg.field.join.JoinModel
+import ru.bimhouse.crg.field.join.Transport
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FieldEntry(model: EntryModel, online: Boolean) {
+internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, binding: FieldBinding?) {
     val configuration = LocalConfiguration.current
     val split = configuration.smallestScreenWidthDp >= 600 ||
         configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -67,16 +72,19 @@ internal fun FieldEntry(model: EntryModel, online: Boolean) {
     }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(profile?.productName ?: "BHS.CRG") },
-                actions = {
-                    Text(
-                        if (online) "В сети" else "Нет связи",
-                        Modifier.padding(horizontal = 16.dp).testTag("connection-state"),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                },
-            )
+            Column {
+                TopAppBar(
+                    title = { Text(profile?.productName ?: "BHS.CRG") },
+                    actions = {
+                        Text(
+                            if (online) "В сети" else "Нет связи",
+                            Modifier.padding(horizontal = 16.dp).testTag("connection-state"),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    },
+                )
+                if (binding?.transport == Transport.HTTP) HttpWarning()
+            }
         },
         bottomBar = {
             if (profile != null) NavigationBar(windowInsets = WindowInsets.navigationBars) {
@@ -104,11 +112,18 @@ internal fun FieldEntry(model: EntryModel, online: Boolean) {
                 profile == null -> Text(model.message ?: "Подключите устройство", Modifier.padding(20.dp))
                 model.page == EntryPage.CONNECTION -> ConnectionPage(model, profile)
                 model.page == EntryPage.PROFILE -> Column(
-                    Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    EntryHeading("Профиль")
-                    Text(profile.employeeName)
-                    Text("Монтажник", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (binding == null) {
+                        EntryHeading("Профиль")
+                        Text(profile.employeeName)
+                        Text("Монтажник", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = join::open) { Text("Подключиться к компании") }
+                    } else {
+                        FieldProfile(join, binding)
+                        join.message?.let { EntryError(it) }
+                    }
                 }
                 split -> Row(Modifier.fillMaxSize()) {
                     ReportList(model, profile, Modifier.weight(0.36f))

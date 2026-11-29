@@ -1,0 +1,170 @@
+package ru.bimhouse.crg.field.join
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.Proxy
+import java.net.URI
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.time.LocalDate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+internal class FieldHttpFailure(val status: Int, val reason: String?) : IOException("Полевой API: $status")
+internal class FieldTransportRejected(message: String) : IOException(message)
+
+internal class FieldClient(
+    private val transport: Transport,
+    fingerprint: String? = null,
+    cleartextOrigin: FieldOrigin? = null,
+) {
+    private val socketFactory: SSLSocketFactory?
+    private val cleartext: InvitationHttp?
+
+    init {
+        require((fingerprint != null) == (transport == Transport.PINNED))
+        require((cleartextOrigin != null) == (transport == Transport.HTTP))
+        cleartext = cleartextOrigin?.let(::InvitationHttp)
+        socketFactory = fingerprint?.let {
+            val trust = LeafKeyTrust(Invitation.decodeFingerprint(it))
+            SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf<TrustManager>(trust), null)
+            }.socketFactory
+        }
+    }
+
+    fun discover(origin: FieldOrigin): Pair<FieldOrigin, ByteArray> {
+        var address = origin
+        repeat(6) {
+            val endpoint = address.endpoint(INFO_PATH)
+            val reply = request(endpoint, limit = JSON_LIMIT)
+            if (reply.status == 200) return address to reply.body
+            if (reply.status !in redirects) throw failure(reply)
+            val next = infoDestination(endpoint, reply.location)
+            if (transport == Transport.PINNED && next != origin) {
+                throw FieldTransportRejected("Сервер с закреплённым ключом перенаправил на другой адрес.")
+            }
+            address = next
+        }
+        throw IOException("Сервер слишком много раз перенаправил запрос сведений.")
+    }
+
+    fun logo(origin: FieldOrigin): FieldLogo? {
+        val reply = request(origin.endpoint(LOGO_PATH), limit = LOGO_LIMIT)
+        if (reply.status != 200) return null
+        val mimeType = reply.contentType?.substringBefore(';')?.trim()?.lowercase()
+        if (mimeType !in logoTypes) return null
+        return FieldLogo(reply.body, mimeType == "image/svg+xml")
+    }
+
+    fun post(origin: FieldOrigin, path: String, body: ByteArray): ByteArray {
+        require(path == JOIN_PATH || path == REFRESH_PATH)
+        val reply = request(origin.endpoint(path), body, limit = JSON_LIMIT)
+        if (reply.status in redirects) throw FieldTransportRejected("Сервер перенаправил запрос. Проверьте адрес подключения.")
+        if (reply.status != 200) throw failure(reply)
+        return reply.body
+    }
+
+    fun companyMetadata(origin: FieldOrigin, accessToken: String, date: LocalDate): ByteArray {
+        val destination = origin.endpoint("/api/field/v1/references/sites?date=$date&limit=1")
+        val reply = request(destination, limit = JSON_LIMIT, accessToken = accessToken)
+        if (reply.status != 200) throw failure(reply)
+        return reply.body
+    }
+
+    private fun request(endpoint: URI, body: ByteArray? = null, limit: Int, accessToken: String? = null): FieldReply {
+        if (endpoint.scheme == "http") {
+            val client = cleartext ?: throw FieldTransportRejected("Открытое соединение не разрешено.")
+            return client.request(endpoint, body, limit, accessToken)
+        }
+        require(endpoint.scheme == "https")
+        val connection = endpoint.toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
+        try {
+            socketFactory?.let { connection.sslSocketFactory = it }
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 10_000
+            accessToken?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+            if (body != null) {
+                connection.requestMethod = "POST"
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.doOutput = true
+                connection.outputStream.use { it.write(body) }
+            }
+            val status = connection.responseCode
+            val stream = when {
+                status in 200..299 -> connection.inputStream
+                status >= 400 -> connection.errorStream
+                else -> null
+            }
+            val bytes = stream?.use { input ->
+                val result = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count > limit - result.size()) throw IOException("Ответ сервера слишком большой.")
+                    result.write(buffer, 0, count)
+                }
+                result.toByteArray()
+            } ?: byteArrayOf()
+            return FieldReply(status, connection.getHeaderField("Location"), bytes, connection.contentType)
+        } finally {
+            connection.disconnect()
+        }
+    }
+}
+
+private class LeafKeyTrust(private val expected: ByteArray) : X509TrustManager {
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        throw CertificateException("Client certificates are unsupported")
+    }
+
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        val leaf = chain?.firstOrNull() ?: throw CertificateException("Missing server certificate")
+        leaf.checkValidity()
+        val actual = MessageDigest.getInstance("SHA-256").digest(leaf.publicKey.encoded)
+        if (!MessageDigest.isEqual(expected, actual)) throw CertificateException("Ключ сервера не совпал.")
+    }
+}
+
+internal data class FieldReply(val status: Int, val location: String?, val body: ByteArray, val contentType: String?)
+internal class FieldLogo(val bytes: ByteArray, val svg: Boolean)
+
+private fun failure(reply: FieldReply): FieldHttpFailure =
+    FieldHttpFailure(reply.status, readFailureReason(reply.body))
+
+internal fun infoDestination(current: URI, location: String?): FieldOrigin {
+    val next = location?.let { runCatching { current.resolve(it) }.getOrNull() }
+        ?: throw IOException("Сервер не указал адрес перенаправления.")
+    if (next.scheme.equals("http", ignoreCase = true)) {
+        val reason = if (current.scheme == "https") "Переход с HTTPS на HTTP запрещён."
+            else "HTTP-перенаправление запрещено. Проверьте адрес приглашения."
+        throw FieldTransportRejected(reason)
+    }
+    if (!next.scheme.equals("https", ignoreCase = true) || next.rawPath != INFO_PATH ||
+        next.rawQuery != null || next.rawFragment != null || next.rawUserInfo != null
+    ) throw IOException("Некорректный адрес перенаправления сведений.")
+    return try {
+        FieldOrigin.parse(next.resolve("/").toString())
+    } catch (error: Exception) {
+        throw IOException("Некорректный адрес перенаправления сведений.", error)
+    }
+}
+
+private val redirects = setOf(301, 302, 303, 307, 308)
+private val logoTypes = setOf("image/png", "image/jpeg", "image/webp", "image/svg+xml")
+internal const val INFO_PATH = "/api/field/info"
+internal const val LOGO_PATH = "/api/field/info/logo"
+internal const val JOIN_PATH = "/api/field/join"
+internal const val REFRESH_PATH = "/api/field/refresh"
+private const val JSON_LIMIT = 64 * 1024
+private const val LOGO_LIMIT = 5 * 1024 * 1024
