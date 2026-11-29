@@ -59,6 +59,8 @@ beforeEach(() => {
   vi.mocked(apiClient.get).mockReset();
   vi.mocked(apiClient.get).mockImplementation(async (url, config) => {
     if (url === '/work/review/queue') return { data: await answer(config?.params as ReviewQueueRequest) };
+    if (url === '/work/review/unlisted') return { data: { items: [{ ...row, unlistedSiteName: 'Объект без стройки' }],
+      offset: 0, limit: 50, more: false } };
     if (url === '/work/sites/mine') return { data: { items: [
       { id: 'site-1', name: 'Терминал', kinds: ['manager'] },
       { id: 'site-2', name: 'Чужое назначение монтажником', kinds: ['installer'] },
@@ -71,6 +73,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('очередь приёмки', () => {
+  it('отдельное право открывает очередь без стройки и прямую ссылку на отчёт', async () => {
+    permissions = ['work.unlisted.read'];
+    mount();
+    const link = await screen.findByRole('link', { name: 'Открыть отчёт · Объект без стройки' });
+    expect(link.getAttribute('href')).toBe('/work-review/unlisted/report-1');
+    expect(queueCalls()).toHaveLength(0);
+  });
+
+  it('право чтения обычных отчётов не открывает очередь без стройки', async () => {
+    permissions = ['work.report.read'];
+    mount('?tab=unlisted');
+    expect(await screen.findByRole('tab', { name: 'Отчёты' })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'Без стройки' })).toBeNull();
+    expect(vi.mocked(apiClient.get).mock.calls.some(([url]) => url === '/work/review/unlisted')).toBe(false);
+  });
+
   it('при возврате из карточки восстанавливает прокрутку очереди с прежним отбором', async () => {
     const { container } = mount('?constructionId=site-1&offset=50');
     const report = await screen.findByRole('link', { name: /Открыть отчёт/ });

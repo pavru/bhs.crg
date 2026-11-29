@@ -76,6 +76,7 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
     private readonly string marker = $"Work25-{Guid.NewGuid():N}";
     private readonly Guid reportA = Guid.NewGuid();
     private readonly Guid reportB = Guid.NewGuid();
+    private readonly Guid unlistedReport = Guid.NewGuid();
     private readonly Guid lineA = Guid.NewGuid();
     private readonly Guid lineB = Guid.NewGuid();
     private readonly Guid photoB = Guid.NewGuid();
@@ -178,7 +179,27 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
         Assert.Equal(HttpStatusCode.OK, retained.StatusCode);
         var crew = await executive.GetFromJsonAsync<JsonElement>($"{CrewWorld.Path}?constructionId={world.SiteB}");
         groupB = Assert.Single(crew.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid();
+        await SeedUnlistedAsync();
         return new(installer, owner, manager, unassigned, executive);
+    }
+
+    private async Task SeedUnlistedAsync()
+    {
+        var (_, deviceManager) = await world.Assignments.UserAsync("Регистрация полевого устройства",
+            WorkModule.DevicesManage, WorkModule.SitesAll);
+        using var office = deviceManager;
+        using var phone = testHost.CreateClient();
+        await FieldReportClient.ConnectAsync(office, phone, employeeB);
+        var field = new FieldReportClient(phone);
+        using var create = await field.CreateAsync(new
+        {
+            id = unlistedReport, unlistedSiteName = marker, note = marker, date = Day, shift = "night", hours = HoursB,
+            changeId = Guid.NewGuid(), lines = new[] { new { id = Guid.NewGuid(), workTypeId = world.WorkType,
+                unitId = world.Unit, volume = VolumeB, location = marker } },
+        });
+        var draft = await FieldReportClient.ReadAsync(create, HttpStatusCode.Created);
+        using var submitted = await field.SubmitAsync(unlistedReport, ReviewWorld.Version(draft), Guid.NewGuid());
+        await FieldReportClient.ReadAsync(submitted, HttpStatusCode.OK);
     }
 
     private async Task<Guid> SeedReportFieldsAsync()

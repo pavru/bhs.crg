@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using BHS.CRG.Modules.Work.Unlisted;
 using BHS.CRG.Tests.Support;
 using Microsoft.AspNetCore.Routing;
 
@@ -10,6 +11,7 @@ internal sealed partial class WorkIsolationScenario
     private const HttpStatusCode Ok = HttpStatusCode.OK;
     private const HttpStatusCode Closed = HttpStatusCode.Forbidden;
     private const HttpStatusCode Missing = HttpStatusCode.NotFound;
+    private const string UnlistedPath = UnlistedOfficeEndpoints.Path;
 
     private enum ControlReader { Executive, Owner, Manager }
     private enum ExpandedReader { Installer, Unassigned }
@@ -50,6 +52,9 @@ internal sealed partial class WorkIsolationScenario
                 NonReportReason: "Стройки, доступные для ввода за сотрудника.", Expanded: ExpandedReader.Unassigned),
             new("/api/work/review/queue", Closed, Ok, Ok, $"{site}&{span}", "items[].id, hours", Expanded: ExpandedReader.Unassigned),
             new("/api/work/review/reports/{id:guid}", Closed, Missing, Ok, Signal: "report.id, note", Expanded: ExpandedReader.Unassigned),
+            new(UnlistedPath, Closed, Ok, Closed, Signal: "items[].id, unlistedSiteName", Control: ControlReader.Manager),
+            new(UnlistedPath + "/{id:guid}", Closed, Missing, Closed, Signal: "report.id, note", Control: ControlReader.Manager),
+            new(UnlistedPath + "/{id:guid}/preview", Closed, Missing, Closed, site, "source.id, note", Control: ControlReader.Manager),
             new("/api/work/summary", Closed, Missing, Ok, $"construction={world.SiteB}&{span}", "rows[].cells[].reportId, hours",
                 Expanded: ExpandedReader.Unassigned),
             new("/api/work/labor/estimate-vs-actual", Closed, Missing, Ok, $"{site}&{span}",
@@ -184,6 +189,21 @@ internal sealed partial class WorkIsolationScenario
                 CheckReport(report, reportB, lineB, HoursB, VolumeB, marker);
                 Assert.Equal(marker, report.GetProperty("note").GetString());
                 break;
+            case UnlistedPath:
+                if (positive)
+                {
+                    var row = Assert.Single(Items(body));
+                    Assert.Equal(unlistedReport, row.GetProperty("id").GetGuid());
+                    Assert.Equal(marker, row.GetProperty("unlistedSiteName").GetString());
+                }
+                else Assert.Empty(Items(body));
+                break;
+            case UnlistedPath + "/{id:guid}":
+                CheckUnlisted(body.GetProperty("report"));
+                break;
+            case UnlistedPath + "/{id:guid}/preview":
+                CheckUnlisted(body.GetProperty("source"));
+                break;
             case "/api/work/reports/{id:guid}/journal":
                 AssertJournalNote(body, marker);
                 break;
@@ -220,6 +240,13 @@ internal sealed partial class WorkIsolationScenario
                 CheckWorkReference(body, template, positive, includesA);
                 break;
         }
+    }
+
+    private void CheckUnlisted(JsonElement report)
+    {
+        Assert.Equal(unlistedReport, report.GetProperty("id").GetGuid());
+        Assert.Equal(marker, report.GetProperty("note").GetString());
+        Assert.Equal(marker, Assert.Single(report.GetProperty("lines").EnumerateArray()).GetProperty("location").GetString());
     }
 
     private static void AssertJournalNote(JsonElement body, string expected)
@@ -319,6 +346,7 @@ internal sealed partial class WorkIsolationScenario
             var value = parameter.Name switch
             {
                 "id" when template.StartsWith("/api/work/crew-groups/", StringComparison.Ordinal) => groupB.ToString(),
+                "id" when template.StartsWith(UnlistedPath + "/", StringComparison.Ordinal) => unlistedReport.ToString(),
                 "id" when template.StartsWith("/api/work/constructions/", StringComparison.Ordinal)
                       || template.StartsWith("/api/work/entry/sites/", StringComparison.Ordinal) => world.SiteB.ToString(),
                 "id" => reportB.ToString(),
@@ -365,6 +393,7 @@ internal sealed partial class WorkIsolationScenario
     {
         Assert.False(content.Contains(marker, StringComparison.Ordinal), $"{path}: в ответе есть метка отчёта Б.");
         Assert.False(content.Contains(reportB.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть отчёт Б.");
+        Assert.False(content.Contains(unlistedReport.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть отчёт без стройки.");
         Assert.False(content.Contains(lineB.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть строка отчёта Б.");
         Assert.False(content.Contains(photoB.ToString(), StringComparison.OrdinalIgnoreCase)
             || content.Contains(retainedPhotoB.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть фото отчёта Б.");

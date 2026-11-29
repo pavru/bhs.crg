@@ -189,7 +189,7 @@ export const workNav: NavItem[] = [
   { to: '/my-reports',    label: 'Мои отчёты', icon: Assignment, module: 'work',
     permission: 'work.report.own', rail: 'work', entry: WORK_ENTRY_RANK.myReports },
   { to: '/work-review',     label: 'Приёмка', icon: Assignment, module: 'work',
-    permission: [...WORK_REVIEW_REPORT_PERMISSIONS, 'work.crew.approve'], rail: 'work', entry: WORK_ENTRY_RANK.review },
+    permission: [...WORK_REVIEW_REPORT_PERMISSIONS, 'work.unlisted.read', 'work.crew.approve'], rail: 'work', entry: WORK_ENTRY_RANK.review },
   { to: '/work-summary',    label: 'Сводка', icon: TableChart, module: 'work',
     permission: [...WORK_REVIEW_REPORT_PERMISSIONS], rail: 'work' },
 ];

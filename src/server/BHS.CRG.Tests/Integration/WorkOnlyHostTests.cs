@@ -108,6 +108,7 @@ public class WorkOnlyHostTests(WorkOnlyHost host)
         Assert.Contains(await work.Database.GetAppliedMigrationsAsync(), m => m.EndsWith("_Initial", StringComparison.Ordinal));
         Assert.Contains(await work.Database.GetAppliedMigrationsAsync(), m => m.EndsWith("_ReportVersions", StringComparison.Ordinal));
         Assert.Contains(await work.Database.GetAppliedMigrationsAsync(), m => m.EndsWith("_DeviceSessions", StringComparison.Ordinal));
+        Assert.Contains(await work.Database.GetAppliedMigrationsAsync(), m => m.EndsWith("_UnlistedReports", StringComparison.Ordinal));
 
         var core = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.Empty(await core.Database.GetPendingMigrationsAsync());
@@ -127,11 +128,11 @@ public class WorkOnlyHostTests(WorkOnlyHost host)
         // своего change, обязано столкнуться с этой строкой и с объяснением рядом с ней.
         var work = await ModuleOnlyChecks.DeclaredAndStoredAsync(host, WorkModule.ModuleCode,
             [WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.ReportReview,
-                WorkModule.SitesAll],
+                WorkModule.SitesAll, WorkModule.UnlistedRead],
             "id", "costs", "plan");
 
         Assert.Equal([WorkModule.FactsRead], work.Where(p => p.Contract).Select(p => p.Code));
-        // В «читать всё» входит одно чтение отчётов; остальные пишут (AUTH-5.2, WORK-39).
+        // Чтение непривязанных отчётов — отдельное административное право (MOB-05).
         Assert.Equal([WorkModule.ReportRead], work.Where(p => p.ReadAll is { Included: true }).Select(p => p.Code));
     }
 
@@ -169,7 +170,7 @@ public class WorkOnlyHostTests(WorkOnlyHost host)
     [Theory]
     [InlineData(SystemRoles.Admin, true,
         WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.ReportReview,
-        WorkModule.SitesAll)]
+        WorkModule.SitesAll, WorkModule.UnlistedRead)]
     [InlineData("Installer", true, WorkModule.ReportOwn)]
     [InlineData("ProjectManager", true, WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.ReportReview)]
     [InlineData("Executive", true, WorkModule.ReportRead)]

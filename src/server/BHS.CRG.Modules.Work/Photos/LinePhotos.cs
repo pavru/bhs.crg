@@ -71,6 +71,16 @@ public sealed class LinePhotos(
 
     public static string TooMany(int max) => $"не больше {max} фото на строку.";
 
+    internal static async Task EnsureDeclaredCountsAsync(IModuleSettings settings, IReadOnlyList<ReportLineValues> lines,
+        CancellationToken ct)
+    {
+        if (lines.All(line => line.Photos is not { Count: > 0 })) return;
+        var max = await PerLineAsync(settings, ct);
+        for (var i = 0; i < lines.Count; i++)
+            if (lines[i].Photos is { } photos && photos.Count > max)
+                throw new InvalidRequestException($"Строка {i + 1}: {TooMany(max)}");
+    }
+
     public static long BytesOf(decimal megabytes) => (long)(megabytes * 1024 * 1024);
 
     public static string SizeText(decimal megabytes) =>

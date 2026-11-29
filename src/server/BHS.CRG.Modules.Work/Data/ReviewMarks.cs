@@ -56,6 +56,7 @@ public static class ReviewMarks
     public const string PhotosPending = "photos-pending";
     public const string FieldsMissing = "fields-missing";
     public const string RequiredMissing = "required-missing";
+    public const string HoursReview = "hours-review";
     public const string LateDelivery = "late-delivery";
     public const string ClockDifference = "clock-difference";
     public const string ClockWentBack = "clock-went-back";
@@ -122,6 +123,11 @@ public static class ReviewMarks
             "поля заказчика с признаком «нужно к приёмке» в действующей схеме (work-24)", null),
         new(RequiredMissing, "не заполнены место или материалы",
             "место и материалы, обязательные по виду работы в текущих строках автоподанного отчёта (work-31)", null),
+        new(HoursReview, "неполный: проверьте часы",
+            "при привязке отчёта без стройки исходные часы расходились (WORK-23)",
+            s => r => r.Status == ReportStatus.Submitted && s.Journal.Any(e => e.ReportId == r.Id
+                && e.Kind == ReportJournalKinds.UnlistedBoundWithHoursConflict
+                && !s.Journal.Any(next => next.ReportId == r.Id && next.Seq > e.Seq && next.Kind == ReportJournalKinds.Accepted))),
     ];
 
     /// <summary>Пометки, которые считаются в запросе базы, — по порядку каталога.</summary>

@@ -25,10 +25,10 @@ public enum RequiredGaps { None = 0, Location = 1, Materials = 2 }
 /// Ручная подача без обязательных полей (ТЗ WORK-6): 422 с перечнем строк и полей. Черновик остаётся черновиком —
 /// незаполненное сохраняется, отказывает только переход «подан».
 /// </summary>
-public sealed class RequiredMissingException(IReadOnlyList<MissingField> missing) : DomainException(
-    "Отчёт не подан — не заполнено: " +
+public sealed class RequiredMissingException(IReadOnlyList<MissingField> missing, bool binding = false) : DomainException(
+    (binding ? "Отчёт не привязан — не заполнено: " : "Отчёт не подан — не заполнено: ") +
     string.Join("; ", missing.Select(m => $"строка {m.Line}, {m.Title}")) +
-    ". Заполните и подайте снова: черновик сохранён.")
+    (binding ? ". Исходные отчёты сохранены." : ". Заполните и подайте снова: черновик сохранён."))
 {
     public IReadOnlyList<MissingField> Missing => missing;
 }
@@ -41,13 +41,28 @@ public sealed class RequiredMissingException(IReadOnlyList<MissingField> missing
 /// </summary>
 public sealed class RequiredFields(IModuleWorkTypes workTypes)
 {
+    internal async Task EnsureManualAsync(Report report, CancellationToken ct) =>
+        EnsureManual(await OfAsync(report, ct), binding: false);
+
+    internal async Task EnsureBindingSubmissionAsync(IReadOnlyList<ReportLineValues> lines, CancellationToken ct) =>
+        EnsureManual(await OfAsync(lines.Select(l => (l.Id, l.WorkTypeId, l.Location, l.Materials.Count > 0)).ToArray(), ct), binding: true);
+
+    private static void EnsureManual(IReadOnlyList<MissingField>? missing, bool binding)
+    {
+        if (missing is null) throw new WorkDirectoryMissingException(IModuleWorkTypes.NotSetUp);
+        if (missing.Count > 0) throw new RequiredMissingException(missing, binding);
+    }
+
     /// <summary>
     /// Что не заполнено, по порядку строк. Справочник видов работ не заведён — <c>null</c>: требований узнать не у
     /// кого (ручная подача отвечает на это отказом, автоподача подаёт без перечня).
     /// </summary>
-    public async Task<IReadOnlyList<MissingField>?> OfAsync(Report report, CancellationToken ct)
+    public Task<IReadOnlyList<MissingField>?> OfAsync(Report report, CancellationToken ct) =>
+        OfAsync(report.Lines.OrderBy(l => l.Position).Select(l => (l.Id, l.WorkTypeId, l.Location, l.Materials.Count > 0)).ToArray(), ct);
+
+    private async Task<IReadOnlyList<MissingField>?> OfAsync(
+        IReadOnlyList<(Guid Id, Guid WorkTypeId, string? Location, bool HasMaterials)> lines, CancellationToken ct)
     {
-        var lines = report.Lines.OrderBy(l => l.Position).ToList();
         if (lines.Count == 0) return [];
         var known = await workTypes.GetAsync([.. lines.Select(l => l.WorkTypeId).Distinct()], ct);
         if (known is null) return null;
@@ -56,7 +71,7 @@ public sealed class RequiredFields(IModuleWorkTypes workTypes)
         for (var i = 0; i < lines.Count; i++)
         {
             var line = lines[i];
-            var gaps = Check(types.GetValueOrDefault(line.WorkTypeId), line.Location, line.Materials.Count > 0);
+            var gaps = Check(types.GetValueOrDefault(line.WorkTypeId), line.Location, line.HasMaterials);
             missing.AddRange(ForLine(gaps, i + 1, line.Id));
         }
         return missing;

@@ -50,11 +50,13 @@ import { PriceListPage } from '@/features/planning/pricelist/PriceListPage';
 import { CompanyCalendarPage } from '@/features/planning/calendars/CompanyCalendarPage';
 import { RateMatchesPage } from '@/features/planning/estimates/RateMatchesPage';
 import { ReviewQueuePage } from '@/features/work/review/ReviewQueuePage';
+import { UnlistedReportPage } from '@/features/work/review/UnlistedReportPage';
 import { SummaryPage } from '@/features/work/summary/SummaryPage';
 import { MyReportsPage } from '@/features/work/entry/MyReportsPage';
 import { ReportForm } from '@/features/work/entry/ReportForm';
 import { ReportCard } from '@/features/work/review/ReportCard';
 import { WORK_REVIEW_REPORT_PERMISSIONS } from '@/shared/api/work';
+import { WORK_UNLISTED_PERMISSIONS } from '@/shared/api/workUnlisted';
 import { ProfilePage } from '@/features/account/ProfilePage';
 import { ForgotPasswordPage } from '@/features/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '@/features/auth/ResetPasswordPage';
@@ -170,6 +172,9 @@ function AppRoutes() {
           </Route>
           <Route element={<RequireAccess additionalPermission={[...WORK_REVIEW_REPORT_PERMISSIONS]} />}>
             <Route path="work-review/:reportId" element={<ReportCard />} />
+          </Route>
+          <Route element={<RequireAccess additionalPermission={[...WORK_UNLISTED_PERMISSIONS]} />}>
+            <Route path="work-review/unlisted/:reportId" element={<UnlistedReportPage />} />
           </Route>
           <Route element={<RequireAccess additionalPermission="work.report.review" />}>
             <Route path="work-review/entry/:reportId" element={<ReportForm mode="entry" />} />

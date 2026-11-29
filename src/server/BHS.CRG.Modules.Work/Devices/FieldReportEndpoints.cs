@@ -1,14 +1,13 @@
-using System.Data;
 using System.Globalization;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Work.Closing;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
 using BHS.CRG.Modules.Work.Submission;
+using BHS.CRG.Modules.Work.Unlisted;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Modules.Work.Devices;
 
@@ -30,7 +29,7 @@ internal static class FieldReportEndpoints
     }
 
     private static Task<IResult> ListAsync(long? since, int? limit, HttpContext context,
-        DeviceSessions sessions, WorkDbContext db, ReportReads reads, ReportViews views, CancellationToken ct) => RunAsync(async () =>
+        DeviceSessions sessions, FieldReportFeed feed, CancellationToken ct) => RunAsync(async () =>
     {
         var viewer = Viewer(context, sessions, writing: false);
         var after = since ?? 0;
@@ -38,31 +37,33 @@ internal static class FieldReportEndpoints
         if (after < 0 || take is < 1 or > ReportEndpoints.MaxLimit)
             return Refusal(400, "invalid-request");
 
-        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var feed = await reads.SinceAsync(viewer, after, take, ct);
-        var items = await views.ManyAsync(viewer, feed.Items, ct, versions: feed.Versions);
-        return Results.Ok(new { items = items.Select(FieldReportBody.Of), feed.Deleted, feed.Cursor, feed.More });
+        return Results.Ok(await feed.ListAsync(viewer, after, take, ct));
     });
 
     private static Task<IResult> GetAsync(Guid id, HttpContext context, DeviceSessions sessions,
-        ReportHistory history, CancellationToken ct) =>
-        RunAsync(async () => Results.Ok(FieldReportBody.Of(
-            await history.GetAsync(Viewer(context, sessions, writing: false), id, null, ct))));
+        ReportHistory history, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
+    {
+        var viewer = Viewer(context, sessions, writing: false);
+        return await unlisted.GetAsync(viewer, id, ct)
+            ?? Results.Ok(FieldReportBody.Of(await history.GetAsync(viewer, id, null, ct)));
+    });
 
     private static Task<IResult> CreateAsync(ReportRequest body, HttpContext context, DeviceSessions sessions,
-        ReportDesk desk, ReportReads reads, CancellationToken ct) => RunAsync(async () =>
+        ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
     {
         var viewer = Viewer(context, sessions, writing: true);
         var me = viewer.EmployeeId!.Value;
         if (body.EmployeeId is { } employee && employee != me) return Refusal(400, "invalid-request");
+        if (body.UnlistedSiteName is not null) return await unlisted.CreateAsync(viewer, body, ct);
         return await WithKeyConflictAsync(viewer, reads, () => desk.CreateAsync(Path, viewer, me, body, enteredBy: null, ct), ct);
     });
 
     private static Task<IResult> ChangeAsync(Guid id, ReportRequest body, HttpContext context, DeviceSessions sessions,
-        ReportDesk desk, ReportReads reads, CancellationToken ct) => RunAsync(() =>
+        ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
     {
         var viewer = Viewer(context, sessions, writing: true);
-        return WithKeyConflictAsync(viewer, reads, () => desk.ChangeAsync(viewer, id, body, context.Request, ct), ct);
+        return await unlisted.EditAsync(viewer, id, body, context.Request, ct)
+            ?? await WithKeyConflictAsync(viewer, reads, () => desk.ChangeAsync(viewer, id, body, context.Request, ct), ct);
     });
 
     private static async Task<IResult> WithKeyConflictAsync(
@@ -84,8 +85,12 @@ internal static class FieldReportEndpoints
     }
 
     private static Task<IResult> SubmitAsync(Guid id, SubmitRequest body, HttpContext context, DeviceSessions sessions,
-        ReportDesk desk, CancellationToken ct) => RunAsync(() =>
-        desk.SubmitAsync(Viewer(context, sessions, writing: true), id, body, context.Request, ct));
+        ReportDesk desk, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
+    {
+        var viewer = Viewer(context, sessions, writing: true);
+        return await unlisted.SubmitAsync(viewer, id, body, context.Request, ct)
+            ?? await desk.SubmitAsync(viewer, id, body, context.Request, ct);
+    });
 
     private static ReportViewer Viewer(HttpContext context, DeviceSessions sessions, bool writing)
     {

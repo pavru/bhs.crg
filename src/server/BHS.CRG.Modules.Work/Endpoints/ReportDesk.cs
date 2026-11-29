@@ -8,6 +8,7 @@ using BHS.CRG.Modules.Work.Crew;
 using BHS.CRG.Modules.Work.Devices;
 using BHS.CRG.Modules.Work.Photos;
 using BHS.CRG.Modules.Work.Submission;
+using BHS.CRG.Modules.Work.Unlisted;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -88,6 +89,8 @@ public sealed class ReportDesk(
                 await delivery.LockAsync(ct);
                 delivery.EnsureDate(employeeId, header.Date);
             }
+            await db.LockReportCreationAsync(employeeId, id, ct);
+            if (await UnlistedAccess.IdTakenAsync(db, id, ct)) throw new ConflictException(IdTaken);
             if (await reads.HolderOfIdAsync(id, ct) is { } holder)
                 return await ReplayedOrTakenAsync(viewer, id, employeeId, holder, boundaries, ct);
             ReportPeriods.EnsureOpen(boundaries, header.ConstructionId, header.Date);
@@ -115,6 +118,8 @@ public sealed class ReportDesk(
                 await delivery.LockAsync(ct);
                 delivery.EnsureDate(employeeId, header.Date);
             }
+            await db.LockReportCreationAsync(employeeId, id, ct);
+            if (await UnlistedAccess.IdTakenAsync(db, id, ct)) throw new ConflictException(IdTaken);
             if (await reads.HolderOfIdAsync(id, ct) is { } won)
                 return await ReplayedOrTakenAsync(viewer, id, employeeId, won, boundaries, ct);
             ReportPeriods.EnsureOpen(boundaries, header.ConstructionId, header.Date);
@@ -260,8 +265,7 @@ public sealed class ReportDesk(
             if (report.SubmitRefusal() is { } refusal) throw new ConflictException(refusal);
             if (seen != db.VersionOf(report)) throw VersionConflict(viewer);
             delivery?.EnsureOwnReportEdit(report, body?.ConfirmManagerEdit == true);
-            var missing = await required.OfAsync(report, ct) ?? throw new WorkDirectoryMissingException(IModuleWorkTypes.NotSetUp);
-            if (missing.Count > 0) throw new RequiredMissingException(missing);
+            await required.EnsureManualAsync(report, ct);
 
             var executor = await people.ExecutorAsync(report.EmployeeId, ct);
             var now = time.GetUtcNow();

@@ -50,6 +50,9 @@ public sealed record ReportRequest(
     /// <summary>Причина обязательна для исправления закрытого отчёта.</summary>
     public string? Reason { get; init; }
 
+    /// <summary>Название объекта, которого нет в списке. Используется полевой дверью при отсутствии стройки.</summary>
+    public string? UnlistedSiteName { get; init; }
+
     public bool ConfirmManagerEdit { get; init; }
 
     /// <summary>Шапка отчёта: стройка и дата обязательны (ТЗ WORK-58), смена по умолчанию — дневная (ТЗ MOB-35).</summary>
@@ -61,7 +64,7 @@ public sealed record ReportRequest(
     /// <summary>Строки в порядке тела; часы в строке — отказ с номером строки и названием поля (ТЗ WORK-7).</summary>
     public IReadOnlyList<ReportLineValues> LineValues() => [.. (Lines ?? []).Select(LineOf)];
 
-    private static ReportLineValues LineOf(ReportLineRequest line, int i)
+    internal static ReportLineValues LineOf(ReportLineRequest line, int i)
     {
         ReportRules.EnsureNoLineHours(i, line.Extra?.Keys ?? Enumerable.Empty<string>());
         var at = $"Строка {i + 1}: ";
