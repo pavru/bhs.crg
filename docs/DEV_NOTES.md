@@ -6594,12 +6594,14 @@ PUT    /api/common-data/{id}                { displayName, data, aliases } + з�
                                     Значение принимается и в кавычках, и как W/"…" (запись HTTP);
                                     «*» и нечисловое — 400 «версия записана не так». То же правило —
                                     у If-Match счёта: заголовок читает общий SeenVersion.
-DELETE /api/common-data/{id}                409 несёт { error, canArchive, purge }: выходы «в архив» и
+DELETE /api/common-data/{id}                409 несёт { error, canArchive, purge, planItemsPurge }: выходы «в архив» и
                                     «удалить, потеряв ссылки» экран предлагает по ПОЛЯМ, а не по
                                     словам причины. purge = { allowed, references, untraceable,
                                     holders[] } | null — не null, только если запись держат ОДНИ
                                     данные выключенного или снятого модуля (#1187); без права
                                     core.catalog.purge — allowed:false и пустая разбивка.
+                                    planItemsPurge — предложение удалить позиции перечня (#1244).
+                                    DELETE /api/work-types/{id} несёт те же поля отказа.
 GET    /api/work-types?purpose=choice|display&q=  — классификатор видов работ (WORK-59, plan-03): дверь
                                     ядра, чтение под core.catalog.read; q — часть кода, наименования,
                                     названия или псевдонима. GET /{id} — запись целиком (без
@@ -6652,6 +6654,16 @@ POST   /api/common-data/{id}/purge          { references } → { id, name, refer
                                     core.record.purged: держатели и число, с адресом колонки там,
                                     где потерю потом не покажет никто. Сотрудник удаляется этим же
                                     адресом; у модуля такого пути нет.
+POST   /api/common-data/{id}/plan-items/purge { planItems } → { planItems, constructions, references } —
+                                    удалить все позиции перечня данного вида работы или единицы (#1244).
+                                    Право core.catalog.purge. Исключение из If-Match: у позиций нет
+                                    версии, подтверждается их число. Скан, сверка, удаление и журнал
+                                    core.workplanitems.purged идут в одной транзакции. Несовпадение
+                                    числа — 409 со свежим planItemsPurge, если позиции ещё можно удалить.
+                                    planItemsPurge = { planItems, constructions, references, untraceable,
+                                    holders[] } | null. Предложение доступно с правом и только когда
+                                    позиции свободны или держатся данными выключенных или снятых модулей.
+                                    Вид работы или единица затем удаляются обычным адресом.
 GET    /api/common-data/purge-batch/available → { available, limit } — есть ли на экземпляре схемы
                                     выключенных или снятых модулей (#1245) и предел пакета. Экран
                                     по нему решает, показывать ли действия; «да» не обещает находок.

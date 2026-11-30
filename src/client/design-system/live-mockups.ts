@@ -152,6 +152,19 @@ const workMaterialsMockup: LiveMockup = {
 
 export const liveMockups = [
   {
+    id: 'plan-30-plan-item-force-delete',
+    title: 'Удаление позиций перечня · Plan-30',
+    kind: 'design',
+    entry: 'plan30.html',
+    pages: [
+      { path: 'a', title: 'А · Отдельное окно' },
+      { path: 'b', title: 'Б · Боковая панель' },
+      { path: 'c', title: 'В · Рядом с отказом' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/plan-30-plan-item-force-delete/design.md',
+  },
+  {
     id: 'plan-27-estimate-vs-costs',
     title: 'План против факта материалов · П6',
     kind: 'design',
