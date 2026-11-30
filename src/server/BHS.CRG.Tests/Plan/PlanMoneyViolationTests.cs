@@ -103,9 +103,8 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
         using var limitedEstimator = await GrantedSignIn.WithPermissionsAsync(host,
             [.. estimatorPermissions.Where(permission => permission != PlanModule.EstimateCost)]);
         await CheckSeatAsync(limitedEstimator, "Сметчик без себестоимости", readsEstimates: true, seesEstimateCost: false, readsOffers: false);
-        var rebase = await CheckReadAsync(publisher, "Читатель пересчёта с обоими правами",
-            $"{Offers}/{linkedOffer}/rebase-preview?revisionId={target.Id}", true, true, false);
-        Assert.True(HasMarker(rebase, SalePriceFromEstimate));
+        await CheckReadAsync(publisher, "Читатель пересчёта с обоими правами",
+            $"{Offers}/{linkedOffer}/rebase-preview?revisionId={target.Id}", true, true, false, expectsSaleFromEstimate: true);
         using (var scope = host.Services.CreateScope())
         {
             await PlanMoneyViolationStorageTests.CheckSeededColumnsAsync(
@@ -161,7 +160,7 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
             await ReadAsync($"{Offers}/{offer}", readsOffers, false, readsOffers);
             await ReadAsync($"{Offers}?constructionId={site.Construction}", readsOffers, false, readsOffers);
             await ReadAsync($"{Offers}/{offer}/versions", readsOffers, false, readsOffers);
-            await ReadAsync($"{Offers}/{linkedOffer}", readsOffers, readsOffers && seesEstimateCost, false);
+            await ReadAsync($"{Offers}/{linkedOffer}", readsOffers, readsOffers && seesEstimateCost, false, readsOffers);
             await CheckEstimateTableAsync(client, seat, estimateFilter, readsEstimates, seesEstimateCost);
             await ReadAsync($"{OfferTable}?filter={Uri.EscapeDataString(offerFilter)}", readsOffers, false, readsOffers);
             var graphTable = await ReadAsync($"{ScheduleTable}?filter={Uri.EscapeDataString(scheduleFilter)}",
@@ -187,9 +186,9 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
 
             AssertWalkedPlanRoutes(seat, observed);
 
-            async Task<JsonElement> ReadAsync(string path, bool allowed, bool cost, bool sale)
+            async Task<JsonElement> ReadAsync(string path, bool allowed, bool cost, bool sale, bool expectsSaleFromEstimate = false)
             {
-                var answer = await CheckReadAsync(client, seat, path, allowed, cost, sale);
+                var answer = await CheckReadAsync(client, seat, path, allowed, cost, sale, expectsSaleFromEstimate);
                 observed.Add(path.Split('?', 2)[0]);
                 return answer;
             }
@@ -238,8 +237,7 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
 
         using var byId = await client.GetAsync($"/api/common-data/{schedule}");
         Assert.Equal(catalog ? HttpStatusCode.NotFound : HttpStatusCode.Forbidden, byId.StatusCode);
-        var content = await byId.Content.ReadAsStringAsync();
-        Assert.False(HasFormattedMarker(content, EstimateCost) || HasFormattedMarker(content, SalePrice));
+        await CheckRefusedFileAsync(byId, $"{seat}, GET /api/common-data/{schedule}");
     }
 
     private async Task CheckPlannedWorksAsync(HttpClient client, string seat, Guid construction, bool seesEstimateCost)
@@ -293,6 +291,7 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
             var list = await listing.Content.ReadFromJsonAsync<JsonElement>();
             CheckSourceEntry(list, listPath);
         }
+        else await CheckRefusedFileAsync(listing, $"{seat}, GET {listPath}");
         const string filesPath = "/api/datasets/files?scope=System";
         using var filesResponse = await client.GetAsync(filesPath);
         Assert.Equal(readsDatasets ? HttpStatusCode.OK : HttpStatusCode.Forbidden, filesResponse.StatusCode);
@@ -302,6 +301,7 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
             var file = Assert.Single(files.EnumerateArray(), item => item.GetProperty("id").GetGuid() == source.File);
             CheckSourceEntry(file.GetProperty("sources"), filesPath);
         }
+        else await CheckRefusedFileAsync(filesResponse, $"{seat}, GET {filesPath}");
         await CheckReadAsync(client, seat, $"/api/datasets/sources/{source.Source}/preview?maxRows=10", readsTable, seesCost, seesSale);
         await CheckPublishedExportsAndBindingsAsync(client, seat, source, readsDatasets, readsTable, seesCost, seesSale);
 
@@ -344,7 +344,7 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
             {
                 // Снимок берёт до трёх примеров до фильтра. Точную метку подтверждает get_rows.
                 Assert.False(!showsCost && HasMarker(data, EstimateCost), $"{description}: метка себестоимости в примерах.");
-                Assert.False(!showsSale && HasMarker(data, SalePrice), $"{description}: метка цены продажи в примерах.");
+                Assert.False(!showsSale && HasSaleMarker(data), $"{description}: метка цены продажи в примерах.");
                 if (showsCost || showsSale)
                 {
                     var total = Assert.Single(data.GetProperty("columns").EnumerateArray(),
@@ -369,7 +369,7 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
         {
             var entry = Assert.Single(list.EnumerateArray(), item => item.GetProperty("id").GetGuid() == source.Source);
             Assert.False(!seesCost && HasMarker(entry, EstimateCost), $"{seat}, GET {path}: метка себестоимости.");
-            Assert.False(!seesSale && HasMarker(entry, SalePrice), $"{seat}, GET {path}: метка цены продажи.");
+            Assert.False(!seesSale && HasSaleMarker(entry), $"{seat}, GET {path}: метка цены продажи.");
         }
     }
 
@@ -429,7 +429,7 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
     }
 
     private static async Task<JsonElement> CheckReadAsync(HttpClient client, string seat, string path,
-        bool allowed, bool seesEstimateCost, bool seesSalePrice)
+        bool allowed, bool seesEstimateCost, bool seesSalePrice, bool expectsSaleFromEstimate = false)
     {
         using var response = await client.GetAsync(path);
         var expected = allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden;
@@ -439,14 +439,17 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
         if (!allowed && string.IsNullOrWhiteSpace(raw)) return default;
 
         using var json = JsonDocument.Parse(raw);
-        CheckMarkers(json.RootElement, $"{seat}, GET {path}", seesEstimateCost, seesSalePrice);
+        CheckMarkers(json.RootElement, $"{seat}, GET {path}", seesEstimateCost, seesSalePrice, expectsSaleFromEstimate);
         return json.RootElement.Clone();
     }
 
-    private static void CheckMarkers(JsonElement response, string description, bool seesEstimateCost, bool seesSalePrice)
+    private static void CheckMarkers(JsonElement response, string description, bool seesEstimateCost, bool seesSalePrice,
+        bool expectsSaleFromEstimate = false)
     {
         CheckMarker(EstimateCost, seesEstimateCost);
         CheckMarker(SalePrice, seesSalePrice);
+        if (expectsSaleFromEstimate || !seesSalePrice)
+            CheckMarker(SalePriceFromEstimate, expectsSaleFromEstimate);
 
         void CheckMarker(decimal marker, bool expectedToSee)
         {
@@ -456,6 +459,8 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
                 (found ? "появилась в ответе." : "отсутствует в ответе."));
         }
     }
+
+    private static bool HasSaleMarker(JsonElement value) => HasMarker(value, SalePrice) || HasMarker(value, SalePriceFromEstimate);
 
     private static bool HasMarker(JsonElement value, decimal marker) => value.ValueKind switch
     {

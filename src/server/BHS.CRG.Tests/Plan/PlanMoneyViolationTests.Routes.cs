@@ -61,7 +61,7 @@ public partial class PlanMoneyViolationTests
     private sealed record PlanReadFixtures(Guid Construction, Guid Estimate, Guid Revision, Guid Target, Guid Material,
         Guid Unit, Guid Schedule, Guid LinkedOffer, ImportedFiles Files);
 
-    private delegate Task<JsonElement> PlanJsonRead(string path, bool allowed, bool cost, bool sale);
+    private delegate Task<JsonElement> PlanJsonRead(string path, bool allowed, bool cost, bool sale, bool expectsSaleFromEstimate = false);
 
     private static void AssertWalkedPlanRoutes(string seat, ISet<string> observed)
     {
@@ -115,11 +115,10 @@ public partial class PlanMoneyViolationTests
         await readPlan($"/api/plan/schedules/{data.Schedule}/rebuild-preview", editsOffersAndSchedules, false, false);
 
         var rebase = $"{Offers}/{data.LinkedOffer}/rebase-preview?revisionId={data.Target}";
-        var preview = await readPlan(rebase, editsOffersAndSchedules, false, false);
+        var preview = await readPlan(rebase, editsOffersAndSchedules, false, false, expectsSaleFromEstimate: editsOffersAndSchedules);
         if (editsOffersAndSchedules)
         {
             Assert.Equal(data.Target, preview.GetProperty("target").GetProperty("id").GetGuid());
-            Assert.True(HasMarker(preview, SalePriceFromEstimate), $"{seat}, GET {rebase}: отсутствует расчётная цена продажи.");
             Assert.Contains(preview.GetProperty("hidden").EnumerateArray(), item =>
                 item.GetProperty("permission").GetString() == BHS.CRG.Modules.Plan.PlanModule.EstimateCost);
         }
@@ -131,11 +130,7 @@ public partial class PlanMoneyViolationTests
         Assert.True(response.StatusCode == (allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden),
             $"{seat}, GET {path}: {response.StatusCode}.");
         if (allowed) Assert.Equal(expected, await response.Content.ReadAsByteArrayAsync());
-        else
-        {
-            var text = await response.Content.ReadAsStringAsync();
-            Assert.False(HasFormattedMarker(text, EstimateCost) || HasFormattedMarker(text, SalePrice), $"{seat}, GET {path}.");
-        }
+        else await CheckRefusedFileAsync(response, $"{seat}, GET {path}");
     }
 
     [Fact]

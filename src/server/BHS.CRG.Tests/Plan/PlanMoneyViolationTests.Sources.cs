@@ -13,6 +13,22 @@ namespace BHS.CRG.Tests.Plan;
 
 public partial class PlanMoneyViolationTests
 {
+    [Theory]
+    [InlineData("""{"total":1481481.47}""")]
+    [InlineData("""{"total":"1 481 481,47"}""")]
+    public async Task Проверки_находят_расчётную_цену_в_теле_отказа(string body)
+    {
+        using var json = JsonDocument.Parse(body);
+        CheckMarkers(json.RootElement, "Разрешённый читатель", false, false, expectsSaleFromEstimate: true);
+
+        var error = Assert.Throws<Xunit.Sdk.TrueException>(() =>
+            CheckMarkers(json.RootElement, "Читатель без права", false, false));
+        Assert.Contains("1481481.47", error.Message);
+
+        using var response = new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent(body) };
+        await Assert.ThrowsAsync<Xunit.Sdk.FalseException>(() => CheckRefusedFileAsync(response, "Отказ печати"));
+    }
+
     [Fact]
     public void Все_инструменты_и_ресурсы_снимков_наборов_входят_в_денежный_обход()
     {
@@ -62,7 +78,7 @@ public partial class PlanMoneyViolationTests
                 if (readsTable) Assert.Single(entries);
                 else Assert.Empty(entries);
                 Assert.False(!seesCost && entries.Any(entry => HasMarker(entry, EstimateCost)), $"{description}: себестоимость.");
-                Assert.False(!seesSale && entries.Any(entry => HasMarker(entry, SalePrice)), $"{description}: цена продажи.");
+                Assert.False(!seesSale && entries.Any(HasSaleMarker), $"{description}: цена продажи.");
             }
         }
     }
@@ -79,8 +95,9 @@ public partial class PlanMoneyViolationTests
             var metadata = Assert.Single(bindings.EnumerateArray()).GetProperty("source");
             Assert.Equal(source.Source, metadata.GetProperty("id").GetGuid());
             Assert.False(!seesCost && HasMarker(metadata, EstimateCost), $"{seat}, GET {bindingPath}: себестоимость.");
-            Assert.False(!seesSale && HasMarker(metadata, SalePrice), $"{seat}, GET {bindingPath}: цена продажи.");
+            Assert.False(!seesSale && HasSaleMarker(metadata), $"{seat}, GET {bindingPath}: цена продажи.");
         }
+        else await CheckRefusedFileAsync(bindingResponse, $"{seat}, GET {bindingPath}");
         var preview = await CheckReadAsync(client, seat, $"/api/datasets/bindings/preview?ownerId={source.BindingOwner}",
             readsDatasets, seesCost, seesSale);
         if (readsDatasets)
@@ -106,6 +123,7 @@ public partial class PlanMoneyViolationTests
             Assert.Contains(cells, cell => cell.CellType == CellType.String && cell.StringCellValue == rowLabel);
         CheckAmount(EstimateCost, seesCost);
         CheckAmount(SalePrice, seesSale);
+        if (!seesSale) CheckAmount(SalePriceFromEstimate, false);
 
         void CheckAmount(decimal marker, bool expected)
         {
@@ -119,6 +137,7 @@ public partial class PlanMoneyViolationTests
     private static async Task CheckRefusedFileAsync(HttpResponseMessage response, string description)
     {
         var text = await response.Content.ReadAsStringAsync();
-        Assert.False(HasFormattedMarker(text, EstimateCost) || HasFormattedMarker(text, SalePrice), description);
+        Assert.False(HasFormattedMarker(text, EstimateCost) || HasFormattedMarker(text, SalePrice)
+            || HasFormattedMarker(text, SalePriceFromEstimate), description);
     }
 }
