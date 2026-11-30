@@ -114,7 +114,7 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 FieldOutbox(delivery, server::get) { request ->
                     server.exchange(request.path, request.method, request.body, request.version)
                 }.deliver()
-                reader.receiveReports()
+                reader.receiveReports(binding.credentials.deviceId)
                 reader.receiveDirectory(now)
                 val snapshot = delivery.snapshot(Instant.now().toString(), null, null)
                 val response = server.exchange("/api/field/v1/device/observation", "PUT", buildJsonObject {

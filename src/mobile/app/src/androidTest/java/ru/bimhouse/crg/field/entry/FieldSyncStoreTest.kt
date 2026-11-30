@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
 
@@ -33,7 +34,7 @@ class FieldSyncStoreTest {
                 store.applyReferencePage(scope, "b", referencePage("new-2", "c"))
                 assertEquals(listOf(row("new-1"), row("new-2")), store.reference(scope)?.items)
                 assertNull(store.referenceCursor("sites/2026-12-01"))
-                assertEquals(0L, store.reportCursor())
+                assertNull(store.reportFeed())
             }
         } finally {
             context.deleteDatabase(owner.databaseName())
@@ -53,22 +54,49 @@ class FieldSyncStoreTest {
                 ), LocalAction(UUID.randomUUID(), java.time.Instant.parse("2026-11-30T04:00:00Z")))
                 val store = FieldSyncStore(db)
                 val previous = row(id.toString())
-                store.applyReportPage(0, FieldReportPage(listOf(previous), emptyList(), 5, true))
+                val initial = store.openReportFeed("device")
+                store.applyReportPage(initial, FieldReportPage(listOf(previous), emptyList(), 5, true))
+                val checkpoint = requireNotNull(store.reportFeed())
                 val malformed = buildJsonObject { put("status", "draft") }
                 val failure = runCatching {
-                    store.applyReportPage(5, FieldReportPage(listOf(row("new"), malformed), emptyList(), 6, false))
+                    store.applyReportPage(checkpoint, FieldReportPage(listOf(row("new"), malformed), emptyList(), 6, false))
                 }
                 assertNotNull(failure.exceptionOrNull())
-                assertEquals(5L, store.reportCursor())
+                assertEquals(5L, store.reportFeed()?.cursor)
                 assertNull(store.fieldReport("new"))
                 val page = FieldReportPage(listOf(row("new")), listOf(FieldReportDeletion(id.toString())), 6, false)
-                store.applyReportPage(5, page)
-                assertFalse(store.applyReportPage(5, page))
-                assertEquals(6L, store.reportCursor())
+                store.applyReportPage(checkpoint, page)
+                assertFalse(store.applyReportPage(checkpoint, page))
+                assertEquals(6L, store.reportFeed()?.cursor)
                 assertEquals(row("new"), store.fieldReport("new"))
                 assertNull(store.fieldReport(id.toString()))
                 assertNotNull(reports.report(id))
                 assertEquals(1, reports.pendingActions().size)
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
+    @Test
+    fun replacementRewindsOnlyReportCursorAndRejectsPreviousDevicePage() = runBlocking {
+        val owner = ReportOwner("sync-replacement-test", UUID.randomUUID())
+        try {
+            withDatabase(owner) { db ->
+                val store = FieldSyncStore(db)
+                store.applyReferencePage("sites", null, referencePage("site", "reference", replace = true))
+                val initial = store.openReportFeed("old")
+                val replacement = store.openReportFeed("new")
+                assertEquals(0L, replacement.cursor)
+                assertFalse(store.applyReportPage(initial, FieldReportPage(listOf(row("old")), emptyList(), 5, false)))
+                assertTrue(store.applyReportPage(replacement, FieldReportPage(listOf(row("recovered")), emptyList(), 4, false)))
+            }
+            withDatabase(owner) { db ->
+                val store = FieldSyncStore(db)
+                assertEquals(4L, store.openReportFeed("new").cursor)
+                assertEquals("reference", store.referenceCursor("sites"))
+                assertEquals(row("recovered"), store.fieldReport("recovered"))
+                assertNull(store.fieldReport("old"))
             }
         } finally {
             context.deleteDatabase(owner.databaseName())

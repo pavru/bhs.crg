@@ -36,14 +36,15 @@ internal class FieldReferenceSync(
         } while (!applied || page.more)
     }
 
-    suspend fun receiveReports() {
+    suspend fun receiveReports(deviceId: String) {
+        var checkpoint = store.openReportFeed(deviceId)
         do {
-            val cursor = store.reportCursor()
             val page = fieldSyncJson.decodeFromString<FieldReportPage>(
-                get("/api/field/v1/reports?since=$cursor&limit=50").decodeToString(),
+                get("/api/field/v1/reports?since=${checkpoint.cursor}&limit=50").decodeToString(),
             )
-            val applied = store.applyReportPage(cursor, page)
-        } while (!applied || page.more)
+            if (store.applyReportPage(checkpoint, page) && !page.more) return
+            checkpoint = store.reportFeed()?.takeIf { it.deviceId == deviceId } ?: return
+        } while (true)
     }
 
     suspend fun receiveDirectory(now: Instant) {

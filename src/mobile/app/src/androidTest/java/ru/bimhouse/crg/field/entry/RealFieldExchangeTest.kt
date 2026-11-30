@@ -10,9 +10,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -20,9 +25,11 @@ import org.junit.runner.RunWith
 import ru.bimhouse.crg.field.join.FieldBinding
 import ru.bimhouse.crg.field.join.FieldClient
 import ru.bimhouse.crg.field.join.FieldConnection
+import ru.bimhouse.crg.field.join.FieldHttpFailure
 import ru.bimhouse.crg.field.join.FieldOrigin
 import ru.bimhouse.crg.field.join.Invitation
 import ru.bimhouse.crg.field.join.PendingJoin
+import ru.bimhouse.crg.field.join.refreshFieldSession
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -136,7 +143,7 @@ class RealFieldExchangeTest {
                 }.deliver()
                 assertTrue(replayed)
                 assertTrue(delivery.pending().none { it.reportId == reportId.toString() })
-                FieldReferenceSync(FieldSyncStore(db)) { binding.get(it) }.receiveReports()
+                FieldReferenceSync(FieldSyncStore(db)) { binding.get(it) }.receiveReports(binding.credentials.deviceId)
                 val store = OfflineReportStore(db)
                 store.reconcileReports(outbound)
                 val saved = requireNotNull(store.report(reportId))
@@ -161,6 +168,136 @@ class RealFieldExchangeTest {
         } finally {
             TimeZone.setDefault(previousZone)
             folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replacementRecoversFrozenSubmitAndMappedPhotosFromTheRealServer() = runBlocking {
+        val encoded = InstrumentationRegistry.getArguments().getString("mob08Fixture")
+        assumeTrue("Нужен выделенный HTTPS-стенд MOB-08.", encoded != null)
+        val fixture = fieldSyncJson.decodeFromString<JsonObject>(
+            Base64.getDecoder().decode(requireNotNull(encoded)).decodeToString(),
+        )
+        val application = InstrumentationRegistry.getInstrumentation().targetContext
+        for (item in fixture.getValue("replacements").jsonArray) {
+            val row = item.jsonObject
+            val folder = Files.createTempDirectory(application.cacheDir.toPath(), "mob08-replacement").toFile()
+            val context = object : ContextWrapper(application) {
+                override fun getApplicationContext(): Context = this
+                override fun getNoBackupFilesDir(): File = folder
+                override fun getDatabasePath(name: String): File = folder.resolve(name)
+            }
+            try {
+                verifyReplacement(context, row)
+            } finally {
+                folder.deleteRecursively()
+            }
+        }
+    }
+
+    private suspend fun verifyReplacement(context: Context, fixture: JsonObject) {
+        fun value(key: String) = requireNotNull(fixture.fieldText(key))
+        val source = UUID.fromString(value("sourceId"))
+        val target = value("targetId")
+        val date = LocalDate.parse(value("date"))
+        val owner = ReportOwner(value("instance"), UUID.fromString(value("employee")))
+        val now = Instant.now()
+        lateinit var frozen: FieldOutboxRequest
+        withDb(context, owner) { db ->
+            val reports = OfflineReportStore(db)
+            val placement = ReportPlacement(ZoneId.of("Europe/Moscow"), unlistedSiteName = "Новая стройка")
+            val line = WorkLine(
+                value("lineId"), workTypeId = value("work"), variantId = value("variant"), unitId = value("unit"),
+                volume = "2", photos = listOf(WorkPhotoDeclaration(value("photoId"), "proof.jpg")),
+            )
+            val draft = reports.create(source, ReportInput(placement, date, Shift.DAY, hours = "8", lines = listOf(line)),
+                LocalAction(UUID.fromString(value("createId")), now))
+            val delivery = FieldDeliveryStore(db)
+            val outbox = FieldOutbox(delivery, { error("До замены нет чтения") }) { request ->
+                if (request.path.endsWith("/submit")) {
+                    frozen = request
+                    throw IOException("Ответ сервера на подачу был потерян")
+                }
+                buildJsonObject {
+                    put("id", source.toString())
+                    put("version", value("sourceVersion"))
+                }.toString().encodeToByteArray()
+            }
+            outbox.deliver()
+            reports.submit(source, draft.report.revision, LocalAction(UUID.fromString(value("submitId")), now))
+            assertTrue(runCatching { outbox.deliver() }.exceptionOrNull() is IOException)
+            val store = FieldSyncStore(db)
+            val old = store.openReportFeed(value("oldDevice"))
+            val previousTarget = fixture["cachedTarget"] as? JsonObject
+            assertTrue(store.applyReportPage(old, FieldReportPage(listOfNotNull(previousTarget), emptyList(), 10_000L, false)))
+            reports.reconcileReports(FieldSession(owner, "MOB-08", "", placement.companyZone, emptyList(), emptyList(), emptyList()))
+        }
+
+        val connection = FieldConnection(context)
+        val invitation = Invitation.read(fixture.getValue("invitation").toString())
+        connection.connect(PendingJoin.inspect(invitation))
+        val joined = connection.finishSetup()
+        val profile = joined.profile()
+        assertEquals(owner, profile.owner)
+        assertNotEquals(value("oldDevice"), joined.credentials.deviceId)
+        val origin = FieldOrigin.parse(joined.address)
+        val oldAccess = withContext(Dispatchers.IO) {
+            runCatching {
+                FieldClient(joined.transport, joined.keyFingerprint).exchange(
+                    origin, "$FIELD_REPORTS/$source", value("oldAccess"), versionCode = 1,
+                )
+            }.exceptionOrNull() as? FieldHttpFailure
+        }
+        assertEquals("device-revoked", oldAccess?.reason)
+        for (key in listOf("oldRefresh", "previousRefresh")) {
+            val failure = runCatching {
+                refreshFieldSession(origin, joined.transport, joined.keyFingerprint, value(key))
+            }.exceptionOrNull() as? FieldHttpFailure
+            assertEquals("device-revoked", failure?.reason)
+        }
+
+        withDb(context, owner) { db ->
+            val delivery = FieldDeliveryStore(db)
+            assertEquals(frozen, delivery.state(source.toString()).request())
+            FieldOutbox(delivery, { joined.get(it) }) { request ->
+                assertEquals(frozen, request)
+                val response = joined.send(request)
+                val body = fieldSyncJson.decodeFromString<JsonObject>(response.decodeToString())
+                assertEquals("true", body.fieldText("replayed"))
+                assertEquals(target, body.fieldText("id"))
+                response
+            }.deliver()
+            val cache = FieldSyncStore(db)
+            val requested = mutableListOf<String>()
+            FieldReferenceSync(cache) { path ->
+                requested += path
+                joined.get(path)
+            }.receiveReports(joined.credentials.deviceId)
+            assertTrue(requested.first().contains("since=0&"))
+            val store = OfflineReportStore(db)
+            store.reconcileReports(profile)
+            val state = delivery.state(source.toString())
+            assertEquals(target, state.remoteId)
+            val mapping = fieldSyncJson.decodeFromString<JsonObject>(requireNotNull(state.bindingJson))
+            assertEquals(mapping.fieldText("version"), state.version)
+            val lineId = mapping.getValue("lines").jsonArray.single().jsonObject.fieldText("targetId")
+            val photoId = mapping.getValue("photos").jsonArray.single().jsonObject.fieldText("targetId")
+            assertNotEquals(value("lineId"), lineId)
+            assertNotEquals(value("photoId"), photoId)
+            val local = store.reports().single { it.report.date == date.toString() && it.report.shift == Shift.DAY }
+            val remapped = local.lines.single { it.id == lineId }
+            assertEquals(photoId, remapped.photos.single().id)
+            assertEquals("pending", remapped.photos.single().state)
+            val page = fieldSyncJson.decodeFromString<FieldReportPage>(joined.get("$FIELD_REPORTS?since=0").decodeToString())
+            assertEquals(target, page.items.single {
+                it.fieldText("date") == date.toString() && it.fieldText("shift") == "day"
+            }.fieldText("id"))
+            assertTrue(delivery.pending().isEmpty())
+            assertNull(delivery.state(source.toString()).request())
+        }
+        withDb(context, owner) { db ->
+            assertTrue(requireNotNull(FieldSyncStore(db).reportFeed()).cursor > 0L)
+            assertEquals(target, FieldDeliveryStore(db).state(source.toString()).remoteId)
         }
     }
 

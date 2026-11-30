@@ -12,6 +12,7 @@ internal fun JsonObject.toLocalReport(
     profile: FieldSession,
     previous: LocalReport?,
     sourceLineIds: Map<String, String>,
+    sourceLines: List<WorkLine> = emptyList(),
 ): LocalReport? {
     val status = fieldText("status")?.let { raw -> ReportStatus.entries.find { it.name.equals(raw, true) } }
         ?: return null
@@ -35,7 +36,9 @@ internal fun JsonObject.toLocalReport(
     val lines = get("lines")?.jsonArray.orEmpty().map { entry ->
         val line = entry.jsonObject
         val lineId = requireNotNull(line.fieldText("id"))
-        val old = previous?.lines?.find { it.id == lineId || it.id == sourceLineIds[lineId] }
+        val sourceId = sourceLineIds[lineId]
+        val old = previous?.lines?.find { it.id == lineId }
+            ?: if (sourceId == null) null else (sourceLines.ifEmpty { previous?.lines.orEmpty() }).find { it.id == sourceId }
         WorkLine(
             id = lineId, workTypeId = line.fieldText("workTypeId"), variantId = line.fieldText("variantId"),
             volume = line.fieldText("volume"), unitId = line.fieldText("unitId"), sectionId = line.fieldText("sectionId"),

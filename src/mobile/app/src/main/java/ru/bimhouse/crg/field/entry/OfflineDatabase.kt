@@ -53,10 +53,18 @@ internal interface OfflineDao {
     suspend fun report(id: String): ReportRecord?
 
     @Query("""
-        SELECT * FROM reports
+        SELECT * FROM reports AS localReport
+        WHERE :includeBoundSources OR NOT EXISTS (
+            SELECT 1 FROM field_delivery AS alias
+            JOIN reports AS target ON target.id = alias.remoteId
+            WHERE alias.reportId = localReport.id AND alias.remoteId != localReport.id AND alias.bindingJson IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM report_outbox AS pending WHERE pending.reportId = localReport.id AND pending.acknowledged = 0
+              )
+        )
         ORDER BY CASE WHEN status = 'RETURNED' THEN 0 ELSE 1 END, date DESC, id
     """)
-    suspend fun reports(): List<ReportRecord>
+    suspend fun reports(includeBoundSources: Boolean = false): List<ReportRecord>
 
     @Query("SELECT * FROM report_lines WHERE reportId = :id ORDER BY position")
     suspend fun lines(id: String): List<ReportLineRecord>
@@ -138,9 +146,10 @@ data class ReportOwner(val instanceKey: String, val employeeId: UUID) {
         ReferenceSyncState::class, CachedReference::class, ReportFeedState::class, CachedFieldReport::class,
         FieldDeliveryState::class, FieldExchangeState::class,
     ],
-    version = 4,
+    version = 5,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
+        AutoMigration(from = 4, to = 5),
     ],
 )
 @TypeConverters(LineConverters::class)

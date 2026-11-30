@@ -46,12 +46,13 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
     internal suspend fun reconcileReports(profile: FieldSession) = db.withTransaction {
         val queued = dao.pending().mapTo(mutableSetOf()) { it.reportId }
         val deliveries = db.deliveryDao().states().groupBy { it.remoteId }
-        val local = dao.reports().associateBy { it.id }.toMutableMap()
+        val local = dao.reports(includeBoundSources = true).associateBy { it.id }.toMutableMap()
         for (cached in db.syncDao().fieldReports()) {
             val records = deliveries[cached.id].orEmpty()
-            val owner = records.firstOrNull { it.reportId != cached.id } ?: records.firstOrNull()
-            val id = owner?.reportId ?: cached.id
-            if (id in queued) continue
+            val alias = records.firstOrNull { it.reportId != cached.id }
+            val id = if (alias?.bindingJson != null && cached.id in local) cached.id else alias?.reportId ?: cached.id
+            val owner = records.firstOrNull { it.reportId == id }
+            if (id in queued || alias?.reportId in queued) continue
             val json = cached.body
             if (json == null) {
                 if (owner?.version != null && local.remove(id) != null) {
@@ -62,11 +63,12 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
             }
             val body = fieldSyncJson.decodeFromString<JsonObject>(json)
             val previous = local[id]?.let { load(it) }
-            val binding = owner?.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+            val binding = alias?.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
             val lineIds = binding?.get("lines")?.jsonArray.orEmpty().associate {
                 requireNotNull(it.jsonObject.fieldText("targetId")) to requireNotNull(it.jsonObject.fieldText("sourceId"))
             }
-            val received = body.toLocalReport(profile, previous, lineIds) ?: continue
+            val sourceLines = alias?.reportId?.takeIf { it != id }?.let { sourceId -> dao.lines(sourceId).map { it.value } }
+            val received = body.toLocalReport(profile, previous, lineIds, sourceLines.orEmpty()) ?: continue
             val record = received.report
             // Черновик с тем же ключом остаётся отдельным до разбора конфликта.
             if (record.constructionId != null && local.values.any {

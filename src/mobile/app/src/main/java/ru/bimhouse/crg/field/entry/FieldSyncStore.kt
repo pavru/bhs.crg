@@ -24,7 +24,7 @@ internal data class ReferenceSyncState(
 internal data class CachedReference(val scope: String, val staged: Boolean, val id: String, val body: String)
 
 @Entity(tableName = "report_feed_cursor")
-internal data class ReportFeedState(@PrimaryKey val id: Int = 0, val cursor: Long)
+internal data class ReportFeedState(@PrimaryKey val id: Int = 0, val cursor: Long, val deviceId: String?)
 
 @Entity(tableName = "report_feed")
 internal data class CachedFieldReport(@PrimaryKey val id: String, val body: String?)
@@ -49,8 +49,8 @@ internal interface FieldSyncDao {
     @Query("UPDATE reference_items SET staged = 0 WHERE scope = :scope AND staged = 1")
     suspend fun publishReferences(scope: String)
 
-    @Query("SELECT cursor FROM report_feed_cursor WHERE id = 0")
-    suspend fun reportCursor(): Long?
+    @Query("SELECT * FROM report_feed_cursor WHERE id = 0")
+    suspend fun reportFeed(): ReportFeedState?
 
     @Upsert
     suspend fun saveReportCursor(state: ReportFeedState)
@@ -138,14 +138,21 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
             true
         }
 
-    suspend fun reportCursor(): Long = dao.reportCursor() ?: 0
+    suspend fun openReportFeed(deviceId: String): ReportFeedState = db.withTransaction {
+        val state = dao.reportFeed()
+        if (state?.deviceId == deviceId) return@withTransaction state
+        // Новый допуск может видеть записи ниже прежнего курсора сотрудника.
+        ReportFeedState(cursor = 0, deviceId = deviceId).also { dao.saveReportCursor(it) }
+    }
+
+    suspend fun reportFeed(): ReportFeedState? = dao.reportFeed()
 
     suspend fun fieldReport(id: String): JsonObject? =
         dao.fieldReport(id)?.body?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
 
-    suspend fun applyReportPage(requestedCursor: Long, page: FieldReportPage): Boolean = db.withTransaction {
-        if (reportCursor() != requestedCursor) return@withTransaction false
-        check(page.cursor >= requestedCursor && (!page.more || page.cursor > requestedCursor))
+    suspend fun applyReportPage(requested: ReportFeedState, page: FieldReportPage): Boolean = db.withTransaction {
+        if (dao.reportFeed() != requested) return@withTransaction false
+        check(page.cursor >= requested.cursor && (!page.more || page.cursor > requested.cursor))
         dao.saveFieldReports(page.items.map { CachedFieldReport(it.requiredFieldId(), it.toString()) })
         dao.saveFieldReports(page.deleted.map { CachedFieldReport(it.id, null) })
         for (entry in page.items) {
@@ -161,7 +168,7 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
                 ))
             }
         }
-        dao.saveReportCursor(ReportFeedState(cursor = page.cursor))
+        dao.saveReportCursor(requested.copy(cursor = page.cursor))
         true
     }
 }
