@@ -42,11 +42,12 @@
 
 ## 4. Верификация
 
-- [ ] 4.1 Прогнать тесты Plan-33, `OfferEndpointsTests`, `PriceListEndpointsTests`,
+- [x] 4.1 Прогнать тесты Plan-33, `OfferEndpointsTests`, `PriceListEndpointsTests`,
   `OfferLifecycleTests`, `OfferRebaseTests`, `ActivityLogInventoryTests`, `ActivitySeriesTests`,
   `WorkContentStorageTests`, `ModuleDataBackupTests`, `ModuleBoundaryTests` и
   `EndpointGateInventoryTests` через `dotnet test src/server/BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter …`.
-  Проверка — зелёный профильный прогон и CI на точном head реализации.
+  Проверка — профильный прогон зелёный, [CI реализации](https://github.com/pavru/bhs.crg/actions/runs/46368547160)
+  на `4b369b615` прошёл.
 - [x] 4.2 Из `src/client` выполнить `npx tsc -b` и `npm run ui:ratchet`, из корня выполнить
   `dotnet test src/server/BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet`.
   Проверка — типы, интерфейсный храповик и лимит 500 строк проходят.
