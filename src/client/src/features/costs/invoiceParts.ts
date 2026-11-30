@@ -1,9 +1,11 @@
 import { createContext } from 'react';
 import type { InvoiceView } from '@/shared/api/invoices';
 import { formatDate, formatMoney } from '@/shared/format/format';
+import { ruCount } from '@/shared/utils/pluralize';
 import { shippedBeforeIssued } from './invoiceDue';
 import { BLOCKS, K, PARSED, REJECTED, asInput, isMarked, refEntryId } from './invoiceFields';
 import { toNumber } from './invoiceLines';
+import { OUTSIDE_SITES } from './places';
 import type { ReadinessTarget } from './invoiceReadiness';
 
 /**
@@ -176,6 +178,33 @@ const money = (value: unknown) => {
   return sum === null ? '' : formatMoney(sum);
 };
 
+export interface PartLineGroup {
+  label: string;
+  text: string;
+}
+
+function namesOf(targets: ReadonlyMap<string, string>, forms: [string, string, string]): string {
+  const counts = new Map<string, number>();
+  for (const name of targets.values()) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return [...counts].map(([name, count]) => count === 1 ? name : `${name} (${ruCount(count, ...forms)})`).join(' · ');
+}
+
+/** Цели сохранённой сошедшейся разноски для шапки карточки (#2104). */
+export function allocationGroups(view: InvoiceView): PartLineGroup[] {
+  if (!view.allocation.allocated || view.requisites[K.state] === REJECTED) return [];
+  const sites = new Map<string, string>();
+  const articles = new Map<string, string>();
+  const parts = [...view.lines.flatMap(line => line.allocation.parts), ...view.allocation.document.parts];
+  for (const part of parts) {
+    if (part.constructionId && part.constructionName) sites.set(part.constructionId, part.constructionName);
+    if (part.articleId && part.articleName) articles.set(part.articleId, part.articleName);
+  }
+  const groups: PartLineGroup[] = [];
+  if (sites.size) groups.push({ label: 'Стройки', text: namesOf(sites, ['стройка', 'стройки', 'строек']) });
+  if (articles.size) groups.push({ label: OUTSIDE_SITES, text: namesOf(articles, ['статья', 'статьи', 'статей']) });
+  return groups;
+}
+
 /**
  * Строка-итог свёрнутой части: главное из неё одной строкой. Пустое — не называется, а не пишется
  * «—»: строка-итог читается фразой.
@@ -200,7 +229,7 @@ export function partLine(part: PartId, view: InvoiceView, draft: PartDraft, name
     }
     case 'allocation':
       if (view.requisites[K.state] === REJECTED) return 'отклонён — в затраты не входит';
-      return view.allocation.allocated ? 'разноска сходится' : view.lines.length === 0 ? 'после строк'
+      return view.allocation.allocated ? 'Разноска сходится' : view.lines.length === 0 ? 'после строк'
         : view.requisites[K.state] === PARSED ? 'разобран до разноски — деньги ни к одной стройке не отнесены' : 'не разнесён';
     case 'terms': {
       const due = day(value(K.dueDate));

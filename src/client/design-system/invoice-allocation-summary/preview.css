@@ -1,0 +1,157 @@
+.allocation-demo {
+  max-width: 1366px;
+  margin-inline: auto;
+  padding: 16px;
+}
+
+.allocation-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  margin-block-end: 16px;
+}
+
+.allocation-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.allocation-scenario { width: min(100%, 248px); }
+.allocation-back { margin-block-end: 8px; }
+
+.allocation-comparison {
+  display: grid;
+  gap: 16px;
+  max-width: 878px;
+  margin-inline: auto;
+}
+
+.allocation-demo[data-device='phone'] .allocation-comparison {
+  max-width: none;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 390px));
+  justify-content: center;
+  align-items: start;
+}
+
+.allocation-full-view {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+}
+
+.allocation-demo[data-device='phone'] .allocation-full-view {
+  max-width: 390px;
+  margin-inline: auto;
+}
+
+.allocation-variant { min-width: 0; }
+.allocation-variant-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0 8px;
+  min-height: 48px;
+  padding-inline: 12px 4px;
+}
+
+.allocation-invoice {
+  overflow: hidden;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-large);
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.allocation-invoice-heading {
+  display: grid;
+  gap: 2px;
+  padding: 12px 16px;
+  border-block-end: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
+}
+
+.allocation-form { display: grid; gap: 12px; padding: 12px; }
+.allocation-part { container: allocation-part / inline-size; }
+
+.allocation-part-head {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 56px;
+  padding: 8px 8px 8px 16px;
+}
+
+.allocation-part-label { grid-area: 1 / 1; min-width: 0; }
+.allocation-part-toggle {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  cursor: pointer;
+  font-size: var(--md-sys-typescale-title-medium-size);
+  font-weight: var(--md-sys-typescale-title-medium-weight);
+  line-height: var(--md-sys-typescale-title-medium-line-height);
+  text-align: start;
+  outline: none;
+}
+
+.allocation-part-toggle::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.allocation-part-chevron { grid-area: 1 / 2; display: grid; place-items: center; min-height: 40px; }
+
+.allocation-part-summary {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 0 8px 8px 0;
+}
+
+.allocation-inline { padding-block-start: 4px; }
+.allocation-grouped { display: grid; gap: 8px; margin-block-start: 6px; }
+.allocation-names-group { display: grid; gap: 2px 12px; }
+.allocation-names-grid, .allocation-detail-list { list-style: disc; padding-inline-start: 18px; }
+.allocation-names-grid { display: grid; gap: 4px 28px; }
+.allocation-part-body { padding: 8px 16px 16px; overflow-wrap: anywhere; }
+.allocation-part-body p { margin-block-end: 6px; }
+
+@container allocation-part (min-width: 540px) {
+  .allocation-part-head[data-variant='a'] { grid-template-columns: max-content minmax(0, 1fr) 40px; }
+  [data-variant='a'] .allocation-part-chevron { grid-column: 3; }
+  [data-variant='a'] .allocation-inline { grid-area: 1 / 2; padding: 0; }
+  [data-variant='b'] .allocation-names-group { grid-template-columns: 88px minmax(0, 1fr); }
+  .allocation-names-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.allocation-file {
+  display: none;
+  margin-block-start: 48px;
+  overflow: hidden;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-large);
+  background: var(--md-sys-color-surface-container);
+}
+
+.allocation-paper {
+  padding: 24px;
+  margin: 0 12px 12px;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+}
+
+.allocation-paper dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  padding-block-start: 16px;
+  margin-block-start: 16px;
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+}
+
+@media (min-width: 1024px) {
+  [data-device='laptop'] .allocation-full-view { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .allocation-file { display: block; }
+}

@@ -178,6 +178,19 @@ export const liveMockups = [
     reference: 'openspec/changes/mob-08-1-device-replacement/design.md · Макеты офисного действия',
   },
   {
+    id: 'costs-invoice-allocation-site-summary',
+    title: 'Счёт · Свёрнутая «Разноска»',
+    kind: 'design',
+    entry: 'invoice-allocation-summary.html',
+    pages: [
+      { path: 'a', title: 'А · Переносимая фраза', width: 1366, height: 650 },
+      { path: 'b', title: 'Б · Две текстовые группы', width: 1366, height: 650 },
+      { path: 'c', title: 'В · Список целей', width: 1366, height: 650 },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/costs-invoice-allocation-site-summary/design.md · D2',
+  },
+  {
     id: 'plan-27-estimate-vs-costs',
     title: 'План против факта материалов · П6',
     kind: 'design',

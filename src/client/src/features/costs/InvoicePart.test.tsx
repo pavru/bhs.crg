@@ -132,4 +132,31 @@ describe('InvoicePart', () => {
     render(<InvoicePart title="Разноска" open onToggle={() => {}}>тело</InvoicePart>);
     expect(screen.getByRole('region', { name: 'Разноска' })).toBeTruthy();
   });
+
+  it('свёрнутая разноска показывает группы одним описанием кнопки', async () => {
+    const user = userEvent.setup();
+    function Allocation() {
+      const [open, setOpen] = useState(false);
+      return <InvoicePart title="Разноска" step={3} open={open} onToggle={() => setOpen(!open)}
+        line="разноска сходится" groups={[
+          { label: 'Стройки', text: 'Комарова, 36 · Ленина, 5' },
+          { label: 'Вне строек', text: 'Склад' },
+        ]}>Матрица и выбор объекта</InvoicePart>;
+    }
+    render(<Allocation />);
+    const button = screen.getByRole('button', {
+      name: 'Развернуть «Разноска»', description: 'разноска сходится Стройки Комарова, 36 · Ленина, 5 Вне строек Склад',
+    });
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByText('Комарова, 36 · Ленина, 5')).toBeTruthy();
+    expect(screen.getByText('Склад')).toBeTruthy();
+    await user.tab();
+    expect(document.activeElement).toBe(button);
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('button', { name: 'Свернуть «Разноска»' }).hasAttribute('aria-describedby')).toBe(false);
+    expect(screen.queryByText('Склад')).toBeNull();
+    expect(screen.getByText('Матрица и выбор объекта').closest('[hidden]')).toBeNull();
+    await user.keyboard(' ');
+    expect(screen.getByText('Склад')).toBeTruthy();
+  });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { InvoiceView } from '@/shared/api/invoices';
+import type { AllocationPartView, InvoiceView } from '@/shared/api/invoices';
 import { K, PARSED, REJECTED } from './invoiceFields';
-import { PART_ORDER, attentionOf, initiallyOpen, partFilled, partLine, partOfField, partOfTarget } from './invoiceParts';
+import { PART_ORDER, allocationGroups, attentionOf, initiallyOpen, partFilled, partLine, partOfField, partOfTarget } from './invoiceParts';
 
 const ref = (id: string) => ({ $ref: 'catalog', entryId: id });
 
@@ -29,6 +29,42 @@ function defaults() {
 }
 
 const clean = { edits: {}, linesDirty: false };
+
+describe('allocationGroups — цели сохранённой разноски', () => {
+  const site = (id: string, name: string, sectionId: string | null = null): Partial<AllocationPartView> =>
+    ({ constructionId: id, constructionName: name, sectionId, amount: null });
+  const article = { articleId: 'store', articleName: 'Архивный склад', amount: -50 };
+
+  function allocated({ line = [], document = [], allocated = true, state = PARSED }: {
+    line?: Partial<AllocationPartView>[]; document?: Partial<AllocationPartView>[]; allocated?: boolean; state?: string;
+  }) {
+    return view({
+      requisites: { [K.state]: state },
+      lines: line.length ? [{ allocation: { parts: line } }] as InvoiceView['lines'] : [],
+      allocation: { allocated, document: { parts: document } } as InvoiceView['allocation'],
+    });
+  }
+
+  it('строит группы по частям строк и сохраняет кратность одноимённых строек', () => {
+    const line = [site('s1', 'Комарова, 36', '1'), site('s1', 'Комарова, 36', '2'),
+      site('s2', 'Ленина, 5'), site('s3', 'Ленина, 5'), article, article];
+    expect(allocationGroups(allocated({ line }))).toEqual([
+      { label: 'Стройки', text: 'Комарова, 36 · Ленина, 5 (2 стройки)' },
+      { label: 'Вне строек', text: 'Архивный склад' },
+    ]);
+  });
+
+  it('показывает статью сохранённой разноски целого счёта', () => {
+    expect(allocationGroups(allocated({ document: [article] })))
+      .toEqual([{ label: 'Вне строек', text: 'Архивный склад' }]);
+  });
+
+  it('убирает группы у ожидающей пересчёта разноски, отклонённого счёта и счёта без долей', () => {
+    expect(allocationGroups(allocated({ document: [article], allocated: false }))).toEqual([]);
+    expect(allocationGroups(allocated({ document: [article], state: REJECTED }))).toEqual([]);
+    expect(allocationGroups(allocated({}))).toEqual([]);
+  });
+});
 
 describe('partFilled — «Кто и сколько»', () => {
   it('пять полей заданы, меток нет — заполнена', () => {
