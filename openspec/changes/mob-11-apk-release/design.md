@@ -2,7 +2,7 @@
 
 ## Context
 
-Будущая сборка Android, существующий release.yml, поставка web по /m/, инструкции администратора и монтажника. Опоры и границы описаны в [эпике](../mob-00-epic/design.md). Условие старта — [mob-09-photo-outbox](../mob-09-photo-outbox/tasks.md), [mob-10-device-desk](../mob-10-device-desk/tasks.md).
+Будущая сборка Android, существующий release.yml, поставка web по /m/, инструкции администратора и монтажника. Опоры и границы описаны в [эпике](../mob-00-epic/design.md). Условие старта — [mob-09-photo-outbox](../mob-09-photo-outbox/tasks.md), [mob-10-device-desk](../archive/2026-12-01-mob-10-device-desk/tasks.md).
 
 ## Goals / Non-Goals
 
