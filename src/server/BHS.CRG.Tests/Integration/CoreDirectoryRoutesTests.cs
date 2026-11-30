@@ -75,6 +75,8 @@ public class CoreDirectoryRoutesTests(IntegrationTestFixture fixture)
         "POST /api/common-data/{id:guid}/archive",
         "POST /api/common-data/{id:guid}/unarchive",
         "POST /api/common-data/{id:guid}/purge",
+        // Plan-30 освобождает запись справочника: удаляемые позиции перечня принадлежат ядру.
+        "POST /api/common-data/{id:guid}/plan-items/purge",
         "GET /api/common-data/purge-batch/available",
         "POST /api/common-data/purge-batch/preview",
         "POST /api/common-data/purge-batch",

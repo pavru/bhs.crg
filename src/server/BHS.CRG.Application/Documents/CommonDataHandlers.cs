@@ -3,6 +3,7 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using Mediator;
@@ -207,7 +208,11 @@ public partial class CommonDataHandlers(
             if (!offerPlanItemPurge) throw new ConflictException(why);
             WorkPlanItemPurgeImpact impact;
             try { impact = await WorkPlanItemPurge.InspectAsync(inPlan, holders, ct); }
-            catch (ConflictException ex) { throw new WorkPlanItemPurgeConflict($"{why} {ex.Message}", null); }
+            catch (ConflictException ex)
+            {
+                var reason = Refusals.TextOr(ex, "Удаление позиций перечня отменено.");
+                throw new WorkPlanItemPurgeConflict($"{why} {reason}", null);
+            }
             throw new WorkPlanItemPurgeConflict(why, impact);
         }
 

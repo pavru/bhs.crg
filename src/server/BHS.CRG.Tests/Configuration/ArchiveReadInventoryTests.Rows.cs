@@ -143,6 +143,8 @@ public partial class ArchiveReadInventoryTests
             Seen("правка записи по идентификатору: архивную править можно"),
         ["BHS.CRG.Application/Documents/CommonDataHandlers.cs|var entry = await repo.GetByIdAsync(id, ct) ?? throw new NotFoundException();"] =
             Seen("удаление записи по идентификатору, обычное и принудительное (issue #1187): архивную удалять можно"),
+        ["BHS.CRG.Application/Documents/WorkPlanItemPurge.cs|var record = await records.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();"] =
+            Seen("удаление позиций перечня (#1244): читаем исходную запись для проверки наличия и журнала, включая архивную"),
         ["BHS.CRG.Application/Documents/CommonDataHandlers.cs|var relevant = await repo.FindAsync(e => e.Facet == null &&"] =
             ByPurpose("списки комплекта и цепочки уровней: отбор по назначению запроса", nameof(ArchiveReadPurposeTests.Список_комплекта_скрывает_архив_в_выборе_и_показывает_в_показе), nameof(ArchiveReadPurposeTests.Список_цепочки_уровней_скрывает_архив_в_выборе_и_показывает_в_показе)).X(2),
         ["BHS.CRG.Application/Documents/DocumentSetHandlers.cs|=> new ValueTask<DomainObject?>(objRepo.GetByIdAsync(q.Id, ct));"] =
