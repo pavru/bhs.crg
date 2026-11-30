@@ -70,6 +70,7 @@ export default defineConfig({
       work32: resolve(root, 'work32.html'),
       duplicatePayment: resolve(root, 'duplicate-payment.html'),
       paymentRequisites: resolve(root, 'payment-requisites.html'),
+      invoiceAllocationSummary: resolve(root, 'invoice-allocation-summary.html'),
       planOffers: resolve(root, 'plan-offers.html'),
       planCalendars: resolve(root, 'plan-calendars.html'),
       planSchedules: resolve(root, 'plan-schedules.html'),
