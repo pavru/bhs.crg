@@ -17,7 +17,7 @@ namespace BHS.CRG.Infrastructure.Activity;
 /// мало — прямой запрос к базе обходит и приватные сеттеры, и фабрику.
 /// </summary>
 public sealed class ActivityLog(AppDbContext db, IActivityActor actor, IActivityActionLookup actions,
-    IAppSettingsStore settings, TimeProvider time) : IActivityLog, IDeferredActivityLog
+    IAppSettingsStore settings, TimeProvider time) : IActivityLog, IDeferredActivityLog, IActivityHistory
 {
     /// <summary>Потолок страницы: журнал читают экраном, а не выгрузкой, и «take=100000» превратило
     /// бы чтение в способ выгрузить его целиком одним запросом.</summary>
@@ -230,6 +230,16 @@ public sealed class ActivityLog(AppDbContext db, IActivityActor actor, IActivity
     // Та же добивка и здесь: «последняя запись» при совпавшем времени иначе выбирается наугад, а по
     // ней сверяют состояние — и тогда наугад решается, записывать ли смену. Читается СЫРАЯ запись,
     // не ряд: сверке нужно последнее событие.
+    public async Task<ActivityPreviousValue?> PreviousValueAsync(ActivityAction action, string targetId,
+        string after, DateTimeOffset since, CancellationToken ct)
+    {
+        var matches = await db.ActivityRecords.AsNoTracking()
+            .Where(record => record.Action == action.Code && record.TargetId == targetId &&
+                record.After == after && record.OccurredAt >= since)
+            .Select(record => new ActivityPreviousValue(record.Before)).Take(2).ToArrayAsync(ct);
+        return matches is [var match] ? match : null;
+    }
+
     public Task<ActivityRecord?> LastAsync(ActivityAction action, CancellationToken ct = default) =>
         db.ActivityRecords.Where(r => r.Action == action.Code)
             .OrderByDescending(r => r.OccurredAt)

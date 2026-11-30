@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Application.Settings;
@@ -7,6 +8,9 @@ using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
 using BHS.CRG.Modules.Work.Unlisted;
 using BHS.CRG.Tests.Work;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using static BHS.CRG.Tests.Integration.FieldReportClient;
 using static BHS.CRG.Tests.Integration.ReviewWorld;
@@ -17,6 +21,54 @@ namespace BHS.CRG.Tests.Integration;
 public sealed class UnlistedReportDeliveryTests(AssignmentHost host)
 {
     private readonly ReportWorld _world = new(host);
+
+    [Fact]
+    public async Task Replacement_migration_preserves_disjoint_scopes_and_existing_report_operations()
+    {
+        await _world.SeedAsync();
+        var employee = await _world.EmployeeAsync("Монтажник");
+        using var office = await DeviceManagerAsync();
+        using var firstPhone = host.CreateClient();
+        using var secondPhone = host.CreateClient();
+        var source = await ConnectAsync(office, firstPhone, employee);
+        await ConnectAsync(office, secondPhone, employee);
+        var first = new FieldReportClient(firstPhone);
+        var second = new FieldReportClient(secondPhone);
+        var firstReport = Guid.NewGuid();
+        var secondReport = Guid.NewGuid();
+        var input = Draft(firstReport, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "day");
+        var created = await SendAsync(first.CreateAsync(input), HttpStatusCode.Created);
+        await SendAsync(second.CreateAsync(Draft(secondReport, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "day")),
+            HttpStatusCode.Created);
+
+        using (var scope = host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<WorkDbContext>();
+            var previous = db.Database.GetMigrations().Single(name => name.EndsWith("_DeviceInstanceIdentity", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(previous);
+            await db.Database.MigrateAsync();
+        }
+
+        var retry = await SendAsync(first.CreateAsync(input), HttpStatusCode.OK);
+        Assert.True(retry.GetProperty("replayed").GetBoolean());
+        Assert.Equal(Version(created), Version(retry));
+        await RefusedAsync(first.GetAsync(secondReport), HttpStatusCode.NotFound, "report-not-found");
+        await RefusedAsync(second.GetAsync(firstReport), HttpStatusCode.NotFound, "report-not-found");
+
+        var devices = await office.GetFromJsonAsync<JsonElement>($"/api/work/devices/employees/{employee}");
+        var version = Version(Assert.Single(devices.EnumerateArray(),
+            device => device.GetProperty("deviceId").GetGuid() == source.DeviceId));
+        var invitation = await SendAsync(FieldDeviceSessionTests.ReplaceAsync(office, source.DeviceId, version, Guid.NewGuid()), HttpStatusCode.OK);
+        using var nextPhone = host.CreateClient();
+        var joined = await SendAsync(nextPhone.PostAsJsonAsync("/api/field/join", new
+        {
+            invitationCode = invitation.GetProperty("invitationCode").GetString(),
+        }), HttpStatusCode.OK);
+        nextPhone.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", joined.GetProperty("accessToken").GetString());
+        var next = new FieldReportClient(nextPhone);
+        Assert.Equal(Version(created), Version(await SendAsync(next.GetAsync(firstReport), HttpStatusCode.OK)));
+        await RefusedAsync(next.GetAsync(secondReport), HttpStatusCode.NotFound, "report-not-found");
+    }
 
     [Theory]
     [InlineData(false)]

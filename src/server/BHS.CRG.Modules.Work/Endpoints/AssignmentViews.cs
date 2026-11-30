@@ -14,7 +14,8 @@ public sealed record AssignmentDto(
 
 /// <summary>Стройка в ответе чтения назначений: можно ли на ней назначать, и почему нет.</summary>
 public sealed record AssignmentSiteDto(
-    Guid Id, string Name, string TimeZoneId, bool TimeZoneInherited, DateOnly? Today, bool CanAssign, string? Reason);
+    Guid Id, string Name, string TimeZoneId, bool TimeZoneInherited, DateOnly? Today, bool CanAssign, string? Reason,
+    string? DeviceManagement);
 
 /// <summary>
 /// Сборка ответа назначений. Признаки <c>canChange</c> и <c>canRemove</c> считает <see cref="AssignmentGate" /> —

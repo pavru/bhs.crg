@@ -11,6 +11,14 @@ internal sealed class DeviceInvitation
     public required string CodeHash { get; init; }
     public required DateTimeOffset ExpiresAt { get; init; }
     public DateTimeOffset? RedeemedAt { get; set; }
+    public Guid? ReplacesDeviceId { get; init; }
+    public Guid? ChangeId { get; init; }
+    public Guid? ReplacementAuthorId { get; init; }
+    public string? ReplacementAuthorName { get; init; }
+    public string? ReplacementRequestHash { get; init; }
+    public string? ReplacementReason { get; set; }
+    public string? ProtectedInvitationCode { get; set; }
+    public DateTimeOffset? ReplacementJournaledAt { get; set; }
 }
 
 internal sealed class DeviceSession
@@ -20,6 +28,9 @@ internal sealed class DeviceSession
     public required Guid EmployeeId { get; init; }
     public Guid? InstanceId { get; init; }
     public required DateTimeOffset JoinedAt { get; init; }
+    public Guid? ReportScopeId { get; init; }
+    public Guid? ReplacedById { get; set; }
+    public bool? ClosedByDismissal { get; set; }
     public required DateTimeOffset SessionExpiresAt { get; set; }
     public required string Grant { get; init; }
     public string AccessHash { get; set; } = null!;
@@ -34,8 +45,25 @@ internal sealed class DeviceSession
     public Guid? RevokedBy { get; set; }
     public DateTimeOffset? DeliveryUntil { get; set; }
 
+    internal Guid ReportScope => ReportScopeId ?? Id;
+
+    internal void CompleteReplacement(Guid successorId, Guid? author, DateOnly today, DateTimeOffset now)
+    {
+        ReplacedById = successorId;
+        if (RevokedAt is null)
+        {
+            RevokedAt = now;
+            RevokedOn = today;
+            RevokedBy = author;
+            Revocation = DeviceRevocation.Replacement;
+        }
+        DeliveryUntil = null;
+        RetryUntil = null;
+        ProtectedRotationResponse = null;
+    }
+
     public bool IsRevokedAt(DateTimeOffset now) =>
-        RevokedAt.HasValue && (DeliveryUntil is null || now >= DeliveryUntil);
+        ReplacedById.HasValue || RevokedAt.HasValue && (DeliveryUntil is null || now >= DeliveryUntil);
 }
 
 internal enum DeviceRevocation { Replacement, Dismissal, Lost }
@@ -58,7 +86,9 @@ internal static class DeviceModel
         var invitation = model.Entity<DeviceInvitation>().ToTable("device_invitations");
         invitation.Property(i => i.Id).ValueGeneratedNever();
         invitation.Property(i => i.CodeHash).HasMaxLength(64);
+        invitation.Property(i => i.ReplacementRequestHash).HasMaxLength(64);
         invitation.HasIndex(i => i.CodeHash).IsUnique();
+        invitation.HasIndex(i => new { i.ReplacesDeviceId, i.ChangeId }).IsUnique();
 
         var session = model.Entity<DeviceSession>().ToTable("device_sessions");
         session.Property(s => s.Id).ValueGeneratedNever();

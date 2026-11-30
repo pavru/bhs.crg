@@ -762,6 +762,9 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("ChangeId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("CodeHash")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -776,12 +779,37 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.Property<Guid?>("InstanceId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ProtectedInvitationCode")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset?>("RedeemedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReplacementAuthorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ReplacementAuthorName")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ReplacementJournaledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReplacementReason")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ReplacementRequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("ReplacesDeviceId")
+                        .HasColumnType("uuid");
 
                     b.HasKey("Id");
 
                     b.HasIndex("CodeHash")
+                        .IsUnique();
+
+                    b.HasIndex("ReplacesDeviceId", "ChangeId")
                         .IsUnique();
 
                     b.ToTable("device_invitations", "work");
@@ -828,6 +856,9 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<bool?>("ClosedByDismissal")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset?>("DeliveryUntil")
                         .HasColumnType("timestamp with time zone");
 
@@ -859,6 +890,12 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("ReplacedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ReportScopeId")
+                        .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset?>("RetryUntil")
                         .HasColumnType("timestamp with time zone");
@@ -952,11 +989,19 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("text")
                         .HasColumnName("note");
 
+                    b.Property<Guid?>("ReportScopeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("report_scope_id");
+
                     b.Property<uint>("RowVersion")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("xid")
                         .HasColumnName("xmin");
+
+                    b.Property<Guid?>("ScopeInstanceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("scope_instance_id");
 
                     b.Property<long>("Seq")
                         .HasColumnType("bigint")
@@ -991,6 +1036,8 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasFilter("submitted_at IS NOT NULL AND bound_report_id IS NULL");
 
                     b.HasIndex("EmployeeId", "DeviceId", "Seq");
+
+                    b.HasIndex("EmployeeId", "ScopeInstanceId", "ReportScopeId", "Seq");
 
                     b.ToTable("unlisted_reports", "work");
                 });

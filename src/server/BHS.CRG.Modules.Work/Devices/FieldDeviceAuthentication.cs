@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 
 namespace BHS.CRG.Modules.Work.Devices;
 
-internal sealed record FieldDeviceAccess(Guid DeviceId, Guid EmployeeId, string Grant,
+internal sealed record FieldDeviceAccess(Guid DeviceId, Guid EmployeeId, Guid InstanceId, Guid ReportScopeId, string Grant,
     DateTimeOffset AccessExpiresAt, DateOnly? RevokedOn, DateTimeOffset? DeliveryUntil)
 {
     // Дату и автора существующего отчёта берёт вызывающая операция Work из сохранённой записи.
@@ -45,8 +45,7 @@ internal sealed class FieldDeviceAuthentication(IOptionsMonitor<AuthenticationSc
         if (session.AccessExpiresAt <= now || session.SessionExpiresAt <= now || session.Grant != WorkModule.ReportOwn)
             return AuthenticateResult.Fail(_refusal);
 
-        Context.Features.Set(new FieldDeviceAccess(session.Id, session.EmployeeId, session.Grant,
-            session.AccessExpiresAt, session.RevokedOn, session.DeliveryUntil));
+        Context.Features.Set(DeviceSessions.AccessOf(session));
         var identity = new ClaimsIdentity([new Claim("field_device_id", session.Id.ToString()),
             new Claim("field_employee_id", session.EmployeeId.ToString()),
             new Claim("field_grant", session.Grant)], SchemeName);

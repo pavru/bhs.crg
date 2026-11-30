@@ -10,6 +10,8 @@ internal sealed class UnlistedReport : IIsolatedRecord
     public Guid Id { get; private set; }
     public Guid EmployeeId { get; private set; }
     public Guid DeviceId { get; private set; }
+    public Guid? ScopeInstanceId { get; private set; }
+    public Guid? ReportScopeId { get; private set; }
     public DateOnly Date { get; private set; }
     public ReportShift Shift { get; private set; }
     public string CompanyTimeZoneId { get; private set; } = null!;
@@ -25,10 +27,12 @@ internal sealed class UnlistedReport : IIsolatedRecord
     public Guid? BoundReportId { get; private set; }
     public string? Binding { get; private set; }
 
-    internal static UnlistedReport Create(Guid id, Guid employeeId, Guid deviceId, DateOnly date, ReportShift shift,
+    internal static UnlistedReport Create(Guid id, Guid employeeId, Guid deviceId, Guid instanceId, Guid reportScopeId,
+        DateOnly date, ReportShift shift,
         string companyZone, DateTimeOffset windowEndsAt, long seq, DateTimeOffset now) => new()
     {
-        Id = id, EmployeeId = employeeId, DeviceId = deviceId, Date = date, Shift = shift,
+        Id = id, EmployeeId = employeeId, DeviceId = deviceId, ScopeInstanceId = instanceId,
+        ReportScopeId = reportScopeId, Date = date, Shift = shift,
         CompanyTimeZoneId = companyZone, WindowEndsAt = windowEndsAt, Seq = seq, CreatedAt = now, UpdatedAt = now,
     };
 

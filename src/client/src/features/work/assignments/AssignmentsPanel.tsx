@@ -19,6 +19,7 @@ import {
 import { barLabel, filterAssignments, periodLabel, phaseLabel, phaseOf, type AssignmentFilter } from './assignmentRows';
 import { AssignmentDialog } from './AssignmentDialog';
 import { BulkAssignDialog } from './BulkAssignDialog';
+import { DeviceReplacement } from './DeviceReplacement';
 
 /**
  * Панель «Назначения» карточки стройки (change `work-12-assignments-ui`, ТЗ WORK-21, WORK-46; макет Р2, вариант А+,
@@ -38,6 +39,7 @@ export function AssignmentsPanel({ constructionId }: { constructionId: string })
   const [bulk, setBulk] = useState(false);
   const [editing, setEditing] = useState<Assignment | null>(null);
   const [removing, setRemoving] = useState<Assignment | null>(null);
+  const [replacing, setReplacing] = useState<Assignment | null>(null);
   const remove = useRemoveAssignment();
 
   if (assignments.isError) {
@@ -63,10 +65,11 @@ export function AssignmentsPanel({ constructionId }: { constructionId: string })
   };
 
   const actionsOf = (a: Assignment): RowAction[] => {
-    if (!site.canAssign) return [];
     const list: RowAction[] = [];
-    if (a.canChange) list.push({ key: 'change', label: 'Изменить период', icon: Edit, onSelect: () => setEditing(a) });
-    if (a.canRemove) list.push({ key: 'remove', label: 'Снять назначение', icon: Delete, danger: true, onSelect: () => setRemoving(a) });
+    if (site.canAssign && a.canChange) list.push({ key: 'change', label: 'Изменить период', icon: Edit, onSelect: () => setEditing(a) });
+    if (site.deviceManagement === 'all' || (site.deviceManagement === 'active' && a.active))
+      list.push({ key: 'replace-device', label: 'Заменить допуск устройства', onSelect: () => setReplacing(a) });
+    if (site.canAssign && a.canRemove) list.push({ key: 'remove', label: 'Снять назначение', icon: Delete, danger: true, onSelect: () => setRemoving(a) });
     return list;
   };
   const menuOf = (a: Assignment, list: RowAction[]) =>
@@ -135,6 +138,7 @@ export function AssignmentsPanel({ constructionId }: { constructionId: string })
         </TabPanel>
       )}
 
+      {replacing && <DeviceReplacement key={replacing.employeeId} employee={replacing} onClose={() => setReplacing(null)} />}
       {bulk && (
         <BulkAssignDialog constructionId={constructionId} siteName={site.name} today={site.today} onClose={() => setBulk(false)} />
       )}

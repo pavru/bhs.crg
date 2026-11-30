@@ -19,11 +19,13 @@ internal sealed record DeviceSessionResult(DeviceCredentials? Credentials, strin
 }
 
 internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModuleEmployees employees,
-    IDataProtectionProvider protection, IModuleInstanceIdentity identity)
+    IDataProtectionProvider protection, IModuleInstanceIdentity identity, DeviceReplacementEligibility replacement,
+    DeviceReplacementJournal journal)
 {
     private static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(90);
     private static readonly TimeSpan AccessLifetime = TimeSpan.FromHours(12);
     private static readonly TimeSpan RetryWindow = TimeSpan.FromHours(8);
+    internal static readonly TimeSpan InvitationLifetime = TimeSpan.FromHours(24);
     private readonly IDataProtector _replay = protection.CreateProtector("BHS.CRG.Field.RefreshResponse.v1");
 
     internal async Task<(string Code, DateTimeOffset ExpiresAt)> InviteAsync(Guid employeeId, CancellationToken ct)
@@ -31,7 +33,7 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         var code = NewSecret(18);
         var invitation = new DeviceInvitation
         {
-            CodeHash = Hash(code), EmployeeId = employeeId, ExpiresAt = clock.UtcNow().AddHours(24),
+            CodeHash = Hash(code), EmployeeId = employeeId, ExpiresAt = clock.UtcNow().Add(InvitationLifetime),
             InstanceId = await identity.ReadAsync(ct),
         };
         db.DeviceInvitations.Add(invitation);
@@ -56,17 +58,42 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         if (employee is not { Archived: false } || employee.NotWorkingOn(today) is not null || invitation.ExpiresAt <= now)
             return DeviceSessionResult.Refused("invitation-invalid");
 
+        DeviceSession? source = null;
+        if (invitation.ReplacesDeviceId is { } sourceId)
+        {
+            await LockSessionAsync(sourceId, ct);
+            source = await db.DeviceSessions.SingleOrDefaultAsync(s => s.Id == sourceId, ct);
+            now = clock.UtcNow();
+            today = await clock.TodayAsync(ct);
+            if (source is null || source.EmployeeId != invitation.EmployeeId || invitation.ExpiresAt <= now ||
+                !await replacement.CanReplaceAsync(source, await identity.ReadAsync(ct), now, ct))
+                return DeviceSessionResult.Refused("invitation-invalid");
+            now = clock.UtcNow();
+            if (invitation.ExpiresAt <= now) return DeviceSessionResult.Refused("invitation-invalid");
+        }
+
         var session = new DeviceSession
         {
             InvitationId = invitation.Id, EmployeeId = invitation.EmployeeId,
             InstanceId = instanceId,
+            ReportScopeId = source?.ReportScope,
             JoinedAt = now, SessionExpiresAt = now.Add(SessionLifetime), Grant = WorkModule.ReportOwn,
         };
         var credentials = Issue(session, instanceId, now);
         invitation.RedeemedAt = now;
+        if (source is not null)
+        {
+            invitation.ReplacementReason = source.Revocation == DeviceRevocation.Lost
+                ? DeviceActions.ReasonLabel(DeviceRevocation.Lost)
+                : source.SessionExpiresAt <= now ? "Срок допуска истёк" : DeviceActions.ReasonLabel(DeviceRevocation.Replacement);
+            source.CompleteReplacement(session.Id, invitation.ReplacementAuthorId, today, now);
+            invitation.ProtectedInvitationCode = null;
+        }
         db.DeviceSessions.Add(session);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await tx.DisposeAsync();
+        if (source is not null) await journal.DeliverAsync(invitation, session.Id, ct);
         return DeviceSessionResult.Issued(credentials);
     }
 
@@ -129,9 +156,12 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
             throw new FieldReportRefusal(403, "device-revoked");
         if (session.AccessExpiresAt <= now || session.SessionExpiresAt <= now || session.Grant != WorkModule.ReportOwn)
             throw new FieldReportRefusal(401, "invalid-session");
-        return (new FieldDeviceAccess(session.Id, session.EmployeeId, session.Grant,
-            session.AccessExpiresAt, session.RevokedOn, session.DeliveryUntil), now);
+        return (AccessOf(session), now);
     }
+
+    internal static FieldDeviceAccess AccessOf(DeviceSession session) => new(session.Id, session.EmployeeId,
+        session.InstanceId!.Value, session.ReportScope, session.Grant, session.AccessExpiresAt,
+        session.RevokedOn, session.DeliveryUntil);
 
     private Task LockAsync(string key, CancellationToken ct) =>
         db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
@@ -165,6 +195,6 @@ internal sealed class DeviceSessions(WorkDbContext db, IModuleClock clock, IModu
         return new DeviceCredentials(session.Id, session.EmployeeId, access, refresh, expires, instanceId);
     }
 
-    private static string NewSecret(int bytes) => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(bytes));
-    private static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
+    internal static string NewSecret(int bytes) => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(bytes));
+    internal static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
 }
