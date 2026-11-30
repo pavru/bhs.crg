@@ -90,7 +90,7 @@ export function DeviceReplacement({ employee, onClose }: { employee: Employee; o
       setFailure(undefined);
       return;
     }
-    if (invitation && (!source?.canReplace || !source.replacementInvitationExpiresAt)) {
+    if (invitation && (!source?.canReplace || source.replacementInvitationId !== invitation.invitationId)) {
       setInvitation(undefined);
       resetConfirmation();
       return;

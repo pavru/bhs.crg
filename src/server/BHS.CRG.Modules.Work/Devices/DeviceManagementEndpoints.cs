@@ -1,3 +1,4 @@
+using System.Data;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Access;
@@ -105,19 +106,23 @@ internal static class DeviceManagementEndpoints
         await scope.EnsureAsync(employeeId, ct);
         response.Headers.CacheControl = "no-store";
         var instanceId = await identity.ReadAsync(ct);
-        var now = clock.UtcNow();
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var devices = await db.DeviceSessions.Where(s => s.EmployeeId == employeeId && s.InstanceId == instanceId)
             .OrderByDescending(s => s.JoinedAt).ThenBy(s => s.Id).ToListAsync(ct);
-        var pending = await db.DeviceInvitations.Where(i => i.EmployeeId == employeeId && i.InstanceId == instanceId
+        var now = clock.UtcNow();
+        var candidates = await db.DeviceInvitations.Where(i => i.EmployeeId == employeeId && i.InstanceId == instanceId
                 && i.ReplacesDeviceId != null && i.RedeemedAt == null && i.ExpiresAt > now)
-            .Select(i => new { DeviceId = i.ReplacesDeviceId!.Value, i.ExpiresAt })
-            .ToDictionaryAsync(i => i.DeviceId, i => i.ExpiresAt, ct);
+            .Select(i => new { i.Id, DeviceId = i.ReplacesDeviceId!.Value, i.ExpiresAt })
+            .ToListAsync(ct);
+        var pending = candidates.GroupBy(i => i.DeviceId)
+            .ToDictionary(group => group.Key, group => group.MaxBy(i => (i.ExpiresAt, i.Id))!);
         var mayReplace = devices.Count > 0 && await replacements.EmployeeActiveAsync(employeeId, ct);
         var items = new List<object>(devices.Count);
         foreach (var device in devices)
         {
             var canReplace = mayReplace && await replacements.EligibleSourceAsync(device, instanceId, now, ct);
-            items.Add(View(db, device, canReplace, pending.TryGetValue(device.Id, out var until) ? until : null));
+            var invitation = pending.GetValueOrDefault(device.Id);
+            items.Add(View(db, device, canReplace, invitation?.Id, invitation?.ExpiresAt));
         }
         return Results.Ok(items);
     }
@@ -172,11 +177,11 @@ internal static class DeviceManagementEndpoints
     }
 
     private static object View(WorkDbContext db, DeviceSession session, bool canReplace = false,
-        DateTimeOffset? replacementInvitationExpiresAt = null) => new
+        Guid? replacementInvitationId = null, DateTimeOffset? replacementInvitationExpiresAt = null) => new
     {
         deviceId = session.Id, session.EmployeeId, session.JoinedAt, expiresAt = session.SessionExpiresAt,
         session.RevokedAt, session.RevokedOn, session.RevokedBy, session.DeliveryUntil,
         reason = session.Revocation?.ToString().ToLowerInvariant(), version = db.VersionOf(session),
-        canReplace, replacedById = session.ReplacedById, replacementInvitationExpiresAt,
+        canReplace, replacedById = session.ReplacedById, replacementInvitationId, replacementInvitationExpiresAt,
     };
 }

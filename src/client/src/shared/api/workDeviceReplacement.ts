@@ -11,6 +11,7 @@ export type ReplacementDevice = {
   version: string;
   canReplace: boolean;
   replacedById: string | null;
+  replacementInvitationId: string | null;
   replacementInvitationExpiresAt: string | null;
 };
 
@@ -22,6 +23,7 @@ export type ReplacementRequest = {
 };
 
 export type ReplacementInvitation = Omit<ReplacementRequest, 'changeId'> & {
+  invitationId: string;
   invitationCode: string;
   expiresAt: string;
 };

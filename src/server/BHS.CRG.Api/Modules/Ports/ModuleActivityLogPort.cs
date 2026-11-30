@@ -1,9 +1,7 @@
 using BHS.CRG.Api.Activity;
 using BHS.CRG.Application.Activity;
 using BHS.CRG.Domain.Activity;
-using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Ports;
-using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Api.Modules.Ports;
 
@@ -68,16 +66,14 @@ public sealed class ModuleActivityLogPort(IActivityLog log, IDeferredActivityLog
     }
 }
 
-public sealed class ModuleActivityHistoryPort(AppDbContext db, ActivityActionCatalog catalog) : IModuleActivityHistory
+public sealed class ModuleActivityHistoryPort(IActivityHistory history, ActivityActionCatalog catalog) : IModuleActivityHistory
 {
     public async Task<ModuleActivityPreviousValue?> PreviousValueAsync(ModuleActivityAction action, string targetId,
         string after, DateTimeOffset since, CancellationToken ct)
     {
-        if (!catalog.Declares(action.Code)) throw new InvalidOperationException($"Действие «{action.Code}» не объявлено.");
-        var matches = await db.ActivityRecords.AsNoTracking()
-            .Where(record => record.Action == action.Code && record.TargetId == targetId &&
-                record.After == after && record.OccurredAt >= since)
-            .Select(record => new ModuleActivityPreviousValue(record.Before)).Take(2).ToArrayAsync(ct);
-        return matches is [var match] ? match : null;
+        var declared = catalog.Declares(action.Code) ? catalog.Find(action.Code)! :
+            throw new InvalidOperationException($"Действие «{action.Code}» не объявлено.");
+        var match = await history.PreviousValueAsync(declared, targetId, after, since, ct);
+        return match is null ? null : new ModuleActivityPreviousValue(match.Value);
     }
 }

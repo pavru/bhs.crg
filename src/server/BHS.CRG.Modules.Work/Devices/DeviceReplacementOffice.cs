@@ -10,7 +10,7 @@ namespace BHS.CRG.Modules.Work.Devices;
 
 internal sealed record DeviceInvitationTransport(string ServerUrl, string Transport, string? KeyFingerprint);
 internal sealed record DeviceReplacementInvite(string ServerUrl, string Transport, string? KeyFingerprint,
-    string InvitationCode, DateTimeOffset ExpiresAt);
+    Guid InvitationId, string InvitationCode, DateTimeOffset ExpiresAt);
 
 internal sealed class DeviceReplacementOffice(WorkDbContext db, DeviceSessions sessions, DeviceManagementScope scope,
     DeviceReplacementEligibility eligibility, IModuleInstanceIdentity identity, IModuleClock clock, IModuleUser user,
@@ -81,5 +81,5 @@ internal sealed class DeviceReplacementOffice(WorkDbContext db, DeviceSessions s
     }
 
     private static DeviceReplacementInvite Reply(DeviceInvitationTransport transport, DeviceInvitation invitation, string code) =>
-        new(transport.ServerUrl, transport.Transport, transport.KeyFingerprint, code, invitation.ExpiresAt);
+        new(transport.ServerUrl, transport.Transport, transport.KeyFingerprint, invitation.Id, code, invitation.ExpiresAt);
 }

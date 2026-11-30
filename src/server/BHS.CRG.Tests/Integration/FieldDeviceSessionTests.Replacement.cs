@@ -14,6 +14,36 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class FieldDeviceSessionTests
 {
+    [Fact]
+    public async Task Replacement_list_uses_one_invitation_per_device_and_returns_its_identity()
+    {
+        var (employee, manager, _) = await SetupAsync();
+        using var office = manager;
+        using var phone = host.CreateClient();
+        var source = await ConnectAsync(office, phone, employee);
+        var version = await VersionAsync(office, employee);
+        try
+        {
+            host.ModuleTime = AssignmentHost.Now;
+            using var first = await ReplaceAsync(office, source.DeviceId, version, Guid.NewGuid());
+            first.EnsureSuccessStatusCode();
+            var older = await JsonAsync(first);
+            host.ModuleTime = AssignmentHost.Now.AddHours(25);
+            using var second = await ReplaceAsync(office, source.DeviceId, version, Guid.NewGuid());
+            second.EnsureSuccessStatusCode();
+            var newer = await JsonAsync(second);
+            Assert.NotEqual(older.GetProperty("invitationId").GetGuid(), newer.GetProperty("invitationId").GetGuid());
+
+            // Два непогашенных выпуска при более раннем отсчёте времени не ломают чтение.
+            host.ModuleTime = AssignmentHost.Now.AddHours(1);
+            using var response = await office.GetAsync(DevicePath(employee));
+            response.EnsureSuccessStatusCode();
+            var row = Assert.Single((await JsonAsync(response)).EnumerateArray());
+            Assert.Equal(newer.GetProperty("invitationId").GetGuid(), row.GetProperty("replacementInvitationId").GetGuid());
+        }
+        finally { host.ModuleTime = null; }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
