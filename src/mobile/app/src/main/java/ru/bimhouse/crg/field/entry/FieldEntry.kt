@@ -110,7 +110,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
             when {
                 model.loading -> Text("Открываем сохранённые данные…", Modifier.padding(20.dp))
                 profile == null -> Text(model.message ?: "Подключите устройство", Modifier.padding(20.dp))
-                model.page == EntryPage.CONNECTION -> ConnectionPage(model, profile)
+                model.page == EntryPage.CONNECTION -> FieldConnectionPage(model, profile, online, binding != null)
                 model.page == EntryPage.PROFILE -> Column(
                     Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -122,6 +122,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                         OutlinedButton(onClick = join::open) { Text("Подключиться к компании") }
                     } else {
                         FieldProfile(join, binding)
+                        ReminderAction(model)
                         join.message?.let { EntryError(it) }
                     }
                 }
@@ -138,6 +139,12 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
         }
     }
     if (profile != null && model.creating) CreateReport(model, profile)
+    if (profile != null) {
+        model.catalogMappingId?.let { id ->
+            model.reports.find { it.report.id == id }?.let { CatalogMapping(it, model, profile) }
+        }
+        model.managerReport?.let { ManagerReport(it, profile, model::closeManagerReport) }
+    }
 }
 
 @Composable
@@ -189,16 +196,6 @@ private fun ReportListItem(local: LocalReport, model: EntryModel, profile: Field
             }
             LifeStatus(report.status)
         }
-    }
-}
-
-@Composable
-private fun ConnectionPage(model: EntryModel, profile: FieldSession) {
-    val queue = model.reports.filter { it.report.id in model.pendingIds && it.report.status == ReportStatus.SUBMITTED }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        EntryHeading("Связь")
-        Text("Ожидают доставки · ${queue.size}")
-        queue.forEach { ReportListItem(it, model, profile) }
     }
 }
 

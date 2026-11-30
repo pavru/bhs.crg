@@ -1,0 +1,191 @@
+package ru.bimhouse.crg.field.entry
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import ru.bimhouse.crg.field.join.FieldHttpFailure
+import java.util.UUID
+
+internal const val FIELD_REPORTS = "/api/field/v1/reports"
+
+internal class FieldOutbox(
+    private val store: FieldDeliveryStore,
+    private val get: suspend (String) -> ByteArray,
+    private val send: suspend (FieldOutboxRequest) -> ByteArray,
+) {
+    suspend fun deliver() {
+        for ((id, actions) in store.pending().groupBy { it.reportId }) {
+            var outstanding = actions
+            while (outstanding.isNotEmpty()) {
+                val current = store.state(id)
+                if (current.refusal in explicitChoices) break
+                var inFlight = current
+                try {
+                    val rejected = current.request()?.takeIf { current.refusal == "invalid-request" }
+                    val request = if (rejected != null) {
+                        val correctiveEdit = outstanding.takeWhile { it.action != ReportAction.SUBMIT }.lastOrNull()
+                        if (correctiveEdit == null || correctiveEdit.sequence <= rejected.sequence) break
+                        prepare(current, outstanding, correctiveEdit.actionId)
+                    } else current.request() ?: prepare(current, outstanding)
+                    if (request == null) break
+                    inFlight = current.copy(
+                        inFlightJson = fieldSyncJson.encodeToString(request), refusal = null, refusalJson = null,
+                    )
+                    store.save(inFlight)
+                    val reply = fieldSyncJson.decodeFromString<JsonObject>(send(request).decodeToString())
+                    outstanding = outstanding.dropWhile { it.sequence <= request.sequence }
+                    val managerSubmit = !request.path.endsWith("/submit") && outstanding.firstOrNull()?.action == ReportAction.SUBMIT
+                    store.acknowledge(inFlight, request, reply, managerSubmit)
+                } catch (error: FieldHttpFailure) {
+                    if (error.status == 401 || error.status == 429 || error.status >= 500) throw error
+                    val details = runCatching { fieldSyncJson.decodeFromString<JsonObject>(error.response.decodeToString()) }
+                        .getOrNull()
+                    val binding = details?.get("binding") as? JsonObject
+                    if (binding != null && details.fieldText("status") == "bound") {
+                        val targetId = requireNotNull(binding.fieldText("reportId"))
+                        check(current.remoteId != targetId || inFlight.request()?.path?.contains("/${current.reportId}") == true)
+                        store.save(inFlight.copy(
+                            remoteId = targetId,
+                            version = binding.fieldText("version"),
+                            bindingJson = binding.toString(),
+                            inFlightJson = null,
+                        ))
+                        continue
+                    }
+                    val reason = error.reason ?: "http-${error.status}"
+                    store.save(inFlight.copy(refusal = reason, refusalJson = details?.toString()))
+                    break
+                }
+            }
+        }
+    }
+
+    private suspend fun prepare(
+        state: FieldDeliveryState,
+        actions: List<PendingReportAction>,
+        correctiveChangeId: String? = null,
+    ): FieldOutboxRequest? {
+        val first = actions.first()
+        val last = if (first.action == ReportAction.SUBMIT) first
+            else actions.takeWhile { it.action != ReportAction.SUBMIT }.last()
+        val snapshot = last.snapshot()
+        val local = if (snapshot.report.constructionId != null) {
+            val currentLines = store.localLines(state.reportId).associateBy { it.id }
+            snapshot.copy(lines = snapshot.lines.map { it.reuseCatalogMapping(currentLines[it.id]) })
+        } else snapshot
+        if (local.report.constructionId != null && actions.none { it.action == ReportAction.SUBMIT } &&
+            local.report.status.keyEditable && local.lines.any { line ->
+                line.customName != null || line.materials.any { it.nomenclatureId == null || it.originalNote != null }
+            }
+        ) return null
+        val binding = state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+        val targetId = state.confirmedManagerId ?: state.remoteId
+        val submit = first.action == ReportAction.SUBMIT
+        val boundSourceEdit = !submit && binding != null && local.report.constructionId == null
+        val needsManagerSnapshot = state.confirmedManagerId != null && !submit && !boundSourceEdit
+        val remote = if (needsManagerSnapshot) {
+            fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$targetId").decodeToString())
+        } else store.cache(targetId)
+        val version = if (needsManagerSnapshot) remote?.fieldText("version") else state.version ?: remote?.fieldText("version")
+        val create = first.action == ReportAction.CREATE && state.confirmedManagerId == null && binding == null
+        val path = when {
+            create -> FIELD_REPORTS
+            submit -> "$FIELD_REPORTS/$targetId/submit"
+            else -> "$FIELD_REPORTS/$targetId"
+        }
+        val lines = if (submit) emptyList() else reportLines(local, binding, remote.takeUnless { boundSourceEdit })
+        // На известной стройке запрос ждёт явно выбранных каталожных позиций.
+        if (!boundSourceEdit && local.report.constructionId != null && lines.any { it.needsCatalog() }) {
+            store.save(state.copy(refusal = "catalog-mapping-required"))
+            return null
+        }
+        if (!create && version == null) {
+            store.save(state.copy(refusal = "version-missing"))
+            return null
+        }
+        val body = buildJsonObject {
+            val changeId = if (state.confirmedManagerId != null) UUID.randomUUID().toString() else correctiveChangeId ?: first.actionId
+            put("changeId", changeId)
+            put("deviceTime", if (create) first.deviceTime else last.deviceTime)
+            if (state.confirmedManagerId != null) put("confirmManagerEdit", true)
+            if (!submit) {
+                put("id", targetId)
+                if (boundSourceEdit) put("boundSourceId", state.reportId)
+                put("constructionId", binding?.fieldText("constructionId") ?: local.report.constructionId)
+                if (binding == null) local.report.unlistedSiteName?.let { put("unlistedSiteName", it) }
+                put("date", local.report.date)
+                put("shift", local.report.shift.name.lowercase())
+                put("hours", local.report.hours.decimalOrNull())
+                put("note", local.report.note)
+                val keepRemote = !boundSourceEdit && state.confirmedManagerId != null
+                val preserved = if (keepRemote) remote.lines().filter { old ->
+                    lines.none { it.fieldText("id") == old.fieldText("id") }
+                } else emptyList()
+                put("lines", JsonArray(preserved + lines))
+            }
+        }
+        return FieldOutboxRequest(last.sequence, if (create || submit) "POST" else "PUT", path, body, version.takeUnless { create })
+    }
+
+    private companion object {
+        val explicitChoices = setOf("manager-report-conflict", "version-conflict", "report-key-taken")
+    }
+}
+
+private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonObject?): List<JsonObject> {
+    val lineIds = binding?.get("lines")?.jsonArray.orEmpty().associate {
+        it.jsonObject.fieldText("sourceId") to it.jsonObject.fieldText("targetId")
+    }
+    val photoIds = binding?.get("photos")?.jsonArray.orEmpty().associate {
+        it.jsonObject.fieldText("sourceId") to it.jsonObject.fieldText("targetId")
+    }
+    return local.lines.map { line ->
+        val id = lineIds[line.id] ?: line.id
+        val accepted = remote.lines().find { it.fieldText("id") == id }
+        buildJsonObject {
+            put("id", id)
+            put("workTypeId", line.workTypeId ?: accepted?.fieldText("workTypeId").takeIf { binding != null })
+            if (binding == null && local.report.constructionId == null) put("customName", line.customName)
+            put("variantId", line.variantId)
+            put("volume", line.volume.decimalOrNull())
+            put("unitId", line.unitId)
+            put("sectionId", line.sectionId ?: accepted?.fieldText("sectionId").takeIf { binding != null })
+            put("location", line.location)
+            put("comment", line.comment)
+            put("isCrew", line.isCrew)
+            put("crewRole", line.crewRole)
+            put("participants", JsonArray(line.participants.map(::JsonPrimitive)))
+            put("materials", JsonArray(line.materials.mapIndexed { index, material ->
+                buildJsonObject {
+                    val mapped = accepted?.get("materials")?.jsonArray?.getOrNull(index)?.jsonObject
+                    val mappedId = mapped?.fieldText("nomenclatureId").takeIf {
+                        binding != null && mapped?.fieldText("note") == material.note
+                    }
+                    put("nomenclatureId", material.nomenclatureId ?: mappedId)
+                    put("note", material.note)
+                }
+            }))
+            if (line.photos.isNotEmpty()) {
+                val photos = line.photos.map { photo ->
+                    buildJsonObject {
+                        put("id", photoIds[photo.id] ?: photo.id)
+                        put("originalName", photo.originalName)
+                    }
+                }
+                val retained = accepted?.get("photos")?.jsonArray.orEmpty().filter { existing ->
+                    photos.none { it.fieldText("id") == existing.jsonObject.fieldText("id") }
+                }
+                put("photos", JsonArray(retained + photos))
+            }
+        }
+    }
+}
+
+private fun JsonObject?.lines(): List<JsonObject> = this?.get("lines")?.jsonArray.orEmpty().map { it.jsonObject }
+
+private fun JsonObject.needsCatalog(): Boolean = fieldText("workTypeId") == null ||
+    getValue("materials").jsonArray.any { it.jsonObject.fieldText("nomenclatureId") == null }

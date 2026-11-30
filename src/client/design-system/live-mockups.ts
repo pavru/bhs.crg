@@ -219,6 +219,19 @@ export const liveMockups = [
     reference: 'openspec/changes/mob-05-unlisted-site/design.md · Макеты привязки',
   },
   {
+    id: 'mob-08-background-sync',
+    title: 'Связь и отправка отчётов · MOB-08',
+    kind: 'design',
+    entry: 'mob08.html',
+    pages: [
+      { path: 'a', title: 'А · Очередь на экране связи' },
+      { path: 'b', title: 'Б · Проверка по шагам' },
+      { path: 'c', title: 'В · Исправление в черновике' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/mob-08-background-sync/design.md',
+  },
+  {
     id: 'mob-07-android-join',
     title: 'Подключение Android · MOB-07',
     kind: 'design',

@@ -5,7 +5,10 @@ using BHS.CRG.Modules.Work.Data;
 
 namespace BHS.CRG.Modules.Work.Closing;
 
-internal sealed class ReportPeriodClosedException(string message) : ConflictException(message);
+internal sealed class ReportPeriodClosedException(string message, DateOnly? closedThrough = null) : ConflictException(message)
+{
+    public DateOnly? ClosedThrough { get; } = closedThrough;
+}
 
 public sealed class ReportPeriods(WorkDbContext db, IModulePeriods periods)
 {
@@ -31,12 +34,12 @@ public sealed class ReportPeriods(WorkDbContext db, IModulePeriods periods)
 
     public static void EnsureOpen(PeriodBoundaries boundaries, Guid site, DateOnly date, Guid? reportId = null)
     {
-        if (!IsClosed(boundaries, site, date)) return;
+        if (boundaries.ClosedThrough(new PeriodContour.Construction(site)) is not { } through || date > through) return;
 
-        throw reportId is { } id ? ClosedReport(id)
-            : new ReportPeriodClosedException("Период закрыт: новый отчёт на эту дату завести нельзя.");
+        throw reportId is { } id ? ClosedReport(id, through)
+            : new ReportPeriodClosedException("Период закрыт: новый отчёт на эту дату завести нельзя.", through);
     }
 
-    internal static ConflictException ClosedReport(Guid id) =>
-        new ReportPeriodClosedException($"Период закрыт: исправление — новой версией (POST /api/work/reports/{id}/correction).");
+    internal static ConflictException ClosedReport(Guid id, DateOnly? closedThrough = null) =>
+        new ReportPeriodClosedException($"Период закрыт: исправление — новой версией (POST /api/work/reports/{id}/correction).", closedThrough);
 }

@@ -52,6 +52,9 @@ class EntryActivity : ComponentActivity() {
                 val ready = binding?.takeIf { it.companyZoneId != null && it.reportOwner != null }
                 val owner = model.session?.owner
                 LaunchedEffect(ready) { model.applyBinding(ready) }
+                LaunchedEffect(ready?.reportOwner, online) {
+                    if (ready != null && online) model.requestExchange()
+                }
                 LaunchedEffect(join.changeRequested, owner, ready) {
                     if (join.changeRequested && ready != null && owner == ready.reportOwner) {
                         model.navigate(EntryPage.PROFILE)
@@ -101,8 +104,7 @@ class EntryActivity : ComponentActivity() {
 
 private fun observeConnection(manager: ConnectivityManager) = callbackFlow {
     fun update() {
-        val caps = manager.getNetworkCapabilities(manager.activeNetwork)
-        trySend(caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+        trySend(manager.activeNetwork != null)
     }
     val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = update()

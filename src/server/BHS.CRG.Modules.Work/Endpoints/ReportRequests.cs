@@ -55,6 +55,9 @@ public sealed record ReportRequest(
 
     public bool ConfirmManagerEdit { get; init; }
 
+    /// <summary>Источник MOB-05 для полевой правки только перенесённых строк по действующей карте.</summary>
+    public Guid? BoundSourceId { get; init; }
+
     /// <summary>Шапка отчёта: стройка и дата обязательны (ТЗ WORK-58), смена по умолчанию — дневная (ТЗ MOB-35).</summary>
     public ReportHeaderValues Header() => new(
         ConstructionId ?? throw new InvalidRequestException(ReportRules.NoSite),

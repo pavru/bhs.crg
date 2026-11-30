@@ -8,7 +8,9 @@ namespace BHS.CRG.Modules.Work.Unlisted;
 
 internal sealed class UnlistedAccess(WorkDbContext db, IModuleEmployees employees, IModuleConstructions constructions)
 {
-    internal IQueryable<UnlistedReport> Own(FieldDeviceAccess access) => db.Set<UnlistedReport>()
+    internal IQueryable<UnlistedReport> Own(FieldDeviceAccess access) => Own(db, access);
+
+    internal static IQueryable<UnlistedReport> Own(WorkDbContext db, FieldDeviceAccess access) => db.Set<UnlistedReport>()
         .Where(r => r.EmployeeId == access.EmployeeId &&
             (r.ScopeInstanceId == access.InstanceId && r.ReportScopeId == access.ReportScopeId
             // В старой копии область может отсутствовать. Проверяем устройство-источник в этом экземпляре.

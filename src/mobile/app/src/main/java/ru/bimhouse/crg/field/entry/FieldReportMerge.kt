@@ -1,0 +1,65 @@
+package ru.bimhouse.crg.field.entry
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.time.LocalDate
+import java.time.ZoneId
+
+internal fun JsonObject.toLocalReport(
+    profile: FieldSession,
+    previous: LocalReport?,
+    sourceLineIds: Map<String, String>,
+    sourceLines: List<WorkLine> = emptyList(),
+): LocalReport? {
+    val status = fieldText("status")?.let { raw -> ReportStatus.entries.find { it.name.equals(raw, true) } }
+        ?: return null
+    val date = LocalDate.parse(requireNotNull(fieldText("date")))
+    val shift = Shift.valueOf(requireNotNull(fieldText("shift")).uppercase())
+    val constructionId = fieldText("constructionId")
+    val companyZone = fieldText("companyTimeZoneId")?.let(ZoneId::of)
+        ?: previous?.report?.companyZoneId?.let(ZoneId::of) ?: profile.companyZone
+    val siteZone = profile.site(constructionId)?.zone
+        ?: previous?.report?.siteZoneId?.let(ZoneId::of)
+    val zone = previous?.report?.windowZoneId?.let(ZoneId::of) ?: siteZone ?: companyZone
+    val ends = previous?.report?.windowEndsAt ?: fieldText("windowEndsAt")
+        ?: fieldText("autoSubmitAt") ?: SubmissionWindow.endsAt(zone, date, shift).toString()
+    val id = previous?.report?.id ?: requireNotNull(fieldText("id"))
+    val row = ReportRecord(
+        id, constructionId, fieldText("unlistedSiteName"), companyZone.id, siteZone?.id, zone.id,
+        date.toString(), shift, ends, fieldText("hours"), fieldText("note"), status, fieldText("submittedAt"),
+        previous?.report?.revision ?: 1L, returnNote = fieldText("returnComment"),
+        returnedAt = if (status == ReportStatus.RETURNED) fieldText("updatedAt") else null,
+    )
+    val lines = get("lines")?.jsonArray.orEmpty().map { entry ->
+        val line = entry.jsonObject
+        val lineId = requireNotNull(line.fieldText("id"))
+        val sourceId = sourceLineIds[lineId]
+        val old = previous?.lines?.find { it.id == lineId }
+            ?: if (sourceId == null) null else (sourceLines.ifEmpty { previous?.lines.orEmpty() }).find { it.id == sourceId }
+        WorkLine(
+            id = lineId, workTypeId = line.fieldText("workTypeId"), variantId = line.fieldText("variantId"),
+            volume = line.fieldText("volume"), unitId = line.fieldText("unitId"), sectionId = line.fieldText("sectionId"),
+            location = line.fieldText("location"), comment = line.fieldText("comment"),
+            isCrew = line["isCrew"]?.jsonPrimitive?.booleanOrNull ?: false, crewRole = line.fieldText("crewRole"),
+            materials = line["materials"]?.jsonArray.orEmpty().mapIndexed { index, item ->
+                val material = item.jsonObject
+                val nomenclature = material.fieldText("nomenclatureId")
+                val original = old?.materials?.getOrNull(index)?.takeIf { it.nomenclatureId == nomenclature }
+                WorkMaterial(nomenclature, material.fieldText("note"), original?.originalNote)
+            },
+            participants = line["participants"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content },
+            customName = old?.customName ?: line.fieldText("customName"),
+            photos = line["photos"]?.jsonArray.orEmpty().map { entry ->
+                val photo = entry.jsonObject
+                WorkPhotoDeclaration(
+                    requireNotNull(photo.fieldText("id")), photo.fieldText("originalName"),
+                    photo.fieldText("state") ?: "pending",
+                )
+            },
+        )
+    }
+    return LocalReport(row, lines)
+}

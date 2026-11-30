@@ -11,8 +11,27 @@ import java.time.Instant
 
 internal class FieldConnection(context: Context) {
     private val store = FieldBindingStore(context)
-    private val changes = Mutex()
-    private var unsaved: FieldBinding? = null
+    suspend fun renewAfterRejection(original: FieldBinding): FieldBinding = withContext(Dispatchers.IO) {
+        changes.withLock {
+            val binding = readBinding() ?: throw FieldHttpFailure(403, "device-revoked")
+            if (binding.reportOwner != original.reportOwner || binding.address != original.address ||
+                binding.credentials.deviceId != original.credentials.deviceId
+            ) throw FieldHttpFailure(403, "device-revoked")
+            if (binding.credentials.accessToken != original.credentials.accessToken) binding else refresh(binding)
+        }
+    }
+
+    suspend fun recordOfficeNetwork(original: FieldBinding, officeNetworkOnly: Boolean): Unit = withContext(Dispatchers.IO) {
+        changes.withLock {
+            val active = readBinding()
+            if (active != null && active.credentials.deviceId == original.credentials.deviceId &&
+                active.reportOwner == original.reportOwner && active.address == original.address &&
+                active.officeNetworkOnly != officeNetworkOnly
+            ) {
+                save(active.copy(officeNetworkOnly = officeNetworkOnly))
+            }
+        }
+    }
 
     suspend fun load(): FieldBinding? = withContext(Dispatchers.IO) {
         changes.withLock { readBinding() }
@@ -26,7 +45,7 @@ internal class FieldConnection(context: Context) {
                 val server = pending.server
                 save(FieldBinding(
                     server.origin.address, server.transport, server.keyFingerprint,
-                    server.info.organizationName, pending.accept(),
+                    server.info.organizationName, pending.accept(), officeNetworkOnly = server.info.officeNetworkOnly,
                 ))
             }
         }
@@ -83,5 +102,10 @@ internal class FieldConnection(context: Context) {
             throw FieldTransportRejected("Сервер вернул данные другого экземпляра, сотрудника или устройства.")
         }
         save(binding.copy(credentials = credentials))
+    }
+
+    private companion object {
+        val changes = Mutex()
+        var unsaved: FieldBinding? = null
     }
 }

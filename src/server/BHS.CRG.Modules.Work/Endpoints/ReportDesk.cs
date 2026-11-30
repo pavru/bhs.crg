@@ -157,6 +157,12 @@ public sealed class ReportDesk(
         if (delivery is not null) await delivery.LockAsync(ct);
         var report = await reads.FindAsync(viewer, id, ct) ?? throw new NotFoundException(NotFoundText);
         delivery?.EnsureDate(report.EmployeeId, report.Date);
+        UnlistedBinding? binding = null;
+        if (body.BoundSourceId is { } sourceId)
+        {
+            if (delivery is null) throw new InvalidRequestException("Карта привязки применяется в полевой правке.");
+            binding = await BoundFieldEdit.ResolveAsync(db, delivery, report, sourceId, ct);
+        }
         if (delivery is null) ReportPeriods.EnsureOpen(boundaries, report);
         else _ = FieldChangeId(body.ChangeId);
         var applied = body.ChangeId is { } change ? await reads.AppliedAsync(id, change, ct) : null;
@@ -171,8 +177,9 @@ public sealed class ReportDesk(
         if (!replayed && body.ConstructionId is { } destination)
         {
             if (!viewer.Covers(destination, report.EmployeeId)) throw new NotFoundException(SiteNotYours);
-            if (body.Date is { } date && ReportPeriods.IsClosed(boundaries, destination, date))
-                throw new ReportPeriodClosedException("Период закрыт: перенести отчёт на эту дату нельзя.");
+            if (body.Date is { } date &&
+                boundaries.ClosedThrough(new PeriodContour.Construction(destination)) is { } through && date <= through)
+                throw new ReportPeriodClosedException("Период закрыт: перенести отчёт на эту дату нельзя.", through);
         }
         var seen = SeenVersions.Required(request, "отчёта");
         var changeId = body.ChangeId ?? throw new InvalidRequestException(
@@ -189,8 +196,9 @@ public sealed class ReportDesk(
                 : await ReplyFieldReplayAsync(viewer, report, ct);
         if (seen != db.VersionOf(report)) throw VersionConflict(viewer);
         delivery?.EnsureOwnReportEdit(report, body.ConfirmManagerEdit);
-        var header = body.Header();
-        var lines = body.LineValues();
+        var header = binding is null ? body.Header()
+            : new ReportHeaderValues(report.ConstructionId, report.Date, report.Shift, report.Hours, report.Note);
+        var lines = binding is null ? body.LineValues() : BoundFieldEdit.Merge(report, binding, body.Lines);
         if (delivery is not null) lines = WithWebDetails(lines, report.Lines);
 
         var executor = await people.ExecutorAsync(report.EmployeeId, ct);

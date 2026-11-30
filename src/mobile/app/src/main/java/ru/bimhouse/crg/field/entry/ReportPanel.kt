@@ -48,7 +48,7 @@ import java.time.ZoneOffset
 internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSession, split: Boolean) {
     val report = local.report
     val date = LocalDate.parse(report.date)
-    val site = profile.site(report.constructionId)
+    val site = profile.siteForReport(report)
     val editable = report.status.keyEditable
     val linesEditable = report.status != ReportStatus.ACCEPTED
     val sections = local.lines.mapNotNull { line -> site?.sections?.find { it.id == line.sectionId }?.name }.distinct()
@@ -159,6 +159,12 @@ private fun SavedLine(line: WorkLine, site: EntrySite?, profile: FieldSession, e
         val details = listOfNotNull(section, variant, line.location).filter(String::isNotBlank)
         if (details.isNotEmpty()) Text(details.joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (kind?.hasWebFields == true) Text("Есть поля для веба", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (line.workTypeId != null) line.customName?.let {
+            Text("Введено: «$it»", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        for (material in line.materials) material.originalNote?.let {
+            Text("Материал введён как «$it»", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (editable) TextButton(onClick = onEdit, modifier = Modifier.testTag("edit-line-${line.id}")) {
             Text("Изменить · ${profile.lineName(line)}")
         }

@@ -1,6 +1,7 @@
 package ru.bimhouse.crg.field.entry
 
 import androidx.room.Embedded
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -34,7 +35,10 @@ data class ReportInput(
 )
 
 @Serializable
-data class WorkMaterial(val nomenclatureId: String?, val note: String?)
+data class WorkMaterial(val nomenclatureId: String?, val note: String?, val originalNote: String? = null)
+
+@Serializable
+data class WorkPhotoDeclaration(val id: String, val originalName: String?, val state: String = "pending")
 
 @Serializable
 data class WorkLine(
@@ -51,6 +55,7 @@ data class WorkLine(
     val materials: List<WorkMaterial> = emptyList(),
     val participants: List<String> = emptyList(),
     val customName: String? = null,
+    @ColumnInfo(defaultValue = "'[]'") val photos: List<WorkPhotoDeclaration> = emptyList(),
 )
 
 @Serializable
