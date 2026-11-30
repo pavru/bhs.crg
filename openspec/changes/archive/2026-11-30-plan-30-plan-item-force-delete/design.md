@@ -1,6 +1,6 @@
 # Design: принудительное удаление позиций перечня работ
 
-Дочерний change зонтика `plan-00-epic`, общая архитектура — `../plan-00-epic/design.md` (D7, D19). Здесь
+Дочерний change зонтика `plan-00-epic`, общая архитектура — [design.md](../../plan-00-epic/design.md) (D7, D19). Здесь
 только решения этого change.
 
 ## Context
