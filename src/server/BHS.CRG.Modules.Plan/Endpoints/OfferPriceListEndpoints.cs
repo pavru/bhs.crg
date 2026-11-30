@@ -67,7 +67,7 @@ public static partial class OfferEndpoints
         await db.SaveChangesAsync(ct);
 
         await log.RecordAsync(OfferActions.CreatedFromPriceList, offer.Id.ToString(), offer.Label,
-            after: $"цены на {offer.Date:dd.MM.yyyy}; строк {offer.Lines.Count}; итого {Money(offer.Total)}", ct: ct);
+            after: OfferAuditMetadata.FromPriceList(offer.CurrentVersion, offer.Date, offer.Lines.Count), ct: ct);
         return Results.Created($"/api/plan/offers/{offer.Id}", await OfferViews.OneAsync(db, desk, user, offer.Id, ct));
     }
 
@@ -122,7 +122,7 @@ public static partial class OfferEndpoints
             db.Entry(offer).Property(o => o.ChangedAt).IsModified = true;
             await db.SaveChangesAsync(ct);
             await log.RecordAsync(OfferActions.RepricedFromPriceList, id.ToString(), offer.Label,
-                after: $"цены на {date:dd.MM.yyyy}; изменено строк: {changes.Count}; итого {Money(offer.Total)}", ct: ct);
+                after: OfferAuditMetadata.Repriced(offer.CurrentVersion, date, changes.Count), ct: ct);
         }
         var updated = await OfferViews.OneAsync(db, desk, user, id, ct);
         return Results.Ok(new OfferPriceListRepriceDto(date, updated.Version, null, changes, money, updated));

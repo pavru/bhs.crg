@@ -1,4 +1,3 @@
-using System.Globalization;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Modules.Plan.Offers;
@@ -81,7 +80,7 @@ public static partial class OfferEndpoints
         await db.SaveChangesAsync(ct);
 
         await log.RecordAsync(OfferActions.Created, offer.Id.ToString(), offer.Label,
-            after: $"смета «{estimate.Name}», редакция {revision.Number}; строк {offer.Lines.Count}; итого {Money(offer.Total)}",
+            after: OfferAuditMetadata.FromEstimate(offer.CurrentVersion, revision.Number, offer.Lines.Count),
             ct: ct);
         return Results.Created($"/api/plan/offers/{offer.Id}", await OfferViews.OneAsync(db, desk, user, offer.Id, ct));
     }
@@ -106,16 +105,17 @@ public static partial class OfferEndpoints
         var vatRate = OfferPricing.CheckedVat(vatMode, body.VatRate);
         await desk.EnsureCustomerAsync(body.CustomerId, offer.CustomerId, ct);
 
-        var before = Header(offer);
         var now = clock.UtcNow();
         var (guarded, customer) = OfferRequisites.Incoming(body.Data, offer);
         await OfferRequisites.EnsureAllowedAsync(guard, offer.DocumentTypeId, OfferRequisites.Stored(offer), guarded, ct);
+        var audit = OfferAuditMetadata.HeaderChanged(offer, date, body.CustomerId, vatMode, vatRate, customer);
         offer.ApplyCustomerData(customer, now);
         offer.ReplaceHeader(date, body.CustomerId, vatMode, vatRate, now);
         OfferPricing.Retotal(offer);
         await db.SaveChangesAsync(ct);
 
-        await log.RecordAsync(OfferActions.Changed, offer.Id.ToString(), offer.Label, before, Header(offer), ct);
+        await log.RecordAsync(OfferActions.Changed, offer.Id.ToString(), offer.Label,
+            OfferAuditMetadata.BeforeEdit(offer.CurrentVersion), audit, ct);
         return Results.Ok(await OfferViews.OneAsync(db, desk, user, id, ct));
     }
 
@@ -135,7 +135,11 @@ public static partial class OfferEndpoints
         var sections = SectionMarkups(offer, body.Sections ?? []);
         var lines = LineMarkups(offer, body.Lines ?? []);
 
-        var before = Markups(offer);
+        var offerChanged = offer.Markup != markup;
+        var sectionsChanged = offer.SectionMarkups.Count != sections.Count ||
+            offer.SectionMarkups.Any(s => !sections.TryGetValue(s.SectionCode, out var value) || s.Markup != value);
+        var before = offer.Lines.ToDictionary(l => l.Id, l => (l.Markup, l.Price, l.Amount));
+        var linesChanged = offer.Lines.Any(l => l.Markup != (lines.TryGetValue(l.Id, out var own) ? own : (decimal?)null));
         offer.ChangeMarkup(markup, clock.UtcNow());
         ApplySectionMarkups(db, offer, sections);
         foreach (var line in offer.Lines) line.ChangeMarkup(lines.TryGetValue(line.Id, out var own) ? own : null);
@@ -144,7 +148,10 @@ public static partial class OfferEndpoints
         OfferPricing.Reprice(offer, bases);
         await db.SaveChangesAsync(ct);
 
-        await log.RecordAsync(OfferActions.Markups, offer.Id.ToString(), offer.Label, before, Markups(offer), ct);
+        var changedRows = offer.Lines.Count(l => before[l.Id] != (l.Markup, l.Price, l.Amount));
+        await log.RecordAsync(OfferActions.Markups, offer.Id.ToString(), offer.Label,
+            OfferAuditMetadata.BeforeEdit(offer.CurrentVersion),
+            OfferAuditMetadata.MarkupsChanged(offer.CurrentVersion, offerChanged, sectionsChanged, linesChanged, changedRows), ct);
         return Results.Ok(await OfferViews.OneAsync(db, desk, user, id, ct));
     }
 
@@ -172,10 +179,12 @@ public static partial class OfferEndpoints
         var offer = await db.Offers.FirstOrDefaultAsync(o => o.Id == id, ct) ?? throw OfferViews.NotFound();
         EstimateEndpoints.EnsureSeen(request, db.VersionOf(offer), "КП", "КП");
         offer.EnsureDeletable();
+        var rows = await db.Entry(offer).Collection(o => o.Lines).Query().CountAsync(ct);
 
         db.Offers.Remove(offer);
         await db.SaveChangesAsync(ct);
-        await log.RecordAsync(OfferActions.Deleted, id.ToString(), offer.Label, before: $"итого {Money(offer.Total)}", ct: ct);
+        await log.RecordAsync(OfferActions.Deleted, id.ToString(), offer.Label,
+            before: OfferAuditMetadata.Deleted(offer.CurrentVersion, offer.RevisionId is not null, rows), ct: ct);
         return Results.NoContent();
     }
 
@@ -258,14 +267,4 @@ public static partial class OfferEndpoints
         }
         return result;
     }
-
-    private static string Header(Offer offer) =>
-        $"дата {offer.Date:dd.MM.yyyy}; НДС {OfferViews.VatCode(offer.VatMode)}" +
-        (offer.VatRate is { } rate ? $" {rate.ToString(CultureInfo.InvariantCulture)} %" : "") + $"; итого {Money(offer.Total)}";
-
-    private static string Markups(Offer offer) =>
-        $"наценка {offer.Markup.ToString(CultureInfo.InvariantCulture)} %; разделов со своей: {offer.SectionMarkups.Count}; " +
-        $"строк со своей: {offer.Lines.Count(l => l.Markup is not null)}; итого {Money(offer.Total)}";
-
-    private static string Money(decimal value) => value.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
 }

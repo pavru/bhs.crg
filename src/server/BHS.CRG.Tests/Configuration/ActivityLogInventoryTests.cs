@@ -36,6 +36,8 @@ public class ActivityLogInventoryTests
     /// </summary>
     private static readonly Dictionary<string, string> MayTouchTheSet = new()
     {
+        ["BHS.CRG.Infrastructure/Persistence/PlanOfferAuditMaintenance.cs"] =
+            "адресное обслуживание денежных деталей шести прежних форм КП при запуске и восстановлении (Plan-33)",
         ["BHS.CRG.Infrastructure/Activity/ActivityLog.cs"] =
             "сама служба журнала — единственный путь записи и чтения (ТЗ CORE-28)",
         ["BHS.CRG.Infrastructure/Persistence/WorkContentMaintenance.cs"] =
