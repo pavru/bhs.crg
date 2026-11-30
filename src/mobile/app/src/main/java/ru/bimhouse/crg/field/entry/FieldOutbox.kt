@@ -97,7 +97,8 @@ internal class FieldOutbox(
             submit -> "$FIELD_REPORTS/$targetId/submit"
             else -> "$FIELD_REPORTS/$targetId"
         }
-        val lines = if (submit) emptyList() else reportLines(local, binding, remote.takeUnless { boundSourceEdit })
+        val lines = if (submit) emptyList() else reportLines(local, binding, remote.takeUnless { boundSourceEdit },
+            store.removedPhotos(state.reportId))
         // На известной стройке запрос ждёт явно выбранных каталожных позиций.
         if (!boundSourceEdit && local.report.constructionId != null && lines.any { it.needsCatalog() }) {
             store.save(state.copy(refusal = "catalog-mapping-required"))
@@ -136,7 +137,8 @@ internal class FieldOutbox(
     }
 }
 
-private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonObject?): List<JsonObject> {
+private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonObject?,
+    removed: Map<String, List<QueuedPhoto>>): List<JsonObject> {
     val lineIds = binding?.get("lines")?.jsonArray.orEmpty().associate {
         it.jsonObject.fieldText("sourceId") to it.jsonObject.fieldText("targetId")
     }
@@ -145,6 +147,7 @@ private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonOb
     }
     return local.lines.map { line ->
         val id = lineIds[line.id] ?: line.id
+        val removedIds = removed[line.id].orEmpty().map { photoIds[it.id] ?: it.id }.toSet()
         val accepted = remote.lines().find { it.fieldText("id") == id }
         buildJsonObject {
             put("id", id)
@@ -169,7 +172,7 @@ private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonOb
                     put("note", material.note)
                 }
             }))
-            if (line.photos.isNotEmpty()) {
+            if (line.photos.isNotEmpty() || removedIds.isNotEmpty()) {
                 val photos = line.photos.map { photo ->
                     buildJsonObject {
                         put("id", photoIds[photo.id] ?: photo.id)
@@ -177,7 +180,8 @@ private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonOb
                     }
                 }
                 val retained = accepted?.get("photos")?.jsonArray.orEmpty().filter { existing ->
-                    photos.none { it.fieldText("id") == existing.jsonObject.fieldText("id") }
+                    val existingId = existing.jsonObject.fieldText("id")
+                    existingId !in removedIds && photos.none { it.fieldText("id") == existingId }
                 }
                 put("photos", JsonArray(retained + photos))
             }

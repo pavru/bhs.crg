@@ -66,6 +66,7 @@ internal sealed class UnlistedBindingWriter(WorkDbContext db, UnlistedAccess acc
             var now = time.GetUtcNow();
             var seq = await db.NextReportSeqAsync(source.EmployeeId, ct);
             var resultReport = await ApplyAsync(source, target, headers, transfer, seq, now, ct);
+            await TransferPhotosAsync(source, resultReport, transfer, ct);
             var binding = new UnlistedBinding(source.Id, resultReport.Id, site.Id, body.ChangeId, transfer.LineIds, transfer.PhotoIds);
             var bindingSeq = await db.NextReportSeqAsync(source.EmployeeId, ct);
             source.Bind(resultReport.Id, UnlistedPayload.Serialize(binding), bindingSeq, now);
@@ -91,6 +92,25 @@ internal sealed class UnlistedBindingWriter(WorkDbContext db, UnlistedAccess acc
         {
             throw new ReportVersionConflictException();
         }
+    }
+
+    private async Task TransferPhotosAsync(UnlistedReport source, Report target, UnlistedTransfer transfer,
+        CancellationToken ct)
+    {
+        if (transfer.PhotoIds.Count == 0) return;
+        var files = await access.FilesOf(source).ToListAsync(ct);
+        var byPhotoId = files.ToDictionary(file => file.PhotoId);
+        var targetPhotos = target.Lines.SelectMany(line => line.Photos).ToDictionary(photo => photo.Id);
+        var instanceId = source.ScopeInstanceId ?? await db.DeviceSessions.AsNoTracking()
+            .Where(device => device.Id == source.DeviceId).Select(device => device.InstanceId).SingleOrDefaultAsync(ct);
+        foreach (var mapping in transfer.PhotoIds)
+        {
+            var photo = targetPhotos[mapping.TargetId];
+            if (instanceId is { } instance)
+                photo.DeclareInField(instance, source.ReportScopeId ?? source.DeviceId);
+            if (byPhotoId.TryGetValue(mapping.SourceId, out var file)) photo.BindFile(file);
+        }
+        db.RemoveRange(files);
     }
 
     private async Task<Report> ApplyAsync(UnlistedReport source, Report? target, ReportHeaderValues header, UnlistedTransfer transfer,

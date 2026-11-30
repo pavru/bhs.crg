@@ -90,7 +90,13 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
         } else {
             Text("Работы", style = MaterialTheme.typography.titleMedium)
             if (local.lines.isEmpty()) Text("Добавьте первую работу смены.")
-            local.lines.forEach { line -> SavedLine(line, site, profile, linesEditable) { model.beginLine(line) } }
+            local.lines.forEach { line ->
+                androidx.compose.runtime.key(line.id) {
+                    SavedLine(line, site, profile, linesEditable, onEdit = { model.beginLine(line) }) {
+                        LinePhotoPanel(report.id, line, model, profile.owner, editable)
+                    }
+                }
+            }
             if (editable) {
                 OutlinedButton(onClick = { model.beginLine() }) { Text("Выбрать работу") }
                 OutlinedTextField(
@@ -147,7 +153,8 @@ private fun ReturnComment(report: ReportRecord) {
 }
 
 @Composable
-private fun SavedLine(line: WorkLine, site: EntrySite?, profile: FieldSession, editable: Boolean, onEdit: () -> Unit) {
+private fun SavedLine(line: WorkLine, site: EntrySite?, profile: FieldSession, editable: Boolean,
+    onEdit: () -> Unit, photos: @Composable () -> Unit) {
     val kind = profile.work(line.workTypeId)
     val variant = kind?.variants?.find { it.id == line.variantId }?.name
     val section = site?.sections?.find { it.id == line.sectionId }?.name
@@ -168,6 +175,7 @@ private fun SavedLine(line: WorkLine, site: EntrySite?, profile: FieldSession, e
         if (editable) TextButton(onClick = onEdit, modifier = Modifier.testTag("edit-line-${line.id}")) {
             Text("Изменить · ${profile.lineName(line)}")
         }
+        photos()
         HorizontalDivider()
     }
 }

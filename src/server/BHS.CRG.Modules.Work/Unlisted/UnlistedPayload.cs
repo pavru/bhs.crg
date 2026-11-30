@@ -7,12 +7,15 @@ namespace BHS.CRG.Modules.Work.Unlisted;
 
 internal sealed record UnlistedLine(ReportLineValues Values, string? CustomName)
 {
-    internal object Body(int position) => new
+    internal object Body(int position, IReadOnlySet<Guid>? stored = null) => new
     {
         Values.Id, Position = position, WorkTypeId = Values.WorkTypeId == Guid.Empty ? (Guid?)null : Values.WorkTypeId,
         CustomName, Values.VariantId, Values.Volume, Values.UnitId, Values.SectionId, Values.Location, Values.Comment,
         Values.IsCrew, Values.Materials, Values.Participants, Values.CrewRole,
-        Photos = (Values.Photos ?? []).Select(photo => new { photo.Id, photo.OriginalName, State = "pending" }),
+        Photos = (Values.Photos ?? []).Select(photo => new
+        {
+            photo.Id, photo.OriginalName, State = stored?.Contains(photo.Id) == true ? "stored" : "pending",
+        }),
     };
 }
 
@@ -68,12 +71,13 @@ internal static class UnlistedPayload
         return lines;
     }
 
-    internal static object Body(UnlistedReport report, string version, bool replayed = false, bool alreadySubmitted = false) => new
+    internal static object Body(UnlistedReport report, string version, bool replayed = false, bool alreadySubmitted = false,
+        IReadOnlySet<Guid>? stored = null) => new
     {
         report.Id, ConstructionId = (Guid?)null, UnlistedSiteName = report.SiteName, report.Date,
         Shift = Report.ShiftCode(report.Shift), report.Hours, report.Note, report.Seq, Version = version,
         Status = report.SubmittedAt is null ? "draft" : "submitted", report.CompanyTimeZoneId, report.WindowEndsAt,
         report.CreatedAt, report.UpdatedAt, report.SubmittedAt, Replayed = replayed, AlreadySubmitted = alreadySubmitted,
-        Lines = Lines(report).Select((line, position) => line.Body(position)).ToArray(),
+        Lines = Lines(report).Select((line, position) => line.Body(position, stored)).ToArray(),
     };
 }

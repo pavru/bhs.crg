@@ -22,7 +22,7 @@ type UnlistedLine = Pick<ReviewReportLine, 'id' | 'variantId' | 'volume' | 'unit
   workTypeId: string | null;
   customName?: string | null;
   materials: { nomenclatureId: string | null; note: string | null }[];
-  photos: { id: string }[];
+  photos: { id: string; state?: 'pending' | 'stored'; originalName?: string | null }[];
 };
 
 export interface BindingReport {
@@ -91,6 +91,15 @@ export function useUnlistedDetail(id: string) {
     queryKey: [...WORK_UNLISTED_KEY, 'detail', id],
     queryFn: ({ signal }) => apiClient.get<UnlistedDetail>(`${path}/${encodeURIComponent(id)}`, { signal }).then(({ data }) => data),
     retry: false,
+  });
+}
+
+export function useUnlistedPhoto(reportId: string, photoId: string, preview: boolean) {
+  return useQuery({
+    queryKey: [...WORK_UNLISTED_KEY, 'photo', reportId, photoId, preview],
+    queryFn: ({ signal }) => apiClient.get<Blob>(`${path}/${encodeURIComponent(reportId)}/photos/${encodeURIComponent(photoId)}${preview ? '/preview' : ''}`,
+      { signal, responseType: 'blob' }).then(({ data }) => data),
+    staleTime: 60_000,
   });
 }
 

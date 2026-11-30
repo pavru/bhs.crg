@@ -145,11 +145,13 @@ data class ReportOwner(val instanceKey: String, val employeeId: UUID) {
         ReportRecord::class, ReportLineRecord::class, PendingReportAction::class,
         ReferenceSyncState::class, CachedReference::class, ReportFeedState::class, CachedFieldReport::class,
         FieldDeliveryState::class, FieldExchangeState::class,
+        QueuedPhoto::class, FieldPhotoLimits::class,
     ],
-    version = 5,
+    version = 6,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
+        AutoMigration(from = 5, to = 6),
     ],
 )
 @TypeConverters(LineConverters::class)
@@ -157,6 +159,7 @@ internal abstract class OfflineDatabase : RoomDatabase() {
     abstract fun dao(): OfflineDao
     abstract fun syncDao(): FieldSyncDao
     abstract fun deliveryDao(): FieldDeliveryDao
+    abstract fun photoDao(): FieldPhotoDao
 
     companion object {
         fun open(context: Context, owner: ReportOwner): OfflineDatabase =

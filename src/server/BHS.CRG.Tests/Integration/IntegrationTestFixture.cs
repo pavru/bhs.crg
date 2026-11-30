@@ -111,6 +111,7 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
     };
 
     protected virtual bool UseProductionRateLimits => false;
+    protected virtual bool UseProductionBlobStorage => false;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -134,12 +135,15 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
             // выдачи, ради которой он заведён, — и весь набор будет зелёным на конвейере, которого в
             // бою нет. Тем, кому нужна сама подделка (проверить, что блоб удалён), она доступна по
             // своему типу.
-            services.RemoveAll<IBlobStorage>();
-            services.AddSingleton<FakeBlobStorage>();
-            services.AddSingleton<IBlobStorage>(sp => new RegisteredBlobStorage(
-                sp.GetRequiredService<FakeBlobStorage>(),
-                sp.GetRequiredService<IServiceScopeFactory>(),
-                sp.GetRequiredService<ILogger<RegisteredBlobStorage>>()));
+            if (!UseProductionBlobStorage)
+            {
+                services.RemoveAll<IBlobStorage>();
+                services.AddSingleton<FakeBlobStorage>();
+                services.AddSingleton<IBlobStorage>(sp => new RegisteredBlobStorage(
+                    sp.GetRequiredService<FakeBlobStorage>(),
+                    sp.GetRequiredService<IServiceScopeFactory>(),
+                    sp.GetRequiredService<ILogger<RegisteredBlobStorage>>()));
+            }
 
             // Пределы частоты входа — только в тестовом хосте (issue #947). Боевая настройка НЕ
             // трогается, и ручки для её ослабления в приложении не заводится.
