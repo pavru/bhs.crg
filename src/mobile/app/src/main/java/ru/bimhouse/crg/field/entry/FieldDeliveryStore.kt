@@ -89,7 +89,12 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
         )
     }
 
-    suspend fun acknowledge(state: FieldDeliveryState, request: FieldOutboxRequest, reply: JsonObject) =
+    suspend fun acknowledge(
+        state: FieldDeliveryState,
+        request: FieldOutboxRequest,
+        reply: JsonObject,
+        managerSubmit: Boolean = false,
+    ) =
         db.withTransaction {
             val binding = reply["binding"]?.let { it as JsonObject }
             val remoteId = requireNotNull(binding?.fieldText("reportId") ?: reply.fieldText("id"))
@@ -102,7 +107,7 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
                 inFlightJson = null,
                 refusal = null,
                 refusalJson = null,
-                confirmedManagerId = null,
+                confirmedManagerId = state.confirmedManagerId.takeIf { managerSubmit },
             ))
             offline.acknowledge(state.reportId, request.sequence)
         }

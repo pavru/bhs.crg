@@ -28,11 +28,11 @@ internal class FieldReferenceSync(
     private val store: FieldSyncStore,
     private val get: suspend (String) -> ByteArray,
 ) {
-    suspend fun receive(scope: ReferenceScope) {
+    suspend fun receive(scope: ReferenceScope, traversal: DirectoryTraversal? = null) {
         do {
             val cursor = store.referenceCursor(scope.key)
             val page = fieldSyncJson.decodeFromString<FieldReferencePage>(get(scope.path(cursor)).decodeToString())
-            val applied = store.applyReferencePage(scope.key, cursor, page)
+            val applied = store.applyReferencePage(scope.key, cursor, page, traversal)
         } while (!applied || page.more)
     }
 
@@ -47,28 +47,39 @@ internal class FieldReferenceSync(
         } while (true)
     }
 
-    suspend fun receiveDirectory(now: Instant) {
-        for (kind in listOf("classifier", "units", "materials")) receive(ReferenceScope(kind))
-        for (date in fieldDirectoryDates(now)) {
+    suspend fun receiveDirectory(now: Instant, deviceId: String = "") {
+        val anchor = now.atZone(ZoneOffset.UTC).toLocalDate()
+        val traversal = store.startDirectory(deviceId, anchor.toString())
+        var resumeAfter = traversal.lastScope
+        suspend fun visit(scope: ReferenceScope) {
+            if (resumeAfter == null) receive(scope, traversal)
+            else if (resumeAfter == scope.key) resumeAfter = null
+        }
+
+        for (kind in listOf("classifier", "units", "materials")) visit(ReferenceScope(kind))
+        for (date in fieldDirectoryDates(LocalDate.parse(traversal.anchorDay))) {
             val sites = ReferenceScope("sites", date)
-            receive(sites)
-            receive(ReferenceScope("sections", date))
-            receive(ReferenceScope("positions", date))
+            visit(sites)
+            visit(ReferenceScope("sections", date))
+            visit(ReferenceScope("positions", date))
             for (site in store.reference(sites.key)?.items.orEmpty()) {
                 val id = UUID.fromString(site.fieldText("id"))
                 for (kind in listOf("participants", "issued-materials", "estimated-materials")) {
-                    receive(ReferenceScope(kind, date, id))
+                    visit(ReferenceScope(kind, date, id))
                 }
             }
         }
+        check(resumeAfter == null)
     }
+
+    suspend fun completeDirectory() = store.completeDirectory()
 }
 
 // Одно мгновение приходится на разные даты в поясах строек. Загружаем и обе возможные даты ночной смены.
-internal fun fieldDirectoryDates(now: Instant): List<LocalDate> {
-    val date = now.atZone(ZoneOffset.UTC).toLocalDate()
-    return (-2L..1L).map(date::plusDays)
-}
+internal fun fieldDirectoryDates(now: Instant): List<LocalDate> =
+    fieldDirectoryDates(now.atZone(ZoneOffset.UTC).toLocalDate())
+
+private fun fieldDirectoryDates(anchor: LocalDate): List<LocalDate> = (-2L..1L).map(anchor::plusDays)
 
 internal suspend fun FieldSyncStore.directory(session: FieldSession, now: Instant): FieldSession {
     suspend fun rows(kind: String, date: LocalDate? = null, site: UUID? = null): List<JsonObject> =
@@ -77,24 +88,30 @@ internal suspend fun FieldSyncStore.directory(session: FieldSession, now: Instan
     val dates = fieldDirectoryDates(now)
     val companyZone = reference(ReferenceScope("sites", now.atZone(session.companyZone).toLocalDate()).key)
         ?.metadata?.fieldText("companyTimeZoneId")?.let(ZoneId::of) ?: session.companyZone
-    val candidates = dates.flatMap { date -> rows("sites", date).map { date to it } }
-    val relevant = candidates.groupBy { (_, site) -> site.fieldText("id") }.values.mapNotNull { entries ->
-        val zone = entries.first().second.fieldText("timeZoneId")?.let(ZoneId::of) ?: companyZone
-        val today = now.atZone(zone).toLocalDate()
-        entries.find { it.first == today } ?: entries.find { it.first == today.minusDays(1) }
-    }
-    return session.copy(
-        companyZone = companyZone,
-        sites = relevant.map { (date, site) ->
+    val datedSites = dates.associate { date ->
+        val sections = rows("sections", date).groupBy { it.fieldText("constructionId") }
+        val positions = rows("positions", date).groupBy { it.fieldText("constructionId") }
+        date.toString() to rows("sites", date).map { site ->
             val id = UUID.fromString(site.fieldText("id"))
             EntrySite(
                 id, requireNotNull(site.fieldText("name")), site.fieldText("timeZoneId")?.let(ZoneId::of),
-                rows("sections", date).filter { it.fieldText("constructionId") == id.toString() }.map { it.choice("name") },
-                rows("positions", date).filter { it.fieldText("constructionId") == id.toString() }
-                    .mapNotNull { it.fieldText("workTypeId") }.toSet(),
+                sections[id.toString()].orEmpty().map { it.choice("name") },
+                positions[id.toString()].orEmpty().mapNotNull { it.fieldText("workTypeId") }.toSet(),
                 rows("participants", date, id).map { it.choice("fullName") },
             )
-        },
+        }
+    }
+    val candidates = datedSites.flatMap { (date, sites) -> sites.map { date to it } }
+    val relevant = candidates.groupBy { (_, site) -> site.id }.values.mapNotNull { entries ->
+        val zone = entries.first().second.zone ?: companyZone
+        val today = now.atZone(zone).toLocalDate()
+        (entries.find { it.first == today.toString() }
+            ?: entries.find { it.first == today.minusDays(1).toString() })?.second
+    }
+    return session.copy(
+        companyZone = companyZone,
+        sites = relevant,
+        datedSites = datedSites,
         works = rows("classifier").filterNot { it.isArchived() }.map { work ->
             EntryWork(
                 requireNotNull(work.fieldText("id")), requireNotNull(work.fieldText("displayName")), work.fieldText("unitId").orEmpty(),

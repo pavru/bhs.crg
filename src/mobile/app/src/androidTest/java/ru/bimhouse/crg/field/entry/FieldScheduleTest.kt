@@ -1,6 +1,7 @@
 package ru.bimhouse.crg.field.entry
 
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.NetworkType
 import androidx.work.WorkManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -9,6 +10,13 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class FieldScheduleTest {
+    @Test
+    fun oreoRegistersAWorkManagerNetworkConstraint() {
+        for (sdk in listOf(26, 27)) {
+            assertEquals(NetworkType.CONNECTED, fieldNetworkConstraints(sdk).requiredNetworkType)
+        }
+    }
+
     @Test
     fun launchAndManualTriggersShareWorkWithinEachOwner() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

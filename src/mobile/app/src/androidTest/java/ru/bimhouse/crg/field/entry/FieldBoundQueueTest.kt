@@ -56,11 +56,14 @@ class FieldBoundQueueTest {
                 val changed = reports.edit(sourceId, created.report.revision,
                     input.copy(lines = lines.map { it.copy(volume = "6") }), LocalAction(UUID.randomUUID(), now))
                 reports.submit(sourceId, changed.report.revision, LocalAction(UUID.randomUUID(), now))
-                val interrupted = FieldOutbox(store, { throw IOException("Потеряна сеть после получения привязки") }) { request ->
-                    assertEquals("$FIELD_REPORTS/$sourceId", request.path)
-                    assertEquals("33", request.version)
-                    val body = buildJsonObject { put("status", "bound"); put("binding", binding) }
-                    throw FieldHttpFailure(409, "unlisted-bound", body.toString().encodeToByteArray())
+                val interrupted = FieldOutbox(store, { error("Чтение после отзыва запрещено") }) { request ->
+                    if (request.path == "$FIELD_REPORTS/$sourceId") {
+                        assertEquals("33", request.version)
+                        val body = buildJsonObject { put("status", "bound"); put("binding", binding) }
+                        throw FieldHttpFailure(409, "report-bound", body.toString().encodeToByteArray())
+                    }
+                    assertEquals("$FIELD_REPORTS/$targetId", request.path)
+                    throw IOException("Потеряна сеть после получения привязки")
                 }
                 assertTrue(runCatching { interrupted.deliver() }.exceptionOrNull() is IOException)
             } finally {
@@ -72,18 +75,22 @@ class FieldBoundQueueTest {
                 assertEquals(targetId, store.state(sourceId.toString()).remoteId)
                 assertEquals(2, store.pending().size)
                 var sent = 0
-                FieldOutbox(store, { path ->
-                    assertEquals("$FIELD_REPORTS/$targetId", path)
-                    encoded(targetId, "41")
-                }) { request ->
+                val frozen = store.state(sourceId.toString()).request()
+                assertNotNull(frozen)
+                FieldOutbox(store, { error("Чтение после отзыва запрещено") }) { request ->
                     if (sent++ == 0) {
+                        assertEquals(frozen, request)
                         assertEquals("$FIELD_REPORTS/$targetId", request.path)
                         assertEquals("41", request.version)
+                        assertEquals(sourceId.toString(), request.body.fieldText("boundSourceId"))
                         val sentLine = request.body.getValue("lines").jsonArray.single().jsonObject
                         assertEquals(newLine, sentLine.fieldText("id"))
                         assertEquals(newPhoto, sentLine.getValue("photos").jsonArray.single().jsonObject.fieldText("id"))
                         assertEquals("6", sentLine.fieldText("volume"))
-                    } else assertEquals("$FIELD_REPORTS/$targetId/submit", request.path)
+                    } else {
+                        assertEquals("$FIELD_REPORTS/$targetId/submit", request.path)
+                        assertEquals("42", request.version)
+                    }
                     encoded(targetId, "42")
                 }.deliver()
                 assertEquals(2, sent)

@@ -37,6 +37,9 @@ internal interface FieldSyncDao {
     @Upsert
     suspend fun saveReferenceState(state: ReferenceSyncState)
 
+    @Query("DELETE FROM reference_sync WHERE scope = :scope")
+    suspend fun deleteReferenceState(scope: String)
+
     @Query("SELECT * FROM reference_items WHERE scope = :scope AND staged = 0 ORDER BY id")
     suspend fun publishedReferences(scope: String): List<CachedReference>
 
@@ -95,10 +98,28 @@ internal data class FieldReferenceSnapshot(
     val metadata: JsonObject?,
 )
 
+@Serializable
+internal data class DirectoryTraversal(val deviceId: String, val anchorDay: String, val lastScope: String? = null)
+
+// Имена настоящих областей всегда содержат разделители из ReferenceScope.key.
+private const val DIRECTORY_TRAVERSAL = "directory-traversal"
+
 internal class FieldSyncStore(private val db: OfflineDatabase) {
     private val dao = db.syncDao()
 
     suspend fun referenceCursor(scope: String): String? = dao.referenceState(scope)?.cursor
+
+    suspend fun startDirectory(deviceId: String, anchorDay: String): DirectoryTraversal = db.withTransaction {
+        val saved = dao.referenceState(DIRECTORY_TRAVERSAL)?.metadataJson
+            ?.let { fieldSyncJson.decodeFromString<DirectoryTraversal>(it) }
+        saved?.takeIf { it.deviceId == deviceId } ?: DirectoryTraversal(deviceId, anchorDay).also { saveTraversal(it) }
+    }
+
+    suspend fun completeDirectory() = dao.deleteReferenceState(DIRECTORY_TRAVERSAL)
+
+    private suspend fun saveTraversal(traversal: DirectoryTraversal) = dao.saveReferenceState(
+        ReferenceSyncState(DIRECTORY_TRAVERSAL, "", true, null, fieldSyncJson.encodeToString(traversal)),
+    )
 
     suspend fun reference(scope: String): FieldReferenceSnapshot? = db.withTransaction {
         val state = dao.referenceState(scope) ?: return@withTransaction null
@@ -110,7 +131,12 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
         )
     }
 
-    suspend fun applyReferencePage(scope: String, requestedCursor: String?, page: FieldReferencePage): Boolean =
+    suspend fun applyReferencePage(
+        scope: String,
+        requestedCursor: String?,
+        page: FieldReferencePage,
+        traversal: DirectoryTraversal? = null,
+    ): Boolean =
         db.withTransaction {
             val previous = dao.referenceState(scope)
             if (previous?.cursor != requestedCursor) return@withTransaction false
@@ -135,6 +161,7 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
                 if (page.more) previous?.state else page.state,
                 if (page.more) previous?.metadataJson else page.metadata?.toString(),
             ))
+            if (!page.more && traversal != null) saveTraversal(traversal.copy(lastScope = scope))
             true
         }
 

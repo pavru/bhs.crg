@@ -12,7 +12,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import ru.bimhouse.crg.field.join.FieldBinding
-import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -292,8 +291,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     fun changeHours(value: String) {
         val id = selected ?: return
         hoursText = value
-        val amount = value.decimalOrNull()
-        if (value.isNotBlank() && (amount == null || amount !in BigDecimal.ZERO..BigDecimal(24))) return
+        if (value.isNotBlank() && value.reportHoursOrNull() == null) return
         runWrite(quiet = true) {
             rewrite(id) { it.copy(hours = value.trim().ifEmpty { null }) }
         }
@@ -332,7 +330,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     private fun lineErrors(line: WorkLine, local: LocalReport): List<String> = buildList {
         val profile = session ?: return@buildList
         addAll(profile.missing(line))
-        if (profile.site(local.report.constructionId)?.sections?.isNotEmpty() == true && line.sectionId == null) {
+        if (profile.siteForReport(local.report)?.sections?.isNotEmpty() == true && line.sectionId == null) {
             add("Раздел стройки")
         }
     }
@@ -366,9 +364,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     fun submit() {
         val report = current ?: return
         val enteredHours = hoursText.trim()
-        val hours = enteredHours.decimalOrNull()
-        if (hours == null || hours !in BigDecimal.ZERO..BigDecimal(24)) {
-            message = "Укажите часы смены от 0 до 24."
+        if (enteredHours.reportHoursOrNull() == null) {
+            message = "Укажите часы смены от 0 до 24 с точностью до сотых."
             return
         }
         if (report.lines.isEmpty()) {
@@ -385,8 +382,13 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             return
         }
         runWrite(scheduleExchange = true) {
-            val saved = rewrite(report.report.id) { it.copy(hours = enteredHours) }
-            submit(UUID.fromString(saved.report.id), saved.report.revision, action())
+            val id = UUID.fromString(report.report.id)
+            // Допустимый ввод часов уже записан через changeHours. Подача использует актуальную строку Room.
+            val saved = requireNotNull(this.report(id))
+            check(saved.report.hours.orEmpty().reportHoursOrNull() != null) {
+                "Укажите часы смены от 0 до 24 с точностью до сотых."
+            }
+            submit(id, saved.report.revision, action())
         }
     }
 
@@ -434,7 +436,9 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     }
 
     private suspend fun refresh(currentStore: OfflineReportStore) {
+        val previous = current?.report?.hours
         reports = currentStore.reports()
+        hoursText = refreshedHours(hoursText, previous, current?.report?.hours)
         pendingIds = currentStore.pendingActions().mapTo(mutableSetOf()) { it.reportId }
     }
 

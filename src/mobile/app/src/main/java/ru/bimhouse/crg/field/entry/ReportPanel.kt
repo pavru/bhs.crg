@@ -48,7 +48,7 @@ import java.time.ZoneOffset
 internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSession, split: Boolean) {
     val report = local.report
     val date = LocalDate.parse(report.date)
-    val site = profile.site(report.constructionId)
+    val site = profile.siteForReport(report)
     val editable = report.status.keyEditable
     val linesEditable = report.status != ReportStatus.ACCEPTED
     val sections = local.lines.mapNotNull { line -> site?.sections?.find { it.id == line.sectionId }?.name }.distinct()

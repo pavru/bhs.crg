@@ -1,5 +1,6 @@
 package ru.bimhouse.crg.field.entry
 
+import java.math.BigDecimal
 import java.time.ZoneId
 import java.util.UUID
 
@@ -33,8 +34,12 @@ internal data class FieldSession(
     val works: List<EntryWork>,
     val units: List<EntryChoice>,
     val materials: List<EntryChoice> = emptyList(),
+    val datedSites: Map<String, List<EntrySite>> = emptyMap(),
 ) {
     fun site(id: String?): EntrySite? = sites.find { it.id.toString() == id }
+    fun siteForReport(record: ReportRecord): EntrySite? =
+        if (datedSites.isEmpty()) site(record.constructionId)
+        else datedSites[record.date]?.find { it.id.toString() == record.constructionId }
     fun work(id: String?): EntryWork? = works.find { it.id == id }
     fun unit(id: String?): String? = units.find { it.id == id }?.name
     fun siteName(record: ReportRecord): String =
@@ -54,3 +59,10 @@ internal data class FieldSession(
 }
 
 internal fun String?.decimalOrNull() = this?.trim()?.replace(',', '.')?.toBigDecimalOrNull()
+
+internal fun String.reportHoursOrNull() = decimalOrNull()?.takeIf {
+    it in BigDecimal.ZERO..BigDecimal(24) && it.stripTrailingZeros().scale() <= 2
+}
+
+internal fun refreshedHours(text: String, previous: String?, received: String?): String =
+    if (text == previous.orEmpty()) received.orEmpty() else text

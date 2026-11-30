@@ -23,6 +23,80 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
     private ReportWorld World => _period.World;
 
     [Fact]
+    public async Task Bound_edit_in_delivery_window_preserves_office_rows_and_does_not_enable_reads()
+    {
+        await World.SeedAsync();
+        var site = World.SiteA;
+        var employee = await World.EmployeeAsync("Монтажник");
+        var (_, manager) = await World.ManagerAsync("Менеджер", site, WorkModule.DevicesManage);
+        using var office = manager;
+        using var phone = host.CreateClient();
+        using var otherPhone = host.CreateClient();
+        await World.Assignments.AssignedAsync(employee, site, AssignmentKind.Installer, "2026-10-01", "2026-11-16");
+        var credentials = await ConnectAsync(office, phone, employee);
+        var client = new FieldReportClient(phone);
+        await ConnectAsync(office, otherPhone, employee);
+        var other = new FieldReportClient(otherPhone);
+
+        var target = Guid.NewGuid();
+        var source = Guid.NewGuid();
+        var officeLine = Guid.NewGuid();
+        var sourceLine = Guid.NewGuid();
+        var officePhoto = Guid.NewGuid();
+        var sourcePhoto = Guid.NewGuid();
+        var existing = await SendAsync(client.CreateAsync(Report(target, officeLine, officePhoto, 6m, 40m, "day", site)),
+            HttpStatusCode.Created);
+        var targetSubmitted = await SendAsync(client.SubmitAsync(target, Version(existing), Guid.NewGuid(), Evening16), HttpStatusCode.OK);
+        var draft = await SendAsync(client.CreateAsync(Report(source, sourceLine, sourcePhoto, 8m, 12m, "day")),
+            HttpStatusCode.Created);
+        var submitted = await SendAsync(client.SubmitAsync(source, Version(draft), Guid.NewGuid(), Evening16), HttpStatusCode.OK);
+        var merged = await SendAsync(BindAsync(office, source, Version(submitted), new
+        {
+            constructionId = site, targetId = target, targetVersion = Version(targetSubmitted),
+            hoursFrom = "target", changeId = Guid.NewGuid(),
+        }), HttpStatusCode.OK);
+        var mapped = Mapped(merged.GetProperty("binding"), "lines", sourceLine);
+
+        host.ModuleTime = Evening16.AddDays(1);
+        try { await RevokeAsync(office, credentials, "replacement"); }
+        finally { host.ModuleTime = null; }
+        await RefusedAsync(client.GetAsync(target), HttpStatusCode.Forbidden, "device-revoked");
+        var oldAddress = await SendAsync(client.ChangeAsync(source, Version(submitted),
+            Report(source, sourceLine, sourcePhoto, 8m, 13m, "day")), HttpStatusCode.Conflict);
+        Assert.Equal("report-bound", oldAddress.GetProperty("reason").GetString());
+        var version = Version(oldAddress.GetProperty("binding"));
+        var secondPhoto = Guid.NewGuid();
+        var edit = new
+        {
+            id = target, boundSourceId = source, constructionId = site, date = ReportWorld.Day16, shift = "day",
+            hours = 8m, changeId = Guid.NewGuid(),
+            lines = new[] { new { id = mapped, unitId = World.Unit, volume = 13m, photos = new[] { new { id = secondPhoto } } } },
+        };
+        await RefusedAsync(other.ChangeAsync(target, version, edit), HttpStatusCode.NotFound, "report-not-found");
+        await RefusedAsync(client.ChangeAsync(target, Version(existing), edit), HttpStatusCode.Conflict, "version-conflict");
+        await RefusedAsync(client.ChangeAsync(target, version, edit with
+        {
+            lines = [edit.lines[0] with { id = officeLine }],
+        }), HttpStatusCode.BadRequest, "invalid-request");
+        var result = await SendAsync(client.ChangeAsync(target, version, edit), HttpStatusCode.OK);
+        Assert.Equal(6m, result.GetProperty("hours").GetDecimal());
+        var lines = result.GetProperty("lines");
+        Assert.Equal(2, lines.GetArrayLength());
+        Assert.Equal(officeLine, lines[0].GetProperty("id").GetGuid());
+        Assert.Equal(40m, lines[0].GetProperty("volume").GetDecimal());
+        Assert.Equal(officePhoto, lines[0].GetProperty("photos")[0].GetProperty("id").GetGuid());
+        Assert.Equal(mapped, lines[1].GetProperty("id").GetGuid());
+        Assert.Equal(13m, lines[1].GetProperty("volume").GetDecimal());
+        Assert.Equal(new[] { sourcePhoto, secondPhoto }.Order(),
+            lines[1].GetProperty("photos").EnumerateArray().Select(photo => photo.GetProperty("id").GetGuid()).Order());
+        var replay = await SendAsync(client.ChangeAsync(target, version, edit), HttpStatusCode.OK);
+        Assert.True(replay.GetProperty("replayed").GetBoolean());
+        Assert.Equal(Version(result), Version(replay));
+        Assert.Equal(1, await World.ReportCountAsync());
+        await RefusedAsync(client.GetAsync(target), HttpStatusCode.Forbidden, "device-revoked");
+    }
+
+    [Fact]
     public async Task Concurrent_binding_reopens_accepted_night_and_maps_colliding_ids_once()
     {
         await World.SeedAsync();

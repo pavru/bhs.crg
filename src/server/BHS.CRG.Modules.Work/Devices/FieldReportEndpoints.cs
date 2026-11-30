@@ -53,6 +53,7 @@ internal static class FieldReportEndpoints
     {
         var viewer = Viewer(context, sessions, writing: true);
         var me = viewer.EmployeeId!.Value;
+        if (body.BoundSourceId is not null) return Refusal(400, "invalid-request");
         if (body.EmployeeId is { } employee && employee != me) return Refusal(400, "invalid-request");
         if (body.UnlistedSiteName is not null) return await unlisted.CreateAsync(viewer, body, ct);
         return await WithKeyConflictAsync(viewer, reads, () => desk.CreateAsync(Path, viewer, me, body, enteredBy: null, ct), ct);
@@ -62,8 +63,9 @@ internal static class FieldReportEndpoints
         ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
     {
         var viewer = Viewer(context, sessions, writing: true);
-        return await unlisted.EditAsync(viewer, id, body, context.Request, ct)
-            ?? await WithKeyConflictAsync(viewer, reads, () => desk.ChangeAsync(viewer, id, body, context.Request, ct), ct);
+        if (body.BoundSourceId is null && await unlisted.EditAsync(viewer, id, body, context.Request, ct) is { } result)
+            return result;
+        return await WithKeyConflictAsync(viewer, reads, () => desk.ChangeAsync(viewer, id, body, context.Request, ct), ct);
     });
 
     private static async Task<IResult> WithKeyConflictAsync(

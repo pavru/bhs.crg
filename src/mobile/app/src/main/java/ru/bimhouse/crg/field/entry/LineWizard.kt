@@ -43,7 +43,7 @@ private val phases = listOf("Работа", "Параметры", "Бригад�
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryModel, editor: LineEditor) {
-    val site = profile.site(local.report.constructionId)
+    val site = profile.siteForReport(local.report)
     val kind = profile.work(editor.line.workTypeId)
     TextButton(onClick = model::backFromLine, enabled = !model.saving) {
         Icon(Icons.AutoMirrored.Filled.ArrowBack, null)

@@ -70,13 +70,15 @@ internal class FieldExchangeSchedule(context: Context) {
 }
 
 private const val OWNER_KEY = "ownerDatabase"
-private val connected = Constraints.Builder().apply {
-    if (Build.VERSION.SDK_INT >= 28) {
+private val connected = fieldNetworkConstraints(Build.VERSION.SDK_INT)
+
+internal fun fieldNetworkConstraints(sdk: Int): Constraints = Constraints.Builder().apply {
+    if (sdk >= 28) {
         val officeOrInternet = NetworkRequest.Builder()
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         setRequiredNetworkRequest(officeOrInternet, NetworkType.CONNECTED)
-    }
+    } else setRequiredNetworkType(NetworkType.CONNECTED)
 }.build()
 
 class FieldPeriodicExchange(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -107,7 +109,7 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
             val network = applicationContext.getSystemService(ConnectivityManager::class.java)
             if (network.activeNetwork == null) {
                 delivery.observe(delivery.snapshot(now.toString(), delivery.exchange()?.lastContactAt, "offline"))
-                return@withContext if (runAttemptCount < 5) Result.retry() else Result.success()
+                return@withContext Result.retry()
             }
             try {
                 server.verifyInstance()
@@ -115,7 +117,7 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                     server.exchange(request.path, request.method, request.body, request.version)
                 }.deliver()
                 reader.receiveReports(binding.credentials.deviceId)
-                reader.receiveDirectory(now)
+                reader.receiveDirectory(now, binding.credentials.deviceId)
                 val snapshot = delivery.snapshot(Instant.now().toString(), null, null)
                 val response = server.exchange("/api/field/v1/device/observation", "PUT", buildJsonObject {
                     put("apkVersionCode", versionCode)
@@ -125,8 +127,10 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 })
                 val observed = fieldSyncJson.decodeFromString<JsonObject>(response.decodeToString())
                 delivery.observe(snapshot.copy(lastContactAt = observed.fieldText("lastContactAt")))
+                reader.completeDirectory()
                 Result.success()
             } catch (error: IOException) {
+                if (error is FieldHttpFailure && error.status == 429) return@withContext Result.retry()
                 val reason = when {
                     generateSequence<Throwable>(error) { it.cause }.any { it is FieldKeyMismatch || it is SSLPeerUnverifiedException } ||
                         error is FieldTransportRejected -> "server-identity"

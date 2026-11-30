@@ -23,13 +23,23 @@ internal class FieldOutbox(
             while (outstanding.isNotEmpty()) {
                 val current = store.state(id)
                 if (current.refusal in explicitChoices) break
-                val request = current.request() ?: prepare(current, outstanding) ?: break
-                val inFlight = current.copy(inFlightJson = fieldSyncJson.encodeToString(request))
-                store.save(inFlight)
+                var inFlight = current
                 try {
+                    val rejected = current.request()?.takeIf { current.refusal == "invalid-request" }
+                    val request = if (rejected != null) {
+                        val correctiveEdit = outstanding.takeWhile { it.action != ReportAction.SUBMIT }.lastOrNull()
+                        if (correctiveEdit == null || correctiveEdit.sequence <= rejected.sequence) break
+                        prepare(current, outstanding, correctiveEdit.actionId)
+                    } else current.request() ?: prepare(current, outstanding)
+                    if (request == null) break
+                    inFlight = current.copy(
+                        inFlightJson = fieldSyncJson.encodeToString(request), refusal = null, refusalJson = null,
+                    )
+                    store.save(inFlight)
                     val reply = fieldSyncJson.decodeFromString<JsonObject>(send(request).decodeToString())
-                    store.acknowledge(inFlight, request, reply)
                     outstanding = outstanding.dropWhile { it.sequence <= request.sequence }
+                    val managerSubmit = !request.path.endsWith("/submit") && outstanding.firstOrNull()?.action == ReportAction.SUBMIT
+                    store.acknowledge(inFlight, request, reply, managerSubmit)
                 } catch (error: FieldHttpFailure) {
                     if (error.status == 401 || error.status == 429 || error.status >= 500) throw error
                     val details = runCatching { fieldSyncJson.decodeFromString<JsonObject>(error.response.decodeToString()) }
@@ -37,7 +47,7 @@ internal class FieldOutbox(
                     val binding = details?.get("binding") as? JsonObject
                     if (binding != null && details.fieldText("status") == "bound") {
                         val targetId = requireNotNull(binding.fieldText("reportId"))
-                        check(current.remoteId != targetId || request.path.contains("/${current.reportId}"))
+                        check(current.remoteId != targetId || inFlight.request()?.path?.contains("/${current.reportId}") == true)
                         store.save(inFlight.copy(
                             remoteId = targetId,
                             version = binding.fieldText("version"),
@@ -54,7 +64,11 @@ internal class FieldOutbox(
         }
     }
 
-    private suspend fun prepare(state: FieldDeliveryState, actions: List<PendingReportAction>): FieldOutboxRequest? {
+    private suspend fun prepare(
+        state: FieldDeliveryState,
+        actions: List<PendingReportAction>,
+        correctiveChangeId: String? = null,
+    ): FieldOutboxRequest? {
         val first = actions.first()
         val last = if (first.action == ReportAction.SUBMIT) first
             else actions.takeWhile { it.action != ReportAction.SUBMIT }.last()
@@ -70,23 +84,22 @@ internal class FieldOutbox(
         ) return null
         val binding = state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
         val targetId = state.confirmedManagerId ?: state.remoteId
-        val remote = when {
-            state.confirmedManagerId != null || binding != null ->
-                fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$targetId").decodeToString())
-            else -> store.cache(targetId)
-        }
-        val version = if (binding != null || state.confirmedManagerId != null) remote?.fieldText("version")
-            else state.version ?: remote?.fieldText("version")
         val submit = first.action == ReportAction.SUBMIT
+        val boundSourceEdit = !submit && binding != null && local.report.constructionId == null
+        val needsManagerSnapshot = state.confirmedManagerId != null && !submit && !boundSourceEdit
+        val remote = if (needsManagerSnapshot) {
+            fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$targetId").decodeToString())
+        } else store.cache(targetId)
+        val version = if (needsManagerSnapshot) remote?.fieldText("version") else state.version ?: remote?.fieldText("version")
         val create = first.action == ReportAction.CREATE && state.confirmedManagerId == null && binding == null
         val path = when {
             create -> FIELD_REPORTS
             submit -> "$FIELD_REPORTS/$targetId/submit"
             else -> "$FIELD_REPORTS/$targetId"
         }
-        val lines = if (submit) emptyList() else reportLines(local, binding, remote)
+        val lines = if (submit) emptyList() else reportLines(local, binding, remote.takeUnless { boundSourceEdit })
         // На известной стройке запрос ждёт явно выбранных каталожных позиций.
-        if (lines.any { it.needsCatalog() } && (binding != null || local.report.constructionId != null)) {
+        if (!boundSourceEdit && local.report.constructionId != null && lines.any { it.needsCatalog() }) {
             store.save(state.copy(refusal = "catalog-mapping-required"))
             return null
         }
@@ -95,18 +108,20 @@ internal class FieldOutbox(
             return null
         }
         val body = buildJsonObject {
-            put("changeId", if (state.confirmedManagerId != null) UUID.randomUUID().toString() else first.actionId)
+            val changeId = if (state.confirmedManagerId != null) UUID.randomUUID().toString() else correctiveChangeId ?: first.actionId
+            put("changeId", changeId)
             put("deviceTime", if (create) first.deviceTime else last.deviceTime)
             if (state.confirmedManagerId != null) put("confirmManagerEdit", true)
             if (!submit) {
                 put("id", targetId)
+                if (boundSourceEdit) put("boundSourceId", state.reportId)
                 put("constructionId", binding?.fieldText("constructionId") ?: local.report.constructionId)
                 if (binding == null) local.report.unlistedSiteName?.let { put("unlistedSiteName", it) }
                 put("date", local.report.date)
                 put("shift", local.report.shift.name.lowercase())
                 put("hours", local.report.hours.decimalOrNull())
                 put("note", local.report.note)
-                val keepRemote = binding != null || state.confirmedManagerId != null
+                val keepRemote = !boundSourceEdit && state.confirmedManagerId != null
                 val preserved = if (keepRemote) remote.lines().filter { old ->
                     lines.none { it.fieldText("id") == old.fieldText("id") }
                 } else emptyList()
