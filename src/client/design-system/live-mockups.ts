@@ -229,7 +229,7 @@ export const liveMockups = [
       { path: 'c', title: 'В · Исправление в черновике' },
     ],
     aliases: [],
-    reference: 'openspec/changes/mob-08-background-sync/design.md',
+    reference: 'openspec/changes/archive/2026-11-30-mob-08-background-sync/design.md',
   },
   {
     id: 'mob-07-android-join',
