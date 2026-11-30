@@ -22,10 +22,12 @@ export function WorkPlanItemPurgeDialog({ id, name, initial, onClose }: {
   const matches = matchesPlanItemCount(input, offer.planItems);
   const invalid = settled && !!input && !matches;
   const done = purge.data;
+  const hasResult = !!done || !!refusal;
 
   async function submit() {
+    if (hasResult || purge.isPending) return;
     setSettled(true);
-    if (!matches || purge.isPending || refusal) return;
+    if (!matches) return;
     try {
       await purge.mutateAsync({ id, planItems: offer.planItems });
     } catch (err) {
@@ -47,8 +49,8 @@ export function WorkPlanItemPurgeDialog({ id, name, initial, onClose }: {
 
   return <Modal open onOpenChange={open => { if (!open) onClose(); }}
     title={done ? 'Позиции перечня удалены' : refusal ? 'Проверка результата удаления' : 'Удалить позиции перечня работ?'}
-    busy={purge.isPending} isDirty={!!input && !done && !refusal} acknowledge={done || refusal ? 'Понятно' : undefined}
-    footer={<ModalButtons><ModalExit>Отмена</ModalExit>
+    busy={purge.isPending} isDirty={!!input && !hasResult} acknowledge={hasResult ? 'Понятно' : undefined}
+    footer={hasResult ? undefined : <ModalButtons><ModalExit>Отмена</ModalExit>
       <ModalPrimary danger loading={purge.isPending} disabled={!matches} onClick={() => void submit()}>
         Удалить позиции
       </ModalPrimary>
