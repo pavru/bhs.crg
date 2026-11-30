@@ -3,8 +3,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Plan;
 using BHS.CRG.Modules.Plan.Data;
+using BHS.CRG.Modules.Plan.Endpoints;
 using BHS.CRG.Tests.Integration;
 using BHS.CRG.Tests.Support;
 using Microsoft.EntityFrameworkCore;
@@ -95,6 +97,33 @@ public class OfferEndpointsTests(PlanOnlyHost host)
         var reset = await SendAsync(manager, HttpMethod.Put, $"/api/plan/offers/{Id(offer)}/markups", Version(body), new { markup = 20m });
         var after = await reset.Content.ReadFromJsonAsync<JsonElement>();
         Assert.All(after.GetProperty("lines").EnumerateArray(), l => Assert.Equal(120m, l.GetProperty("amount").GetDecimal()));
+    }
+
+    [Fact]
+    public async Task Журнал_считает_смену_уровня_наценки_при_той_же_цене()
+    {
+        var (_, _, revision) = await RevisionAsync(Row("А", "1", 1m, 100m), Row("Б", "2", 1m, 100m));
+        using var manager = await ManagerAsync();
+        var offer = await CreateAsync(manager, revision, markup: 20m);
+        var before = offer.GetProperty("lines");
+        Assert.All(before.EnumerateArray(), line =>
+            Assert.Equal("offer", line.GetProperty("markup").GetProperty("level").GetString()));
+
+        using var response = await SendAsync(manager, HttpMethod.Put, $"/api/plan/offers/{Id(offer)}/markups", Version(offer),
+            new { markup = 20m, sections = new[] { new { code = "1", markup = 20m } } });
+        response.EnsureSuccessStatusCode();
+        var after = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("lines");
+        Assert.Equal("section", after[0].GetProperty("markup").GetProperty("level").GetString());
+        Assert.Equal("offer", after[1].GetProperty("markup").GetProperty("level").GetString());
+        Assert.Equal(before[0].GetProperty("price").GetDecimal(), after[0].GetProperty("price").GetDecimal());
+        Assert.Equal(before[0].GetProperty("amount").GetDecimal(), after[0].GetProperty("amount").GetDecimal());
+
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var target = Id(offer).ToString();
+        var record = await db.ActivityRecords.AsNoTracking()
+            .SingleAsync(a => a.TargetId == target && a.Action == OfferActions.Markups.Code);
+        Assert.Equal("КП v1; версия 1; уровни наценки: разделы; изменено строк: 1", record.After);
     }
 
     /// <summary>Итог и наценку в обход расчёта не записать: охрана записи отказывает, суммы на месте (ТЗ TYPE-17, CORE-20.2).</summary>

@@ -58,6 +58,7 @@ internal static class StartupTasks
         if (migrating && db.Database.GetDbConnection() is Npgsql.NpgsqlConnection npgsql)
             npgsql.Notice += (_, e) => app.Logger.LogInformation("Миграция: {Notice}", e.Notice.MessageText);
         await db.Database.MigrateAsync();
+        await PlanOfferAuditMaintenance.AtStartupAsync(db, app.Logger, stopping);
         await scope.ServiceProvider.GetRequiredService<InstanceIdentityStore>().InitializeAsync();
         await WorkContentMaintenance.AtStartupAsync(db, app.Logger);
 
