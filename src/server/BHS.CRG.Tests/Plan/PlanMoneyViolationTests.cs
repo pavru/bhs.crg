@@ -4,8 +4,6 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BHS.CRG.Api.Auth;
-using BHS.CRG.Application.Generation;
-using BHS.CRG.Infrastructure.Generation;
 using BHS.CRG.Modules.Access;
 using BHS.CRG.Modules.Exchange;
 using BHS.CRG.Modules.Plan;
@@ -17,8 +15,7 @@ using UglyToad.PdfPig;
 
 namespace BHS.CRG.Tests.Plan;
 
-[Collection(PlanOnlyCollection.Name)]
-public partial class PlanMoneyViolationTests(PlanOnlyHost host)
+public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFixture<PlanMoneyTestHost>
 {
     internal const decimal EstimateCost = 1234567.89m;
     private const decimal SalePrice = 7654321.01m;
@@ -376,18 +373,20 @@ public partial class PlanMoneyViolationTests(PlanOnlyHost host)
         }
     }
 
-    private async Task CheckOfferPrintAsync(HttpClient client, string seat, Guid offer, bool readsOffers, decimal expectedSale)
+    private static async Task CheckOfferPrintAsync(HttpClient client, string seat, Guid offer, bool readsOffers, decimal expectedSale)
     {
         var path = $"/api/print/{PlanRecordTypes.OfferCode}/{offer}";
         using var response = await client.PostAsync(path, null);
         var expected = readsOffers ? HttpStatusCode.OK : HttpStatusCode.Forbidden;
         Assert.True(expected == response.StatusCode, $"{seat}, POST {path}: ожидался {expected}, получен {response.StatusCode}.");
-        if (!readsOffers) return;
+        if (!readsOffers)
+        {
+            await CheckRefusedFileAsync(response, $"{seat}, POST {path}");
+            return;
+        }
 
-        // Хост перехватывает запрос к генератору. Компилируем тот же запрос настоящим Typst.
-        var capture = Assert.IsType<PlanOnlyPrintStub>(host.Services.GetRequiredService<IDocumentGeneratorFactory>());
-        var request = Assert.IsType<GenerationRequest>(capture.LastRequest);
-        var bytes = await host.Services.GetRequiredService<TypstGenerator>().GenerateAsync(request);
+        Assert.Equal("application/pdf", response.Content.Headers.ContentType?.MediaType);
+        var bytes = await response.Content.ReadAsByteArrayAsync();
         using var pdf = PdfDocument.Open(bytes);
         var text = string.Join("\n", pdf.GetPages().Select(page => page.Text));
         Assert.True(HasFormattedMarker(text, expectedSale), $"{seat}, POST {path}: метка цены продажи отсутствует в PDF.");

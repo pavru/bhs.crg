@@ -23,14 +23,14 @@
 - [x] 2.2 `src/client/e2e/plan-smoke.mjs` под каждым сиденьем: видимые экраны, ни одного 403 на видимое
   действие, нет раздела «Планирование» у «Монтажника», «Снабженца», «Инженера ИД»; вписать в
   `test:e2e:ci` и `e2e/README.md` [PLAN-23] [PLAN-20]. Проверка — прогон зелёный на стенде
-- [ ] 2.3 `.github/workflows/ci.yml`: в обоих запусках живых прогонов `plan` включён в действующий набор
+- [x] 2.3 `.github/workflows/ci.yml`: в обоих запусках живых прогонов `plan` включён в действующий набор
   `Modules__Enabled: id,costs,plan,work` [AUTH-17]. Проверка — весь список живых прогонов зелёный в CI
-- [ ] 2.4 `docs/DEV_NOTES.md`: проверка нарушением `plan` — метки, обход, как расширять [STG-6].
+- [x] 2.4 `docs/DEV_NOTES.md`: проверка нарушением `plan` — метки, обход, как расширять [STG-6].
   Проверка — ревью PR
 
 ## 3. Верификация
 
-- [ ] 3.1 `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~PlanMoneyViolation|FullyQualifiedName~ModuleMoneyStorage|FullyQualifiedName~AccountAccess"` — зелёный
+- [x] 3.1 `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~PlanMoneyViolation|FullyQualifiedName~ModuleMoneyStorage|FullyQualifiedName~AccountAccess"` — зелёный
 - [x] 3.2 `cd src/client && npx tsc -b` — без ошибок
 - [x] 3.3 `cd src/client && npm run ui:ratchet` — без роста
 - [x] 3.4 `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet` — зелёный

@@ -112,15 +112,17 @@ public class PlanMoneyViolationStorageTests
             }
         }
 
-        AssertColumns(estimateHits, EstimateCostColumns);
-        AssertColumns(saleHits, SalePriceColumns);
+        AssertColumns(estimateHits, EstimateCostColumns, "себестоимость");
+        AssertColumns(saleHits, SalePriceColumns, "цена продажи");
     }
 
-    private static void AssertColumns(HashSet<string> hits, IEnumerable<string> classified)
+    private static void AssertColumns(HashSet<string> hits, IEnumerable<string> classified, string category)
     {
         var expected = classified.Select(column => $"{PlanDbContext.SchemaName}.{column}").ToArray();
-        Assert.Empty(expected.Except(hits));
-        Assert.Empty(hits.Except(expected));
+        var missing = expected.Except(hits).Order().ToArray();
+        var unexpected = hits.Except(expected).Order().ToArray();
+        Assert.True(missing.Length == 0 && unexpected.Length == 0,
+            $"Хранение, {category}. Нет метки: {string.Join(", ", missing)}. Метка вне переписи: {string.Join(", ", unexpected)}.");
     }
 
     private static async Task<List<(string Schema, string Table, string Column)>> ReadColumnsAsync(NpgsqlConnection connection)
