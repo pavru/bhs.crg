@@ -88,7 +88,9 @@ export function DeviceRevokeDialog({ device, desk, liveDevice, onClose, onChange
   onChanged: () => void;
   children: ReactNode;
 }) {
-  const [reason, setReason] = useState<DeviceRevocationReason>();
+  const [chosenReason, setChosenReason] = useState<DeviceRevocationReason>();
+  const stoppingDelivery = device.revokedAt !== null;
+  const reason = stoppingDelivery ? 'lost' : chosenReason;
   const revoke = useMutation({
     mutationFn: (selected: DeviceRevocationReason) => revokeDevice(device.deviceId, device.version, selected),
     onSuccess: onChanged,
@@ -99,12 +101,12 @@ export function DeviceRevokeDialog({ device, desk, liveDevice, onClose, onChange
   const delivery = desk.deliveryDays > 0
     ? `Досылка в течение ${formatNumber(desk.deliveryDays)} дн. для своих отчётов за даты по день отзыва включительно.`
     : 'Срок досылки в настройках равен нулю. Доступ закрывается сразу.';
-  const items = ([
+  const lost = { value: 'lost', label: deviceReasonLabel.lost, description: 'Доступ закрывается сразу. Досылка прекращается.' } as const;
+  const items = [
     { value: 'replacement', label: deviceReasonLabel.replacement, description: delivery },
     { value: 'dismissal', label: deviceReasonLabel.dismissal, description: `${delivery} Передача допуска недоступна.` },
-    { value: 'lost', label: deviceReasonLabel.lost, description: 'Доступ закрывается сразу. Досылка прекращается.' },
-  ] satisfies { value: DeviceRevocationReason; label: string; description: string }[])
-    .filter(item => !device.revokedAt || item.value === 'lost');
+    lost,
+  ] satisfies { value: DeviceRevocationReason; label: string; description: string }[];
   return <Modal open onOpenChange={open => { if (!open) onClose(); }} title="Отозвать устройство"
     busy={revoke.isPending} footer={<>
       <ModalExit />
@@ -117,8 +119,11 @@ export function DeviceRevokeDialog({ device, desk, liveDevice, onClose, onChange
       {children}
       {conflict && <Banner tone="warning">Сведения изменились. Перечитайте устройство и заново откройте отзыв.</Banner>}
       {revoke.isError && !conflict && <Banner tone="error">{apiError(revoke.error, 'Устройство не отозвано.')}</Banner>}
-      <RadioGroup label="Причина отзыва" items={items} value={reason} onChange={setReason}
-        disabled={conflict || revoke.isPending} />
+      {stoppingDelivery ? <>
+        <p className="text-body-medium">Причина отзыва — {lost.label}</p>
+        <Banner tone="warning">{lost.description}</Banner>
+      </> : <RadioGroup label="Причина отзыва" items={items} value={chosenReason} onChange={setChosenReason}
+        disabled={conflict || revoke.isPending} />}
     </div>
   </Modal>;
 }
