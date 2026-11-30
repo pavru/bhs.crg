@@ -231,13 +231,13 @@ public class WorkPlanItemTests(IntegrationTestFixture fixture) : IAsyncLifetime
         using var scope = fixture.Services.CreateScope();
         var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
 
-        var refusal = await Assert.ThrowsAsync<ConflictException>(
+        var refusal = await Assert.ThrowsAsync<WorkPlanItemPurgeConflict>(
             () => mediator.Send(new DeleteCommonDataEntryCommand(workType)).AsTask());
         Assert.Contains("перечень работ, позиций: 1", refusal.Message);
 
         // Единица измерения — тот же случай: без неё позиция означала бы «сколько-то чего-то».
         Assert.Contains("перечень работ",
-            (await Assert.ThrowsAsync<ConflictException>(
+            (await Assert.ThrowsAsync<WorkPlanItemPurgeConflict>(
                 () => mediator.Send(new DeleteCommonDataEntryCommand(unit)).AsTask())).Message);
     }
 

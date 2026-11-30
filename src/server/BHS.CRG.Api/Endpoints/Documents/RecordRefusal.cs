@@ -25,13 +25,25 @@ public static class RecordRefusal
     /// </param>
     public static async Task<IResult> ConflictAsync(
         ConflictException refusal, Guid id, IMediator mediator, ClaimsPrincipal user,
-        IUserPermissions permissions, CancellationToken ct, bool offerArchive = true) =>
-        Results.Conflict(new
+        IUserPermissions permissions, CancellationToken ct, bool offerArchive = true)
+    {
+        var error = refusal.Message;
+        PlanItemsPurgeOffer? planItemsPurge = null;
+        if (offerArchive && refusal is WorkPlanItemPurgeConflict { Impact: { } impact })
         {
-            error = refusal.Message,
+            if ((await permissions.ForAsync(user, ct)).Contains(CorePermissions.CatalogPurge))
+                planItemsPurge = WorkPlanItemPurgeEndpoints.Offer(impact);
+            else
+                error += " Позиции может удалить пользователь с правом core.catalog.purge. Обратитесь к администратору.";
+        }
+        return Results.Conflict(new
+        {
+            error,
             canArchive = offerArchive && await mediator.Send(new CanArchiveRecordQuery(id), ct),
             purge = await OfferAsync(refusal, user, permissions, ct),
+            planItemsPurge,
         });
+    }
 
     /// <summary>
     /// Запись держит внешний ключ базы, а не только значение в колонке (ревью PR #1246). Скан

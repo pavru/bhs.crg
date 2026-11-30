@@ -182,10 +182,10 @@ public sealed class ModuleRecordHolders(
                 documents = $"{doc.Noun}: {string.Join(", ", labels.Take(NamedDocuments))}"
                     + (labels.Count > NamedDocuments ? " и другие" : "");
         }
-        // Обратный опрос находит потерю только у колонки, цель которой объявлена записью справочника:
-        // у колонки JSON с разными целями вид цели неизвестен.
+        // Для удаления записей справочника и позиций перечня обратный опрос знает таблицу цели.
+        // У колонки JSON с разными целями вид цели неизвестен.
         return new RecordHolder(state, owner, declared.What, column.Rows,
-            Traceable: declared.Target == ReferenceTarget.Record, column.Address, documents,
+            Traceable: declared.Target is ReferenceTarget.Record or ReferenceTarget.WorkPlanItem, column.Address, documents,
             $"{owner}: {declared.What} — {column.Rows}" + (documents is null ? "" : $" ({documents})"));
     }
 

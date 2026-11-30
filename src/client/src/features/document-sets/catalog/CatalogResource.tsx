@@ -10,6 +10,8 @@ import { EmptyState } from '@/shared/ui/EmptyState';
 import { ConfirmDialog, type RefusalExit } from '@/shared/ui/ConfirmDialog';
 import { purgeOffered, type PurgeOffer } from '@/shared/api/recordPurge';
 import { PurgeRecordDialog } from './PurgeRecordDialog';
+import { workPlanItemPurgeOffered, type WorkPlanItemPurgeOffer } from '@/shared/api/workPlanItemPurge';
+import { WorkPlanItemPurgeDialog } from './WorkPlanItemPurgeDialog';
 import { PickRow } from './PickRow';
 import { usePurgeBatchControls } from './usePurgeBatchControls';
 import {
@@ -68,6 +70,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   const [expandedTypes, setExpandedTypes] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<CommonDataEntry | null>(null);
   const [purging, setPurging] = useState<{ target: CommonDataEntry; offer: PurgeOffer } | null>(null);
+  const [purgingPlanItems, setPurgingPlanItems] = useState<{ target: CommonDataEntry; offer: WorkPlanItemPurgeOffer } | null>(null);
 
   // Выбранный тип — в URL (?type=id), deep-link/back-forward. Пустой = «Все записи».
   const [searchParams, setSearchParams] = useSearchParams();
@@ -203,6 +206,14 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   // негде. По ПОЛЮ ответа, как и архив. Права нет — строка без кнопки: выход есть, и молчать о нём
   // нельзя, а кнопка привела бы к отказу.
   const purgeExit = (e: unknown, target: CommonDataEntry): RefusalExit['secondary'] => {
+    const planItems = workPlanItemPurgeOffered(e);
+    if (planItems) return {
+      note: `Строек: ${planItems.constructions}. Теряемых ссылок: ${planItems.references}.`,
+      action: {
+        label: 'Удалить позиции перечня…',
+        onClick: () => { setDeleteTarget(null); setPurgingPlanItems({ target, offer: planItems }); },
+      },
+    };
     const offer = purgeOffered(e);
     if (!offer) return undefined;
     if (!offer.allowed) return { note: 'Удалить запись, потеряв ссылки, может администратор.' };
@@ -361,6 +372,10 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
       {batch.dialog}
       {purging && (
         <PurgeRecordDialog target={purging.target} offer={purging.offer} onClose={() => setPurging(null)} />
+      )}
+      {purgingPlanItems && (
+        <WorkPlanItemPurgeDialog id={purgingPlanItems.target.id} name={purgingPlanItems.target.displayName}
+          initial={purgingPlanItems.offer} onClose={() => setPurgingPlanItems(null)} />
       )}
     </div>
   );
