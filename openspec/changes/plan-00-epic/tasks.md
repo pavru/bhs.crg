@@ -118,9 +118,10 @@
 - [x] 5.2 `plan-22-module-exchange` (1) — механизм контракта и параметр доступа; ядро, этап 4 [CORE-34]
   [OVW-12]. Проверка — change заархивирован (слит #1858, e4ba80b8; архив `2026-11-10-plan-22-module-exchange`)
 - [x] 5.3 `plan-23-planned-works-contract` (1) — «Плановые работы» и права контракта [PLAN-9.1]
-  [PLAN-23] [WORK-57] [WORK-59]. Проверка — change заархивирован
+  [PLAN-23] [WORK-57] [WORK-59]. Слит #1986 (`6619f5e8e`),
+  [change заархивирован](../archive/2026-11-16-plan-23-planned-works-contract/tasks.md).
 - [x] 5.4 `plan-24-actual-costs-contract` (1) — «Фактические затраты» у `costs` [PLAN-21.1] [COST-21].
-  Проверка — change заархивирован
+  Слит #1993 (`65436045e`), [change заархивирован](../archive/2026-11-16-plan-24-actual-costs-contract/tasks.md).
 - [x] 5.5 Макеты П5 («Ход работ») — выбор владельца 26.11.2026, Б на десктопе и А на телефоне.
   Проверка — [раунд П5 в архиве change](../archive/2026-11-27-plan-25-progress/design.md#раунд-п5--ход-работ).
 - [x] 5.6 `plan-25-progress` (3) — «Ход работ» и факт графика через готовый контракт Work-27,
@@ -147,6 +148,8 @@
   Слит [PR #2156](https://github.com/pavru/bhs.crg/pull/2156) (`0aeb2a282`), версия `2.142.28` подтверждена ботом `36db799a9`.
   Выполнено 11 из 11 задач, [CI на master](https://github.com/pavru/bhs.crg/actions/runs/46209739379) прошёл.
   [Архив Plan-28](../archive/2026-11-29-plan-28-tables-dataset/tasks.md).
+  Предпосылка: [права полей и метаданные источников CORE](../archive/2026-11-29-core-module-table-field-access/tasks.md),
+  код #2162 и #2163, архив #2165.
 - [ ] 6.2 `plan-29-roles-e2e-violation` (1) — роли в посеве, живой прогон, проверка нарушением [STG-6]
   [PLAN-2] [PLAN-Q8]. Предпосылка — реализация, подтверждённый бамп и архив Plan-33. Проверка — тест
   нарушения сначала падает, потом зелёный в CI.
@@ -166,18 +169,22 @@
 
 ## 7. Верификация этапа
 
-- [ ] 7.1 Профильные тесты модуля и переписей: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~Plan|FullyQualifiedName~Inventory|FullyQualifiedName~ModuleBoundary|FullyQualifiedName~ModuleContract"`
-- [ ] 7.2 Весь набор backend двумя потоками: `bash scripts/backend-tests.sh` — зелёный
-- [ ] 7.3 `cd src/client && npx tsc -b` — без ошибок
-- [ ] 7.4 `cd src/client && npm run ui:ratchet` и `npm run lint:ratchet` — без роста
-- [ ] 7.5 Лимит 500 строк кода: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet` — зелёный
+[Матрица покрытия и результаты прогонов](verification.md). Прогресс 6.2 следует статусу Plan-29 1.4.
+У 7.6 остаётся PLAN-8 с отдельной предпосылкой `plan-34-estimate-resource-method` и вопрос трактовки PLAN-15.
+
+- [x] 7.1 Профильные тесты модуля и переписей: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~Plan|FullyQualifiedName~Inventory|FullyQualifiedName~ModuleBoundary|FullyQualifiedName~ModuleContract"`
+- [x] 7.2 Весь набор backend четырьмя потоками в двух последовательных долях: `bash scripts/backend-tests.sh` — зелёный
+- [x] 7.3 `cd src/client && npx tsc -b` — без ошибок
+- [x] 7.4 `cd src/client && npm run ui:ratchet` и `npm run lint:ratchet` — без роста
+- [x] 7.5 Лимит 500 строк кода: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet` — зелёный
 - [ ] 7.6 Покрытие ТЗ: каждая метка `PLAN-1`…`PLAN-23` закрыта дочерним change или названа вынесенной
   (`proposal.md`, «Вынесено»). Проверка — сверка меток `docs/tz/50-планирование.md` с
   `openspec/specs/plan/spec.md` после архивации. Для [PLAN-8] предпосылка —
   принятый и архивированный [Plan-34](../plan-34-estimate-resource-method/tasks.md) с эталоном досчёта РМ.
-- [ ] 7.7 Этап 4 сверен: `work-02` снят, `work-09`, `work-03`, `work-06`, `work-07`, `work-13`, `work-19`,
-  `work-27`, `work-28` опираются на построенное здесь. Проверка — `openspec validate --strict` по
-  `work-*` зелёный
+- [x] 7.7 Этап 4 сверен: `work-02` снят, `work-09`, `work-03`, `work-06`, `work-07`, `work-13`, `work-19`,
+  `work-27`, `work-28` опираются на построенное здесь. После архивирования проверены потребители по коду,
+  `openspec validate work --type spec --strict --no-interactive` и браузерные сценарии Work.
+  [Доказательства по каждой опоре](verification.md#совместимость-с-work-пункт-77).
 
 ## Workflow follow-up
 
