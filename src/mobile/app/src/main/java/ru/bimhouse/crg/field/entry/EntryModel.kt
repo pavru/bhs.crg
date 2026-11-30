@@ -68,6 +68,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
 
     private var store: OfflineReportStore? = null
     private var realBinding = false
+    private var officeNetworkOnly = false
     private var exchangeObserver: Job? = null
     private val writes = Mutex()
     val current: LocalReport? get() = reports.find { it.report.id == selected }
@@ -98,6 +99,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         writes.withLock {
             if (binding == null && !realBinding) return
             realBinding = binding != null
+            officeNetworkOnly = binding?.usesOfficeNetwork == true
             val profile = binding?.let {
                 FieldSession(
                     checkNotNull(it.reportOwner), it.organizationName, "",
@@ -161,7 +163,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         catalogMappingId = null
     }
 
-    private fun exchangeSchedule() = FieldExchangeSchedule(getApplication())
+    private fun exchangeSchedule() = FieldExchangeSchedule(getApplication(), officeNetworkOnly)
 
     fun requestExchange() {
         if (realBinding) session?.let { exchangeSchedule().request(it.owner) }

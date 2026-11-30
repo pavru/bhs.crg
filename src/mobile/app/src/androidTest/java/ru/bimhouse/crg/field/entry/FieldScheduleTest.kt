@@ -13,7 +13,8 @@ class FieldScheduleTest {
     @Test
     fun oreoRegistersAWorkManagerNetworkConstraint() {
         for (sdk in listOf(26, 27)) {
-            assertEquals(NetworkType.CONNECTED, fieldNetworkConstraints(sdk).requiredNetworkType)
+            assertEquals(NetworkType.CONNECTED, fieldNetworkConstraints(sdk, officeNetworkOnly = false).requiredNetworkType)
+            assertEquals(NetworkType.NOT_ROAMING, fieldNetworkConstraints(sdk, officeNetworkOnly = true).requiredNetworkType)
         }
     }
 

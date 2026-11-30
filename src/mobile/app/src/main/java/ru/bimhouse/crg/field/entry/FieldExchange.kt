@@ -36,12 +36,13 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLPeerUnverifiedException
 
-internal class FieldExchangeSchedule(context: Context) {
+internal class FieldExchangeSchedule(context: Context, officeNetworkOnly: Boolean = false) {
     private val manager = WorkManager.getInstance(context)
+    private val connected = fieldNetworkConstraints(Build.VERSION.SDK_INT, officeNetworkOnly)
 
     fun start(owner: ReportOwner) {
         val key = owner.databaseName()
-        manager.enqueueUniquePeriodicWork("$key/periodic", ExistingPeriodicWorkPolicy.KEEP,
+        manager.enqueueUniquePeriodicWork("$key/periodic", ExistingPeriodicWorkPolicy.UPDATE,
             PeriodicWorkRequestBuilder<FieldPeriodicExchange>(30, TimeUnit.MINUTES)
                 .setInputData(workDataOf(OWNER_KEY to key))
                 .setConstraints(connected)
@@ -70,24 +71,31 @@ internal class FieldExchangeSchedule(context: Context) {
 }
 
 private const val OWNER_KEY = "ownerDatabase"
-private val connected = fieldNetworkConstraints(Build.VERSION.SDK_INT)
 
-internal fun fieldNetworkConstraints(sdk: Int): Constraints = Constraints.Builder().apply {
+internal fun fieldNetworkConstraints(sdk: Int, officeNetworkOnly: Boolean): Constraints = Constraints.Builder().apply {
     if (sdk >= 28) {
         val officeOrInternet = NetworkRequest.Builder()
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         setRequiredNetworkRequest(officeOrInternet, NetworkType.CONNECTED)
-    } else setRequiredNetworkType(NetworkType.CONNECTED)
+    } else {
+        // На Android 8 CONNECTED требует подтверждённый интернет, которого может не быть в офисной Wi-Fi.
+        setRequiredNetworkType(if (officeNetworkOnly) NetworkType.NOT_ROAMING else NetworkType.CONNECTED)
+    }
 }.build()
 
 class FieldPeriodicExchange(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val key = inputData.getString(OWNER_KEY) ?: return Result.failure()
-        FieldExchangeSchedule(applicationContext).request(key, ExistingWorkPolicy.KEEP)
+        val binding = FieldConnection(applicationContext).load() ?: return Result.success()
+        if (binding.reportOwner?.databaseName() == key) {
+            FieldExchangeSchedule(applicationContext, binding.usesOfficeNetwork).request(key, ExistingWorkPolicy.KEEP)
+        }
         return Result.success()
     }
 }
+
+internal val FieldBinding.usesOfficeNetwork: Boolean get() = officeNetworkOnly || transport == Transport.HTTP
 
 class FieldExchangeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {

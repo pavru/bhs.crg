@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -32,7 +33,10 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         using var office = manager;
         using var phone = host.CreateClient();
         using var otherPhone = host.CreateClient();
-        await World.Assignments.AssignedAsync(employee, site, AssignmentKind.Installer, "2026-10-01", "2026-11-16");
+        var revokedAt = DateTimeOffset.UtcNow;
+        if (revokedAt <= Evening16) revokedAt = Evening16.ToUniversalTime().AddDays(1);
+        var assignmentEnds = revokedAt.AddDays(2).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        await World.Assignments.AssignedAsync(employee, site, AssignmentKind.Installer, "2026-10-01", assignmentEnds);
         var credentials = await ConnectAsync(office, phone, employee);
         var client = new FieldReportClient(phone);
         await ConnectAsync(office, otherPhone, employee);
@@ -57,7 +61,7 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         }), HttpStatusCode.OK);
         var mapped = Mapped(merged.GetProperty("binding"), "lines", sourceLine);
 
-        host.ModuleTime = Evening16.AddDays(1);
+        host.ModuleTime = revokedAt;
         try { await RevokeAsync(office, credentials, "replacement"); }
         finally { host.ModuleTime = null; }
         await RefusedAsync(client.GetAsync(target), HttpStatusCode.Forbidden, "device-revoked");
