@@ -3,7 +3,8 @@
 ## Context
 
 Основание — решение владельца от 30.11.2026, вариант 1. Инвариант хранения описан в
-[D4 и D5 зонтика](../plan-00-epic/design.md) и проверяется по [Plan-29](../plan-29-roles-e2e-violation/specs/plan/spec.md).
+[D4 и D5 зонтика](https://github.com/pavru/bhs.crg/blob/93ace77147da3cdcc6356af58c0dcab3ebecb961/openspec/changes/plan-00-epic/design.md)
+и проверяется по [Plan-29](https://github.com/pavru/bhs.crg/blob/93ace77147da3cdcc6356af58c0dcab3ebecb961/openspec/changes/plan-29-roles-e2e-violation/specs/plan/spec.md).
 Архитектурный разбор координатора подтвердил границу: [CORE-28] требует факта действия и значений
 «до» и «после», а [PLAN-12] требует итог именно в защищённой истории версий.
 
