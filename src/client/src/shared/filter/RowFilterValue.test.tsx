@@ -47,6 +47,33 @@ function leave(el: HTMLElement) {
   act(() => { vi.advanceTimersByTime(200); });
 }
 
+describe('RowFilterValue: текст и число', () => {
+  const column = { kind: 'number' } as const;
+  const cond = { type: 'condition', column: 'Сумма', op: 'eq', value: '1,5' } as const;
+
+  it('показывает прежнее число текстом и возвращает числовой ввод после очистки', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<RowFilterValue cond={cond} column={column} onChange={onChange} />);
+    const input = screen.getByRole('textbox', { name: 'Значение' }) as HTMLInputElement;
+    expect(input.value).toBe('1,5');
+    fireEvent.change(input, { target: { value: '' } });
+    expect(onChange).toHaveBeenLastCalledWith({ ...cond, value: '' });
+    rerender(<RowFilterValue cond={{ ...cond, value: '' }} column={column} onChange={onChange} />);
+    const number = screen.getByRole('spinbutton', { name: 'Значение' }) as HTMLInputElement;
+    expect(number.step).toBe('any');
+  });
+
+  it('даёт числовым границам доступные имена и сохраняет дробное значение', () => {
+    const onChange = vi.fn();
+    const bounds = { type: 'condition', column: 'Сумма', op: 'between', values: ['1', '4'] } as const;
+    render(<RowFilterValue cond={{ ...bounds, values: [...bounds.values] }} column={column} onChange={onChange} />);
+    const from = screen.getByRole('spinbutton', { name: 'от' });
+    expect((screen.getByRole('spinbutton', { name: 'до' }) as HTMLInputElement).value).toBe('4');
+    fireEvent.change(from, { target: { value: '1.25' } });
+    expect(onChange).toHaveBeenLastCalledWith({ ...bounds, values: ['1.25', '4'] });
+  });
+});
+
 describe('RowFilterValue: дата', () => {
   it('одно значение — поле даты, не нативное; отдаёт ГГГГ-ММ-ДД', () => {
     const { container } = render(<Condition initial={{ type: 'condition', column: 'Дата', op: 'eq', value: '' }} />);
