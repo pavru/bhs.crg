@@ -136,9 +136,11 @@ public static partial class OfferEndpoints
         var lines = LineMarkups(offer, body.Lines ?? []);
 
         var offerChanged = offer.Markup != markup;
-        var sectionsChanged = offer.SectionMarkups.Count != sections.Count ||
-            offer.SectionMarkups.Any(s => !sections.TryGetValue(s.SectionCode, out var value) || s.Markup != value);
-        var before = offer.Lines.ToDictionary(l => l.Id, l => (l.Markup, l.Price, l.Amount));
+        var previousSections = offer.SectionMarkups.ToDictionary(s => s.SectionCode, s => s.Markup, StringComparer.Ordinal);
+        var sectionsChanged = previousSections.Count != sections.Count ||
+            previousSections.Any(s => !sections.TryGetValue(s.Key, out var value) || s.Value != value);
+        var before = offer.Lines.ToDictionary(l => l.Id, l =>
+            (OfferPricing.Effective(l.Markup, l.LsrSectionCode, previousSections, offer.Markup), l.Price, l.Amount));
         var linesChanged = offer.Lines.Any(l => l.Markup != (lines.TryGetValue(l.Id, out var own) ? own : (decimal?)null));
         offer.ChangeMarkup(markup, clock.UtcNow());
         ApplySectionMarkups(db, offer, sections);
@@ -148,7 +150,8 @@ public static partial class OfferEndpoints
         OfferPricing.Reprice(offer, bases);
         await db.SaveChangesAsync(ct);
 
-        var changedRows = offer.Lines.Count(l => before[l.Id] != (l.Markup, l.Price, l.Amount));
+        var changedRows = offer.Lines.Count(l => before[l.Id] !=
+            (OfferPricing.Effective(l.Markup, l.LsrSectionCode, sections, offer.Markup), l.Price, l.Amount));
         await log.RecordAsync(OfferActions.Markups, offer.Id.ToString(), offer.Label,
             OfferAuditMetadata.BeforeEdit(offer.CurrentVersion),
             OfferAuditMetadata.MarkupsChanged(offer.CurrentVersion, offerChanged, sectionsChanged, linesChanged, changedRows), ct);
