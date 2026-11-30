@@ -113,6 +113,23 @@ async function checkDenseField(field, name) {
     throw new Error(`${name}: высота ${height}px, текст ${fontSize}. Ожидалось 40px и 14px`);
 }
 
+async function checkFieldFocus(field) {
+  const focused = await field.evaluate(async el => {
+    const frame = el.parentElement.querySelector('fieldset');
+    if (el !== document.activeElement || !frame) return false;
+    const style = getComputedStyle(frame);
+    if (style.borderTopWidth !== '2px') return false;
+    await Promise.all(frame.getAnimations().map(animation => animation.finished));
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--color-primary)';
+    frame.append(probe);
+    const primary = getComputedStyle(probe).color;
+    probe.remove();
+    return style.borderTopColor === primary;
+  });
+  if (!focused) throw new Error('поле в клавиатурном фокусе не получило рамку primary 2px');
+}
+
 try {
   await check('таблица счетов открыта, и над ней есть чем добавить условие', async () => {
     await page.getByRole('heading', { name: 'Счета на оплату' }).waitFor({ timeout: 10000 });
@@ -287,9 +304,10 @@ try {
 
   for (const [width, colorScheme] of [[1500, 'light'], [390, 'dark']]) {
     await check(`«+ Объект»: плотное поле и список подсказки (${width}px, ${colorScheme})`, async () => {
+      const { theme = null } = await api('GET', '/account/settings');
       try {
+        await api('PUT', '/account/settings', { theme: colorScheme });
         await page.setViewportSize({ width, height: 1000 });
-        await page.emulateMedia({ colorScheme });
         await page.goto(`${BASE}/tables/costs.invoices/registry`, { waitUntil: 'networkidle' });
         await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, colorScheme, { timeout: 5000 });
         const chipEditor = editor.filter({ has: page.getByLabel('Оператор') });
@@ -308,7 +326,10 @@ try {
         });
         if (!hasOutline) throw new Error('рамка поля не видна целиком');
         await checkDenseField(chipEditor.getByLabel('Колонка'), 'Колонка');
-        await checkDenseField(chipEditor.getByLabel('Оператор'), 'Оператор');
+        const operator = chipEditor.getByLabel('Оператор');
+        await checkDenseField(operator, 'Оператор');
+        await operator.press('Tab');
+        await checkFieldFocus(value);
         const before = requests.length;
         if (!(await chipEditor.getByRole('button', { name: 'Добавить', exact: true }).isDisabled()))
           throw new Error('пустое условие можно добавить');
@@ -331,8 +352,8 @@ try {
         await checkDenseField(chipEditor.getByRole('combobox', { name: 'Значение' }), 'Значение при правке чипа');
         await page.keyboard.press('Escape');
       } finally {
+        await api('PUT', '/account/settings', { theme });
         await page.setViewportSize({ width: 1500, height: 1000 });
-        await page.emulateMedia({ colorScheme: null });
       }
     });
   }
@@ -404,7 +425,10 @@ try {
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('button', { name: 'Условие', exact: true }).click();
       await pickOption(dialog.getByLabel('Колонка'), 'Номер счёта');
-      await checkDenseField(dialog.getByRole('textbox', { name: 'Значение' }), 'Текстовое значение');
+      const text = dialog.getByRole('textbox', { name: 'Значение' });
+      await checkDenseField(text, 'Текстовое значение');
+      await dialog.getByLabel('Оператор').press('Tab');
+      await checkFieldFocus(text);
       await pickOption(dialog.getByLabel('Колонка'), 'Сумма к оплате');
       await pickOption(dialog.getByLabel('Оператор'), 'между');
       await checkDenseField(dialog.getByRole('spinbutton', { name: 'от' }), 'Нижняя граница');
