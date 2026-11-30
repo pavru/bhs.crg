@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Ports;
@@ -17,6 +18,8 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
 {
     internal async Task<IResult?> GetAsync(ReportViewer viewer, Guid id, CancellationToken ct)
     {
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await viewer.FieldDelivery!.CheckReadAsync(ct);
         var found = await Own(viewer).SingleOrDefaultAsync(r => r.Id == id, ct);
         return found is null ? null : await ReplyAsync(viewer, found, ct);
     }
@@ -46,7 +49,8 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
             var seq = await db.NextReportSeqAsync(employeeId, ct);
             var shift = Report.ParseShift(body.Shift);
             var zone = await constructions.CompanyTimeZoneIdAsync(ct);
-            var report = UnlistedReport.Create(id, employeeId, delivery.DeviceId, date, shift, zone,
+            var report = UnlistedReport.Create(id, employeeId, delivery.Access.DeviceId, delivery.Access.InstanceId,
+                delivery.Access.ReportScopeId, date, shift, zone,
                 SubmissionWindow.EndsAt(zone, date, shift), seq, now);
             await ApplyAsync(report, body, created: true, seq, now, ct);
             db.Add(report);
@@ -76,7 +80,7 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
             report.Submit(SubmissionWindow.MomentOfManual(body.DeviceTime ?? now, report.WindowEndsAt), seq, now);
         }, ct);
 
-    internal IQueryable<UnlistedReport> Own(ReportViewer viewer) => access.Own(viewer.EmployeeId!.Value, viewer.FieldDelivery!.DeviceId);
+    internal IQueryable<UnlistedReport> Own(ReportViewer viewer) => access.Own(viewer.FieldDelivery!.Access);
 
     internal static string Version(uint value) => value.ToString(CultureInfo.InvariantCulture);
 
@@ -95,7 +99,7 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
         var change = RequiredId(changeId);
         var version = db.VersionOf(report);
         var seen = SeenVersions.Required(request, "отчёта");
-        var applied = await access.AppliedOperationAsync(report.EmployeeId, delivery.DeviceId, id, change, ct);
+        var applied = await access.AppliedOperationAsync(delivery.Access, id, change, ct);
         if (applied is not null && applied != operation)
             throw new ConflictException("Идентификатор изменения уже использован.");
         if (applied == operation)

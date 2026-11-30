@@ -76,3 +76,12 @@ public interface IActivityLog
     /// </summary>
     Task<int> ImportAsync(IReadOnlyList<ActivityRecord> records, CancellationToken ct = default);
 }
+
+public sealed record ActivityPreviousValue(string? Value);
+
+/// <summary>Поиск исходного значения единственного события с заданными действием, целью и итогом.</summary>
+public interface IActivityHistory
+{
+    Task<ActivityPreviousValue?> PreviousValueAsync(ActivityAction action, string targetId,
+        string after, DateTimeOffset since, CancellationToken ct);
+}

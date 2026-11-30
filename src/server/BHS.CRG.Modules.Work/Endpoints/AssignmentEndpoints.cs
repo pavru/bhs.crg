@@ -44,7 +44,7 @@ public static class AssignmentEndpoints
     /// <summary>Назначения стройки — с признаками «можно назначать», «можно изменить», «можно снять».</summary>
     private static async Task<IResult> ListAsync(
         Guid? constructionId, WorkDbContext db, AssignmentGate gate, IModuleConstructions constructions,
-        IModuleEmployees employees, IModuleClock clock, CancellationToken ct)
+        IModuleEmployees employees, IModuleClock clock, IModuleUser user, CancellationToken ct)
     {
         if (constructionId is not { } siteId)
             throw new InvalidRequestException("Не названа стройка (constructionId): назначения читаются по стройке.");
@@ -56,10 +56,13 @@ public static class AssignmentEndpoints
 
         var today = await clock.TodayOnSiteAsync(siteId, ct);
         var refusal = await gate.RefusalAsync(siteId, ct);
+        var deviceManagement = refusal is null && await user.HasAsync(WorkModule.DevicesManage, ct)
+            ? await gate.SitesAllAsync(ct) ? "all" : "active"
+            : null;
         return Results.Ok(new
         {
             construction = new AssignmentSiteDto(site.Id, site.Name, site.TimeZoneId, site.TimeZoneInherited, today,
-                refusal is null, refusal),
+                refusal is null, refusal, deviceManagement),
             items = await AssignmentViews.ManyAsync(db, gate, assignments, found.ToDictionary(e => e.Id), today, ct),
         });
     }

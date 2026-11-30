@@ -25,6 +25,7 @@ import { BASE, launchBrowser, login, clearSession, createChecks, watchRequests, 
   railSection, menuText, wholeMenu, HOME_SECTION }
   from './harness.mjs';
 import { TABLE_SEED } from './seed-invoices.mjs';
+import { checkRolePermissionCheckboxes } from './routing-roles-checks.mjs';
 
 const USER_EMAIL = process.env.SMOKE_USER_EMAIL || 'petrov@bhs.local';
 const USER_PASSWORD = process.env.SMOKE_USER_PASSWORD || 'Demo12345!';
@@ -390,6 +391,8 @@ try {
     if (await page.locator('text=Сохранить состав прав').count())
       throw new Error('у роли «все права» предлагается сохранить состав, которого она не имеет');
   });
+
+  await checkRolePermissionCheckboxes(page, check);
 
   // Роль новому пользователю НЕ подставляется. Проверка живая и стоит отдельно, потому что
   // подставлялась она молча: диалог брал первую роль списка, сервер отдавал список по

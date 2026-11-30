@@ -244,6 +244,10 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         services.AddSingleton<IModuleActivityActions, DeviceActions>();
         services.AddScoped<ManagerSites>();
         services.AddScoped<DeviceSessions>();
+        services.AddScoped<DeviceReplacementEligibility>();
+        services.AddScoped<DeviceReplacementOffice>();
+        services.AddScoped<DeviceReplacementJournal>();
+        services.AddHostedService<DeviceReplacementJournalWorker>();
         services.AddScoped<FieldReferences>();
         services.AddScoped<FieldMaterialHints>();
         services.AddSingleton<FieldReferencePages>();

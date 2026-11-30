@@ -21,6 +21,40 @@ public sealed partial class FieldDeviceSessionTests
     private const string LateWorkTarget = "instance_late_work";
 
     [Fact]
+    public async Task Replacement_survives_import_of_earlier_full_backup_in_the_same_instance()
+    {
+        var (employee, manager, _) = await SetupAsync();
+        using var office = manager;
+        using var oldPhone = host.CreateClient();
+        var original = await ConnectAsync(office, oldPhone, employee);
+        using var rotation = await RefreshAsync(oldPhone, original.RefreshToken);
+        var current = await CredentialsAsync(rotation);
+        using var issued = await ReplaceAsync(office, original.DeviceId, await VersionAsync(office, employee), Guid.NewGuid());
+        issued.EnsureSuccessStatusCode();
+        var code = (await AssignmentWorld.JsonAsync(issued)).GetProperty("invitationCode").GetString()!;
+        using var backupScope = host.Services.CreateScope();
+        var backup = backupScope.ServiceProvider.GetRequiredService<BackupService>();
+        await using var older = (await backup.ExportAsync(BackupScope.Full)).ZipStream;
+
+        using var successorPhone = host.CreateClient();
+        using var joined = await JoinAsync(successorPhone, code);
+        var successor = await CredentialsAsync(joined);
+        var imported = await backup.ImportAsync(older);
+        Assert.True(imported.Success, string.Join('\n', imported.Warnings));
+
+        Assert.False((await AuthenticateAsync(current.AccessToken)).Result.Succeeded);
+        foreach (var token in new[] { original.RefreshToken, current.RefreshToken })
+            await FieldReportClient.RefusedAsync(RefreshAsync(oldPhone, token), HttpStatusCode.Forbidden, "device-revoked");
+        await FieldReportClient.RefusedAsync(JoinAsync(oldPhone, code), HttpStatusCode.Forbidden, "invitation-invalid");
+        var access = await AuthenticateAsync(successor.AccessToken);
+        Assert.True(access.Result.Succeeded);
+        Assert.Equal(original.DeviceId, access.Access!.ReportScopeId);
+        var devices = await office.GetFromJsonAsync<JsonElement>(DevicePath(employee));
+        var source = Assert.Single(devices.EnumerateArray(), row => row.GetProperty("deviceId").GetGuid() == original.DeviceId);
+        Assert.Equal(successor.DeviceId, source.GetProperty("replacedById").GetGuid());
+    }
+
+    [Fact]
     public async Task InstanceIdentity_import_while_work_is_disabled_cannot_activate_grants_on_later_start()
     {
         var (employee, manager, _) = await SetupAsync();
