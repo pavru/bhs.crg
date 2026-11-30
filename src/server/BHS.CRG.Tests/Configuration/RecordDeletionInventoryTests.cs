@@ -131,6 +131,7 @@ public class RecordDeletionInventoryTests
     /// </summary>
     [Theory]
     [InlineData("new PurgeHeldRecordCommand(", "BHS.CRG.Api/Endpoints/Documents/CommonDataEndpoints.cs")]
+    [InlineData("new PurgeWorkPlanItemsCommand(", "BHS.CRG.Api/Endpoints/Documents/WorkPlanItemPurgeEndpoints.cs")]
     // Уровень — стройка, раздел, комплект (issue #1243): три адреса, но отправитель один, и стоит
     // он за двумя правами.
     [InlineData("new PurgeHeldScopeCommand(", "BHS.CRG.Api/Endpoints/Core/ScopePurge.cs")]

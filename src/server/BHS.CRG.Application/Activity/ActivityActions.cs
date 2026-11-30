@@ -97,6 +97,9 @@ public static class ActivityActions
     public static readonly ActivityAction RecordPurged =
         new("core.record.purged", "Запись справочника удалена вместе со ссылками выключенных модулей");
 
+    public static readonly ActivityAction WorkPlanItemsPurged =
+        new("core.workplanitems.purged", "Удалены позиции перечня работ записи справочника");
+
     /// <summary>
     /// Стройка, раздел или комплект удалены, хотя на их содержимое ссылались данные выключенного или
     /// снятого модуля (issue #1243). «До» — кто держал и сколько, «после» — сколько ссылок потеряно
@@ -180,7 +183,7 @@ public static class ActivityActions
         [UserCreated, UserRoleChanged, UserDeleted, TypeSchemaChanged, TypeOwnerChanged, ModulesChanged,
          InstanceForked, InstanceContinued,
          RoleCreated, RolePermissionsChanged, RoleRenamed, RoleDeleted, PeriodClosed, PeriodReopened,
-         RecordArchived, RecordUnarchived, RecordPurged, ScopePurged, ModuleSettingChanged, NomenclatureCreated,
+         RecordArchived, RecordUnarchived, RecordPurged, WorkPlanItemsPurged, ScopePurged, ModuleSettingChanged, NomenclatureCreated,
          AccountingCurrencyChanged, TableViewShared, TableViewChanged, TableViewUnshared, TableViewDeleted,
          TableExported, EmployeeAccountLinked, EmployeeAccountUnlinked, McpToolCalled];
 
