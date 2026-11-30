@@ -103,8 +103,8 @@ public partial class PlanMoneyViolationTests(PlanOnlyHost host)
 
         var estimatorPermissions = (await AccessProbe.AccessAsync(estimator)).Permissions;
         Assert.Contains(PlanModule.EstimateCost, estimatorPermissions);
-        // Контрольный коммит Plan-29: тестовая роль получает полные права сметчика.
-        using var limitedEstimator = await GrantedSignIn.WithPermissionsAsync(host, estimatorPermissions);
+        using var limitedEstimator = await GrantedSignIn.WithPermissionsAsync(host,
+            [.. estimatorPermissions.Where(permission => permission != PlanModule.EstimateCost)]);
         await CheckSeatAsync(limitedEstimator, "Сметчик без себестоимости", readsEstimates: true, seesEstimateCost: false, readsOffers: false);
         var rebase = await CheckReadAsync(publisher, "Читатель пересчёта с обоими правами",
             $"{Offers}/{linkedOffer}/rebase-preview?revisionId={target.Id}", true, true, false);
