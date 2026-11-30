@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useQuery } from '@tanstack/react-query';
 import {
-  issueReplacementInvitation, listReplacementDevices, replacementInvitationLink,
+  deviceInvitationLink, deviceServerAddress, isDeviceKeyFingerprint, issueReplacementInvitation, listReplacementDevices,
   type DeviceTransport, type ReplacementDevice, type ReplacementInvitation, type ReplacementRequest,
 } from '@/shared/api/workDeviceReplacement';
 import { formatDateTime } from '@/shared/format/format';
@@ -30,16 +30,6 @@ function deviceDescription(device: ReplacementDevice): string {
   return `Подключён ${formatDateTime(device.joinedAt)} · ${state}`;
 }
 
-function serverAddress(raw: string, transport: DeviceTransport) {
-  try {
-    const url = new URL(raw.trim());
-    const protocol = transport === 'http' ? 'http:' : 'https:';
-    if (url.protocol === protocol && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash)
-      return url.origin;
-  } catch { /* Сохраняем исходное поле для исправления. */ }
-  return null;
-}
-
 export function DeviceReplacement({ employee, onClose }: { employee: Employee; onClose: () => void }) {
   const devices = useQuery({
     queryKey: ['work', 'device-replacement', employee.employeeId],
@@ -57,9 +47,9 @@ export function DeviceReplacement({ employee, onClose }: { employee: Employee; o
   const [successor, setSuccessor] = useState<string>();
   const [copied, setCopied] = useState(false);
   const selected = devices.data?.find(item => item.deviceId === deviceId);
-  const address = serverAddress(origin, transport);
-  const link = invitation && replacementInvitationLink(invitation);
-  const validPin = transport !== 'https-pinned' || /^sha256\/[A-Za-z0-9+/]{43}=$/.test(fingerprint.trim());
+  const address = deviceServerAddress(origin, transport);
+  const link = invitation && deviceInvitationLink(invitation);
+  const validPin = transport !== 'https-pinned' || isDeviceKeyFingerprint(fingerprint.trim());
   const locked = pending || devices.isFetching;
 
   const resetConfirmation = () => { setAttempt(undefined); setFailure(undefined); };

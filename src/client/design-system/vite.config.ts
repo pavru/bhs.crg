@@ -84,6 +84,7 @@ export default defineConfig({
       mob08: resolve(root, 'mob08.html'),
       mob09: resolve(root, 'mob09.html'),
       mob081: resolve(root, 'mob081.html'),
+      mob10: resolve(root, 'mob10.html'),
     } },
   },
 });

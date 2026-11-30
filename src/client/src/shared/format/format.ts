@@ -343,6 +343,10 @@ export function formatDateTime(value: DateLike): string {
   return render(value, 'minute', MINUTE);
 }
 
+export function formatDateTimeSeconds(value: DateLike): string {
+  return render(value, 'second', { ...MINUTE, second: '2-digit' });
+}
+
 /** День и время без года — для ленты недавнего: «05.10, 14:32». */
 export function formatDayTime(value: DateLike, timeZone?: string): string {
   return timeZone ? render(value, `daytime:${timeZone}`, { ...DAY_TIME, timeZone }) : render(value, 'daytime', DAY_TIME);

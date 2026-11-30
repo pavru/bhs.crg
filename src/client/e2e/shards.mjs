@@ -41,6 +41,8 @@ export const SUITE_SECONDS = {
   'planning-estimates': 10,
   'plan-offers': 14,
   'plan-schedule': 15,
+  // Plan-29: замер готового клиента на отдельном стенде до первого прогона CI.
+  plan: 8,
   // Назначения (work-12) — замер на своём стенде, до первого прогона CI.
   'work-assignments': 12,
   'work-review': 12,

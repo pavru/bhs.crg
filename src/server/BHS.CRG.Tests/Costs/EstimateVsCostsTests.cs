@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -195,7 +196,8 @@ public class EstimateVsCostsTests(EstimateVsCostsHost host) : IClassFixture<Esti
     {
         var site = await EstimateSeed.SiteAsync(host);
         var material = (await EstimateSeed.ClassifierAsync(host)).Nomenclature;
-        await PlanAsync(site, material, 12345.67m, ResourceTaxBasis.ExcludingVat);
+        const decimal marker = PlanMoneyViolationTests.EstimateCost;
+        await PlanAsync(site, material, marker, ResourceTaxBasis.ExcludingVat);
         await InvoiceAsync(site, material, 120m, null, paid: false);
         using var accountant = await GrantedSignIn.WithPermissionsAsync(host, CostsModule.ReportRead);
         var choices = await accountant.GetFromJsonAsync<JsonElement>(Path + "/constructions");
@@ -206,6 +208,7 @@ public class EstimateVsCostsTests(EstimateVsCostsHost host) : IClassFixture<Esti
         var row = Assert.Single(report.GetProperty("rows").EnumerateArray());
         Assert.False(row.GetProperty("estimate").TryGetProperty("amount", out _));
         Assert.False(row.TryGetProperty("difference", out _));
+        Assert.DoesNotContain(marker.ToString(CultureInfo.InvariantCulture), report.GetRawText());
         using var denied = await GrantedSignIn.WithPermissionsAsync(host, "costs.invoice.read");
         Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync($"{Path}?site={site.Construction}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync($"{Path}/export?site={site.Construction}")).StatusCode);
@@ -214,12 +217,17 @@ public class EstimateVsCostsTests(EstimateVsCostsHost host) : IClassFixture<Esti
         var cells = Cells(book);
         Assert.DoesNotContain(cells, text => text.StartsWith("Смета без НДС"));
         Assert.DoesNotContain(cells, text => text.StartsWith("Отклонение"));
-        Assert.DoesNotContain("12345.67", cells);
+        Assert.DoesNotContain(marker.ToString(CultureInfo.InvariantCulture), cells);
         Assert.Contains(cells, text => text.Contains("НДС неизвестен"));
         using var manager = await ReaderAsync();
+        var permitted = await GetAsync(manager, site.Construction);
+        Assert.Equal(marker, Assert.Single(permitted.GetProperty("rows").EnumerateArray())
+            .GetProperty("estimate").GetProperty("amount").GetDecimal());
         using var shown = await XlsxAsync(manager, site.Construction);
         Assert.Contains("Смета без НДС, RUB", Cells(shown));
         Assert.Contains("Отклонение, RUB", Cells(shown));
+        Assert.Contains(shown.GetSheetAt(0).SelectMany(item => item.Cells),
+            cell => cell.CellType == NPOI.SS.UserModel.CellType.Numeric && cell.NumericCellValue == (double)marker);
         Assert.Contains(shown.GetSheetAt(0).GetRow(shown.GetSheetAt(0).LastRowNum).Cells,
             cell => cell.CellType == NPOI.SS.UserModel.CellType.Blank);
     }
