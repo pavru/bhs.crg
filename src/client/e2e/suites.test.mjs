@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SUITE_SECONDS, ciShardCount, splitIntoShards } from './shards.mjs';
+import { PLAN_SEATS } from './seed-plan.mjs';
 
 /**
  * Каждый живой прогон обязан гоняться в CI (issue #975).
@@ -115,6 +116,7 @@ describe('состав живых прогонов в CI', () => {
 
     // Набор обвязки ходит к собственной подделке сервера, и его входы в предел не идут.
     const perSuite = inCi.filter(name => name !== 'harness' && suites.includes(name)).map(name => {
+      if (name === 'plan') return [name, PLAN_SEATS.length];
       const calls = readFileSync(path.join(here, `${name}-smoke.mjs`), 'utf8').split('\n')
         .filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line))
         .reduce((sum, line) => sum + (line.match(/\b(?:login|submitLogin)\(/g) ?? []).length, 0);
