@@ -7,6 +7,11 @@
     "status": 200,
     "response": { "organizationName": "BHS.CRG", "logoUrl": null, "protocolVersions": [1], "minimumSenderVersionCode": 1 }
   },
+  "replacementExample": {
+    "joinOperation": "join",
+    "previousDeviceRefreshAfterJoin": { "status": 403, "response": { "reason": "device-revoked" } },
+    "repeatJoin": { "status": 403, "response": { "reason": "invitation-invalid" } }
+  },
   "operations": {
     "info": {
       "request": { "method": "GET", "path": "/api/field/info" },

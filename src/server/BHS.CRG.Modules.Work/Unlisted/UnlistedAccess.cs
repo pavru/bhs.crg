@@ -1,22 +1,28 @@
 using BHS.CRG.Modules.Access;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Data;
+using BHS.CRG.Modules.Work.Devices;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Modules.Work.Unlisted;
 
 internal sealed class UnlistedAccess(WorkDbContext db, IModuleEmployees employees, IModuleConstructions constructions)
 {
-    internal IQueryable<UnlistedReport> Own(Guid employeeId, Guid deviceId) => db.Set<UnlistedReport>()
-        .Where(r => r.EmployeeId == employeeId && r.DeviceId == deviceId);
+    internal IQueryable<UnlistedReport> Own(FieldDeviceAccess access) => db.Set<UnlistedReport>()
+        .Where(r => r.EmployeeId == access.EmployeeId &&
+            (r.ScopeInstanceId == access.InstanceId && r.ReportScopeId == access.ReportScopeId
+            // В старой копии область может отсутствовать. Проверяем устройство-источник в этом экземпляре.
+            || r.ReportScopeId == null && r.ScopeInstanceId == null && r.DeviceId == access.ReportScopeId
+                && db.DeviceSessions.Any(s => s.Id == r.DeviceId && s.EmployeeId == access.EmployeeId
+                    && s.InstanceId == access.InstanceId)));
 
     // При заведении глобальный ключ можно проверить только на занятость. Чужое тело остаётся за охватом.
     internal static Task<bool> IdTakenAsync(WorkDbContext db, Guid id, CancellationToken ct) =>
         db.Set<UnlistedReport>().AnyAsync(r => r.Id == id, ct);
 
-    internal Task<string?> AppliedOperationAsync(Guid employeeId, Guid deviceId, Guid id, Guid changeId, CancellationToken ct) =>
+    internal Task<string?> AppliedOperationAsync(FieldDeviceAccess access, Guid id, Guid changeId, CancellationToken ct) =>
         db.Set<UnlistedReportChange>().AsNoTracking()
-            .Where(c => c.ReportId == id && c.ChangeId == changeId && Own(employeeId, deviceId).Any(r => r.Id == c.ReportId))
+            .Where(c => c.ReportId == id && c.ChangeId == changeId && Own(access).Any(r => r.Id == c.ReportId))
             .Select(c => c.Operation).SingleOrDefaultAsync(ct);
 
     internal async Task<IQueryable<UnlistedReport>> OfficeAsync(ModuleReader reader, CancellationToken ct, bool includeBound = false)

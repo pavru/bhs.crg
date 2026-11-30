@@ -65,3 +65,15 @@ public sealed class ModuleActivityLogPort(IActivityLog log, IDeferredActivityLog
         return catalog.Find(action.Code)!;
     }
 }
+
+public sealed class ModuleActivityHistoryPort(IActivityHistory history, ActivityActionCatalog catalog) : IModuleActivityHistory
+{
+    public async Task<ModuleActivityPreviousValue?> PreviousValueAsync(ModuleActivityAction action, string targetId,
+        string after, DateTimeOffset since, CancellationToken ct)
+    {
+        var declared = catalog.Declares(action.Code) ? catalog.Find(action.Code)! :
+            throw new InvalidOperationException($"Действие «{action.Code}» не объявлено.");
+        var match = await history.PreviousValueAsync(declared, targetId, after, since, ct);
+        return match is null ? null : new ModuleActivityPreviousValue(match.Value);
+    }
+}

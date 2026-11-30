@@ -232,6 +232,7 @@ internal static class WorkerRegistration
     // журнал» назван в IActivityLog и в порту модуля.
     builder.Services.AddScoped<IActivityLog, BHS.CRG.Infrastructure.Activity.ActivityLog>();
     builder.Services.AddScoped<IDeferredActivityLog, BHS.CRG.Infrastructure.Activity.ActivityLog>();
+    builder.Services.AddScoped<IActivityHistory, BHS.CRG.Infrastructure.Activity.ActivityLog>();
 
     // Закрытие учётного периода — служба ЯДРА (ТЗ CORE-35): регистрируется здесь, а не с портами
     // модулей, потому что обязана работать и при пустом Modules__Enabled. Часы ей регистрирует
