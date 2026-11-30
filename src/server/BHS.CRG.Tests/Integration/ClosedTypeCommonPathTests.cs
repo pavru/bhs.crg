@@ -61,6 +61,9 @@ public class ClosedTypeCommonPathTests(IntegrationTestFixture fixture) : IAsyncL
         ["POST /api/common-data/{id:guid}/purge"] = new(null, null,
             "принудительное удаление (issue #1187) — то же тело, что у обычного: строку закрытого " +
             "типа убрать можно. В общем проходе не зовётся: без тела с числом ссылок адрес отвечает 400"),
+        ["POST /api/common-data/{id:guid}/plan-items/purge"] = new(null, null,
+            "Plan-30 удаляет позиции перечня ядра. Исходная запись читается, её данные не меняются. " +
+            "Адрес с телом подтверждения проверяет WorkPlanItemPurgeTests"),
         ["POST /api/common-data/purge-batch"] = new(null, null,
             "пакетная очистка (issue #1245) — те же отказы, что у одиночного удаления: строку " +
             "закрытого типа убрать можно. В общем проходе не зовётся: без списка записей отвечает 400"),

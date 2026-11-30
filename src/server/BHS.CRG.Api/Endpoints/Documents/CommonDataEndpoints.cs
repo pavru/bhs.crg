@@ -179,6 +179,7 @@ public static class CommonDataEndpoints
         });
 
         RecordBatchPurgeEndpoints.Map(purge);
+        WorkPlanItemPurgeEndpoints.Map(purge);
 
         // Архив — отдельными адресами, а не полем правки (issue #1185): форма, не знающая признака,
         // сняла бы его обычным сохранением. Право то же, что у правки: архив слабее удаления, и

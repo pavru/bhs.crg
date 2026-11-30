@@ -3,6 +3,7 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using Mediator;
@@ -138,7 +139,8 @@ public partial class CommonDataHandlers(
 
     public async ValueTask<Unit> Handle(DeleteCommonDataEntryCommand cmd, CancellationToken ct)
     {
-        await DeleteAsync(cmd.Id, found => { found.EnsureNone("запись", forcedExit: true); return null; }, ct);
+        await DeleteAsync(cmd.Id, found => { found.EnsureNone("запись", forcedExit: true); return null; }, ct,
+            offerPlanItemPurge: true);
         return Unit.Value;
     }
     public async ValueTask<PurgedRecord> Handle(PurgeHeldRecordCommand cmd, CancellationToken ct)
@@ -168,10 +170,10 @@ public partial class CommonDataHandlers(
     /// отказ ядра, дописанный сюда позже, встаёт на оба пути сам, и обойти его нечем.
     /// </summary>
     private async Task<(DomainObject Entry, DormantRelease? Release)> DeleteAsync(
-        Guid id, Func<RecordHoldings, DormantRelease?> moduleGate, CancellationToken ct)
+        Guid id, Func<RecordHoldings, DormantRelease?> moduleGate, CancellationToken ct, bool offerPlanItemPurge = false)
     {
         var entry = await repo.GetByIdAsync(id, ct) ?? throw new NotFoundException();
-        await EnsureCoreFreeAsync(id, ct);
+        await EnsureCoreFreeAsync(id, ct, offerPlanItemPurge);
         // issue #1094: и данные модулей. Индекс ссылок ядра видит только таблицы ядра — позиция
         // номенклатуры, стоящая в строке счёта, для него свободна (issue #1168).
         // ⚠️ ПОСЛЕДНИМ из отказов: по нему адрес предлагает принудительное удаление, а предлагать
@@ -186,7 +188,7 @@ public partial class CommonDataHandlers(
     /// Отказы ЯДРА на удаление записи — одно тело на все пути: обычный, принудительный и пакетный
     /// (issue #1245). Отказ, дописанный сюда, встаёт на каждый из них сам.
     /// </summary>
-    private async Task EnsureCoreFreeAsync(Guid id, CancellationToken ct)
+    private async Task EnsureCoreFreeAsync(Guid id, CancellationToken ct, bool offerPlanItemPurge = false)
     {
         // Запрета «тип закрыт для общего адреса» здесь НЕТ нарочно (issue #1215): строка такого
         // типа в общей таблице — мусор, и удаление — способ его убрать. См. TypeStorageRules.
@@ -199,14 +201,20 @@ public partial class CommonDataHandlers(
         // измерения позиции (ТЗ CORE-10). Её удаление запрещает внешний ключ, и без этой проверки
         // человек получил бы внутреннюю ошибку сервера вместо отказа: отказ, переодетый в поломку,
         // читается как «система сломалась», а не «так нельзя».
-        var inPlan = (await planRepo.FindAsync(p => p.WorkTypeId == id || p.UnitId == id, ct)).Count;
-        if (inPlan > 0)
-            throw new ConflictException(
-                $"Нельзя удалить запись — на неё ссылается перечень работ, позиций: {inPlan}. " +
-                "Позиция перечня — это вид работы, стройка, раздел и единица измерения; без этой " +
-                "записи она перестала бы что-либо означать, а план, факт и акты модулей ссылаются " +
-                "на неё. Убрать позицию перечня из интерфейса пока нельзя — её заводит и убирает " +
-                "код, — поэтому сообщите о находке: запись останется на месте до тех пор.");
+        var inPlan = await WorkPlanItemPurge.FindAsync(planRepo, id, ct);
+        if (inPlan.Count > 0)
+        {
+            var why = $"Нельзя удалить запись — на неё ссылается перечень работ, позиций: {inPlan.Count}.";
+            if (!offerPlanItemPurge) throw new ConflictException(why);
+            WorkPlanItemPurgeImpact impact;
+            try { impact = await WorkPlanItemPurge.InspectAsync(inPlan, holders, ct); }
+            catch (ConflictException ex)
+            {
+                var reason = Refusals.TextOr(ex, "Удаление позиций перечня отменено.");
+                throw new WorkPlanItemPurgeConflict($"{why} {reason}", null);
+            }
+            throw new WorkPlanItemPurgeConflict(why, impact);
+        }
 
         // issue #71/#269: запись, на которую ссылаются другие объекты (базовый экземпляр "_baseRef"
         // или "$ref" в значениях полей), — тот же guard, что и для документа: иначе висячая ссылка.
