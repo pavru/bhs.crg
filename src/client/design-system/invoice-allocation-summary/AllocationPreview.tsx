@@ -1,13 +1,10 @@
 import { useId, useState } from 'react';
 import { Card } from '@/shared/ui/Card';
 import { Icon } from '@/shared/ui/Icon';
-import { CheckCircle, KeyboardArrowDown, KeyboardArrowUp } from '@/shared/ui/icons';
+import { StatusText } from '@/shared/ui/StatusText';
+import { KeyboardArrowDown, KeyboardArrowUp } from '@/shared/ui/icons';
 import { InvoicePart } from '@/features/costs/InvoicePart';
 import { scenarios, type ScenarioKey, type Variant } from './scenarios';
-
-function Status({ children }: { children: string }) {
-  return <span className="allocation-status"><Icon icon={CheckCircle} size={18} filled aria-hidden />{children}</span>;
-}
 
 function TargetGroup({ label, names, asList }: { label: string; names: string[]; asList: boolean }) {
   if (!names.length) return null;
@@ -75,7 +72,8 @@ export function InvoicePreview({ variant, scenario, compact = false }: {
     <header className="allocation-invoice-heading">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <strong className="text-title-medium">Счёт №104</strong>
-        <Status>Разобран</Status><Status>Оплачен</Status>
+        <StatusText tone="success">Разобран</StatusText>
+        <StatusText tone="success">Оплачен</StatusText>
       </div>
       <p className="text-body-medium text-on-surface-variant">Электрокомплект · 19.11.2026 · 16&nbsp;129,80 ₽</p>
     </header>

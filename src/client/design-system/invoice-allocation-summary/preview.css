@@ -74,13 +74,6 @@
   background: var(--md-sys-color-surface);
 }
 
-.allocation-status {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  color: var(--md-ext-color-success);
-}
-
 .allocation-form { display: grid; gap: 12px; padding: 12px; }
 .allocation-part { container: allocation-part / inline-size; }
 
