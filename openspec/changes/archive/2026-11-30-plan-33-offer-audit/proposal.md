@@ -4,7 +4,7 @@
 
 Общий журнал должен сохранять факт работы с КП, а денежные детали должны оставаться в защищённых
 данных Plan. Это предпосылка для проверки места хранения по [PLAN-Q8] и [STG-6] в
-[Plan-29](../plan-29-roles-e2e-violation/specs/plan/spec.md).
+[Plan-29](https://github.com/pavru/bhs.crg/blob/93ace77147da3cdcc6356af58c0dcab3ebecb961/openspec/changes/plan-29-roles-e2e-violation/specs/plan/spec.md).
 
 ## What Changes
 
