@@ -6,16 +6,17 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Modules.Work.Unlisted;
 
-internal sealed class FieldReportFeed(WorkDbContext db, ReportReads reads, ReportViews views, UnlistedDelivery delivery)
+internal sealed class FieldReportFeed(WorkDbContext db, ReportReads reads, ReportViews views, UnlistedAccess access)
 {
     internal async Task<object> ListAsync(ReportViewer viewer, long since, int take, CancellationToken ct)
     {
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         await viewer.FieldDelivery!.CheckReadAsync(ct);
         var regular = await reads.SinceAsync(viewer, since, take, ct);
-        var unlisted = await delivery.Own(viewer).AsNoTracking().Where(r => r.Seq > since)
-            .OrderBy(r => r.Seq).Take(take + 1)
-            .Select(r => new { Report = r, Version = EF.Property<uint>(r, WorkDbContext.RowVersion) }).ToListAsync(ct);
+        var device = viewer.FieldDelivery.Access;
+        var unlisted = await access.FeedAsync(device, since, take + 1, ct);
+        var sourceIds = unlisted.Where(row => row.Report.BoundReportId is null).Select(row => row.Report.Id).ToArray();
+        var storedByReport = await access.FeedPhotosAsync(device, sourceIds, ct);
         var boundIds = unlisted.Select(r => r.Report.BoundReportId).OfType<Guid>().Distinct().ToArray();
         var versions = boundIds.Length == 0 ? [] : await reads.VersionsOfAsync(viewer, boundIds, ct);
 
@@ -25,7 +26,8 @@ internal sealed class FieldReportFeed(WorkDbContext db, ReportReads reads, Repor
             .Concat(unlisted.Select(r =>
             {
                 var v = UnlistedDelivery.Version(r.Version);
-                if (r.Report.BoundReportId is not { } target) return new Entry(r.Report.Seq, Body: UnlistedPayload.Body(r.Report, v));
+                if (r.Report.BoundReportId is not { } target)
+                    return new Entry(r.Cursor, Body: UnlistedPayload.Body(r.Report, v, stored: storedByReport[r.Report.Id].ToHashSet()));
                 return versions.TryGetValue(target, out var current)
                     ? new Entry(r.Report.Seq, Body: UnlistedPayload.BoundBody(r.Report, v, UnlistedDelivery.Version(current), fromFeed: true))
                     : new Entry(r.Report.Seq, Gone: new ReportGone(r.Report.Id, r.Report.Seq));

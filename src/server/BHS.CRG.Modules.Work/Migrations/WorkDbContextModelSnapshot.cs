@@ -172,6 +172,14 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("declared_in_closing_id");
 
+                    b.Property<Guid?>("FieldInstanceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("field_instance_id");
+
+                    b.Property<Guid?>("FieldReportScopeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("field_report_scope_id");
+
                     b.Property<double?>("GeoAlt")
                         .HasColumnType("double precision")
                         .HasColumnName("geo_alt");
@@ -940,6 +948,71 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.ToTable("device_sessions", "work");
                 });
 
+            modelBuilder.Entity("BHS.CRG.Modules.Work.Unlisted.UnlistedPhotoFile", b =>
+                {
+                    b.Property<Guid>("ReportId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("report_id");
+
+                    b.Property<Guid>("LineId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("line_id");
+
+                    b.Property<Guid>("PhotoId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("photo_id");
+
+                    b.Property<string>("BlobPath")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("blob_path");
+
+                    b.Property<double?>("GeoAlt")
+                        .HasColumnType("double precision")
+                        .HasColumnName("geo_alt");
+
+                    b.Property<double?>("GeoLat")
+                        .HasColumnType("double precision")
+                        .HasColumnName("geo_lat");
+
+                    b.Property<double?>("GeoLon")
+                        .HasColumnType("double precision")
+                        .HasColumnName("geo_lon");
+
+                    b.Property<int>("Height")
+                        .HasColumnType("integer")
+                        .HasColumnName("height");
+
+                    b.Property<string>("PreviewBlobPath")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("preview_blob_path");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size");
+
+                    b.Property<DateTimeOffset>("StoredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("stored_at");
+
+                    b.Property<long>("StoredSeq")
+                        .HasColumnType("bigint")
+                        .HasColumnName("stored_seq");
+
+                    b.Property<DateTimeOffset?>("TakenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("taken_at");
+
+                    b.Property<int>("Width")
+                        .HasColumnType("integer")
+                        .HasColumnName("width");
+
+                    b.HasKey("ReportId", "LineId", "PhotoId");
+
+                    b.ToTable("unlisted_photo_files", "work");
+                });
+
             modelBuilder.Entity("BHS.CRG.Modules.Work.Unlisted.UnlistedReport", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1164,6 +1237,15 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .WithOne()
                         .HasForeignKey("BHS.CRG.Modules.Work.Devices.DeviceSession", "InvitationId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BHS.CRG.Modules.Work.Unlisted.UnlistedPhotoFile", b =>
+                {
+                    b.HasOne("BHS.CRG.Modules.Work.Unlisted.UnlistedReport", null)
+                        .WithMany()
+                        .HasForeignKey("ReportId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

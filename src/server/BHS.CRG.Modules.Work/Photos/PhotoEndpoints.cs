@@ -40,7 +40,7 @@ public static class PhotoEndpoints
         endpoints.MapGet(LimitsPath, LimitsAsync).WithTags("Отчёты").RequireAuthorization(write);
     }
 
-    private static async Task<IResult> LimitsAsync(IModuleSettings settings, CancellationToken ct)
+    internal static async Task<IResult> LimitsAsync(IModuleSettings settings, CancellationToken ct)
     {
         var count = await LinePhotos.PerLineAsync(settings, ct);
         var megabytes = await settings.GetAsync(WorkSettings.PhotoMaxMegabytes, ct);

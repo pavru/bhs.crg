@@ -9,6 +9,10 @@
     <application android:allowBackup="false" android:label="BHS.CRG"
         android:networkSecurityConfig="@xml/field_network_security"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.photos" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/field_photo_paths" />
+        </provider>
         <activity android:name=".entry.EntryActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

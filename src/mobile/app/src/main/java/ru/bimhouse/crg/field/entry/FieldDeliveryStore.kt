@@ -77,12 +77,12 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
     suspend fun state(id: String) = dao.state(id) ?: FieldDeliveryState(id)
     suspend fun cache(id: String) = FieldSyncStore(db).fieldReport(id)
     suspend fun save(state: FieldDeliveryState) = dao.save(state)
+    suspend fun removedPhotos(reportId: String): Map<String, List<QueuedPhoto>> = db.photoDao().all()
+        .filter { it.reportId == reportId && it.state == "removed" }.groupBy { it.lineId }
 
     suspend fun snapshot(observedAt: String, contactAt: String?, reason: String?): FieldExchangeState = db.withTransaction {
         val pending = offline.pending().groupBy { it.reportId }
-        val photos = offline.reports().filter { it.id !in pending }.sumOf { report ->
-            offline.lines(report.id).sumOf { line -> line.value.photos.count { it.state == "pending" } }
-        }
+        val photos = db.photoDao().all().count(QueuedPhoto::awaitingUpload)
         FieldExchangeState(
             observedAt = observedAt, lastContactAt = contactAt, connectionReason = reason, reportCount = pending.size,
             photoCount = photos, oldestDate = pending.values.minOfOrNull { it.last().snapshot().report.date },
@@ -100,6 +100,13 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
             val remoteId = requireNotNull(binding?.fieldText("reportId") ?: reply.fieldText("id"))
             val version = requireNotNull(binding?.fieldText("version") ?: reply.fieldText("version"))
             if (binding == null) db.syncDao().saveFieldReports(listOf(CachedFieldReport(remoteId, reply.toString())))
+            val photoMap = binding ?: state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+            for (photo in db.photoDao().unconfirmed(state.reportId)) {
+                val line = photoMap?.target("lines", photo.lineId) ?: photo.lineId
+                val id = photoMap?.target("photos", photo.id) ?: photo.id
+                if (reply.declaresPhoto(line, id) || (binding?.target("lines", photo.lineId) != null &&
+                    binding.target("photos", photo.id) != null)) db.photoDao().announce(photo.id)
+            }
             dao.save(state.copy(
                 remoteId = remoteId,
                 version = version,

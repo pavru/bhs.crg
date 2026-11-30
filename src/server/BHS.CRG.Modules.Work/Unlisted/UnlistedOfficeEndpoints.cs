@@ -4,6 +4,7 @@ using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Access;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
+using BHS.CRG.Modules.Work.Photos;
 using BHS.CRG.Modules.Work.Review;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -22,6 +23,8 @@ internal static class UnlistedOfficeEndpoints
             .RequireAuthorization(AppPolicies.AnyPermission(WorkModule.ReportReview, WorkModule.UnlistedRead));
         group.MapGet("", ListAsync);
         group.MapGet("/{id:guid}", GetAsync);
+        group.MapGet("/{id:guid}/photos/{photoId:guid}", OriginalAsync);
+        group.MapGet("/{id:guid}/photos/{photoId:guid}/preview", PhotoPreviewAsync);
         group.MapGet("/{id:guid}/preview", PreviewAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.ReportReview));
         group.MapPost("/{id:guid}/bind", BindAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.ReportReview));
     }
@@ -74,12 +77,25 @@ internal static class UnlistedOfficeEndpoints
             return Results.Ok(new
             {
                 Header = Header(report, db.VersionOf(report), person?.FullName),
-                Report = UnlistedPayload.Body(report, db.VersionOf(report)),
+                Report = UnlistedPayload.Body(report, db.VersionOf(report), stored: await access.StoredPhotosAsync(report, ct)),
                 Targets = sites.Select(site => new { site.Id, site.Name, site.Sections, site.TimeZoneId }),
                 Labels = await UnlistedLabels.ReadAsync(UnlistedPayload.Lines(report).Select(l => (l.Values.WorkTypeId, l.Values.UnitId,
                     l.Values.Materials.Select(m => m.NomenclatureId).OfType<Guid>())), workTypes, units, catalog, ct),
             });
         });
+
+    private static Task<IResult> OriginalAsync(Guid id, Guid photoId, HttpContext http, IModuleReaders readers,
+        UnlistedAccess access, LinePhotos photos, CancellationToken ct) => OpenPhotoAsync(id, photoId, false, http, readers, access, photos, ct);
+
+    private static Task<IResult> PhotoPreviewAsync(Guid id, Guid photoId, HttpContext http, IModuleReaders readers,
+        UnlistedAccess access, LinePhotos photos, CancellationToken ct) => OpenPhotoAsync(id, photoId, true, http, readers, access, photos, ct);
+
+    private static Task<IResult> OpenPhotoAsync(Guid id, Guid photoId, bool preview, HttpContext http, IModuleReaders readers,
+        UnlistedAccess access, LinePhotos photos, CancellationToken ct) => ReportRefusals.RunAsync(async () =>
+    {
+        var path = await access.OfficePhotoPathAsync(await readers.ForRequestAsync(ct), id, photoId, preview, ct);
+        return await photos.OpenPathAsync(path, http, ct);
+    });
 
     private static object Header(UnlistedReport report, string version, string? employeeName) => new
     {

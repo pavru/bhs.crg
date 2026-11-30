@@ -37,9 +37,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun FieldConnectionPage(model: EntryModel, profile: FieldSession, online: Boolean, connected: Boolean) {
     val pending = model.reports.filter { it.report.id in model.pendingIds }
-    val photoCount = model.reports.filterNot { it.report.id in model.pendingIds }.sumOf { report ->
-        report.lines.sumOf { it.photos.count { photo -> photo.state == "pending" } }
-    }
+    val photoCount = model.photoQueue.count(QueuedPhoto::awaitingUpload)
     val exchange = model.exchange
     val reason = if (exchange?.connectionReason == "server-identity") "server-identity"
         else if (!online && pending.isNotEmpty()) "offline" else exchange?.connectionReason

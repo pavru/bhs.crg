@@ -3,6 +3,8 @@ using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Work.Closing;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
+using BHS.CRG.Modules.Work.Photos;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Submission;
 using BHS.CRG.Modules.Work.Unlisted;
 using Microsoft.AspNetCore.Builder;
@@ -26,7 +28,20 @@ internal static class FieldReportEndpoints
         group.MapPost("", CreateAsync);
         group.MapPut("/{id:guid}", ChangeAsync);
         group.MapPost("/{id:guid}/submit", SubmitAsync);
+        group.MapPut("/{id:guid}/lines/{lineId:guid}/photos/{photoId:guid}", ReceivePhotoAsync);
+        group.MapGet("/photo-limits", PhotoLimitsAsync);
     }
+
+    private static Task<IResult> ReceivePhotoAsync(Guid id, Guid lineId, Guid photoId, HttpContext context,
+        DeviceSessions sessions, FieldPhotos photos, CancellationToken ct) => RunAsync(() =>
+        photos.ReceiveAsync(Viewer(context, sessions, writing: true), id, lineId, photoId, context.Request.Body, ct));
+
+    private static Task<IResult> PhotoLimitsAsync(HttpContext context, DeviceSessions sessions, IModuleSettings settings,
+        CancellationToken ct) => RunAsync(async () =>
+    {
+        await Viewer(context, sessions, writing: false).FieldDelivery!.CheckReadAsync(ct);
+        return await PhotoEndpoints.LimitsAsync(settings, ct);
+    });
 
     private static Task<IResult> ListAsync(long? since, int? limit, HttpContext context,
         DeviceSessions sessions, FieldReportFeed feed, CancellationToken ct) => RunAsync(async () =>
@@ -121,6 +136,7 @@ internal static class FieldReportEndpoints
         }
         catch (ReportVersionConflictException) { return Refusal(409, "version-conflict"); }
         catch (NotFoundException) { return Refusal(404, "report-not-found"); }
+        catch (PhotoCountException e) { return Results.BadRequest(new { reason = "invalid-request", error = e.Message }); }
         catch (InvalidRequestException) { return Refusal(400, "invalid-request"); }
         catch (ReportStatusException e)
         {

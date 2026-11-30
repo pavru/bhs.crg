@@ -7,6 +7,7 @@ internal static class UnlistedModel
 {
     internal static void Configure(ModelBuilder builder)
     {
+        UnlistedPhotoFile.Configure(builder);
         var report = builder.Entity<UnlistedReport>();
         report.ToTable("unlisted_reports");
         report.HasKey(r => r.Id);

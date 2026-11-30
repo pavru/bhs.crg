@@ -219,6 +219,22 @@ export const liveMockups = [
     reference: 'openspec/changes/mob-05-unlisted-site/design.md · Макеты привязки',
   },
   {
+    id: 'mob-09-photo-outbox',
+    title: 'Фото к отчёту · MOB-09',
+    kind: 'design',
+    entry: 'mob09.html',
+    pages: [
+      { path: 'a', title: 'А · Снимки в строке' },
+      { path: 'b', title: 'Б · Фото отдельным шагом' },
+      { path: 'c', title: 'В · Карточки на экране связи' },
+      { path: 'office-a', title: 'Офис А · Превью в строке' },
+      { path: 'office-b', title: 'Офис Б · Фото по кнопке в строке' },
+      { path: 'office-c', title: 'Офис В · Фото в отдельном разделе карточки' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/mob-09-photo-outbox/design.md',
+  },
+  {
     id: 'mob-08-background-sync',
     title: 'Связь и отправка отчётов · MOB-08',
     kind: 'design',

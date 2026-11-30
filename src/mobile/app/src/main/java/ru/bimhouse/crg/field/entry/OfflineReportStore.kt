@@ -29,6 +29,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
 
     internal fun exchangeChanges(): Flow<Set<String>> = db.invalidationTracker.createFlow(
         "field_exchange", "field_delivery", "reference_sync", "report_feed", "report_outbox",
+        "field_photo_queue", "field_photo_limits",
     )
 
     internal suspend fun receivedDirectory(session: FieldSession, now: Instant): FieldSession =
@@ -37,6 +38,10 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
     internal suspend fun exchangeState() = FieldDeliveryStore(db).exchange()
 
     internal suspend fun deliveryStates() = FieldDeliveryStore(db).states()
+
+    internal suspend fun photoLimits() = db.photoDao().limits()
+
+    internal suspend fun photoQueue() = db.photoDao().all()
 
     internal suspend fun remoteReport(id: String) = FieldSyncStore(db).fieldReport(id)
 
@@ -120,6 +125,10 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         }
 
     suspend fun edit(id: UUID, revision: Long, input: ReportInput, action: LocalAction): LocalReport =
+        editWithPhotos(id, revision, input, action)
+
+    internal suspend fun editWithPhotos(id: UUID, revision: Long, input: ReportInput, action: LocalAction,
+        added: QueuedPhoto? = null, removed: String? = null): LocalReport =
         change(id, action, ReportAction.EDIT) { key ->
             val current = requireRevision(key, revision)
             check(current.status != ReportStatus.ACCEPTED) { "Принятый отчёт закрыт для правки." }
@@ -149,6 +158,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
             )
             dao.update(report)
             replaceLines(key, input.lines)
+            if (added != null) db.photoDao().add(added)
+            if (removed != null) db.photoDao().remove(removed)
             LocalReport(report, input.lines)
         }
 

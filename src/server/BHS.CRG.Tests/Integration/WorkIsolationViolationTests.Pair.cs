@@ -35,6 +35,8 @@ public sealed partial class WorkIsolationViolationTests
         Assert.Empty(regularSeed.Sources.Select(source => source.SourceId).Intersect(controlSeed.Sources.Select(source => source.SourceId)));
         Assert.Equal(regularSeed.Photo.Original, controlSeed.Photo.Original);
         Assert.Equal(regularSeed.Photo.Preview, controlSeed.Photo.Preview);
+        Assert.Equal(regularSeed.UnlistedPhoto.Original, controlSeed.UnlistedPhoto.Original);
+        Assert.Equal(regularSeed.UnlistedPhoto.Preview, controlSeed.UnlistedPhoto.Preview);
 
         await regular.CheckPrimaryBoundaryAsync(regularSeed);
         await regular.CheckIsolationAsync(regularSeed, expanded: false);
@@ -47,7 +49,7 @@ internal sealed partial class WorkIsolationScenario
     internal sealed record PublishedSource(string Table, string Key, Guid FileId, Guid SourceId);
 
     internal sealed record SeedCheck(Guid ReportA, Guid ReportB, IsolationReaders Readers, PublishedSource[] Sources,
-        (byte[] Original, byte[] Preview) Photo) : IDisposable
+        (byte[] Original, byte[] Preview) Photo, (byte[] Original, byte[] Preview) UnlistedPhoto) : IDisposable
     {
         public void Dispose() => Readers.Dispose();
     }
@@ -66,7 +68,7 @@ internal sealed partial class WorkIsolationScenario
                     "totalRows", canReadReport: true);
                 Assert.Equal(2, mcp.GetProperty("totalRows").GetInt32());
             }
-            return new(reportA, reportB, readers, sources, await ReadStoredPhotoAsync());
+            return new(reportA, reportB, readers, sources, await ReadStoredPhotoAsync(), await ReadUnlistedPhotoAsync());
         }
         catch
         {
@@ -109,7 +111,7 @@ internal sealed partial class WorkIsolationScenario
         {
             var readers = seed.Readers;
             var catalog = new ProbeCatalog();
-            var work = RegisterWorkRoutes(catalog, readers, seed.Photo, expanded);
+            var work = RegisterWorkRoutes(catalog, readers, seed.Photo, seed.UnlistedPhoto, expanded);
             var snapshots = SnapshotReaders(readers.Installer, readers.Unassigned, readers.Executive, expanded);
             RegisterTableProbes(catalog, snapshots);
             RegisterDataSetProbes(catalog, snapshots, seed.Sources);

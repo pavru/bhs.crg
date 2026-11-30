@@ -5,6 +5,8 @@ using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
+using BHS.CRG.Modules.Work.Unlisted;
+using BHS.CRG.Tests.Generation;
 using BHS.CRG.Tests.Work;
 using System.Net;
 using System.Net.Http.Json;
@@ -41,6 +43,7 @@ internal sealed partial class WorkIsolationScenario
         ["ReportJournalEntry"] = ["changes"],
         ["ReportVersion"] = ["content"],
         ["UnlistedReport"] = ["site_name", "note", "lines"],
+        ["UnlistedPhotoFile"] = [], // Координаты и ссылки на файлы проверяются отдельно по сохранённой записи.
     };
 
     internal async Task CheckStorageAsync()
@@ -74,6 +77,10 @@ internal sealed partial class WorkIsolationScenario
         var entities = work.Model.GetEntityTypes().ToDictionary(type => type.ClrType.Name);
         AssertInventory(entities.Keys);
         Assert.Equal(WorkDbContext.SchemaName, entities["DeviceObservation"].GetSchema());
+        Assert.Equal(WorkDbContext.SchemaName, entities[nameof(UnlistedPhotoFile)].GetSchema());
+        var unlisted = await work.Set<UnlistedPhotoFile>().SingleAsync(file => file.ReportId == unlistedReport);
+        Assert.Equal((unlistedPhoto, unlistedLine), (unlisted.PhotoId, unlisted.LineId));
+        Assert.Equal(PhotoSamples.Place.Lat, unlisted.GeoLat!.Value, 5);
         var unseen = Assert.Throws<InvalidOperationException>(() => AssertInventory([.. entities.Keys, "NewReportPayload"]));
         Assert.Contains("NewReportPayload", unseen.Message, StringComparison.Ordinal);
 
@@ -142,9 +149,22 @@ internal sealed partial class WorkIsolationScenario
         var photo = Assert.Single(await new PhotoWorld(testHost).PhotosAsync(), photo => photo.Id == photoB);
         Assert.Equal(lineB, photo.LineId);
         Assert.Equal(LinePhotoState.Stored, photo.State);
+        return await ReadPhotoPathsAsync(Assert.IsType<string>(photo.BlobPath), Assert.IsType<string>(photo.PreviewBlobPath));
+    }
+
+    private async Task<(byte[] Original, byte[] Preview)> ReadUnlistedPhotoAsync()
+    {
+        using var scope = testHost.Services.CreateScope();
+        var file = await scope.ServiceProvider.GetRequiredService<WorkDbContext>().Set<UnlistedPhotoFile>()
+            .SingleAsync(file => file.ReportId == unlistedReport && file.PhotoId == unlistedPhoto);
+        return await ReadPhotoPathsAsync(file.BlobPath, file.PreviewBlobPath);
+    }
+
+    private async Task<(byte[] Original, byte[] Preview)> ReadPhotoPathsAsync(string originalPath, string previewPath)
+    {
         var blobs = testHost.Services.GetRequiredService<FakeBlobStorage>();
-        var original = await ReadBlobAsync(Assert.IsType<string>(photo.BlobPath));
-        var preview = await ReadBlobAsync(Assert.IsType<string>(photo.PreviewBlobPath));
+        var original = await ReadBlobAsync(originalPath);
+        var preview = await ReadBlobAsync(previewPath);
         Assert.False(original.AsSpan().SequenceEqual(preview));
         return (original, preview);
 

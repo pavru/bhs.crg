@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Branding;
 using BHS.CRG.Infrastructure.Persistence;
@@ -89,7 +90,14 @@ public class FieldContractTests(WorkOnlyHost host)
         using var client = host.CreateClient();
         var routes = FirstFieldClient.Routes(host.Services).Where(endpoint =>
             EndpointInventory.Matches(EndpointInventory.Route(endpoint), FieldReportEndpoints.Path)).ToArray();
-        Assert.Equal(5, routes.Length);
+        var path = FieldReportEndpoints.Path;
+        var expected = new[]
+        {
+            $"GET {path}", $"GET {path}/{{id:guid}}", $"GET {path}/photo-limits",
+            $"POST {path}", $"POST {path}/{{id:guid}}/submit", $"PUT {path}/{{id:guid}}",
+            $"PUT {path}/{{id:guid}}/lines/{{lineId:guid}}/photos/{{photoId:guid}}",
+        };
+        Assert.Equal(expected.Order(), routes.Select(e => $"{EndpointInventory.Verbs(e)} {EndpointInventory.Route(e)}").Order());
         Assert.All(routes, endpoint =>
         {
             Assert.True(EndpointInventory.IsGated(endpoint));
@@ -99,8 +107,13 @@ public class FieldContractTests(WorkOnlyHost host)
         var provider = host.Services.GetRequiredService<IAuthorizationPolicyProvider>();
         var policy = await provider.GetPolicyAsync(FieldReportEndpoints.DevicePolicy);
         Assert.Equal(FieldDeviceAuthentication.SchemeName, Assert.Single(policy!.AuthenticationSchemes));
-        using var refused = await client.GetAsync(FieldReportEndpoints.Path);
-        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        foreach (var route in routes)
+        {
+            var address = Regex.Replace(EndpointInventory.Route(route), @"\{[^}]+\}", Guid.Empty.ToString());
+            using var request = new HttpRequestMessage(new HttpMethod(EndpointInventory.Verbs(route)), address);
+            using var refused = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        }
     }
 
     [Theory]
