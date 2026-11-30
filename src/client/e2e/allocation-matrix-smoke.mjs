@@ -37,6 +37,7 @@ import { BASE, launchBrowser, login, createChecks, listOptions, pickOption, show
 import { sitePickerChecks } from './site-picker-checks.mjs';
 import { remainderChecks } from './allocation-remainder-checks.mjs';
 import { truncatedCellChecks } from './truncated-cell-checks.mjs';
+import { allocationSummaryWriteChecks } from './invoice-allocation-summary-checks.mjs';
 
 const ACCOUNTANT_EMAIL = process.env.SMOKE_ACCOUNTANT_EMAIL || 'buh@bhs.local';
 // Читатель — «Руководитель»: бухгалтер с E2 (issue #1100) правит счета и разноску, и матрица «только для
@@ -123,6 +124,8 @@ const cells = dialog => dialog.locator('tbody tr').evaluateAll(rows =>
 const money = text => Number(text.replace(/[^\d,-]/g, '').replace(',', '.'));
 
 // ── 1–2. Поровну на три объекта: предпросмотр = записанному, копейка у названной клетки ───────────
+await allocationSummaryWriteChecks(page, check, { api, invoice, sites, stamp });
+
 const first = `МТР-${stamp}`;
 const firstId = await invoice(first, [
   { supplierText: 'Доставка', amount: 100 },

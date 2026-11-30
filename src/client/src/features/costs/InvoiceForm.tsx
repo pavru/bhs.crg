@@ -45,7 +45,7 @@ import { BlockFields, ConfirmBlock } from './InvoiceFormFields';
 import { InvoicePurchaseRequestField } from './requests/InvoicePurchaseRequestField';
 import { InvoicePart } from './InvoicePart';
 import {
-  PART_ORDER, PART_TITLE, PartRevealContext, attentionOf, initiallyOpen, partLine, partOfTarget, type PartExtra, type PartId,
+  PART_ORDER, PART_TITLE, PartRevealContext, allocationGroups, attentionOf, initiallyOpen, partLine, partOfTarget, type PartExtra, type PartId,
 } from './invoiceParts';
 import { InvoiceSummary, type SummaryPrimary } from './InvoiceSummary';
 import { summarySave } from './invoiceSummarySave';
@@ -484,7 +484,7 @@ export function InvoiceForm({
 
           {/* «Объект» — здесь, после строк (решение владельца Э1): весь счёт на объект — одним выбором. */}
           <InvoicePart title={PART_TITLE.allocation.title} step={3} open={open.allocation} onToggle={() => toggle('allocation')}
-            line={lineOf('allocation')}>
+            line={lineOf('allocation')} groups={open.allocation ? undefined : allocationGroups(view)}>
             <InvoiceObject view={view} locked={closed || gone || reading} />
             {(!parsed || !view.allocation.allocated) && view.lines.length > 0 && !rejected
               && <AllocationSummary allocation={view.allocation} />}
