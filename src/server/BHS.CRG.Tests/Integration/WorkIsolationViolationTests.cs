@@ -77,6 +77,8 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
     private readonly Guid reportA = Guid.NewGuid();
     private readonly Guid reportB = Guid.NewGuid();
     private readonly Guid unlistedReport = Guid.NewGuid();
+    private readonly Guid unlistedLine = Guid.NewGuid();
+    private readonly Guid unlistedPhoto = Guid.NewGuid();
     private readonly Guid lineA = Guid.NewGuid();
     private readonly Guid lineB = Guid.NewGuid();
     private readonly Guid photoB = Guid.NewGuid();
@@ -194,12 +196,16 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
         using var create = await field.CreateAsync(new
         {
             id = unlistedReport, unlistedSiteName = marker, note = marker, date = Day, shift = "night", hours = HoursB,
-            changeId = Guid.NewGuid(), lines = new[] { new { id = Guid.NewGuid(), workTypeId = world.WorkType,
-                unitId = world.Unit, volume = VolumeB, location = marker } },
+            changeId = Guid.NewGuid(), lines = new[] { new { id = unlistedLine, workTypeId = world.WorkType,
+                unitId = world.Unit, volume = VolumeB, location = marker,
+                photos = new[] { new { id = unlistedPhoto, originalName = $"{marker}-без-стройки.jpg" } } } },
         });
         var draft = await FieldReportClient.ReadAsync(create, HttpStatusCode.Created);
         using var submitted = await field.SubmitAsync(unlistedReport, ReviewWorld.Version(draft), Guid.NewGuid());
         await FieldReportClient.ReadAsync(submitted, HttpStatusCode.OK);
+        var file = PhotoSamples.WithExif(PhotoSamples.Jpeg(628, 420), PhotoSamples.Exif(6, PhotoSamples.Place));
+        using var uploaded = await FieldPhotoOutboxTests.UploadAsync(phone, unlistedReport, unlistedLine, unlistedPhoto, file);
+        await FieldReportClient.ReadAsync(uploaded, HttpStatusCode.OK);
     }
 
     private async Task<Guid> SeedReportFieldsAsync()

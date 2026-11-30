@@ -16,7 +16,7 @@ internal sealed partial class WorkIsolationScenario
     private enum ControlReader { Executive, Owner, Manager }
     private enum ExpandedReader { Installer, Unassigned }
     private enum WorkProfile { Installer, Unassigned, Executive, Owner, Manager }
-    private enum PhotoKind { Original, Preview }
+    private enum PhotoKind { Original, Preview, UnlistedOriginal, UnlistedPreview }
 
     private sealed record Probe(string Template, HttpStatusCode Installer, HttpStatusCode Unassigned,
         HttpStatusCode Executive, string? Query = null, string? Signal = null,
@@ -31,7 +31,7 @@ internal sealed partial class WorkIsolationScenario
     }
 
     private IEnumerable<string> RegisterWorkRoutes(ProbeCatalog catalog, IsolationReaders readers,
-        (byte[] Original, byte[] Preview) storedPhoto, bool expanded)
+        (byte[] Original, byte[] Preview) storedPhoto, (byte[] Original, byte[] Preview) storedUnlistedPhoto, bool expanded)
     {
         const string own = "/api/work/reports";
         const string entry = "/api/work/entry/reports";
@@ -55,6 +55,10 @@ internal sealed partial class WorkIsolationScenario
             new(UnlistedPath, Closed, Ok, Closed, Signal: "items[].id, unlistedSiteName", Control: ControlReader.Manager),
             new(UnlistedPath + "/{id:guid}", Closed, Missing, Closed, Signal: "report.id, note", Control: ControlReader.Manager),
             new(UnlistedPath + "/{id:guid}/preview", Closed, Missing, Closed, site, "source.id, note", Control: ControlReader.Manager),
+            new(UnlistedPath + "/{id:guid}/photos/{photoId:guid}", Closed, Missing, Closed,
+                Control: ControlReader.Manager, Photo: PhotoKind.UnlistedOriginal),
+            new(UnlistedPath + "/{id:guid}/photos/{photoId:guid}/preview", Closed, Missing, Closed,
+                Control: ControlReader.Manager, Photo: PhotoKind.UnlistedPreview),
             new("/api/work/summary", Closed, Missing, Ok, $"construction={world.SiteB}&{span}", "rows[].cells[].reportId, hours",
                 Expanded: ExpandedReader.Unassigned),
             new("/api/work/labor/estimate-vs-actual", Closed, Missing, Ok, $"{site}&{span}",
@@ -102,6 +106,8 @@ internal sealed partial class WorkIsolationScenario
             {
                 PhotoKind.Original => storedPhoto.Original,
                 PhotoKind.Preview => storedPhoto.Preview,
+                PhotoKind.UnlistedOriginal => storedUnlistedPhoto.Original,
+                PhotoKind.UnlistedPreview => storedUnlistedPhoto.Preview,
                 _ => null,
             };
             var observation = probe.Signal ?? probe.NonReportReason ?? $"байты {probe.Photo}";
@@ -112,11 +118,11 @@ internal sealed partial class WorkIsolationScenario
             Add(WorkProfile.Unassigned, () => CheckWorkProbeAsync(readers.Unassigned, path, probe,
                 unassignedExpanded ? Ok : probe.Unassigned, unassignedExpanded));
             Add(WorkProfile.Executive, () => CheckWorkProbeAsync(readers.Executive, path, probe,
-                probe.Executive, probe.Control == ControlReader.Executive, expectedPhoto));
+                probe.Executive, probe.Control == ControlReader.Executive, probe.Executive == Ok ? expectedPhoto : null));
             if (ChecksOwner(probe))
                 Add(WorkProfile.Owner, () => CheckWorkProbeAsync(readers.Owner, path, probe, Ok, true, expectedPhoto));
             if (ChecksManager(probe))
-                Add(WorkProfile.Manager, () => CheckWorkProbeAsync(readers.Manager, path, probe, Ok, true));
+                Add(WorkProfile.Manager, () => CheckWorkProbeAsync(readers.Manager, path, probe, Ok, true, expectedPhoto));
 
             void Add(WorkProfile profile, Func<Task> verify) =>
                 catalog.Add(WorkProbeName(probe.Template, profile), observation, verify);
@@ -157,7 +163,8 @@ internal sealed partial class WorkIsolationScenario
 
     private static string WorkProbeName(string template, WorkProfile profile) => $"GET {template} [{profile}]";
 
-    private static bool ChecksOwner(Probe probe) => probe.Photo is not null || probe.Control == ControlReader.Owner;
+    private static bool ChecksOwner(Probe probe) => probe.Photo is PhotoKind.Original or PhotoKind.Preview
+        || probe.Control == ControlReader.Owner;
 
     private static bool ChecksManager(Probe probe) => probe.Control == ControlReader.Manager
         || probe.Template == "/api/work/entry/sites/{siteId:guid}/catalog/{kind}";
@@ -351,7 +358,7 @@ internal sealed partial class WorkIsolationScenario
                       || template.StartsWith("/api/work/entry/sites/", StringComparison.Ordinal) => world.SiteB.ToString(),
                 "id" => reportB.ToString(),
                 "employeeId" => employeeB.ToString(),
-                "photoId" => photoB.ToString(),
+                "photoId" => (template.StartsWith(UnlistedPath + "/", StringComparison.Ordinal) ? unlistedPhoto : photoB).ToString(),
                 "siteId" => world.SiteB.ToString(),
                 "kind" => "work-types",
                 _ => throw new InvalidOperationException($"{template}: неизвестный параметр {parameter.Name}."),
@@ -396,6 +403,7 @@ internal sealed partial class WorkIsolationScenario
         Assert.False(content.Contains(unlistedReport.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть отчёт без стройки.");
         Assert.False(content.Contains(lineB.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть строка отчёта Б.");
         Assert.False(content.Contains(photoB.ToString(), StringComparison.OrdinalIgnoreCase)
-            || content.Contains(retainedPhotoB.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть фото отчёта Б.");
+            || content.Contains(retainedPhotoB.ToString(), StringComparison.OrdinalIgnoreCase)
+            || content.Contains(unlistedPhoto.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть фото отчёта Б.");
     }
 }
