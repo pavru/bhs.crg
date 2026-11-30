@@ -50,6 +50,7 @@ export interface AssignmentSite {
   today: string | null;
   canAssign: boolean;
   reason: string | null;
+  deviceManagement?: 'all' | 'active' | null;
 }
 
 export interface AssignmentsPage {

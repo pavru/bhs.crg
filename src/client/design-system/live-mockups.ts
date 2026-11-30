@@ -165,6 +165,19 @@ export const liveMockups = [
     reference: 'openspec/changes/plan-30-plan-item-force-delete/design.md',
   },
   {
+    id: 'mob-08-1-device-replacement',
+    title: 'Замена допуска устройства · MOB-08.1',
+    kind: 'design',
+    entry: 'mob081.html',
+    pages: [
+      { path: 'a', title: 'А · Назначения стройки' },
+      { path: 'b', title: 'Б · Карточка сотрудника' },
+      { path: 'c', title: 'В · Мастер в Work' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/mob-08-1-device-replacement/design.md · Макеты офисного действия',
+  },
+  {
     id: 'plan-27-estimate-vs-costs',
     title: 'План против факта материалов · П6',
     kind: 'design',

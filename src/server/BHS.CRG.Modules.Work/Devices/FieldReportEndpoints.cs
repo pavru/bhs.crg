@@ -105,7 +105,7 @@ internal static class FieldReportEndpoints
             if (version < WorkModule.MinimumFieldSenderVersionCode)
                 throw new FieldReportRefusal(409, "client-outdated");
         }
-        return ReportViewer.ForField(access.EmployeeId, new FieldReportDelivery(sessions, access.DeviceId,
+        return ReportViewer.ForField(access.EmployeeId, new FieldReportDelivery(sessions, access,
             context.Request.Headers.Authorization.ToString()[7..]));
     }
 

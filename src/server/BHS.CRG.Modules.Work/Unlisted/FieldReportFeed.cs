@@ -11,6 +11,7 @@ internal sealed class FieldReportFeed(WorkDbContext db, ReportReads reads, Repor
     internal async Task<object> ListAsync(ReportViewer viewer, long since, int take, CancellationToken ct)
     {
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await viewer.FieldDelivery!.CheckReadAsync(ct);
         var regular = await reads.SinceAsync(viewer, since, take, ct);
         var unlisted = await delivery.Own(viewer).AsNoTracking().Where(r => r.Seq > since)
             .OrderBy(r => r.Seq).Take(take + 1)

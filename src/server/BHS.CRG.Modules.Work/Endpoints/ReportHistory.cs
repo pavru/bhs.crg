@@ -72,6 +72,7 @@ public sealed class ReportHistory(
         var historical = view == AtClosing;
         await using var tx = await db.Database.BeginTransactionAsync(
             historical ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
+        if (viewer.FieldDelivery is { } delivery) await delivery.CheckReadAsync(ct);
         if (historical)
         {
             // Порт читает своим соединением. Границы и содержимое неподвижны после обоих замков.
