@@ -188,7 +188,7 @@ export const liveMockups = [
       { path: 'c', title: 'В · Список целей', width: 1366, height: 650 },
     ],
     aliases: [],
-    reference: 'openspec/changes/costs-invoice-allocation-site-summary/design.md · D2',
+    reference: 'openspec/changes/archive/2026-11-30-costs-invoice-allocation-site-summary/design.md · D2',
   },
   {
     id: 'plan-27-estimate-vs-costs',
