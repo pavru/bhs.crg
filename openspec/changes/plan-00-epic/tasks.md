@@ -154,9 +154,11 @@
   Слит [PR #2179](https://github.com/pavru/bhs.crg/pull/2179) (`94663649f`), версия `2.143.0` подтверждена ботом `c51bfb507`.
   Выполнены 12 из 12 задач, [CI №3580](https://github.com/pavru/bhs.crg/actions/runs/46336855794) прошёл.
   [Архив Plan-30](../archive/2026-11-30-plan-30-plan-item-force-delete/tasks.md).
-- [ ] 6.4 [`plan-33-offer-audit`](../plan-33-offer-audit/tasks.md) (1) — аудит КП без сумм,
-  адресная обработка прежних записей при обновлении и восстановлении [CORE-26] [CORE-28] [PLAN-Q8].
-  Проверка — шесть событий и старый аудит проходят сценарии хранения и восстановления, change архивирован.
+- [x] 6.4 `plan-33-offer-audit` (1) — аудит КП без сумм, адресная обработка прежних записей
+  при обновлении и восстановлении [CORE-26] [CORE-28] [PLAN-Q8].
+  Слит [PR #2188](https://github.com/pavru/bhs.crg/pull/2188) (`34d2ffac6`), версия `2.143.4` подтверждена
+  ботом `931c21f60`. Выполнено 10 из 10 задач, [CI на `fcf9429ec`](https://github.com/pavru/bhs.crg/actions/runs/46373103983) прошёл.
+  [Архив Plan-33](../archive/2026-11-30-plan-33-offer-audit/tasks.md).
 
 ## 7. Верификация этапа
 

@@ -4,7 +4,7 @@ namespace BHS.CRG.Modules.Plan.Endpoints;
 
 /// <summary>
 /// Действия над КП в журнале (change <c>plan-13-offers</c>, ТЗ CORE-28). Закрыты правом чтения КП: запись
-/// называет КП и его суммы, а их открывает <c>plan.offer.read</c>.
+/// называет КП и метаданные его изменений. Доступ к истории КП открывает <c>plan.offer.read</c>.
 /// </summary>
 public sealed class OfferActions : IModuleActivityActions
 {
@@ -21,7 +21,7 @@ public sealed class OfferActions : IModuleActivityActions
     public static readonly ModuleActivityAction Changed =
         new("plan.offer.changed", "Шапка КП изменена", PlanModule.OfferRead);
 
-    /// <summary>Наценки КП — с ними меняются цены продажи и итог: «откуда эта цена» ищут здесь.</summary>
+    /// <summary>Изменение уровней наценки КП.</summary>
     public static readonly ModuleActivityAction Markups =
         new("plan.offer.markups", "Наценки КП изменены", PlanModule.OfferRead);
 

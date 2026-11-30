@@ -426,6 +426,17 @@ printf '%s\n' "$applied" > migrations.prev-test
 check 'рубеж уже был до обновления — откат работает' 0 "$(run_e do_rollback)"
 check 'возвращается сохранённая версия' 2.1.0 "$(env_get APP_VERSION)"
 check 'API запущен'                         да "$([ -e api-started ] && echo да || echo нет)"
+
+printf 'APP_VERSION=2.2.0\n' > .env
+printf 'APP_VERSION=2.1.0\n' > .env.prev-test
+cp ../pg18.yml docker-compose.yml.prev-test
+rm -f api-started
+printf '%s\n' "$applied" > migrations.prev-test
+offer_barrier=20261130000000_PlanOfferAuditRollbackBarrier
+applied="$applied"$'\n'"$offer_barrier"
+check 'применившийся рубеж Plan-33 блокирует откат' 1 "$(run_e do_rollback)"
+check 'отказ называет миграцию Plan-33'             да "$(said "$offer_barrier")"
+check 'прежний API с суммами не запускается'       нет "$([ -e api-started ] && echo да || echo нет)"
 cd .. || exit 1
 
 echo

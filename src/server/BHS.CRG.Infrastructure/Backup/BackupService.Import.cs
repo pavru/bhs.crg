@@ -45,6 +45,9 @@ public partial class BackupService
                 $"Резервная копия создана в старом формате (schema v{manifest.SchemaVersion}) и несовместима с текущей версией " +
                 $"после унификации объектов (issue #84). Восстановление такой копии невозможно.");
 
+        var activity = PlanOfferAuditMaintenance.FromBackup(manifest.ActivityLog ?? []);
+        await PlanOfferAuditMaintenance.ValidateLocalAsync(db, ct);
+
         await using var continuation = continueAtVersion.HasValue
             ? await db.Database.BeginTransactionAsync(ct) : null;
         var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
@@ -167,7 +170,8 @@ public partial class BackupService
             await RestoreAppSettingsAsync(manifest.AppSettings ?? [], manifest.ModuleData ?? [], stats, warnings, ct);
             await RestoreTableViewsAsync(manifest.TableViews ?? [], stats, warnings, ct);
             await RestorePrintProfilesAsync(manifest.PrintProfiles ?? [], stats, warnings, ct);
-            await RestoreActivityLogAsync(manifest.ActivityLog ?? [], stats, ct);
+            var cleanedOfferAudit = await PlanOfferAuditMaintenance.DuringRestoreAsync(db, ct);
+            await RestoreActivityLogAsync(activity, stats, ct);
             await RestorePeriodClosuresAsync(manifest.PeriodClosures ?? [], stats, warnings, ct);
             if (plan is { ChangesInstance: true }) RequireRestoredProjects(manifest, stats);
             // Схемы модулей — ПОСЛЕДНИМИ и в ЭТОЙ ЖЕ транзакции (issue #1073). Последними потому,
@@ -199,6 +203,8 @@ public partial class BackupService
                     next, ActivityActions.InstanceContinued, ct);
             await tx.CommitAsync(ct);
             cleanup.Log(logger);
+            if (cleanedOfferAudit != 0)
+                logger.LogInformation("Аудит КП Plan при восстановлении: обновлено {Count} записей", cleanedOfferAudit);
         }
         catch (Exception ex)
         {
