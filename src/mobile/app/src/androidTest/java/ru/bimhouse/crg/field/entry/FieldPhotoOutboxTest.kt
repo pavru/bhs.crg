@@ -16,6 +16,9 @@ import org.junit.runner.RunWith
 import ru.bimhouse.crg.field.join.FieldHttpFailure
 import java.io.File
 import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -61,7 +64,7 @@ class FieldPhotoOutboxTest {
                     FieldPhotoOutbox(first, files).deliver { _, _ -> ++attempts; throw IOException("Ответ потерян") }
                     error("Ожидался повтор после потери ответа")
                 } catch (_: IOException) {
-                    assertEquals("pending", first.photoDao().all().single().state)
+                    assertEquals("announced", first.photoDao().all().single().state)
                 }
             } finally { first.close() }
 
@@ -92,6 +95,60 @@ class FieldPhotoOutboxTest {
         } finally {
             raw.delete()
             files.photo(id).delete()
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
+    @Test
+    fun confirmed_photo_passes_text_conflict_and_removal_keeps_the_local_copy() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val owner = ReportOwner("photo-conflict", UUID.randomUUID())
+        val report = UUID.randomUUID()
+        val line = WorkLine(id = UUID.randomUUID().toString())
+        val first = UUID.randomUUID().toString()
+        val second = UUID.randomUUID().toString()
+        val files = LocalPhotoFiles(context, owner)
+        val db = OfflineDatabase.open(context, owner)
+        fun action() = LocalAction(UUID.randomUUID(), Instant.parse("2026-11-16T15:00:00Z"))
+        fun card(vararg ids: String): JsonObject {
+            val photos = ids.joinToString(",") { """{"id":"$it"}""" }
+            return fieldSyncJson.decodeFromString("""{"id":"$report","version":"1","lines":[{"id":"${line.id}","photos":[$photos]}]}""")
+        }
+        try {
+            val reports = OfflineReportStore(db)
+            val store = FieldDeliveryStore(db)
+            val input = ReportInput(ReportPlacement(ZoneId.of("Europe/Moscow"), unlistedSiteName = "Смена"),
+                LocalDate.parse("2026-11-16"), Shift.DAY, lines = listOf(line))
+            var local = reports.create(report, input, action())
+            for (id in listOf(first, second)) {
+                val photo = files.photo(id)
+                photo.parentFile?.mkdirs()
+                photo.writeBytes(byteArrayOf(1))
+                val changed = local.lines.single().let { it.copy(photos = it.photos + WorkPhotoDeclaration(id, null)) }
+                local = reports.editWithPhotos(report, local.report.revision, input.copy(lines = listOf(changed)),
+                    action(), QueuedPhoto(id, report.toString(), line.id))
+            }
+            FieldOutbox(store, { error("Чтение не нужно") }) { card(first, second).toString().encodeToByteArray() }.deliver()
+            assertTrue(db.photoDao().all().all { it.state == "announced" })
+            reports.edit(report, local.report.revision, input.copy(note = "Поздняя правка", lines = local.lines), action())
+            FieldOutbox(store, { error("Чтение не нужно") }) { throw FieldHttpFailure(409, "version-conflict") }.deliver()
+            assertEquals("version-conflict", store.state(report.toString()).refusal)
+            db.syncDao().saveFieldReports(listOf(CachedFieldReport(report.toString(), card(first).toString())))
+            val uploaded = mutableListOf<String>()
+            FieldPhotoOutbox(db, files).deliver { path, _ ->
+                uploaded += path.substringAfterLast('/')
+                """{"state":"stored"}""".encodeToByteArray()
+            }
+            assertEquals(listOf(first), uploaded)
+            val copies = db.photoDao().all()
+            assertEquals(listOf("stored", "refused"), copies.map { it.state })
+            assertTrue(files.photo(second).isFile)
+            assertTrue(copies.localCopies(report.toString(), line, emptyMap()).containsKey(second))
+            assertTrue(!db.photoDao().hasPending())
+        } finally {
+            db.close()
+            files.photo(first).delete()
+            files.photo(second).delete()
             context.deleteDatabase(owner.databaseName())
         }
     }

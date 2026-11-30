@@ -67,8 +67,8 @@ internal sealed class FieldPhotos(WorkDbContext db, ReportReads reads, ReportPer
         var photo = report.Lines.FirstOrDefault(line => line.Id == target.LineId)?.Photos
             .FirstOrDefault(photo => photo.Id == target.PhotoId);
         if (photo is null) return (Gone(), false);
-        if (source is null && (photo.FieldInstanceId != delivery.Access.InstanceId ||
-            photo.FieldReportScopeId != delivery.Access.ReportScopeId))
+        if (photo.FieldInstanceId != delivery.Access.InstanceId ||
+            photo.FieldReportScopeId != delivery.Access.ReportScopeId)
             throw new NotFoundException(LinePhotos.NotFoundText);
         var closing = await photos.DeliveryClosingAsync(boundaries, report, photo, ct);
         if (photo.State == LinePhotoState.Stored) return (Results.Ok(LinePhotos.Dto(report.Id, photo)), false);

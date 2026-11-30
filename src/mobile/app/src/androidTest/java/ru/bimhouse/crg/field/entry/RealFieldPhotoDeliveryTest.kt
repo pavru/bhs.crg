@@ -96,7 +96,7 @@ class RealFieldPhotoDeliveryTest {
                     }.exceptionOrNull()
                     assertEquals("Ответ первого снимка потерян после записи", failure?.message)
                 }
-                assertEquals(listOf("pending", "pending"), db.photoDao().all().map { it.state })
+                assertEquals(listOf("announced", "announced"), db.photoDao().all().map { it.state })
             } else {
                 assertEquals(photoIds, db.photoDao().all().map { it.id })
                 assertTrue(photoIds.all { files.photo(it).isFile })

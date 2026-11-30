@@ -137,11 +137,11 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                     FieldOutbox(delivery, server::get) { request ->
                         server.exchange(request.path, request.method, request.body, request.version)
                     }.deliver()
+                    reader.receiveReports(binding.credentials.deviceId)
                 } finally {
                     if (db.photoDao().hasPending())
                         FieldExchangeSchedule(applicationContext, binding.usesOfficeNetwork).requestPhotos(owner)
                 }
-                reader.receiveReports(binding.credentials.deviceId)
                 val limits = try {
                     server.get("$FIELD_REPORTS/photo-limits")
                 } catch (error: FieldHttpFailure) {

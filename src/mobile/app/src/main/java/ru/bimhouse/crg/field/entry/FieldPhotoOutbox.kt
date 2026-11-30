@@ -18,8 +18,8 @@ import java.io.IOException
 internal class FieldPhotoOutbox(private val db: OfflineDatabase, private val files: LocalPhotoFiles) {
     suspend fun deliver(upload: suspend (String, File) -> ByteArray) {
         val queue = db.photoDao()
-        for (photo in queue.all().filter { it.state == "pending" }) {
-            val address = address(photo) ?: continue
+        for (photo in queue.all().filter(QueuedPhoto::awaitingUpload)) {
+            val address = address(photo.id) ?: continue
             val file = files.photo(photo.id)
             if (!file.isFile) {
                 queue.finish(photo.id, "refused", "Локальный файл снимка недоступен.")
@@ -34,7 +34,7 @@ internal class FieldPhotoOutbox(private val db: OfflineDatabase, private val fil
                     error.reason == "client-outdated") throw error
                 val response = runCatching { fieldSyncJson.decodeFromString<JsonObject>(error.response.decodeToString()) }.getOrNull()
                 val message = response?.fieldText("error") ?: when (error.status) {
-                    410 -> "Объявление снимка снято в отчёте."
+                    410 -> PHOTO_REMOVED
                     413 -> "Снимок превышает предел размера компании."
                     else -> "Сервер не принял снимок. Файл сохранён на устройстве."
                 }
@@ -43,23 +43,42 @@ internal class FieldPhotoOutbox(private val db: OfflineDatabase, private val fil
         }
     }
 
-    private suspend fun address(photo: QueuedPhoto): String? = db.withTransaction {
-        if (db.dao().pending().any { it.reportId == photo.reportId }) return@withTransaction null
+    private suspend fun address(photoId: String): String? = db.withTransaction {
+        val queue = db.photoDao()
+        val photo = queue.awaiting(photoId) ?: return@withTransaction null
         val delivery = db.deliveryDao().state(photo.reportId) ?: return@withTransaction null
         if (delivery.version == null) return@withTransaction null
+        val cached = db.syncDao().fieldReport(delivery.remoteId)
+        val body = cached?.body?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
         val binding = delivery.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+            ?: (body?.get("binding") as? JsonObject)
         val line = binding?.target("lines", photo.lineId) ?: photo.lineId
         val id = binding?.target("photos", photo.id) ?: photo.id
         if (binding?.target("lines", photo.lineId) != null && binding.target("photos", photo.id) != null) {
             // Исходный адрес сервер разрешает по карте, в том числе в режиме досылки без чтения.
             return@withTransaction "$FIELD_REPORTS/${photo.reportId}/lines/${photo.lineId}/photos/${photo.id}"
         }
-        val confirmed = FieldSyncStore(db).fieldReport(delivery.remoteId)?.get("lines")?.jsonArray.orEmpty()
-            .firstOrNull { it.jsonObject.fieldText("id") == line }?.jsonObject
-        if (confirmed?.get("photos")?.jsonArray.orEmpty().none { it.jsonObject.fieldText("id") == id })
-            return@withTransaction null
-        "$FIELD_REPORTS/${delivery.remoteId}/lines/$line/photos/$id"
+        if (cached == null || (body != null && body["lines"] == null)) return@withTransaction null
+        if (body.declaresPhoto(line, id)) {
+            queue.announce(photo.id)
+            return@withTransaction "$FIELD_REPORTS/${delivery.remoteId}/lines/$line/photos/$id"
+        }
+        // Старые записи очереди ещё не помечены подтверждёнными. Ожидающее объявление отличаем по снимку правки.
+        val awaitingDeclaration = photo.state == "pending" && db.dao().pending().any { action ->
+            action.reportId == photo.reportId && action.snapshot().lines.any { work ->
+                work.id == photo.lineId && work.photos.any { it.id == photo.id }
+            }
+        }
+        if (body == null || !awaitingDeclaration) queue.finish(photo.id, "refused", PHOTO_REMOVED)
+        null
     }
+}
+
+private const val PHOTO_REMOVED = "Объявление снимка снято в отчёте."
+
+internal fun JsonObject?.declaresPhoto(lineId: String, photoId: String): Boolean {
+    val line = this?.get("lines")?.jsonArray.orEmpty().firstOrNull { it.jsonObject.fieldText("id") == lineId }?.jsonObject
+    return line?.get("photos")?.jsonArray.orEmpty().any { it.jsonObject.fieldText("id") == photoId }
 }
 
 internal fun JsonObject.target(kind: String, sourceId: String): String? = get(kind)?.jsonArray.orEmpty()

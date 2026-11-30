@@ -15,7 +15,9 @@ internal data class QueuedPhoto(
     val lineId: String,
     val state: String = "pending",
     val message: String? = null,
-)
+) {
+    val awaitingUpload: Boolean get() = state == "pending" || state == "announced"
+}
 
 @Serializable
 @Entity(tableName = "field_photo_limits")
@@ -35,10 +37,19 @@ internal interface FieldPhotoDao {
     @Insert
     suspend fun add(photo: QueuedPhoto)
 
-    @Query("SELECT EXISTS(SELECT 1 FROM field_photo_queue WHERE state = 'pending')")
+    @Query("SELECT * FROM field_photo_queue WHERE id = :id AND state IN ('pending', 'announced')")
+    suspend fun awaiting(id: String): QueuedPhoto?
+
+    @Query("SELECT * FROM field_photo_queue WHERE reportId = :reportId AND state = 'pending'")
+    suspend fun unconfirmed(reportId: String): List<QueuedPhoto>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM field_photo_queue WHERE state IN ('pending', 'announced'))")
     suspend fun hasPending(): Boolean
 
-    @Query("UPDATE field_photo_queue SET state = :state, message = :message WHERE id = :id AND state = 'pending'")
+    @Query("UPDATE field_photo_queue SET state = 'announced' WHERE id = :id AND state = 'pending'")
+    suspend fun announce(id: String)
+
+    @Query("UPDATE field_photo_queue SET state = :state, message = :message WHERE id = :id AND state IN ('pending', 'announced')")
     suspend fun finish(id: String, state: String, message: String? = null)
 
     @Query("UPDATE field_photo_queue SET state = 'removed', message = NULL WHERE id = :id")

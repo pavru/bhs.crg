@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 
 @Composable
@@ -67,7 +68,10 @@ internal fun LinePhotoPanel(reportId: String, line: WorkLine, model: EntryModel,
         picked?.let { model.addPhoto(reportId, line.id, it) }
     }
 
-    if (!editable && line.photos.isEmpty()) return
+    val copies = model.photoQueue.localCopies(reportId, line, model.deliveries)
+    val refused = copies.filter { (id, local) -> local.state == "refused" && line.photos.none { it.id == id } }
+    val visiblePhotos = line.photos + refused.keys.map { WorkPhotoDeclaration(it, null) }
+    if (!editable && visiblePhotos.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (editable) OutlinedButton(onClick = { add = true },
             enabled = !model.saving && limits != null && line.photos.size < limits.count) {
@@ -76,12 +80,13 @@ internal fun LinePhotoPanel(reportId: String, line: WorkLine, model: EntryModel,
         if (editable && limits == null) Text("Подключитесь к серверу, чтобы получить пределы фото.",
             style = MaterialTheme.typography.bodySmall)
         captureError?.let { EntryError(it) }
-        for (photo in line.photos) {
-            val local = model.localPhoto(reportId, photo.id)
+        for (photo in visiblePhotos) {
+            val local = copies[photo.id]
             val delivered = photo.state == "stored" || local?.state == "stored"
             val status = when {
                 delivered -> "Доставлено"
                 local?.state == "refused" -> "Файл сохранён на устройстве"
+                local?.state == "announced" -> "Ожидает отправки"
                 reportId in model.pendingIds -> "Ожидает подтверждения текста"
                 else -> "Ожидает отправки"
             }
@@ -89,7 +94,7 @@ internal fun LinePhotoPanel(reportId: String, line: WorkLine, model: EntryModel,
             local?.message?.let { EntryError(it) }
             if (local != null) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { open = local.id }) { Text("Открыть снимок") }
-                if (editable && !delivered && local.id == photo.id) TextButton(
+                if (editable && !delivered && local.id == photo.id && photo.id !in refused) TextButton(
                     onClick = { model.removePhoto(reportId, line.id, local.id) }, enabled = !model.saving,
                 ) { Text("Удалить из строки") }
             }
@@ -108,6 +113,23 @@ internal fun LinePhotoPanel(reportId: String, line: WorkLine, model: EntryModel,
         } },
     )
     open?.let { id -> PhotoPreview(LocalPhotoFiles(context, owner).photo(id)) { open = null } }
+}
+
+internal fun List<QueuedPhoto>.localCopies(reportId: String, line: WorkLine,
+    deliveries: Map<String, FieldDeliveryState>): Map<String, QueuedPhoto> = buildMap {
+    for (photo in this@localCopies) {
+        val delivery = deliveries[photo.reportId]
+        if (photo.state == "removed" || (photo.reportId != reportId && delivery?.remoteId != reportId)) continue
+        val binding = delivery?.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+        val targetLine = binding?.target("lines", photo.lineId)
+        val targetPhoto = binding?.target("photos", photo.id)
+        val id = when {
+            targetLine == line.id && targetPhoto != null -> targetPhoto
+            photo.reportId == reportId && photo.lineId == line.id -> photo.id
+            else -> continue
+        }
+        put(id, photo)
+    }
 }
 
 @Composable

@@ -484,14 +484,6 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun localPhoto(reportId: String, id: String): QueuedPhoto? = photoQueue.firstOrNull { photo ->
-        if (photo.state == "removed") return@firstOrNull false
-        if (photo.reportId == reportId && photo.id == id) return@firstOrNull true
-        val state = deliveries[photo.reportId]?.takeIf { it.remoteId == reportId } ?: return@firstOrNull false
-        val map = state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
-        map?.target("photos", photo.id) == id
-    }
-
     private suspend fun OfflineReportStore.rewrite(id: String, addedPhoto: QueuedPhoto? = null, removedPhoto: String? = null,
         transform: (ReportInput) -> ReportInput): LocalReport {
         val uuid = UUID.fromString(id)
