@@ -20,6 +20,7 @@ import { barLabel, filterAssignments, periodLabel, phaseLabel, phaseOf, type Ass
 import { AssignmentDialog } from './AssignmentDialog';
 import { BulkAssignDialog } from './BulkAssignDialog';
 import { DeviceReplacement } from './DeviceReplacement';
+import { DeviceDesk } from './DeviceDesk';
 
 /**
  * Панель «Назначения» карточки стройки (change `work-12-assignments-ui`, ТЗ WORK-21, WORK-46; макет Р2, вариант А+,
@@ -40,6 +41,7 @@ export function AssignmentsPanel({ constructionId }: { constructionId: string })
   const [editing, setEditing] = useState<Assignment | null>(null);
   const [removing, setRemoving] = useState<Assignment | null>(null);
   const [replacing, setReplacing] = useState<Assignment | null>(null);
+  const [deviceEmployee, setDeviceEmployee] = useState<string>();
   const remove = useRemoveAssignment();
 
   if (assignments.isError) {
@@ -57,6 +59,9 @@ export function AssignmentsPanel({ constructionId }: { constructionId: string })
 
   const { construction: site, items } = assignments.data.page;
   const { shown, hidden } = filterAssignments(items, filter, site.today);
+  const canManageDevices = (a: Assignment) =>
+    site.deviceManagement === 'all' || (site.deviceManagement === 'active' && a.active);
+  const deviceAssignment = items.find(a => a.employeeId === deviceEmployee && canManageDevices(a));
 
   const reread = async (id: string): Promise<Assignment | null> => {
     const result = await assignments.refetch({ throwOnError: true });
@@ -67,8 +72,10 @@ export function AssignmentsPanel({ constructionId }: { constructionId: string })
   const actionsOf = (a: Assignment): RowAction[] => {
     const list: RowAction[] = [];
     if (site.canAssign && a.canChange) list.push({ key: 'change', label: 'Изменить период', icon: Edit, onSelect: () => setEditing(a) });
-    if (site.deviceManagement === 'all' || (site.deviceManagement === 'active' && a.active))
+    if (canManageDevices(a)) {
+      list.push({ key: 'view-devices', label: 'Открыть устройства', onSelect: () => setDeviceEmployee(a.employeeId) });
       list.push({ key: 'replace-device', label: 'Заменить допуск устройства', onSelect: () => setReplacing(a) });
+    }
     if (site.canAssign && a.canRemove) list.push({ key: 'remove', label: 'Снять назначение', icon: Delete, danger: true, onSelect: () => setRemoving(a) });
     return list;
   };
@@ -138,6 +145,8 @@ export function AssignmentsPanel({ constructionId }: { constructionId: string })
         </TabPanel>
       )}
 
+      {deviceAssignment && <DeviceDesk key={deviceAssignment.employeeId} employee={deviceAssignment}
+        onClose={() => setDeviceEmployee(undefined)} />}
       {replacing && <DeviceReplacement key={replacing.employeeId} employee={replacing} onClose={() => setReplacing(null)} />}
       {bulk && (
         <BulkAssignDialog constructionId={constructionId} siteName={site.name} today={site.today} onClose={() => setBulk(false)} />

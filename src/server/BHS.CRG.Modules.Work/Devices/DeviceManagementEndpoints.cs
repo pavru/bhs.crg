@@ -44,12 +44,14 @@ internal static class DeviceManagementEndpoints
             .RequireAuthorization(AppPolicies.Permission(WorkModule.DevicesManage));
         group.MapPost("/employees/{employeeId:guid}/invitations", InviteAsync);
         group.MapGet("/employees/{employeeId:guid}", ListAsync);
+        group.MapGet("/employees/{employeeId:guid}/desk", DeskAsync);
         group.MapPost("/{id:guid}/revoke", RevokeAsync);
         group.MapPost("/{id:guid}/replacement-invitations", InviteReplacementAsync);
     }
 
     private static async Task<IResult> InviteAsync(Guid employeeId, InvitationRequest body, HttpResponse response,
-        DeviceManagementScope scope, IModuleEmployees employees, IModuleClock clock, DeviceSessions sessions, CancellationToken ct)
+        DeviceManagementScope scope, IModuleEmployees employees, IModuleClock clock, DeviceSessions sessions,
+        IModuleActivityLog journal, CancellationToken ct)
     {
         await scope.EnsureAsync(employeeId, ct);
         var url = ValidateTransport(body);
@@ -61,6 +63,7 @@ internal static class DeviceManagementEndpoints
             throw new InvalidRequestException("Приглашение выдаётся действующему сотруднику.");
 
         var (invitationCode, expiresAt) = await sessions.InviteAsync(employeeId, ct);
+        await journal.RecordAsync(DeviceActions.Invited, employeeId.ToString(), "Полевое устройство сотрудника");
         response.Headers.CacheControl = "no-store";
         return Results.Ok(new { serverUrl = url, transport = body.Transport, body.KeyFingerprint, invitationCode, expiresAt });
     }
@@ -105,10 +108,35 @@ internal static class DeviceManagementEndpoints
     {
         await scope.EnsureAsync(employeeId, ct);
         response.Headers.CacheControl = "no-store";
+        return Results.Ok(await ReadDevicesAsync(employeeId, db, identity, clock, replacements, ct));
+    }
+
+    private static async Task<IResult> DeskAsync(Guid employeeId, DeviceManagementScope scope,
+        WorkDbContext db, IModuleInstanceIdentity identity, IModuleClock clock, DeviceReplacementEligibility replacements,
+        IModuleSettings settings, HttpResponse response, CancellationToken ct)
+    {
+        await scope.EnsureAsync(employeeId, ct);
+        response.Headers.CacheControl = "no-store";
+        return Results.Ok(new
+        {
+            devices = await ReadDevicesAsync(employeeId, db, identity, clock, replacements, ct),
+            canInvite = await replacements.EmployeeActiveAsync(employeeId, ct),
+            deliveryDays = await settings.GetAsync(WorkSettings.DeviceDeliveryDays, ct),
+            today = await clock.TodayAsync(ct),
+            serverNow = clock.UtcNow(),
+        });
+    }
+
+    private static async Task<List<object>> ReadDevicesAsync(Guid employeeId, WorkDbContext db,
+        IModuleInstanceIdentity identity, IModuleClock clock, DeviceReplacementEligibility replacements, CancellationToken ct)
+    {
         var instanceId = await identity.ReadAsync(ct);
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var devices = await db.DeviceSessions.Where(s => s.EmployeeId == employeeId && s.InstanceId == instanceId)
             .OrderByDescending(s => s.JoinedAt).ThenBy(s => s.Id).ToListAsync(ct);
+        var deviceIds = devices.Select(s => s.Id).ToArray();
+        var observations = await db.DeviceObservations.AsNoTracking()
+            .Where(o => deviceIds.Contains(o.DeviceId)).ToDictionaryAsync(o => o.DeviceId, ct);
         var now = clock.UtcNow();
         var candidates = await db.DeviceInvitations.Where(i => i.EmployeeId == employeeId && i.InstanceId == instanceId
                 && i.ReplacesDeviceId != null && i.RedeemedAt == null && i.ExpiresAt > now)
@@ -122,9 +150,10 @@ internal static class DeviceManagementEndpoints
         {
             var canReplace = mayReplace && await replacements.EligibleSourceAsync(device, instanceId, now, ct);
             var invitation = pending.GetValueOrDefault(device.Id);
-            items.Add(View(db, device, canReplace, invitation?.Id, invitation?.ExpiresAt));
+            items.Add(View(db, device, observations.GetValueOrDefault(device.Id),
+                canReplace, invitation?.Id, invitation?.ExpiresAt));
         }
-        return Results.Ok(items);
+        return items;
     }
 
     private static async Task<IResult> RevokeAsync(Guid id, RevokeRequest body, HttpRequest request, WorkDbContext db,
@@ -176,12 +205,17 @@ internal static class DeviceManagementEndpoints
         return Results.Ok(View(db, session));
     }
 
-    private static object View(WorkDbContext db, DeviceSession session, bool canReplace = false,
+    private static object View(WorkDbContext db, DeviceSession session, DeviceObservation? observed = null, bool canReplace = false,
         Guid? replacementInvitationId = null, DateTimeOffset? replacementInvitationExpiresAt = null) => new
     {
         deviceId = session.Id, session.EmployeeId, session.JoinedAt, expiresAt = session.SessionExpiresAt,
         session.RevokedAt, session.RevokedOn, session.RevokedBy, session.DeliveryUntil,
         reason = session.Revocation?.ToString().ToLowerInvariant(), version = db.VersionOf(session),
         canReplace, replacedById = session.ReplacedById, replacementInvitationId, replacementInvitationExpiresAt,
+        observation = observed is null ? null : new
+        {
+            observed.ApkVersionCode, observed.PendingReports, observed.OldestPendingDate,
+            observed.ObservedAt, observed.ReceivedAt, observed.LastContactAt,
+        },
     };
 }

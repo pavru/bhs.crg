@@ -18,13 +18,15 @@ public sealed record SummaryEntry(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Status = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? AutoSubmitAt = null);
 
-public sealed record SummaryContact(string State = "not-tracked");
+public sealed record SummaryContact(
+    string State = "unknown",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? LastContactAt = null);
 
 public sealed record SummaryRow(
     Guid EmployeeId, string EmployeeName, Guid ConstructionId, string ConstructionName, string TimeZoneId,
     IReadOnlyList<IReadOnlyList<SummaryEntry>> Cells)
 {
-    public SummaryContact Contact { get; } = new();
+    public SummaryContact Contact { get; init; } = new();
 }
 
 public static class SummaryLayout

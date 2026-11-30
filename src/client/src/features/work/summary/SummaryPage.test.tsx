@@ -62,6 +62,23 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('сводка Work-23', () => {
+  it('показывает фактический контакт и отдельно отмечает отсутствие замеров и прежний ответ', async () => {
+    answer.rows = [
+      { ...row, contact: { state: 'known', lastContactAt: '2026-10-31T02:05:00Z' } },
+      { ...row, employeeId: 'without-observation', contact: { state: 'unknown' } },
+      { ...row, employeeId: 'legacy' },
+    ];
+    mount();
+    const table = await screen.findByRole('table');
+    const details = within(screen.getByRole('region', { name: 'Подробности клетки' }));
+    expect(details.getByText(/Последний контакт/)).toBeTruthy();
+    const [, unknown, legacy] = within(table).getAllByRole('row').slice(1);
+    act(() => within(unknown).getAllByRole('group')[0].focus());
+    expect(details.getByText('Контакт не зарегистрирован')).toBeTruthy();
+    act(() => within(legacy).getAllByRole('group')[0].focus());
+    expect(details.getByText('Связь с устройством не отслеживается')).toBeTruthy();
+  });
+
   it('берёт колонки из ответа и показывает одну ночную отдельно от клетки с двумя сменами', async () => {
     mount();
     const table = await screen.findByRole('table');
