@@ -63,7 +63,7 @@ public class IsolatedReadInventoryTests
         ["BHS.CRG.Modules.Work/Unlisted/UnlistedAccess.cs"] =
             "MOB-05: полевые отчёты без стройки и протокол изменений только по сотруднику и устройству; " +
             "поданные в офисе — по отдельному административному праву или общим назначениям на дату смены; " +
-            "заведение видит лишь занятость глобального ключа",
+            "заведение видит лишь занятость глобального ключа; MOB-09: файлы и их состояние в том же охвате отчёта",
     };
 
     /// <summary>Изолированная запись: имя типа и её таблица (или представление); null — таблицы нет.</summary>
@@ -252,7 +252,7 @@ public class IsolatedReadInventoryTests
 
         Assert.Equal(
             ["CrewGroupRecord", "LinePhoto", "Report", "ReportChange", "ReportJournalEntry", "ReportLine", "ReportLineMaterial",
-                "ReportLineParticipant", "ReportVersion", "ReviewDigestMark", "ReviewDigestRetry", "UnlistedReport", "UnlistedReportChange"],
+                "ReportLineParticipant", "ReportVersion", "ReviewDigestMark", "ReviewDigestRetry", "UnlistedPhotoFile", "UnlistedReport", "UnlistedReportChange"],
             IsolatedOf(work).Select(r => r.Type).Order(StringComparer.Ordinal));
         Assert.All(IsolatedOf(work), r => Assert.Equal("work", r.Schema));
     }

@@ -1,6 +1,7 @@
 package ru.bimhouse.crg.field.join
 
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.net.Proxy
 import java.net.URI
@@ -89,12 +90,14 @@ internal class FieldClient(
         body: ByteArray? = null,
         version: String? = null,
         versionCode: Int? = null,
+        file: File? = null,
     ): ByteArray {
         val destination = origin.endpoint(path).normalize()
         require(destination.rawPath.startsWith("/api/field/v1/") && destination.rawFragment == null &&
             destination.resolve("/") == origin.uri.resolve("/"))
-        require(method in setOf("GET", "POST", "PUT") && (method == "GET") == (body == null))
-        val reply = request(destination, body, EXCHANGE_LIMIT, accessToken, method, version, versionCode)
+        require(method in setOf("GET", "POST", "PUT") && (method == "GET") == (body == null && file == null))
+        require(file == null || body == null && method == "PUT")
+        val reply = request(destination, body, EXCHANGE_LIMIT, accessToken, method, version, versionCode, file)
         if (reply.status in redirects) throw FieldTransportRejected("Сервер перенаправил полевой запрос.")
         if (reply.status !in 200..299) throw failure(reply)
         return reply.body
@@ -108,12 +111,13 @@ internal class FieldClient(
         method: String = if (body == null) "GET" else "POST",
         version: String? = null,
         versionCode: Int? = null,
+        file: File? = null,
     ): FieldReply {
         require(version == null || version.matches(Regex("[A-Za-z0-9_-]{1,256}")))
         require(versionCode == null || versionCode > 0)
         if (endpoint.scheme == "http") {
             val client = cleartext ?: throw FieldTransportRejected("Открытое соединение не разрешено.")
-            return client.request(endpoint, body, limit, accessToken, method, version, versionCode)
+            return client.request(endpoint, body, limit, accessToken, method, version, versionCode, file)
         }
         require(endpoint.scheme == "https")
         val connection = endpoint.toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
@@ -132,6 +136,11 @@ internal class FieldClient(
                 connection.setFixedLengthStreamingMode(body.size)
                 connection.doOutput = true
                 connection.outputStream.use { it.write(body) }
+            } else if (file != null) {
+                connection.setRequestProperty("Content-Type", "image/jpeg")
+                connection.setFixedLengthStreamingMode(file.length())
+                connection.doOutput = true
+                connection.outputStream.use { output -> file.inputStream().use { it.copyTo(output) } }
             }
             val status = connection.responseCode
             val stream = when {

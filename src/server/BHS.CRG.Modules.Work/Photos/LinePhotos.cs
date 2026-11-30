@@ -18,6 +18,8 @@ namespace BHS.CRG.Modules.Work.Photos;
 public sealed record LinePhotoDto(
     Guid Id, Guid ReportId, Guid LineId, string State, long? Size, int? Width, int? Height, DateTimeOffset? StoredAt);
 
+internal sealed class PhotoCountException(string message) : InvalidRequestException(message);
+
 /// <summary>
 /// Загрузка, удаление и выдача фото строки (ТЗ WORK-33, WORK-34, WORK-39, WORK-11, MOB-15; change <c>work-17-photos</c>).
 ///
@@ -78,7 +80,7 @@ public sealed class LinePhotos(
         var max = await PerLineAsync(settings, ct);
         for (var i = 0; i < lines.Count; i++)
             if (lines[i].Photos is { } photos && photos.Count > max)
-                throw new InvalidRequestException($"Строка {i + 1}: {TooMany(max)}");
+                throw new PhotoCountException($"Строка {i + 1}: {TooMany(max)}");
     }
 
     public static long BytesOf(decimal megabytes) => (long)(megabytes * 1024 * 1024);
@@ -107,6 +109,13 @@ public sealed class LinePhotos(
         var who = declared is null ? await WhoAsync(viewer, employee, ct) : null;
         db.ChangeTracker.Clear();
 
+        return await PrepareAndStoreAsync(photoId, body,
+            files => StoreAsync(viewer, reportId, lineId, photoId, files, employee, who, max, ct), ct);
+    }
+
+    internal async Task<IResult> PrepareAndStoreAsync(Guid photoId, Stream body,
+        Func<PhotoFiles, Task<(IResult Result, bool Used)>> store, CancellationToken ct)
+    {
         var megabytes = await settings.GetAsync(WorkSettings.PhotoMaxMegabytes, ct);
         var limits = new PhotoLimits(BytesOf(megabytes), MaxSide, PreviewSide, PhotoLimits.DefaultMaxPixels);
         var prepared = await photos.PrepareAsync(body, limits, ct);
@@ -129,7 +138,7 @@ public sealed class LinePhotos(
             put.Add(await blobs.PutAsync($"{photoId}.jpg", new MemoryStream(ready.Image), FileKinds.Jpeg, ct));
             put.Add(await blobs.PutAsync($"{photoId}-preview.jpg", new MemoryStream(ready.Preview), FileKinds.Jpeg, ct));
             var files = new PhotoFiles(ready, put[0], put[1]);
-            (var result, used) = await StoreAsync(viewer, reportId, lineId, photoId, files, employee, who, max, ct);
+            (var result, used) = await store(files);
             return result;
         }
         finally
@@ -192,7 +201,7 @@ public sealed class LinePhotos(
         return (Results.Ok(Dto(report.Id, photo)), true);
     }
 
-    private async Task<Guid?> DeliveryClosingAsync(
+    internal async Task<Guid?> DeliveryClosingAsync(
         PeriodBoundaries boundaries, Report report, LinePhoto? photo, CancellationToken ct)
     {
         if (!ReportPeriods.IsClosed(boundaries, report.ConstructionId, report.Date)) return null;
@@ -265,6 +274,11 @@ public sealed class LinePhotos(
             ? await ActivePathAsync(viewer, userId, photoId, preview, ct)
             : await VersionPathAsync(viewer, userId, reportId, number, photoId, preview, ct);
 
+        return await OpenPathAsync(path, http, ct);
+    }
+
+    internal async Task<IResult> OpenPathAsync(string path, HttpContext http, CancellationToken ct)
+    {
         var tag = $"\"{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)))}\"";
         http.Response.Headers.CacheControl = "private, no-cache";
         http.Response.Headers.ETag = tag;
@@ -339,7 +353,7 @@ public sealed class LinePhotos(
             await activity.RecordAsync(ReportActions.EditedAfterSubmission, report, executor, before: null, after: what);
     }
 
-    private static LinePhotoDto Dto(Guid reportId, LinePhoto p) =>
+    internal static LinePhotoDto Dto(Guid reportId, LinePhoto p) =>
         new(p.Id, reportId, p.LineId, LinePhoto.StateCode(p.State), p.Size, p.Width, p.Height, p.StoredAt);
 
     private static string Capital(string text) => char.ToUpperInvariant(text[0]) + text[1..];

@@ -14,7 +14,7 @@ using Npgsql;
 namespace BHS.CRG.Modules.Work.Unlisted;
 
 internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, ReportReads reads, IModuleConstructions constructions,
-    IModuleSettings settings, TimeProvider time)
+    IModuleSettings settings, TimeProvider time, LinePhotos photos)
 {
     internal async Task<IResult?> GetAsync(ReportViewer viewer, Guid id, CancellationToken ct)
     {
@@ -108,17 +108,30 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
             return await ReplyAsync(viewer, report, ct, conflict: true);
         if (report.SubmittedAt is not null)
         {
-            if (operation == "submitted") return Results.Ok(UnlistedPayload.Body(report, version, alreadySubmitted: true));
+            if (operation == "submitted") return Results.Ok(UnlistedPayload.Body(report, version, alreadySubmitted: true,
+                stored: await access.StoredPhotosAsync(report, ct)));
             throw new ReportStatusException(ReportStatus.Submitted);
         }
         if (seen != version) throw new ReportVersionConflictException();
         var seq = await db.NextReportSeqAsync(report.EmployeeId, ct);
         var now = time.GetUtcNow();
         await apply(report, seq, now);
+        var removed = operation == "updated" ? await RemoveDroppedPhotosAsync(report, ct) : [];
         Append(report, change, operation, deviceTime, now);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return Results.Ok(UnlistedPayload.Body(report, db.VersionOf(report)));
+        await photos.DropAsync(removed.SelectMany(file => new[] { file.BlobPath, file.PreviewBlobPath }));
+        return Results.Ok(UnlistedPayload.Body(report, db.VersionOf(report), stored: await access.StoredPhotosAsync(report, ct)));
+    }
+
+    private async Task<UnlistedPhotoFile[]> RemoveDroppedPhotosAsync(UnlistedReport report, CancellationToken ct)
+    {
+        var declared = UnlistedPayload.Lines(report).SelectMany(line => (line.Values.Photos ?? [])
+            .Select(photo => (line.Values.Id, photo.Id))).ToHashSet();
+        var files = await access.FilesOf(report).ToListAsync(ct);
+        var removed = files.Where(file => !declared.Contains((file.LineId, file.PhotoId))).ToArray();
+        db.RemoveRange(removed);
+        return removed;
     }
 
     private async Task ApplyAsync(UnlistedReport report, ReportRequest body, bool created, long seq, DateTimeOffset now, CancellationToken ct)
@@ -144,7 +157,8 @@ internal sealed class UnlistedDelivery(WorkDbContext db, UnlistedAccess access, 
         bool replayed = false, bool conflict = false)
     {
         var version = db.VersionOf(source);
-        if (source.BoundReportId is not { } id) return Results.Ok(UnlistedPayload.Body(source, version, replayed));
+        if (source.BoundReportId is not { } id) return Results.Ok(UnlistedPayload.Body(source, version, replayed,
+            stored: await access.StoredPhotosAsync(source, ct)));
         var versions = await reads.VersionsOfAsync(viewer, [id], ct);
         if (!versions.TryGetValue(id, out var target)) throw new NotFoundException(ReportDesk.NotFoundText);
         var body = UnlistedPayload.BoundBody(source, version, Version(target), replayed: replayed,

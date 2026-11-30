@@ -117,6 +117,8 @@ internal static class WorkReportModel
         photo.HasKey(p => p.Id);
         photo.Property(p => p.Id).HasColumnName("id").ValueGeneratedNever();
         photo.Property(p => p.LineId).HasColumnName("line_id");
+        photo.Property(p => p.FieldInstanceId).HasColumnName("field_instance_id");
+        photo.Property(p => p.FieldReportScopeId).HasColumnName("field_report_scope_id");
         photo.Property(p => p.State).HasColumnName("state").HasMaxLength(8)
             .HasConversion(v => LinePhoto.StateCode(v), v => Enum.Parse<LinePhotoState>(v, true));
         photo.Property(p => p.BlobPath).HasColumnName("blob_path");

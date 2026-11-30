@@ -1,5 +1,6 @@
 using BHS.CRG.Modules.Data;
 using BHS.CRG.Modules.Ports;
+using BHS.CRG.Modules.Work.Unlisted;
 
 namespace BHS.CRG.Modules.Work.Data;
 
@@ -41,6 +42,8 @@ public sealed class LinePhoto : IIsolatedRecord
     public Guid LineId { get; private set; }
 
     public LinePhotoState State { get; private set; }
+    public Guid? FieldInstanceId { get; private set; }
+    public Guid? FieldReportScopeId { get; private set; }
 
     /// <summary>Имя исходного файла, объявленное при сохранении строки. Подсказка для досылки.</summary>
     public string? OriginalName { get; private set; }
@@ -118,6 +121,29 @@ public sealed class LinePhoto : IIsolatedRecord
         StoredAt = Stamp(now);
         StoredInClosingId = closingId ?? Guid.Empty;
         StoredSeq = seq;
+    }
+
+    internal void DeclareInField(Guid instanceId, Guid scopeId)
+    {
+        FieldInstanceId = instanceId;
+        FieldReportScopeId = scopeId;
+    }
+
+    internal void BindFile(UnlistedPhotoFile source)
+    {
+        State = LinePhotoState.Stored;
+        BlobPath = source.BlobPath;
+        PreviewBlobPath = source.PreviewBlobPath;
+        Size = source.Size;
+        Width = source.Width;
+        Height = source.Height;
+        GeoLat = source.GeoLat;
+        GeoLon = source.GeoLon;
+        GeoAlt = source.GeoAlt;
+        TakenAt = source.TakenAt;
+        StoredAt = source.StoredAt;
+        StoredInClosingId = Guid.Empty;
+        StoredSeq = source.StoredSeq;
     }
 
     internal bool DeclaredBeforeClosing(Guid closingId, DateTimeOffset at) =>

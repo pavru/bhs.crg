@@ -65,3 +65,25 @@ Debug APK и тестовый APK. Передайте запись как Base64
 `-e mob08Airplane true` временно включает авиарежим и выключает Wi-Fi на этапе
 офлайн-ввода, затем восстанавливает исходные настройки. Для остановки стенда создайте
 файл `stop` в его каталоге и уберите добавленное перенаправление.
+
+## Приёмка доставки фото MOB-09
+
+`FieldPhotoOutboxTest` проверяет Room, EXIF и локальный файл после постоянного отказа.
+`RealFieldPhotoDeliveryTest` использует внешний nginx с TLS, настоящий сервер Work,
+отдельную PostgreSQL и бакет Garage. Оба теста запускаются на физическом устройстве
+из APK приложения и инструментальных тестов одной сборки.
+
+Для `Mob09LiveStandTests` задайте `BHS_MOB09_STAND` с пустым каталогом, уникальный
+`BHS_TEST_DB` и `BHS_MOB09_GARAGE_ENDPOINT`, `BHS_MOB09_GARAGE_BUCKET` (бакет с префиксом
+`mob09-`), `BHS_MOB09_GARAGE_KEY`, `BHS_MOB09_GARAGE_SECRET`. Тест записывает порт API
+в `api-port`. Настройте внешний nginx по `deploy/field-proxy.conf.example` с TLS перед
+этим API и запишите в `nginx` адрес `https://…` и Base64 от SHA-256 открытого ключа TLS,
+через пробел. Для проверки Android создайте в этом же каталоге файл `mobile` до старта
+теста. `mobile-fixture.json` содержит одноразовое приглашение, его хранят только локально.
+
+Передайте содержимое `mobile-fixture.json` в Base64 от UTF-8 в аргументе
+`-e mob09Fixture VALUE` для `ru.bimhouse.crg.field.entry.RealFieldPhotoDeliveryTest`.
+Запустите сначала с `-e mob09Phase stage`, затем остановите приложение командой
+`adb shell am force-stop ru.bimhouse.crg.field`. Создайте файл `bind` в каталоге стенда
+и после появления `bound` запустите тот же тест с `-e mob09Phase resume`. Файл `delivered`
+запускает финальный замер на сервере. Результат появляется в `verified`.

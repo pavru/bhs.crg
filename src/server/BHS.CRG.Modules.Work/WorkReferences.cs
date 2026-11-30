@@ -114,6 +114,10 @@ public static class WorkReferences
             "неизменяемое закрытие, в котором исправление объявило фото"),
         ModuleReference.Remembering("line_photos", "stored_in_closing_id", target: null,
             "неизменяемое закрытие, в котором получен файл фото"),
+        ModuleReference.Remembering("line_photos", "field_instance_id", target: null,
+            "идентичность экземпляра, подтвердившего полевое объявление фото"),
+        ModuleReference.Remembering("line_photos", "field_report_scope_id", target: null,
+            "область допуска, объявившего фото строки"),
 
         ModuleReference.Holding("unlisted_reports", "employee_id", ReferenceTarget.Record, "отчёты без стройки"),
         ModuleReference.Remembering("unlisted_reports", "device_id", target: null,

@@ -97,6 +97,7 @@ public sealed class ReportDesk(
             await EnsureNotDeletedAsync(id, employeeId, ct);
             var (seq, now) = (await db.NextReportSeqAsync(employeeId, ct), time.GetUtcNow());
             var report = await writer.CreateAsync(id, employeeId, header, lines, seq, now, ct);
+            FieldPhotoDeclarations.MarkNew(viewer.FieldDelivery, report, []);
             if (enteredBy is var (userId, name)) report.EnteredBy(userId, name);
             await db.SaveChangesAsync(ct);
             var changeId = body.ChangeId ?? Guid.NewGuid();
@@ -208,7 +209,9 @@ public sealed class ReportDesk(
             && (report.Lines.Any(l => l.IsCrew) || lines.Any(l => l.IsCrew));
         if (changesCrew) await crew.LockAsync(report, ct);
         var (seq, now) = (await db.NextReportSeqAsync(report.EmployeeId, ct), time.GetUtcNow());
+        var priorPhotos = FieldPhotoDeclarations.ExistingIds(delivery, report);
         var dropped = await writer.ChangeAsync(report, header, lines, seq, now, ct);
+        FieldPhotoDeclarations.MarkNew(delivery, report, priorPhotos);
         kind = ReportJournal.AfterOwnEdit(viewer, report, before, now, kind);
         if (changesCrew) await crew.LinesChangedAsync(report, before, ct);
         await db.SaveChangesAsync(ct);

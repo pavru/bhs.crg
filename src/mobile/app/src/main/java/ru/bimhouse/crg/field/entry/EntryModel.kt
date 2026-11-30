@@ -1,16 +1,21 @@
 package ru.bimhouse.crg.field.entry
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import ru.bimhouse.crg.field.join.FieldBinding
 import java.time.Instant
 import java.time.LocalDate
@@ -65,9 +70,14 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         private set
     var catalogMappingId by mutableStateOf<String?>(null)
         private set
+    var photoLimits by mutableStateOf<FieldPhotoLimits?>(null)
+        private set
+    var photoQueue by mutableStateOf(emptyList<QueuedPhoto>())
+        private set
 
     private var store: OfflineReportStore? = null
     private var realBinding = false
+    private var activeDeviceId: String? = null
     private var officeNetworkOnly = false
     private var exchangeObserver: Job? = null
     private val writes = Mutex()
@@ -99,6 +109,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         writes.withLock {
             if (binding == null && !realBinding) return
             realBinding = binding != null
+            val deviceChanged = activeDeviceId != binding?.credentials?.deviceId
+            activeDeviceId = binding?.credentials?.deviceId
             officeNetworkOnly = binding?.usesOfficeNetwork == true
             val profile = binding?.let {
                 FieldSession(
@@ -108,7 +120,10 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             }
             if (profile != null && profile.owner == session?.owner && profile.productName == session?.productName &&
                 exchangeObserver != null
-            ) return
+            ) {
+                if (deviceChanged) exchangeSchedule().request(profile.owner, afterLocalWrite = true)
+                return
+            }
             val oldOwner = session?.owner
             try {
                 changeProfile(profile)
@@ -138,9 +153,13 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val opened = profile?.let { OfflineReportStore.open(getApplication(), it.owner) }
         val saved: List<LocalReport>
         val queue: Set<String>
+        val savedPhotos: List<QueuedPhoto>
+        val savedLimits: FieldPhotoLimits?
         try {
             saved = opened?.reports().orEmpty()
             queue = opened?.pendingActions()?.mapTo(mutableSetOf()) { it.reportId }.orEmpty()
+            savedPhotos = opened?.photoQueue().orEmpty()
+            savedLimits = opened?.photoLimits()
         } catch (error: Exception) {
             opened?.close()
             throw error
@@ -149,6 +168,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         store = opened
         reports = saved
         pendingIds = queue
+        photoQueue = savedPhotos
+        photoLimits = savedLimits
         selected = saved.firstOrNull()?.report?.id
         hoursText = saved.firstOrNull()?.report?.hours.orEmpty()
         showReport = false
@@ -423,7 +444,56 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private suspend fun OfflineReportStore.rewrite(id: String, transform: (ReportInput) -> ReportInput): LocalReport {
+    fun addPhoto(reportId: String, lineId: String, uri: Uri, capture: java.io.File? = null) {
+        val owner = session?.owner ?: return
+        val limits = photoLimits ?: return
+        runWrite(scheduleExchange = true) {
+            val source = requireNotNull(report(UUID.fromString(reportId)))
+            val line = source.lines.first { it.id == lineId }
+            check(line.photos.size < limits.count) { limits.countText }
+            val photo = QueuedPhoto(UUID.randomUUID().toString(), reportId, lineId)
+            val app = getApplication<Application>()
+            val storage = LocalPhotoFiles(app, owner)
+            val name = try {
+                withContext(Dispatchers.IO) {
+                    storage.import(photo.id, uri, limits.maxBytes)
+                    if (capture != null) "Снимок.jpg" else app.contentResolver.query(uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }?.filterNot(Char::isISOControl)?.take(255) ?: "Снимок.jpg"
+                }
+            } catch (failure: java.io.IOException) {
+                error(failure.message ?: "Не удалось сохранить снимок.")
+            } finally {
+                capture?.delete()
+            }
+            rewrite(reportId, addedPhoto = photo) { old ->
+                old.copy(lines = old.lines.map { if (it.id != lineId) it else
+                    it.copy(photos = it.photos + WorkPhotoDeclaration(photo.id, name)) })
+            }
+        }
+    }
+
+    fun removePhoto(reportId: String, lineId: String, id: String) {
+        val owner = session?.owner ?: return
+        runWrite(scheduleExchange = true) {
+            rewrite(reportId, removedPhoto = id) { old -> old.copy(lines = old.lines.map { line ->
+                if (line.id != lineId) line else line.copy(photos = line.photos.filterNot { it.id == id })
+            }) }
+            withContext(Dispatchers.IO) { LocalPhotoFiles(getApplication(), owner).photo(id).delete() }
+        }
+    }
+
+    fun localPhoto(reportId: String, id: String): QueuedPhoto? = photoQueue.firstOrNull { photo ->
+        if (photo.state == "removed") return@firstOrNull false
+        if (photo.reportId == reportId && photo.id == id) return@firstOrNull true
+        val state = deliveries[photo.reportId]?.takeIf { it.remoteId == reportId } ?: return@firstOrNull false
+        val map = state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+        map?.target("photos", photo.id) == id
+    }
+
+    private suspend fun OfflineReportStore.rewrite(id: String, addedPhoto: QueuedPhoto? = null, removedPhoto: String? = null,
+        transform: (ReportInput) -> ReportInput): LocalReport {
         val uuid = UUID.fromString(id)
         val current = requireNotNull(report(uuid))
         val record = current.report
@@ -434,7 +504,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         )
         val old = ReportInput(placement, LocalDate.parse(record.date), record.shift, record.hours, record.note, current.lines)
         val next = transform(old)
-        return if (old == next) current else edit(uuid, record.revision, next, action())
+        return if (old == next) current else editWithPhotos(uuid, record.revision, next, action(), addedPhoto, removedPhoto)
     }
 
     private suspend fun refresh(currentStore: OfflineReportStore) {
@@ -442,6 +512,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         reports = currentStore.reports()
         hoursText = refreshedHours(hoursText, previous, current?.report?.hours)
         pendingIds = currentStore.pendingActions().mapTo(mutableSetOf()) { it.reportId }
+        photoLimits = currentStore.photoLimits()
+        photoQueue = currentStore.photoQueue()
     }
 
     private fun action() = LocalAction(UUID.randomUUID(), Instant.now())

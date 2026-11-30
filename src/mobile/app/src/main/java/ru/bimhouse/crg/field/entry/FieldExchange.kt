@@ -31,6 +31,7 @@ import ru.bimhouse.crg.field.join.FieldKeyMismatch
 import ru.bimhouse.crg.field.join.FieldOrigin
 import ru.bimhouse.crg.field.join.FieldTransportRejected
 import ru.bimhouse.crg.field.join.Transport
+import java.io.File
 import java.io.IOException
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -67,10 +68,21 @@ internal class FieldExchangeSchedule(context: Context, officeNetworkOnly: Boolea
         val key = owner.databaseName()
         manager.cancelUniqueWork("$key/periodic")
         manager.cancelUniqueWork("$key/exchange")
+        manager.cancelUniqueWork("$key/photos")
+    }
+
+    fun requestPhotos(owner: ReportOwner) {
+        val key = owner.databaseName()
+        manager.enqueueUniqueWork("$key/photos", ExistingWorkPolicy.APPEND_OR_REPLACE,
+            OneTimeWorkRequestBuilder<FieldPhotoWorker>()
+                .setInputData(workDataOf(OWNER_KEY to key))
+                .setConstraints(connected)
+                .build(),
+        )
     }
 }
 
-private const val OWNER_KEY = "ownerDatabase"
+internal const val OWNER_KEY = "ownerDatabase"
 
 internal fun fieldNetworkConstraints(sdk: Int, officeNetworkOnly: Boolean): Constraints = Constraints.Builder().apply {
     if (sdk >= 28) {
@@ -121,10 +133,22 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
             }
             try {
                 server.verifyInstance()
-                FieldOutbox(delivery, server::get) { request ->
-                    server.exchange(request.path, request.method, request.body, request.version)
-                }.deliver()
+                try {
+                    FieldOutbox(delivery, server::get) { request ->
+                        server.exchange(request.path, request.method, request.body, request.version)
+                    }.deliver()
+                } finally {
+                    if (db.photoDao().hasPending())
+                        FieldExchangeSchedule(applicationContext, binding.usesOfficeNetwork).requestPhotos(owner)
+                }
                 reader.receiveReports(binding.credentials.deviceId)
+                val limits = try {
+                    server.get("$FIELD_REPORTS/photo-limits")
+                } catch (error: FieldHttpFailure) {
+                    if (error.status != 404) throw error
+                    null
+                }
+                if (limits != null) db.photoDao().saveLimits(fieldSyncJson.decodeFromString(limits.decodeToString()))
                 reader.receiveDirectory(now, binding.credentials.deviceId)
                 val snapshot = delivery.snapshot(Instant.now().toString(), null, null)
                 val response = server.exchange("/api/field/v1/device/observation", "PUT", buildJsonObject {
@@ -159,7 +183,7 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
     }
 }
 
-private class FieldExchangeServer(
+internal class FieldExchangeServer(
     private val connection: FieldConnection,
     private var binding: FieldBinding,
     private val versionCode: Int,
@@ -182,14 +206,16 @@ private class FieldExchangeServer(
 
     suspend fun get(path: String): ByteArray = exchange(path, "GET", null)
 
-    suspend fun exchange(path: String, method: String, body: JsonObject?, version: String? = null): ByteArray {
+    suspend fun upload(path: String, file: File): ByteArray = exchange(path, "PUT", null, file = file)
+
+    suspend fun exchange(path: String, method: String, body: JsonObject?, version: String? = null, file: File? = null): ByteArray {
         val active = connection.load()
         if (active?.credentials?.deviceId != originalDevice || active.reportOwner != binding.reportOwner ||
             active.address != binding.address
         ) throw FieldHttpFailure(403, "device-revoked")
         binding = active
         val bytes = body?.toString()?.encodeToByteArray()
-        fun request() = client.exchange(origin, path, binding.credentials.accessToken, method, bytes, version, versionCode)
+        fun request() = client.exchange(origin, path, binding.credentials.accessToken, method, bytes, version, versionCode, file)
         return try {
             request()
         } catch (error: FieldHttpFailure) {

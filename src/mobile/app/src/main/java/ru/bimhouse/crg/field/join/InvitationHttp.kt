@@ -3,6 +3,7 @@ package ru.bimhouse.crg.field.join
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -24,6 +25,7 @@ internal class InvitationHttp(private val allowedOrigin: FieldOrigin) {
         method: String = if (body == null) "GET" else "POST",
         version: String? = null,
         versionCode: Int? = null,
+        file: File? = null,
     ): FieldReply {
         if (endpoint.scheme != "http" || endpoint.rawFragment != null ||
             FieldOrigin.parse(endpoint.resolve("/").toString()) != allowedOrigin
@@ -40,6 +42,7 @@ internal class InvitationHttp(private val allowedOrigin: FieldOrigin) {
             if (version != null) append("If-Match: $version\r\n")
             if (versionCode != null) append("X-Field-Version-Code: $versionCode\r\n")
             if (body != null) append("Content-Type: application/json\r\nContent-Length: ${body.size}\r\n")
+            if (file != null) append("Content-Type: image/jpeg\r\nContent-Length: ${file.length()}\r\n")
             append("\r\n")
         }
         return Socket(Proxy.NO_PROXY).use { socket ->
@@ -48,6 +51,7 @@ internal class InvitationHttp(private val allowedOrigin: FieldOrigin) {
             val output = socket.getOutputStream()
             output.write(headers.toByteArray(Charsets.US_ASCII))
             if (body != null) output.write(body)
+            if (file != null) file.inputStream().use { it.copyTo(output) }
             output.flush()
             HttpResponse(BufferedInputStream(socket.getInputStream())).read(limit)
         }

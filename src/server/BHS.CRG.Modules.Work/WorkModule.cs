@@ -217,6 +217,8 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
     [
         ModuleFile.Holding("line_photos", "blob_path", "фото строк отчётов"),
         ModuleFile.Holding("line_photos", "preview_blob_path", "превью фото строк отчётов"),
+        ModuleFile.Holding("unlisted_photo_files", "blob_path", "фото отчётов без стройки"),
+        ModuleFile.Holding("unlisted_photo_files", "preview_blob_path", "превью фото отчётов без стройки"),
         ModuleFile.Holding("report_lines", "details", "вложения в сведениях строк отчётов"),
         ModuleFile.Holding("report_versions", "content", "файлы прежних версий отчётов"),
         ModuleFile.Remembering("report_journal", "changes", "файлы держат строки и версии, журнал только помнит их пути"),
@@ -300,6 +302,7 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         services.AddScoped<RequiredFields>();
         services.AddScoped<ReportSubmission>();
         services.AddScoped<LinePhotos>();
+        services.AddScoped<FieldPhotos>();
         services.AddScoped<IModuleJobHandler, AutoSubmitJob>();
     }
 

@@ -29,6 +29,7 @@ internal fun fieldExchangeMessage(
     "catalog-mapping-required" -> "Выберите вид работы и номенклатуру для строк со свободным вводом."
     "version-conflict", "report-key-taken", "version-missing" -> "Отчёт изменился в офисе. Черновик сохранён на телефоне."
     "invalid-response" -> "Сервер вернул неполные данные. Отчёты сохранены на телефоне."
+    "invalid-request" -> details?.fieldText("error") ?: "Сервер отклонил отчёт. Отчёт сохранён на телефоне."
     else -> "Сервер отклонил отчёт ($reason). Отчёт сохранён на телефоне."
 }
 
