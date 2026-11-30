@@ -9,9 +9,9 @@ import { DateInput } from '@/shared/ui/DateInput';
 import { DateRange } from '@/shared/ui/DateRange';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { SuggestField } from '@/shared/ui/SuggestField';
+import { TextField } from '@/shared/ui/TextField';
 import { shownValue } from './chipsModel';
 import { conditionNotice } from './conditionNotice';
-import { FIELD_CLS } from './fieldClass';
 
 /**
  * Что полю значения нужно знать о колонке: вид, у колонки-выбора — её перечень, у колонки с открытым
@@ -51,7 +51,8 @@ function ValueInput({ column, value, onChange, placeholder, onEnter, onAccept, o
   inputRef?: Ref<HTMLInputElement>;
 }) {
   const kind = column?.kind;
-  const cls = `${FIELD_CLS} flex-1 min-w-0`;
+  // В строке оболочка делит ширину с соседями, в стопке сохраняет высоту плотного поля.
+  const containerClassName = 'flex-auto min-w-0';
   const [typed, setTyped] = useState(() => value === '' || valueFits(kind, value, column?.options));
 
   // Негодное значение стёрли — показывать текстом больше нечего, и поле становится полем своего вида.
@@ -61,8 +62,7 @@ function ValueInput({ column, value, onChange, placeholder, onEnter, onAccept, o
   }
 
   // Фиксация — закрытием списка, а не уходом с поля: пока список открыт, фокус живёт в нём, и уход
-  // с триггера пришёл бы раньше выбора (#1469). `min-h-7`: в окошке чипа поля столбиком, и `flex-1`
-  // (основа 0) сжимал бы кнопку-триггер до строки текста — у нативного поля высоту держали поля.
+  // с триггера пришёл бы раньше выбора (#1469).
   if ((kind === 'boolean' || kind === 'choice') && typed)
     return (
       <Select density="dense" value={value} onValueChange={change} onOpenChange={open => { if (!open) onBlur?.(); }}
@@ -88,13 +88,15 @@ function ValueInput({ column, value, onChange, placeholder, onEnter, onAccept, o
 
   if (column?.known && kind !== 'number')
     return (
-      <SuggestField compact arrowOpens options={column.known.items} label={placeholder} placeholder={placeholder}
+      <SuggestField density="dense" arrowOpens options={column.known.items} label={placeholder} placeholder={placeholder}
         value={value} onChange={change} onKeyDown={enter} onAccept={onAccept} onBlur={onBlur}
-        aria-describedby={describedBy} className={cls} ref={inputRef} />
+        aria-describedby={describedBy} containerClassName={containerClassName} ref={inputRef} />
     );
 
   return (
-    <input
+    <TextField
+      density="dense"
+      label={placeholder}
       type={typed && kind === 'number' ? 'number' : 'text'}
       step="any"
       value={value}
@@ -103,8 +105,8 @@ function ValueInput({ column, value, onChange, placeholder, onEnter, onAccept, o
       ref={inputRef}
       onBlur={onBlur}
       placeholder={placeholder}
-      aria-label={placeholder}
-      className={cls}
+      aria-describedby={describedBy}
+      containerClassName={containerClassName}
     />
   );
 }

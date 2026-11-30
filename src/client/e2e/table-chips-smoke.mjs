@@ -104,6 +104,15 @@ async function requestAfter(sent) {
   await page.waitForLoadState('networkidle');
 }
 
+async function checkDenseField(field, name) {
+  const { height, fontSize } = await field.evaluate(el => ({
+    height: el.getBoundingClientRect().height,
+    fontSize: getComputedStyle(el).fontSize,
+  }));
+  if (height !== 40 || fontSize !== '14px')
+    throw new Error(`${name}: высота ${height}px, текст ${fontSize}. Ожидалось 40px и 14px`);
+}
+
 try {
   await check('таблица счетов открыта, и над ней есть чем добавить условие', async () => {
     await page.getByRole('heading', { name: 'Счета на оплату' }).waitFor({ timeout: 10000 });
@@ -276,6 +285,58 @@ try {
     await put('Дата счёта: 15.10.2026');
   });
 
+  for (const [width, colorScheme] of [[1500, 'light'], [390, 'dark']]) {
+    await check(`«+ Объект»: плотное поле и список подсказки (${width}px, ${colorScheme})`, async () => {
+      try {
+        await page.setViewportSize({ width, height: 1000 });
+        await page.emulateMedia({ colorScheme });
+        await page.goto(`${BASE}/tables/costs.invoices/registry`, { waitUntil: 'networkidle' });
+        await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, colorScheme, { timeout: 5000 });
+        const chipEditor = editor.filter({ has: page.getByLabel('Оператор') });
+        await chips.getByRole('button', { name: 'Объект', exact: true }).click();
+        const value = chipEditor.getByRole('combobox', { name: 'Значение' });
+        await checkDenseField(value, 'Значение');
+        const hasOutline = await value.evaluate(el => {
+          const outline = el.parentElement.querySelector('fieldset');
+          if (!outline) return false;
+          const field = el.getBoundingClientRect();
+          const border = outline.getBoundingClientRect();
+          const css = getComputedStyle(outline);
+          return field.x === border.x && field.y === border.y && field.width === border.width
+            && field.height === border.height && css.visibility === 'visible'
+            && ['Top', 'Right', 'Bottom', 'Left'].every(side => parseFloat(css[`border${side}Width`]) > 0);
+        });
+        if (!hasOutline) throw new Error('рамка поля не видна целиком');
+        await checkDenseField(chipEditor.getByLabel('Колонка'), 'Колонка');
+        await checkDenseField(chipEditor.getByLabel('Оператор'), 'Оператор');
+        const before = requests.length;
+        if (!(await chipEditor.getByRole('button', { name: 'Добавить', exact: true }).isDisabled()))
+          throw new Error('пустое условие можно добавить');
+        await value.press('Enter');
+        if (!(await value.isVisible()) || requests.length !== before)
+          throw new Error('Enter применил пустое условие');
+        await value.fill('подсказка прог');
+        const option = page.getByRole('option', { name: HINT_SITE, exact: true });
+        await option.waitFor({ timeout: 5000 });
+        await checkDenseField(value, 'Значение при открытом списке');
+        const fieldBox = await value.boundingBox();
+        const listBox = await page.getByRole('listbox').boundingBox();
+        if (!fieldBox || !listBox || listBox.x < 0 || listBox.x + listBox.width > width
+          || Math.abs(listBox.y - fieldBox.y - fieldBox.height - 4) > 1)
+          throw new Error('список подсказки не помещается на экране или оторвался от поля');
+        await option.click();
+        await chipEditor.getByRole('button', { name: 'Добавить', exact: true }).click();
+        const chip = chips.getByRole('button', { name: `Объект: «${HINT_SITE}»`, exact: true });
+        await chip.press('Enter');
+        await checkDenseField(chipEditor.getByRole('combobox', { name: 'Значение' }), 'Значение при правке чипа');
+        await page.keyboard.press('Escape');
+      } finally {
+        await page.setViewportSize({ width: 1500, height: 1000 });
+        await page.emulateMedia({ colorScheme: null });
+      }
+    });
+  }
+
   await check('«+ Объект» в реестре подсказывает стройку; опечатка помечена, замена её исправляет', async () => {
     await page.goto(`${BASE}/tables/costs.invoices/registry`, { waitUntil: 'networkidle' });
     const chipEditor = page.getByRole('dialog').filter({ has: page.getByLabel('Оператор') });
@@ -335,6 +396,30 @@ try {
     if (!sentValue(none)) throw new Error(`в запрос ушло не то значение: ${lastRequest()}`);
     await chips.getByRole('button', { name: `Снять условие «${chip}»` }).click();
     await chips.getByRole('button', { name: chip, exact: true }).waitFor({ state: 'hidden', timeout: 5000 });
+  });
+
+  await check('в расширенном отборе текст, границы числа и ввод списка имеют высоту 40px', async () => {
+    try {
+      await chips.getByRole('button', { name: 'Расширенный' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: 'Условие', exact: true }).click();
+      await pickOption(dialog.getByLabel('Колонка'), 'Номер счёта');
+      await checkDenseField(dialog.getByRole('textbox', { name: 'Значение' }), 'Текстовое значение');
+      await pickOption(dialog.getByLabel('Колонка'), 'Сумма к оплате');
+      await pickOption(dialog.getByLabel('Оператор'), 'между');
+      await checkDenseField(dialog.getByRole('spinbutton', { name: 'от' }), 'Нижняя граница');
+      await checkDenseField(dialog.getByRole('spinbutton', { name: 'до' }), 'Верхняя граница');
+      await pickOption(dialog.getByLabel('Колонка'), 'Номер счёта');
+      await pickOption(dialog.getByLabel('Оператор'), 'в списке');
+      const value = dialog.getByRole('textbox', { name: 'Добавить значение' });
+      await checkDenseField(value, 'Ввод значения списка');
+      const fieldBox = await value.boundingBox();
+      const buttonBox = await dialog.getByRole('button', { name: 'Добавить', exact: true }).boundingBox();
+      if (!fieldBox || !buttonBox || fieldBox.x + fieldBox.width > buttonBox.x)
+        throw new Error('поле перекрывает кнопку добавления в список');
+    } finally {
+      await page.goto(`${BASE}/tables/costs.invoices/registry`, { waitUntil: 'networkidle' });
+    }
   });
 
   await check('отбор с «ИЛИ» назван сложным и чипами не подменён', async () => {
