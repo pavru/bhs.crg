@@ -107,7 +107,11 @@ public static class WorkReferences
 
         ModuleReference.Holding("unlisted_reports", "employee_id", ReferenceTarget.Record, "отчёты без стройки"),
         ModuleReference.Remembering("unlisted_reports", "device_id", target: null,
-            "сессия устройства модуля; ключ области исходного отчёта"),
+            "сессия устройства, отправившего исходный отчёт"),
+        ModuleReference.Remembering("unlisted_reports", "report_scope_id", target: null,
+            "неизменяемая область первоначального допуска"),
+        ModuleReference.Remembering("device_invitations", "ReplacementAuthorId", ReferenceTarget.User,
+            "офисный автор замены, имя хранится снимком для аудита"),
         ModuleReference.Remembering("unlisted_reports", "bound_report_id", target: null,
             "идентификатор итогового отчёта Work для повторов мобильной очереди"),
         ModuleReference.Remembering("unlisted_reports", "lines", target: null,

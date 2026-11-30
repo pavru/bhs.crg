@@ -66,6 +66,45 @@ function mount() {
 }
 
 describe('панель «Назначения»', () => {
+  it('повторяет выпуск того же приглашения после потери ответа из строки своей стройки', async () => {
+    list = page({ deviceManagement: 'active' }, [row({ canChange: false, canRemove: false })]);
+    const getWithAssignments = vi.mocked(apiClient.get).getMockImplementation()!;
+    vi.mocked(apiClient.get).mockImplementation(((url: string, ...args: unknown[]) => {
+      if (url === '/work/devices/employees/e1') return Promise.resolve({ data: [{
+        deviceId: 'b471a5db-492f-4648-8465-3c24fb827b2e', version: '71',
+        joinedAt: '2026-11-18T08:42:00Z', expiresAt: '2027-01-10T11:00:00Z', revokedAt: '2026-11-20T12:00:00Z',
+        reason: 'lost', canReplace: true, replacedById: null, replacementInvitationExpiresAt: null,
+      }] });
+      return (getWithAssignments as (...values: unknown[]) => unknown)(url, ...args);
+    }) as never);
+    vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('Ответ потерян')).mockResolvedValueOnce({ data: {
+      serverUrl: location.origin, transport: 'http', keyFingerprint: null,
+      invitationCode: 'test-code', expiresAt: '2026-11-21T12:00:00Z',
+    } });
+    mount();
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /Действия назначения: Белов/ }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Заменить допуск устройства' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Замена допуска устройства' }));
+    fireEvent.click(await dialog.findByRole('radio', { name: /FB827B2E/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Продолжить замену' }));
+    expect(dialog.getByText(/HTTP не шифрует/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Выдать приглашение' }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Проверить состояние' }));
+    const invitation = await dialog.findByRole<HTMLInputElement>('textbox', { name: 'Ссылка приглашения' });
+    expect(invitation.value).toContain('invitationCode=test-code');
+    expect(vi.mocked(apiClient.post)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(apiClient.post).mock.calls[0]).toEqual(vi.mocked(apiClient.post).mock.calls[1]);
+    expect(vi.mocked(apiClient.post).mock.calls[0][2]).toEqual({ headers: { 'If-Match': '71' } });
+  });
+
+  it('скрывает замену в назначениях за пределами текущей области менеджера', async () => {
+    list = page({ deviceManagement: 'active' }, [row({ active: false, dateFrom: '2026-12-01', dateTo: '2026-12-30' })]);
+    mount();
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /Действия назначения: Белов/ }), { button: 0, ctrlKey: false });
+    expect(await screen.findByRole('menuitem', { name: 'Изменить период' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Заменить допуск устройства' })).toBeNull();
+  });
+
   it('менеджер своей стройки видит назначения и «Назначить на период»; порядок — сервера', async () => {
     mount();
     await screen.findByText('Гришин Павел Николаевич');

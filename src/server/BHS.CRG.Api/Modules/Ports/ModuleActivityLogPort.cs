@@ -1,7 +1,9 @@
 using BHS.CRG.Api.Activity;
 using BHS.CRG.Application.Activity;
 using BHS.CRG.Domain.Activity;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Ports;
+using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Api.Modules.Ports;
 
@@ -63,5 +65,19 @@ public sealed class ModuleActivityLogPort(IActivityLog log, IDeferredActivityLog
         // свёрткой, переведённой и проверенной при старте. Собранный здесь, он терял бы её молча, и
         // объявленные сворачиваемыми записи ложились бы одиночными.
         return catalog.Find(action.Code)!;
+    }
+}
+
+public sealed class ModuleActivityHistoryPort(AppDbContext db, ActivityActionCatalog catalog) : IModuleActivityHistory
+{
+    public async Task<ModuleActivityPreviousValue?> PreviousValueAsync(ModuleActivityAction action, string targetId,
+        string after, DateTimeOffset since, CancellationToken ct)
+    {
+        if (!catalog.Declares(action.Code)) throw new InvalidOperationException($"Действие «{action.Code}» не объявлено.");
+        var matches = await db.ActivityRecords.AsNoTracking()
+            .Where(record => record.Action == action.Code && record.TargetId == targetId &&
+                record.After == after && record.OccurredAt >= since)
+            .Select(record => new ModuleActivityPreviousValue(record.Before)).Take(2).ToArrayAsync(ct);
+        return matches is [var match] ? match : null;
     }
 }

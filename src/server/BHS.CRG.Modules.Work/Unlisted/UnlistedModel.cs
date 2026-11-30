@@ -13,6 +13,8 @@ internal static class UnlistedModel
         report.Property(r => r.Id).HasColumnName("id").ValueGeneratedNever();
         report.Property(r => r.EmployeeId).HasColumnName("employee_id");
         report.Property(r => r.DeviceId).HasColumnName("device_id");
+        report.Property(r => r.ScopeInstanceId).HasColumnName("scope_instance_id");
+        report.Property(r => r.ReportScopeId).HasColumnName("report_scope_id");
         report.Property(r => r.Date).HasColumnName("date");
         report.Property(r => r.Shift).HasColumnName("shift").HasConversion<string>().HasMaxLength(8);
         report.Property(r => r.CompanyTimeZoneId).HasColumnName("company_time_zone_id");
@@ -29,6 +31,7 @@ internal static class UnlistedModel
         report.Property(r => r.Binding).HasColumnName("binding").HasColumnType("jsonb");
         report.Property<uint>(WorkDbContext.RowVersion).IsRowVersion();
         report.HasIndex(r => new { r.EmployeeId, r.DeviceId, r.Seq });
+        report.HasIndex(r => new { r.EmployeeId, r.ScopeInstanceId, r.ReportScopeId, r.Seq });
         report.HasIndex(r => new { r.SubmittedAt, r.Id })
             .HasFilter("submitted_at IS NOT NULL AND bound_report_id IS NULL");
 

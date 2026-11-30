@@ -32,7 +32,7 @@ public sealed class FieldDeviceProxyFactAttribute : FactAttribute
     }
 }
 
-public sealed class FieldDeviceProxyTests(FieldDeviceProxyHost host) : IClassFixture<FieldDeviceProxyHost>
+public sealed partial class FieldDeviceProxyTests(FieldDeviceProxyHost host) : IClassFixture<FieldDeviceProxyHost>
 {
     [FieldDeviceProxyFact]
     public async Task Session_can_join_and_refresh_through_the_external_proxy()
