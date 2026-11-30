@@ -173,7 +173,8 @@
 - [ ] 7.5 Лимит 500 строк кода: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet` — зелёный
 - [ ] 7.6 Покрытие ТЗ: каждая метка `PLAN-1`…`PLAN-23` закрыта дочерним change или названа вынесенной
   (`proposal.md`, «Вынесено»). Проверка — сверка меток `docs/tz/50-планирование.md` с
-  `openspec/specs/plan/spec.md` после архивации
+  `openspec/specs/plan/spec.md` после архивации. Для [PLAN-8] предпосылка —
+  принятый и архивированный [Plan-34](../plan-34-estimate-resource-method/tasks.md) с эталоном досчёта РМ.
 - [ ] 7.7 Этап 4 сверен: `work-02` снят, `work-09`, `work-03`, `work-06`, `work-07`, `work-13`, `work-19`,
   `work-27`, `work-28` опираются на построенное здесь. Проверка — `openspec validate --strict` по
   `work-*` зелёный
