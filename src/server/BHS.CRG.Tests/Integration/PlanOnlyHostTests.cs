@@ -56,6 +56,7 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
                      ("/api/work/line-details-schema", "work"),
                      ($"/api/work/materials/hint?constructionId={Guid.NewGuid()}", "work"),
                      ("/api/work/summary?from=2026-10-01&to=2026-10-31", "work"),
+                     ($"/api/work/devices/employees/{Guid.NewGuid()}/desk", "work"),
                      ($"/api/work/photos/{Guid.NewGuid()}", "work") })
         {
             var response = await client.GetAsync(path);
@@ -69,6 +70,8 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
         var accept = await client.PostAsync($"/api/work/reports/{Guid.NewGuid()}/accept", null);
         Assert.Equal(HttpStatusCode.NotImplemented, accept.StatusCode);
         Assert.Equal("work", (await accept.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("module").GetString());
+        var revoke = await client.PostAsJsonAsync($"/api/work/devices/{Guid.NewGuid()}/revoke", new { reason = "lost" });
+        Assert.Equal(HttpStatusCode.NotImplemented, revoke.StatusCode);
         var edit = await client.PutAsJsonAsync($"/api/work/reports/{Guid.NewGuid()}", new
         {
             lines = new[] { new { details = new { act = "А-17" } } },

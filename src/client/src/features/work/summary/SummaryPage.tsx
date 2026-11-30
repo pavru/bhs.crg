@@ -22,7 +22,7 @@ import { daysInMonth, parseISO, toISO } from '@/shared/utils/date';
 import { SummaryCell } from './SummaryCell';
 import { SummaryDayPicker } from './SummaryDayPicker';
 import { SummaryLegend } from './SummaryLegend';
-import { summaryEntryLabel } from './summaryPresentation';
+import { summaryContactLabel, summaryEntryLabel } from './summaryPresentation';
 
 const rowKey = (row: SummaryRow) => `${row.employeeId}:${row.constructionId}`;
 const arrowStep: Readonly<Record<string, readonly [row: number, column: number]>> = {
@@ -93,8 +93,8 @@ function SummaryGrid({ rows, days, today, reportRoute }: {
     <Card>
       <div>
         <h2 className="text-title-medium text-on-surface">{activeRow.employeeName} · {formatDate(activeDay)}</h2>
-        <p className="text-body-small">{activeRow.constructionName}
-          {activeRow.contact.state === 'not-tracked' && ' · Связь с устройством не отслеживается'}</p>
+        <p className="text-body-small">{activeRow.constructionName}</p>
+        <p className="text-body-small text-on-surface-variant">{summaryContactLabel(activeRow.contact)}</p>
       </div>
       <ul className="grid gap-1 text-on-surface">
         {entries.map(entry => <li key={entry.shift}>

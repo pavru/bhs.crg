@@ -18,7 +18,7 @@ export interface SummaryRow {
   constructionName: string;
   timeZoneId: string;
   cells: SummaryEntry[][];
-  contact: { state: 'not-tracked' };
+  contact: { state: 'not-tracked' | 'unknown' } | { state: 'known'; lastContactAt: string };
 }
 
 export interface SummaryResponse {

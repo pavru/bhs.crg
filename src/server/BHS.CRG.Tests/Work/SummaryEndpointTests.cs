@@ -83,7 +83,12 @@ public class SummaryEndpointTests(AssignmentHost host, ITestOutputHelper output)
             page.GetProperty("days").EnumerateArray().Select(d => d.GetString()));
         var rows = Rows(page).EnumerateArray().ToDictionary(r => r.GetProperty("constructionId").GetGuid());
         Assert.Equal(2, rows.Count);
-        Assert.All(rows.Values, r => Assert.Equal("not-tracked", r.GetProperty("contact").GetProperty("state").GetString()));
+        Assert.All(rows.Values, row =>
+        {
+            var contact = row.GetProperty("contact");
+            Assert.Equal("unknown", contact.GetProperty("state").GetString());
+            Assert.False(contact.TryGetProperty("lastContactAt", out _));
+        });
         var eastCells = rows[east].GetProperty("cells");
         var westCells = rows[west].GetProperty("cells");
         Assert.Equal(SummaryStates.NotAssigned, State(eastCells[0][0]));
