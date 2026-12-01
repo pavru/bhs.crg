@@ -457,11 +457,10 @@ jobs:
       - name: Проверка типов
         run: npx tsc -b
 
-      # Полная сборка, а не только типы: сломать сборщик можно и при зелёном tsc — битым импортом
-      # ассета, плагином Vite, синтаксисом в vite.config. Без этого шага такое всплывало бы уже
-      # внутри Release, при сборке образа, когда номер версии уже занят и переиздать его нельзя.
+      # tsc уже прошёл. Здесь собираются основное приложение и Field, включая обработку
+      # импортов и плагинов Vite.
       - name: Сборка
-        run: npm run build
+        run: npm run build:bundle
 
       # nginx поставки отдаёт `.mjs` как application/octet-stream, и модульный worker (pdf.js,
       # issue #1490) на таком ответе не запускается — молча. Ни dev, ни `vite preview` этого не видят:
@@ -603,10 +602,66 @@ jobs:
           command -v pdftotext >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils; }
           bash deploy/converter.tests.sh
 
-  e2e:
-    name: Живые прогоны (браузер)
+  e2e-build:
+    name: E2E — сборка API и клиента
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: src/client/package-lock.json
+
+      - name: Кеш пакетов NuGet
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: nuget-${{ runner.os }}-${{ hashFiles('src/server/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+          path: ~/.nuget/packages
+
+      - name: Сборка API и клиента
+        timeout-minutes: 10
+        env:
+          SixLaborsLicenseKey: ${{ secrets.SIXLABORS_LICENSE_KEY }}
+        run: |
+          bash scripts/in-parallel.sh \
+            'Сборка сервера' \
+              'dotnet publish src/server/BHS.CRG.Api -c Release -o "$RUNNER_TEMP/api"' \
+            'Сборка клиента' \
+              'unset SixLaborsLicenseKey; cd src/client && npm ci && npm run build:bundle'
+
+      - name: Упаковка API и клиента
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/e2e.sha"
+          tar -I 'zstd -1 -T2' -cf "$RUNNER_TEMP/e2e-api.tar.zst" -C "$RUNNER_TEMP" api
+          tar -I 'zstd -1 -T2' -cf "$RUNNER_TEMP/e2e-web.tar.zst" src/client/dist src/client/node_modules
+          du -h "$RUNNER_TEMP"/e2e-*.tar.zst
+
+      - name: Выгрузка API и клиента
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-app-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/e2e-api.tar.zst
+            ${{ runner.temp }}/e2e-web.tar.zst
+            ${{ runner.temp }}/e2e.sha
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  e2e:
+    name: Живые прогоны (браузер)
+    needs: [changes, e2e-build]
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' && needs.e2e-build.result == 'success' }}
     runs-on: ubuntu-latest
 
     # ТРИ ДОЛИ — три работы, у каждой свой раннер и свой стенд целиком: база, хранилище, сервер,
@@ -705,60 +760,27 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/ci-install-typst.sh
 
-      - name: Кеш пакетов NuGet
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Загрузка API и клиента
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          key: nuget-${{ runner.os }}-${{ hashFiles('src/server/**/*.csproj') }}
-          restore-keys: nuget-${{ runner.os }}-
-          path: ~/.nuget/packages
+          name: e2e-app-${{ github.sha }}
+          path: ${{ runner.temp }}/e2e-app
 
-      # Пять ветвей ОДНОВРЕМЕННО (issue #1178), сводит их `scripts/in-parallel.sh` (его логику
-      # проверяет работа «Скрипт обновления»). Замер и почему шаг не сжимается до самой долгой
-      # ветви — docs/DEV_NOTES.md, «Живые прогоны: подготовка ветвями».
-      #
-      # - Хранилище и конвертер — тоже ветви, а не шаги до сборки: их образы грузятся, пока
-      #   собирается сервер. Шагами они стояли по очереди перед сборкой и брали 20–30 с. Сервисом
-      #   работы их не поднять: сервису нельзя передать аргументы команды, а Garage без них не
-      #   стартует и его ещё надо инициализировать. Что и откуда берут — в самих скриптах.
-      #
-      # - Клиент — без проверки типов (`build:bundle`): её делает обязательная работа Frontend, а
-      #   здесь однопоточный `tsc -b` был самым дорогим соседом сборки сервера.
-      # - Playwright ставится ОДИН раз, в свой каталог, а не в `node_modules` клиента: тот в эту
-      #   секунду пишет соседняя ветвь. Прогоны находят пакет по PLAYWRIGHT_PKG, и пакет с браузером
-      #   поэтому одной версии по построению. В package.json его нет: остальным работам он не нужен.
-      # - Браузер — только headless shell (`--only-shell`): обвязка запускает именно его, а полная
-      #   сборка Chrome качалась зря на самой долгой ветви.
-      # - Общий у ветвей только кеш npm — он рассчитан на одновременную работу.
-      #
-      # Срок — десять минут при обычной минуте: зависшая ветвь иначе держала бы работу шесть часов.
-      #
-      # ⚠️ Ключ лицензии Six Labors — этой сборке ОБЯЗАТЕЛЕН: она Release, а ImageSharp 4.x без ключа
-      # в Release не собирается («No Six Labors license found»). MSBuild читает свойство из
-      # переменной окружения. У PR из форка секрета нет, и живые прогоны там краснеют на сборке.
-      #
-      # ⚠️ Краснеет ЗДЕСЬ словами про лицензию при зелёном «Backend» — у ключа истёк срок (он вшит в
-      # ключ): обновите секрет SIXLABORS_LICENSE_KEY в хранилищах Actions И Dependabot.
-      #
-      # ⚠️ Окружение шага достаётся всем ветвям, а две из них ставят пакеты npm, чьи установочные
-      # скрипты — чужой код (в том числе из PR Dependabot), ещё две запускают чужие образы. Поэтому
-      # все ветви, кроме сборки сервера, ключ с себя СНИМАЮТ (`unset`). Новая ветвь, запускающая
-      # чужой код, обязана начинаться так же.
-      - name: Подготовка стенда — сборка, браузер, хранилище, конвертер
+      # Браузер и сервисы подготавливаются для собственной базы и хранилища каждой доли.
+      # Клиентский архив включает Vite и зависимости для текущего preview.
+      - name: Подготовка стенда — артефакты, браузер, хранилище, конвертер
         timeout-minutes: 10
-        env:
-          SixLaborsLicenseKey: ${{ secrets.SIXLABORS_LICENSE_KEY }}
         run: |
+          test "$(cat "$RUNNER_TEMP/e2e-app/e2e.sha")" = "$GITHUB_SHA"
           bash scripts/in-parallel.sh \
-            'Сборка сервера' \
-              'dotnet publish src/server/BHS.CRG.Api -c Release -o "$RUNNER_TEMP/api"' \
-            'Сборка клиента' \
-              'unset SixLaborsLicenseKey; cd src/client && npm ci && npm run build:bundle' \
+            'Распаковка API и клиента' \
+              'tar --zstd -xf "$RUNNER_TEMP/e2e-app/e2e-api.tar.zst" -C "$RUNNER_TEMP" && tar --zstd -xf "$RUNNER_TEMP/e2e-app/e2e-web.tar.zst"' \
             'Браузер' \
-              'unset SixLaborsLicenseKey; npm i --prefix "$RUNNER_TEMP/playwright" playwright@1.62.1 && "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps --only-shell chromium' \
+              'npm i --prefix "$RUNNER_TEMP/playwright" playwright@1.62.1 && "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps --only-shell chromium' \
             'Хранилище' \
-              'unset SixLaborsLicenseKey; bash scripts/ci-e2e-garage.sh' \
+              'bash scripts/ci-e2e-garage.sh' \
             'Конвертер' \
-              'unset SixLaborsLicenseKey; bash scripts/ci-e2e-converter.sh'
+              'bash scripts/ci-e2e-converter.sh'
 
       # Запускаем ИЗ каталога публикации. Запуск по полному пути к dll оставляет корнем содержимого
       # текущий каталог — приложение не находит свой appsettings.json, поднимается на умолчаниях и
