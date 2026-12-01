@@ -204,7 +204,7 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
-          sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0'
           (cd src/mobile && bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease)
           apk=src/mobile/app/build/outputs/apk/release/app-release-unsigned.apk
           badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")
