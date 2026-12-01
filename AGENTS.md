@@ -99,7 +99,7 @@ cd src/server && dotnet build BHS.CRG.slnx
 # значков и кодировки вывода компилятора красные, с названной причиной.
 cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj
 
-# Весь набор backend — так, как в CI (четыре процесса на своих базах, по два разом).
+# Весь набор backend — с раскладкой CI (шесть процессов на своих базах, по два разом).
 # Один класс или фильтр — обычным `dotnet test`.
 bash scripts/backend-tests.sh
 
@@ -165,7 +165,7 @@ self-hosted раннере `runs-on: [self-hosted, 1c]`, и на PR **тольк
 
 ## CI
 
-`.github/workflows/ci.yml` на каждый PR и push в master: backend (сборка + тесты, двумя долями),
+`.github/workflows/ci.yml` на каждый PR и push в master: backend (общая сборка + тесты тремя долями),
 frontend (`tsc -b`, сборка, vitest, храповики линта и интерфейса, `md3:migrate --check`), логика
 скриптов вместе с живой проверкой конвертера и **живые прогоны в браузере** (тремя долями).
 **Node — одна версия на всё: `.nvmrc` в корне** (сверяет `nodeVersion.test.ts`).
