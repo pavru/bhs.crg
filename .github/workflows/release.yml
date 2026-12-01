@@ -10,7 +10,7 @@
 #
 # Запуск ручной: версия меняется каждым слиянием, а релиз — решение о том, что накопилось.
 #
-# ПРОБНЫЙ ВЫПУСК (`dry_run`, issue #1179): собрать все три образа теми же действиями и с тем же
+# ПРОБНЫЙ ВЫПУСК (`dry_run`, issue #1179): собрать APK с одноразовой подписью и все три образа теми же действиями и с тем же
 # кешем — и не опубликовать НИЧЕГО: ни образов, ни тега, ни Release. Запускается с любой ветки:
 #   gh workflow run release.yml --ref <ветка> -f dry_run=true
 # Зачем. Выпуск необратим, а действия Docker в нём больше нигде не исполняются: новая их версия
@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Пробный выпуск: собрать образы, ничего не публикуя (ни образов, ни тега, ни Release)'
+        description: 'Пробный выпуск: собрать APK и образы без публикации'
         type: boolean
         default: false
 
@@ -39,6 +39,10 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment: ${{ inputs.dry_run && 'android-release-test' || 'android-production' }}
+    concurrency:
+      group: ${{ inputs.dry_run && format('release-dry-{0}', github.ref) || 'release-production' }}
+      cancel-in-progress: false
     steps:
       - name: Выпускаем только master
         # Диалог запуска предлагает любую ветку, а промах в нём необратим: версия ушла бы в GHCR и
@@ -192,6 +196,54 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Android SDK и сборка APK
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:?JDK 17 missing on runner}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0'
+          (cd src/mobile && bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease)
+          apk=src/mobile/app/build/outputs/apk/release/app-release-unsigned.apk
+          badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")
+          grep -F "package: name='ru.bimhouse.crg.field'" <<< "$badging" |
+            grep -F "versionName='$VERSION'"
+
+      - name: Подпись пробного APK
+        if: inputs.dry_run
+        run: bash scripts/sign-android-apk.sh test src/mobile/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/android-release"
+
+      - name: Подпись APK выпуска
+        if: ${{ !inputs.dry_run }}
+        env:
+          APK_KEYSTORE_BASE64: ${{ secrets.APK_KEYSTORE_BASE64 }}
+          APK_KEY_ALIAS: ${{ vars.APK_KEY_ALIAS }}
+          APK_STORE_PASSWORD: ${{ secrets.APK_STORE_PASSWORD }}
+          APK_KEY_PASSWORD: ${{ secrets.APK_KEY_PASSWORD }}
+          APK_CERT_SHA256: ${{ vars.APK_CERT_SHA256 }}
+        run: bash scripts/sign-android-apk.sh production src/mobile/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/android-release"
+
+      - name: Образ web
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile.web
+          target: release
+          build-contexts: mobile-apk=${{ runner.temp }}/android-release
+          load: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/bhs.crg-web:${{ steps.ver.outputs.version }}
+            ghcr.io/${{ github.repository_owner }}/bhs.crg-web:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Проверка Android-поставки через web
+        env:
+          WEB_IMAGE: ghcr.io/${{ github.repository_owner }}/bhs.crg-web:${{ steps.ver.outputs.version }}
+        run: bash scripts/check-android-web-image.sh "$WEB_IMAGE" "$RUNNER_TEMP/android-release"
+
       - name: Образ api
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -216,17 +268,14 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Образ web
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/Dockerfile.web
-          push: ${{ !inputs.dry_run }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/bhs.crg-web:${{ steps.ver.outputs.version }}
-            ghcr.io/${{ github.repository_owner }}/bhs.crg-web:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Публикация проверенного образа web
+        if: ${{ !inputs.dry_run }}
+        env:
+          WEB_IMAGE: ghcr.io/${{ github.repository_owner }}/bhs.crg-web
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          docker push "$WEB_IMAGE:$VERSION"
+          docker push "$WEB_IMAGE:latest"
 
       # Третий образ выпуска (issue #885): инициализация хранилища. Ему нужен shell, которого в
       # образе Garage нет, поэтому собираем «alpine + бинарь Garage из того же образа, что сервер».
@@ -291,7 +340,9 @@ jobs:
             deploy/install.sh \
             deploy/reverse-proxy.conf.example \
             deploy/update.sh \
-            env.example
+            env.example \
+            "$RUNNER_TEMP/android-release/bhs-crg-field.apk" \
+            "$RUNNER_TEMP/android-release/bhs-crg-field.apk.sha256"
 
       # ⚠️ ПЕРВЫЙ ВЫПУСК НОВОГО ОБРАЗА ПРИВАТЕН. GHCR создаёт пакет закрытым, и наследование
       # видимости репозитория срабатывает не всегда — `api` и `web` публичны потому, что их
@@ -311,7 +362,7 @@ jobs:
         run: |
           owner="${{ github.repository_owner }}"
           version="${{ steps.ver.outputs.version }}"
-          accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json'
+          accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
           rc=0
           for image in bhs.crg-api bhs.crg-web bhs.crg-garage-init; do
             token=$(curl -s "https://ghcr.io/token?scope=repository:$owner/$image:pull&service=ghcr.io" | jq -r '.token // empty')
@@ -328,4 +379,4 @@ jobs:
       - name: Что делать, если выпуск оборвался
         if: failure() && !inputs.dry_run
         run: |
-          echo "::warning::Если образы уже опубликованы, а тег ${{ steps.ver.outputs.tag }} не создан, повторный запуск упрётся в проверку неизменяемости. Удалите версию ${{ steps.ver.outputs.version }} обоих пакетов (GitHub → Packages → bhs.crg-api / bhs.crg-web → Manage versions) и запустите выпуск заново."
+          echo "::warning::Если выпуск ${{ steps.ver.outputs.tag }} опубликован частично, проверьте тег, Release и все три образа. Порядок восстановления без подмены подписанного APK описан в src/mobile/RELEASE.md."
