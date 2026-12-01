@@ -1,0 +1,963 @@
+# Проверки на каждый PR и на каждый push в master (issue #854).
+#
+# До этого workflow в репозитории проверяло НИЧЕГО: `release` собирал образы не глядя на тесты,
+# `claude-code-review` читал диф. Единственной защитой был ручной прогон в сессии — то есть её
+# отсутствие в любом PR, слитом без него.
+#
+# Работы идут параллельно и падают независимо: сломанный клиент не должен прятать backend и
+# наоборот. Их четыре — backend, frontend, скрипт обновления и живые прогоны в браузере (#872), — и
+# лёгкая пятая, строгая проверка OpenSpec: её не пропускает и PR «только планирование».
+#
+# ВАЖНО про статус этих проверок. Три из них ОБЯЗАТЕЛЬНЫ: «Backend (сборка + тесты)», «Frontend
+# (типы + тесты + линт)» и «Скрипт обновления (логика)» перечислены в наборе правил репозитория
+# (Settings → Rules → «Master ruleset»), и пока они не зелёные, PR в master не сливается. Живые
+# прогоны, проверка OpenSpec и claude-review обязательными не сделаны — они сообщают.
+#
+# ⚠️ Отсюда следует то, что легко забыть: ИМЕНА ЭТИХ ТРЁХ РАБОТ МЕНЯТЬ НЕЛЬЗЯ — правило ждёт
+# проверку по имени, и переименование блокирует слияние навсегда (см. комментарий у самой работы).
+#
+# Выпуск прикрыт отдельно: release.yml спрашивает у API итог прогона CI на своём коммите.
+#
+# PR, тронувший ТОЛЬКО `docs/tz/**` и `openspec/**` (планирование: ТЗ и спецификации), тяжёлых
+# работ не гоняет — их пропускает `if:` по ответу первой работы «Что затронуто». Именно `if:`, а не
+# `paths-ignore` у workflow: пропущенная по условию работа отдаёт статус Skipped, и обязательная
+# проверка его засчитывает, а workflow, не запущенный фильтром путей, не отдаёт НИЧЕГО — проверка
+# висит в «Expected — waiting», и слияние заперто навсегда (документация GitHub, «Handling skipped
+# but required checks»). Прогон с пропущенными работами завершается как success — release.yml
+# выпускает с такого коммита так же, как с любого другого.
+name: CI · доли · кандидат
+
+on:
+  push:
+    branches: [codex/ci-optimize-parallelism-bench-layout]
+
+# Новый push в тот же PR отменяет предыдущий прогон. На master у каждого SHA своя группа,
+# чтобы новый push не вытеснил ожидающий CI соседнего коммита.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    # Не обязательная проверка и не должна ею стать: при отказе этой работы тяжёлые всё равно идут
+    # (см. их `if:`), а красный прогон говорит, что ответа не было.
+    name: Что затронуто
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      planning_only: ${{ steps.diff.outputs.planning_only }}
+    steps:
+      # Глубина 2: на PR checkout берёт пробное слияние, и его первый родитель — master, в который
+      # PR вливается. Диф с ним — ровно то, что принесёт слияние.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      # Решает тот же скрипт, что и «Повышение версии» (через unbumped-merges.sh): разойдись они,
+      # Release отказывал бы на коммите, который бот законно не повысил.
+      #
+      # ⚠️ Скрипт берём из БАЗЫ, а не из проверяемого изменения: иначе PR, сломавший скрипт (скажем,
+      # `exit 0` в начале), сам решил бы, что он «только планирование», — и все обязательные проверки
+      # отдали бы Skipped. Правка скрипта лежит в scripts/, то есть по базовой версии это обычный
+      # PR с полным прогоном. Нет скрипта в базе (первый PR, который его заводит) — тоже полный.
+      - name: Только планирование (docs/tz, openspec)?
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          full() { echo "$1 — полный прогон."; echo "planning_only=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$EVENT" = pull_request ]; then
+            base=HEAD^1
+          else
+            # push в master: всё, что принёс этот push, — от прежней головы ветки. Её может не быть
+            # на сервере (master пересоздан, история переписана) — тогда отвечать не по чему, и
+            # ответ «гонять всё»: красная «Что затронуто» сделала бы красным весь прогон, и Release
+            # отказал бы при зелёных тестах.
+            #
+            # Диф всего push, а не последнего коммита: push из нескольких коммитов с кодом в любом
+            # из них идёт полностью. Повышение и Release смотрят на каждое слияние отдельно (диф с
+            # первым родителем); для них такой push — коммиты без своего прогона, и Release на
+            # них отказывает («прогона CI нет»), а не выпускает молча. Слияния в master — по
+            # одному коммиту (squash), так что на деле ответы совпадают.
+            base=$BEFORE
+            git fetch -q --depth=1 origin "$base" || full "Прежняя голова master ($base) недоступна"
+          fi
+          git show "$base:scripts/planning-only.sh" > "$RUNNER_TEMP/planning-only.sh" 2>/dev/null \
+            || full "В базе нет scripts/planning-only.sh"
+          rc=0; bash "$RUNNER_TEMP/planning-only.sh" "$base" HEAD || rc=$?
+          case $rc in
+            0) echo "Тронуты только docs/tz и openspec — сборка, тесты и живые прогоны пропущены."
+               echo "planning_only=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "Тронуто не только планирование — полный прогон."
+               echo "planning_only=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Не удалось понять, что тронуто (причина строкой выше). Тяжёлые работы идут полностью."
+               exit 1 ;;
+          esac
+
+  openspec:
+    # Строгая проверка спецификаций и change (решение владельца 10.11.2026). До неё
+    # `openspec validate --strict` не запускался нигде, и в спеках копились требования, которые он
+    # отвергает (длиннее 500 знаков), — каждое приходило архивом и молча.
+    #
+    # ⚠️ БЕЗ `needs: changes` и без `if:` по «только планирование» — нарочно. Требования в спеки
+    # приносят именно архивные PR, а они трогают только `openspec/**` и тяжёлые работы пропускают.
+    # Пропусти и эту — проверка молчала бы ровно там, где у неё есть работа.
+    #
+    # Обязательной проверкой (Settings → Rules → «Master ruleset») не сделана: пока она сообщает.
+    # Сделать обязательной — правка правила владельцем, по ИМЕНИ этой работы; переименовывать её
+    # после этого нельзя, как и три обязательные (см. комментарий у «Скрипт обновления»). Красная на
+    # push в master, она делает красным весь прогон — и Release на таком коммите отказывает.
+    name: OpenSpec (строгая проверка)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # Версия CLI прибита точно: проверка, приезжающая новой версией сама, проверяет не то, что
+      # вчера (у валидатора от версии к версии растёт число правил). Та же версия — у разработчика
+      # (CLAUDE.md, раздел «CI»); поднимается правкой этой строки — PR с ней прогонит проверку новой.
+      OPENSPEC_VERSION: 2.0.0
+      # Без сети, кроме установки: телеметрия и проверка обновлений CLI выключены.
+      DO_NOT_TRACK: '1'
+      OPENSPEC_TELEMETRY: '0'
+      OPENSPEC_NO_UPDATE_CHECK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Node — из .nvmrc, как везде (одна версия на всё, сверяет src/client/nodeVersion.test.ts).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      # `openspec --version` в конце — чтобы журнал называл версию, которой шла проверка: ни
+      # `npm install`, ни `validate` её не печатают.
+      - name: Установка openspec
+        run: |
+          npm install --global --no-audit --no-fund "@fission-ai/openspec@$OPENSPEC_VERSION"
+          openspec --version
+
+      # `--all` — и спеки, и активные change. `--strict` делает отказом и предупреждения: длинное
+      # требование, заглушка вместо `## Purpose` у новой спеки (её пишет первый архив домена).
+      - name: Строгая проверка спецификаций и change
+        run: openspec validate --all --strict --no-interactive
+
+  # Обязательная проверка «Backend (сборка + тесты)» — сводная работа: сами тесты идут двумя
+  # долями ниже, у каждой свой раннер, и ни одна этого имени не носит.
+  #
+  # ⚠️ ИМЯ — договор с «Master ruleset» (см. «Скрипт обновления»): правило ждёт проверку ИМЕННО с
+  # ним. У работы с матрицей имя своё на каждую долю («… (1/2)»), и проверки с ровно этим именем не
+  # появилось бы никогда — слияние заперто. Поэтому имя носит эта работа, а не доли.
+  #
+  # `always()`, а не `!cancelled()`, как у тяжёлых работ: пропущенную работу обязательная проверка
+  # засчитывает. Отменили прогон посреди тестов — с `!cancelled()` эта работа была бы пропущена, и
+  # слияние открылось бы без единого теста. С `always()` она идёт и краснеет: доли не прошли. Пропуск
+  # остаётся только у «только планирование» — там пропущены и доли, как задумано.
+  backend:
+    name: Backend (сборка + тесты)
+    needs: [changes, backend-build, backend-tests]
+    if: ${{ always() && needs.changes.outputs.planning_only != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Сборка и доли тестов прошли
+        env:
+          BUILD: ${{ needs.backend-build.result }}
+          RESULT: ${{ needs.backend-tests.result }}
+        run: |
+          if [ "$BUILD" != success ]; then
+            echo "::error::Сборка backend: $BUILD — причина в работе «Backend — сборка Debug»"
+            exit 1
+          fi
+          if [ "$RESULT" != success ]; then
+            echo "::error::Тесты backend: $RESULT — причина в работах «Backend — доля (K/N)» этого прогона"
+            exit 1
+          fi
+          echo 'Все доли тестов backend прошли.'
+
+  backend-build:
+    name: Backend — сборка Debug
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Кеш пакетов NuGet
+        id: nuget
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          # Только csproj: версии пакетов живут в них (центрального Directory.Packages.props нет).
+          # Directory.Build.props намеренно не в ключе — там номер версии, он меняется каждым
+          # слиянием и обнулял бы кеш на ровном месте.
+          key: nuget-${{ runner.os }}-${{ hashFiles('src/server/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      # Образ сервисного контейнера вычислить из файла НЕЛЬЗЯ: блок `services:` разбирается до
+      # шагов, выражений и переменных работы там нет. Поэтому версия Postgres здесь — литерал, а не
+      # чтение из поставки, как у MinIO и Typst. Сторож закрывает ровно эту разницу: он падает,
+      # когда литерал и `deploy/docker-compose.yml` разъехались (issue #878).
+      #
+      # Дублирование без сторожа стоило бы дорого и незаметно: тесты и живые прогоны шли бы на
+      # одной базе, а поставка ехала бы на другой — а сортировка текста у сборок отличается, и
+      # именно на порядке в этой системе ломались проверки (issue #872).
+      - name: Образы инфраструктуры совпадают с поставкой
+        run: |
+          # Сверяем ОБРАЗ ЦЕЛИКОМ, а не версию: с issue #882 разъехаться может и реестр — копия
+          # архивированного MinIO лежит в нашем GHCR, и опечатка в длинном адресе тише опечатки
+          # в теге. Эталон один — deploy/docker-compose.yml, то, что реально поедет в продакшн.
+          #
+          # Потребителей двое: здешний сервисный контейнер базы (объявлен литералом — `services:`
+          # разбирается до шагов, выражения там не работают) и дев-compose в корне. Дев-стенд,
+          # отставший по версии базы или хранилища, проверяет не то, что поставляется.
+          rc=0
+          same() { # $1 — эталон, $2 — файл, $3 — sed-выражение, $4 — что сверяем (человеку)
+            local want="$1" file="$2" expr="$3" what="$4" used found=0
+            # shellcheck disable=SC2013 # имя образа пробелов не содержит, разбиение по словам и нужно
+            for used in $(sed -n "$expr" "$file" | sort -u); do
+              found=1
+              if [ "$used" != "$want" ]; then
+                echo "::error::В $file объявлен $used, а эталон $what — $want. Образы разъехались"
+                rc=1
+              else
+                echo "$file: $used — совпадает"
+              fi
+            done
+            if [ "$found" -eq 0 ]; then
+              echo "::error::В $file не нашлось образа ($what) — сверять нечего, а раньше было"
+              rc=1
+            fi
+          }
+
+          # ── База: эталон — поставка, потребители — здешний литерал и дев-стенд ────────────
+          PG='s|^ *image: *\(postgres:[^ ]*\)$|\1|p'
+          PG_WANT=$(sed -n "$PG" deploy/docker-compose.yml | head -1)
+          if [ -z "$PG_WANT" ]; then
+            echo "::error::В deploy/docker-compose.yml не нашёлся образ postgres — сверять не с чем"
+            rc=1
+          else
+            echo "поставка (postgres): $PG_WANT"
+            same "$PG_WANT" .github/workflows/ci.yml "$PG" "postgres"
+            same "$PG_WANT" docker-compose.yml "$PG" "postgres"
+          fi
+
+          # ── Хранилище: эталон снова поставка, а потребителей стало трое ──────────────────
+          # Переход завершён (issue #885, этап 2): Garage и в поставке, и на дев-стенде. Третий
+          # потребитель появился вместе с переходом — `FROM` в Dockerfile.garage-init, откуда
+          # берётся бинарь CLI для инициализации. Клиент и сервер Garage обязаны быть ОДНОЙ версии,
+          # и разъехаться они могут только молча.
+          GG='s|^ *image: *\(dxflrs/garage:[^ ]*\)$|\1|p'
+          GG_WANT=$(sed -n "$GG" deploy/docker-compose.yml | head -1)
+          if [ -z "$GG_WANT" ]; then
+            echo "::error::В deploy/docker-compose.yml не нашёлся образ dxflrs/garage — сверять не с чем"
+            rc=1
+          else
+            echo "поставка (garage): $GG_WANT"
+            same "$GG_WANT" docker-compose.yml "$GG" "garage"
+            same "$GG_WANT" deploy/Dockerfile.garage-init 's|^FROM \(dxflrs/garage:[^ ]*\) .*$|\1|p' "garage"
+          fi
+
+          # ── Обратный прокси стенда: эталон — образ, на котором собирается web ────────────
+          # На стенде nginx стоит перед приложением и даёт ему HTTPS (issue #940). Своего образа у
+          # него нет: берётся тот же, на котором в поставке собирается web, — стенд, отставший по
+          # версии прокси, проверяет не то, что поедет заказчику. Эталон здесь не
+          # deploy/docker-compose.yml (там образ наш, из GHCR), а `FROM` в Dockerfile.web.
+          NG_WANT=$(sed -n 's|^FROM \(nginxinc/nginx-unprivileged:[^ ]*\).*$|\1|p' deploy/Dockerfile.web | head -1)
+          if [ -z "$NG_WANT" ]; then
+            echo "::error::В deploy/Dockerfile.web не нашёлся образ nginx — сверять не с чем"
+            rc=1
+          else
+            echo "поставка (nginx): $NG_WANT"
+            same "$NG_WANT" docker-compose.yml 's|^ *image: *\(nginxinc/nginx-unprivileged:[^ ]*\)$|\1|p' "nginx"
+          fi
+
+          # Копия MinIO в нашем GHCR остаётся нужной и после перехода — ею пользуется миграция на
+          # установках, которые придут со старых версий. Здесь она не сверяется ни с чем (сервиса
+          # больше нет), но упомянута, чтобы её не удалили как ненужную.
+          exit $rc
+
+      # Ключ лицензии Six Labors: ImageSharp 4.x проверяет его при сборке. В Debug его отсутствие —
+      # предупреждение, в Release — отказ; называем и здесь, чтобы сборка была без предупреждения.
+      # У PR из форка секрета нет — там эта сборка пройдёт с предупреждением.
+      - name: Сборка
+        working-directory: src/server
+        env:
+          SixLaborsLicenseKey: ${{ secrets.SIXLABORS_LICENSE_KEY }}
+        run: dotnet build BHS.CRG.slnx -c Debug
+
+      # Пишет только общая сборка сразу после восстановления пакетов.
+      - name: Сохранить кеш пакетов NuGet
+        if: ${{ steps.nuget.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ steps.nuget.outputs.cache-primary-key }}
+
+      # Тестовый хост берёт файлы приложения из bin тестов, а статические ресурсы ASP.NET Core
+      # ссылаются на obj API. Архив восстанавливает оба каталога в checkout того же SHA.
+      - name: Упаковка сборки тестов
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/backend-debug.sha"
+          tar -cf "$RUNNER_TEMP/backend-debug.tar" \
+            src/server/BHS.CRG.Tests/bin/Debug src/server/BHS.CRG.Api/obj/Debug
+          du -h "$RUNNER_TEMP/backend-debug.tar"
+
+      - name: Выгрузка сборки тестов
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-debug-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/backend-debug.tar
+            ${{ runner.temp }}/backend-debug.sha
+          if-no-files-found: error
+          overwrite: true
+
+  backend-tests:
+    # Не «Backend (сборка + тесты)» — это имя у сводной работы выше. Без выражения матрицы в имени:
+    # GitHub допишет долю сам («Backend — доля (1/2)»), а у пропущенной по `if:` работы матрица не
+    # раскрывается, и в проверках висело бы сырое `${{ matrix.part }}`.
+    name: Backend — доля
+    # Отказ общей сборки отражает сводная проверка. Тесты требуют её успешный артефакт.
+    needs: [changes, backend-build]
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' && needs.backend-build.result == 'success' }}
+    runs-on: ubuntu-latest
+    # Двумя долями по два потока тестов (`scripts/backend-tests.sh`): на одном раннере двум потокам
+    # было тесно не по ядрам, а по очереди — интеграционные тесты идут строго по одному в процессе, и
+    # их стало втрое больше, чем при делении на два (5–7 минут на поток). У доли — общая сборка и свои
+    # два потока; что доли вместе гоняют каждый тест ровно раз, сверяет `backend-tests.tests.sh`.
+    # Почему так и замер — docs/DEV_NOTES.md, «Тесты backend: две доли».
+    #
+    # Доля названа в матрице целиком, «K/N», и больше нигде: шаг тестов передаёт её в `--shard` как
+    # есть. Ключ — `part`, а не `shard`, как у живых прогонов: их сторож читает первую матрицу
+    # `shard:` в этом файле, и эта стоит раньше.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/4', '2/4', '3/4', '4/4']
+
+    # Интеграционные тесты ходят в ЖИВОЙ Postgres: IntegrationTestFixture прибит к
+    # 127.0.0.1:5433 с postgres/xxsystem, имя базы берётся из BHS_TEST_DB. Порт 5433, а не 5432 —
+    # см. комментарий у фикстуры: на машине разработчика 5432 занимает нативная служба, и значение
+    # держится одно на все окружения, чтобы «локально прошло, в CI упало» не случалось из-за порта. Базу заводить не нужно —
+    # приложение мигрирует при старте, а миграция создаёт её сама. MinIO подменён фейком. Typst —
+    # НАСТОЯЩИЙ (шаг ниже): им растрируется логотип для значков (issue #1315), и подмена сделала бы
+    # зелёным ровно то, что тесты обещают проверить. Пропусков по его отсутствию в наборе нет —
+    # без Typst эти тесты красные.
+    services:
+      postgres:
+        image: postgres:18.6-alpine
+        env:
+          POSTGRES_PASSWORD: xxsystem
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          # Сервер тестов не бережёт данные от сбоя питания (issue #1164): база живёт три минуты и
+          # нужна только этому прогону. Ради скорости одного потока это ничего не даёт (259 с против
+          # 251), а двум потокам — половину времени: 212 с против 134. Тесты переписи миграций и
+          # хосты модулей создают и сносят базы, каждое такое действие требует контрольной точки, а
+          # она обязана сбросить на диск каждый файл, заведённый очистками соседнего потока.
+          #
+          # Аргументами initdb, а не командой сервера: сервисам GitHub команду не передать. Только
+          # ЗДЕСЬ, не в работе живых прогонов и не на стенде: там база либо проверяет поставку,
+          # либо хранит данные разработчика.
+          POSTGRES_INITDB_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+        ports:
+          - 5433:5432
+        # Без health-проверки шаги стартуют раньше, чем сервер примет соединение, и падает первый
+        # же тест — с сообщением про соединение, а не про причину.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Кеш пакетов NuGet
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          # Только csproj: версии пакетов живут в них (центрального Directory.Packages.props нет).
+          # Directory.Build.props намеренно не в ключе — там номер версии, он меняется каждым
+          # слиянием и обнулял бы кеш на ровном месте.
+          key: nuget-${{ runner.os }}-${{ hashFiles('src/server/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Загрузка сборки тестов
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-debug-${{ github.sha }}
+          path: ${{ runner.temp }}/backend-debug
+
+      - name: Распаковка сборки тестов
+        run: |
+          test "$(cat "$RUNNER_TEMP/backend-debug/backend-debug.sha")" = "$GITHUB_SHA"
+          tar -xf "$RUNNER_TEMP/backend-debug/backend-debug.tar"
+
+      # SDK тестов импортируется из NuGet. Восстанавливаем его входы для текущего раннера,
+      # а dotnet test --no-build ниже использует переданную компиляцию.
+      - name: Восстановление зависимостей тестового проекта
+        run: dotnet restore src/server/BHS.CRG.Tests/BHS.CRG.Tests.csproj
+
+      # Версия — та же, что в образе API; почему скриптом и почему читается из Dockerfile — в нём.
+      - name: Typst CLI
+        # Токен — для запасного пути через API, когда адрес загрузки выпусков отказывает (см. скрипт).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-install-typst.sh
+
+      # Потоки доли — процессы `dotnet test` на своих базах (issue #1164): интеграционные тесты идут
+      # строго по очереди, и одному потоку из четырёх ядер раннера доставалось одно. Как тесты
+      # делятся на потоки и доли, почему поделить их неправильно нельзя и что печатает итог — в самом
+      # скрипте; его логику проверяет работа «Скрипт обновления».
+      #
+      # Имена баз потоков скрипт выводит из BHS_TEST_DB: bhs_crg_ci_s1 … _s4, у доли — свои два.
+      - name: Тесты
+        env:
+          BHS_TEST_DB: bhs_crg_ci
+          TYPST_PATH: /usr/local/bin/typst
+          BHS_BACKEND_TRX_DIR: ${{ runner.temp }}/backend-trx
+        run: bash scripts/backend-tests.sh --shard ${{ matrix.part }} --no-build -c Debug
+
+      - name: Выгрузка профиля backend
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-trx-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/backend-trx
+          overwrite: true
+          if-no-files-found: warn
+
+  frontend:
+    name: Frontend (типы + тесты + линт)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/client
+
+    steps:
+      # Вся история, а не один коммит: сторожу шкалы формы (шаг ниже) нужен git blame до перехода.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Версия — из .nvmrc, полная, а не «26»: на ней же собирается образ (deploy/Dockerfile.web)
+      # и работает разработчик. CI, проверяющий не ту версию, что поедет в продакшн, проверяет не
+      # то; совпадение мест сверяет src/client/nodeVersion.test.ts.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: src/client/package-lock.json
+
+      - name: Установка зависимостей
+        run: npm ci
+
+      # Именно `-b`. Корневой tsconfig состоит из одних ссылок на проекты, и `tsc --noEmit` на нём
+      # не проверяет НИЧЕГО — всегда зелёный. Эта грабля записана в CLAUDE.md.
+      - name: Проверка типов
+        run: npx tsc -b
+
+      # tsc уже прошёл. Здесь собираются основное приложение и Field, включая обработку
+      # импортов и плагинов Vite.
+      - name: Сборка
+        run: npm run build:bundle
+
+      # nginx поставки отдаёт `.mjs` как application/octet-stream, и модульный worker (pdf.js,
+      # issue #1490) на таком ответе не запускается — молча. Ни dev, ни `vite preview` этого не видят:
+      # у них своя таблица типов. Поэтому сторож — здесь, на собранном клиенте.
+      - name: Сборка без .mjs
+        run: |
+          found="$(find dist -name '*.mjs')"
+          if [ -n "$found" ]; then
+            echo "::error::В сборке есть .mjs — nginx поставки отдаст их как octet-stream: $found"
+            exit 1
+          fi
+
+      - name: Тесты
+        run: npm test
+
+      # Не «почините 137», а «не добавляйте новых»: сравнение по правилам, детали — в самом скрипте.
+      - name: Линт (храповик)
+        run: npm run lint:ratchet
+
+      # <table>, нативный <select>, text-[Npx] и сырая палитра в features/ — тот же приём по файлам
+      # (issue #1349); куда идти вместо, скрипт называет сам.
+      - name: Интерфейс (храповик)
+        run: npm run ui:ratchet
+
+      # Шкала формы MD3 (sharedui-md3-06): ветка, начатая до перехода, обязана прогнать md3:migrate после
+      # слияния master — её rounded-md значил 6 px, а теперь это 12. Храповик этого не видит (ступень
+      # шкалы), а после squash не увидит никто: строки получат автора-потомка перехода, и кодмод их уже не
+      # узнает. Поэтому — здесь, до слияния. На мелкой копии blame не видел бы коммитов до перехода и
+      # молча зеленел: такая копия — отказ.
+      - name: Шкала формы (кодмод)
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+            echo "::error::Мелкая копия — md3:migrate --check не видит коммитов до перехода. Нужен fetch-depth: 0."
+            exit 1
+          fi
+          npm run -s md3:migrate -- --check
+
+  update-script:
+    # ⚠️ ИМЯ РАБОТЫ МЕНЯТЬ НЕЛЬЗЯ, хотя проверяются здесь уже ТРИ скрипта и имя этого не отражает.
+    # Оно названо в обязательных проверках master (Settings → Rules → «Master ruleset»), и правило
+    # ждёт проверку ИМЕННО с этим именем. Переименование означает, что обязательная проверка не
+    # появится никогда, а слияние блокируется навсегда — с сообщением «the base branch policy
+    # prohibits the merge», которое на имя не указывает ничем.
+    #
+    # Проверено на этом самом PR: работа была переименована в «Скрипты установки и обновления
+    # (логика)», все пять проверок зелёные, а слияние отклонено. Менять имя можно только вместе с
+    # правилом в настройках репозитория, и в таком порядке: сначала правило принимает новое имя,
+    # потом workflow. То же верно для «Backend (сборка + тесты)» и «Frontend (типы + тесты + линт)».
+    name: Скрипт обновления (логика)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    runs-on: ubuntu-latest
+
+    # Секунды, но закрывают класс поломок, который никто не заметит: эти скрипты запускают на
+    # чужой машине — update.sh раз в несколько недель, install.sh один раз, — и ошибаются они молча (проверка задач полгода отвечала
+    # «задач нет» всегда, откат столько же отказывал всегда). Скриптам Docker и сеть не нужны —
+    # проверяется то, что можно спросить без них. Нужны они двум шагам в конце: проверке самих
+    # workflow и конвертеру офисных файлов.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Проверка логики update.sh
+        run: bash deploy/update.tests.sh
+
+      # Тот же довод, что и выше, только сильнее: install.sh запускают ОДИН раз на установку, и
+      # ошибка в нём встречает человека, который систему ещё не видел (issue #890).
+      - name: Проверка логики install.sh
+        run: bash deploy/install.tests.sh
+
+      # Скрипты версии запускает не человек, а workflow «Повышение версии» после слияния, и их
+      # результат сразу уходит коммитом в master — ошибку там глазами никто не увидит (issue #1153).
+      - name: Проверка логики bump-version.sh
+        run: bash scripts/bump-version.tests.sh
+
+      # Скрипт стоит между тестами backend и обязательной проверкой: ошибка в сведении двух кодов
+      # возврата в один дала бы зелёный шаг при красных тестах (issue #1164). Проверяется с
+      # подделкой вместо `dotnet` — ни .NET, ни база здесь не нужны.
+      - name: Проверка логики backend-tests.sh
+        run: bash scripts/backend-tests.tests.sh
+
+      # Тот же довод: скрипт сводит коды возврата трёх ветвей подготовки живых прогонов в один
+      # (issue #1178). Проверяется на командах оболочки.
+      - name: Проверка логики in-parallel.sh
+        run: bash scripts/in-parallel.tests.sh
+
+      # Сами workflow (issue #1179). `bump-version.yml` и `release.yml` на PR не запускаются: первый
+      # идёт только на push в master, второй — только вручную, и сломанный в них вызов всплыл бы
+      # уже в master — красным повышением версии, после которого выпуск отказывает, — или прямо в
+      # выпуске. actionlint читает все пять файлов: синтаксис, выражения (`github.actorr` — отказ)
+      # и `run:` через shellcheck.
+      #
+      # ⚠️ ВХОДЫ ДЕЙСТВИЙ ОН НЕ СВЕРЯЕТ. Действия закреплены по SHA, а по SHA версию он не узнаёт и
+      # проверку молча пропускает (проверено подсадкой: при `@v4` неизвестный вход
+      # `setup-buildx-action` был отказом, при SHA — тишина). Действия Docker проверяет пробный
+      # выпуск — release.yml с `dry_run`.
+      #
+      # Образ прибит дайджестом: проверка, которая сама приезжает по передвигаемому тегу, проверяет
+      # не то, что вчера.
+      - name: Проверка workflow (actionlint)
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
+
+      # Конвертер офисных файлов (issue #1267) проверяется ЖИВЫМ контейнером из compose-файла
+      # поставки: иначе его условия не проверить. Без русской локали сумма счёта в PDF записана
+      # по-американски, без внутренней сети документ может ходить наружу — и в обоих случаях
+      # сервис отвечает кодом 200. Здесь же сверяется, что дев-стенд объявляет тот же сервис: он
+      # записан в двух compose-файлах, и версия образа — лишь одно из того, что обязано совпасть.
+      #
+      # Стоит в обязательной проверке нарочно: обновление образа приходит PR от Dependabot, и
+      # красный необязательный шаг его бы не остановил.
+      #
+      # ⚠️ Шагу нужны Docker Hub, apt и выход на github.com из контейнера, а проверка обязательная:
+      # их сбой запирал бы слияние ЛЮБОГО PR. Поэтому на PR шаг идёт, только когда тронуто то, от
+      # чего зависит его ответ, — оба compose-файла, сам сторож с эталоном, вход стенда и этот
+      # файл. На push в master идёт всегда: там он ничего не запирает, а пропуск был бы тишиной.
+      - name: Затронут ли конвертер офисных файлов
+        id: converter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "$BASE" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git fetch -q --depth=1 origin "$BASE"
+          FILES="docker-compose.yml deploy/docker-compose.yml deploy/dev-nginx.conf"
+          FILES="$FILES deploy/converter.tests.sh deploy/converter-reference.xlsx deploy/converter-reference.pdf"
+          FILES="$FILES deploy/converter-protected.xlsx deploy/converter-protected.xls .github/workflows/ci.yml"
+          # shellcheck disable=SC2086 # список путей: разбиение по словам и нужно
+          touched="$(git diff --name-only "$BASE" HEAD -- $FILES)"
+          if [ -n "$touched" ]; then
+            echo "затронуто:"; echo "$touched"; echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "конвертер не затронут — живая проверка пропущена"; echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Конвертер офисных файлов (локаль, сеть, согласие стенда с поставкой)
+        if: steps.converter.outputs.run == 'true'
+        run: |
+          command -v pdftotext >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils; }
+          bash deploy/converter.tests.sh
+
+  e2e-build:
+    name: E2E — сборка API и клиента
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: src/client/package-lock.json
+
+      - name: Кеш пакетов NuGet
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: nuget-${{ runner.os }}-${{ hashFiles('src/server/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+          path: ~/.nuget/packages
+
+      - name: Сборка API и клиента
+        timeout-minutes: 10
+        env:
+          SixLaborsLicenseKey: ${{ secrets.SIXLABORS_LICENSE_KEY }}
+        run: |
+          bash scripts/in-parallel.sh \
+            'Сборка сервера' \
+              'dotnet publish src/server/BHS.CRG.Api -c Release -o "$RUNNER_TEMP/api"' \
+            'Сборка клиента' \
+              'unset SixLaborsLicenseKey; cd src/client && npm ci && npm run build:bundle'
+
+      - name: Упаковка API и клиента
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/e2e.sha"
+          tar -I 'zstd -1 -T2' -cf "$RUNNER_TEMP/e2e-api.tar.zst" -C "$RUNNER_TEMP" api
+          tar -I 'zstd -1 -T2' -cf "$RUNNER_TEMP/e2e-web.tar.zst" src/client/dist src/client/node_modules
+          du -h "$RUNNER_TEMP"/e2e-*.tar.zst
+
+      - name: Выгрузка API и клиента
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-app-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/e2e-api.tar.zst
+            ${{ runner.temp }}/e2e-web.tar.zst
+            ${{ runner.temp }}/e2e.sha
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  e2e:
+    name: Живые прогоны (браузер)
+    needs: [changes, e2e-build]
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' && needs.e2e-build.result == 'success' }}
+    runs-on: ubuntu-latest
+
+    # ТРИ ДОЛИ — три работы, у каждой свой раннер и свой стенд целиком: база, хранилище, сервер,
+    # посев. Доля берёт из списка `test:e2e:ci` свою часть по весам (`src/client/e2e/shards.mjs`).
+    # Одновременно на ОДНОМ стенде наборы гонять нельзя: все входят одним админом и правят общее
+    # (роли админа, схемы типов, профили печати), а уборка возвращает это только в конце набора.
+    # Замер и выбор числа долей — docs/DEV_NOTES.md, «Живые прогоны: три доли».
+    #
+    # Доля названа в матрице целиком, «K/N», и больше нигде: шаг прогонов передаёт её в `--shard`
+    # как есть, а к имени работы GitHub дописывает её сам — «Живые прогоны (браузер) (2/3)». Выражения
+    # матрицы в `name:` нет нарочно: у работы, пропущенной по `if:` (PR только с планированием),
+    # матрица не раскрывается, и в проверках висело бы сырое `${{ matrix.shard }}`. Что значения
+    # идут подряд от 1/N до N/N и что каждый набор попал ровно в одну долю, сверяет
+    # `e2e/shards.test.mjs`.
+    #
+    # `fail-fast: false` — по тому же правилу, что внутри `run-suites.mjs`: упавшая доля не гасит
+    # остальные, иначе каждая починка стоила бы круга CI, чтобы увидеть следующую поломку.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
+
+    # Единственная работа, которая поднимает ПРИЛОЖЕНИЕ ЦЕЛИКОМ и смотрит на него браузером.
+    # Юнит-тесты и типы её не заменяют: за девять порций линт-долга (#858) именно эти прогоны
+    # нашли восемь дефектов интерфейса, невидимых для `tsc` и vitest.
+    #
+    # ⚠️ ЭТА РАБОТА ГЕЙТИТ ВЫПУСК. `release.yml` спрашивает у API итог ПРОГОНА ЦЕЛИКОМ
+    # (`conclusion == success`) и различать работы не умеет. Значит её падение останавливает выпуск
+    # — включая падение по внешней причине: образ Garage тянется с Docker Hub анонимно, Typst и
+    # браузер качаются из сети. Лекарство дешёвое и его надо знать заранее: перезапустить упавшую
+    # работу («Re-run failed jobs») — итог прогона пересчитается. Не молчаливое поведение: оно
+    # названо здесь, в CLAUDE.md и в e2e/README.md.
+    services:
+      postgres:
+        image: postgres:18.6-alpine
+        env:
+          POSTGRES_PASSWORD: xxsystem
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      # Приложение поднимается на своих портах — не на 5000/5173, чтобы работа не зависела от
+      # умолчаний машины разработчика и чтобы адрес в прогонах был задан явно.
+      #
+      # ⚠️ Имена здесь и имена, которые печатает посев, пересекаться НЕ ДОЛЖНЫ: переменная уровня
+      # работы сильнее той, что шаг дописал в $GITHUB_ENV. Напечатай посев `SMOKE_BASE` — его
+      # значение приняли бы, дописали и МОЛЧА проигнорировали, а прогоны пошли бы по здешнему
+      # адресу. Сегодня посев печатает адреса (`SMOKE_CONSTRUCTION_ID`, `SMOKE_SET_ID`,
+      # `SMOKE_INSTANCE_ID`, `SMOKE_COPY_TARGET_SET_ID`) и имена для точного поиска
+      # (`SMOKE_UNION_TYPE`, `SMOKE_WORKS_UNION_TYPE`, `SMOKE_MATERIALS_UNION_TYPE`,
+      # `SMOKE_DATASET_FILE`, `SMOKE_MATERIALS_DOC`) — список растёт с каждым прогоном, который
+      # сюда переезжает.
+      SMOKE_BASE: http://localhost:4173
+
+      # ПУСТАЯ строка — заявление этого окружения о себе: набора с РАСПОЗНАННЫМИ страницами здесь
+      # нет и не будет, потому что распознаёт их ИИ-движок. `dialogs-smoke`, увидев пустое
+      # значение, пропускает три проверки разбиения PDF и называет их в итоге — 15 из 18.
+      #
+      # Стоит это ЗДЕСЬ, а не в посеве, ровно по правилу выше: переменная уровня работы сильнее
+      # дописанной в $GITHUB_ENV. Напечатай то же самое посев — значение приняли бы и молча
+      # проигнорировали, случись когда-нибудь строка и тут. Один факт — одно место; к тому же
+      # «чего не умеет окружение» это свойство работы, а не данных.
+      #
+      # Без него прогон взял бы своё умолчание — идентификатор набора из рабочей базы автора — и
+      # три проверки падали бы «страница не открылась», показывая на компонент вместо
+      # отсутствующего распознавания.
+      SMOKE_PDF_FILE_ID: ''
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: src/client/package-lock.json
+
+      # Проверка Typst-блоков в редакторе типов зовёт компилятор на сервере. Без него эндпоинт
+      # отвечает ошибкой, и проверка краснеет — не из-за регресса, а из-за отсутствия бинаря.
+      # Проверять надо ТЕМ ЖЕ компилятором, что поедет в продакшн: версию скрипт читает из
+      # deploy/Dockerfile.api (почему — в нём самом).
+      - name: Typst CLI
+        # Токен — для запасного пути через API, когда адрес загрузки выпусков отказывает (см. скрипт).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-install-typst.sh
+
+      - name: Загрузка API и клиента
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-app-${{ github.sha }}
+          path: ${{ runner.temp }}/e2e-app
+
+      # Браузер и сервисы подготавливаются для собственной базы и хранилища каждой доли.
+      # Клиентский архив включает Vite и зависимости для текущего preview.
+      - name: Подготовка стенда — артефакты, браузер, хранилище, конвертер
+        timeout-minutes: 10
+        run: |
+          test "$(cat "$RUNNER_TEMP/e2e-app/e2e.sha")" = "$GITHUB_SHA"
+          bash scripts/in-parallel.sh \
+            'Распаковка API и клиента' \
+              'tar --zstd -xf "$RUNNER_TEMP/e2e-app/e2e-api.tar.zst" -C "$RUNNER_TEMP" && tar --zstd -xf "$RUNNER_TEMP/e2e-app/e2e-web.tar.zst"' \
+            'Браузер' \
+              'npm i --prefix "$RUNNER_TEMP/playwright" playwright@1.62.1 && "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps --only-shell chromium' \
+            'Хранилище' \
+              'bash scripts/ci-e2e-garage.sh' \
+            'Конвертер' \
+              'bash scripts/ci-e2e-converter.sh'
+
+      # Запускаем ИЗ каталога публикации. Запуск по полному пути к dll оставляет корнем содержимого
+      # текущий каталог — приложение не находит свой appsettings.json, поднимается на умолчаниях и
+      # выпускает токены без `aud`. Снаружи это выглядит как «прогоны не могут войти», и на поиск
+      # настоящей причины уходит час (проверено).
+      - name: Запуск сервера
+        working-directory: ${{ runner.temp }}/api
+        env:
+          ASPNETCORE_ENVIRONMENT: Production
+          ASPNETCORE_URLS: http://localhost:5055
+          # Модули прогона: `id` — умолчание, `costs` нужен форме счёта (issue #1076), `plan` — экранам
+          # смет (plan-09), `work` — панели назначений (work-12). Без модуля его экран закрыт воротами, и
+          # прогон отказывает с названной причиной — молча зелёным он не станет.
+          Modules__Enabled: id,costs,plan,work
+          # Предел входов — вдвое выше поставки: все наборы входят с одного адреса подряд, и тридцать
+          # входов поставки за пять минут они израсходовали целиком (plan-09). Сколько входов в
+          # прогоне и помещаются ли они, считает `e2e/suites.test.mjs` — по ЭТОМУ числу.
+          RateLimits__Login: 60
+          # Адрес, а не имя localhost (issue #1151): одно значение на все окружения, как и порт. На
+          # машине разработчика имя разрешается сначала в ::1, а порт контейнера по IPv6 молчит —
+          # каждое новое подключение ждало по семь секунд. Здесь выигрыша не мерили: правка ради
+          # того, чтобы строка в CI не расходилась со стендом и тестами.
+          ConnectionStrings__Postgres: Host=127.0.0.1;Port=5433;Database=bhs_crg_e2e;Username=postgres;Password=xxsystem
+          # Ключ подписи — одноразовый и живёт ровно столько, сколько работа. Секретом он не
+          # является: база и адрес существуют только внутри этого прогона.
+          Jwt__Key: ci-only-signing-key-for-live-smokes-not-a-secret
+          # Ключи Garage: формат жёсткий (GK + 24 hex у идентификатора, 64 hex у секрета), поэтому
+          # прежние «minioadmin» не годятся. Значения те же, что у дев-стенда, и секретом не
+          # являются — хранилище живёт внутри прогона.
+          BlobStorage__Endpoint: 127.0.0.1:3900
+          BlobStorage__AccessKey: GK0123456789abcdef01234567
+          BlobStorage__SecretKey: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          BlobStorage__Bucket: bhs-crg-e2e
+          AllowedOrigins: http://localhost:4173
+          App__PublicUrl: http://localhost:4173
+          TYPST_PATH: /usr/local/bin/typst
+          OfficeConverter__BaseUrl: http://127.0.0.1:3910
+          # Предел запросов оформления — вдесятеро выше поставки. Оформление читает КАЖДАЯ загрузка
+          # страницы, а наборы ходят с одного адреса подряд: под четыре сотни запросов за шесть минут
+          # прогона (замер 23.10.2026, без повторов) при пределе поставки 300 за пять минут, а каждый
+          # отказ клиент ещё и повторяет. 429 доставались наборам в конце списка, и красным становился
+          # тот, что собирает отказы (`invoice-payment`), а не тот, что добавил загрузок. Упрётся и в
+          # это — набор покраснеет словами «оформление отвечало 429» (`brandingRefusals` в обвязке).
+          # Офис ли уложится в 300 — вопрос, на который этот стенд не отвечает ни при каком пределе.
+          RateLimits__Branding: 3000
+        run: |
+          nohup dotnet ./BHS.CRG.Api.dll > ${{ runner.temp }}/api.log 2>&1 &
+          echo "сервер запущен, ждём в шаге посева"
+
+      # Посев ждёт готовности сервера сам и печатает переменные прогонов — их кладём в окружение
+      # работы. Данные синтетические: репозиторий публичный, дамп рабочей базы сюда нельзя.
+      - name: Посев данных
+        working-directory: src/client
+        env:
+          SEED_API: http://localhost:5055
+        run: |
+          # pipefail обязателен: код возврата конвейера — это код `tee`, то есть НОЛЬ. Без него
+          # упавший посев проходит молча, и работа краснеет позже и не там (или зеленеет на
+          # полупустой базе, где проверки сообщают «проверять нечего»).
+          set -o pipefail
+          node e2e/seed.mjs | tee ${{ runner.temp }}/seed.out
+          grep '^SMOKE_' ${{ runner.temp }}/seed.out >> "$GITHUB_ENV"
+
+      # ⚠️ ПЕРЕЗАПУСК ПОСЛЕ ПОСЕВА — не перестраховка, без него форма счёта не проверяется вовсе.
+      # Тип «СчётНаОплату» ссылается полями «Поставщик» и «Плательщик» на тип «Организация», а его
+      # заводит ЧЕЛОВЕК (ни ядро, ни миграция его не создают) — то есть на чистой базе его создаёт
+      # посев, уже после старта сервера. Проекция типов модуля идёт ОДИН раз, при запуске: к нему
+      # цели ещё нет, тип счёта пропускается с записью в журнал, и адреса счёта отвечают отказом
+      # «тип не заведён». Ровно это и обещает сообщение о пропуске — «появится при следующем
+      # запуске»; здесь этот следующий запуск и делается.
+      - name: Перезапуск сервера после посева
+        working-directory: ${{ runner.temp }}/api
+        env:
+          ASPNETCORE_ENVIRONMENT: Production
+          ASPNETCORE_URLS: http://localhost:5055
+          ConnectionStrings__Postgres: Host=127.0.0.1;Port=5433;Database=bhs_crg_e2e;Username=postgres;Password=xxsystem
+          Jwt__Key: ci-only-signing-key-for-live-smokes-not-a-secret
+          Modules__Enabled: id,costs,plan,work
+          # Тот же предел входов, что у первого запуска: наборы входят на ЭТОМ сервере.
+          RateLimits__Login: 60
+          BlobStorage__Endpoint: 127.0.0.1:3900
+          BlobStorage__AccessKey: GK0123456789abcdef01234567
+          BlobStorage__SecretKey: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          BlobStorage__Bucket: bhs-crg-e2e
+          AllowedOrigins: http://localhost:4173
+          App__PublicUrl: http://localhost:4173
+          TYPST_PATH: /usr/local/bin/typst
+          # Тот же конвертер, что у первого запуска: перезапущенный без него сервер отвечал бы на
+          # Excel «конвертер не настроен», и прогон счетов краснел бы без единого запроса к нему.
+          OfficeConverter__BaseUrl: http://127.0.0.1:3910
+          # И тот же предел оформления: прогоны идут на ЭТОМ, перезапущенном сервере.
+          RateLimits__Branding: 3000
+        run: |
+          # ⚠️ Сначала УБЕДИТЬСЯ, что прежний умер, и только потом поднимать новый. Иначе второй
+          # экземпляр падает на занятом порту, а `curl /api/version` отвечает от СТАРОГО сервера —
+          # шаг печатает «поднялся заново» и зеленеет на сервере без типа счёта. Красный прогон
+          # счетов после такого разбирают как поломку формы.
+          pkill -f 'BHS.CRG.Api.dll' || true
+          for _ in $(seq 1 30); do pgrep -f 'BHS.CRG.Api.dll' >/dev/null || break; sleep 1; done
+          if pgrep -f 'BHS.CRG.Api.dll' >/dev/null; then
+            echo "прежний сервер не остановился за 30 с — перезапуск отменён"; exit 1
+          fi
+          # Порт тоже обязан освободиться: процесс уходит раньше, чем ядро закрывает сокет.
+          for _ in $(seq 1 30); do curl -sf -o /dev/null http://localhost:5055/api/version || break; sleep 1; done
+          if curl -sf -o /dev/null http://localhost:5055/api/version; then
+            echo "на 5055 всё ещё кто-то отвечает — новый сервер не поднять"; exit 1
+          fi
+
+          nohup dotnet ./BHS.CRG.Api.dll >> ${{ runner.temp }}/api.log 2>&1 &
+          started=$!
+          for _ in $(seq 1 60); do
+            if ! kill -0 "$started" 2>/dev/null; then
+              echo "сервер завершился, не ответив"; tail -n 50 ${{ runner.temp }}/api.log; exit 1
+            fi
+            if curl -sf -o /dev/null http://localhost:5055/api/version; then
+              echo "сервер поднялся заново (pid $started)"; exit 0
+            fi
+            sleep 2
+          done
+          echo "сервер не поднялся за две минуты"; tail -n 50 ${{ runner.temp }}/api.log; exit 1
+
+      - name: Посев отчётов для прогона ролей Work
+        working-directory: src/client
+        env:
+          SEED_API: http://localhost:5055
+        run: |
+          set -o pipefail
+          node e2e/seed.mjs --work | tee ${{ runner.temp }}/seed-work.out
+          grep '^SMOKE_WORK_' ${{ runner.temp }}/seed-work.out >> "$GITHUB_ENV"
+
+      - name: Посев данных для прогона ролей Plan
+        working-directory: src/client
+        env:
+          SEED_API: http://localhost:5055
+        run: |
+          set -o pipefail
+          node e2e/seed-plan.mjs | tee ${{ runner.temp }}/seed-plan.out
+          grep '^SMOKE_PLAN29_' ${{ runner.temp }}/seed-plan.out >> "$GITHUB_ENV"
+
+      # Прогоны идут по СОБРАННОМУ клиенту, а не по dev-серверу: проверять надо то, что поедет
+      # в продакшн. Прокси на API у preview свой — адрес берётся из API_TARGET.
+      - name: Запуск клиента
+        working-directory: src/client
+        env:
+          API_TARGET: http://localhost:5055
+        run: |
+          nohup npx vite preview --port 4173 --strictPort > ${{ runner.temp }}/web.log 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -sf -o /dev/null http://localhost:4173/; then echo "клиент отвечает"; exit 0; fi
+            sleep 2
+          done
+          echo "клиент не поднялся за минуту"; cat ${{ runner.temp }}/web.log; exit 1
+
+      - name: Живые прогоны
+        working-directory: src/client
+        env:
+          # Пакет, поставленный вместе с браузером в шаге подготовки (см. там).
+          PLAYWRIGHT_PKG: ${{ runner.temp }}/playwright/node_modules/playwright/index.js
+        run: npm run test:e2e:ci -- --shard ${{ matrix.shard }}
+
+      # Разбирать красный прогон по одной строке «✗ …» невозможно: причина обычно в логе сервера.
+      - name: Логи при провале
+        if: failure()
+        run: |
+          echo '── сервер ──'; tail -n 200 ${{ runner.temp }}/api.log || true
+          echo '── клиент ──'; tail -n 50 ${{ runner.temp }}/web.log || true
+          # Хранилище тоже: когда падает оно, инициализация сообщает лишь «узел не ответил», а
+          # причина (порт занят, битый конфиг, нехватка места) видна только здесь.
+          echo '── хранилище ──'; docker logs --tail 50 garage 2>&1 || true
+          echo '── конвертер ──'; docker logs --tail 50 converter 2>&1 || true
