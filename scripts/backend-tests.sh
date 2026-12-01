@@ -7,7 +7,7 @@
 #                                                        по два потока разом — как на раннере CI
 #   bash scripts/backend-tests.sh --no-build -c Debug    прогнать собранное
 #   bash scripts/backend-tests.sh --shard 1/3 --no-build -c Debug
-#                                                        только потоки первой доли из двух (так
+#                                                        только потоки первой доли из трёх (так
 #                                                        зовёт CI: доля — своя работа, свой раннер)
 #   bash scripts/backend-tests.sh --filters              напечатать фильтры потоков и выйти
 #                                                        (с --shard — только потоков доли)
