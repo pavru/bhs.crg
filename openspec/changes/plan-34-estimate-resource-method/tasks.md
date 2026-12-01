@@ -16,7 +16,7 @@
 ## 3. Верификация
 
 - [x] 3.1 Пройти профильными тестами путь «экспорт → разбор → отчёт импорта → фиксация → чтение новой редакции» [PLAN-7] [PLAN-8] [PLAN-9.1] [PLAN-23]. Сравнить текущие деньги до копейки и труд до точности эталона, проверить источники итогов в отчёте, цену и сумму материалов и обе налоговые основы после чтения новым контекстом. Отдельно проверить явное подтверждение частичной редакции, недоступность денежных данных без `plan.estimate.cost`, историю и прежнюю действующую редакцию.
-- [ ] 3.2 Выполнить `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~GrandSmeta|FullyQualifiedName~EstimateImport|FullyQualifiedName~PlanMoney"` из `src/server`, `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet`, `npx tsc -b` и `npm run ui:ratchet` из `src/client`, строгий OpenSpec и CI точного head [PLAN-8] [PLAN-23].
+- [x] 3.2 Выполнить `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~GrandSmeta|FullyQualifiedName~EstimateImport|FullyQualifiedName~PlanMoney"` из `src/server`, `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet`, `npx tsc -b` и `npm run ui:ratchet` из `src/client`, строгий OpenSpec и CI точного head [PLAN-8] [PLAN-23].
 - [ ] 3.3 После слияния кодового PR подтвердить повышение версии и обновить базу [PLAN-8].
 
 После завершения задач и по отдельной команде владельца архивировать change с синхронизацией дельты PLAN-8. Перевести ссылку из пункта 7.6 на архив, проверить и при необходимости исправить относительные ссылки в перенесённых артефактах. Передать подтверждение в итоговую сверку этапа. Закрытие пункта 7.6 принадлежит верификации этапа.
