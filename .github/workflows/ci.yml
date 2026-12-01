@@ -154,79 +154,30 @@ jobs:
   # остаётся только у «только планирование» — там пропущены и доли, как задумано.
   backend:
     name: Backend (сборка + тесты)
-    needs: [changes, backend-tests]
+    needs: [changes, backend-build, backend-tests]
     if: ${{ always() && needs.changes.outputs.planning_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Доли тестов прошли
+      - name: Сборка и доли тестов прошли
         env:
+          BUILD: ${{ needs.backend-build.result }}
           RESULT: ${{ needs.backend-tests.result }}
         run: |
+          if [ "$BUILD" != success ]; then
+            echo "::error::Сборка backend: $BUILD — причина в работе «Backend — сборка Debug»"
+            exit 1
+          fi
           if [ "$RESULT" != success ]; then
             echo "::error::Тесты backend: $RESULT — причина в работах «Backend — доля (K/N)» этого прогона"
             exit 1
           fi
           echo 'Все доли тестов backend прошли.'
 
-  backend-tests:
-    # Не «Backend (сборка + тесты)» — это имя у сводной работы выше. Без выражения матрицы в имени:
-    # GitHub допишет долю сам («Backend — доля (1/2)»), а у пропущенной по `if:` работы матрица не
-    # раскрывается, и в проверках висело бы сырое `${{ matrix.part }}`.
-    name: Backend — доля
-    # `!cancelled()`, а не умолчание: по умолчанию работа, чья зависимость упала, ПРОПУСКАЕТСЯ — а
-    # пропуск обязательная проверка засчитывает. Отказ «Что затронуто» открыл бы слияние без
-    # единого теста. Так он даёт пустой ответ, и пустой ответ — «гонять». То же у всех тяжёлых работ.
+  backend-build:
+    name: Backend — сборка Debug
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
     runs-on: ubuntu-latest
-    # Двумя долями по два потока тестов (`scripts/backend-tests.sh`): на одном раннере двум потокам
-    # было тесно не по ядрам, а по очереди — интеграционные тесты идут строго по одному в процессе, и
-    # их стало втрое больше, чем при делении на два (5–7 минут на поток). Доля — та же сборка и свои
-    # два потока; что доли вместе гоняют каждый тест ровно раз, сверяет `backend-tests.tests.sh`.
-    # Почему так и замер — docs/DEV_NOTES.md, «Тесты backend: две доли».
-    #
-    # Доля названа в матрице целиком, «K/N», и больше нигде: шаг тестов передаёт её в `--shard` как
-    # есть. Ключ — `part`, а не `shard`, как у живых прогонов: их сторож читает первую матрицу
-    # `shard:` в этом файле, и эта стоит раньше.
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ['1/2', '2/2']
-
-    # Интеграционные тесты ходят в ЖИВОЙ Postgres: IntegrationTestFixture прибит к
-    # 127.0.0.1:5433 с postgres/xxsystem, имя базы берётся из BHS_TEST_DB. Порт 5433, а не 5432 —
-    # см. комментарий у фикстуры: на машине разработчика 5432 занимает нативная служба, и значение
-    # держится одно на все окружения, чтобы «локально прошло, в CI упало» не случалось из-за порта. Базу заводить не нужно —
-    # приложение мигрирует при старте, а миграция создаёт её сама. MinIO подменён фейком. Typst —
-    # НАСТОЯЩИЙ (шаг ниже): им растрируется логотип для значков (issue #1315), и подмена сделала бы
-    # зелёным ровно то, что тесты обещают проверить. Пропусков по его отсутствию в наборе нет —
-    # без Typst эти тесты красные.
-    services:
-      postgres:
-        image: postgres:18.6-alpine
-        env:
-          POSTGRES_PASSWORD: xxsystem
-          POSTGRES_USER: postgres
-          POSTGRES_DB: postgres
-          # Сервер тестов не бережёт данные от сбоя питания (issue #1164): база живёт три минуты и
-          # нужна только этому прогону. Ради скорости одного потока это ничего не даёт (259 с против
-          # 251), а двум потокам — половину времени: 212 с против 134. Тесты переписи миграций и
-          # хосты модулей создают и сносят базы, каждое такое действие требует контрольной точки, а
-          # она обязана сбросить на диск каждый файл, заведённый очистками соседнего потока.
-          #
-          # Аргументами initdb, а не командой сервера: сервисам GitHub команду не передать. Только
-          # ЗДЕСЬ, не в работе живых прогонов и не на стенде: там база либо проверяет поставку,
-          # либо хранит данные разработчика.
-          POSTGRES_INITDB_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
-        ports:
-          - 5433:5432
-        # Без health-проверки шаги стартуют раньше, чем сервер примет соединение, и падает первый
-        # же тест — с сообщением про соединение, а не про причину.
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,10 +186,6 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      # Восстановление и сохранение — раздельно: долей две, а ключ у них один. Общий `actions/cache`
-      # сохранял бы кеш из обеих, и при промахе вторая выгружала бы тот же архив впустую и получала
-      # «Unable to reserve cache» — предупреждение, которое читают как поломку. Сохраняет первая
-      # доля (шаг после сборки).
       - name: Кеш пакетов NuGet
         id: nuget
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -342,15 +289,122 @@ jobs:
           SixLaborsLicenseKey: ${{ secrets.SIXLABORS_LICENSE_KEY }}
         run: dotnet build BHS.CRG.slnx -c Debug
 
-      # Сразу после сборки: пакеты к этому моменту уже скачаны, а упавшие тесты не должны лишать
-      # кеша следующий прогон. Первая доля — по номеру работы в матрице, а не по значению `part`:
-      # сменись число долей, сравнение с '1/2' молча перестало бы сохранять кеш вовсе.
+      # Пишет только общая сборка сразу после восстановления пакетов.
       - name: Сохранить кеш пакетов NuGet
-        if: ${{ strategy.job-index == 0 && steps.nuget.outputs.cache-hit != 'true' }}
+        if: ${{ steps.nuget.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
           key: ${{ steps.nuget.outputs.cache-primary-key }}
+
+      # Сборка тестового проекта содержит тестовый хост, зависимости и файлы приложения.
+      # Пути внутри архива рассчитаны на checkout того же SHA на раннере каждой доли.
+      - name: Упаковка сборки тестов
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/backend-debug.sha"
+          tar -cf "$RUNNER_TEMP/backend-debug.tar" src/server/BHS.CRG.Tests/bin/Debug
+          du -h "$RUNNER_TEMP/backend-debug.tar"
+
+      - name: Выгрузка сборки тестов
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-debug-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/backend-debug.tar
+            ${{ runner.temp }}/backend-debug.sha
+          if-no-files-found: error
+          overwrite: true
+
+  backend-tests:
+    # Не «Backend (сборка + тесты)» — это имя у сводной работы выше. Без выражения матрицы в имени:
+    # GitHub допишет долю сам («Backend — доля (1/2)»), а у пропущенной по `if:` работы матрица не
+    # раскрывается, и в проверках висело бы сырое `${{ matrix.part }}`.
+    name: Backend — доля
+    # Отказ общей сборки отражает сводная проверка. Тесты требуют её успешный артефакт.
+    needs: [changes, backend-build]
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' && needs.backend-build.result == 'success' }}
+    runs-on: ubuntu-latest
+    # Двумя долями по два потока тестов (`scripts/backend-tests.sh`): на одном раннере двум потокам
+    # было тесно не по ядрам, а по очереди — интеграционные тесты идут строго по одному в процессе, и
+    # их стало втрое больше, чем при делении на два (5–7 минут на поток). У доли — общая сборка и свои
+    # два потока; что доли вместе гоняют каждый тест ровно раз, сверяет `backend-tests.tests.sh`.
+    # Почему так и замер — docs/DEV_NOTES.md, «Тесты backend: две доли».
+    #
+    # Доля названа в матрице целиком, «K/N», и больше нигде: шаг тестов передаёт её в `--shard` как
+    # есть. Ключ — `part`, а не `shard`, как у живых прогонов: их сторож читает первую матрицу
+    # `shard:` в этом файле, и эта стоит раньше.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/2', '2/2']
+
+    # Интеграционные тесты ходят в ЖИВОЙ Postgres: IntegrationTestFixture прибит к
+    # 127.0.0.1:5433 с postgres/xxsystem, имя базы берётся из BHS_TEST_DB. Порт 5433, а не 5432 —
+    # см. комментарий у фикстуры: на машине разработчика 5432 занимает нативная служба, и значение
+    # держится одно на все окружения, чтобы «локально прошло, в CI упало» не случалось из-за порта. Базу заводить не нужно —
+    # приложение мигрирует при старте, а миграция создаёт её сама. MinIO подменён фейком. Typst —
+    # НАСТОЯЩИЙ (шаг ниже): им растрируется логотип для значков (issue #1315), и подмена сделала бы
+    # зелёным ровно то, что тесты обещают проверить. Пропусков по его отсутствию в наборе нет —
+    # без Typst эти тесты красные.
+    services:
+      postgres:
+        image: postgres:18.6-alpine
+        env:
+          POSTGRES_PASSWORD: xxsystem
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          # Сервер тестов не бережёт данные от сбоя питания (issue #1164): база живёт три минуты и
+          # нужна только этому прогону. Ради скорости одного потока это ничего не даёт (259 с против
+          # 251), а двум потокам — половину времени: 212 с против 134. Тесты переписи миграций и
+          # хосты модулей создают и сносят базы, каждое такое действие требует контрольной точки, а
+          # она обязана сбросить на диск каждый файл, заведённый очистками соседнего потока.
+          #
+          # Аргументами initdb, а не командой сервера: сервисам GitHub команду не передать. Только
+          # ЗДЕСЬ, не в работе живых прогонов и не на стенде: там база либо проверяет поставку,
+          # либо хранит данные разработчика.
+          POSTGRES_INITDB_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+        ports:
+          - 5433:5432
+        # Без health-проверки шаги стартуют раньше, чем сервер примет соединение, и падает первый
+        # же тест — с сообщением про соединение, а не про причину.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Кеш пакетов NuGet
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          # Только csproj: версии пакетов живут в них (центрального Directory.Packages.props нет).
+          # Directory.Build.props намеренно не в ключе — там номер версии, он меняется каждым
+          # слиянием и обнулял бы кеш на ровном месте.
+          key: nuget-${{ runner.os }}-${{ hashFiles('src/server/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Загрузка сборки тестов
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-debug-${{ github.sha }}
+          path: ${{ runner.temp }}/backend-debug
+
+      - name: Распаковка сборки тестов
+        run: |
+          test "$(cat "$RUNNER_TEMP/backend-debug/backend-debug.sha")" = "$GITHUB_SHA"
+          tar -xf "$RUNNER_TEMP/backend-debug/backend-debug.tar"
+
+      # SDK тестов импортируется из NuGet. Восстанавливаем его входы для текущего раннера,
+      # а dotnet test --no-build ниже использует переданную компиляцию.
+      - name: Восстановление зависимостей тестового проекта
+        run: dotnet restore src/server/BHS.CRG.Tests/BHS.CRG.Tests.csproj
 
       # Версия — та же, что в образе API; почему скриптом и почему читается из Dockerfile — в нём.
       - name: Typst CLI
