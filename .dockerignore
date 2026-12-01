@@ -5,6 +5,8 @@
 **/dist/
 **/coverage/
 **/TestResults/
+# APK поставляется в web отдельным контекстом, исходники и выходы Gradle Docker не нужны.
+src/mobile/
 .git/
 # Ключ лицензии Six Labors: в образ и в кеш слоёв сборки он попадать не должен, где бы ни лежал.
 **/sixlabors.lic
