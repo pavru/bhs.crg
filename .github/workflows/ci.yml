@@ -297,12 +297,13 @@ jobs:
           path: ~/.nuget/packages
           key: ${{ steps.nuget.outputs.cache-primary-key }}
 
-      # Сборка тестового проекта содержит тестовый хост, зависимости и файлы приложения.
-      # Пути внутри архива рассчитаны на checkout того же SHA на раннере каждой доли.
+      # Тестовый хост берёт файлы приложения из bin тестов, а статические ресурсы ASP.NET Core
+      # ссылаются на obj API. Архив восстанавливает оба каталога в checkout того же SHA.
       - name: Упаковка сборки тестов
         run: |
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/backend-debug.sha"
-          tar -cf "$RUNNER_TEMP/backend-debug.tar" src/server/BHS.CRG.Tests/bin/Debug
+          tar -cf "$RUNNER_TEMP/backend-debug.tar" \
+            src/server/BHS.CRG.Tests/bin/Debug src/server/BHS.CRG.Api/obj/Debug
           du -h "$RUNNER_TEMP/backend-debug.tar"
 
       - name: Выгрузка сборки тестов
