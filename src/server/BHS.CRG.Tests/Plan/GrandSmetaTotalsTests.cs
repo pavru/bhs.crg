@@ -1,11 +1,14 @@
 using System.Xml.Linq;
+using System.Globalization;
+using BHS.CRG.Modules.Exchange;
 using BHS.CRG.Modules.Plan.GrandSmeta;
+using static BHS.CRG.Tests.Plan.GrandSmetaSamples;
 
 namespace BHS.CRG.Tests.Plan;
 
 /// <summary>
 /// Досчёт итога ЛСР, сохранённой без итогов (change <c>plan-05-grand-smeta-reader</c>, группа 3, ТЗ PLAN-8): на
-/// парах владельца «с итогом / без итогов» (4 БИМ, 2 РИМ) досчитанный итог каждой позиции равен итогу программы
+/// парах владельца «с итогом / без итогов» (4 БИМ, 2 РИМ, 1 РМ) досчитанный итог каждой позиции равен итогу программы
 /// до копейки; метод или опция вне закрытого перечня — отказ с названием, а не догадка.
 /// </summary>
 public class GrandSmetaTotalsTests
@@ -66,20 +69,132 @@ public class GrandSmetaTotalsTests
     }
 
     [Fact]
-    public void Смета_РМ_без_итогов_отвергнута_с_названием_метода()
+    public void Смета_РИМ_с_прямыми_ценами_без_индексов_не_досчитывается_как_РМ()
     {
-        // Без индексов к позиции и к ресурсам — РМ: у БИМ-образца есть и IndexesRes, без них он читался бы РИМ
-        var file = GrandSmetaSamples.OpenEditedXml("lsr-16.3.0-vn-no-itog", x =>
-        {
-            var indexes = x.Root!.Element("Indexes")!;
-            indexes.SetAttributeValue("IndexesMode", "None");
-            indexes.Elements("IndexesRes").Remove();
-        });
-
+        var file = GrandSmetaSamples.Open(RimDirectWithoutTotals);
         var ex = Assert.Throws<GrandSmetaRefusedException>(() => LocalEstimateReader.Read(file));
-
         Assert.Equal(GrandSmetaRefusal.NoTotals, ex.Reason);
-        Assert.StartsWith("Смета без итогов, метод РМ: досчёт не поддерживается — обратитесь к разработчику.", ex.Message);
+        Assert.Contains("метод РИМ (нет ресурсных индексов)", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("Parameters", "PropsConfigName", null, "PropsConfigName")]
+    [InlineData("Parameters", "PropsConfigNameModified", "Yes", "PropsConfigNameModified")]
+    [InlineData("Parameters", "Mode2020Order", "2025", "Mode2020Order")]
+    [InlineData("Indexes", "IndexesMode", "PosOne", "метод не определён")]
+    [InlineData(null, "ProgramVersion", "16.2.2.59452", "версия программы 16.2.2.59452")]
+    public void Профиль_РМ_проверяется_только_при_досчёте(string? owner, string attribute, string? value, string diagnostic)
+    {
+        void Change(XDocument x) => (owner is null ? x.Root! : x.Root!.Element(owner)!).SetAttributeValue(attribute, value);
+
+        var absent = GrandSmetaSamples.OpenEditedXml(RmWithoutTotals, Change);
+        var ex = Assert.Throws<GrandSmetaRefusedException>(() => LocalEstimateReader.Read(absent));
+        Assert.Equal(GrandSmetaRefusal.NoTotals, ex.Reason);
+        Assert.Contains(diagnostic, ex.Message);
+
+        var stored = LocalEstimateReader.Read(GrandSmetaSamples.OpenEditedXml(RmRecorded, Change));
+        Assert.Empty(stored.Unparsed);
+        Assert.All(stored.Positions, p => Assert.Equal(TotalSource.Program, p.TotalSource));
+        Assert.Equal(LocalEstimateReader.Read(GrandSmetaSamples.Open(RmRecorded)).Positions.Select(p => p.Total),
+            stored.Positions.Select(p => p.Total));
+    }
+
+    [Fact]
+    public void Неизвестная_версия_РМ_отвергается_на_входе()
+    {
+        var ex = Assert.Throws<GrandSmetaRefusedException>(() =>
+            GrandSmetaSamples.OpenEditedXml(RmWithoutTotals, x => x.Root!.SetAttributeValue("ProgramVersion", "99.1.0")));
+        Assert.Equal(GrandSmetaRefusal.UnsupportedVersion, ex.Reason);
+    }
+
+    [Fact]
+    public void Смешанный_РМ_сохраняет_готовые_итоги_и_называет_позицию_без_итога()
+    {
+        var file = GrandSmetaSamples.OpenEditedXml(RmRecorded, x => x.Descendants("Position").First().Element("Itog")!.Remove());
+        var estimate = LocalEstimateReader.Read(file);
+        Assert.Contains("нет итога", Assert.Single(estimate.Unparsed).Reason);
+        Assert.NotEmpty(estimate.Positions);
+        Assert.All(estimate.Positions, p => Assert.Equal(TotalSource.Program, p.TotalSource));
+    }
+
+    [Theory]
+    [InlineData("PriceCurr", "Value", null, "Value")]
+    [InlineData("Mat", "Quantity", "0,123456789", "округления")]
+    public void РМ_без_доказанного_входа_оставляет_позицию_неразобранной(
+        string element, string attribute, string? value, string diagnostic)
+    {
+        var file = GrandSmetaSamples.OpenEditedXml(RmWithoutTotals, x =>
+        {
+            var material = x.Descendants("Resources").Elements("Mat").First(m => m.Element("PriceCurr") is not null);
+            (element == "Mat" ? material : material.Element(element)!).SetAttributeValue(attribute, value);
+        });
+        var estimate = LocalEstimateReader.Read(file);
+        Assert.Contains(diagnostic, Assert.Single(estimate.Unparsed).Reason);
+        Assert.Null(estimate.Totals.Total);
+        Assert.Contains(estimate.Chapters, c => c.Total is null);
+    }
+
+    [Theory]
+    [InlineData("PKR", "0,85")]
+    [InlineData("NKR", "0,9")]
+    public void Индивидуальная_поправка_НР_или_СП_вне_профиля_РМ(string attribute, string value)
+    {
+        var file = GrandSmetaSamples.OpenEditedXml(RmWithoutTotals, x =>
+            x.Descendants("Position").First(p => p.Element("Resources") is not null).SetAttributeValue(attribute, value));
+        var estimate = LocalEstimateReader.Read(file);
+        Assert.Contains(attribute, Assert.Single(estimate.Unparsed).Reason);
+        Assert.Null(estimate.Totals.Total);
+    }
+
+    [Fact]
+    public void Стоимость_материалов_РМ_совпадает_с_расшифровкой_программы()
+    {
+        var estimate = LocalEstimateReader.Read(Open(RmWithoutTotals));
+        var recorded = XDocument.Parse(DataXmlText(RmRecorded));
+        var checkedMaterials = 0;
+        var excludedMaterials = 0;
+        foreach (var (position, xml) in estimate.Positions.Zip(recorded.Root!.Elements("Chapters").Elements("Chapter").Elements("Position")))
+        {
+            Assert.Equal(position.Number, (string?)xml.Attribute("Number"));
+            var actual = position.Materials.ToList();
+            var marker = xml.Element("Itog")!.Descendants("Itog").SingleOrDefault(e => (string?)e.Attribute("DataType") == "MAT");
+            var expected = marker?.ElementsAfterSelf("Itog").TakeWhile(e => (string?)e.Attribute("DataType") == "Res").ToList() ?? [];
+            var included = actual.Where(m => m.Cost?.UnitPrice is not null).ToList();
+            Assert.Equal(expected.Count, included.Count);
+            foreach (var (m, line) in included.Zip(expected))
+            {
+                Assert.Equal((string?)line.Attribute("Caption"), m.Caption);
+                Assert.Equal(Number(line, "QuantityTotal"), m.Quantity);
+                Assert.Equal(new ResourceCost(Number(line, "ForOneCurr"), Number(line, "TotalCurr"),
+                    ResourceTaxBasis.ExcludingVat, ResourceTaxBasis.ExcludingVat), m.Cost);
+                checkedMaterials++;
+            }
+            foreach (var excluded in actual.Except(included))
+            {
+                Assert.Equal(new ResourceCost(null, 0m, ResourceTaxBasis.Unknown, ResourceTaxBasis.ExcludingVat), excluded.Cost);
+                excludedMaterials++;
+            }
+        }
+        Assert.Equal(79, checkedMaterials);
+        Assert.Equal(1, excludedMaterials);
+    }
+
+    private static decimal Number(XElement line, string attribute) =>
+        (string?)line.Attribute(attribute) is { } value
+            ? decimal.Parse(value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture)
+            : 0m;
+
+    [Fact]
+    public void Цена_по_КА_и_её_досчитанная_сумма_имеют_независимые_основы_НДС()
+    {
+        var file = GrandSmetaSamples.OpenEditedXml(RmWithoutTotals, x => x.Root!.Elements("AddZatrats")
+            .Elements("AddZatrGlava").Elements("AddZatr").Single(a => (string?)a.Attribute("Caption") == "НДС").Remove());
+        var position = LocalEstimateReader.Read(file).Positions.First(p => p.MarketAnalysis is not null);
+        Assert.NotNull(position.OwnMaterialCost);
+        Assert.Equal(position.MarketAnalysis!.Price, position.OwnMaterialCost.UnitPrice);
+        Assert.Equal(position.Total, position.OwnMaterialCost.Amount);
+        Assert.Equal(ResourceTaxBasis.ExcludingVat, position.OwnMaterialCost.UnitPriceBasis);
+        Assert.Equal(ResourceTaxBasis.Unknown, position.OwnMaterialCost.AmountBasis);
     }
 
     [Theory]

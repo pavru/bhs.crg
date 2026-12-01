@@ -11,6 +11,14 @@ namespace BHS.CRG.Modules.Plan.GrandSmeta;
 internal sealed class ResourceCosts(XElement root, CalculationMethod method)
 {
     private readonly PositionTotals? _profile = PositionTotals.SupportedProfile(root, method);
+    // У прямого РИМ без индексов теперь верное имя метода. Расшифровка записанных денег
+    // для него остаётся на прежней ветви чтения профиля без ресурсных индексов.
+    private readonly string? _recordedBranch = method switch
+    {
+        CalculationMethod.Bim => "ItogBim",
+        CalculationMethod.Rim when !RmTotals.IsResourceIndexTemplate(root) || LocalEstimateReader.HasResourceIndexes(root) => "ItogRes",
+        _ => null,
+    };
 
     /// <summary>Проверенные профили 2020 с отдельным начислением НДС документа. Одна надпись Curr,
     /// ставка поставщика или отсутствие НДС не подтверждают основу. КА имеет отдельную семантику цены.</summary>
@@ -25,11 +33,11 @@ internal sealed class ResourceCosts(XElement root, CalculationMethod method)
     {
         var source = position.Elements("Resources").Elements("Mat")
             .Where(m => !m.HasOption("Deleted", "Attribs")).ToList();
-        var branchName = method switch { CalculationMethod.Bim => "ItogBim", CalculationMethod.Rim => "ItogRes", _ => null };
         var branches = position.Element("Itog")?.Elements().ToList() ?? [];
-        var branch = branches.Count == 1 && branches[0].Name.LocalName == branchName ? branches[0] : null;
+        var branch = branches.Count == 1 && branches[0].Name.LocalName == _recordedBranch ? branches[0] : null;
         var lines = MaterialLines(branch);
-        var activeProfile = _profile is not null && (position.Element("Itog") is null || branch is not null);
+        var computedResource = method == CalculationMethod.Rm && computed is not null;
+        var activeProfile = computedResource || _profile is not null && (position.Element("Itog") is null || branch is not null);
         // Досчёт только дополнительных ресурсных слагаемых при отсутствии расшифровки.
         // Записанный итог позиции никогда не пересчитывается.
         var computedAmounts = computed?.MaterialAmounts
@@ -44,7 +52,8 @@ internal sealed class ResourceCosts(XElement root, CalculationMethod method)
             var line = matches.Count == 1 && uses[matches[0]] == 1 ? matches[0] : null;
             var price = Read(line, "ForOneCurr");
             // В БИМ наличие справочной PriceCurr ещё не доказывает её применение.
-            if (price is null && method == CalculationMethod.Rim && activeProfile)
+            if (price is null && (method == CalculationMethod.Rim && activeProfile
+                || computedResource && !xml.HasOption("NotCount")))
                 price = Read(xml.Element("PriceCurr"), "Value");
             var amount = xml.HasOption("NotCount") ? 0m : Read(line, "TotalCurr");
             if (amount is null && lines.Count == 0)
@@ -80,7 +89,7 @@ internal sealed class ResourceCosts(XElement root, CalculationMethod method)
     /// явная активная цена. Пустой Resources у РИМ не является профилем самостоятельного материала.</summary>
     private bool HasOwnCalculationInputs(XElement p) => method switch
     {
-        CalculationMethod.Rim => p.Element("Resources") is null && Read(p.Element("PriceCurr"), "MT") is not null,
+        CalculationMethod.Rim or CalculationMethod.Rm => p.Element("Resources") is null && Read(p.Element("PriceCurr"), "MT") is not null,
         CalculationMethod.Bim => Read(p.Element(p.Text("PriceLevel") == "Curr" ? "PriceCurr" : "PriceBase"), "MT") is not null,
         _ => false,
     };
