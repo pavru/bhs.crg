@@ -3,6 +3,8 @@
 Для сборки нужны JDK 17 и Android SDK Platform 36. Путь к SDK задаётся через
 `ANDROID_HOME` или `sdk.dir` в локальном `local.properties`.
 
+[Подпись, выпуск, установка и регистрация разработчика](RELEASE.md).
+
 Команды из `src/mobile`:
 
 ```sh

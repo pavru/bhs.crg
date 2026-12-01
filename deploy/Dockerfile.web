@@ -16,7 +16,7 @@ RUN npm run build
 # Непривилегированная сборка nginx: процесс работает от пользователя nginx, а не от root.
 # Отсюда и внутренний порт 8080 вместо 80 — непривилегированный процесс не занимает порты < 1024
 # (снаружи порт прежний, см. WEB_PORT в docker-compose.yml).
-FROM nginxinc/nginx-unprivileged:1.31.7-alpine
+FROM nginxinc/nginx-unprivileged:1.31.7-alpine AS web
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 # Предел тела запроса считается при старте из BACKUP_MAX_ARCHIVE_MB (issue #711). Права ставим
 # здесь: entrypoint nginx НЕ исполняемые файлы в /docker-entrypoint.d/ молча пропускает, а
@@ -24,3 +24,9 @@ COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --chmod=0755 deploy/nginx-body-size.sh /docker-entrypoint.d/30-backup-body-size.sh
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 8080
+
+# Контекст mobile-apk существует только у выпуска. Передаём в образ готовые подписанные байты.
+FROM web AS release
+COPY --from=mobile-apk --chmod=0644 bhs-crg-field.apk bhs-crg-field.apk.sha256 /usr/share/nginx/html/m/
+
+FROM web AS local
