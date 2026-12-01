@@ -1,6 +1,12 @@
 import type { WorkSummaryState } from '@/shared/api/work';
-import type { SummaryEntry } from '@/shared/api/workSummary';
-import { formatDayTime, formatNumber } from '@/shared/format/format';
+import type { SummaryEntry, SummaryRow } from '@/shared/api/workSummary';
+import { formatDateTimeSeconds, formatDayTime, formatNumber } from '@/shared/format/format';
+
+export function summaryContactLabel(contact: SummaryRow['contact']) {
+  if (contact.state === 'not-tracked') return 'Связь с устройством не отслеживается';
+  if (contact.state === 'known') return `Последний контакт · ${formatDateTimeSeconds(contact.lastContactAt)}`;
+  return 'Контакт не зарегистрирован';
+}
 
 export const summaryStateView = {
   report: { label: 'Отчёт с часами', symbol: '✓', tone: 'bg-primary-container text-on-primary-container' },

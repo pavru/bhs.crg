@@ -165,8 +165,9 @@ export function OutlinedField({
   // Подпись в вырезе есть только у поля формы; у плотного и клетки она для диктора, а под полем места нет.
   const dense = density !== 'form';
   const cell = density === 'cell';
-  // У плотного поля метки в вырезе нет вовсе — механики всплывания ему не нужно.
-  const auto = raise === 'auto' && !dense;
+  const peerFocus = raise === 'auto';
+  // У плотного поля фокус виден по рамке, а подпись остаётся скрытой.
+  const auto = peerFocus && !dense;
   const scan = fromScan && !trailingMark;
   const markHere = bad && !markInside;
   const scanHere = scan && !markInside;
@@ -189,9 +190,9 @@ export function OutlinedField({
   const rest = readOnly ? 'border-outline-variant' : 'border-outline';
   const borderColor = bad
     ? 'border-error'
-    : auto ? `${rest} peer-focus:border-primary`
+    : peerFocus ? `${rest} peer-focus:border-primary`
       : focused ? 'border-primary' : rest;
-  const borderWidth = auto ? 'peer-focus:border-2' : focused ? 'border-2' : '';
+  const borderWidth = peerFocus ? 'peer-focus:border-2' : focused ? 'border-2' : '';
   // Наведение — обводка `on-surface` (MD3). Не у фокуса, ошибки, отключённого и поля для чтения: им своя.
   const hover = bad || readOnly || focused || cell ? ''
     : '[&:hover:not(:focus-within):not(:has(:disabled))>fieldset]:border-on-surface';

@@ -16,7 +16,7 @@ internal sealed record SummaryPage(
 
 internal sealed class SummaryQuery(
     WorkDbContext db, ReportReads reads, WorkTableReaders readers, IModuleConstructions constructions,
-    IModuleEmployees employees, IModuleClock clock)
+    IModuleEmployees employees, IModuleClock clock, IModuleInstanceIdentity instance)
 {
     internal async Task<SummaryPage> ReadAsync(
         ModuleReader reader, DateOnly[] days, Guid? filter, int offset, int limit, CancellationToken ct)
@@ -65,12 +65,34 @@ internal sealed class SummaryQuery(
                 StringComparer.CurrentCulture).ThenBy(p => p.EmployeeId)
             .ThenBy(p => siteById[p.ConstructionId].Name, StringComparer.CurrentCulture).ThenBy(p => p.ConstructionId)
             .ToArray();
-        var rows = visiblePairs.Skip(offset).Take(limit).Select(p =>
+        var pagePairs = visiblePairs.Skip(offset).Take(limit).ToArray();
+        var ids = pagePairs.Select(p => p.EmployeeId).Distinct().ToArray();
+        var contacts = await ContactsAsync(ids, ct);
+        var rows = pagePairs.Select(p =>
             SummaryLayout.Row(p.EmployeeId, personById.GetValueOrDefault(p.EmployeeId), siteById[p.ConstructionId],
-                days, periods[p], reportRows[p], now)).ToArray();
+                days, periods[p], reportRows[p], now) with
+            {
+                Contact = contacts.TryGetValue(p.EmployeeId, out var contact)
+                    ? new("known", contact)
+                    : new(),
+            }).ToArray();
         var choices = available.Select(s => new SummaryConstruction(s.Id, s.Name)).ToArray();
         var outcome = access.Outcome;
         return new(days, rows, choices, Boundary(outcome), outcome.Code, outcome.Reason, visiblePairs.Length, offset, limit);
+    }
+
+    private async Task<Dictionary<Guid, DateTimeOffset>> ContactsAsync(Guid[] ids, CancellationToken ct)
+    {
+        if (ids.Length == 0) return [];
+        var instanceId = await instance.ReadAsync(ct);
+        var observations =
+            from session in db.DeviceSessions
+            join observation in db.DeviceObservations on session.Id equals observation.DeviceId
+            where session.InstanceId == instanceId && ids.Contains(session.EmployeeId)
+            select new { session.EmployeeId, observation.LastContactAt };
+        return await observations.GroupBy(o => o.EmployeeId)
+            .Select(group => new { EmployeeId = group.Key, LastContactAt = group.Max(o => o.LastContactAt) })
+            .ToDictionaryAsync(row => row.EmployeeId, row => row.LastContactAt, ct);
     }
 
     private static string Boundary(ModuleTableOutcome outcome) => outcome.Code switch

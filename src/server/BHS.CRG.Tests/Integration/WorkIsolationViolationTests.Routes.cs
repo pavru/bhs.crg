@@ -88,6 +88,8 @@ internal sealed partial class WorkIsolationScenario
             new("/api/work/line-details-schema", Ok, Ok, Closed, NonReportReason: "Схема полей строки."),
             new("/api/work/devices/employees/{employeeId:guid}", Closed, Closed, Closed,
                 NonReportReason: "Отдельное право на управление устройствами; в ответе сведения об устройствах и отзыве."),
+            new("/api/work/devices/employees/{employeeId:guid}/desk", Closed, Closed, Closed,
+                NonReportReason: "Карточка устройств в назначениях; нужны право и область управления устройствами."),
         ];
         var live = EndpointInventory.Routes(testHost.Services).Where(route => EndpointInventory.Matches(EndpointInventory.Route(route), "/api/work")
             && route.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains("GET") == true).ToArray();

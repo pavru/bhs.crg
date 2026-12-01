@@ -203,6 +203,19 @@ export const liveMockups = [
     aliases: [],
     reference: 'openspec/changes/plan-27-estimate-vs-costs/design.md · Раунд П6',
   },
+  {
+    id: 'mob-10-device-desk',
+    title: 'Устройства сотрудника · MOB-10',
+    kind: 'design',
+    entry: 'mob10.html',
+    pages: [
+      { path: 'a', title: 'А · Карточка из назначений' },
+      { path: 'b', title: 'Б · Рабочее место устройств' },
+      { path: 'c', title: 'В · Устройства из сводки' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/mob-10-device-desk/design.md · Варианты интерфейса',
+  },
   duplicatePaymentMockup, paymentRequisitesMockup, workEntryMockup, planOffersMockup, planCalendarsMockup,
   planSchedulesMockup, planProgressMockup, workSummaryMockup, workCustomerFieldsMockup, workMaterialsMockup,
   {
