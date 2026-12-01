@@ -7,7 +7,11 @@ apk=bhs-crg-field.apk
 scratch=$(mktemp -d)
 container=
 cleanup() {
-    if [[ -n $container ]]; then docker rm -f "$container" >/dev/null; fi
+    local status=$?
+    if [[ -n $container ]]; then
+        if [[ $status != 0 ]]; then docker logs "$container" >&2 || true; fi
+        docker rm -f "$container" >/dev/null
+    fi
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -15,7 +19,9 @@ trap cleanup EXIT
 # nginx resolves the API host at startup. The mobile files are served without an API.
 container=$(docker run -d --add-host api:127.0.0.1 -p 127.0.0.1::8080 "$image")
 origin="http://$(docker port "$container" 8080/tcp)"
-curl --silent --show-error --fail --retry 8 --retry-connrefused --retry-delay 1 \
+# Во время старта nginx Docker может уже принимать соединения и сбрасывать их.
+curl --silent --show-error --fail --retry 8 --retry-all-errors --retry-delay 1 \
+    --max-time 5 \
     "$origin/m/join" -o "$scratch/join.html"
 grep -q '<div id="root">' "$scratch/join.html"
 curl --silent --show-error --fail --head "$origin/m/$apk" |
