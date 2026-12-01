@@ -4,6 +4,8 @@
 
 По итогам аудита отмечены **46 из 48 задач** зонтика. Подтверждены 7.1–7.5 и 7.7. Полный локальный backend прошёл на `5247f25b` (**2.143.7**), адресный клиентский повтор и OpenSpec — на `887496c7` (**2.143.8**).
 
+База PR отчёта — `d9b60a28561c90392107f00212f466a5da56aa99`, **2.143.8**. Весь diff от `887496c7` находится в `openspec/`: архивы MOB-10 и общего фильтра таблицы, обновления связанных артефактов и план Plan-34. Продуктовый код, тесты и строка версии совпадают с `887496c7`. Локальные прогоны сохраняют исходные SHA. `scripts/unbumped-merges.sh` завершился с кодом 0 и пустым выводом. [База PR](https://github.com/pavru/bhs.crg/commit/d9b60a28561c90392107f00212f466a5da56aa99) · [CI базы](https://github.com/pavru/bhs.crg/actions/runs/46553048217).
+
 **Пункт 7.6 открыт.** Досчёт ЛСР ресурсным методом без итогов входит в PLAN-8 и пока отсутствует. Для `plan-34-estimate-resource-method` получены и сверены эталоны, владелец утвердил границу первой поставки. Впереди реализация, подтверждённое повышение версии, архив и повторная приёмка. Трактовка PLAN-15 также ждёт решения. Пункт 6.2 остаётся открытым по отдельной причине — форме доказательства Plan-29 1.4.
 
 Источники требований — [ТЗ Plan](../../../docs/tz/50-планирование.md), [порядок этапов](../../../docs/tz/90-этапы.md), действующие [plan](../../specs/plan/spec.md), [core](../../specs/core/spec.md), [auth](../../specs/auth/spec.md), [costs](../../specs/costs/spec.md), [work](../../specs/work/spec.md), [types-and-tags](../../specs/types-and-tags/spec.md) и [id](../../specs/id/spec.md). [Задачи зонтика](tasks.md) связывают номера Plan-NN в матрице с архивами и PR. Имена классов и сценариев в строках — указатели на конкретные проверки. Результаты запусков привязаны к SHA в разделе «Прогоны».
@@ -69,7 +71,7 @@ FullyQualifiedName~Plan|FullyQualifiedName~Inventory|FullyQualifiedName~ModuleBo
 
 На `887496c7` из `src/client` повторены `npx --no-install tsc -b`, `npm run ui:ratchet` и `CI=true npm run lint:ratchet`. Все три завершились с кодом 0. `npx --no-install vitest run src/shared/filter src/features/tables src/features/planning` прошёл 489/489 в 45 файлах, включая проверки размера поля фильтра и существующие потребители. [CI PR #2199 на `f50aa2f2`](https://github.com/pavru/bhs.crg/actions/runs/46536106339) — 10/10 работ, включая браузерную проверку фильтра.
 
-При финальной сверке 01.12.2026 [CI слияния `483f545ae`](https://github.com/pavru/bhs.crg/actions/runs/46538684071) выполнялся, а [CI SHA `887496c7`](https://github.com/pavru/bhs.crg/actions/runs/46538729102) ожидал запуска. Эти прогоны не входят в число завершённых проверок отчёта.
+При первой сверке CI слияния `483f545ae` выполнялся, а CI SHA `887496c7` ожидал запуска. Перед публикацией оба прогона завершились успешно. [CI слияния `483f545ae`](https://github.com/pavru/bhs.crg/actions/runs/46538684071) · [CI SHA `887496c7`](https://github.com/pavru/bhs.crg/actions/runs/46538729102).
 
 ## Покрытие требований Plan
 
