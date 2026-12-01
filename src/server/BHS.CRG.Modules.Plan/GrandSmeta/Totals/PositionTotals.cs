@@ -14,7 +14,7 @@ internal sealed record ComputedPosition(decimal Total, decimal Labor, IReadOnlyL
 ///
 /// <para>Поддерживается <b>закрытый перечень</b> настроек — встреченных в парах «с итогом / без итогов» от
 /// владельца (<c>TestData/GrandSmeta</c>): БИМ <c>PosOne</c> + <c>Category</c>, РИМ <c>None</c> + <c>ZpmByTz</c>,
-/// обе — <c>MultPosK</c> и <c>2020NoRound</c>, параметры расчёта <see cref="Parameters" />. Метод, опция или
+/// РМ — отдельный профиль <see cref="RmTotals"/>. Метод, опция или
 /// параметр вне перечня — отказ документа с названием; опция коэффициента вне перечня — отказ позиции. Итог «по
 /// похожей» настройке разошёлся бы с программой, а выглядел бы как её. Новая настройка — с новой парой.</para>
 /// </summary>
@@ -47,10 +47,10 @@ internal abstract class PositionTotals
     /// <summary>Виды работ по коду — с группой, к которой коэффициент документа привязывается тоже.</summary>
     private readonly Dictionary<string, (XElement Vr, string? Group)> _vidRab;
 
-    protected PositionTotals(XElement root)
+    protected PositionTotals(XElement root, bool allWorksByDefault = false)
     {
         _document = root.Elements("Koefficients").Elements("K").Where(k => !k.HasOption("Disabled"))
-            .Select(k => new DocumentCoefficient(k)).ToList();
+            .Select(k => new DocumentCoefficient(k, allWorksByDefault)).ToList();
         _vidRab = root.Descendants("VidRab_Group")
             .SelectMany(g => g.Descendants("Vid_Rab").Select(v => (Vr: v, Group: g.Text("ID"))))
             .Where(x => x.Vr.Text("ID") is not null)
@@ -65,13 +65,19 @@ internal abstract class PositionTotals
             throw GrandSmetaFile.Refuse(GrandSmetaRefusal.NoTotals,
                 $"Смета без итогов, {what}: досчёт не поддерживается — обратитесь к разработчику. "
                 + "Или пересчитайте смету в программе и сохраните с итогами.");
-        return method == CalculationMethod.Bim ? new BimTotals(root) : new RimTotals(root);
+        return method switch
+        {
+            CalculationMethod.Bim => new BimTotals(root),
+            CalculationMethod.Rm => new RmTotals(root),
+            _ => new RimTotals(root),
+        };
     }
 
     /// <summary>Дополнение записанных итогов ресурсами допускает только тот же закрытый профиль.
     /// Неподдержанный профиль оставляет ресурсы неизвестными, не отвергая сохранённый итог.</summary>
     public static PositionTotals? SupportedProfile(XElement root, CalculationMethod method) =>
-        Unsupported(root, method) is null ? For(root, method) : null;
+        (method is CalculationMethod.Bim or CalculationMethod.Rim) && Unsupported(root, method) is null
+            ? For(root, method) : null;
 
     /// <summary>Чего нет в перечне — «метод РМ», «метод БИМ (опция X)»; всё знакомо — null.</summary>
     private static string? Unsupported(XElement root, CalculationMethod method)
@@ -83,7 +89,11 @@ internal abstract class PositionTotals
             CalculationMethod.Rm => "РМ",
             _ => "не определён",
         };
-        if (method is not (CalculationMethod.Bim or CalculationMethod.Rim)) return $"метод {name}";
+        if (method == CalculationMethod.Unknown) return $"метод {name}";
+        if (method == CalculationMethod.Rm && RmTotals.Unsupported(root) is { } reason)
+            return $"метод {name} ({reason})";
+        if (method == CalculationMethod.Rim && !LocalEstimateReader.HasResourceIndexes(root))
+            return $"метод {name} (нет ресурсных индексов)";
 
         var indexes = root.Element("Indexes");
         if (method == CalculationMethod.Bim
@@ -92,9 +102,14 @@ internal abstract class PositionTotals
 
         var parameters = root.Element("Parameters");
         var options = parameters?.Text("Options")?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
-        string[] required = method == CalculationMethod.Rim ? ["MultPosK", "2020NoRound", "ZpmByTz"] : ["MultPosK", "2020NoRound"];
+        var known = method == CalculationMethod.Bim ? BimOptions : RimOptions;
+        IEnumerable<string> required = method switch
+        {
+            CalculationMethod.Bim => ["MultPosK", "2020NoRound"],
+            CalculationMethod.Rm => known,
+            _ => ["MultPosK", "2020NoRound", "ZpmByTz"],
+        };
         if (required.FirstOrDefault(o => !options.Contains(o)) is { } missing) return $"метод {name} (нет опции {missing})";
-        var known = method == CalculationMethod.Rim ? RimOptions : BimOptions;
         if (options.FirstOrDefault(o => !known.Contains(o)) is { } unknown) return $"метод {name} (опция {unknown})";
         foreach (var (parameter, value, byDefault) in Parameters)
             if ((parameters?.Text(parameter) ?? byDefault) is var actual && actual != value)
@@ -126,6 +141,7 @@ internal abstract class PositionTotals
             .Concat(position.Elements("Koefficients").Elements("K").Where(k => !k.HasOption("Disabled")))
             .ToList();
         foreach (var k in applied) Supported(k);
+        ValidateCoefficients(applied);
         var factors = Factors.Of(applied);
         var quantity = (position.Element("Quantity") ?? throw new GrandSmetaFormatException("у позиции нет объёма"))
             .Number("Result") ?? 0m;
@@ -135,6 +151,8 @@ internal abstract class PositionTotals
     /// <summary>Индивидуальные материальные слагаемые. Общая статья БИМ их не доказывает.</summary>
     protected virtual IReadOnlyDictionary<XElement, decimal?> MaterialAmounts(XElement position, Factors factors, decimal quantity) =>
         new Dictionary<XElement, decimal?>();
+
+    protected virtual void ValidateCoefficients(IReadOnlyList<XElement> applied) { }
 
     /// <summary>Коэффициент, который на позицию действует, — из перечня, иначе позиция не досчитывается.</summary>
     private static void Supported(XElement k)
@@ -183,9 +201,9 @@ internal abstract class PositionTotals
     }
 
     /// <summary>Коэффициент документа с разобранными один раз привязками: к видам работ, их группам и разделам.</summary>
-    private sealed class DocumentCoefficient(XElement k)
+    private sealed class DocumentCoefficient(XElement k, bool allWorksByDefault)
     {
-        private readonly bool _allWorks = k.Text("AllVidRabs") == "Yes";
+        private readonly bool _allWorks = k.Text("AllVidRabs") is { } all ? all == "Yes" : allWorksByDefault;
         private readonly bool _allChapters = k.Text("AllChapters") != "No";
         private readonly HashSet<string> _works = Ids(k.Text("VrsLinks"));
         private readonly HashSet<string> _groups = Ids(k.Text("VrGroupsLinks"));

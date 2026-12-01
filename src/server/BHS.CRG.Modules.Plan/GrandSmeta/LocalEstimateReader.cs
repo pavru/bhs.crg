@@ -90,18 +90,23 @@ public static class LocalEstimateReader
 
     /// <summary>
     /// Метод расчёта (ТЗ PLAN-8): БИМ — индексы к позиции (<c>IndexesMode</c> не <c>None</c>); при
-    /// <c>None</c> — РИМ, если есть индексы к ресурсам (ГОСР: <c>IndexesRes</c>, <c>ForcedResIdx</c>), иначе РМ.
+    /// <c>None</c> — РИМ при индексах к ресурсам или известном шаблоне РИМ. Для РМ без индексов
+    /// допуск к досчёту дополнительно проверяет имя шаблона и настройки.
     /// Без <c>IndexesMode</c> — не определён.
     /// </summary>
     public static CalculationMethod DetectMethod(XElement root)
     {
         var mode = root.Element("Indexes")?.Text("IndexesMode");
         if (mode is null) return CalculationMethod.Unknown;
-        if (mode != "None") return CalculationMethod.Bim;
-        var resourceIndexes = root.Element("Indexes")!.Elements("IndexesRes").Elements("Index").Any()
-            || root.Descendants().Any(e => e.HasOption("ForcedResIdx"));
-        return resourceIndexes ? CalculationMethod.Rim : CalculationMethod.Rm;
+        var resourceTemplate = RmTotals.IsResourceTemplate(root);
+        if (mode != "None") return resourceTemplate ? CalculationMethod.Unknown : CalculationMethod.Bim;
+        if (HasResourceIndexes(root)) return resourceTemplate ? CalculationMethod.Unknown : CalculationMethod.Rim;
+        return RmTotals.IsResourceIndexTemplate(root) ? CalculationMethod.Rim : CalculationMethod.Rm;
     }
+
+    internal static bool HasResourceIndexes(XElement root) =>
+        root.Elements("Indexes").Elements("IndexesRes").Elements("Index").Any()
+        || root.Descendants().Any(e => e.HasOption("ForcedResIdx"));
 
     private static LocalEstimateRequisites Requisites(XElement root)
     {

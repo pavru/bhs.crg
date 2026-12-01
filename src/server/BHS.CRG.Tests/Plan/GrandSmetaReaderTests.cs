@@ -14,7 +14,8 @@ public class GrandSmetaReaderTests
 {
     public static TheoryData<string> AllSamples => new(GrandSmetaSamples.All);
     public static TheoryData<string> LsrSamples => new(GrandSmetaSamples.Lsr);
-    public static TheoryData<string> LsrWithTotals => new(GrandSmetaSamples.Lsr.Concat(GrandSmetaSamples.LsrRim));
+    public static TheoryData<string> LsrWithTotals => new(GrandSmetaSamples.Lsr.Concat(GrandSmetaSamples.LsrRim)
+        .Append(GrandSmetaSamples.RmRecorded));
 
     [Theory]
     [MemberData(nameof(AllSamples))]
@@ -48,19 +49,20 @@ public class GrandSmetaReaderTests
     public void Четыре_ЛСР_опознаны_базисно_индексными(string sample) =>
         Assert.Equal(CalculationMethod.Bim, LocalEstimateReader.Read(GrandSmetaSamples.Open(sample)).Method);
 
-    /// <summary>ЛСР пар «с итогом / без итогов» (plan-05, 0.3): 4 БИМ и 2 РИМ — и с итогом, и без.</summary>
+    /// <summary>ЛСР пар «с итогом / без итогов»: БИМ, РИМ и РМ опознаны в обоих вариантах.</summary>
     [Fact]
-    public void ЛСР_пар_опознаны_БИМ_и_РИМ()
+    public void ЛСР_пар_опознаны_БИМ_РИМ_и_РМ()
     {
         foreach (var (noTotals, withTotals) in GrandSmetaSamples.Pairs)
         {
-            var expected = withTotals.Contains("-rim") ? CalculationMethod.Rim : CalculationMethod.Bim;
+            var expected = withTotals == GrandSmetaSamples.RmRecorded ? CalculationMethod.Rm
+                : withTotals.Contains("-rim") ? CalculationMethod.Rim : CalculationMethod.Bim;
             Assert.Equal((withTotals, expected), (withTotals, LocalEstimateReader.Read(GrandSmetaSamples.Open(withTotals)).Method));
             Assert.Equal((noTotals, expected), (noTotals, LocalEstimateReader.Read(GrandSmetaSamples.Open(noTotals)).Method));
         }
     }
 
-    /// <summary>Признаки метода — на фрагменте <c>Indexes</c>: РМ в образцах нет вовсе.</summary>
+    /// <summary>Признаки метода — на фрагменте <c>Indexes</c>. Допуск РМ проверяется отдельно.</summary>
     [Theory]
     [InlineData("<Indexes IndexesMode=\"PosOne\" IndexesLinkMode=\"Category\" />", CalculationMethod.Bim)]
     [InlineData("<Indexes IndexesMode=\"None\"><IndexesRes><Index Code=\"561\" MT=\"1,2\" /></IndexesRes></Indexes>", CalculationMethod.Rim)]

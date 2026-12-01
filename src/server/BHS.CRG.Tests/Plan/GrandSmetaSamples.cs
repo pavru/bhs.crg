@@ -14,6 +14,10 @@ namespace BHS.CRG.Tests.Plan;
 /// </summary>
 internal static class GrandSmetaSamples
 {
+    public const string RmRecorded = "lsr-16.3.2-rm";
+    public const string RmWithoutTotals = "lsr-16.3.2-rm-no-itog";
+    public const string RimDirectWithoutTotals = "lsr-16.3.2-rim-direct-no-itog";
+
     public static readonly string[] Lsr = ["lsr-16.2.0-vn", "lsr-16.2.2-eom", "lsr-16.2.2-os-skud", "lsr-16.2.2-sks"];
 
     public static readonly string[] Vor =
@@ -32,15 +36,17 @@ internal static class GrandSmetaSamples
     /// нет, эталона тоже: проверяются инварианты и досчёт пары.</summary>
     public static readonly string[] LsrRim = ["lsr-16.2.3-rim1", "lsr-16.2.3-rim2"];
 
-    /// <summary>Пары владельца 24.10.2026: та же смета, пересохранённая программой 16.3.0 без итогов, — и с итогом.</summary>
+    /// <summary>Пары владельца по БИМ, РИМ и РМ: та же смета с итогами и без.</summary>
     public static readonly (string NoTotals, string WithTotals)[] Pairs =
     [
         ("lsr-16.3.0-vn-no-itog", "lsr-16.2.0-vn"), ("lsr-16.3.0-eom-no-itog", "lsr-16.2.2-eom"),
         ("lsr-16.3.0-os-skud-no-itog", "lsr-16.2.2-os-skud"), ("lsr-16.3.0-sks-no-itog", "lsr-16.2.2-sks"),
         ("lsr-16.3.0-rim1-no-itog", "lsr-16.2.3-rim1"), ("lsr-16.3.0-rim2-no-itog", "lsr-16.2.3-rim2"),
+        (RmWithoutTotals, RmRecorded),
     ];
 
-    public static IEnumerable<string> All => Lsr.Concat(LsrRim).Concat(Pairs.Select(p => p.NoTotals)).Concat(Vor).Concat(Ka);
+    public static IEnumerable<string> All => Lsr.Concat(LsrRim).Append(RmRecorded)
+        .Concat(Pairs.Select(p => p.NoTotals)).Concat(Vor).Concat(Ka);
 
     static GrandSmetaSamples() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
