@@ -10,7 +10,7 @@ namespace BHS.CRG.Modules.Plan.GrandSmeta.Totals;
 /// <para>Вспомогательные ненормируемые (<c>@AuxMat</c>, %) — от ОТ <b>без</b> коэффициентов, хотя опция
 /// <c>2022AuxMatK</c> стоит: так считает программа сметчика (пары РИМ), а цель досчёта — совпасть с ней.</para>
 /// </summary>
-internal sealed class RimTotals(XElement root) : PositionTotals(root)
+internal class RimTotals(XElement root, bool allWorksByDefault = false) : PositionTotals(root, allWorksByDefault)
 {
     /// <summary>Те же слагаемые, что в статье МАТ, но без AuxMat. Отсутствующий атрибут цены не является
     /// свидетельством нулевой стоимости отдельного ресурса; явное исключение NotCount является.</summary>

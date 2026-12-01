@@ -11,11 +11,27 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RUN="$HERE/backend-tests.sh"
+SOURCE="$HERE/backend-tests.sh"
 
 SB="$(mktemp -d)"
 trap 'cd /; rm -rf "$SB"' EXIT
 cd "$SB" || exit 1
+
+# Сценарии ниже используют четыре потока. Действующую раскладку отдельно сверяем с матрицей CI.
+RUN="$SB/backend-tests-fixture.sh"
+layout=$(cat <<'LAYOUT'
+STREAMS=(
+    'InvoiceP InvoiceV M G'
+    'InvoiceS InvoiceR InvoiceA R S E'
+    'A B C D W InvoiceL N'
+)
+LAYOUT
+)
+awk -v layout="$layout" '
+    /^STREAMS=\($/ { print layout; skip = 1; next }
+    skip && /^\)$/ { skip = 0; next }
+    !skip
+' "$SOURCE" > "$RUN" || exit 1
 
 ok=0; bad=0
 check() { # check «что проверяем» ожидание факт
@@ -227,8 +243,8 @@ check 'значения — 1/N…N/N подряд'               "$(seq -f "%g/
 # shellcheck disable=SC2016 # выражение Actions — текстом, раскрывать его нечем
 has   'шаг тестов передаёт долю как есть'       'backend-tests.sh --shard ${{ matrix.part }}' "$(cat "$CI")"
 union=''
-while read -r k; do union+="$(bash "$RUN" --shard "$k" --filters)"$'\n'; done <<<"$parts"
-check 'доли вместе — все потоки, по разу'       "$filters" "${union%$'\n'}"
+while read -r k; do union+="$(bash "$SOURCE" --shard "$k" --filters)"$'\n'; done <<<"$parts"
+check 'доли вместе — все потоки, по разу'       "$(bash "$SOURCE" --filters)" "${union%$'\n'}"
 
 echo
 echo '── Красный поток красит всё ──'

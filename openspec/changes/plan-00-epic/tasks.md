@@ -170,17 +170,17 @@
 ## 7. Верификация этапа
 
 [Матрица покрытия и результаты прогонов](verification.md). Прогресс 6.2 следует статусу Plan-29 1.4.
-У 7.6 остаётся PLAN-8 с отдельной предпосылкой `plan-34-estimate-resource-method` и вопрос трактовки PLAN-15.
+Пункт 7.6 остаётся открытым до решения о трактовке PLAN-15.
 
 - [x] 7.1 Профильные тесты модуля и переписей: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~Plan|FullyQualifiedName~Inventory|FullyQualifiedName~ModuleBoundary|FullyQualifiedName~ModuleContract"`
-- [x] 7.2 Весь набор backend четырьмя потоками в двух последовательных долях: `bash scripts/backend-tests.sh` — зелёный
+- [x] 7.2 Весь набор backend: `bash scripts/backend-tests.sh` — зелёный. Локально на `5247f25b` прошли четыре потока. CI `42d3b2f0` после обновления сценария #2204 проверил шесть потоков в трёх долях.
 - [x] 7.3 `cd src/client && npx tsc -b` — без ошибок
 - [x] 7.4 `cd src/client && npm run ui:ratchet` и `npm run lint:ratchet` — без роста
 - [x] 7.5 Лимит 500 строк кода: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet` — зелёный
 - [ ] 7.6 Покрытие ТЗ: каждая метка `PLAN-1`…`PLAN-23` закрыта дочерним change или названа вынесенной
   (`proposal.md`, «Вынесено»). Проверка — сверка меток `docs/tz/50-планирование.md` с
   `openspec/specs/plan/spec.md` после архивации. Для [PLAN-8] предпосылка —
-  принятый и архивированный [Plan-34](../plan-34-estimate-resource-method/tasks.md) с эталоном досчёта РМ.
+  принятый и архивированный [Plan-34](../archive/2026-12-01-plan-34-estimate-resource-method/tasks.md) с эталоном досчёта РМ.
 - [x] 7.7 Этап 4 сверен: `work-02` снят, `work-09`, `work-03`, `work-06`, `work-07`, `work-13`, `work-19`,
   `work-27`, `work-28` опираются на построенное здесь. После архивирования проверены потребители по коду,
   `openspec validate work --type spec --strict --no-interactive` и браузерные сценарии Work.
