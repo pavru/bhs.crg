@@ -1,0 +1,225 @@
+name: CI · проверка отказа · артефакт отсутствует
+on:
+  push:
+    branches: [codex/ci-optimize-parallelism-bench-guard]
+jobs:
+  changes:
+    # Не обязательная проверка и не должна ею стать: при отказе этой работы тяжёлые всё равно идут
+    # (см. их `if:`), а красный прогон говорит, что ответа не было.
+    name: Что затронуто
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      planning_only: ${{ steps.diff.outputs.planning_only }}
+    steps:
+      # Глубина 2: на PR checkout берёт пробное слияние, и его первый родитель — master, в который
+      # PR вливается. Диф с ним — ровно то, что принесёт слияние.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      # Решает тот же скрипт, что и «Повышение версии» (через unbumped-merges.sh): разойдись они,
+      # Release отказывал бы на коммите, который бот законно не повысил.
+      #
+      # ⚠️ Скрипт берём из БАЗЫ, а не из проверяемого изменения: иначе PR, сломавший скрипт (скажем,
+      # `exit 0` в начале), сам решил бы, что он «только планирование», — и все обязательные проверки
+      # отдали бы Skipped. Правка скрипта лежит в scripts/, то есть по базовой версии это обычный
+      # PR с полным прогоном. Нет скрипта в базе (первый PR, который его заводит) — тоже полный.
+      - name: Только планирование (docs/tz, openspec)?
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          full() { echo "$1 — полный прогон."; echo "planning_only=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$EVENT" = pull_request ]; then
+            base=HEAD^1
+          else
+            # push в master: всё, что принёс этот push, — от прежней головы ветки. Её может не быть
+            # на сервере (master пересоздан, история переписана) — тогда отвечать не по чему, и
+            # ответ «гонять всё»: красная «Что затронуто» сделала бы красным весь прогон, и Release
+            # отказал бы при зелёных тестах.
+            #
+            # Диф всего push, а не последнего коммита: push из нескольких коммитов с кодом в любом
+            # из них идёт полностью. Повышение и Release смотрят на каждое слияние отдельно (диф с
+            # первым родителем); для них такой push — коммиты без своего прогона, и Release на
+            # них отказывает («прогона CI нет»), а не выпускает молча. Слияния в master — по
+            # одному коммиту (squash), так что на деле ответы совпадают.
+            base=$BEFORE
+            git fetch -q --depth=1 origin "$base" || full "Прежняя голова master ($base) недоступна"
+          fi
+          git show "$base:scripts/planning-only.sh" > "$RUNNER_TEMP/planning-only.sh" 2>/dev/null \
+            || full "В базе нет scripts/planning-only.sh"
+          rc=0; bash "$RUNNER_TEMP/planning-only.sh" "$base" HEAD || rc=$?
+          case $rc in
+            0) echo "Тронуты только docs/tz и openspec — сборка, тесты и живые прогоны пропущены."
+               echo "planning_only=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "Тронуто не только планирование — полный прогон."
+               echo "planning_only=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Не удалось понять, что тронуто (причина строкой выше). Тяжёлые работы идут полностью."
+               exit 1 ;;
+          esac
+
+  openspec:
+    # Строгая проверка спецификаций и change (решение владельца 10.11.2026). До неё
+    # `openspec validate --strict` не запускался нигде, и в спеках копились требования, которые он
+    # отвергает (длиннее 500 знаков), — каждое приходило архивом и молча.
+    #
+    # ⚠️ БЕЗ `needs: changes` и без `if:` по «только планирование» — нарочно. Требования в спеки
+    # приносят именно архивные PR, а они трогают только `openspec/**` и тяжёлые работы пропускают.
+    # Пропусти и эту — проверка молчала бы ровно там, где у неё есть работа.
+    #
+    # Обязательной проверкой (Settings → Rules → «Master ruleset») не сделана: пока она сообщает.
+    # Сделать обязательной — правка правила владельцем, по ИМЕНИ этой работы; переименовывать её
+    # после этого нельзя, как и три обязательные (см. комментарий у «Скрипт обновления»). Красная на
+    # push в master, она делает красным весь прогон — и Release на таком коммите отказывает.
+    name: OpenSpec (строгая проверка)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # Версия CLI прибита точно: проверка, приезжающая новой версией сама, проверяет не то, что
+      # вчера (у валидатора от версии к версии растёт число правил). Та же версия — у разработчика
+      # (CLAUDE.md, раздел «CI»); поднимается правкой этой строки — PR с ней прогонит проверку новой.
+      OPENSPEC_VERSION: 2.0.0
+      # Без сети, кроме установки: телеметрия и проверка обновлений CLI выключены.
+      DO_NOT_TRACK: '1'
+      OPENSPEC_TELEMETRY: '0'
+      OPENSPEC_NO_UPDATE_CHECK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Node — из .nvmrc, как везде (одна версия на всё, сверяет src/client/nodeVersion.test.ts).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      # `openspec --version` в конце — чтобы журнал называл версию, которой шла проверка: ни
+      # `npm install`, ни `validate` её не печатают.
+      - name: Установка openspec
+        run: |
+          npm install --global --no-audit --no-fund "@fission-ai/openspec@$OPENSPEC_VERSION"
+          openspec --version
+
+      # `--all` — и спеки, и активные change. `--strict` делает отказом и предупреждения: длинное
+      # требование, заглушка вместо `## Purpose` у новой спеки (её пишет первый архив домена).
+      - name: Строгая проверка спецификаций и change
+        run: openspec validate --all --strict --no-interactive
+
+  # Обязательная проверка «Backend (сборка + тесты)» — сводная работа: сами тесты идут двумя
+  # долями ниже, у каждой свой раннер, и ни одна этого имени не носит.
+  #
+  # ⚠️ ИМЯ — договор с «Master ruleset» (см. «Скрипт обновления»): правило ждёт проверку ИМЕННО с
+  # ним. У работы с матрицей имя своё на каждую долю («… (1/2)»), и проверки с ровно этим именем не
+  # появилось бы никогда — слияние заперто. Поэтому имя носит эта работа, а не доли.
+  #
+  # `always()`, а не `!cancelled()`, как у тяжёлых работ: пропущенную работу обязательная проверка
+  # засчитывает. Отменили прогон посреди тестов — с `!cancelled()` эта работа была бы пропущена, и
+  # слияние открылось бы без единого теста. С `always()` она идёт и краснеет: доли не прошли. Пропуск
+  # остаётся только у «только планирование» — там пропущены и доли, как задумано.
+  backend:
+    name: Backend (сборка + тесты)
+    needs: [changes, backend-build, backend-tests]
+    if: ${{ always() && needs.changes.outputs.planning_only != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Сборка и доли тестов прошли
+        env:
+          BUILD: ${{ needs.backend-build.result }}
+          RESULT: ${{ needs.backend-tests.result }}
+        run: |
+          if [ "$BUILD" != success ]; then
+            echo "::error::Сборка backend: $BUILD — причина в работе «Backend — сборка Debug»"
+            exit 1
+          fi
+          if [ "$RESULT" != success ]; then
+            echo "::error::Тесты backend: $RESULT — причина в работах «Backend — доля (K/N)» этого прогона"
+            exit 1
+          fi
+          echo 'Все доли тестов backend прошли.'
+
+  backend-build:
+    name: Backend — сборка Debug
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Контролируемый результат сборки
+        run: true
+
+  backend-tests:
+    # Не «Backend (сборка + тесты)» — это имя у сводной работы выше. Без выражения матрицы в имени:
+    # GitHub допишет долю сам («Backend — доля (1/2)»), а у пропущенной по `if:` работы матрица не
+    # раскрывается, и в проверках висело бы сырое `${{ matrix.part }}`.
+    name: Backend — доля
+    # Отказ общей сборки отражает сводная проверка. Тесты требуют её успешный артефакт.
+    needs: [changes, backend-build]
+    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' && needs.backend-build.result == 'success' }}
+    runs-on: ubuntu-latest
+    # Двумя долями по два потока тестов (`scripts/backend-tests.sh`): на одном раннере двум потокам
+    # было тесно не по ядрам, а по очереди — интеграционные тесты идут строго по одному в процессе, и
+    # их стало втрое больше, чем при делении на два (5–7 минут на поток). У доли — общая сборка и свои
+    # два потока; что доли вместе гоняют каждый тест ровно раз, сверяет `backend-tests.tests.sh`.
+    # Почему так и замер — docs/DEV_NOTES.md, «Тесты backend: две доли».
+    #
+    # Доля названа в матрице целиком, «K/N», и больше нигде: шаг тестов передаёт её в `--shard` как
+    # есть. Ключ — `part`, а не `shard`, как у живых прогонов: их сторож читает первую матрицу
+    # `shard:` в этом файле, и эта стоит раньше.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/2', '2/2']
+
+    # Интеграционные тесты ходят в ЖИВОЙ Postgres: IntegrationTestFixture прибит к
+    # 127.0.0.1:5433 с postgres/xxsystem, имя базы берётся из BHS_TEST_DB. Порт 5433, а не 5432 —
+    # см. комментарий у фикстуры: на машине разработчика 5432 занимает нативная служба, и значение
+    # держится одно на все окружения, чтобы «локально прошло, в CI упало» не случалось из-за порта. Базу заводить не нужно —
+    # приложение мигрирует при старте, а миграция создаёт её сама. MinIO подменён фейком. Typst —
+    # НАСТОЯЩИЙ (шаг ниже): им растрируется логотип для значков (issue #1315), и подмена сделала бы
+    # зелёным ровно то, что тесты обещают проверить. Пропусков по его отсутствию в наборе нет —
+    # без Typst эти тесты красные.
+    services:
+      postgres:
+        image: postgres:18.6-alpine
+        env:
+          POSTGRES_PASSWORD: xxsystem
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          # Сервер тестов не бережёт данные от сбоя питания (issue #1164): база живёт три минуты и
+          # нужна только этому прогону. Ради скорости одного потока это ничего не даёт (259 с против
+          # 251), а двум потокам — половину времени: 212 с против 134. Тесты переписи миграций и
+          # хосты модулей создают и сносят базы, каждое такое действие требует контрольной точки, а
+          # она обязана сбросить на диск каждый файл, заведённый очистками соседнего потока.
+          #
+          # Аргументами initdb, а не командой сервера: сервисам GitHub команду не передать. Только
+          # ЗДЕСЬ, не в работе живых прогонов и не на стенде: там база либо проверяет поставку,
+          # либо хранит данные разработчика.
+          POSTGRES_INITDB_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+        ports:
+          - 5433:5432
+        # Без health-проверки шаги стартуют раньше, чем сервер примет соединение, и падает первый
+        # же тест — с сообщением про соединение, а не про причину.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Загрузка сборки тестов
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-debug-${{ github.sha }}
+          path: ${{ runner.temp }}/backend-debug
+
+      - name: Распаковка сборки тестов
+        run: |
+          test "$(cat "$RUNNER_TEMP/backend-debug/backend-debug.sha")" = "$GITHUB_SHA"
+          tar -xf "$RUNNER_TEMP/backend-debug/backend-debug.tar"
+
