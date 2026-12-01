@@ -100,8 +100,8 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
 
         var estimatorPermissions = (await AccessProbe.AccessAsync(estimator)).Permissions;
         Assert.Contains(PlanModule.EstimateCost, estimatorPermissions);
-        // Контроль 1.4: расширенный доступ получают только данные изолированной тестовой роли.
-        using var limitedEstimator = await GrantedSignIn.WithPermissionsAsync(host, estimatorPermissions);
+        using var limitedEstimator = await GrantedSignIn.WithPermissionsAsync(host,
+            [.. estimatorPermissions.Where(permission => permission != PlanModule.EstimateCost)]);
         await CheckSeatAsync(limitedEstimator, "Сметчик без себестоимости", readsEstimates: true, seesEstimateCost: false, readsOffers: false);
         await CheckReadAsync(publisher, "Читатель пересчёта с обоими правами",
             $"{Offers}/{linkedOffer}/rebase-preview?revisionId={target.Id}", true, true, false, expectsSaleFromEstimate: true);
