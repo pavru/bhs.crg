@@ -103,6 +103,60 @@ public class ConstructionProgressTests
     }
 
     [Fact]
+    public async Task Справочные_сроки_дополняют_только_существующие_строки_и_доступные_колонки()
+    {
+        await using var host = new ProgressHost("plan,costs", "progress_ref_dates", probeWork: true, probePlan: true, probeCosts: true);
+        await host.InitializeAsync();
+        var site = await SeedAsync(host);
+        var fact = host.Services.GetRequiredService<ActualWorksProbeData>().Facts[site.Id];
+        using var scope = host.Services.CreateScope();
+        var items = scope.ServiceProvider.GetRequiredService<IModulePlanItems>();
+        var own = Assert.Single(await items.GetAsync([fact.Items[0].PlanItemId]));
+        var shared = (await items.FindOrCreateAsync(own.Key with { SectionId = null })).Item!.Id;
+        var otherSection = fact.Items[1].PlanItemId;
+        var seed = new WorkTypeSeed(host);
+        var otherUnit = await seed.RecordAsync(site.UnitType, "км");
+        var wrongUnit = (await items.FindOrCreateAsync(own.Key with { SectionId = null, UnitId = otherUnit.Id })).Item!.Id;
+        var foreign = await seed.SendAsync(new CreateConstructionCommand("Другая стройка", Guid.NewGuid()));
+        var wrongSite = (await items.FindOrCreateAsync(own.Key with { SectionId = null, ConstructionId = foreign.Id })).Item!.Id;
+        var probes = host.Services.GetRequiredService<ProgressProbeData>();
+        var otherType = probes.Items[site.Id].PlanItem;
+        var start = new DateOnly(2026, 11, 23);
+        var end = new DateOnly(2026, 12, 1);
+        var wrongDates = new DateOnly(2026, 10, 1);
+        var schedule = new ProgressColumn("schedule", "Срок", ProgressColumnKind.Dates,
+            ContractAnswer.Shown<IReadOnlyList<ProgressItemValue>>([]));
+        probes.PlanColumns[site.Id] =
+        [
+            schedule with { ReferenceDates = [new(shared, start, end), new(otherType, wrongDates, null),
+                new(otherSection, wrongDates, null), new(wrongUnit, wrongDates, null), new(wrongSite, wrongDates, null)] },
+            schedule with { Code = "unavailable", UnavailableReason = "Нет графика", ReferenceDates = [new(shared, start, end)] },
+        ];
+        probes.CostsColumns[site.Id] = [schedule];
+
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host, EstimateRead, CostsModule.TotalsRead, FactRead);
+        var url = $"{Path(site.Id)}?section={site.Section}&includeConstructionDates=true";
+        var response = await reader.GetFromJsonAsync<JsonElement>(url);
+        var row = Assert.Single(response.GetProperty("rows").EnumerateArray());
+        Assert.Equal(site.FactWork, row.GetProperty("workTypeId").GetGuid());
+        Assert.Equal(5m, Volume(row, "fact"));
+        var cells = row.GetProperty("cells");
+        var dates = cells.GetProperty("plan:schedule");
+        Assert.Equal("2026-11-23", dates.GetProperty("start").GetString());
+        Assert.Equal("2026-12-01", dates.GetProperty("end").GetString());
+        Assert.Equal("Construction", dates.GetProperty("dateSource").GetString());
+        Assert.False(cells.TryGetProperty("costs:schedule", out _));
+        Assert.False(cells.TryGetProperty("plan:unavailable", out _));
+        AssertState(Find(response, "columns", "code", "plan:unavailable"), "not-available");
+
+        using var factReader = await GrantedSignIn.WithPermissionsAsync(host, FactRead);
+        var hidden = await factReader.GetFromJsonAsync<JsonElement>(url);
+        AssertState(Find(hidden, "columns", "code", "plan:schedule"), "hidden", EstimateRead);
+        Assert.False(Assert.Single(hidden.GetProperty("rows").EnumerateArray()).GetProperty("cells")
+            .TryGetProperty("plan:schedule", out _));
+    }
+
+    [Fact]
     public async Task Пустой_объём_отличается_от_нуля_и_не_мешает_сложению_чисел()
     {
         await using var host = new ProgressHost("plan", "progress_null", probeWork: true, probePlan: true);
@@ -190,7 +244,7 @@ public class ConstructionProgressTests
         Assert.Equal(permission, element.GetProperty("permission").GetString());
     }
 
-    private sealed record Site(Guid Id, Guid Section, Guid PlanWork, Guid FactWork);
+    private sealed record Site(Guid Id, Guid Section, Guid PlanWork, Guid FactWork, Guid UnitType);
 
     private static async Task<Site> SeedAsync(ProgressHost host)
     {
@@ -216,7 +270,7 @@ public class ConstructionProgressTests
                 new(new(site.Id, null, null), 3, 2, [new(CrewFactExclusion.MultipleKeys, 2)], 0, 0));
         }
 
-        return new(site.Id, first.Id, planned.Id, accepted.Id);
+        return new(site.Id, first.Id, planned.Id, accepted.Id, unitType.Id);
     }
 
     private sealed class ProgressHost(string modules, string suffix, bool probeWork, bool probePlan, bool probeCosts = false) : ModuleOnlyHost

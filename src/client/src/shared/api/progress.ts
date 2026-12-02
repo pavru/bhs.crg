@@ -25,6 +25,7 @@ export interface ProgressValue {
   volume: number | null;
   start: string | null;
   end: string | null;
+  dateSource?: 'Construction';
 }
 
 export interface ProgressRow {
@@ -79,7 +80,10 @@ export function useConstructionProgress(constructionId: string, sectionId?: stri
     // Источники обновляются и в других вкладках, и на сервере. При возврате читаем текущий снимок.
     staleTime: 0,
     queryFn: ({ signal }) => apiClient.get<ConstructionProgress>(`/constructions/${constructionId}/progress`, {
-      params: sectionId || laborMonth ? { ...(sectionId ? { section: sectionId } : {}), ...(laborMonth ? { laborMonth } : {}) } : undefined,
+      params: sectionId || laborMonth ? {
+        ...(sectionId ? { section: sectionId, includeConstructionDates: true } : {}),
+        ...(laborMonth ? { laborMonth } : {}),
+      } : undefined,
       signal,
     }).then(result => result.data),
   });

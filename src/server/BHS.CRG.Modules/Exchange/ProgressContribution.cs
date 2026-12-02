@@ -30,12 +30,24 @@ public enum ProgressColumnKind { Volume, Dates }
 /// <param name="UnavailableReason">Причина отсутствия данных при доступной колонке, например отсутствие графика.</param>
 public sealed record ProgressColumn(
     string Code, string Title, ProgressColumnKind Kind,
-    ContractAnswer<IReadOnlyList<ProgressItemValue>> Values, string? UnavailableReason = null);
+    ContractAnswer<IReadOnlyList<ProgressItemValue>> Values, string? UnavailableReason = null)
+{
+    /// <summary>Сроки позиций без раздела, которые могут дополнить уже собранные строки.</summary>
+    public IReadOnlyList<ProgressReferenceDates> ReferenceDates { get; init; } = [];
+}
 
 public sealed record ProgressItemValue(Guid PlanItemId, ProgressValue Value);
 
+public sealed record ProgressReferenceDates(Guid PlanItemId, DateOnly? Start, DateOnly? End);
+
+public enum ProgressDateSource { Construction }
+
 /// <summary>Объём в единице позиции или границы срока. Пустой объём или граница означают отсутствие значения.</summary>
-public sealed record ProgressValue(decimal? Volume = null, DateOnly? Start = null, DateOnly? End = null);
+public sealed record ProgressValue(decimal? Volume = null, DateOnly? Start = null, DateOnly? End = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProgressDateSource? DateSource { get; init; }
+}
 
 /// <summary>Пояснение над таблицей. Скрытая полоса называет право и не несёт данных.</summary>
 public sealed record ProgressStrip(

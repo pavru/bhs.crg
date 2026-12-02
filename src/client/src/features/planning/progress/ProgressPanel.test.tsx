@@ -122,7 +122,8 @@ it('запрашивает выбранный раздел и оставляет
   const filter = await screen.findByRole('combobox', { name: 'Раздел стройки' });
   fireEvent.keyDown(filter, { key: 'Enter' });
   fireEvent.click(await screen.findByRole('option', { name: 'Корпус 1' }));
-  await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(path, expect.objectContaining({ params: { section: 'section' } })));
+  await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(path,
+    expect.objectContaining({ params: { section: 'section', includeConstructionDates: true } })));
   await screen.findByRole('rowheader', { name: /Кабель/ });
   expect(screen.queryByRole('rowheader', { name: /Лотки/ })).toBeNull();
   expect(screen.getByText(/по всей стройке за весь период/)).toBeTruthy();
@@ -134,8 +135,32 @@ it('на странице раздела с первого запроса чит
   await screen.findByRole('rowheader', { name: /Кабель/ });
   expect(screen.queryByRole('combobox', { name: 'Раздел стройки' })).toBeNull();
   expect(vi.mocked(apiClient.get).mock.calls.filter(([url]) => url === path)).toEqual([
-    [path, expect.objectContaining({ params: { section: 'section' } })],
+    [path, expect.objectContaining({ params: { section: 'section', includeConstructionDates: true } })],
   ]);
+});
+
+it.each([390, 832])('в ширине %i помечает общий срок отдельной строкой', async width => {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width } as DOMRect);
+  response = { ...payload, rows: [payload.rows[0], row('fact', 'Кабель', {
+    fact: volume(12), 'plan:schedule': { start: null, end: '2026-12-02', volume: null, dateSource: 'Construction' },
+  })] };
+  mount('section');
+  await screen.findByText('По стройке в целом');
+  const dateArea = width >= 800
+    ? within(screen.getByRole('complementary', { name: 'Подробности работы' }))
+    : workRow('Кабель');
+  expect(dateArea.getByText('По стройке в целом').previousElementSibling?.textContent).toMatch(/^До 02/);
+});
+
+it.each(['ok', 'hidden'] as const)('обрабатывает состояние %s без подписи общего срока', async state => {
+  response = { ...payload, columns: [{ ...payload.columns[2], state, permission: 'plan.schedule.read' }] };
+  mount('section');
+  await screen.findByRole('table');
+  if (state === 'hidden')
+    expect(workRow('Кабель').getByText(/Скрыто правами/)).toBeTruthy();
+  else
+    expect(workRow('Кабель').getByLabelText('Срок отсутствует')).toBeTruthy();
+  expect(screen.queryByText('По стройке в целом')).toBeNull();
 });
 
 it('скрывает денежные суммы и значения недоступных колонок, показывая права', async () => {
@@ -181,5 +206,5 @@ it('показывает шкалу, расчётный раздел и несм
   const field = within(screen.getByRole('group', { name: 'Месяц трудозатрат' }));
   fireEvent.change(field.getByRole('textbox', { name: /month|месяц/i }), { target: { value: '10' } });
   await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(path,
-    expect.objectContaining({ params: { section: 'section', laborMonth: '2026-10-01' } })));
+    expect.objectContaining({ params: { section: 'section', includeConstructionDates: true, laborMonth: '2026-10-01' } })));
 });
