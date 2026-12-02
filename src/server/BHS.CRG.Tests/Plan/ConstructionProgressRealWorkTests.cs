@@ -2,12 +2,15 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Plan;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Tests.Integration;
 using BHS.CRG.Tests.Support;
 using BHS.CRG.Tests.Work;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Plan;
 
@@ -68,6 +71,62 @@ public class ConstructionProgressRealWorkTests(ConstructionProgressWorkHost host
         Assert.DoesNotContain(outsideReach.GetProperty("strips").EnumerateArray(),
             x => x.GetProperty("code").GetString() == "work-labor");
         Assert.Equal(HttpStatusCode.BadRequest, (await manager.GetAsync(path + "?laborMonth=2026-11-02")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Общий_срок_дополняет_принятый_факт_и_не_создаёт_строки_в_пустом_корпусе()
+    {
+        var world = new WorkLaborWorld(host);
+        await world.SeedAsync();
+        var site = world.Reports.SiteA;
+        var section = await world.SectionAsync(site, "Корпус с фактом");
+        var empty = await world.SectionAsync(site, "Пустой корпус");
+        var person = await world.Reports.EmployeeAsync("Монтажник");
+        await world.NormAsync(site, section, .5m);
+        await world.ReportAsync(site, person, 8, ReportStatus.Accepted, WorkLaborWorld.Day, world.Line(120, section));
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host, WorkModule.FactsRead, WorkModule.ReportRead,
+            PlanModule.EstimateRead, PlanModule.LaborRead, PlanModule.ScheduleRead);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, PlanModule.ScheduleRead, PlanModule.ScheduleEdit);
+        var graph = await CrewWorld.JsonAsync(await editor.PostAsJsonAsync(ScheduleScenario.Root, new
+        {
+            constructionId = site, creationKey = Guid.NewGuid(), name = "График стройки",
+        }), HttpStatusCode.Created);
+        var work = await CrewWorld.JsonAsync(await editor.PostAsJsonAsync($"{ScheduleScenario.ScheduleUrl(graph)}/works", new
+        {
+            workTypeId = world.Reports.WorkType, work = new { volume = 500m },
+        }));
+
+        var path = $"/api/constructions/{site}/progress?includeConstructionDates=true&laborMonth=2026-11-01&section=";
+        var before = await reader.GetFromJsonAsync<JsonElement>(path + section);
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var count = await db.WorkPlanItems.CountAsync(item => item.ConstructionId == site);
+        using var edit = new HttpRequestMessage(HttpMethod.Put, ScheduleScenario.WorkUrl(graph, work))
+        {
+            Content = JsonContent.Create(new { volume = 500m, end = "2026-12-02" }),
+        };
+        edit.Headers.TryAddWithoutValidation("If-Match", work.GetProperty("version").GetString());
+        await CrewWorld.JsonAsync(await editor.SendAsync(edit));
+
+        var after = await reader.GetFromJsonAsync<JsonElement>(path + section);
+        Assert.Equal(120m, FactVolume(before));
+        Assert.Equal(120m, FactVolume(after));
+        var oldRow = Assert.Single(before.GetProperty("rows").EnumerateArray());
+        var newRow = Assert.Single(after.GetProperty("rows").EnumerateArray());
+        foreach (var property in oldRow.EnumerateObject().Where(property => property.Name != "cells"))
+            Assert.True(JsonElement.DeepEquals(property.Value, newRow.GetProperty(property.Name)), property.Name);
+        var cells = newRow.GetProperty("cells");
+        Assert.Equal(oldRow.GetProperty("cells").EnumerateObject().Count() + 1, cells.EnumerateObject().Count());
+        foreach (var property in oldRow.GetProperty("cells").EnumerateObject())
+            Assert.True(JsonElement.DeepEquals(property.Value, cells.GetProperty(property.Name)), property.Name);
+        var dates = cells.GetProperty("plan:schedule");
+        Assert.Equal(JsonValueKind.Null, dates.GetProperty("start").ValueKind);
+        Assert.Equal("2026-12-02", dates.GetProperty("end").GetString());
+        Assert.Equal("Construction", dates.GetProperty("dateSource").GetString());
+        Assert.True(JsonElement.DeepEquals(Strip(before, "work-labor"), Strip(after, "work-labor")));
+        var emptyProgress = await reader.GetFromJsonAsync<JsonElement>(path + empty);
+        Assert.Empty(emptyProgress.GetProperty("rows").EnumerateArray());
+        Assert.Equal(count, await db.WorkPlanItems.CountAsync(item => item.ConstructionId == site));
     }
 
     [Fact]

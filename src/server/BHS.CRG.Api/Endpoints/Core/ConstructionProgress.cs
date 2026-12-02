@@ -12,7 +12,7 @@ internal sealed class ConstructionProgress(
     private const string FactTitle = "Факт по учёту";
 
     public async Task<ConstructionProgressResponse> ReadAsync(
-        ModuleReader reader, Guid site, Guid? section, DateOnly? laborMonth, CancellationToken ct)
+        ModuleReader reader, Guid site, Guid? section, DateOnly? laborMonth, bool includeConstructionDates, CancellationToken ct)
     {
         var columns = new List<ProgressColumn>();
         var strips = new List<ProgressStrip>();
@@ -38,7 +38,7 @@ internal sealed class ConstructionProgress(
         var values = columns.SelectMany(c => ShownValues(c).Select(v => (c, v)))
             .ToLookup(pair => pair.v.PlanItemId, pair => pair);
         planItemIds.UnionWith(values.Select(g => g.Key));
-        var rows = await RowsAsync(site, planItemIds, values, ct);
+        var rows = await RowsAsync(site, planItemIds, values, includeConstructionDates ? columns : [], ct);
         var costs = await ReadCostsAsync(reader, site, section, ct);
         var partial = diagnostics?.IsPartial() == true;
         return new(site, section, columns.Select(column => ColumnView(column, partial)).ToList(), rows, strips, costs, diagnostics);
@@ -123,7 +123,8 @@ internal sealed class ConstructionProgress(
     }
 
     private async Task<IReadOnlyList<ProgressRow>> RowsAsync(Guid site, IReadOnlyCollection<Guid> ids,
-        ILookup<Guid, (ProgressColumn c, ProgressItemValue v)> values, CancellationToken ct)
+        ILookup<Guid, (ProgressColumn c, ProgressItemValue v)> values, IReadOnlyList<ProgressColumn> referenceColumns,
+        CancellationToken ct)
     {
         if (ids.Count == 0) return [];
 
@@ -136,12 +137,45 @@ internal sealed class ConstructionProgress(
         var typeNames = (await workTypes.GetAsync(workTypeIds, ct) ?? []).ToDictionary(w => w.Id, w => w.DisplayName);
         var unitNames = (await units.GetAsync(unitIds, ct) ?? []).ToDictionary(u => u.Id, u => u.Name);
 
-        return groups.Select(group => new ProgressRow(group.Key.WorkTypeId, group.Key.UnitId,
+        var referenceDates = await ReferenceDatesAsync(site, referenceColumns, ct);
+        return groups.Select(group =>
+        {
+            var cells = group.SelectMany(item => values[item.Id]).GroupBy(pair => pair.c.Code)
+                .ToDictionary(g => g.Key, g => Aggregate(g.First().c.Kind, g.Select(pair => pair.v.Value).ToArray()));
+            foreach (var (code, dates) in referenceDates[group.Key])
+            {
+                if (cells.GetValueOrDefault(code) is not ({ Start: not null } or { End: not null }))
+                    cells[code] = dates;
+            }
+            return new ProgressRow(group.Key.WorkTypeId, group.Key.UnitId,
                 typeNames.GetValueOrDefault(group.Key.WorkTypeId), unitNames.GetValueOrDefault(group.Key.UnitId),
-                group.SelectMany(item => values[item.Id]).GroupBy(pair => pair.c.Code)
-                    .ToDictionary(g => g.Key, g => Aggregate(g.First().c.Kind, g.Select(pair => pair.v.Value).ToArray()))))
+                cells);
+        })
             .OrderBy(row => row.WorkTypeName).ThenBy(row => row.UnitName)
             .ThenBy(row => row.WorkTypeId).ThenBy(row => row.UnitId).ToList();
+    }
+
+    private async Task<ILookup<(Guid WorkTypeId, Guid UnitId), (string Code, ProgressValue Dates)>> ReferenceDatesAsync(
+        Guid site, IReadOnlyList<ProgressColumn> columns, CancellationToken ct)
+    {
+        var dates = columns
+            .Where(column => column is { Kind: ProgressColumnKind.Dates,
+                Values: ContractAnswer<IReadOnlyList<ProgressItemValue>>.Shown, UnavailableReason: null })
+            .SelectMany(column => column.ReferenceDates
+                .Where(date => date.Start.HasValue || date.End.HasValue)
+                .Select(date => (column.Code, Date: date)))
+            .ToArray();
+        var ids = dates.Select(pair => pair.Date.PlanItemId).Distinct().ToArray();
+        var sourceItems = ids.Length == 0 ? [] : await items.GetAsync(ids, ct);
+        return dates.Join(sourceItems.Where(item => item.Key.ConstructionId == site && item.Key.SectionId is null),
+                pair => pair.Date.PlanItemId, item => item.Id,
+                (pair, item) => (pair.Code, pair.Date, item.Key.WorkTypeId, item.Key.UnitId))
+            .GroupBy(pair => (pair.WorkTypeId, pair.UnitId, pair.Code))
+            .ToLookup(group => (group.Key.WorkTypeId, group.Key.UnitId), group => (group.Key.Code,
+                new ProgressValue(Start: group.Min(pair => pair.Date.Start), End: group.Max(pair => pair.Date.End))
+                {
+                    DateSource = ProgressDateSource.Construction,
+                }));
     }
 
     private static ProgressValue Aggregate(ProgressColumnKind kind, IReadOnlyList<ProgressValue> values) =>

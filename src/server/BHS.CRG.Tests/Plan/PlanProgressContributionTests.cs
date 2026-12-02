@@ -144,8 +144,11 @@ public class PlanProgressContributionTests(PlanOnlyHost host)
         using var scheduleReader = await GrantedSignIn.WithPermissionsAsync(host, PlanModule.ScheduleRead);
         var whole = await ProgressAsync(scheduleReader, site.Construction);
         AssertDates(whole, "2026-11-01", "2026-12-20");
-        var onSection = await ProgressAsync(scheduleReader, site.Construction, site.Section);
+        var onSection = await ProgressAsync(scheduleReader, site.Construction, site.Section, includeConstructionDates: true);
         AssertDates(onSection, "2026-12-01", "2026-12-07");
+        Assert.Equal(whole.GetRawText(), (await ProgressAsync(scheduleReader, site.Construction, includeConstructionDates: true)).GetRawText());
+        foreach (bool? option in new bool?[] { null, false })
+            Assert.Equal(onSection.GetRawText(), (await ProgressAsync(scheduleReader, site.Construction, site.Section, option)).GetRawText());
         AssertColumn(onSection, "plan:schedule", "ok");
         AssertColumn(onSection, "plan:estimate", "hidden", PlanModule.EstimateRead);
         Assert.Equal("hidden", Strip(onSection, "estimate").GetProperty("state").GetString());
@@ -158,8 +161,41 @@ public class PlanProgressContributionTests(PlanOnlyHost host)
         Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
     }
 
-    private static Task<JsonElement> ProgressAsync(HttpClient client, Guid site, Guid? section = null) =>
-        ReadAsync(client.GetAsync($"/api/constructions/{site}/progress" + (section is { } id ? $"?section={id}" : "")));
+    [Theory]
+    [InlineData("2026-11-10", null)]
+    [InlineData(null, "2026-11-20")]
+    [InlineData(null, null)]
+    public async Task Собственная_граница_достаточна_а_пустой_срок_дополняется_только_по_запросу(string? start, string? end)
+    {
+        var scene = await ScheduleScenario.CreateAsync(host);
+        using var editor = scene.Editor;
+        var first = await scene.BuildAsync(name: "Первый график");
+        var second = await scene.BuildAsync(name: "Второй график");
+        var site = scene.Site;
+        await scene.ManualAsync(first, start, end, site.Section);
+        AssertDates(await ProgressAsync(editor, site.Construction, site.Section, true), start, end);
+
+        await scene.ManualAsync(first, "2026-11-03", "2026-12-02");
+        await scene.ManualAsync(second, "2026-11-01", "2026-11-24");
+        var selected = await ProgressAsync(editor, site.Construction, site.Section, true);
+        if (start is null && end is null)
+            AssertDates(selected, "2026-11-01", "2026-12-02", "Construction");
+        else
+            AssertDates(selected, start, end);
+        AssertDates(await ProgressAsync(editor, site.Construction, site.Section), start, end);
+        AssertDates(await ProgressAsync(editor, site.Construction, site.Section, false), start, end);
+    }
+
+    private static Task<JsonElement> ProgressAsync(HttpClient client, Guid site, Guid? section = null,
+        bool? includeConstructionDates = null)
+    {
+        var path = $"/api/constructions/{site}/progress";
+        if (section is { } id)
+            path += $"?section={id}";
+        if (includeConstructionDates is { } include)
+            path += $"{(section is null ? '?' : '&')}includeConstructionDates={include.ToString().ToLowerInvariant()}";
+        return ReadAsync(client.GetAsync(path));
+    }
 
     private static JsonElement Strip(JsonElement response, string code) =>
         Assert.Single(response.GetProperty("strips").EnumerateArray(), item => item.GetProperty("code").GetString() == code);
@@ -177,10 +213,13 @@ public class PlanProgressContributionTests(PlanOnlyHost host)
         Assert.Equal(permission, column.GetProperty("permission").GetString());
     }
 
-    private static void AssertDates(JsonElement response, string start, string end)
+    private static void AssertDates(JsonElement response, string? start, string? end, string? source = null)
     {
         var cell = Cell(response, "plan:schedule");
         Assert.Equal(start, cell.GetProperty("start").GetString());
         Assert.Equal(end, cell.GetProperty("end").GetString());
+        Assert.Equal(source is not null, cell.TryGetProperty("dateSource", out var dateSource));
+        if (source is not null)
+            Assert.Equal(source, dateSource.GetString());
     }
 }

@@ -64,6 +64,13 @@ async function prepare(admin, workEnabled) {
   }
   if (!workEnabled) return { site, first, second, graph };
 
+  const third = await api('POST', `/constructions/${site.id}/sections`, { name: 'Третий корпус' });
+  for (const [sectionId, end] of [[null, '2026-12-02'], [third.id, '2026-11-25']]) {
+    await api('POST', `/plan/schedules/${graph.id}/works`, {
+      workTypeId: extra.id, sectionId, work: { volume: 75, end, employeeIds: [] },
+    });
+  }
+
   const { construction } = await api('GET', `/work/assignments?constructionId=${site.id}`);
   const employee = await api('POST', '/employees', { displayName: `Монтажник Plan-25 ${suffix}`, data: '{}' });
   await api('POST', '/work/assignments', {
@@ -80,7 +87,7 @@ async function prepare(admin, workEnabled) {
   });
   const submitted = await versioned(admin, `${entry}/${draft.id}/submit`, draft.version);
   await versioned(admin, `/work/reports/${draft.id}/accept`, submitted.version);
-  return { site, first, second, graph, employee, measured, extra, pending, reportId: draft.id };
+  return { site, first, second, third, graph, employee, measured, extra, pending, reportId: draft.id };
 }
 
 try {
@@ -183,6 +190,46 @@ try {
       } finally {
         await managerPage.setViewportSize(desktop);
       }
+    });
+    await check('construction-dates-are-labelled-on-desktop-and-mobile', async () => {
+      const { third } = fixture;
+      const whole = await callApiOk(managerPage, 'GET', apiPath);
+      assert.deepEqual(whole.rows.find(row => row.workTypeId === extra.id).cells['plan:schedule'],
+        { volume: null, start: null, end: '2026-12-02' });
+      const sectionApi = `${apiPath}?section=${second.id}`;
+      const extraCells = data => data.rows.find(row => row.workTypeId === extra.id).cells;
+      const legacy = await callApiOk(managerPage, 'GET', sectionApi);
+      assert.equal('plan:schedule' in extraCells(legacy), false);
+      assert.deepEqual(await callApiOk(managerPage, 'GET', sectionApi + '&includeConstructionDates=false'), legacy);
+      const optedIn = await callApiOk(managerPage, 'GET', sectionApi + '&includeConstructionDates=true');
+      assert.deepEqual(extraCells(optedIn)['plan:schedule'],
+        { volume: null, start: null, end: '2026-12-02', dateSource: 'Construction' });
+      for (const viewport of [desktop, { width: 390, height: 844 }]) {
+        await managerPage.setViewportSize(viewport);
+        await managerPage.goto(BASE + path);
+        const select = async name => {
+          await managerPage.getByRole('combobox', { name: 'Раздел стройки' }).click();
+          await managerPage.getByRole('option', { name }).click();
+        };
+        const row = work(managerPage, extra.displayName);
+        const inspector = managerPage.getByRole('complementary', { name: 'Подробности работы' });
+        const dateArea = viewport === desktop ? inspector : row.getByRole('rowheader');
+        await select('Второй корпус');
+        await row.getByText(largeText).waitFor();
+        if (viewport === desktop) await row.click();
+        await dateArea.getByText('До 02.12.2026', { exact: true }).waitFor();
+        await dateArea.getByText('По стройке в целом', { exact: true }).waitFor();
+        await select('Третий корпус');
+        await dateArea.getByText('До 25.11.2026', { exact: true }).waitFor();
+        assert.equal(await dateArea.getByText('По стройке в целом', { exact: true }).count(), 0);
+      }
+      await managerPage.setViewportSize(desktop);
+      const hidden = await callApiOk(facts, 'GET', sectionApi + '&includeConstructionDates=true');
+      assert.equal(hidden.columns.find(column => column.code === 'plan:schedule').state, 'hidden');
+      assert.equal('plan:schedule' in hidden.rows.find(row => row.workTypeId === extra.id).cells, false);
+      await facts.goto(`${BASE}${parent}/sections/${second.id}/progress`);
+      await work(facts, extra.displayName).getByText('plan.schedule.read', { exact: true }).waitFor();
+      assert.equal(await facts.getByText('По стройке в целом', { exact: true }).count(), 0);
     });
     await check('contract-reader-mobile-has-only-fact', async () => {
       const grants = await callApiOk(facts, 'GET', '/account/access');
