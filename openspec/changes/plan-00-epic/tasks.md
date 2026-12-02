@@ -171,7 +171,6 @@
 ## 7. Верификация этапа
 
 [Матрица покрытия и результаты прогонов](verification.md).
-Пункт 7.6 остаётся открытым до решения о трактовке PLAN-15.
 
 - [x] 7.1 Профильные тесты модуля и переписей: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~Plan|FullyQualifiedName~Inventory|FullyQualifiedName~ModuleBoundary|FullyQualifiedName~ModuleContract"`
 - [x] 7.2 Весь набор backend: `bash scripts/backend-tests.sh` — зелёный. Локально на `5247f25b` прошли четыре потока. CI `42d3b2f0` после обновления сценария #2204 проверил шесть потоков в трёх долях.
@@ -182,6 +181,9 @@
   (`proposal.md`, «Вынесено»). Проверка — сверка меток `docs/tz/50-планирование.md` с
   `openspec/specs/plan/spec.md` после архивации. Для [PLAN-8] предпосылка —
   принятый и архивированный [Plan-34](../archive/2026-12-01-plan-34-estimate-resource-method/tasks.md) с эталоном досчёта РМ.
+  Для [PLAN-15] владелец согласовал трактовку 02.12.2026. Пункт открыт до реализации и архива
+  [Plan-35](../plan-35-progress-construction-dates/proposal.md), затем нужна повторная приёмка по
+  [сценарию срока в разделе](verification.md#открытые-вопросы-покрытия).
 - [x] 7.7 Этап 4 сверен: `work-02` снят, `work-09`, `work-03`, `work-06`, `work-07`, `work-13`, `work-19`,
   `work-27`, `work-28` опираются на построенное здесь. После архивирования проверены потребители по коду,
   `openspec validate work --type spec --strict --no-interactive` и браузерные сценарии Work.
