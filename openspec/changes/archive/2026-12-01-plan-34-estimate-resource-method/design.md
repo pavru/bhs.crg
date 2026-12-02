@@ -2,7 +2,7 @@
 
 Точка входа — `LocalEstimateReader` после проверки текущей схемой `2026.2.3-bhs.1`. Если ни у одной позиции нет `Itog`, читатель обращается к `PositionTotals.For`. С маркером индексов позиций он выбирает БИМ, с `IndexesMode=None` и `IndexesRes/Index` или `ForcedResIdx` — РИМ. `None` без этих признаков сейчас даёт метку РМ и отказ досчёта. Эта эвристика сама по себе не подтверждает шаблон РМ. Справка разработчика отдельно называет шаблоны РМ и РИМ, а кнопка «РМ» включает отображение обоих расчётов. [Справка о настройке ЛСР](https://help.grandsmeta.ru/resursno-indeksnyj-metod/64-metodicheskoe-posobie-po-videokursu/2527-nachalo-raboty-so-smetoj-16-3-0)
 
-История решения — [Plan-05](../2026-10-25-plan-05-grand-smeta-reader/design.md), модель и фиксация — [Plan-07](../2026-10-25-plan-07-estimate-import/design.md), деньги ресурсов — [Plan-32](../2026-11-28-plan-32-estimate-resource-costs/design.md), порядок редакций — [зонтик](../../plan-00-epic/design.md).
+История решения — [Plan-05](../2026-10-25-plan-05-grand-smeta-reader/design.md), модель и фиксация — [Plan-07](../2026-10-25-plan-07-estimate-import/design.md), деньги ресурсов — [Plan-32](../2026-11-28-plan-32-estimate-resource-costs/design.md), порядок редакций — [зонтик](../2026-12-02-plan-00-epic/design.md).
 
 ## Опись эталонов
 

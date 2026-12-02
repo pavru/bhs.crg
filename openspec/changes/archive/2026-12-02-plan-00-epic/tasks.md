@@ -86,30 +86,30 @@
   (слит #2026, 08cbda65; архив `2026-11-22-plan-14-pricelist`)
 - [x] 3.4 `plan-15-record-print` (2) — печать записи модуля шаблоном Typst и форма КП; ядро [PLAN-14]
   [CORE-21]. Проверка — change заархивирован (слиты #2051, `2732872c`, и #2053, `42b7e5de`;
-  [архив 23.11.2026](../archive/2026-11-23-plan-15-record-print/tasks.md))
+  [архив 23.11.2026](../2026-11-23-plan-15-record-print/tasks.md))
 - [x] 3.5 `plan-16-derivatives` (1) — «смета изменилась», производные под сметой [PLAN-13] [PLAN-22].
   Проверка — change заархивирован (слит #2059, `93c1b54b`;
-  [архив 23.11.2026](../archive/2026-11-23-plan-16-derivatives/tasks.md))
+  [архив 23.11.2026](../2026-11-23-plan-16-derivatives/tasks.md))
 - [x] 3.6 Макеты П3 (КП, прайс-лист, производные) — владелец выбрал вариант В.
-  [Решение от 23.11.2026](../archive/2026-11-24-plan-17-offers-ui/design.md#раунд-п3).
+  [Решение от 23.11.2026](../2026-11-24-plan-17-offers-ui/design.md#раунд-п3).
 - [x] 3.7 `plan-17-offers-ui` (2) — экраны КП, прайс-листа и производных [PLAN-10]–[PLAN-13] [PLAN-22].
   Проверка — change заархивирован (слиты #2064, `a2722345`, и #2067, `a5367090`;
-  [архив 24.11.2026](../archive/2026-11-24-plan-17-offers-ui/tasks.md)).
+  [архив 24.11.2026](../2026-11-24-plan-17-offers-ui/tasks.md)).
 
 ## 4. Графики
 
 - [x] 4.1 Макеты П4 (график, календари) — 24.11.2026 владелец выбрал
-  [вариант А для графика](../archive/2026-11-25-plan-20-schedule-ui/design.md#раунд-п4) и
-  [вариант Б для календарей](../archive/2026-11-24-plan-18-calendars/design.md#раунд-п4).
+  [вариант А для графика](../2026-11-25-plan-20-schedule-ui/design.md#раунд-п4) и
+  [вариант Б для календарей](../2026-11-24-plan-18-calendars/design.md#раунд-п4).
 - [x] 4.2 `plan-18-calendars` (2) — календарь компании и стройки [PLAN-19.1]. Проверка — change
   заархивирован (слиты #2072, `75f76164`, и #2074, `aab2c18f`;
-  [архив 24.11.2026](../archive/2026-11-24-plan-18-calendars/tasks.md)).
+  [архив 24.11.2026](../2026-11-24-plan-18-calendars/tasks.md)).
 - [x] 4.3 `plan-19-schedule-model` (2) — работы, связи, построение из редакции [PLAN-15] [PLAN-16]
   [PLAN-16.1] [PLAN-19]. Проверка — change заархивирован (слиты #2078, `4f446934`, и #2080,
-  `aec70c92`; [архив 24.11.2026](../archive/2026-11-24-plan-19-schedule-model/tasks.md)).
+  `aec70c92`; [архив 24.11.2026](../2026-11-24-plan-19-schedule-model/tasks.md)).
 - [x] 4.4 `plan-20-schedule-ui` (3) — список, диаграмма, печать списка [PLAN-17] [PLAN-20]. Проверка —
   change заархивирован (слиты #2083, `74a76609`, #2086, `2831abb7`, и #2088, `39b4bbbd`;
-  [архив 25.11.2026](../archive/2026-11-25-plan-20-schedule-ui/tasks.md)).
+  [архив 25.11.2026](../2026-11-25-plan-20-schedule-ui/tasks.md)).
 
 ## 5. Обмен и «Ход работ»
 
@@ -119,54 +119,54 @@
   [OVW-12]. Проверка — change заархивирован (слит #1858, e4ba80b8; архив `2026-11-10-plan-22-module-exchange`)
 - [x] 5.3 `plan-23-planned-works-contract` (1) — «Плановые работы» и права контракта [PLAN-9.1]
   [PLAN-23] [WORK-57] [WORK-59]. Слит #1986 (`6619f5e8e`),
-  [change заархивирован](../archive/2026-11-16-plan-23-planned-works-contract/tasks.md).
+  [change заархивирован](../2026-11-16-plan-23-planned-works-contract/tasks.md).
 - [x] 5.4 `plan-24-actual-costs-contract` (1) — «Фактические затраты» у `costs` [PLAN-21.1] [COST-21].
-  Слит #1993 (`65436045e`), [change заархивирован](../archive/2026-11-16-plan-24-actual-costs-contract/tasks.md).
+  Слит #1993 (`65436045e`), [change заархивирован](../2026-11-16-plan-24-actual-costs-contract/tasks.md).
 - [x] 5.5 Макеты П5 («Ход работ») — выбор владельца 26.11.2026, Б на десктопе и А на телефоне.
-  Проверка — [раунд П5 в архиве change](../archive/2026-11-27-plan-25-progress/design.md#раунд-п5--ход-работ).
+  Проверка — [раунд П5 в архиве change](../2026-11-27-plan-25-progress/design.md#раунд-п5--ход-работ).
 - [x] 5.6 `plan-25-progress` (3) — «Ход работ» и факт графика через готовый контракт Work-27,
   причины неполного факта, раздел `progress` трёх модулей, проверки на настоящем и синтетическом
   поставщиках [PLAN-21] [PLAN-21.1] [PLAN-18] [STG-6.1]. Старт после кода и архива Work-27 и
   отдельной команды владельца; три PR строго последовательны. Проверка — слиты #2106, `85564c10`,
-  #2107, `ff00233a`, и #2109, `1ffff297`. [Архив 27.11.2026](../archive/2026-11-27-plan-25-progress/tasks.md).
+  #2107, `ff00233a`, и #2109, `1ffff297`. [Архив 27.11.2026](../2026-11-27-plan-25-progress/tasks.md).
 - [x] 5.7 Макеты П6 для заявок на закупку — 27.11.2026 владелец выбрал вариант А «Реестр и карточка».
-  Проверка — [раунд П6 в архиве change](../archive/2026-11-27-plan-26-purchase-requests/design.md#раунд-п6).
+  Проверка — [раунд П6 в архиве change](../2026-11-27-plan-26-purchase-requests/design.md#раунд-п6).
 - [x] 5.8 `plan-26-purchase-requests` (3) — заявки на закупку в `costs` [COST-5.1]. Слиты #2112,
   `bc34d869`, #2114, `1cbd953c`, и #2117, `179d54063`.
-  [Архив 27.11.2026](../archive/2026-11-27-plan-26-purchase-requests/tasks.md).
-- [x] 5.8.1 [`plan-32-estimate-resource-costs`](../archive/2026-11-28-plan-32-estimate-resource-costs/tasks.md) — стоимость ресурсов при импорте ЛСР [PLAN-8] [PLAN-9.1] [PLAN-23].
+  [Архив 27.11.2026](../2026-11-27-plan-26-purchase-requests/tasks.md).
+- [x] 5.8.1 [`plan-32-estimate-resource-costs`](../2026-11-28-plan-32-estimate-resource-costs/tasks.md) — стоимость ресурсов при импорте ЛСР [PLAN-8] [PLAN-9.1] [PLAN-23].
   Слиты #2143 (`819ffed28`) и #2144 (`67eab5774`), версия `2.142.17` подтверждена ботом `e0ba60489`.
   Проверка — сквозной импорт БИМ и РИМ до денежной части «Плановых работ», код и архив слиты до реализации 5.9.
 - [x] 5.9 `plan-27-estimate-vs-costs` (1) — «план против факта» материалов в `costs` [COST-21] [COST-26].
   Слит #2149 (`690c6bd16`), версия `2.142.20` подтверждена ботом `a08cdcead`.
-  Макеты П6 и выбор владельцем варианта В — задача 2.1 [архива Plan-27](../archive/2026-11-28-plan-27-estimate-vs-costs/tasks.md).
-  Проверка — 11/11 задач, CI №3476 на `d958941c8` прошёл; [архив 28.11.2026](../archive/2026-11-28-plan-27-estimate-vs-costs/design.md).
+  Макеты П6 и выбор владельцем варианта В — задача 2.1 [архива Plan-27](../2026-11-28-plan-27-estimate-vs-costs/tasks.md).
+  Проверка — 11/11 задач, CI №3476 на `d958941c8` прошёл; [архив 28.11.2026](../2026-11-28-plan-27-estimate-vs-costs/design.md).
 
 ## 6. Данные и проверка
 
 - [x] 6.1 `plan-28-tables-dataset` (1) — таблицы и наборы модуля [CORE-33] [CORE-24] [STG-6.2].
   Слит [PR #2156](https://github.com/pavru/bhs.crg/pull/2156) (`0aeb2a282`), версия `2.142.28` подтверждена ботом `36db799a9`.
   Выполнено 11 из 11 задач, [CI на master](https://github.com/pavru/bhs.crg/actions/runs/46209739379) прошёл.
-  [Архив Plan-28](../archive/2026-11-29-plan-28-tables-dataset/tasks.md).
-  Предпосылка: [права полей и метаданные источников CORE](../archive/2026-11-29-core-module-table-field-access/tasks.md),
+  [Архив Plan-28](../2026-11-29-plan-28-tables-dataset/tasks.md).
+  Предпосылка: [права полей и метаданные источников CORE](../2026-11-29-core-module-table-field-access/tasks.md),
   код #2162 и #2163, архив #2165.
 - [x] 6.2 `plan-29-roles-e2e-violation` (1) — роли в посеве, живой прогон, проверка нарушением [STG-6]
   [PLAN-2] [PLAN-Q8]. Предпосылка — реализация, подтверждённый бамп и архив Plan-33. Проверка — тест
   нарушения сначала падает, потом зелёный в CI.
   Слит [PR #2190](https://github.com/pavru/bhs.crg/pull/2190) (`17243d846`), версия `2.143.6` подтверждена
   ботом `aaea9a126`. [CI на `7ed602cf`](https://github.com/pavru/bhs.crg/actions/runs/46524354800) прошёл.
-  [Архив Plan-29](../archive/2026-12-01-plan-29-roles-e2e-violation/tasks.md#1-проверка-нарушением) фиксирует 11 из 12 задач на дату архивации.
+  [Архив Plan-29](../2026-12-01-plan-29-roles-e2e-violation/tasks.md#1-проверка-нарушением) фиксирует 11 из 12 задач на дату архивации.
   Владелец принял доказательство 1.4 из [PR #2211](https://github.com/pavru/bhs.crg/pull/2211) 02.12.2026.
   [Отчёт о приёмке](verification.md#приёмка-plan-29-14) содержит оба SHA и прогона CI.
 - [x] 6.3 `plan-30-plan-item-force-delete` (1) — принудительное удаление позиций перечня [CORE-11] [CORE-34.2] [AUTH-19].
   Слит [PR #2179](https://github.com/pavru/bhs.crg/pull/2179) (`94663649f`), версия `2.143.0` подтверждена ботом `c51bfb507`.
   Выполнены 12 из 12 задач, [CI №3580](https://github.com/pavru/bhs.crg/actions/runs/46336855794) прошёл.
-  [Архив Plan-30](../archive/2026-11-30-plan-30-plan-item-force-delete/tasks.md).
+  [Архив Plan-30](../2026-11-30-plan-30-plan-item-force-delete/tasks.md).
 - [x] 6.4 `plan-33-offer-audit` (1) — аудит КП без сумм, адресная обработка прежних записей
   при обновлении и восстановлении [CORE-26] [CORE-28] [PLAN-Q8].
   Слит [PR #2188](https://github.com/pavru/bhs.crg/pull/2188) (`34d2ffac6`), версия `2.143.4` подтверждена
   ботом `931c21f60`. Выполнено 10 из 10 задач, [CI на `fcf9429ec`](https://github.com/pavru/bhs.crg/actions/runs/46373103983) прошёл.
-  [Архив Plan-33](../archive/2026-11-30-plan-33-offer-audit/tasks.md).
+  [Архив Plan-33](../2026-11-30-plan-33-offer-audit/tasks.md).
 
 ## 7. Верификация этапа
 
@@ -180,11 +180,11 @@
 - [x] 7.6 Покрытие ТЗ: каждая метка `PLAN-1`…`PLAN-23` закрыта дочерним change или названа вынесенной
   (`proposal.md`, «Вынесено»). Проверка — сверка меток `docs/tz/50-планирование.md` с
   `openspec/specs/plan/spec.md` после архивации. Для [PLAN-8] предпосылка —
-  принятый и архивированный [Plan-34](../archive/2026-12-01-plan-34-estimate-resource-method/tasks.md) с эталоном досчёта РМ.
+  принятый и архивированный [Plan-34](../2026-12-01-plan-34-estimate-resource-method/tasks.md) с эталоном досчёта РМ.
   Для [PLAN-15] владелец согласовал трактовку 02.12.2026. Реализация Plan-35 слита в
   [PR #2215](https://github.com/pavru/bhs.crg/pull/2215) (`8fc48769b`), версия `2.143.13`
   подтверждена коммитом бота `576fc4c0a`. После слияния
-  [архива Plan-35](../archive/2026-12-02-plan-35-progress-construction-dates/tasks.md) повторная приёмка
+  [архива Plan-35](../2026-12-02-plan-35-progress-construction-dates/tasks.md) повторная приёмка
   подтвердила [сценарии срока в разделе](verification.md#повторная-приёмка-plan-15).
   Владелец закрыл пункт 02.12.2026 после слияния отчёта #2219.
 - [x] 7.7 Этап 4 сверен: `work-02` снят, `work-09`, `work-03`, `work-06`, `work-07`, `work-13`, `work-19`,
