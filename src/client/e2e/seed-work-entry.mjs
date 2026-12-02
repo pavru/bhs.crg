@@ -3,7 +3,8 @@ import { callApiOk } from './harness.mjs';
 
 export const WORK_ENTRY_TYPE = 'Прокладка кабеля (веб-ввод)';
 export const WORK_ENTRY_VARIANT = 'В перфорированном лотке (веб-ввод)';
-export const WORK_ENTRY_MATERIAL = 'Кабель ВВГнг-LS 3х2,5 (посев)';
+// Общий поиск Costs по «посев» должен выбирать из своего набора позиций.
+export const WORK_ENTRY_MATERIAL = 'Кабель E2E-WORK-ENTRY';
 
 const ref = entry => ({ $ref: 'catalog', entryId: entry.id, displayName: entry.displayName });
 
@@ -16,6 +17,22 @@ export async function seedWorkEntryCatalog(page) {
   const units = await get(`/common-data?purpose=choice&typeId=${directory.id}`);
   const metre = units.find(unit => unit.displayName === 'м');
   assert.ok(metre, 'Общий посев должен завести единицу «м».');
+  const nomenclature = types.find(type => {
+    const schema = typeof type.schema === 'string' ? JSON.parse(type.schema) : type.schema;
+    return schema?.tags?.includes('role.nomenclature');
+  });
+  assert.ok(nomenclature, 'Общий посев должен завести справочник номенклатуры.');
+  const entries = await get(`/common-data/for-scope?scope=System&purpose=choice&typeId=${nomenclature.id}`);
+  const materials = entries.filter(entry => entry.displayName === WORK_ENTRY_MATERIAL && entry.compositeTypeId === nomenclature.id);
+  assert.ok(materials.length <= 1, `Найдены дубли фикстуры «${WORK_ENTRY_MATERIAL}».`);
+  const material = materials[0] ?? await callApiOk(page, 'POST', '/common-data', {
+    displayName: WORK_ENTRY_MATERIAL,
+    compositeTypeId: nomenclature.id,
+    data: '{}',
+    scope: 'System',
+    scopeId: null,
+    aliases: [],
+  });
   const works = await get(`/work-types?purpose=choice&q=${encodeURIComponent(WORK_ENTRY_TYPE)}`);
   const type = works.find(entry => entry.displayName === WORK_ENTRY_TYPE) ?? await callApiOk(page, 'POST', '/work-types', {
     displayName: WORK_ENTRY_TYPE,
@@ -27,5 +44,5 @@ export async function seedWorkEntryCatalog(page) {
     displayName: WORK_ENTRY_VARIANT,
     data: JSON.stringify({ ВидРаботы: ref(type), Наименование: WORK_ENTRY_VARIANT }),
   });
-  return { typeId: type.id, variantId: variant.id, unitId: metre.id };
+  return { typeId: type.id, variantId: variant.id, unitId: metre.id, materialId: material.id };
 }
