@@ -11,9 +11,9 @@ const heading = (page, name) => page.getByRole('heading', { name, exact: typeof 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const shot = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
-async function pickFromSearch(dialog, name, searchLabel) {
+async function pickFromSearch(dialog, name, searchLabel, verifySearch) {
   const search = dialog.getByRole('combobox', { name: searchLabel });
-  await search.fill(name);
+  await Promise.all([verifySearch?.(), search.fill(name)]);
   const option = dialog.getByRole('option', { name, exact: true });
   await option.waitFor();
   await search.press('ArrowDown');
@@ -84,10 +84,6 @@ async function submitWhilePhotosUpload(page, path) {
 
 async function fillAndSubmit(page, report, fixture) {
   const path = `/work/reports/${report.id}`;
-  const materials = await callApiOk(page, 'GET', `/work/entry/sites/${report.constructionId}/catalog/materials`
-    + `?reportId=${report.id}&q=${encodeURIComponent(WORK_ENTRY_MATERIAL)}`);
-  const material = materials.items.find(item => item.displayName === WORK_ENTRY_MATERIAL);
-  assert.ok(material, 'Позиция посева должна быть видна монтажнику через справочник Work.');
   if (report.status === 'draft' || report.status === 'returned') {
     const index = report.lines.length + 1;
     await button(page, 'Добавить строку').click();
@@ -104,7 +100,26 @@ async function fillAndSubmit(page, report, fixture) {
     await button(page, 'Добавить материал').click();
     const picker = page.getByRole('dialog', { name: 'Добавить материал' });
     await picker.getByRole('tab', { name: 'Справочник' }).click();
-    await pickFromSearch(picker, WORK_ENTRY_MATERIAL, 'Поиск материала');
+    await pickFromSearch(picker, WORK_ENTRY_MATERIAL, 'Поиск материала', async () => {
+      const response = await page.waitForResponse(reply => {
+        const { pathname, searchParams } = new URL(reply.url());
+        return reply.request().method() === 'GET' && pathname === '/api/work/materials/hint'
+          && searchParams.get('q') === WORK_ENTRY_MATERIAL
+          && searchParams.get('constructionId') === report.constructionId
+          && searchParams.get('date') === report.date
+          && searchParams.get('workTypeId') === fixture.typeId
+          && searchParams.get('unitId') === fixture.unitId;
+      });
+      assert.ok(response.ok(), `Подсказка материалов на стройке ${report.constructionId}: HTTP ${response.status()}.`);
+      const tiers = await response.json();
+      const summary = Object.fromEntries(Object.entries(tiers)
+        .map(([tier, { state, items }]) => [tier, { state, ids: items.map(item => item.id) }]));
+      const context = `Стройка ${report.constructionId}, материал ${fixture.materialId}, ярусы ${JSON.stringify(summary)}`;
+      assert.equal(summary.catalog.state, 'ok', context);
+      assert.ok(summary.catalog.ids.includes(fixture.materialId), context);
+      assert.ok(!summary.issued.ids.includes(fixture.materialId), context);
+      assert.ok(!summary.estimate.ids.includes(fixture.materialId), context);
+    });
     await picker.getByRole('button', { name: 'Готово' }).click();
     await submitWhilePhotosUpload(page, path);
   }
@@ -115,7 +130,7 @@ async function fillAndSubmit(page, report, fixture) {
   assert.equal(line?.variantId, fixture.variantId);
   assert.equal(line.unitId, fixture.unitId);
   assert.equal(line.volume, 12);
-  assert.deepEqual(line.materials.map(item => item.nomenclatureId), [material.id]);
+  assert.deepEqual(line.materials.map(item => item.nomenclatureId), [fixture.materialId]);
   assert.equal(line.photos.filter(photo => photo.state === 'stored').length, 2);
 }
 
