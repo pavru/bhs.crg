@@ -177,7 +177,7 @@
 - [x] 7.3 `cd src/client && npx tsc -b` — без ошибок
 - [x] 7.4 `cd src/client && npm run ui:ratchet` и `npm run lint:ratchet` — без роста
 - [x] 7.5 Лимит 500 строк кода: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet` — зелёный
-- [ ] 7.6 Покрытие ТЗ: каждая метка `PLAN-1`…`PLAN-23` закрыта дочерним change или названа вынесенной
+- [x] 7.6 Покрытие ТЗ: каждая метка `PLAN-1`…`PLAN-23` закрыта дочерним change или названа вынесенной
   (`proposal.md`, «Вынесено»). Проверка — сверка меток `docs/tz/50-планирование.md` с
   `openspec/specs/plan/spec.md` после архивации. Для [PLAN-8] предпосылка —
   принятый и архивированный [Plan-34](../archive/2026-12-01-plan-34-estimate-resource-method/tasks.md) с эталоном досчёта РМ.
@@ -186,7 +186,7 @@
   подтверждена коммитом бота `576fc4c0a`. После слияния
   [архива Plan-35](../archive/2026-12-02-plan-35-progress-construction-dates/tasks.md) повторная приёмка
   подтвердила [сценарии срока в разделе](verification.md#повторная-приёмка-plan-15).
-  Решение о закрытии пункта принимает владелец.
+  Владелец закрыл пункт 02.12.2026 после слияния отчёта #2219.
 - [x] 7.7 Этап 4 сверен: `work-02` снят, `work-09`, `work-03`, `work-06`, `work-07`, `work-13`, `work-19`,
   `work-27`, `work-28` опираются на построенное здесь. После архивирования проверены потребители по коду,
   `openspec validate work --type spec --strict --no-interactive` и браузерные сценарии Work.
