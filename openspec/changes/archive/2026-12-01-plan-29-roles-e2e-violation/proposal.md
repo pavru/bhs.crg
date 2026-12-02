@@ -1,6 +1,6 @@
 # Proposal: роли модуля в посеве, живой прогон и проверка нарушением
 
-Дочерний change зонтика `plan-00-epic`, общая архитектура — [design.md](../../plan-00-epic/design.md) (D4, D5, D12).
+Дочерний change зонтика `plan-00-epic`, общая архитектура — [design.md](../2026-12-02-plan-00-epic/design.md) (D4, D5, D12).
 
 ## Why
 
