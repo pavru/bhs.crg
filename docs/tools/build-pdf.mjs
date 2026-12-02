@@ -49,6 +49,8 @@ function htmlTemplate(title, bodyHtml) {
   h2 { font-size: 14.5pt; margin: 1.4em 0 .4em; padding-bottom: .15em; border-bottom: 1px solid var(--line); }
   h3 { font-size: 12pt; margin: 1.1em 0 .3em; }
   h4 { font-size: 10.5pt; margin: 1em 0 .3em; color: var(--muted); }
+  /* Цельный заголовок сохраняет одну закладку, когда Chromium переносит его на следующую страницу. */
+  h2, h3, h4 { display: inline-block; width: 100%; break-after: avoid-page; }
   p, li { orphans: 3; widows: 3; }
   a { color: var(--brand); text-decoration: none; }
   code { font-family: "Cascadia Code", Consolas, "Courier New", monospace; font-size: 9.2pt;
