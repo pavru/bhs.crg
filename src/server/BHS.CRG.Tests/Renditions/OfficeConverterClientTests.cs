@@ -147,12 +147,48 @@ public class OfficeConverterClientTests
         Assert.Equal([7, 7, 7], reply.Pdf);
     }
 
-    /// <summary>Тексты ответов — настоящие, сняты с сервиса той версии, что стоит в поставке.</summary>
+    [Theory]
+    [InlineData(OfficeFormat.Xlsx, "file.xlsx")]
+    [InlineData(OfficeFormat.Xls, "file.xls")]
+    [InlineData(OfficeFormat.Docx, "file.docx")]
+    public async Task Запрос_передаёт_один_файл_и_русскую_локаль(OfficeFormat format, string fileName)
+    {
+        var client = Client(async (request, ct) =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/forms/libreoffice/convert", request.RequestUri!.AbsolutePath);
+            var form = Assert.IsType<MultipartFormDataContent>(request.Content);
+            Assert.Collection(form,
+                file =>
+                {
+                    Assert.Equal("files", file.Headers.ContentDisposition!.Name!.Trim('"'));
+                    Assert.Equal(fileName, file.Headers.ContentDisposition.FileName!.Trim('"'));
+                },
+                locale =>
+                {
+                    Assert.Equal("locale", locale.Headers.ContentDisposition!.Name!.Trim('"'));
+                    Assert.Null(locale.Headers.ContentDisposition.FileName);
+                });
+            Assert.Equal(File, await form.First().ReadAsByteArrayAsync(ct));
+            Assert.Equal("ru-RU", await form.Last().ReadAsStringAsync(ct));
+            return PdfReply([7]);
+        });
+
+        var reply = await client.ConvertAsync(File, format, CancellationToken.None);
+
+        Assert.Null(reply.Refusal);
+        Assert.Equal([7], reply.Pdf);
+    }
+
+    /// <summary>Ответы нового и прежнего конвертера сохраняют виды отказа приложения.</summary>
     [Theory]
     [InlineData(HttpStatusCode.BadRequest,
         "The document 'file.xlsx' is password-protected. Provide its password in the 'password' form field.",
         RenditionRefusal.Protected)]
     [InlineData(HttpStatusCode.BadRequest, "Invalid form data", RenditionRefusal.Failed)]
+    [InlineData(HttpStatusCode.BadRequest,
+        "LibreOffice could not read the document 'file.xls'. Ensure the file is not corrupted and that its extension matches its actual format.",
+        RenditionRefusal.Failed)]
     [InlineData(HttpStatusCode.InternalServerError,
         "LibreOffice failed to convert the document 'file.xls'. This is usually a resource issue: increase the container's memory and CPU, or reduce the document's size. The request is valid and may be retried.",
         RenditionRefusal.Failed)]

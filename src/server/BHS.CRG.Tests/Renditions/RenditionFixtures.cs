@@ -39,8 +39,11 @@ internal static class RenditionFixtures
 
     /// <summary>Под каким именем файл ушёл конвертеру: по расширению тот выбирает, чем его открыть.</summary>
     public static string SentName(HttpRequestMessage request) =>
-        Assert.Single(Assert.IsType<MultipartFormDataContent>(request.Content))
-            .Headers.ContentDisposition!.FileName!.Trim('"');
+        SentFile(request).Headers.ContentDisposition!.FileName!.Trim('"');
+
+    public static HttpContent SentFile(HttpRequestMessage request) =>
+        Assert.Single(Assert.IsType<MultipartFormDataContent>(request.Content),
+            part => part.Headers.ContentDisposition?.Name?.Trim('"') == "files");
 
     public static HttpResponseMessage PdfReply(byte[] pdf)
     {
