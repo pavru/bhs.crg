@@ -195,7 +195,7 @@ public class RenditionServiceTests
         byte[]? sent = null;
         var service = Service(async (request, ct) =>
         {
-            sent = await Assert.Single(Assert.IsType<MultipartFormDataContent>(request.Content)).ReadAsByteArrayAsync(ct);
+            sent = await SentFile(request).ReadAsByteArrayAsync(ct);
             return PdfReply(Pdf(InvoiceText));
         });
 
@@ -222,7 +222,7 @@ public class RenditionServiceTests
         var sent = new List<byte[]>();
         var service = Service(async (request, ct) =>
         {
-            sent.Add(await Assert.Single(Assert.IsType<MultipartFormDataContent>(request.Content)).ReadAsByteArrayAsync(ct));
+            sent.Add(await SentFile(request).ReadAsByteArrayAsync(ct));
             // Первый ответ — PDF без слов книги: постусловия отвечают Failed.
             return PdfReply(Pdf(sent.Count == 1 ? "Something else entirely" : InvoiceText));
         });
@@ -267,7 +267,7 @@ public class RenditionServiceTests
         byte[]? sent = null;
         var service = Service(async (request, ct) =>
         {
-            sent = await Assert.Single(Assert.IsType<MultipartFormDataContent>(request.Content)).ReadAsByteArrayAsync(ct);
+            sent = await SentFile(request).ReadAsByteArrayAsync(ct);
             return PdfReply(Pdf(InvoiceText));
         });
 

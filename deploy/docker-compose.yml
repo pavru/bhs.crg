@@ -158,13 +158,12 @@ services:
   # кодом 200 и выглядит работающим. Проверяет их `deploy/converter.tests.sh` (в CI — в проверке
   # «Скрипт обновления»), он же сверяет этот блок с дев-стендом.
   converter:
-    image: gotenberg/gotenberg:8.40.0-libreoffice
+    image: gotenberg/gotenberg:9.11.1-libreoffice
     environment:
-      # Русская локаль чисел. Без неё «3 834,16» выводится как «3,834.16» — молча: сумма счёта
-      # в образе становится другой строкой, и распознавание читает уже её. Самой локали в образе
-      # нет (`locale -a` — только C); LibreOffice читает переменную сам, и этого достаточно.
-      LANG: ru_RU.UTF-8
-      LC_ALL: ru_RU.UTF-8
+      # Локаль передаёт OfficeConverterClient полем формы: LibreOfficeKit начинает с en-US.
+      OTEL_METRICS_EXPORTER: none
+      OTEL_TRACES_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
     command:
       - gotenberg
       # Срок одного преобразования: по истечении — отказ 503.
@@ -182,8 +181,8 @@ services:
       # заставить сервис ходить по сети, операции над PDF и метрики — лишние двери.
       - --webhook-disable
       - --api-disable-download-from
-      - --pdfengines-disable-routes
-      - --prometheus-disable-collect
+      - --pdf-disable-routes
+      - --pdf-disable-stages
     # Сеть без выхода наружу: документ не может ничего подгрузить и ничего никуда отправить. В ней
     # только этот сервис и `api`; порт на хост не публикуется.
     networks:
