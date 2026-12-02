@@ -38,7 +38,11 @@ function valueCell(column: ProgressColumn, row: ProgressRow, detail = false) {
     {column.text || 'Данные недоступны'}
   </span>;
   const text = cellText(column, row);
-  if (text !== null) return <span className="tabular-nums wrap-anywhere">{text}</span>;
+  if (text !== null) return <>
+    <span className="tabular-nums wrap-anywhere">{text}</span>
+    {column.kind === 'Dates' && row.cells[column.code]?.dateSource === 'Construction' &&
+      <span className="block text-body-small text-on-surface-variant">По стройке в целом</span>}
+  </>;
   if (detail) return <span className="text-on-surface-variant">{emptyText(column)}</span>;
   return <Tooltip content={emptyText(column)}><span aria-label={emptyText(column)} className="text-on-surface-variant">—</span></Tooltip>;
 }

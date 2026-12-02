@@ -33,7 +33,8 @@ internal static class ConstructionProgressEndpoints
         answer is ModuleContractAnswer<T>.Connected connected ? permissionOf(connected.Contract) : [];
 
     private static async Task<IResult> ReadAsync(
-        Guid id, [FromQuery(Name = "section")] Guid? sectionId, DateOnly? laborMonth, AppDbContext db, IModuleReaders readers,
+        Guid id, [FromQuery(Name = "section")] Guid? sectionId, DateOnly? laborMonth, bool? includeConstructionDates,
+        AppDbContext db, IModuleReaders readers,
         IModuleContracts contracts, IModulePlanItems items, IModuleWorkTypes workTypes, IModuleUnits units,
         CancellationToken ct)
     {
@@ -46,6 +47,7 @@ internal static class ConstructionProgressEndpoints
 
         var reader = await readers.ForRequestAsync(ct);
         var progress = new ConstructionProgress(contracts, items, workTypes, units);
-        return Results.Ok(await progress.ReadAsync(reader, id, sectionId, laborMonth, ct));
+        return Results.Ok(await progress.ReadAsync(reader, id, sectionId, laborMonth,
+            sectionId.HasValue && includeConstructionDates == true, ct));
     }
 }

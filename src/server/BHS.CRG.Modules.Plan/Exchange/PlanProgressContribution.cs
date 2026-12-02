@@ -120,11 +120,18 @@ internal sealed class PlanProgressContribution(PlanDbContext db, IModuleContract
         var schedules = db.Schedules.AsNoTracking().Where(schedule => schedule.ConstructionId == site);
         var dates = await (from work in db.ScheduleWorks.AsNoTracking()
                            join schedule in schedules on work.ScheduleId equals schedule.Id
-                           where section == null || work.SectionId == section
-                           group work by work.PlanItemId into byItem
-                           select new { Id = byItem.Key, Start = byItem.Min(work => work.Start), End = byItem.Max(work => work.End) })
+                           where section == null || work.SectionId == section || work.SectionId == null
+                           group work by new { work.PlanItemId, SectionId = section == null ? null : work.SectionId } into byItem
+                           select new { byItem.Key.PlanItemId, byItem.Key.SectionId,
+                               Start = byItem.Min(work => work.Start), End = byItem.Max(work => work.End) })
             .ToListAsync(ct);
-        IReadOnlyList<ProgressItemValue> values = [.. dates.Select(date => new ProgressItemValue(date.Id, new(Start: date.Start, End: date.End)))];
-        return new(ScheduleCode, ScheduleTitle, ProgressColumnKind.Dates, ContractAnswer.Shown(values));
+        IReadOnlyList<ProgressItemValue> values = [.. dates.Where(date => date.SectionId == section)
+            .Select(date => new ProgressItemValue(date.PlanItemId, new(Start: date.Start, End: date.End)))];
+        return new(ScheduleCode, ScheduleTitle, ProgressColumnKind.Dates, ContractAnswer.Shown(values))
+        {
+            ReferenceDates = section == null ? [] : [.. dates.Where(date =>
+                    date.SectionId == null && (date.Start.HasValue || date.End.HasValue))
+                .Select(date => new ProgressReferenceDates(date.PlanItemId, date.Start, date.End))],
+        };
     }
 }
