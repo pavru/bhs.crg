@@ -30,6 +30,7 @@ DEPLOY="$HERE/docker-compose.yml"
 DEV="$HERE/../docker-compose.yml"
 REF="$HERE/converter-reference.xlsx"
 PROJECT="crg-converter-test-$$"
+CONVERT_URL="http://localhost:3000/forms/libreoffice/convert"
 read -r -a PDFTOTEXT <<< "${PDFTOTEXT:-pdftotext}"
 # На Windows имя python3 занято заглушкой магазина приложений: она находится, но не запускается.
 PYTHON=python3; "$PYTHON" -c 'pass' >/dev/null 2>&1 || PYTHON=python
@@ -51,6 +52,8 @@ yes_no() { if "$@" >/dev/null 2>&1; then echo да; else echo нет; fi; }
 has() { if grep -q -- "$2" <<<"$1"; then echo да; else echo нет; fi; }
 # Запрос изнутри контейнера конвертера: curl в образе есть, им же пользуется его проверка здоровья.
 inside() { compose exec -T converter "$@"; }
+# Как в OfficeConverterClient: один файл и локаль в отдельном поле.
+convert() { inside curl -sS -F "files=@-;filename=$1" -F 'locale=ru-RU' "${@:2}" "$CONVERT_URL"; }
 
 for tool in docker "$PYTHON" "${PDFTOTEXT[0]}"; do
     command -v "$tool" >/dev/null 2>&1 || { echo "не найден $tool: проверять нечем" >&2; exit 1; }
@@ -79,9 +82,10 @@ dev_service="$(service_of "$DEV")"
 check 'образ, окружение, команда, ограничения, проверка здоровья и сеть совпадают' "$deploy_service" "${dev_service:-в дев-стенде сервис не найден}"
 check 'порт на хост не опубликован' да "$(has "$deploy_service" '"ports": null')"
 check 'сеть сервиса одна, и она внутренняя' да "$(has "$deploy_service" '"networks": {"converter": true}')"
-# Снятие зависшего процесса живьём не проверить: для этого нужен документ, на котором LibreOffice
-# виснет. Проверяется настройка, без которой процесс не снимается (см. комментарий в compose).
+# Здесь сверяем настройку перезапуска. Восстановление требует отдельной пробы с паузой процесса lok.
 check 'новый процесс LibreOffice на каждый документ' да "$(has "$deploy_service" '"--libreoffice-restart-after=1"')"
+check 'webhook выключен' да "$(has "$deploy_service" '"--webhook-disable"')"
+check 'загрузка по URL выключена' да "$(has "$deploy_service" '"--api-disable-download-from"')"
 
 echo '── сервис поднимается из compose-файла поставки ──'
 compose up -d converter >/dev/null
@@ -100,7 +104,7 @@ fi
 image="$(docker inspect -f '{{.Config.Image}}' "$cid")"
 
 echo '── локаль чисел: таблица → PDF с текстовым слоем ──'
-inside curl -sS -o - -F 'files=@-;filename=schet.xlsx' http://localhost:3000/forms/libreoffice/convert < "$REF" > "$SB/out.pdf"
+convert file.xlsx < "$REF" > "$SB/out.pdf"
 check 'ответ — PDF' '%PDF-' "$(head -c 5 "$SB/out.pdf")"
 # Разделитель тысяч в русской локали — неразрывный пробел (обычный или узкий): приводим к обычному.
 layer() { "${PDFTOTEXT[@]}" - - 2>/dev/null | sed -e 's/\xc2\xa0/ /g' -e 's/\xe2\x80\xaf/ /g'; }
@@ -108,6 +112,10 @@ text="$(layer < "$SB/out.pdf")"
 check 'текстовый слой есть: кириллица читается' да  "$(has "$text" 'Счёт на оплату № 17')"
 check 'число записано по-русски: 3 834,16'      да  "$(has "$text" '3 834,16')"
 check 'и не по-американски: 3,834.16'           нет "$(has "$text" '3,834\.16')"
+convert file.xlsx < "$HERE/converter-short-date.xlsx" > "$SB/date.pdf"
+date_text="$(layer < "$SB/date.pdf")"
+check 'короткая дата Excel записана по-русски' да "$(has "$date_text" '08\.01\.2026')"
+check 'явно заданный язык даты сохранён' да "$(has "$date_text" 'January')"
 
 echo '── ответы сервиса, на которые опирается приложение (issue #1268) ──'
 # Рядом с эталонной таблицей лежит PDF, который сервис из неё сделал: на этой паре тесты приложения
@@ -115,16 +123,22 @@ echo '── ответы сервиса, на которые опирается
 # зелены на образе, которого сервис уже не выдаёт.
 check 'эталонный PDF из репозитория несёт тот же текст, что отдаёт сервис' "$text" "$(layer < "$HERE/converter-reference.pdf")"
 
-answer() { inside curl -s -o /dev/null -w '%{http_code}' -F "files=@-;filename=$1" http://localhost:3000/forms/libreoffice/convert; }
+answer() { convert "$@" -o /dev/null -w '%{http_code}'; }
 # Новый формат под паролем сервис называет сам — по этому слову приложение и отличает «защищён»
 # от «не удалось».
-locked="$(inside curl -s -w ' %{http_code}' -F 'files=@-;filename=file.xlsx' http://localhost:3000/forms/libreoffice/convert < "$HERE/converter-protected.xlsx")"
+locked="$(convert file.xlsx -w ' %{http_code}' < "$HERE/converter-protected.xlsx")"
 check 'книга под паролем: отказ 400'           400 "${locked##* }"
 check 'и в отказе сказано про пароль'          да  "$(has "$locked" password)"
 # Дальше — то, чего сервис НЕ делает, и поэтому делает приложение. Если проверка покраснела оттого,
 # что сервис поумнел, — хорошо: поправьте ожидание, а проверки приложения оставьте.
-check 'старую книгу под паролем он паролем не объясняет (500)' 500 "$(answer file.xls < "$HERE/converter-protected.xls")"
+locked_old="$(convert file.xls -w ' %{http_code}' < "$HERE/converter-protected.xls")"
+check 'старая книга под паролем: общий отказ 400' 400 "${locked_old##* }"
+check 'и в отказе нет упоминания пароля' нет "$(has "$locked_old" '[Pp]assword')"
 check 'текст с расширением таблицы превращает в PDF (200)'     200 "$(printf 'просто текст, не таблица\n' | answer file.xlsx)"
+convert file.xlsx < "$HERE/converter-empty.xlsx" > "$SB/empty.pdf"
+check 'пустая книга даёт PDF' '%PDF-' "$(head -c 5 "$SB/empty.pdf")"
+check 'PDF пустой книги открывается' да "$(yes_no layer < "$SB/empty.pdf")"
+check 'в PDF пустой книги нет текста' '' "$(layer < "$SB/empty.pdf" | tr -d '[:space:]')"
 
 echo '── раскладка по профилю печати исполняется (issue #1453) ──'
 # Пара выдуманных книг: широкая без раскладки и её копия, которую вписывает приложение
@@ -132,8 +146,8 @@ echo '── раскладка по профилю печати исполня�
 # исполняет записанную в книге, и именно это здесь проверяется: смени LibreOffice поведение в
 # прибитой версии, и вписывание молча перестало бы работать, а образы снова поехали бы на две страницы.
 pages() { "${PDFTOTEXT[@]}" - - 2>/dev/null | tr -cd '\f' | wc -c | tr -d ' '; }
-inside curl -sS -o - -F 'files=@-;filename=wide.xlsx' http://localhost:3000/forms/libreoffice/convert < "$HERE/converter-wide.xlsx" > "$SB/wide.pdf"
-inside curl -sS -o - -F 'files=@-;filename=wide.xlsx' http://localhost:3000/forms/libreoffice/convert < "$HERE/converter-wide-laid.xlsx" > "$SB/laid.pdf"
+convert wide.xlsx < "$HERE/converter-wide.xlsx" > "$SB/wide.pdf"
+convert wide.xlsx < "$HERE/converter-wide-laid.xlsx" > "$SB/laid.pdf"
 check 'контроль: книга без раскладки уезжает на вторую страницу' 2 "$(pages < "$SB/wide.pdf")"
 check 'вписанная копия ложится на одну страницу'                1 "$(pages < "$SB/laid.pdf")"
 check 'и итог счёта на ней'                                     да "$(has "$(layer < "$SB/laid.pdf")" 'Итого к оплате')"
@@ -148,7 +162,7 @@ echo '── старая книга .xls: картинка внизу лист�
 #   • область печати старой книги исполняется: служебная колонка справа на страницу не попадает;
 #   • второй лист («Параметры» программы выгрузки) начинается с новой страницы.
 # Рядом лежит PDF, который сервис из неё сделал: на нём тесты приложения проверяют пометки.
-inside curl -sS -o - -F 'files=@-;filename=file.xls' http://localhost:3000/forms/libreoffice/convert < "$HERE/converter-old.xls" > "$SB/old.pdf"
+convert file.xls < "$HERE/converter-old.xls" > "$SB/old.pdf"
 page() { "${PDFTOTEXT[@]}" -f "$1" -l "$1" - - 2>/dev/null | tr -d '[:space:]'; }
 check 'три страницы: счёт, продолжение картинки, второй лист' 3 "$(pages < "$SB/old.pdf")"
 check 'на второй странице нет текста'                        '' "$(page 2 < "$SB/old.pdf")"
@@ -181,8 +195,13 @@ docker rm -f "$both" >/dev/null; docker network rm "${PROJECT}_plain" >/dev/null
 
 echo '── лишние двери закрыты ──'
 code() { inside curl -s -o /dev/null -w '%{http_code}' "$@"; }
-check 'операции над PDF выключены' 404 "$(code -X POST http://localhost:3000/forms/pdfengines/merge)"
+check 'операции над PDF выключены' 404 "$(code -X POST http://localhost:3000/forms/pdf/merge)"
+stages="$(convert file.xlsx -w ' %{http_code}' -F 'stages=[{"op":"optimize"}]' < "$REF")"
+check 'этапы обработки PDF отклоняются' 400 "${stages##* }"
+check 'отказ называет запрет stages' да "$(has "$stages" 'stages.*disabled')"
 check 'метрики выключены'          404 "$(code http://localhost:3000/prometheus/metrics)"
+check 'отладочный маршрут выключен' 404 "$(code http://localhost:3000/debug)"
+check 'запрос с файлом 61 МиБ отклоняется' 413 "$(head -c "$((61 * 1024 * 1024))" /dev/zero | answer file.xlsx)"
 
 printf '\nИТОГО: ок %d, фейлов %d\n' "$ok" "$bad"
 [ "$bad" -eq 0 ]

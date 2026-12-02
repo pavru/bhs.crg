@@ -160,10 +160,11 @@ services:
   # наружу, а из такой сети Docker порты не публикует вовсе. API на стенде запущен на хосте,
   # поэтому к конвертеру его проводит nginx ниже — http://127.0.0.1:3910.
   converter:
-    image: gotenberg/gotenberg:8.40.0-libreoffice
+    image: gotenberg/gotenberg:9.11.1-libreoffice
     environment:
-      LANG: ru_RU.UTF-8
-      LC_ALL: ru_RU.UTF-8
+      OTEL_METRICS_EXPORTER: none
+      OTEL_TRACES_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
     command:
       - gotenberg
       - --api-timeout=30s
@@ -172,8 +173,8 @@ services:
       - --libreoffice-auto-start
       - --webhook-disable
       - --api-disable-download-from
-      - --pdfengines-disable-routes
-      - --prometheus-disable-collect
+      - --pdf-disable-routes
+      - --pdf-disable-stages
     networks:
       - converter
     read_only: true

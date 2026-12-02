@@ -111,6 +111,7 @@ public sealed class OfficeConverterClient(
         part.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         // По расширению конвертер выбирает, чем файл открывать.
         form.Add(part, "files", "file." + format.ToString().ToLowerInvariant());
+        form.Add(new StringContent("ru-RU"), "locale");
 
         try
         {
