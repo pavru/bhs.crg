@@ -150,13 +150,14 @@
   [Архив Plan-28](../archive/2026-11-29-plan-28-tables-dataset/tasks.md).
   Предпосылка: [права полей и метаданные источников CORE](../archive/2026-11-29-core-module-table-field-access/tasks.md),
   код #2162 и #2163, архив #2165.
-- [ ] 6.2 `plan-29-roles-e2e-violation` (1) — роли в посеве, живой прогон, проверка нарушением [STG-6]
+- [x] 6.2 `plan-29-roles-e2e-violation` (1) — роли в посеве, живой прогон, проверка нарушением [STG-6]
   [PLAN-2] [PLAN-Q8]. Предпосылка — реализация, подтверждённый бамп и архив Plan-33. Проверка — тест
   нарушения сначала падает, потом зелёный в CI.
   Слит [PR #2190](https://github.com/pavru/bhs.crg/pull/2190) (`17243d846`), версия `2.143.6` подтверждена
-  ботом `aaea9a126`. Выполнено 11 из 12 задач, [CI на `7ed602cf`](https://github.com/pavru/bhs.crg/actions/runs/46524354800) прошёл.
-  [Задача 1.4 в архиве Plan-29](../archive/2026-12-01-plan-29-roles-e2e-violation/tasks.md#1-проверка-нарушением)
-  остаётся открытой. Подтверждён целевой красный, первый полный зелёный получен после дополнительной изоляции тестовой БД.
+  ботом `aaea9a126`. [CI на `7ed602cf`](https://github.com/pavru/bhs.crg/actions/runs/46524354800) прошёл.
+  [Архив Plan-29](../archive/2026-12-01-plan-29-roles-e2e-violation/tasks.md#1-проверка-нарушением) фиксирует 11 из 12 задач на дату архивации.
+  Владелец принял доказательство 1.4 из [PR #2211](https://github.com/pavru/bhs.crg/pull/2211) 02.12.2026.
+  [Отчёт о приёмке](verification.md#приёмка-plan-29-14) содержит оба SHA и прогона CI.
 - [x] 6.3 `plan-30-plan-item-force-delete` (1) — принудительное удаление позиций перечня [CORE-11] [CORE-34.2] [AUTH-19].
   Слит [PR #2179](https://github.com/pavru/bhs.crg/pull/2179) (`94663649f`), версия `2.143.0` подтверждена ботом `c51bfb507`.
   Выполнены 12 из 12 задач, [CI №3580](https://github.com/pavru/bhs.crg/actions/runs/46336855794) прошёл.
@@ -169,7 +170,7 @@
 
 ## 7. Верификация этапа
 
-[Матрица покрытия и результаты прогонов](verification.md). Прогресс 6.2 следует статусу Plan-29 1.4.
+[Матрица покрытия и результаты прогонов](verification.md).
 Пункт 7.6 остаётся открытым до решения о трактовке PLAN-15.
 
 - [x] 7.1 Профильные тесты модуля и переписей: `cd src/server && dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "FullyQualifiedName~Plan|FullyQualifiedName~Inventory|FullyQualifiedName~ModuleBoundary|FullyQualifiedName~ModuleContract"`
