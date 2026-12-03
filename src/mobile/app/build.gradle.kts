@@ -36,7 +36,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "ru.bimhouse.crg.field"
+        applicationId = "biz.bimhouse.crg.field"
         minSdk = 26
         targetSdk = 36
         versionCode = productVersionCode.toInt()

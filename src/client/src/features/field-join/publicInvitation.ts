@@ -18,6 +18,6 @@ export function readPublicInvitation(url: URL) {
   return {
     address: url.origin,
     code,
-    intent: 'intent://join?' + query.toString() + '#Intent;scheme=bhs-crg-field;package=ru.bimhouse.crg.field;end',
+    intent: 'intent://join?' + query.toString() + '#Intent;scheme=bhs-crg-field;package=biz.bimhouse.crg.field;end',
   };
 }
