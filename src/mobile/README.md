@@ -25,8 +25,8 @@ Debug-сборка открывает демонстрационный проф�
 
 ```sh
 ANDROID_SERIAL=SERIAL ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireAirplane=true
-adb -s SERIAL shell am force-stop biz.bimhouse.crg.field
-adb -s SERIAL shell am instrument -w -e class ru.bimhouse.crg.field.entry.OfflineEntryUiTest -e afterProcessRestart true biz.bimhouse.crg.field.test/androidx.test.runner.AndroidJUnitRunner
+adb -s SERIAL shell am force-stop biz.bimhouse.crg.fieldapp
+adb -s SERIAL shell am instrument -w -e class ru.bimhouse.crg.field.entry.OfflineEntryUiTest -e afterProcessRestart true biz.bimhouse.crg.fieldapp.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 Для PowerShell установите `$env:ANDROID_SERIAL` и заключите аргумент `-P…=true` в кавычки.
@@ -86,6 +86,6 @@ Debug APK и тестовый APK. Передайте запись как Base64
 Передайте содержимое `mobile-fixture.json` в Base64 от UTF-8 в аргументе
 `-e mob09Fixture VALUE` для `ru.bimhouse.crg.field.entry.RealFieldPhotoDeliveryTest`.
 Запустите сначала с `-e mob09Phase stage`, затем остановите приложение командой
-`adb shell am force-stop biz.bimhouse.crg.field`. Создайте файл `bind` в каталоге стенда
+`adb shell am force-stop biz.bimhouse.crg.fieldapp`. Создайте файл `bind` в каталоге стенда
 и после появления `bound` запустите тот же тест с `-e mob09Phase resume`. Файл `delivered`
 запускает финальный замер на сервере. Результат появляется в `verified`.
