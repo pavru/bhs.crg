@@ -8,7 +8,7 @@ describe('публичное Android-приглашение', () => {
     expect(invitation).toEqual({
       address: 'https://field.example:8443',
       code: 'Code_123',
-      intent: 'intent://join?serverUrl=https%3A%2F%2Ffield.example%3A8443&transport=https-system&invitationCode=Code_123&expiresAt=2026-11-30T01%3A02%3A03Z#Intent;scheme=bhs-crg-field;package=biz.bimhouse.crg.field;end',
+      intent: 'intent://join?serverUrl=https%3A%2F%2Ffield.example%3A8443&transport=https-system&invitationCode=Code_123&expiresAt=2026-11-30T01%3A02%3A03Z#Intent;scheme=bhs-crg-field;package=biz.bimhouse.crg.fieldapp;end',
     });
   });
 

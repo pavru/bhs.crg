@@ -208,7 +208,7 @@ jobs:
           (cd src/mobile && bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease)
           apk=src/mobile/app/build/outputs/apk/release/app-release-unsigned.apk
           badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")
-          grep -F "package: name='biz.bimhouse.crg.field'" <<< "$badging" |
+          grep -F "package: name='biz.bimhouse.crg.fieldapp'" <<< "$badging" |
             grep -F "versionName='$VERSION'"
 
       - name: Подпись пробного APK
