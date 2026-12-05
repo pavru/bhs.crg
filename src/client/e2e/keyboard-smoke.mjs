@@ -111,8 +111,18 @@ try {
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'hidden', timeout: 3000 });
     await until(async () => {
-      if (!(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'account-menu')))
+      const { focused, visible, outline } = await avatar.evaluate(button => {
+        const { outlineStyle, outlineWidth } = getComputedStyle(button);
+        return {
+          focused: document.activeElement === button,
+          visible: button.matches(':focus-visible'),
+          outline: outlineStyle === 'solid' && outlineWidth === '3px',
+        };
+      });
+      if (!focused)
         throw new Error('после Esc фокус не вернулся на аватар');
+      if (!visible || !outline)
+        throw new Error('после Esc на кнопке аккаунта нет видимого кольца фокуса');
     });
   });
   // Кнопка активности (issue #1431): одна вместо пилюли задач и колокольчика. Enter открывает
