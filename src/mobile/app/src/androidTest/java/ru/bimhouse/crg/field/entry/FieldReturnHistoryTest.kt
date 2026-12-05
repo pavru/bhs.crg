@@ -112,16 +112,7 @@ class FieldReturnHistoryTest {
             val created = reports.create(source, ReportInput(ReportPlacement(zone, unlistedSiteName = "Объект"),
                 LocalDate.parse("2026-11-16")), LocalAction(UUID.randomUUID(), Instant.parse("2026-11-16T13:00:00Z")))
             db.dao().acknowledge(created.report.id, Long.MAX_VALUE)
-            val alias = buildJsonObject {
-                put("id", source.toString())
-                put("seq", 5)
-                put("status", "bound")
-                put("binding", buildJsonObject {
-                    put("sourceId", source.toString())
-                    put("reportId", target.toString())
-                    put("version", "4")
-                })
-            }
+            val alias = binding(source, seq = 5, targetVersion = "4")
             val store = FieldSyncStore(db)
             apply(store, page(6, alias, body(6, "submitted", history("Комментарий целевого отчёта"))))
             reports.reconcileReports(profile)
@@ -131,6 +122,48 @@ class FieldReturnHistoryTest {
             assertFalse(requireNotNull(store.fieldReport(source.toString())).containsKey("lastReturn"))
             assertEquals(target.toString(), db.deliveryDao().state(source.toString())?.remoteId)
         }
+    }
+
+    @Test
+    fun queuedBoundEditUsesCurrentTargetVersionFromHistoryPageBeforeTargetBodyArrives() = runBlocking {
+        val source = UUID.randomUUID()
+        val now = Instant.parse("2026-11-16T13:00:00Z")
+        val input = ReportInput(ReportPlacement(zone, unlistedSiteName = "Объект"), LocalDate.parse("2026-11-16"))
+        withHistoryDatabase(context, owner) { db ->
+            val reports = OfflineReportStore(db)
+            val created = reports.create(source, input, LocalAction(UUID.randomUUID(), now))
+            db.dao().acknowledge(source.toString(), Long.MAX_VALUE)
+            reports.edit(source, created.report.revision, input.copy(hours = "9"), LocalAction(UUID.randomUUID(), now))
+
+            val store = FieldSyncStore(db)
+            apply(store, page(12, body(12, "returned"), supports = false))
+            apply(store, page(12)) // Сервер поддерживает историю, лента начинает обход с нуля.
+            apply(store, page(11, binding(source, seq = 11, targetVersion = "13"), more = true))
+            assertEquals("12", store.fieldReport(target.toString())?.fieldText("version"))
+            // Обмен прервался до страницы с телом цели версии 13.
+        }
+        withHistoryDatabase(context, owner) { db ->
+            val delivery = FieldDeliveryStore(db)
+            FieldOutbox(delivery, { error("Запрос чтения не ожидается") }) { request ->
+                assertEquals("$FIELD_REPORTS/$target", request.path)
+                assertEquals(source.toString(), request.body.fieldText("boundSourceId"))
+                assertEquals("13", request.version)
+                body(14, "returned").toString().encodeToByteArray()
+            }.deliver()
+            assertTrue(delivery.pending().isEmpty())
+        }
+    }
+
+    private fun binding(source: UUID, seq: Long, targetVersion: String) = buildJsonObject {
+        put("id", source.toString())
+        put("seq", seq)
+        put("status", "bound")
+        put("binding", buildJsonObject {
+            put("sourceId", source.toString())
+            put("reportId", target.toString())
+            put("constructionId", target.toString())
+            put("version", targetVersion)
+        })
     }
 
     private suspend fun apply(store: FieldSyncStore, page: FieldReportPage) {

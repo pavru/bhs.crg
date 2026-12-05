@@ -203,10 +203,10 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
             val delivery = db.deliveryDao().state(id) ?: FieldDeliveryState(id)
             if (delivery.inFlightJson == null) {
                 val target = requireNotNull(binding.fieldText("reportId"))
-                val newer = fieldReport(target)?.takeIf { it.serverSeq > saved.serverSeq }
+                // Seq карты относится к исходнику. Сервер уже указал версию цели на момент чтения страницы.
                 db.deliveryDao().save(delivery.copy(
                     remoteId = target,
-                    version = newer?.fieldText("version") ?: requireNotNull(binding.fieldText("version")),
+                    version = requireNotNull(binding.fieldText("version")),
                     bindingJson = binding.toString(),
                 ))
             }
