@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Work.Closing;
 using BHS.CRG.Modules.Work.Data;
@@ -152,26 +154,52 @@ internal static class FieldReportEndpoints
     internal static IResult Refusal(int status, string reason) => Results.Json(new { reason }, statusCode: status);
 }
 
-internal static class FieldReportBody
+internal sealed class FieldReportBody(ReportDto report)
 {
     // Мобильный договор содержит поля Work, которые редактирует или отображает приложение.
-    internal static object Of(ReportDto report) => new
+    internal static FieldReportBody Of(ReportDto report) => new(report);
+
+    public Guid Id => report.Id;
+    public Guid ConstructionId => report.ConstructionId;
+    public string? ConstructionName => report.ConstructionName;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TimeZoneId => report.IncludesFieldReturnHistory ? report.TimeZoneId : null;
+    public DateOnly Date => report.Date;
+    public string Shift => report.Shift;
+    public decimal? Hours => report.Hours;
+    public string Status => report.Status;
+    public string? Note => report.Note;
+    public long Seq => report.Seq;
+    public string Version => report.Version;
+    public bool AssignedOnDate => report.AssignedOnDate;
+    public ReportEnteredByDto? EnteredBy => report.EnteredBy;
+    public DateTimeOffset? CreatedAt => AtDatabasePrecision(report.CreatedAt);
+    public DateTimeOffset? UpdatedAt => AtDatabasePrecision(report.UpdatedAt);
+    public bool Replayed => report.Replayed;
+    public DateTimeOffset? AutoSubmitAt => report.AutoSubmitAt;
+    public DateTimeOffset? SubmittedAt => AtDatabasePrecision(report.SubmittedAt);
+    public string? SubmittedBy => report.SubmittedBy;
+    public JsonElement? RequiredMissing => report.RequiredMissing;
+    public bool AlreadySubmitted => report.AlreadySubmitted;
+    public string? ReturnComment => report.ReturnComment;
+    public bool PeriodClosed => report.PeriodClosed;
+    public bool HasWebFields => report.HasWebFields;
+
+    // У действующей сессии JSON null означает, что возврата не было. При досылке поле отсутствует.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public JsonElement LastReturn => report.IncludesFieldReturnHistory
+        ? JsonSerializer.SerializeToElement(report.LastReturn is { } last
+            ? new { comment = last.Comment, returnedAt = AtDatabasePrecision(last.ReturnedAt) }
+            : null)
+        : default;
+
+    public IEnumerable<object> Lines => report.Lines.Select(line => new
     {
-        report.Id, report.ConstructionId, report.ConstructionName, report.Date, report.Shift, report.Hours,
-        report.Status, report.Note, report.Seq, report.Version, report.AssignedOnDate, report.EnteredBy,
-        CreatedAt = AtDatabasePrecision(report.CreatedAt),
-        UpdatedAt = AtDatabasePrecision(report.UpdatedAt),
-        report.Replayed, report.AutoSubmitAt, SubmittedAt = AtDatabasePrecision(report.SubmittedAt),
-        report.SubmittedBy, report.RequiredMissing, report.AlreadySubmitted, report.ReturnComment, report.PeriodClosed,
-        report.HasWebFields,
-        Lines = report.Lines.Select(line => new
-        {
-            line.Id, line.Position, line.WorkTypeId, line.VariantId, line.Volume, line.UnitId, line.SectionId,
-            line.Location, line.Comment, line.IsCrew, line.WorkPlanItemId, line.Materials, line.Participants,
-            Photos = line.Photos.Select(photo => new { photo.Id, photo.State, photo.OriginalName }),
-            line.CrewRole,
-        }),
-    };
+        line.Id, line.Position, line.WorkTypeId, line.VariantId, line.Volume, line.UnitId, line.SectionId,
+        line.Location, line.Comment, line.IsCrew, line.WorkPlanItemId, line.Materials, line.Participants,
+        Photos = line.Photos.Select(photo => new { photo.Id, photo.State, photo.OriginalName }),
+        line.CrewRole,
+    });
 
     // PostgreSQL хранит timestamptz с точностью до микросекунды. Ответ на запись совпадает с перечитанным.
     private static DateTimeOffset? AtDatabasePrecision(DateTimeOffset? value) =>
