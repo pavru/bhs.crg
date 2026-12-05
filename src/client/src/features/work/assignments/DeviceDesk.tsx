@@ -133,7 +133,7 @@ function DeviceDeskContent({ employee, data, fetching, refresh, recheckAccess }:
     <p className="text-body-medium text-on-surface-variant">
       {lastContact ? `Последний контакт · ${formatDateTimeSeconds(lastContact)}` : 'Контакт не зарегистрирован'}
     </p>
-    {data.canInvite && <Button variant="filled" onClick={() => setDialog({ kind: 'invite' })}>Пригласить устройство</Button>}
+    {data.canInvite && <Button variant="tonal" onClick={() => setDialog({ kind: 'invite' })}>Пригласить устройство</Button>}
     {!data.devices.length && <p className="text-body-medium">У сотрудника пока нет зарегистрированных устройств.</p>}
     {data.devices.map(device => <Card key={device.deviceId} variant="filled" className="space-y-3">
       <DeviceDetails device={device} desk={data} />
