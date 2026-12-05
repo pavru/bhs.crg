@@ -89,4 +89,27 @@ class OfflineMigrationTest {
             assertEquals(listOf(ReportAction.CREATE, ReportAction.SUBMIT), pending.map { it.action })
         }
     }
+
+    @Test
+    fun keepsExistingFeedCursorAndBindingWhenAddingTheHistoryTraversal() = runBlocking {
+        val source = UUID.randomUUID().toString()
+        val target = UUID.randomUUID().toString()
+        val body = """{"id":"$source","seq":45,"status":"bound"}"""
+        val binding = """{"sourceId":"$source","reportId":"$target","version":"7"}"""
+        helper.createDatabase(owner.databaseName(), 6).use { legacy ->
+            legacy.execSQL("INSERT INTO report_feed_cursor VALUES (0, 62, 'device')")
+            legacy.execSQL("INSERT INTO report_feed VALUES (?, ?)", arrayOf(source, body))
+            legacy.execSQL("INSERT INTO field_delivery (reportId, remoteId, version, bindingJson) VALUES (?, ?, ?, ?)",
+                arrayOf(source, target, "7", binding))
+        }
+        withHistoryDatabase(context, owner) { db ->
+            val cursor = FieldSyncStore(db).openReportFeed("device")
+            assertEquals(62L, cursor.cursor)
+            assertEquals(false, cursor.historyComplete)
+            assertNull(cursor.historyCursor)
+            assertEquals(body, db.syncDao().fieldReport(source)?.body)
+            assertEquals(target, db.deliveryDao().state(source)?.remoteId)
+            assertEquals(binding, db.deliveryDao().state(source)?.bindingJson)
+        }
+    }
 }

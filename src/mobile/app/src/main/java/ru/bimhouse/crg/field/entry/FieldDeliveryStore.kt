@@ -98,8 +98,8 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
         db.withTransaction {
             val binding = reply["binding"]?.let { it as JsonObject }
             val remoteId = requireNotNull(binding?.fieldText("reportId") ?: reply.fieldText("id"))
-            val version = requireNotNull(binding?.fieldText("version") ?: reply.fieldText("version"))
-            if (binding == null) db.syncDao().saveFieldReports(listOf(CachedFieldReport(remoteId, reply.toString())))
+            val cached = if (binding == null) ReportFeedCache(db.syncDao()).save(reply) else null
+            val version = requireNotNull(binding?.fieldText("version") ?: cached?.fieldText("version") ?: reply.fieldText("version"))
             val photoMap = binding ?: state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
             for (photo in db.photoDao().unconfirmed(state.reportId)) {
                 val line = photoMap?.target("lines", photo.lineId) ?: photo.lineId

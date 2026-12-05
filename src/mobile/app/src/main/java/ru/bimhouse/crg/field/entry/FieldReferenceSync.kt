@@ -40,10 +40,13 @@ internal class FieldReferenceSync(
         var checkpoint = store.openReportFeed(deviceId)
         do {
             val page = fieldSyncJson.decodeFromString<FieldReportPage>(
-                get("/api/field/v1/reports?since=${checkpoint.cursor}&limit=50").decodeToString(),
+                get("/api/field/v1/reports?since=${checkpoint.requestCursor}&limit=50").decodeToString(),
             )
-            if (store.applyReportPage(checkpoint, page) && !page.more) return
-            checkpoint = store.reportFeed()?.takeIf { it.deviceId == deviceId } ?: return
+            val applied = store.applyReportPage(checkpoint, page)
+            val next = store.reportFeed()?.takeIf { it.deviceId == deviceId } ?: return
+            if (applied && !page.more && next.historyCursor == null &&
+                (checkpoint.historyCursor == null || page.supportsReturnHistory)) return
+            checkpoint = next
         } while (true)
     }
 

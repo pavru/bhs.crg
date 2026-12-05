@@ -42,6 +42,7 @@ internal sealed class FieldReportFeed(WorkDbContext db, ReportReads reads, Repor
             Deleted = page.Where(e => e.Gone is not null).Select(e => e.Gone).ToArray(),
             Cursor = page.Length == 0 ? since : page[^1].Seq,
             More = regular.More || entries.Length > take,
+            SupportsReturnHistory = true,
         };
     }
 
