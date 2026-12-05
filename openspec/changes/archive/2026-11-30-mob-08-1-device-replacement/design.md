@@ -2,7 +2,7 @@
 
 ## Context
 
-Поставка идёт от [MOB-00](../../mob-00-epic/design.md). На master `5090d96f7` (2.142.31) уже есть серверные MOB-02, MOB-03, MOB-05, MOB-07.1 и подключение MOB-07.
+Поставка идёт от [MOB-00](../2026-12-05-mob-00-epic/design.md). На master `5090d96f7` (2.142.31) уже есть серверные MOB-02, MOB-03, MOB-05, MOB-07.1 и подключение MOB-07.
 
 - `DeviceSessions.InviteAsync` выдаёт хешированный код на 24 часа с `EmployeeId` и `InstanceId`. `JoinAsync` блокирует хеш приглашения и создаёт новый `DeviceSession.Id`. Повтор погашенного кода возвращает 403. `RefreshAsync` держит замок сессии и до восьми часов хранит защищённый ответ для предыдущего refresh.
 - `DeviceManagementEndpoints` обслуживает список, обычный выпуск и отзыв под `work.devices.manage`. `DeviceManagementScope` использует `work.sites.all` или текущее назначение на управляемую стройку. Отзыв с `If-Match` закрывает утерю сразу и ограничивает досылку при замене или увольнении. `FieldReportDelivery.LockAsync` проверяет access заново под замком сессии перед записью.

@@ -2,7 +2,7 @@
 
 ## Context
 
-Android-хранилище снимков приложения, WorkManager и полевой адаптер существующей подсистемы Photos модуля Work. Опоры и границы описаны в [эпике](../mob-00-epic/design.md). Условие старта — [mob-08-background-sync](../archive/2026-11-30-mob-08-background-sync/tasks.md).
+Android-хранилище снимков приложения, WorkManager и полевой адаптер существующей подсистемы Photos модуля Work. Опоры и границы описаны в [эпике](../2026-12-05-mob-00-epic/design.md). Условие старта — [mob-08-background-sync](../archive/2026-11-30-mob-08-background-sync/tasks.md).
 
 ## Goals / Non-Goals
 

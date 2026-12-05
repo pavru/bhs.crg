@@ -36,9 +36,9 @@ Gradle вычисляет `versionCode` из версии сервера в де
 
 План MOB-12 слит в `5ecb04396`, версия 2.143.24. В PR реализации на коммите `a1713b40c` поставщик воспроизвёл прежнее исключение на эмуляторе API 31 и подтвердил исправление на Debug APK. После остановки процесса тест проверил комментарий, 9 часов, строку работы, два ID фото и ожидающую подачу. Целевые тесты на API 26 и 35 прошли по 3/3. Физический SM-T865, подписанный APK, доставка повторной подачи и содержимое JPEG с превью ждут аппаратной приёмки. [План #2238](https://github.com/pavru/bhs.crg/pull/2238), [протокол реализации #2240](https://github.com/pavru/bhs.crg/pull/2240).
 
-MOB-12 на master. Реализация #2240 слита как `55a53f2c7c78543cc636a1a8262ea69717fe6022`. Прямой потомок `3b5a2af6098f5e2c6017c76e7a1ebc3ee71c0c2c` меняет версию в `Directory.Build.props` с 2.143.24 на **2.143.25**. Архив #2241 слит следующим коммитом `2fc5e28ff73614b0d9c06279ce7f94f0a6e24ec1`. [Коммит версии](https://github.com/pavru/bhs.crg/commit/3b5a2af6098f5e2c6017c76e7a1ebc3ee71c0c2c), [PR архива #2241](https://github.com/pavru/bhs.crg/pull/2241), [задачи архива](../archive/2026-12-05-mob-12-return-comment-time/tasks.md).
+MOB-12 на master. Реализация #2240 слита как `55a53f2c7c78543cc636a1a8262ea69717fe6022`. Прямой потомок `3b5a2af6098f5e2c6017c76e7a1ebc3ee71c0c2c` меняет версию в `Directory.Build.props` с 2.143.24 на **2.143.25**. Архив #2241 слит следующим коммитом `2fc5e28ff73614b0d9c06279ce7f94f0a6e24ec1`. [Коммит версии](https://github.com/pavru/bhs.crg/commit/3b5a2af6098f5e2c6017c76e7a1ebc3ee71c0c2c), [PR архива #2241](https://github.com/pavru/bhs.crg/pull/2241), [задачи архива](../2026-12-05-mob-12-return-comment-time/tasks.md).
 
-MOB-13 на master. Реализация #2242 слита коммитом `846186972d4fae9d7abfbb85bfc81bfba2148c7a`. Бот повысил версию с 2.143.25 до **2.143.26** коммитом `cfb368653f8a2865e4619b24260c448b52dadc88`. Архив #2243 слит коммитом `e49801bcce87a46c085c10b77d95ddbd687c83af`. Физический прогон поставщика на SM-T865 (Android 12, API 32) и SM-S711B (Android 16, API 36) подтвердил повторную подачу, сохранность истории после сверки, перезапуска и приёмки. На SM-T865 история также восстановилась из пустой Room после замены допуска. [Реализация #2242](https://github.com/pavru/bhs.crg/pull/2242), [коммит версии](https://github.com/pavru/bhs.crg/commit/cfb368653f8a2865e4619b24260c448b52dadc88), [архив #2243](https://github.com/pavru/bhs.crg/pull/2243), [физический протокол MOB-13](../archive/2026-12-05-mob-13-return-history/verification.md).
+MOB-13 на master. Реализация #2242 слита коммитом `846186972d4fae9d7abfbb85bfc81bfba2148c7a`. Бот повысил версию с 2.143.25 до **2.143.26** коммитом `cfb368653f8a2865e4619b24260c448b52dadc88`. Архив #2243 слит коммитом `e49801bcce87a46c085c10b77d95ddbd687c83af`. Физический прогон поставщика на SM-T865 (Android 12, API 32) и SM-S711B (Android 16, API 36) подтвердил повторную подачу, сохранность истории после сверки, перезапуска и приёмки. На SM-T865 история также восстановилась из пустой Room после замены допуска. [Реализация #2242](https://github.com/pavru/bhs.crg/pull/2242), [коммит версии](https://github.com/pavru/bhs.crg/commit/cfb368653f8a2865e4619b24260c448b52dadc88), [архив #2243](https://github.com/pavru/bhs.crg/pull/2243), [физический протокол MOB-13](../2026-12-05-mob-13-return-history/verification.md).
 
 Выпуск 2.143.26 собран с `cfb368653f8a2865e4619b24260c448b52dadc88` и включает MOB-12 и MOB-13. У APK `biz.bimhouse.crg.fieldapp` `versionCode` **2143026**, действительные подписи v2/v3 и прежний производственный сертификат `0f0176c2daf93406043461c39a14cdd9199291b06de2236eed3def5f37b5ca37`. SHA-256 файла из GitHub Release, копии из опубликованного web-образа и установленного файла в тестовом профиле SM-T865 совпал: `86d723f046fa9b5e8c13ca1344ef28f9363d60573699fd473bb16fc034fe12ac`. [GitHub Release 2.143.26](https://github.com/pavru/bhs.crg/releases/tag/v2.143.26), [производственный прогон](https://github.com/pavru/bhs.crg/actions/runs/47486029241).
 
@@ -51,11 +51,11 @@ MOB-13 на master. Реализация #2242 слита коммитом `8461
 3. После полной сверки очередь показала 0 отчётов / 0 фото. Приложение запустилось заново при отключённом маршруте и показало «Подан», «Доставлен», оба доставленных снимка и «Был возврат 05.12». По «Ещё» раскрылся исходный комментарий. После офисной приёмки и повторной сверки статус сменился на «Принят», история сохранилась.
 4. Оба оригинала и оба превью прочитаны офисным API до возврата и после приёмки. ID обоих снимков и SHA-256 всех четырёх ответов совпали. Первый оригинал и его превью — 1212 байт, `919c4fae78cca5e2b7a81e0d2a41f112c90307705583b4010b8c715ec30f5898`. Второй оригинал и его превью — 1233 байта, `039102bcb72318aa77c9c184774bb42cc02ce4354b321fd1d455cf967f3857ea`. В базе остались один принятый отчёт, два снимка и четыре файла.
 
-**Итог 5.1.** Повторный аппаратный прогон 2.143.26 закрыл сценарий, заблокированный на Android 12. История после нового подключения и замены допуска подтверждена отдельным протоколом MOB-13. Установка, потеря ответа после записи, обновление поверх очереди и отказ досылки покрыты приведёнными выше прогонами MOB-11 и 2.143.24. В повторе 2.143.26 сетевой разрыв после записи и обновление поверх очереди отдельно не воспроизводились. [Задачи 5.1 и 5.2](tasks.md#5-верификация-этапа), [протокол MOB-13](../archive/2026-12-05-mob-13-return-history/verification.md).
+**Итог 5.1.** Повторный аппаратный прогон 2.143.26 закрыл сценарий, заблокированный на Android 12. История после нового подключения и замены допуска подтверждена отдельным протоколом MOB-13. Установка, потеря ответа после записи, обновление поверх очереди и отказ досылки покрыты приведёнными выше прогонами MOB-11 и 2.143.24. В повторе 2.143.26 сетевой разрыв после записи и обновление поверх очереди отдельно не воспроизводились. [Задачи 5.1 и 5.2](tasks.md#5-верификация-этапа), [протокол MOB-13](../2026-12-05-mob-13-return-history/verification.md).
 
 ## 5.2. Архивы, история и граф
 
-Сверены 13 строк [tasks.md](tasks.md), 13 уникальных архивов и 14 плановых вех [milestones-5.json](../../roadmap/milestones-5.json). Все дочерние change архивированы, открытых копий нет. MOB-06 содержит две вехи. Дополнительные PR подписи, регистрации и подтверждения MOB-11 относятся к одной вехе поставки. Коды реализации, повышения версии и архивы найдены в first-parent истории проверенной базы в указанном порядке.
+Сверены 13 строк [tasks.md](tasks.md), 13 уникальных архивов и 14 плановых вех [milestones-5.json](../../../roadmap/milestones-5.json). Все дочерние change архивированы, открытых копий нет. MOB-06 содержит две вехи. Дополнительные PR подписи, регистрации и подтверждения MOB-11 относятся к одной вехе поставки. Коды реализации, повышения версии и архивы найдены в first-parent истории проверенной базы в указанном порядке.
 
 После обновления ветки отчёта от master `2fc5e28ff` (2.143.25) строгий OpenSpec прошёл 14/14, граф — 16/16, обе карты собраны и браузерный тест прошёл. В карте MOB-12 и MOB-13 показаны в группе «Вне нарезки». Таблица ниже фиксирует исходные 13 строк эпика на базе 2.143.24.
 
@@ -77,7 +77,7 @@ MOB-13 на master. Реализация #2242 слита коммитом `8461
 | 4.1 | MOB-10 | #2198 `fcf115b9` → 2.143.7 `5247f25b` → #2202 `ae83d245` |
 | 4.2 | MOB-11 | #2210 `edebbc46` → 2.143.11 `3754f3df` → #2235 `ddccc187` → 2.143.24 `9fa0d839` → #2236 `3c21a9da` |
 
-Архив MOB-07.1 и зафиксированная версия предшествуют слиянию MOB-07. В графе зависимость относится к возврату очереди (1.3), в архиве итоговый прогон 2.1 также явно ждёт поставщика. MOB-08.1 поставлен, повышена версия, архив слит с отметкой 3.1a до слияния MOB-08. Все три условия в графе привязаны к 1.6. Для MOB-06, PR 2, отдельно проверены код и повышение версии PR 1. Граф проверяет задачи и наличие архива, история Git подтверждает порядок поставки. [Задачи MOB-07](../archive/2026-11-30-mob-07-android-join/tasks.md), [задачи MOB-08.1](../archive/2026-11-30-mob-08-1-device-replacement/tasks.md), [задачи MOB-08](../archive/2026-11-30-mob-08-background-sync/tasks.md).
+Архив MOB-07.1 и зафиксированная версия предшествуют слиянию MOB-07. В графе зависимость относится к возврату очереди (1.3), в архиве итоговый прогон 2.1 также явно ждёт поставщика. MOB-08.1 поставлен, повышена версия, архив слит с отметкой 3.1a до слияния MOB-08. Все три условия в графе привязаны к 1.6. Для MOB-06, PR 2, отдельно проверены код и повышение версии PR 1. Граф проверяет задачи и наличие архива, история Git подтверждает порядок поставки. [Задачи MOB-07](../2026-11-30-mob-07-android-join/tasks.md), [задачи MOB-08.1](../2026-11-30-mob-08-1-device-replacement/tasks.md), [задачи MOB-08](../2026-11-30-mob-08-background-sync/tasks.md).
 
 ### Матрица покрытия
 
@@ -112,23 +112,23 @@ MOB-13 на master. Реализация #2242 слита коммитом `8461
 - `dotnet test` с фильтром `FieldContractTests|FieldDeviceSessionTests|FieldReportExchangeTests|FieldReferenceSyncTests|UnlistedReportDeliveryTests|UnlistedReportBindingTests|FieldPhotoOutboxTests|PhotoBackupRoundTripTests|SubmissionCasesTests` по полному имени — 80/80, без пропусков. Использован отдельный временный PostgreSQL 18.7 на собственном порту. Прогоны полевого прокси и Android на устройствах в эти 80 проверок не входят.
 - `gradlew --offline --no-daemon :app:testDebugUnitTest` — 23/23 в пяти наборах JVM-тестов, без Android-устройств.
 
-[tz]: ../../../docs/tz/40-мобильный-клиент.md
-[work-tz]: ../../../docs/tz/30-учёт-работ.md
-[stg]: ../../../docs/tz/90-этапы.md
-[mob]: ../../specs/mob/spec.md
-[field]: ../../specs/field/spec.md
-[work]: ../../specs/work/spec.md
-[core]: ../../specs/core/spec.md
-[auth]: ../../specs/auth/spec.md
-[mob01]: ../archive/2026-11-28-mob-01-field-contract/tasks.md
-[mob05]: ../archive/2026-11-29-mob-05-unlisted-site/design.md
-[mob06]: ../archive/2026-11-28-mob-06-offline-entry/tasks.md
-[mob07]: ../archive/2026-11-30-mob-07-android-join/tasks.md
-[mob08]: ../archive/2026-11-30-mob-08-background-sync/tasks.md
-[mob081]: ../archive/2026-11-30-mob-08-1-device-replacement/design.md
-[mob09]: ../archive/2026-11-30-mob-09-photo-outbox/design.md
-[mob10]: ../archive/2026-12-01-mob-10-device-desk/tasks.md
-[mob11]: ../archive/2026-12-05-mob-11-apk-release/tasks.md#результаты-приёмки
+[tz]: ../../../../docs/tz/40-мобильный-клиент.md
+[work-tz]: ../../../../docs/tz/30-учёт-работ.md
+[stg]: ../../../../docs/tz/90-этапы.md
+[mob]: ../../../specs/mob/spec.md
+[field]: ../../../specs/field/spec.md
+[work]: ../../../specs/work/spec.md
+[core]: ../../../specs/core/spec.md
+[auth]: ../../../specs/auth/spec.md
+[mob01]: ../2026-11-28-mob-01-field-contract/tasks.md
+[mob05]: ../2026-11-29-mob-05-unlisted-site/design.md
+[mob06]: ../2026-11-28-mob-06-offline-entry/tasks.md
+[mob07]: ../2026-11-30-mob-07-android-join/tasks.md
+[mob08]: ../2026-11-30-mob-08-background-sync/tasks.md
+[mob081]: ../2026-11-30-mob-08-1-device-replacement/design.md
+[mob09]: ../2026-11-30-mob-09-photo-outbox/design.md
+[mob10]: ../2026-12-01-mob-10-device-desk/tasks.md
+[mob11]: ../2026-12-05-mob-11-apk-release/tasks.md#результаты-приёмки
 [p2210]: https://github.com/pavru/bhs.crg/pull/2210
 [p2233]: https://github.com/pavru/bhs.crg/pull/2233
 [p2234]: https://github.com/pavru/bhs.crg/pull/2234
@@ -136,38 +136,38 @@ MOB-13 на master. Реализация #2242 слита коммитом `8461
 [release]: https://github.com/pavru/bhs.crg/releases/tag/v2.143.24
 [old-release]: https://github.com/pavru/bhs.crg/releases/tag/v2.143.23
 [release-run]: https://github.com/pavru/bhs.crg/actions/runs/47447108189/job/145439282435
-[release-guide]: ../../../src/mobile/RELEASE.md
-[release-yml]: ../../../.github/workflows/release.yml
-[gradle]: ../../../src/mobile/app/build.gradle.kts
-[writer]: ../../../src/server/BHS.CRG.Modules.Work/Data/ReportWriter.cs
-[unlisted-delivery]: ../../../src/server/BHS.CRG.Modules.Work/Unlisted/UnlistedDelivery.cs
-[submission-cases]: ../../../src/server/BHS.CRG.Modules.Work/Submission/SubmissionCases.json
-[refs]: ../../../src/server/BHS.CRG.Modules.Work/Devices/FieldReferences.cs
-[ref-tests]: ../../../src/server/BHS.CRG.Tests/Integration/FieldReferenceSyncTests.cs
-[join]: ../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/join/FieldJoin.kt
-[device-tests]: ../../../src/server/BHS.CRG.Tests/Integration/FieldDeviceSessionTests.cs
-[identity-tests]: ../../../src/server/BHS.CRG.Tests/Integration/FieldDeviceSessionTests.InstanceIdentityBackup.cs
-[replacement-tests]: ../../../src/server/BHS.CRG.Tests/Integration/FieldDeviceSessionTests.Replacement.cs
-[sessions]: ../../../src/server/BHS.CRG.Modules.Work/Devices/DeviceSessions.cs
-[management]: ../../../src/server/BHS.CRG.Modules.Work/Devices/DeviceManagementEndpoints.cs
-[connection]: ../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/join/FieldConnection.kt
-[field-api]: ../../../src/server/BHS.CRG.Api/Endpoints/Field/FieldEndpoints.cs
-[report-api]: ../../../src/server/BHS.CRG.Modules.Work/Devices/FieldReportEndpoints.cs
-[contract-tests]: ../../../src/server/BHS.CRG.Tests/Integration/FieldContractTests.cs
-[report-tests]: ../../../src/server/BHS.CRG.Tests/Integration/FieldReportExchangeTests.cs
-[exchange]: ../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/FieldExchange.kt
-[photos]: ../../../src/server/BHS.CRG.Modules.Work/Photos/FieldPhotos.cs
-[photo-outbox]: ../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/FieldPhotoOutbox.kt
-[photo-tests]: ../../../src/server/BHS.CRG.Tests/Work/FieldPhotoOutboxTests.cs
-[backup-tests]: ../../../src/server/BHS.CRG.Tests/Work/PhotoBackupRoundTripTests.cs
-[photo-preparer-tests]: ../../../src/server/BHS.CRG.Tests/Generation/PhotoPreparerTests.cs
-[reminder]: ../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/FieldReminder.kt
+[release-guide]: ../../../../src/mobile/RELEASE.md
+[release-yml]: ../../../../.github/workflows/release.yml
+[gradle]: ../../../../src/mobile/app/build.gradle.kts
+[writer]: ../../../../src/server/BHS.CRG.Modules.Work/Data/ReportWriter.cs
+[unlisted-delivery]: ../../../../src/server/BHS.CRG.Modules.Work/Unlisted/UnlistedDelivery.cs
+[submission-cases]: ../../../../src/server/BHS.CRG.Modules.Work/Submission/SubmissionCases.json
+[refs]: ../../../../src/server/BHS.CRG.Modules.Work/Devices/FieldReferences.cs
+[ref-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/FieldReferenceSyncTests.cs
+[join]: ../../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/join/FieldJoin.kt
+[device-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/FieldDeviceSessionTests.cs
+[identity-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/FieldDeviceSessionTests.InstanceIdentityBackup.cs
+[replacement-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/FieldDeviceSessionTests.Replacement.cs
+[sessions]: ../../../../src/server/BHS.CRG.Modules.Work/Devices/DeviceSessions.cs
+[management]: ../../../../src/server/BHS.CRG.Modules.Work/Devices/DeviceManagementEndpoints.cs
+[connection]: ../../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/join/FieldConnection.kt
+[field-api]: ../../../../src/server/BHS.CRG.Api/Endpoints/Field/FieldEndpoints.cs
+[report-api]: ../../../../src/server/BHS.CRG.Modules.Work/Devices/FieldReportEndpoints.cs
+[contract-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/FieldContractTests.cs
+[report-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/FieldReportExchangeTests.cs
+[exchange]: ../../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/FieldExchange.kt
+[photos]: ../../../../src/server/BHS.CRG.Modules.Work/Photos/FieldPhotos.cs
+[photo-outbox]: ../../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/FieldPhotoOutbox.kt
+[photo-tests]: ../../../../src/server/BHS.CRG.Tests/Work/FieldPhotoOutboxTests.cs
+[backup-tests]: ../../../../src/server/BHS.CRG.Tests/Work/PhotoBackupRoundTripTests.cs
+[photo-preparer-tests]: ../../../../src/server/BHS.CRG.Tests/Generation/PhotoPreparerTests.cs
+[reminder]: ../../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/FieldReminder.kt
 [return-comment]: https://github.com/pavru/bhs.crg/blob/3c21a9da8130ffbee9946c90ee60500a3b3733a6/src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/ReportPanel.kt#L127
-[mapping]: ../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/FieldCatalogMapping.kt
-[unlisted-access]: ../../../src/server/BHS.CRG.Modules.Work/Unlisted/UnlistedAccess.cs
-[unlisted-writer]: ../../../src/server/BHS.CRG.Modules.Work/Unlisted/UnlistedBindingWriter.cs
-[unlisted-tests]: ../../../src/server/BHS.CRG.Tests/Integration/UnlistedReportDeliveryTests.cs
-[binding-tests]: ../../../src/server/BHS.CRG.Tests/Integration/UnlistedReportBindingTests.cs
-[summary-query]: ../../../src/server/BHS.CRG.Modules.Work/Summary/SummaryQuery.cs
-[device-desk]: ../../../src/client/src/features/work/assignments/DeviceDesk.tsx
-[observation-tests]: ../../../src/server/BHS.CRG.Tests/Integration/FieldDeviceSessionTests.OfficeObservation.cs
+[mapping]: ../../../../src/mobile/app/src/main/java/ru/bimhouse/crg/field/entry/FieldCatalogMapping.kt
+[unlisted-access]: ../../../../src/server/BHS.CRG.Modules.Work/Unlisted/UnlistedAccess.cs
+[unlisted-writer]: ../../../../src/server/BHS.CRG.Modules.Work/Unlisted/UnlistedBindingWriter.cs
+[unlisted-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/UnlistedReportDeliveryTests.cs
+[binding-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/UnlistedReportBindingTests.cs
+[summary-query]: ../../../../src/server/BHS.CRG.Modules.Work/Summary/SummaryQuery.cs
+[device-desk]: ../../../../src/client/src/features/work/assignments/DeviceDesk.tsx
+[observation-tests]: ../../../../src/server/BHS.CRG.Tests/Integration/FieldDeviceSessionTests.OfficeObservation.cs
