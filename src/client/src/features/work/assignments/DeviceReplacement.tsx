@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useQuery } from '@tanstack/react-query';
 import {
-  deviceInvitationLink, deviceServerAddress, isDeviceKeyFingerprint, issueReplacementInvitation, listReplacementDevices,
+  deviceAccessRefused, deviceEmployeeLabel, deviceInvitationLink, deviceServerAddress, isDeviceKeyFingerprint,
+  issueReplacementInvitation, listReplacementDevices, type DeviceEmployee,
   type DeviceTransport, type ReplacementDevice, type ReplacementInvitation, type ReplacementRequest,
 } from '@/shared/api/workDeviceReplacement';
 import { formatDateTime } from '@/shared/format/format';
@@ -15,7 +16,6 @@ import { TextField } from '@/shared/ui/TextField';
 import { apiError } from '@/shared/utils/apiError';
 import { newLocalId } from '@/shared/utils/localId';
 
-type Employee = { employeeId: string; employeeName: string };
 type Attempt = { deviceId: string; version: string; request: ReplacementRequest };
 type Failure = { text: string; uncertain: boolean };
 
@@ -30,13 +30,20 @@ function deviceDescription(device: ReplacementDevice): string {
   return `Подключён ${formatDateTime(device.joinedAt)} · ${state}`;
 }
 
-export function DeviceReplacement({ employee, onClose }: { employee: Employee; onClose: () => void }) {
+export function DeviceReplacement({ employee, initialDeviceId, onClose, onAccessRefused }: {
+  employee: DeviceEmployee; initialDeviceId?: string; onClose: () => void; onAccessRefused?: () => void;
+}) {
   const devices = useQuery({
     queryKey: ['work', 'device-replacement', employee.employeeId],
-    queryFn: () => listReplacementDevices(employee.employeeId),
-    staleTime: 0,
+    queryFn: ({ signal }) => listReplacementDevices(employee.employeeId, signal),
+    gcTime: 0,
+    retry: false,
+    refetchInterval: onAccessRefused ? false : 15_000,
   });
-  const [deviceId, setDeviceId] = useState<string>();
+  useEffect(() => {
+    if (deviceAccessRefused(devices.error)) onAccessRefused?.();
+  }, [devices.error, onAccessRefused]);
+  const [deviceId, setDeviceId] = useState(initialDeviceId);
   const [origin, setOrigin] = useState(location.origin);
   const [transport, setTransport] = useState<DeviceTransport>(location.protocol === 'http:' ? 'http' : 'https-system');
   const [fingerprint, setFingerprint] = useState('');
@@ -46,11 +53,12 @@ export function DeviceReplacement({ employee, onClose }: { employee: Employee; o
   const [invitation, setInvitation] = useState<ReplacementInvitation>();
   const [successor, setSuccessor] = useState<string>();
   const [copied, setCopied] = useState(false);
-  const selected = devices.data?.find(item => item.deviceId === deviceId);
+  const data = devices.isError ? undefined : devices.data;
+  const selected = data?.find(item => item.deviceId === deviceId);
   const address = deviceServerAddress(origin, transport);
-  const link = invitation && deviceInvitationLink(invitation);
+  const link = data && invitation && deviceInvitationLink(invitation);
   const validPin = transport !== 'https-pinned' || isDeviceKeyFingerprint(fingerprint.trim());
-  const locked = pending || devices.isFetching;
+  const locked = pending || devices.isFetching || !data;
 
   const resetConfirmation = () => { setAttempt(undefined); setFailure(undefined); };
   const prepare = () => {
@@ -67,7 +75,10 @@ export function DeviceReplacement({ employee, onClose }: { employee: Employee; o
       setInvitation(await issueReplacementInvitation(current.deviceId, current.version, current.request));
     } catch (error) {
       const status = isAxiosError(error) ? error.response?.status : undefined;
-      setFailure({ text: apiError(error, 'Ответ на выпуск не получен.'), uncertain: !status || status >= 500 });
+      const accessRefused = deviceAccessRefused(error);
+      setFailure({ text: apiError(error, 'Ответ на выпуск не получен.'), uncertain: !accessRefused && (!status || status >= 500) });
+      if (accessRefused) onAccessRefused?.();
+      if (accessRefused || status === 404) await devices.refetch();
     } finally { setPending(false); }
   };
   const check = async () => {
@@ -105,12 +116,12 @@ export function DeviceReplacement({ employee, onClose }: { employee: Employee; o
           </ModalPrimary>)}
     </>}>
     <div className="space-y-4">
-      <p className="text-title-medium">{employee.employeeName}</p>
+      <p className="text-title-medium">{deviceEmployeeLabel(employee)}</p>
       {devices.isPending && <p role="status" className="text-body-medium">Читаем допуски…</p>}
       {devices.isError && <Banner tone="error">{apiError(devices.error, 'Список допусков получить не удалось.')}{' '}
         <Button variant="text" onClick={() => void check()}>Перечитать</Button>
       </Banner>}
-      {successor ? <Banner tone="success">Прежний доступ закрыт. Область отчётов передана допуску {shortId(successor)}.</Banner>
+      {data && (successor ? <Banner tone="success">Прежний доступ закрыт. Область отчётов передана допуску {shortId(successor)}.</Banner>
         : link && invitation ? <>
           <Banner tone="success">Приглашение для допуска {shortId(deviceId!)} выдано до {formatDateTime(invitation.expiresAt)}.</Banner>
           <TextField label="Ссылка приглашения" value={link} readOnly />
@@ -127,11 +138,11 @@ export function DeviceReplacement({ employee, onClose }: { employee: Employee; o
           {failure && <Banner tone={failure.uncertain ? 'warning' : 'error'}>{failure.text}{' '}
             {failure.uncertain ? 'Проверьте состояние, чтобы восстановить результат выпуска.' : 'Перечитайте состояние допуска.'}
           </Banner>}
-        </> : devices.data && <>
-          {devices.data.length ? <RadioGroup label="Прежний допуск" value={deviceId} onChange={id => {
+        </> : <>
+          {data.length ? <RadioGroup label="Прежний допуск" value={deviceId} onChange={id => {
             setDeviceId(id);
             setCopied(false);
-          }} items={devices.data.map(device => ({
+          }} items={data.map(device => ({
             value: device.deviceId, label: `Допуск · ${shortId(device.deviceId)}`,
             description: device.replacementInvitationExpiresAt
               ? `${deviceDescription(device)} · Есть действующее приглашение` : deviceDescription(device),
@@ -149,7 +160,7 @@ export function DeviceReplacement({ employee, onClose }: { employee: Employee; o
             {transport === 'https-pinned' && <TextField label="SHA-256 отпечаток ключа" value={fingerprint}
               onChange={event => setFingerprint(event.target.value)} />}
           </>}
-        </>}
+        </>)}
     </div>
   </Modal>;
 }

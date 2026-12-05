@@ -348,6 +348,61 @@ public sealed partial class FieldDeviceSessionTests(AssignmentHost host)
         }
     }
 
+    [Fact]
+    public async Task Employee_desk_checks_current_scope_independently_of_directory_and_assignment_permissions()
+    {
+        var (employee, firstManager, directory) = await SetupAsync(scoped: true);
+        using var office = firstManager;
+        using var firstPhone = host.CreateClient();
+        using var secondPhone = host.CreateClient();
+        var first = await ConnectAsync(office, firstPhone, employee);
+        var second = await ConnectAsync(office, secondPhone, employee);
+
+        var secondSite = await _world.SiteAsync("Вторая стройка");
+        var managerEmployee = await _world.EmployeeAsync(directory, "Менеджер второй стройки");
+        using var otherOffice = (await _world.ManagerAsync(managerEmployee, WorkModule.DevicesManage)).Client;
+        await _world.AssignedAsync(employee, secondSite, AssignmentKind.Installer, "2026-10-01", "2026-12-30");
+        await _world.AssignedAsync(managerEmployee, secondSite, AssignmentKind.Manager, "2026-10-01", null);
+
+        var path = DevicePath(employee) + "/desk";
+        Guid[] expected = [first.DeviceId, second.DeviceId];
+        foreach (var viewer in new[] { office, otherOffice })
+        {
+            using var response = await viewer.GetAsync(path);
+            response.EnsureSuccessStatusCode();
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var desk = await JsonAsync(response);
+            Assert.True(desk.GetProperty("canInvite").GetBoolean());
+            Assert.Equal(expected.Order(), desk.GetProperty("devices").EnumerateArray()
+                .Select(device => device.GetProperty("deviceId").GetGuid()).Order());
+        }
+
+        var unassigned = await _world.EmployeeAsync(directory, "Действующий без назначений");
+        var unassignedPath = DevicePath(unassigned) + "/desk";
+        using var outside = await office.GetAsync(unassignedPath);
+        Assert.Equal(HttpStatusCode.Forbidden, outside.StatusCode);
+        using var wideOffice = (await _world.UserAsync("Управление на любых стройках", WorkModule.DevicesManage, WorkModule.SitesAll)).Client;
+        using var wideDesk = await wideOffice.GetAsync(unassignedPath);
+        wideDesk.EnsureSuccessStatusCode();
+        Assert.True((await JsonAsync(wideDesk)).GetProperty("canInvite").GetBoolean());
+        Assert.False(string.IsNullOrEmpty(await InviteAsync(wideOffice, unassigned)));
+
+        try
+        {
+            host.ModuleTime = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+            using var expired = await office.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, expired.StatusCode);
+            using var deniedWrite = await office.PostAsJsonAsync(InvitationPath(employee), InvitationBody);
+            Assert.Equal(HttpStatusCode.Forbidden, deniedWrite.StatusCode);
+            using var stillVisible = await otherOffice.GetAsync(path);
+            stillVisible.EnsureSuccessStatusCode();
+        }
+        finally
+        {
+            host.ModuleTime = null;
+        }
+    }
+
     private static object InvitationBody => new { serverUrl = "https://field.example.test", transport = "https-system" };
     private static string DevicePath(Guid employee) => $"/api/work/devices/employees/{employee}";
     private static string InvitationPath(Guid employee) => DevicePath(employee) + "/invitations";

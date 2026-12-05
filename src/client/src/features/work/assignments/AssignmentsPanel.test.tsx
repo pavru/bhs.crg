@@ -66,6 +66,32 @@ function mount() {
 }
 
 describe('панель «Назначения»', () => {
+  it('открывает устройства сотрудника в контексте стройки без справочника', async () => {
+    list = page({ deviceManagement: 'active' }, [row({ canChange: false }), row({
+      id: 'a2', employeeId: 'e2', personnelNumber: '0223', canChange: false,
+    })]);
+    vi.mocked(apiClient.get).mockImplementation((async (url: string) => {
+      if (url === '/work/assignments') return { data: list };
+      if (url === '/work/devices/employees/e2/desk') return { data: {
+        devices: [], canInvite: true, deliveryDays: 14, today: '2026-11-20', serverNow: '2026-11-20T09:00:00Z',
+      } };
+      throw new Error(`неожиданный адрес ${url}`);
+    }) as never);
+
+    mount();
+    const [first, second] = await screen.findAllByRole('button', { name: /Действия назначения: Белов/ });
+    expect(first).toBeTruthy();
+    fireEvent.pointerDown(second, { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Открыть устройства' }));
+    expect(await screen.findByText(/Белов Андрей Сергеевич · таб. № 0223 · Устройства/)).toBeTruthy();
+    expect(await screen.findByText(/нет зарегистрированных устройств/)).toBeTruthy();
+    expect(vi.mocked(apiClient.get).mock.calls.filter(([url]) => url.endsWith('/desk')).map(([url]) => url))
+      .toEqual(['/work/devices/employees/e2/desk']);
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    expect(screen.queryByRole('region', { name: 'Карточка устройств' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Назначения' })).toBeTruthy();
+  });
+
   it('повторяет выпуск того же приглашения после потери ответа из строки своей стройки', async () => {
     list = page({ deviceManagement: 'active' }, [row({ canChange: false, canRemove: false })]);
     const getWithAssignments = vi.mocked(apiClient.get).getMockImplementation()!;

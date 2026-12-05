@@ -255,9 +255,12 @@ public class FieldContractWorkOffTests(PlanOnlyHost host)
             Assert.False(string.IsNullOrWhiteSpace(actual.GetProperty("error").GetString()));
         }
 
-        using var office = await client.GetAsync("/api/work/assignments");
-        Assert.Equal(HttpStatusCode.NotImplemented, office.StatusCode);
-        var refusal = await FirstFieldClient.ReadAsync(office, FirstFieldClient.WorkDisabled);
-        Assert.Contains("не подключён", refusal.GetProperty("error").GetString());
+        foreach (var path in new[] { "/api/work/assignments", $"/api/work/devices/employees/{Guid.NewGuid():D}/desk" })
+        {
+            using var office = await client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.NotImplemented, office.StatusCode);
+            var refusal = await FirstFieldClient.ReadAsync(office, FirstFieldClient.WorkDisabled);
+            Assert.Contains("не подключён", refusal.GetProperty("error").GetString());
+        }
     }
 }

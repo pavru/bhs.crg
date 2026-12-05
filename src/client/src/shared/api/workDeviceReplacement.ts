@@ -1,4 +1,17 @@
+import { isAxiosError } from 'axios';
 import { apiClient } from './client';
+
+export type DeviceEmployee = { employeeId: string; employeeName: string; personnelNumber?: string | null };
+
+export function deviceEmployeeLabel(employee: DeviceEmployee) {
+  return employee.personnelNumber
+    ? `${employee.employeeName} · таб. № ${employee.personnelNumber}`
+    : employee.employeeName;
+}
+
+export function deviceAccessRefused(error: unknown) {
+  return isAxiosError(error) && [401, 403, 501].includes(error.response?.status ?? 0);
+}
 
 export type DeviceTransport = 'https-system' | 'https-pinned' | 'http';
 export type DeviceRevocationReason = 'replacement' | 'dismissal' | 'lost';
@@ -66,8 +79,8 @@ export async function revokeDevice(deviceId: string, version: string, reason: De
   await apiClient.post(`/work/devices/${deviceId}/revoke`, { reason }, { headers: { 'If-Match': version } });
 }
 
-export async function listReplacementDevices(employeeId: string) {
-  return (await apiClient.get<ReplacementDevice[]>(`/work/devices/employees/${employeeId}`)).data;
+export async function listReplacementDevices(employeeId: string, signal?: AbortSignal) {
+  return (await apiClient.get<ReplacementDevice[]>(`/work/devices/employees/${employeeId}`, { signal })).data;
 }
 
 export async function issueReplacementInvitation(deviceId: string, version: string, body: ReplacementRequest) {
