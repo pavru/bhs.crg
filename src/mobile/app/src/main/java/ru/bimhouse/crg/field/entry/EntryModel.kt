@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import ru.bimhouse.crg.field.join.FieldBinding
+import ru.bimhouse.crg.field.parseFieldInstant
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -86,7 +87,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val report = it.report
         val today = now.atZone(ZoneId.of(report.siteZoneId ?: report.companyZoneId)).toLocalDate()
         report.shift == Shift.NIGHT && report.date == today.minusDays(1).toString() &&
-            report.status.keyEditable && now < Instant.parse(report.windowEndsAt)
+            report.status.keyEditable && now < parseFieldInstant(report.windowEndsAt)
     }
 
     init {

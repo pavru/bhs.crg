@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import ru.bimhouse.crg.field.parseFieldInstant
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
@@ -95,7 +96,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         val today = now.atZone(zone).toLocalDate()
         val nightEndsAt = dao.nightWindowEndTimes(
             placement.constructionId?.toString(), placement.unlistedSiteName, today.minusDays(1).toString(),
-        ).maxOfOrNull { Instant.parse(it) }
+        ).maxOfOrNull(::parseFieldInstant)
         return SubmissionWindow.suggested(today, now, nightEndsAt)
     }
 
@@ -170,7 +171,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
             check(current.constructionId != null || !current.unlistedSiteName.isNullOrBlank()) {
                 "Укажите название стройки."
             }
-            val submittedAt = SubmissionWindow.momentOfManual(action.deviceTime, Instant.parse(current.windowEndsAt))
+            val submittedAt = SubmissionWindow.momentOfManual(action.deviceTime, parseFieldInstant(current.windowEndsAt))
             val report = current.copy(
                 status = ReportStatus.SUBMITTED, submittedAt = submittedAt.toString(), revision = current.revision + 1,
             )

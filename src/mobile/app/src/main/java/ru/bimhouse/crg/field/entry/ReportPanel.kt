@@ -1,5 +1,6 @@
 package ru.bimhouse.crg.field.entry
 
+import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,10 +41,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ru.bimhouse.crg.field.parseFieldInstant
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.format.DateTimeParseException
 
 @Composable
 internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSession, split: Boolean) {
@@ -127,6 +131,9 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
 private fun ReturnComment(report: ReportRecord) {
     val note = report.returnNote ?: return
     val active = report.status == ReportStatus.RETURNED
+    val title = if (active) "Комментарий к возврату" else remember(report.returnedAt, report.windowZoneId) {
+        returnHistoryTitle(report.returnedAt, report.windowZoneId)
+    }
     var expanded by rememberSaveable(report.id, active) { mutableStateOf(false) }
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -134,14 +141,7 @@ private fun ReturnComment(report: ReportRecord) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(
-                if (active) "Комментарий к возврату"
-                else report.returnedAt?.let {
-                    val date = Instant.parse(it).atZone(ZoneId.of(report.windowZoneId)).toLocalDate()
-                    "Был возврат ${shortDate(date.toString())}"
-                } ?: "Был возврат",
-                style = MaterialTheme.typography.labelLarge,
-            )
+            Text(title, style = MaterialTheme.typography.labelLarge)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(note, Modifier.weight(1f), maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                 TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("return-comment-toggle")) {
@@ -150,6 +150,19 @@ private fun ReturnComment(report: ReportRecord) {
             }
         }
     }
+}
+
+private fun returnHistoryTitle(returnedAt: String?, windowZoneId: String): String {
+    val title = "Был возврат"
+    if (returnedAt == null) return title
+    val instant = try {
+        parseFieldInstant(returnedAt)
+    } catch (_: DateTimeParseException) {
+        Log.w("ReportPanel", "Could not read the saved return timestamp")
+        return title
+    }
+    val date = instant.atZone(ZoneId.of(windowZoneId)).toLocalDate()
+    return "$title ${shortDate(date.toString())}"
 }
 
 @Composable
