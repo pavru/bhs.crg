@@ -63,11 +63,11 @@ export function AccountMenu({ admin }: { admin?: RailSection }) {
 
   return (
     <Menu align="end" sideOffset={8} width="w-80" trigger={
-      // На телефоне — поле вокруг аватара: видимые 48 px, а не 36 (#1434, полоса 64 — sharedui-md3-15);
-      // `touch-target` при касании — на 2 px наружу ([UI-68]).
+      // Круглая кнопка 40/48 px центрирует аватар. Высота строчной раскладки зависела от того,
+      // показаны фото или инициалы (#2232). `touch-target` при касании — на 2 px наружу ([UI-68]).
       <button type="button" data-testid="account-menu"
         aria-label={`${name} — профиль и оформление${newer ? `; доступна версия ${newer}` : ''}`}
-        className={'relative shrink-0 rounded-full max-md:p-1.5 touch-target [--_touch-inset:-2px] focus-ring data-[state=open]:ring-2 data-[state=open]:ring-primary ' +
+        className={'relative flex size-12 shrink-0 items-center justify-center rounded-full md:size-10 touch-target [--_touch-inset:-2px] focus-ring data-[state=open]:ring-2 data-[state=open]:ring-primary ' +
           (here || inAdmin ? 'ring-2 ring-primary' : '')}>
         <Avatar src={account?.avatar} name={user?.displayName} email={user?.email} className="w-9 h-9 text-body-medium" />
         {newer && <span data-testid="update-dot" aria-hidden="true"

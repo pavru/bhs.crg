@@ -8,7 +8,7 @@
 // подпанель прятала бы страницы разделов, и чужие локаторы по тексту меню упали бы. Поэтому
 // настройка сбрасывается и до проверок, и после — в finally, адресом, а не через экран.
 
-import { BASE, settled, callApi, callApiOk, railSection, accountAction, emulateTouch } from './harness.mjs';
+import { BASE, settled, callApi, callApiOk, railSection, accountAction, accountMenu, emulateTouch, underRoute } from './harness.mjs';
 
 const RESET = { rail: null };
 
@@ -161,11 +161,76 @@ export async function railChecks(page, check) {
       if (sections.includes('Учёт')) throw new Error(`раздел счетов подписан по-старому: [${sections}]`);
     });
 
+    await accountAvatarChecks(page, check);
     await narrowChecks(page, check);
   } finally {
     await check.tidy('настройка подпанели не сброшена', () => callApiOk(page, 'PUT', '/account/settings', RESET));
     await page.evaluate(() => localStorage.removeItem('crg-rail'));
   }
+}
+
+// #2232: строчная раскладка прибавляла высоту кнопке с картинкой, хотя инициалы выглядели круглыми.
+async function accountAvatarChecks(page, check) {
+  const desktop = page.viewportSize();
+  const trigger = page.getByTestId('account-menu');
+  const accountUrl = '**/api/account';
+  const image = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+  for (const [label, avatar] of [['photo', image], ['initials', null]]) {
+    await check(`account-avatar-${label}-has-a-centered-circle`, async () => {
+      const withAvatar = async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), avatar } });
+      };
+      try {
+        await underRoute(page, accountUrl, withAvatar, async () => {
+          await page.goto(`${BASE}/document-sets`);
+          await settled(page);
+          await trigger.locator('img').waitFor({ state: avatar ? 'visible' : 'detached' });
+          for (const [width, size] of [[1366, 40], [390, 48]]) {
+            await page.setViewportSize({ width, height: 844 });
+            const closedShadow = await checkAccountCircle(trigger, width, size);
+            const menu = await accountMenu(page);
+            try {
+              const openShadow = await checkAccountCircle(trigger, width, size);
+              if (openShadow === 'none' || openShadow === closedShadow)
+                throw new Error(`на ${width} px при открытии не появилась обводка кнопки аккаунта`);
+            } finally {
+              await page.keyboard.press('Escape');
+              await menu.waitFor({ state: 'hidden' });
+            }
+          }
+        });
+      } finally {
+        await page.setViewportSize(desktop);
+      }
+    });
+  }
+}
+
+async function checkAccountCircle(trigger, width, size) {
+  const { box, gaps, offset, radius, shadow } = await trigger.evaluate(button => {
+    const box = button.getBoundingClientRect();
+    const face = button.firstElementChild.getBoundingClientRect();
+    const header = button.closest('header').getBoundingClientRect();
+    const style = getComputedStyle(button);
+    return {
+      box: [box.width, box.height],
+      gaps: [face.left - box.left, face.top - box.top, box.right - face.right, box.bottom - face.bottom],
+      offset: box.y + box.height / 2 - header.y - header.height / 2,
+      radius: style.borderRadius,
+      shadow: style.boxShadow,
+    };
+  });
+  if (box.some(side => Math.abs(side - size) > 0.5))
+    throw new Error(`на ${width} px кнопка аккаунта ${box.join('×')} px, ждали ${size}×${size}`);
+  if (gaps.some(gap => Math.abs(gap - (size - 36) / 2) > 0.5))
+    throw new Error(`на ${width} px отступы аватара ${gaps.join(', ')} px`);
+  if (Math.abs(offset) > 0.5)
+    throw new Error(`на ${width} px центр кнопки смещён от центра шапки на ${offset} px`);
+  const half = radius.endsWith('%') ? 50 : size / 2;
+  if (!(parseFloat(radius) >= half)) throw new Error(`на ${width} px радиус кнопки ${radius}`);
+  return shadow;
 }
 
 const sideScroll = page => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
