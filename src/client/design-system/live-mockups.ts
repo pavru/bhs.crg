@@ -216,6 +216,19 @@ export const liveMockups = [
     aliases: [],
     reference: 'openspec/changes/mob-10-device-desk/design.md · Варианты интерфейса',
   },
+  {
+    id: 'work-employee-device-entry',
+    title: 'Полевые устройства сотрудника',
+    kind: 'design',
+    entry: 'work-employee-device-entry.html',
+    pages: [
+      { path: 'block', title: 'А · Блок в карточке', width: 1366, height: 860 },
+      { path: 'tab', title: 'Б · Вкладка', width: 1366, height: 860 },
+      { path: 'panel', title: 'В · Боковая панель', width: 1366, height: 860 },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/work-employee-device-entry/design.md · D4',
+  },
   duplicatePaymentMockup, paymentRequisitesMockup, workEntryMockup, planOffersMockup, planCalendarsMockup,
   planSchedulesMockup, planProgressMockup, workSummaryMockup, workCustomerFieldsMockup, workMaterialsMockup,
   {

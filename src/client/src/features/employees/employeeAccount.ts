@@ -38,7 +38,7 @@ export function accountView(account: EmployeeAccount): AccountView {
         deleted: true, dismissed: null,
       };
     default:
-      return { headline: 'Не связан', supporting: 'Сотрудник не может входить и подавать отчёты', deleted: false, dismissed: null };
+      return { headline: 'Не связан', supporting: 'Нет входа в веб-приложение от имени сотрудника', deleted: false, dismissed: null };
   }
 }
 

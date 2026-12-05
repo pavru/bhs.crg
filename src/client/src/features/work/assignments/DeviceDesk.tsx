@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCan } from '@/shared/api/access';
 import {
-  deviceDeskKey, deviceReasonLabel, readDeviceDesk, type DeviceDeskResponse, type OfficeDevice,
+  deviceAccessRefused, deviceDeskKey, deviceEmployeeLabel, deviceReasonLabel, readDeviceDesk,
+  type DeviceDeskResponse, type DeviceEmployee, type OfficeDevice,
 } from '@/shared/api/workDeviceReplacement';
 import { WORK_SUMMARY_KEY } from '@/shared/api/workSummary';
 import { formatCount, formatDate, formatDateTime, formatDateTimeSeconds } from '@/shared/format/format';
@@ -11,6 +12,7 @@ import { Button, LinkButton } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
 import { apiError } from '@/shared/utils/apiError';
 import { DeviceInviteDialog, DeviceRevokeDialog } from './DeviceDeskDialogs';
+import { DeviceReplacement } from './DeviceReplacement';
 
 const dayMs = 86_400_000;
 const shortId = (id: string) => id.slice(-8).toUpperCase();
@@ -70,13 +72,11 @@ function DeviceDetails({ device, desk }: { device: OfficeDevice; desk: DeviceDes
   </section>;
 }
 
-export function DeviceDesk({ employee, onClose }: {
-  employee: { employeeId: string; employeeName: string }; onClose: () => void;
-}) {
+export function DeviceDesk({ employee, onClose }: { employee: DeviceEmployee; onClose?: () => void }) {
   const queryClient = useQueryClient();
-  const { permission } = useCan();
   const region = useRef<HTMLElement>(null);
-  useEffect(() => { region.current?.focus(); }, []);
+  const focusOnOpen = Boolean(onClose);
+  useEffect(() => { if (focusOnOpen) region.current?.focus(); }, [focusOnOpen]);
   const desk = useQuery({
     queryKey: deviceDeskKey(employee.employeeId),
     queryFn: ({ signal }) => readDeviceDesk(employee.employeeId, signal),
@@ -84,46 +84,67 @@ export function DeviceDesk({ employee, onClose }: {
     gcTime: 0,
     refetchInterval: 15_000,
   });
-  const [inviting, setInviting] = useState(false);
-  const [revoking, setRevoking] = useState<{ device: OfficeDevice; desk: DeviceDeskResponse }>();
   const data = desk.isError ? undefined : desk.data;
-  const lastContact = data && latestContact(data.devices);
-  const revocations = data?.devices.filter((device): device is OfficeDevice & { revokedAt: string } => device.revokedAt !== null)
-    .sort((a, b) => Date.parse(b.revokedAt) - Date.parse(a.revokedAt));
   const refresh = async () => {
     void queryClient.invalidateQueries({ queryKey: WORK_SUMMARY_KEY });
-    await desk.refetch();
-  };
-  const prepareRevoke = async (deviceId: string) => {
     const result = await desk.refetch();
-    const device = result.data?.devices.find(row => row.deviceId === deviceId);
-    if (!result.isError && result.data && device && canRevoke(device, result.data.serverNow))
-      setRevoking({ device, desk: result.data });
+    return result.isError ? undefined : result.data;
+  };
+  const recheckAccess = () => {
+    void queryClient.resetQueries({ queryKey: deviceDeskKey(employee.employeeId), exact: true });
   };
 
   return <section ref={region} tabIndex={-1} className="space-y-4" aria-label="Карточка устройств">
     <header className="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h3 className="text-title-large">{employee.employeeName} · Устройства</h3>
-        {data && <p className="text-body-medium text-on-surface-variant">
-          {lastContact ? `Последний контакт · ${formatDateTimeSeconds(lastContact)}` : 'Контакт не зарегистрирован'}
-        </p>}
-      </div>
+      <h3 className="text-title-large">{deviceEmployeeLabel(employee)} · Устройства</h3>
       <div className="flex flex-wrap gap-2">
-        {data?.canInvite && <Button onClick={() => setInviting(true)}>Пригласить устройство</Button>}
         <Button variant="text" disabled={desk.isFetching} onClick={() => void refresh()}>Обновить устройства</Button>
-        <Button variant="text" onClick={onClose}>Закрыть карточку</Button>
+        {onClose && <Button variant="text" onClick={onClose}>Закрыть карточку</Button>}
       </div>
     </header>
     {desk.isPending && <p role="status" className="text-body-medium">Читаем устройства…</p>}
-    {desk.isError && <Banner tone="error">{apiError(desk.error, 'Устройства получить не удалось.')}</Banner>}
-    {data && !data.devices.length && <p className="text-body-medium">У сотрудника пока нет зарегистрированных устройств.</p>}
-    {data?.devices.map(device => <Card key={device.deviceId} variant="filled" className="space-y-3">
+    {desk.isError && (deviceAccessRefused(desk.error)
+      ? <Banner tone="warning">Управление устройствами недоступно. {apiError(desk.error, '')}</Banner>
+      : <Banner tone="error">{apiError(desk.error, 'Устройства получить не удалось.')}</Banner>)}
+    {data && <DeviceDeskContent key={employee.employeeId} employee={employee} data={data} fetching={desk.isFetching}
+      refresh={refresh} recheckAccess={recheckAccess} />}
+  </section>;
+}
+
+function DeviceDeskContent({ employee, data, fetching, refresh, recheckAccess }: {
+  employee: DeviceEmployee; data: DeviceDeskResponse; fetching: boolean;
+  refresh: () => Promise<DeviceDeskResponse | undefined>; recheckAccess: () => void;
+}) {
+  const { permission } = useCan();
+  const [dialog, setDialog] = useState<{ kind: 'invite' } | { kind: 'replace'; id: string }
+    | { kind: 'revoke'; device: OfficeDevice; desk: DeviceDeskResponse }>();
+  const close = () => setDialog(undefined);
+  const lastContact = latestContact(data.devices);
+  const revocations = data.devices.filter((device): device is OfficeDevice & { revokedAt: string } => device.revokedAt !== null)
+    .sort((a, b) => Date.parse(b.revokedAt) - Date.parse(a.revokedAt));
+  const prepareRevoke = async (deviceId: string) => {
+    const latest = await refresh();
+    const device = latest?.devices.find(row => row.deviceId === deviceId);
+    if (latest && device && canRevoke(device, latest.serverNow))
+      setDialog({ kind: 'revoke', device, desk: latest });
+  };
+
+  return <>
+    <p className="text-body-medium text-on-surface-variant">
+      {lastContact ? `Последний контакт · ${formatDateTimeSeconds(lastContact)}` : 'Контакт не зарегистрирован'}
+    </p>
+    {data.canInvite && <Button variant="tonal" onClick={() => setDialog({ kind: 'invite' })}>Пригласить устройство</Button>}
+    {!data.devices.length && <p className="text-body-medium">У сотрудника пока нет зарегистрированных устройств.</p>}
+    {data.devices.map(device => <Card key={device.deviceId} variant="filled" className="space-y-3">
       <DeviceDetails device={device} desk={data} />
-      {canRevoke(device, data.serverNow) && <Button variant="outlined" disabled={desk.isFetching}
-        onClick={() => void prepareRevoke(device.deviceId)}>Отозвать устройство</Button>}
+      <div className="flex flex-wrap gap-2">
+        {device.canReplace && <Button variant="outlined" disabled={fetching}
+          onClick={() => setDialog({ kind: 'replace', id: device.deviceId })}>Заменить допуск</Button>}
+        {canRevoke(device, data.serverNow) && <Button variant="outlined" disabled={fetching}
+          onClick={() => void prepareRevoke(device.deviceId)}>Отозвать устройство</Button>}
+      </div>
     </Card>)}
-    {data && <section className="space-y-2" aria-label="Журнал устройств">
+    <section className="space-y-2" aria-label="Журнал устройств">
       <h3 className="text-title-medium">Последние отзывы</h3>
       {revocations?.length ? <ul className="space-y-1">
         {revocations.map(device => <li key={device.deviceId} className="text-body-medium">
@@ -132,12 +153,15 @@ export function DeviceDesk({ employee, onClose }: {
         </li>)}
       </ul> : <p className="text-body-medium text-on-surface-variant">Отзывов пока нет.</p>}
       {permission('core.audit.read') && <LinkButton href="/activity">Открыть журнал действий</LinkButton>}
-    </section>}
-    {inviting && data && <DeviceInviteDialog employee={employee} onClose={() => setInviting(false)} />}
-    {revoking && data && <DeviceRevokeDialog device={revoking.device} desk={revoking.desk}
-      liveDevice={data.devices.find(device => device.deviceId === revoking.device.deviceId)}
-      onClose={() => setRevoking(undefined)} onChanged={() => { setRevoking(undefined); void refresh(); }}>
-      <DeviceDetails device={revoking.device} desk={revoking.desk} />
+    </section>
+    {dialog?.kind === 'invite' && data.canInvite && <DeviceInviteDialog employee={employee}
+      onClose={close} onAccessRefused={recheckAccess} />}
+    {dialog?.kind === 'replace' && <DeviceReplacement employee={employee} initialDeviceId={dialog.id}
+      onClose={() => { close(); void refresh(); }} onAccessRefused={recheckAccess} />}
+    {dialog?.kind === 'revoke' && <DeviceRevokeDialog device={dialog.device} desk={dialog.desk}
+      liveDevice={data.devices.find(device => device.deviceId === dialog.device.deviceId)}
+      onClose={close} onChanged={() => { close(); void refresh(); }} onAccessRefused={recheckAccess}>
+      <DeviceDetails device={dialog.device} desk={dialog.desk} />
     </DeviceRevokeDialog>}
-  </section>;
+  </>;
 }

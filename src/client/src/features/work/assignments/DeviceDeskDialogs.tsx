@@ -3,7 +3,8 @@ import { useMutation } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { useProductName } from '@/shared/api/branding';
 import {
-  deviceInvitationLink, deviceReasonLabel, deviceServerAddress, isDeviceKeyFingerprint, issueDeviceInvitation,
+  deviceAccessRefused, deviceEmployeeLabel, deviceInvitationLink, deviceReasonLabel, deviceServerAddress,
+  isDeviceKeyFingerprint, issueDeviceInvitation, type DeviceEmployee,
   revokeDevice, type DeviceDeskResponse, type DeviceRevocationReason, type DeviceTransport, type OfficeDevice,
 } from '@/shared/api/workDeviceReplacement';
 import { formatDateTime, formatNumber } from '@/shared/format/format';
@@ -16,8 +17,8 @@ import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
 import { apiError } from '@/shared/utils/apiError';
 
-export function DeviceInviteDialog({ employee, onClose }: {
-  employee: { employeeId: string; employeeName: string }; onClose: () => void;
+export function DeviceInviteDialog({ employee, onClose, onAccessRefused }: {
+  employee: DeviceEmployee; onClose: () => void; onAccessRefused?: () => void;
 }) {
   const productName = useProductName();
   const [transport, setTransport] = useState<DeviceTransport>('https-system');
@@ -26,7 +27,11 @@ export function DeviceInviteDialog({ employee, onClose }: {
   const [acceptedHttp, setAcceptedHttp] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const invitation = useMutation({ mutationFn: issueDeviceInvitation.bind(null, employee.employeeId), gcTime: 0 });
+  const invitation = useMutation({
+    mutationFn: issueDeviceInvitation.bind(null, employee.employeeId),
+    gcTime: 0,
+    onError: error => { if (deviceAccessRefused(error)) onAccessRefused?.(); },
+  });
   const address = deviceServerAddress(server, transport);
   const http = transport === 'http';
   const pinned = transport === 'https-pinned';
@@ -43,7 +48,7 @@ export function DeviceInviteDialog({ employee, onClose }: {
     </>}>
     <div className="space-y-4">
       <div>
-        <p className="text-title-medium">{employee.employeeName}</p>
+        <p className="text-title-medium">{deviceEmployeeLabel(employee)}</p>
         {productName && <p className="text-body-medium">Приложение «{productName}»</p>}
       </div>
       {link && invitation.data ? <>
@@ -80,12 +85,13 @@ export function DeviceInviteDialog({ employee, onClose }: {
   </Modal>;
 }
 
-export function DeviceRevokeDialog({ device, desk, liveDevice, onClose, onChanged, children }: {
+export function DeviceRevokeDialog({ device, desk, liveDevice, onClose, onChanged, onAccessRefused, children }: {
   device: OfficeDevice;
   desk: DeviceDeskResponse;
   liveDevice?: OfficeDevice;
   onClose: () => void;
   onChanged: () => void;
+  onAccessRefused?: () => void;
   children: ReactNode;
 }) {
   const [chosenReason, setChosenReason] = useState<DeviceRevocationReason>();
@@ -94,10 +100,11 @@ export function DeviceRevokeDialog({ device, desk, liveDevice, onClose, onChange
   const revoke = useMutation({
     mutationFn: (selected: DeviceRevocationReason) => revokeDevice(device.deviceId, device.version, selected),
     onSuccess: onChanged,
+    onError: error => { if (deviceAccessRefused(error)) onAccessRefused?.(); },
   });
   const conflict = liveDevice?.version !== device.version
     || liveDevice.observation?.receivedAt !== device.observation?.receivedAt
-    || (isAxiosError(revoke.error) && revoke.error.response?.status === 409);
+    || (isAxiosError(revoke.error) && [404, 409].includes(revoke.error.response?.status ?? 0));
   const delivery = desk.deliveryDays > 0
     ? `Досылка в течение ${formatNumber(desk.deliveryDays)} дн. для своих отчётов за даты по день отзыва включительно.`
     : 'Срок досылки в настройках равен нулю. Доступ закрывается сразу.';
