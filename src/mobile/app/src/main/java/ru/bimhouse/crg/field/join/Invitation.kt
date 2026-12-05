@@ -2,11 +2,11 @@ package ru.bimhouse.crg.field.join
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import ru.bimhouse.crg.field.parseFieldInstant
 import java.net.IDN
 import java.net.URI
 import java.net.URLDecoder
 import java.time.Instant
-import java.time.OffsetDateTime
 import java.util.Base64
 import java.util.Locale
 
@@ -137,9 +137,6 @@ internal class Invitation private constructor(
         }
     }
 }
-
-// Сервер передаёт DateTimeOffset. На старых Android Instant.parse принимает только суффикс Z.
-internal fun parseFieldInstant(value: String): Instant = OffsetDateTime.parse(value).toInstant()
 
 @Serializable
 private data class InvitationWire(

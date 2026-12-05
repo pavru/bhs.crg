@@ -1,5 +1,6 @@
 package ru.bimhouse.crg.field.join
 
+import ru.bimhouse.crg.field.parseFieldInstant
 import java.io.IOException
 import java.net.URI
 import java.time.Instant
