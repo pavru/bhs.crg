@@ -65,6 +65,8 @@ public sealed record ReportFeed(
 /// <summary>Удалённый черновик в выдаче курсора: идентификатор и номер удаления.</summary>
 public sealed record ReportGone(Guid Id, long Seq);
 
+internal sealed record ReportReturn(string? Comment, DateTimeOffset ReturnedAt);
+
 /// <summary>
 /// Файл чтения отчёта монтажника (<c>IIsolatedRecord</c>, <c>work-07</c>; change <c>work-13-report-model</c>): здесь и
 /// только здесь отчёт и его строки читаются напрямую (перепись — <c>IsolatedReadInventoryTests</c>).
@@ -90,16 +92,17 @@ public sealed partial class ReportReads(WorkDbContext db)
         return query.FirstOrDefaultAsync(ct);
     }
 
-    internal async Task<Dictionary<Guid, string?>> ReturnCommentsAsync(
-        ReportViewer viewer, Guid[] reportIds, CancellationToken ct)
+    internal async Task<Dictionary<Guid, ReportReturn>> LastReturnsAsync(
+        ReportViewer viewer, Guid[] reportIds, long? throughSeq, CancellationToken ct)
     {
         if (reportIds.Length == 0) return [];
         var visible = Visible(viewer).Where(r => reportIds.Contains(r.Id)).Select(r => r.Id);
         var entries = db.Set<ReportJournalEntry>().AsNoTracking()
             .Where(e => e.Kind == ReportJournalKinds.Returned && visible.Contains(e.ReportId));
-        return await entries.GroupBy(e => e.ReportId)
-            .Select(g => new { Id = g.Key, Comment = g.OrderByDescending(e => e.Seq).Select(e => e.Comment).First() })
-            .ToDictionaryAsync(e => e.Id, e => e.Comment, ct);
+        if (throughSeq is { } seq) entries = entries.Where(e => e.Seq <= seq);
+        return await entries.Select(e => new { e.ReportId, e.Seq, e.Comment, e.ServerTime }).GroupBy(e => e.ReportId)
+            .Select(g => g.OrderByDescending(e => e.Seq).First())
+            .ToDictionaryAsync(e => e.ReportId, e => new ReportReturn(e.Comment, e.ServerTime), ct);
     }
 
     internal Task<Report?> ReviewHeaderAsync(ReportViewer viewer, Guid id, CancellationToken ct) =>

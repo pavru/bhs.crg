@@ -18,6 +18,9 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -82,6 +85,71 @@ class OfflineEntryUiTest {
             awaitText("Отчёт ожидает доставки.")
         }
         verifyRoom()
+    }
+
+    @Test
+    fun serverReturnHistoryRemainsInTheExistingCardAfterReopening() {
+        val owner = EntryBootstrap.owner
+        val id = UUID(0x2142, 3).toString()
+        val comment = "Проверьте объём по второй оси."
+        context.deleteDatabase(owner.databaseName())
+        val profile = runBlocking { requireNotNull(EntryBootstrap.load(context)) }
+        fun sync(seq: Long, status: String, withReturn: Boolean = true) = runBlocking {
+            withHistoryDatabase(context, owner) { db ->
+                val original = requireNotNull(db.dao().report(id))
+                val report = buildJsonObject {
+                    put("id", id)
+                    put("constructionId", original.constructionId)
+                    put("date", original.date)
+                    put("shift", "night")
+                    put("status", status)
+                    put("seq", seq)
+                    put("version", seq.toString())
+                    put("lastReturn", if (withReturn) buildJsonObject {
+                        put("comment", comment)
+                        put("returnedAt", "2026-11-16T14:01:00.123456+00:00")
+                    } else JsonNull)
+                }
+                val feed = FieldSyncStore(db)
+                feed.applyReportPage(feed.openReportFeed("phone"), FieldReportPage(
+                    listOf(report), emptyList(), seq, more = false, supportsReturnHistory = true,
+                ))
+                OfflineReportStore(db).reconcileReports(profile)
+            }
+        }
+        fun openReport(check: () -> Unit) {
+            ActivityScenario.launch(EntryActivity::class.java).use {
+                tapTag("report-row-$id")
+                check()
+            }
+        }
+        try {
+            sync(1, "returned")
+            openReport { see("Комментарий к возврату") }
+            sync(2, "submitted")
+            repeat(2) {
+                openReport {
+                    seeSubmitted()
+                    see("Был возврат 17.11")
+                    tapTag("return-comment-toggle")
+                    see(comment)
+                    see("Свернуть")
+                }
+            }
+            sync(3, "accepted")
+            openReport {
+                see("Был возврат 17.11")
+                tapTag("return-comment-toggle")
+                see(comment)
+            }
+            sync(4, "accepted", withReturn = false)
+            openReport {
+                see("Работы")
+                compose.onNodeWithTag("return-comment-toggle").assertDoesNotExist()
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
     }
 
     private fun afterProcessRestartReadsRoomInAirplaneMode() {

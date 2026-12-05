@@ -1,6 +1,7 @@
 package ru.bimhouse.crg.field.entry
 
 import androidx.room.Dao
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
@@ -9,7 +10,6 @@ import androidx.room.withTransaction
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 @Entity(tableName = "reference_sync")
 internal data class ReferenceSyncState(
@@ -24,10 +24,18 @@ internal data class ReferenceSyncState(
 internal data class CachedReference(val scope: String, val staged: Boolean, val id: String, val body: String)
 
 @Entity(tableName = "report_feed_cursor")
-internal data class ReportFeedState(@PrimaryKey val id: Int = 0, val cursor: Long, val deviceId: String?)
+internal data class ReportFeedState(
+    @PrimaryKey val id: Int = 0,
+    val cursor: Long,
+    val deviceId: String?,
+    val historyCursor: Long? = null,
+    @ColumnInfo(defaultValue = "0") val historyComplete: Boolean = false,
+) {
+    val requestCursor: Long get() = historyCursor ?: cursor
+}
 
 @Entity(tableName = "report_feed")
-internal data class CachedFieldReport(@PrimaryKey val id: String, val body: String?)
+internal data class CachedFieldReport(@PrimaryKey val id: String, val body: String?, val deletedSeq: Long? = null)
 
 @Dao
 internal interface FieldSyncDao {
@@ -80,7 +88,7 @@ internal data class FieldReferencePage(
 )
 
 @Serializable
-internal data class FieldReportDeletion(val id: String)
+internal data class FieldReportDeletion(val id: String, val seq: Long? = null)
 
 @Serializable
 internal data class FieldReportPage(
@@ -88,6 +96,7 @@ internal data class FieldReportPage(
     val deleted: List<FieldReportDeletion>,
     val cursor: Long,
     val more: Boolean,
+    val supportsReturnHistory: Boolean = false,
 )
 
 internal val fieldSyncJson = Json { ignoreUnknownKeys = true }
@@ -179,27 +188,39 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
 
     suspend fun applyReportPage(requested: ReportFeedState, page: FieldReportPage): Boolean = db.withTransaction {
         if (dao.reportFeed() != requested) return@withTransaction false
-        check(page.cursor >= requested.cursor && (!page.more || page.cursor > requested.cursor))
-        dao.saveFieldReports(page.items.map { CachedFieldReport(it.requiredFieldId(), it.toString()) })
-        dao.saveFieldReports(page.deleted.map { CachedFieldReport(it.id, null) })
+        val cursor = requested.requestCursor
+        check(page.cursor >= cursor && (!page.more || page.cursor > cursor))
+        if (requested.historyCursor != null && !page.supportsReturnHistory) {
+            dao.saveReportCursor(requested.copy(historyCursor = null, historyComplete = false))
+            return@withTransaction true
+        }
+        val cache = ReportFeedCache(dao)
         for (entry in page.items) {
-            val binding = entry["binding"] as? JsonObject ?: continue
+            val saved = cache.save(entry) ?: continue
+            val binding = saved["binding"] as? JsonObject ?: continue
             val id = requireNotNull(binding.fieldText("sourceId"))
             if (db.dao().report(id) == null) continue
             val delivery = db.deliveryDao().state(id) ?: FieldDeliveryState(id)
             if (delivery.inFlightJson == null) {
+                val target = requireNotNull(binding.fieldText("reportId"))
+                // Seq карты относится к исходнику. Сервер уже указал версию цели на момент чтения страницы.
                 db.deliveryDao().save(delivery.copy(
-                    remoteId = requireNotNull(binding.fieldText("reportId")),
+                    remoteId = target,
                     version = requireNotNull(binding.fieldText("version")),
                     bindingJson = binding.toString(),
                 ))
             }
         }
-        dao.saveReportCursor(requested.copy(cursor = page.cursor))
+        for (deletion in page.deleted) cache.delete(deletion)
+        dao.saveReportCursor(requested.after(page))
         true
     }
 }
 
-private fun JsonObject.requiredFieldId(): String = getValue("id").jsonPrimitive.content.also {
-    require(it.isNotBlank())
+private fun ReportFeedState.after(page: FieldReportPage): ReportFeedState {
+    if (!page.supportsReturnHistory) return copy(cursor = page.cursor, historyComplete = false)
+    if (historyComplete) return copy(cursor = page.cursor)
+    if (historyCursor == null && cursor > 0) return copy(cursor = page.cursor, historyCursor = 0)
+    if (page.more) return copy(historyCursor = page.cursor)
+    return copy(cursor = maxOf(cursor, page.cursor), historyCursor = null, historyComplete = true)
 }

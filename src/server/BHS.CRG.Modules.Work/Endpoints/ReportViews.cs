@@ -74,6 +74,8 @@ public sealed record ReportDto(
     public bool PeriodClosed { get; init; }
     public int MissingFieldsCount { get; init; }
     internal bool HasWebFields { get; init; }
+    internal bool IncludesFieldReturnHistory { get; init; }
+    internal ReportReturn? LastReturn { get; init; }
 }
 
 /// <summary>
@@ -127,13 +129,18 @@ public sealed class ReportViews(
         var people = (await employees.GetAsync([.. reports.Select(r => r.EmployeeId).Distinct()], ct) ?? [])
             .ToDictionary(person => person.Id, person => person.FullName);
         var boundaries = await periods.CurrentAsync(ct);
-        var returns = await reads.ReturnCommentsAsync(viewer,
-            [.. reports.Where(r => r.Status == ReportStatus.Returned).Select(r => r.Id)], ct);
+        var includesFieldReturnHistory = viewer.FieldDelivery?.Access is { RevokedOn: null };
+        // Лента читает страницу и журнал в одном снимке. Один отчёт может прийти и из
+        // ответа на запись после commit, когда в журнале уже есть более позднее событие.
+        var returns = await reads.LastReturnsAsync(viewer,
+            includesFieldReturnHistory ? ids : [.. reports.Where(r => r.Status == ReportStatus.Returned).Select(r => r.Id)],
+            includesFieldReturnHistory && reports.Count == 1 ? reports[0].Seq : null, ct);
         return
         [
             .. reports.Select(r =>
             {
                 var flags = marks.GetValueOrDefault(r.Id);
+                var lastReturn = returns.GetValueOrDefault(r.Id);
                 var codes = flags?.Codes() ?? [];
                 var dto = ApplyAcceptance(Dto(r, !codes.Contains(ReviewMarks.SiteNotAssigned), replayed,
                     versions is null ? db.VersionOf(r) : versions[r.Id], AcceptWouldMark(r, user.Id), codes,
@@ -144,7 +151,9 @@ public sealed class ReportViews(
                     Today = today[r.ConstructionId],
                     EmployeeName = people.GetValueOrDefault(r.EmployeeId),
                     PeriodClosed = ReportPeriods.IsClosed(boundaries, r.ConstructionId, r.Date),
-                    ReturnComment = returns.GetValueOrDefault(r.Id),
+                    ReturnComment = r.Status == ReportStatus.Returned ? lastReturn?.Comment : null,
+                    IncludesFieldReturnHistory = includesFieldReturnHistory,
+                    LastReturn = includesFieldReturnHistory ? lastReturn : null,
                     HasWebFields = hasWebFields && r.Lines.Count > 0,
                 }, acceptance);
                 return dto with { Marks = ReviewMarks.WithText(dto.Marks,

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import ru.bimhouse.crg.field.parseFieldInstant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -23,15 +24,22 @@ internal fun JsonObject.toLocalReport(
         ?: previous?.report?.companyZoneId?.let(ZoneId::of) ?: profile.companyZone
     val siteZone = profile.site(constructionId)?.zone
         ?: previous?.report?.siteZoneId?.let(ZoneId::of)
+        ?: fieldText("timeZoneId")?.let(ZoneId::of)
     val zone = previous?.report?.windowZoneId?.let(ZoneId::of) ?: siteZone ?: companyZone
     val ends = previous?.report?.windowEndsAt ?: fieldText("windowEndsAt")
         ?: fieldText("autoSubmitAt") ?: SubmissionWindow.endsAt(zone, date, shift).toString()
     val id = previous?.report?.id ?: requireNotNull(fieldText("id"))
+    val lastReturn = get("lastReturn") as? JsonObject
+    val (returnNote, returnedAt) = when {
+        containsKey("lastReturn") -> lastReturn?.fieldText("comment") to lastReturn?.fieldText("returnedAt")
+            ?.let { runCatching { parseFieldInstant(it).toString() }.getOrNull() }
+        status == ReportStatus.RETURNED -> fieldText("returnComment") to fieldText("updatedAt")
+        else -> previous?.report?.takeIf { it.id == fieldText("id") }.let { it?.returnNote to it?.returnedAt }
+    }
     val row = ReportRecord(
         id, constructionId, fieldText("unlistedSiteName"), companyZone.id, siteZone?.id, zone.id,
         date.toString(), shift, ends, fieldText("hours"), fieldText("note"), status, fieldText("submittedAt"),
-        previous?.report?.revision ?: 1L, returnNote = fieldText("returnComment"),
-        returnedAt = if (status == ReportStatus.RETURNED) fieldText("updatedAt") else null,
+        previous?.report?.revision ?: 1L, returnNote = returnNote, returnedAt = returnedAt,
     )
     val lines = get("lines")?.jsonArray.orEmpty().map { entry ->
         val line = entry.jsonObject

@@ -15,7 +15,7 @@ using static BHS.CRG.Tests.Integration.ReviewWorld;
 namespace BHS.CRG.Tests.Integration;
 
 [Collection(AssignmentHost.Collection)]
-public sealed class FieldReportExchangeTests(AssignmentHost host)
+public sealed partial class FieldReportExchangeTests(AssignmentHost host)
 {
     private readonly WorkPeriodWorld _period = new(host);
     private ReportWorld World => _period.World;

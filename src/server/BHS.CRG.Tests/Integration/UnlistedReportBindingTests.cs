@@ -60,6 +60,11 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
             hoursFrom = "target", changeId = Guid.NewGuid(),
         }), HttpStatusCode.OK);
         var mapped = Mapped(merged.GetProperty("binding"), "lines", sourceLine);
+        var bound = await SendAsync(client.GetAsync(source), HttpStatusCode.OK);
+        Assert.Equal(target, bound.GetProperty("binding").GetProperty("reportId").GetGuid());
+        Assert.False(bound.TryGetProperty("lastReturn", out _));
+        using var foreignSource = await other.GetAsync(source);
+        Assert.Equal(HttpStatusCode.NotFound, foreignSource.StatusCode);
 
         host.ModuleTime = revokedAt;
         try { await RevokeAsync(office, credentials, "replacement"); }
@@ -83,6 +88,7 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
             lines = [edit.lines[0] with { id = officeLine }],
         }), HttpStatusCode.BadRequest, "invalid-request");
         var result = await SendAsync(client.ChangeAsync(target, version, edit), HttpStatusCode.OK);
+        Assert.False(result.TryGetProperty("lastReturn", out _));
         Assert.Equal(6m, result.GetProperty("hours").GetDecimal());
         var lines = result.GetProperty("lines");
         Assert.Equal(2, lines.GetArrayLength());
@@ -94,6 +100,7 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         Assert.Equal(new[] { sourcePhoto, secondPhoto }.Order(),
             lines[1].GetProperty("photos").EnumerateArray().Select(photo => photo.GetProperty("id").GetGuid()).Order());
         var replay = await SendAsync(client.ChangeAsync(target, version, edit), HttpStatusCode.OK);
+        Assert.False(replay.TryGetProperty("lastReturn", out _));
         Assert.True(replay.GetProperty("replayed").GetBoolean());
         Assert.Equal(Version(result), Version(replay));
         Assert.Equal(1, await World.ReportCountAsync());
@@ -238,7 +245,16 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
         Assert.Contains("кабель из остатка", journal.Comment);
         var queue = await office.GetFromJsonAsync<JsonElement>(ReviewQueue.Path);
         Assert.Equal(1, queue.GetProperty("counts").GetProperty(ReviewMarks.HoursReview).GetInt32());
-        await SendAsync(AcceptAsync(office, targetId, Version(result)), HttpStatusCode.OK);
+        const string returnComment = "Уточнить итог по привязанному отчёту";
+        var returned = await SendAsync(ReturnAsync(office, targetId, Version(result), returnComment), HttpStatusCode.OK);
+        var submittedAgain = await SendAsync(client.SubmitAsync(targetId, Version(returned), Guid.NewGuid(), Evening16),
+            HttpStatusCode.OK);
+        var target = await SendAsync(client.GetAsync(targetId), HttpStatusCode.OK);
+        Assert.Equal(returnComment, target.GetProperty("lastReturn").GetProperty("comment").GetString());
+        var sourceMap = await SendAsync(client.GetAsync(sourceId), HttpStatusCode.OK);
+        Assert.False(sourceMap.TryGetProperty("lastReturn", out _));
+        Assert.Equal(Version(target), Version(sourceMap.GetProperty("binding")));
+        await SendAsync(AcceptAsync(office, targetId, Version(submittedAgain)), HttpStatusCode.OK);
         Assert.Equal(54m, (await FactsAsync(site)).Items.Sum(item => item.Volume));
     }
 

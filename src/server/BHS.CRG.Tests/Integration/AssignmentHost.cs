@@ -18,6 +18,7 @@ using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
 using BHS.CRG.Modules.Work.Photos;
+using BHS.CRG.Modules.Work.Review;
 using Mediator;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
@@ -71,6 +72,8 @@ public class AssignmentHost : ModuleOnlyHost
                 sp, ClosureTime is { } at ? (TimeProvider)new Fixed(at) : TimeProvider.System));
             services.RemoveAll<ReportDesk>();
             services.AddScoped(CreateWithReportTime<ReportDesk>);
+            services.RemoveAll<ReportReview>();
+            services.AddScoped(CreateWithReportTime<ReportReview>);
             services.RemoveAll<LinePhotos>();
             services.AddScoped(CreateWithReportTime<LinePhotos>);
             services.RemoveAll<ReportCorrection>();
