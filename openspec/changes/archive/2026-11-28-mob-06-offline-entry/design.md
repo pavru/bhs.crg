@@ -2,7 +2,7 @@
 
 ## Context
 
-Новый модуль приложения Kotlin, Compose Material 3, Room, общий с сервером SubmissionCases.json. Опоры и границы описаны в [эпике](../../mob-00-epic/design.md). Условие старта — подтверждённый канал установки, пункт 0.1 зонтика.
+Новый модуль приложения Kotlin, Compose Material 3, Room, общий с сервером SubmissionCases.json. Опоры и границы описаны в [эпике](../2026-12-05-mob-00-epic/design.md). Условие старта — подтверждённый канал установки, пункт 0.1 зонтика.
 
 ## Goals / Non-Goals
 

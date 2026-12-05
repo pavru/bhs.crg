@@ -2,7 +2,7 @@
 
 ## Context
 
-WorkManager, Room, экран связи, профиль с локальным напоминанием, полевые операции отчётов и справочников. Опоры и границы описаны в [эпике](../../mob-00-epic/design.md). Условие старта — [mob-03-report-exchange](../2026-11-28-mob-03-report-exchange/tasks.md), [mob-04-reference-sync](../2026-11-28-mob-04-reference-sync/tasks.md), [mob-05-unlisted-site](../2026-11-29-mob-05-unlisted-site/tasks.md), [mob-07-android-join](../2026-11-30-mob-07-android-join/tasks.md).
+WorkManager, Room, экран связи, профиль с локальным напоминанием, полевые операции отчётов и справочников. Опоры и границы описаны в [эпике](../2026-12-05-mob-00-epic/design.md). Условие старта — [mob-03-report-exchange](../2026-11-28-mob-03-report-exchange/tasks.md), [mob-04-reference-sync](../2026-11-28-mob-04-reference-sync/tasks.md), [mob-05-unlisted-site](../2026-11-29-mob-05-unlisted-site/tasks.md), [mob-07-android-join](../2026-11-30-mob-07-android-join/tasks.md).
 
 ## Goals / Non-Goals
 
