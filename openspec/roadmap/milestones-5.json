@@ -133,6 +133,14 @@
         "mob-09-photo-outbox",
         "mob-10-device-desk"
       ]
+    },
+    "mob-13-return-history": {
+      "after": [
+        {
+          "ref": "mob-11-apk-release",
+          "label": "Подписанная поставка MOB-11 принята, исходный change архивирован"
+        }
+      ]
     }
   }
 }
