@@ -80,9 +80,9 @@ public partial class BackupServiceTests
             await db.SaveChangesAsync();
         }
 
-        var config = await ExportOnecTestManifestAsync(BackupScope.Configuration);
+        var config = await ExportTestManifestAsync(BackupScope.Configuration);
         Assert.False(config.TryGetProperty(nameof(BackupManifest.OnecNomenclature), out _));
-        var full = await ExportOnecTestManifestAsync(BackupScope.Full);
+        var full = await ExportTestManifestAsync(BackupScope.Full);
         var section = full.GetProperty(nameof(BackupManifest.OnecNomenclature));
         Assert.DoesNotContain("backup-test-user", full.GetRawText());
         Assert.DoesNotContain("backup-test-password", full.GetRawText());
@@ -178,7 +178,7 @@ public partial class BackupServiceTests
         Assert.False(await target.OnecSettings.Select(s => s.Enabled).SingleAsync());
     }
 
-    private async Task<JsonElement> ExportOnecTestManifestAsync(BackupScope backupScope)
+    private async Task<JsonElement> ExportTestManifestAsync(BackupScope backupScope)
     {
         using var scope = fixture.Services.CreateScope();
         var (stream, _) = await Backup(scope).ExportAsync(backupScope);

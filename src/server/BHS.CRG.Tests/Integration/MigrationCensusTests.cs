@@ -31,7 +31,7 @@ namespace BHS.CRG.Tests.Integration;
 /// для разбора — <c>BHS_TEST_KEEP_DB=1</c> оставит её на месте.</para>
 /// </summary>
 [Collection("Integration")]
-public class MigrationCensusTests : IAsyncLifetime
+public partial class MigrationCensusTests : IAsyncLifetime
 {
     /// <summary>Базы, заведённые ЭТИМ тестом: экземпляр класса у каждого теста свой.</summary>
     private readonly List<string> _created = [];

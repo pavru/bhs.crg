@@ -258,6 +258,19 @@ export const liveMockups = [
     reference: 'openspec/changes/archive/2026-12-06-plan-estimate-mapping-04-material-workspace/design.md · Макеты',
   },
   {
+    id: 'plan-estimate-mapping-01-work-groups',
+    title: 'Группы видов работ',
+    kind: 'design',
+    entry: 'work-type-groups.html',
+    pages: [
+      { path: 'a', title: 'А · Таблица и дерево справа' },
+      { path: 'b', title: 'Б · Фильтр и управление в окне' },
+      { path: 'c', title: 'В · Ветки с карточкой вида' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/plan-estimate-mapping-01-work-groups/design.md · Макеты',
+  },
+  {
     id: 'mob-05-unlisted-site',
     title: 'Привязка отчёта без стройки · MOB-05',
     kind: 'design',

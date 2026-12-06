@@ -6,6 +6,7 @@ using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using Mediator;
 
@@ -42,10 +43,12 @@ public static class WorkTypeEndpoints
             .RequireAuthorization(AppPolicies.Permission(CorePermissions.CatalogRead));
         var edit = app.MapGroup(Door)
             .RequireAuthorization(AppPolicies.Permission(CorePermissions.WorkTypesEdit));
+        WorkTypeGroupEndpoints.Map(g, edit);
 
         // Список — с обязательным назначением, как у общего адреса (issue #1185): классификатор кормит
         // и выбор вида работы (архивных нет), и страницу справочника (архивные на месте).
-        g.MapGet("/", async (string? purpose, string? q, IMediator m, IRepository<DocumentType> types, CancellationToken ct) =>
+        g.MapGet("/", async (string? purpose, string? q, Guid? groupId, bool? ungrouped,
+            IMediator m, IRepository<DocumentType> types, AppDbContext db, CancellationToken ct) =>
         {
             if (CommonDataEndpoints.Purpose(purpose) is not { } records) return CommonDataEndpoints.PurposeRequired();
             var all = await types.GetAllAsync(ct);
@@ -63,6 +66,11 @@ public static class WorkTypeEndpoints
                 if (string.IsNullOrWhiteSpace(q)) { entries.AddRange(found); continue; }
                 var keys = WorkTypeKeys.Of(family[typeId], all, units);
                 entries.AddRange(found.Where(e => Matches(e, q.Trim(), keys)));
+            }
+            if (groupId is not null || ungrouped == true)
+            {
+                var matching = await WorkTypeGroupEndpoints.FilterAsync(db, groupId, ungrouped == true, ct);
+                entries.RemoveAll(entry => matching.Contains(entry.Id) == (ungrouped == true));
             }
             return Results.Ok(entries.Select(CommonDataEntryDto.From).Select(RecordRequests.Elide));
         });
@@ -145,7 +153,7 @@ public static class WorkTypeEndpoints
     /// адресе с идентификатором: без неё право на классификатор открывало бы правку любой записи общих
     /// данных. 404, а не 403: существование чужой записи за этой дверью не подтверждается.
     /// </summary>
-    private static async Task<DomainObject?> WorkTypeAsync(Guid id, IMediator m, IRepository<DocumentType> types, CancellationToken ct)
+    internal static async Task<DomainObject?> WorkTypeAsync(Guid id, IMediator m, IRepository<DocumentType> types, CancellationToken ct)
     {
         var entry = await m.Send(new GetCommonDataEntryQuery(id), ct);
         if (entry is null || entry.IsDocument) return null;
