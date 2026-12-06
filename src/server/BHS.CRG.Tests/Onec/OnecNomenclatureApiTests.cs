@@ -187,18 +187,8 @@ public sealed class OnecNomenclatureApiTests(IntegrationTestFixture fixture) : I
             Assert.Equal(HttpStatusCode.NotFound, (await operatorTwo.GetAsync(jobPath)).StatusCode);
             Assert.Single((await operatorOne.GetFromJsonAsync<JsonElement>("/api/jobs/active")).EnumerateArray());
 
-            var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-            var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
-            var principal = new JwtSecurityTokenHandler().ReadJwtToken(operatorOne.DefaultRequestHeaders.Authorization!.Parameter);
-            var user = (await users.FindByIdAsync(principal.Subject))!;
-            var roleNames = await users.GetRolesAsync(user);
-            var role = (await roles.FindByNameAsync(Assert.Single(roleNames)))!;
-            foreach (var claim in await roles.GetClaimsAsync(role))
-                Assert.True((await roles.RemoveClaimAsync(role, claim)).Succeeded);
-            Assert.True((await users.UpdateSecurityStampAsync(user)).Succeeded);
-            var token = JwtTokens.Create(user, roleNames, await users.GetSecurityStampAsync(user),
-                scope.ServiceProvider.GetRequiredService<IConfiguration>());
-            operatorOne.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            await RevokePermissionsAsync(scope.ServiceProvider, operatorOne,
+                CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh);
 
             Assert.Equal(HttpStatusCode.NotFound, (await operatorOne.GetAsync(jobPath)).StatusCode);
             Assert.Empty((await operatorOne.GetFromJsonAsync<JsonElement>("/api/jobs/active")).EnumerateArray());
@@ -223,6 +213,59 @@ public sealed class OnecNomenclatureApiTests(IntegrationTestFixture fixture) : I
             while (!host.Services.GetRequiredService<BHS.CRG.Infrastructure.Jobs.JobQueue>().IsIdle)
                 await Task.Delay(TimeSpan.FromMilliseconds(50), deadline.Token);
         }
+    }
+
+    [Fact]
+    public async Task McpGetJob_hides_Onec_status_after_read_permission_is_revoked()
+    {
+        using var owner = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.OnecNomenclatureRead);
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var userId = UserIdOf(owner);
+        var onecJob = Job.Create(JobKind.OnecNomenclatureRefresh, userId, Guid.NewGuid(), "Обмен с 1С");
+        onecJob.Fail("synthetic-source-failure");
+        var otherJob = Job.Create(JobKind.RecognizeGostSet, userId, Guid.NewGuid(), "Распознавание");
+        otherJob.Succeed();
+        db.Jobs.AddRange(onecJob, otherJob);
+        await db.SaveChangesAsync();
+
+        Task<JsonElement> GetJobAsync(Guid id) =>
+            McpTestClient.CallAsync(owner, "tools/call", new { name = "get_job", arguments = new { jobId = id } });
+
+        var visible = await GetJobAsync(onecJob.Id);
+        Assert.Contains("synthetic-source-failure", visible.GetRawText());
+
+        await RevokePermissionsAsync(scope.ServiceProvider, owner, CorePermissions.OnecNomenclatureRead);
+
+        var hidden = await GetJobAsync(onecJob.Id);
+        var unknown = await GetJobAsync(Guid.NewGuid());
+        Assert.True(hidden.TryGetProperty("isError", out var isError) && isError.GetBoolean());
+        Assert.Equal(unknown.GetProperty("content").GetRawText(), hidden.GetProperty("content").GetRawText());
+        Assert.DoesNotContain("synthetic-source-failure", hidden.GetRawText());
+        Assert.Contains("Succeeded", (await GetJobAsync(otherJob.Id)).GetRawText());
+    }
+
+    private static Guid UserIdOf(HttpClient client)
+        => Guid.Parse(new JwtSecurityTokenHandler().ReadJwtToken(client.DefaultRequestHeaders.Authorization!.Parameter).Subject);
+
+    private static async Task RevokePermissionsAsync(IServiceProvider services, HttpClient client, params string[] codes)
+    {
+        var users = services.GetRequiredService<UserManager<ApplicationUser>>();
+        var roles = services.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
+        var user = (await users.FindByIdAsync(UserIdOf(client).ToString()))!;
+        var roleNames = await users.GetRolesAsync(user);
+        var role = (await roles.FindByNameAsync(Assert.Single(roleNames)))!;
+        var claims = await roles.GetClaimsAsync(role);
+        foreach (var code in codes)
+        {
+            var claim = Assert.Single(claims, entry => entry.Type == RoleSynchronizer.PermissionClaim && entry.Value == code);
+            Assert.True((await roles.RemoveClaimAsync(role, claim)).Succeeded);
+        }
+
+        Assert.True((await users.UpdateSecurityStampAsync(user)).Succeeded);
+        var token = JwtTokens.Create(user, roleNames, await users.GetSecurityStampAsync(user),
+            services.GetRequiredService<IConfiguration>());
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
     private WebApplicationFactory<Program> Host(Guid sourceId, MetadataSource remote)

@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Jobs;
-using BHS.CRG.Domain.Jobs;
 using BHS.CRG.Modules;
 using Microsoft.AspNetCore.Authorization;
 
@@ -17,9 +16,9 @@ public static class JobsEndpoints
         g.MapGet("/active", async (IJobService svc, ClaimsPrincipal user, IAuthorizationService authorization, CancellationToken ct) =>
         {
             var jobs = await svc.GetActiveForUserAsync(UserId(user), ct);
-            if (!jobs.Any(IsOnec) || await CanAsync(authorization, user, CorePermissions.OnecNomenclatureRead))
+            if (!jobs.Any(JobAccess.IsOnec) || await JobAccess.CanReadOnecAsync(authorization, user))
                 return Results.Ok(jobs);
-            return Results.Ok(jobs.Where(job => !IsOnec(job)).ToArray());
+            return Results.Ok(jobs.Where(job => !JobAccess.IsOnec(job)).ToArray());
         });
 
         // Задача по id — в любом статусе, включая завершившуюся (issue #898). 404 — нет такой или
@@ -29,8 +28,7 @@ public static class JobsEndpoints
             IAuthorizationService authorization, CancellationToken ct) =>
         {
             var job = await svc.GetAsync(id, UserId(user), ct);
-            return job is not null && (!IsOnec(job) ||
-                    await CanAsync(authorization, user, CorePermissions.OnecNomenclatureRead))
+            return job is not null && await JobAccess.CanReadAsync(job, authorization, user)
                 ? Results.Ok(job)
                 : Results.NotFound();
         });
@@ -41,8 +39,8 @@ public static class JobsEndpoints
         {
             var userId = UserId(user);
             var job = await svc.GetAsync(id, userId, ct);
-            var cancelled = job is not null && (!IsOnec(job) ||
-                await CanAsync(authorization, user, CorePermissions.OnecNomenclatureRefresh)) &&
+            var cancelled = job is not null && (!JobAccess.IsOnec(job) ||
+                (await authorization.AuthorizeAsync(user, AppPolicies.Permission(CorePermissions.OnecNomenclatureRefresh))).Succeeded) &&
                 await svc.CancelAsync(id, userId, ct);
             return cancelled
                 ? Results.NoContent()
@@ -52,9 +50,4 @@ public static class JobsEndpoints
 
     private static Guid UserId(ClaimsPrincipal user)
         => Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub")!);
-
-    private static bool IsOnec(JobDto job) => job.Kind == nameof(JobKind.OnecNomenclatureRefresh);
-
-    private static async Task<bool> CanAsync(IAuthorizationService authorization, ClaimsPrincipal user, string permission)
-        => (await authorization.AuthorizeAsync(user, AppPolicies.Permission(permission))).Succeeded;
 }

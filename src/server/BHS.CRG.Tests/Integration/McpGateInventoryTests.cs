@@ -34,8 +34,7 @@ public class McpGateInventoryTests(IntegrationTestFixture fixture)
     /// </summary>
     private static readonly Dictionary<string, string> Personal = new()
     {
-        ["get_job"] = "свои фоновые задачи; чужая задача отвечает отказом «не найдена» — IJobService "
-            + "сверяет владельца, как и на /api/jobs",
+        ["get_job"] = "IJobService сверяет владельца, а JobAccess проверяет право чтения задачи 1С, как на /api/jobs",
     };
 
     /// <summary>
