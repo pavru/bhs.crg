@@ -46,6 +46,7 @@ beforeEach(() => {
       updatedAt: '2026-10-20T10:00:00Z', updatedBy: null,
     }], total: 1 } } as never;
     if (url === '/work-types') return { data: WORK_TYPES } as never;
+    if (url === '/work-types/groups') return { data: [] } as never;
     if (url === '/plan/unit-factor')
       return { data: { factor: 1, sourceUnit: config?.params?.sourceUnit, unitId: config?.params?.unitId, unit: 'шт', reason: null } } as never;
     throw new Error(`неожиданный адрес ${url}`);

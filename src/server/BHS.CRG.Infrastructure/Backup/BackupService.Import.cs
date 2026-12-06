@@ -103,6 +103,8 @@ public partial class BackupService
         var tx = continuation ?? ordinaryImport!;
         try
         {
+            var workTypeGroups = manifest.IncludesProjectData == true ? manifest.WorkTypeGroups : null;
+            if (workTypeGroups is not null) await LockWorkTypeGroupsAsync(ct);
             await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, warnings, ct);
             await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, warnings, ct);
             // Тёзки профилей — до самих профилей (issue #1570): встроенный профиль новая система
@@ -175,6 +177,7 @@ public partial class BackupService
             await RestorePeriodClosuresAsync(manifest.PeriodClosures ?? [], stats, warnings, ct);
             if (manifest is { IncludesProjectData: true, OnecNomenclature: { } onec })
                 await RestoreOnecNomenclatureAsync(onec, stats, ct);
+            if (workTypeGroups is not null) await RestoreWorkTypeGroupsAsync(workTypeGroups, stats, warnings, ct);
             if (plan is { ChangesInstance: true }) RequireRestoredProjects(manifest, stats);
             // Схемы модулей — ПОСЛЕДНИМИ и в ЭТОЙ ЖЕ транзакции (issue #1073). Последними потому,
             // что строка модуля адресует объект ядра идентификатором: до объектов ей ссылаться не на

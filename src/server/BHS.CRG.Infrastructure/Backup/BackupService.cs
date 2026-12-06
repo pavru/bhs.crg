@@ -219,6 +219,7 @@ public partial class BackupService(AppDbContext db, IBlobStorage blob, ILogger<B
             new("Связки с материалами", manifest.MaterialQualityLinks?.Length ?? 0),
             new("Закрытия периода", manifest.PeriodClosures?.Length ?? 0),
             new("Источники номенклатуры 1С", manifest.OnecNomenclature?.Sources.Length ?? 0),
+            new("Группы видов работ", manifest.WorkTypeGroups?.Groups.Length ?? 0),
             new("Общие представления таблиц", manifest.TableViews?.Length ?? 0),
             new("Профили печати", manifest.PrintProfiles?.Length ?? 0),
         ];

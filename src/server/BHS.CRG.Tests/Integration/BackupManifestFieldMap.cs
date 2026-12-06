@@ -20,6 +20,9 @@ internal static class BackupManifestFieldMap
     /// <summary>Сущности, которые едут ВНУТРИ записи другой сущности, и их собственная запись.</summary>
     internal static readonly Dictionary<string, Type> NestedRecords = new()
     {
+        ["WorkTypeGroup"] = typeof(BackupWorkTypeGroup),
+        ["WorkTypeGroupSet"] = typeof(BackupWorkTypeGroupSet),
+        ["WorkTypeGroupMembership"] = typeof(BackupWorkTypeGroupMembership),
         ["GeneratedFile"] = typeof(BackupGeneratedFile),
         ["OnecSource"] = typeof(BackupOnecSource),
         ["OnecGeneration"] = typeof(BackupOnecGeneration),

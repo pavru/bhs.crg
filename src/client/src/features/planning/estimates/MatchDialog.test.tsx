@@ -28,7 +28,13 @@ beforeAll(() => {
 beforeEach(() => {
   permissions = ['plan.estimate.edit'];
   vi.mocked(apiClient.get).mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
-    if (url === '/work-types') return { data: WORK_TYPES } as never;
+    if (url === '/work-types/groups') return { data: [
+      { id: 'outside', name: 'Кабели', parentId: 'external', path: ['Наружные сети', 'Кабели'], version: 'g1' },
+      { id: 'inside', name: 'Кабели', parentId: 'internal', path: ['Внутренние сети', 'Кабели'], version: 'g2' },
+    ] } as never;
+    if (url === '/work-types') return {
+      data: config?.params?.groupId === 'inside' ? [WORK_TYPES[1]] : config?.params?.ungrouped ? [WORK_TYPES[0]] : WORK_TYPES,
+    } as never;
     if (url === '/plan/unit-factor') {
       const unitId = config?.params?.unitId;
       return { data: { factor: 100, sourceUnit: config?.params?.sourceUnit, unitId, unit: unitId === 'u-sht' ? 'шт' : 'м', reason: null } } as never;
@@ -58,6 +64,25 @@ async function pickWorkType(name: string) {
 }
 
 describe('сопоставление раздела ЛСР', () => {
+  it('клавиатура открывает отбор по полному пути или список видов без группы', async () => {
+    mount({ kind: 'section', code: '9' });
+    const groups = await screen.findByRole('combobox', { name: 'Группа видов работ' });
+    fireEvent.keyDown(groups, { key: 'Enter' });
+    expect(await screen.findByRole('option', { name: 'Наружные сети / Кабели' })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('option', { name: 'Внутренние сети / Кабели' }));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/work-types', {
+      params: { purpose: 'choice', groupId: 'inside' },
+    }));
+    await pickWorkType('02 Монтаж электроустановочных изделий');
+
+    fireEvent.keyDown(groups, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Без группы' }));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/work-types', {
+      params: { purpose: 'choice', ungrouped: true },
+    }));
+    expect(screen.getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Монтаж электроустановочных изделий');
+  });
+
   it('раздел целиком: строки выбранной единицы, коэффициент сервера с примером; другие единицы ждут', async () => {
     const onClose = mount({ kind: 'section', code: '9' });
     await pickWorkType('02 Монтаж электроустановочных изделий');
@@ -135,6 +160,7 @@ describe('новый вид работы — только с правом на �
     permissions = ['plan.estimate.edit', 'core.worktypes.edit'];
     vi.mocked(apiClient.get).mockImplementation(async (url: string) => {
       if (url === '/work-types') return { data: WORK_TYPES } as never;
+      if (url === '/work-types/groups') return { data: [] } as never;
       if (url === '/document-types') return { data: [{ id: 't-unit', code: 'ЕдиницаИзмерения' }] } as never;
       if (url === '/common-data') return { data: [{ id: 'u-sht', displayName: 'шт' }, { id: 'u-m', displayName: 'м' }] } as never;
       if (url === '/plan/unit-factor') return { data: { factor: 100, sourceUnit: '100 шт', unitId: 'u-new', unit: 'шт', reason: null } } as never;

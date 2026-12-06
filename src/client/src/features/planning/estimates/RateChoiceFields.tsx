@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Icon } from '@/shared/ui/Icon';
 import { ArrowForward } from '@/shared/ui/icons';
 import { NumberInput } from '@/shared/ui/NumberInput';
@@ -5,6 +6,8 @@ import { Select, SelectItem } from '@/shared/ui/Select';
 import { apiError } from '@/shared/utils/apiError';
 import { formatInput, formatQuantity } from '@/shared/format/format';
 import type { RateChoiceState } from './useRateChoice';
+import { groupPath, UNGROUPED, useWorkTypeGroups } from '@/shared/api/workTypeGroups';
+import { useWorkTypeChoices } from '@/shared/api/planningMatches';
 
 /** Строка-образец для примера пересчёта под полем: «9.4: 2,16 × 100 = 216 шт». */
 export interface FactorSample {
@@ -15,6 +18,13 @@ export interface FactorSample {
 /** Поля выбора: вид работы, обе единицы и коэффициент, пример на строке — состояние держит {@link useRateChoice}. */
 export function RateChoiceFields({ state, sample }: { state: RateChoiceState; sample?: FactorSample | null }) {
   const { types, chosen, factor, suggested, sourceUnit } = state;
+  const [branch, setBranch] = useState('');
+  const groups = useWorkTypeGroups(!!types.data && !types.data.missing);
+  const activeBranch = branch === UNGROUPED || groups.data?.some(group => group.id === branch) ? branch : '';
+  const filtered = useWorkTypeChoices(!!activeBranch, activeBranch);
+  const choices = activeBranch ? filtered.data?.items : types.data?.items;
+  const filteredError = activeBranch && filtered.isError
+    ? apiError(filtered.error, 'Ветка классификатора не прочиталась') : undefined;
   const unit = chosen?.unitName ?? '…';
   const result = sample?.volume != null && factor !== null ? sample.volume * factor : null;
   return (
@@ -30,10 +40,25 @@ export function RateChoiceFields({ state, sample }: { state: RateChoiceState; sa
           {null}
         </Select>
       ) : (
-        <Select label="Вид работы" value={state.workTypeId} onValueChange={state.pick} disabled={!types.data}
-          placeholder={types.data ? (types.data.items.length ? 'Выберите вид работы' : 'Классификатор пуст') : 'Читаем классификатор…'}>
-          {types.data?.items.map(t => <SelectItem key={t.id} value={t.id}>{t.code ? `${t.code} ${t.name}` : t.name}</SelectItem>)}
-        </Select>
+        <div className="space-y-2">
+          {groups.data && <Select variant="chip" aria-label="Группа видов работ" value={activeBranch}
+            emptyItem="Все группы" onValueChange={setBranch}>
+            <SelectItem value={UNGROUPED}>Без группы</SelectItem>
+            {groups.data.map(group => <SelectItem key={group.id} value={group.id}>{groupPath(group)}</SelectItem>)}
+          </Select>}
+          {groups.isError && <p role="alert" className="text-body-small text-error">
+            {apiError(groups.error, 'Группы видов работ не прочитались')}
+          </p>}
+          <Select label="Вид работы" value={state.workTypeId} onValueChange={state.pick} disabled={!choices?.length}
+            error={filteredError}
+            placeholder={!choices ? 'Читаем классификатор…' : choices.length ? 'Выберите вид работы'
+              : activeBranch ? 'В этой ветке нет видов работ' : 'Классификатор пуст'}>
+            {chosen && !choices?.some(item => item.id === chosen.id) && <SelectItem value={chosen.id} disabled>
+              {chosen.name} · выбран вне ветки
+            </SelectItem>}
+            {choices?.map(t => <SelectItem key={t.id} value={t.id}>{t.code ? `${t.code} ${t.name}` : t.name}</SelectItem>)}
+          </Select>
+        </div>
       )}
       <div className="space-y-1">
         <span className="text-body-small text-on-surface-variant">Пересчёт единицы</span>

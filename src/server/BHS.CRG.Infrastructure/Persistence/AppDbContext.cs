@@ -19,6 +19,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
 {
     public DbSet<CatalogEntity> CatalogEntities => Set<CatalogEntity>();
     public DbSet<BHS.CRG.Domain.Objects.DomainObject> DomainObjects => Set<BHS.CRG.Domain.Objects.DomainObject>();
+    public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroup> WorkTypeGroups => Set<BHS.CRG.Domain.Catalog.WorkTypeGroup>();
+    public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroupSet> WorkTypeGroupSets => Set<BHS.CRG.Domain.Catalog.WorkTypeGroupSet>();
+    public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroupMembership> WorkTypeGroupMemberships => Set<BHS.CRG.Domain.Catalog.WorkTypeGroupMembership>();
     public DbSet<BHS.CRG.Domain.Objects.DocumentFacet> DocumentFacets => Set<BHS.CRG.Domain.Objects.DocumentFacet>();
     public DbSet<PrimitiveType> PrimitiveTypes => Set<PrimitiveType>();
     public DbSet<EnumType> EnumTypes => Set<EnumType>();
