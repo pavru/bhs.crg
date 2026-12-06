@@ -52,7 +52,7 @@ public partial class BackupServiceTests
         Assert.True(report.Success, string.Join("\n", report.Warnings));
 
         using var client = await GrantedSignIn.WithPermissionsAsync(fixture,
-            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch);
+            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch, CorePermissions.CatalogRead);
         var restored = await client.GetFromJsonAsync<JsonElement>(MatchPath(source, generation, missing));
         Assert.Equal("missing", restored.GetProperty("externalStatus").GetString());
         Assert.Equal("archived", restored.GetProperty("target").GetProperty("status").GetString());
@@ -66,6 +66,11 @@ public partial class BackupServiceTests
         Assert.Equal(HttpStatusCode.Conflict, (await ChangeMatchAsync(client, path, activeCard, stale)).StatusCode);
         var fresh = VersionOf(await client.GetFromJsonAsync<JsonElement>(path));
         (await ChangeMatchAsync(client, path, activeCard, fresh)).EnsureSuccessStatusCode();
+        var assigned = await client.GetFromJsonAsync<JsonElement>(path);
+        (await ChangeMatchAsync(client, path, null, VersionOf(assigned))).EnsureSuccessStatusCode();
+        var empty = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.False(empty.GetProperty("hasMatch").GetBoolean());
+        Assert.False(await stored.OnecSettings.Select(row => row.Enabled).SingleAsync());
     }
 
     [Fact]
@@ -92,7 +97,7 @@ public partial class BackupServiceTests
         var path = MatchPath(source, generation, missing);
         var stale = VersionOf(await client.GetFromJsonAsync<JsonElement>(path));
         var exported = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
-        var legacy = exported with { OnecNomenclature = exported.OnecNomenclature! with { Matches = null } };
+        var legacy = exported with { AppVersion = "3.1.3", OnecNomenclature = exported.OnecNomenclature! with { Matches = null } };
         Assert.True((await ImportManifestZipAsync(legacy)).Success);
         Assert.Equal(HttpStatusCode.Conflict, (await ChangeMatchAsync(client, path, null, stale)).StatusCode);
 

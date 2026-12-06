@@ -31,6 +31,10 @@ public sealed partial class OnecNomenclatureApiTests
         using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead);
         using var first = await MatchOperatorAsync(host);
         using var second = await MatchOperatorAsync(other);
+        using var withoutCatalog = await GrantedSignIn.WithPermissionsAsync(host,
+            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch);
+        using var withoutOnec = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogRead);
+        Assert.False(host.Services.GetRequiredService<BHS.CRG.Modules.ModuleRegistry>().IsEnabled("costs"));
         using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var key = Guid.NewGuid();
@@ -42,6 +46,14 @@ public sealed partial class OnecNomenclatureApiTests
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(Root + "/match-targets")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await reader.GetAsync(Root + "/match-targets")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await withoutOnec.GetAsync(Root + "/match-targets")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await withoutOnec.GetAsync(Root + "/snapshot")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await withoutOnec.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await withoutOnec.GetAsync(
+            $"{Root}/matches/{source}/missing?generationId={generation}")).StatusCode);
+        var candidates = await first.GetFromJsonAsync<JsonElement>(Root + "/match-targets");
+        Assert.Contains(candidates.GetProperty("items").EnumerateArray(), card => card.GetProperty("id").GetGuid() == firstCard.Id);
         Assert.Equal(HttpStatusCode.Forbidden, (await ChangeMatchAsync(reader, path, firstCard.Id, "1")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await ChangeMatchAsync(reader, path, null, "1")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await first.PostAsync(Root + "/refresh", null)).StatusCode);
@@ -54,6 +66,10 @@ public sealed partial class OnecNomenclatureApiTests
         Assert.Equal(HttpStatusCode.BadRequest, (await ChangeMatchAsync(first, path, firstCard.Id, null)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await ChangeMatchAsync(first, path, firstCard.Id, "*")).StatusCode);
         var originalVersion = VersionOf(initial);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ChangeMatchAsync(withoutCatalog, path, firstCard.Id, originalVersion)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ChangeMatchAsync(withoutCatalog, path, Guid.NewGuid(), originalVersion)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ChangeMatchAsync(withoutCatalog, path, Guid.Empty, null)).StatusCode);
+        Assert.False(await db.OnecMatches.AnyAsync());
         var beforeWrite = DateTimeOffset.UtcNow.AddMilliseconds(-1);
         var writes = await Task.WhenAll(ChangeMatchAsync(first, path, firstCard.Id, originalVersion),
             ChangeMatchAsync(second, path, secondCard.Id, originalVersion));
@@ -62,6 +78,7 @@ public sealed partial class OnecNomenclatureApiTests
         Assert.Single(writes, response => response.StatusCode == HttpStatusCode.Conflict);
         var current = await writes[won].Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(UserIdOf(won == 0 ? first : second), current.GetProperty("changedBy").GetGuid());
+        Assert.True(current.GetProperty("hasMatch").GetBoolean());
         Assert.Equal(won == 0 ? firstCard.Id : secondCard.Id, TargetIdOf(current));
         Assert.InRange(current.GetProperty("changedAt").GetDateTimeOffset(), beforeWrite, DateTimeOffset.UtcNow);
         Assert.Equal(1, await db.OnecMatches.CountAsync());
@@ -69,6 +86,8 @@ public sealed partial class OnecNomenclatureApiTests
         var replaced = await ChangeMatchAsync(first, path, won == 0 ? secondCard.Id : firstCard.Id, VersionOf(current));
         replaced.EnsureSuccessStatusCode();
         var replacement = await replaced.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(HttpStatusCode.Forbidden, (await ChangeMatchAsync(withoutCatalog, path,
+            won == 0 ? firstCard.Id : secondCard.Id, VersionOf(replacement))).StatusCode);
         var removed = await ChangeMatchAsync(second, path, null, VersionOf(replacement));
         removed.EnsureSuccessStatusCode();
         var empty = await removed.Content.ReadFromJsonAsync<JsonElement>();
@@ -93,6 +112,8 @@ public sealed partial class OnecNomenclatureApiTests
         using var host = Host(source, new MetadataSource());
         using var client = await MatchOperatorAsync(host);
         using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead);
+        using var remover = await GrantedSignIn.WithPermissionsAsync(host,
+            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch);
         using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var key = Guid.NewGuid();
@@ -102,7 +123,10 @@ public sealed partial class OnecNomenclatureApiTests
         await SelectMatchSourceAsync(db, source);
         var path = MatchPath(source, generation, key);
         var initial = await client.GetFromJsonAsync<JsonElement>(path);
-        (await ChangeMatchAsync(client, path, card.Id, VersionOf(initial))).EnsureSuccessStatusCode();
+        using var assigned = await ChangeMatchAsync(client, path, card.Id, VersionOf(initial));
+        assigned.EnsureSuccessStatusCode();
+        var priorGeneration = VersionOf(await assigned.Content.ReadFromJsonAsync<JsonElement>());
+        var priorPath = path;
 
         if (problem is "archived")
             await scope.ServiceProvider.GetRequiredService<IMediator>().Send(new SetRecordArchiveCommand(card.Id, true));
@@ -122,17 +146,55 @@ public sealed partial class OnecNomenclatureApiTests
         Assert.Equal(card.Id, target.GetProperty("localPositionId").GetGuid());
         var localProblem = problem is "archived" or "unavailable";
         Assert.Equal(problem, (localProblem ? target.GetProperty("status") : current.GetProperty("externalStatus")).GetString());
-        var version = VersionOf(current);
+        var hidden = await remover.GetFromJsonAsync<JsonElement>(path);
+        Assert.True(hidden.GetProperty("hasMatch").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, hidden.GetProperty("target").ValueKind);
+        Assert.Equal(VersionOf(current), VersionOf(hidden));
+        var missingPath = $"{Root}/matches/{source}/missing?generationId={generation}";
+        var version = VersionOf(hidden);
+        if (problem == "missing")
+        {
+            using var oldContext = await ChangeMatchAsync(remover, priorPath, null, priorGeneration);
+            Assert.Equal(HttpStatusCode.Conflict, oldContext.StatusCode);
+            Assert.Equal("generation-changed", (await oldContext.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+            using var oldVersion = await ChangeMatchAsync(remover, path, null, priorGeneration);
+            Assert.Equal(HttpStatusCode.Conflict, oldVersion.StatusCode);
+            Assert.Equal("match-changed", (await oldVersion.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+
+            var missing = await remover.GetFromJsonAsync<JsonElement>(missingPath);
+            var entry = Assert.Single(missing.GetProperty("items").EnumerateArray());
+            Assert.True(entry.GetProperty("hasMatch").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, entry.GetProperty("target").ValueKind);
+            Assert.Equal(version, VersionOf(entry));
+            version = VersionOf(entry);
+        }
+        else
+        {
+            var snapshot = await reader.GetFromJsonAsync<JsonElement>($"{Root}/snapshot?generationId={generation}");
+            var row = Assert.Single(snapshot.GetProperty("items").EnumerateArray());
+            Assert.True(row.GetProperty("hasMatch").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("match").ValueKind);
+        }
+
         Assert.Equal(HttpStatusCode.Conflict, (await ChangeMatchAsync(client, path, card.Id, version)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await ChangeMatchAsync(reader, path, null, version)).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await ChangeMatchAsync(client, path, null, "1")).StatusCode);
-        var removed = await ChangeMatchAsync(client, path, null, version);
+        Assert.Equal(HttpStatusCode.Conflict, (await ChangeMatchAsync(remover, path, null, "1")).StatusCode);
+        var beforeRemoval = DateTimeOffset.UtcNow.AddMilliseconds(-1);
+        using var removed = await ChangeMatchAsync(remover, path, null, version);
         removed.EnsureSuccessStatusCode();
         var empty = await removed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(empty.GetProperty("hasMatch").GetBoolean());
         Assert.Equal(JsonValueKind.Null, empty.GetProperty("target").ValueKind);
-        Assert.Equal(UserIdOf(client), empty.GetProperty("changedBy").GetGuid());
+        Assert.Equal(UserIdOf(remover), empty.GetProperty("changedBy").GetGuid());
+        Assert.InRange(empty.GetProperty("changedAt").GetDateTimeOffset(), beforeRemoval, DateTimeOffset.UtcNow);
         Assert.NotEqual(version, VersionOf(empty));
         Assert.Null(await db.OnecMatches.Select(row => row.LocalPositionId).SingleAsync());
+        if (problem == "missing")
+        {
+            var remaining = await remover.GetFromJsonAsync<JsonElement>(missingPath);
+            Assert.Empty(remaining.GetProperty("items").EnumerateArray());
+            Assert.Equal(HttpStatusCode.NotFound, (await remover.GetAsync(path)).StatusCode);
+        }
     }
 
     [Fact]
@@ -298,7 +360,10 @@ public sealed partial class OnecNomenclatureApiTests
         return card;
     }
 
-    internal static async Task<Guid> PublishMatchesAsync(AppDbContext db, Guid sourceId, params OnecNode[] nodes)
+    internal static Task<Guid> PublishMatchesAsync(AppDbContext db, Guid sourceId, params OnecNode[] nodes) =>
+        PublishMatchesAsync(db, sourceId, Guid.NewGuid(), nodes);
+
+    private static async Task<Guid> PublishMatchesAsync(AppDbContext db, Guid sourceId, Guid id, params OnecNode[] nodes)
     {
         var source = await db.OnecSources.FindAsync(sourceId);
         if (source is null)
@@ -306,7 +371,6 @@ public sealed partial class OnecNomenclatureApiTests
             source = new OnecSource { Id = sourceId, Profile = Profile };
             db.OnecSources.Add(source);
         }
-        var id = Guid.NewGuid();
         source.CurrentGenerationId = id;
         db.OnecGenerations.Add(new OnecGeneration { Id = id, SourceId = sourceId, PublishedAt = DateTimeOffset.UtcNow });
         foreach (var node in nodes)
@@ -328,7 +392,8 @@ public sealed partial class OnecNomenclatureApiTests
     }
 
     private static Task<HttpClient> MatchOperatorAsync(Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> host) =>
-        GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch);
+        GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead,
+            CorePermissions.OnecNomenclatureMatch, CorePermissions.CatalogRead);
 
     internal static string MatchPath(Guid source, Guid generation, Guid key) =>
         $"{Root}/matches/{source}/positions/{key}?generationId={generation}";
