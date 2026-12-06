@@ -76,6 +76,10 @@ internal sealed partial class WorkIsolationScenario
                 NonReportReason: "Собственные задания сотрудника, без содержимого отчёта."),
             new("/api/work/daily-assignments/sites/{site:guid}", Closed, Closed, Closed, date, Control: ControlReader.Manager,
                 NonReportReason: "Задания сотрудников назначенной стройки, без содержимого отчёта."),
+            new("/api/work/daily-assignments/sites", Closed, Ok, Closed, Control: ControlReader.Manager,
+                NonReportReason: "Стройки в охвате назначения, без содержимого отчёта."),
+            new("/api/work/daily-assignments/sites/{site:guid}/catalog/work-types", Closed, Closed, Closed,
+                Control: ControlReader.Manager, NonReportReason: "Виды работ для задания назначенной стройки."),
             // Справочники и назначения читают свои записи. Совпадение стройки или сотрудника с
             // отчётом само по себе ничего не говорит о доступе к содержимому отчёта.
             new("/api/work/assignments", Closed, Ok, Closed, site, NonReportReason: "Назначения на стройку."),
@@ -329,6 +333,13 @@ internal sealed partial class WorkIsolationScenario
                 var employeeTasks = Assert.Single(body.GetProperty("employees").EnumerateArray());
                 Assert.Equal(employeeB, employeeTasks.GetProperty("employeeId").GetGuid());
                 Assert.Equal(assignmentB, Assert.Single(Items(employeeTasks)).GetProperty("id").GetGuid());
+                break;
+            case "/api/work/daily-assignments/sites":
+                var ids = Items(body).Select(item => item.GetProperty("id").GetGuid()).ToHashSet();
+                Assert.True(ids.SetEquals(positive ? [world.SiteB] : []));
+                break;
+            case "/api/work/daily-assignments/sites/{site:guid}/catalog/work-types":
+                Assert.Contains(Items(body), item => item.GetProperty("id").GetGuid() == world.WorkType);
                 break;
             case "/api/work/photos/limits":
                 Assert.True(body.GetProperty("count").GetInt32() > 0);

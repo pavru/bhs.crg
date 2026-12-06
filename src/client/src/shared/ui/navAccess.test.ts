@@ -17,6 +17,20 @@ function access(permissions: string[], modules: { code: string; available: boole
  * роли из токена, и такой пользователь видел раздел, который отвечает отказом.
  */
 describe('навигация по правам', () => {
+  it('два входа дневных заданий проверяют своё право и включённый модуль без нового ранга входа', () => {
+    const mine = workNav.find(item => item.to === '/my-assignments')!;
+    const office = workNav.find(item => item.to === '/work-daily-assignments')!;
+    const work = [{ code: 'work', available: true }];
+    expect(allowed(mine, access(['work.report.own'], work))).toBe(true);
+    expect(allowed(office, access(['work.report.own', 'work.sites.all'], work))).toBe(false);
+    expect(allowed(office, access(['work.assignment.edit'], work))).toBe(true);
+    expect(allowed(mine, access(['work.assignment.edit'], work))).toBe(false);
+    expect(visibleNav([mine, office], access(['work.assignment.edit', 'work.report.own'], work))).toEqual([mine, office]);
+    expect(visibleNav([mine, office], access(['work.assignment.edit', 'work.report.own'], []))).toEqual([]);
+    expect(mine.entry).toBeUndefined();
+    expect(office.entry).toBeUndefined();
+  });
+
   it('Мои отчёты видны с правом своих отчётов при открытом модуле work', () => {
     const own = workNav.find(item => item.to === '/my-reports')!;
     const work = { code: 'work', available: true };

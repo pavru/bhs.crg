@@ -4,7 +4,8 @@ namespace BHS.CRG.Modules.Work.DailyAssignments;
 
 internal sealed record DailyAssignmentRow(
     Guid? Id, Guid? ScheduleWorkId, Guid WorkTypeId, Guid? SectionId, Guid UnitId, string Name,
-    decimal? PlannedVolume, bool Excluded, string? Version, string State = "assigned", string? ScheduleWorkState = null);
+    decimal? PlannedVolume, bool Excluded, string? Version, string State = "assigned", string? ScheduleWorkState = null,
+    string? SectionName = null, string? UnitName = null);
 
 internal static class DailyAssignmentComposition
 {

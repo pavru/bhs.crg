@@ -15,14 +15,16 @@ internal sealed record DailyAssignmentEmployeeView(
 
 internal sealed record DailyAssignmentSiteView(
     Guid ConstructionId, string Name, DateOnly Date, DailyAssignmentSourceView? Source,
-    IReadOnlyList<DailyAssignmentEmployeeView> Employees, IReadOnlyList<DailyAssignmentWorkBalance>? WorkBalances);
+    IReadOnlyList<DailyAssignmentEmployeeView> Employees, IReadOnlyList<DailyAssignmentWorkBalance>? WorkBalances,
+    IReadOnlyList<ModuleSection>? Sections);
 
 internal sealed record DailyAssignmentWorkBalance(
     Guid ScheduleWorkId, string Name, Guid UnitId, decimal? Total, decimal Accepted, decimal Submitted,
-    decimal? Remaining, decimal? Available, string State, bool NeedsCrewReview);
+    decimal? Remaining, decimal? Available, string State, bool NeedsCrewReview, string? UnitName = null);
 
 public sealed class DailyAssignmentReader(
-    WorkDbContext db, IModuleContracts contracts, IModuleEmployees employees, IModulePlanItems planItems, ReportReads reports)
+    WorkDbContext db, IModuleContracts contracts, IModuleEmployees employees, IModulePlanItems planItems,
+    IModuleUnits units, ReportReads reports)
 {
     internal async Task<DailyAssignmentSiteView> ReadAsync(
         ModuleReader reader, ModuleConstruction site, DateOnly date, Guid? ownEmployeeId, CancellationToken ct)
@@ -59,10 +61,34 @@ public sealed class DailyAssignmentReader(
                 return new DailyAssignmentEmployeeView(e.Id, e.FullName, eligible.Contains(e.Id),
                     own ? items.Where(w => !w.Excluded).ToArray() : items);
             }).ToArray();
-        var relevant = works.Where(w => saved.Any(d => d.ScheduleWorkId == w.Id)
-            || w.EmployeeIds.Any(id => eligible.Contains(id) && DailyAssignmentComposition.Eligible(w, id, date)));
-        return new(site.Id, site.Name, date, own ? null : source, people,
-            own ? null : relevant.Select(w => balances[w.Id]).ToArray());
+        var relevant = own ? null : works.Where(w => saved.Any(d => d.ScheduleWorkId == w.Id)
+            || w.EmployeeIds.Any(id => eligible.Contains(id) && DailyAssignmentComposition.Eligible(w, id, date)))
+            .Select(w => balances[w.Id]).ToArray();
+        return await WithLabelsAsync(new(site.Id, site.Name, date, own ? null : source, people,
+            relevant, own ? null : site.Sections), site.Sections, ct);
+    }
+
+    private async Task<DailyAssignmentSiteView> WithLabelsAsync(
+        DailyAssignmentSiteView view, IReadOnlyList<ModuleSection> sections, CancellationToken ct)
+    {
+        var unitIds = view.Employees.SelectMany(e => e.Items.Select(r => r.UnitId))
+            .Concat(view.WorkBalances?.Select(b => b.UnitId) ?? []).Distinct().ToArray();
+        if (unitIds.Length == 0) return view;
+
+        var names = (await units.GetAsync(unitIds, ct) ?? []).ToDictionary(u => u.Id, u => u.Name);
+        var sectionNames = sections.ToDictionary(s => s.Id, s => s.Name);
+        return view with
+        {
+            Employees = view.Employees.Select(e => e with
+            {
+                Items = e.Items.Select(r => r with
+                {
+                    UnitName = names.GetValueOrDefault(r.UnitId),
+                    SectionName = r.SectionId is { } section ? sectionNames.GetValueOrDefault(section) : null,
+                }).ToArray(),
+            }).ToArray(),
+            WorkBalances = view.WorkBalances?.Select(b => b with { UnitName = names.GetValueOrDefault(b.UnitId) }).ToArray(),
+        };
     }
 
     internal async Task<(DailyAssignmentSourceView Source, IReadOnlyList<DailyAssignmentScheduleWork> Works)>

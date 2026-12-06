@@ -45,6 +45,7 @@ export const SUITE_SECONDS = {
   plan: 8,
   // Назначения (work-12) — замер на своём стенде, до первого прогона CI.
   'work-assignments': 12,
+  'work-daily-assignments': 15,
   'work-review': 12,
   // Work-32: 8 с в первом прогоне CI.
   'work-correction': 8,

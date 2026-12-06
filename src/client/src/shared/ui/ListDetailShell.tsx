@@ -32,7 +32,7 @@ const NAV_WIDE: Record<string, string> = { 'w-80': '@2xl/ld:w-80', 'w-64': '@2xl
  * с карточки, а к ней возвращает пункт `NavItem` — так устроены страницы уровня (стройка, раздел,
  * комплект), где колонка — разделы уровня, а не список записей.
  */
-export function ListDetailShell({ overlay, nav, navWidth = 'w-80', detail, view, backLabel, navHidden = false, bare = false, ...header }:
+export function ListDetailShell({ overlay, nav, navWidth = 'w-80', detail, view, backLabel, navHidden = false, bare = false, embedded = false, ...header }:
   Omit<PageHeaderProps, 'title'> & {
   /** Строкой, а не узлом: им же названа колонка навигации для диктора. Остальные слоты шапки —
    *  те же, что у `PageHeader` (значок уровня, готовность по плану в `badge` — #796, крошки). */
@@ -59,6 +59,8 @@ export function ListDetailShell({ overlay, nav, navWidth = 'w-80', detail, view,
    * заголовок и действия страница ставит в колонку. Уже 672 px шапка остаётся — в ней меню раздела телефона.
    */
   bare?: boolean;
+  /** Вложенный сплит: заголовок страницы и меню раздела уже рисует родительский экран. */
+  embedded?: boolean;
 }) {
   const own = useListDetailView(OWN_START);
   const current = view ?? own;
@@ -67,7 +69,7 @@ export function ListDetailShell({ overlay, nav, navWidth = 'w-80', detail, view,
   useCoversPrimaryFab(onDetail);
   return (
     <div className="h-full flex flex-col @container/ld">
-      {bare ? <div className="@2xl/ld:hidden"><PageHeader bar {...header} /></div> : <PageHeader bar {...header} />}
+      {!embedded && (bare ? <div className="@2xl/ld:hidden"><PageHeader bar {...header} /></div> : <PageHeader bar {...header} />)}
       {overlay ?? (
         <ViewContext.Provider value={current}>
           <div className="flex-1 min-h-0 flex">

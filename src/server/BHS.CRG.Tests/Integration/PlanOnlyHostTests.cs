@@ -54,6 +54,8 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
         foreach (var (path, module) in new[] { ("/api/quality-docs", "id"), ("/api/costs/invoices", "costs"), ("/api/work/assignments", "work"),
                      ("/api/work/reports", "work"), ("/api/work/entry/reports", "work"), ("/api/work/review/queue", "work"),
                      ("/api/work/line-details-schema", "work"), ("/api/work/daily-assignments/mine", "work"),
+                     ("/api/work/daily-assignments/sites", "work"),
+                     ($"/api/work/daily-assignments/sites/{Guid.NewGuid()}/catalog/work-types", "work"),
                      ($"/api/work/materials/hint?constructionId={Guid.NewGuid()}", "work"),
                      ("/api/work/summary?from=2026-10-01&to=2026-10-31", "work"),
                      ($"/api/work/devices/employees/{Guid.NewGuid()}/desk", "work"),
