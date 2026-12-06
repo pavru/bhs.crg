@@ -1,6 +1,7 @@
 using System.Globalization;
 using BHS.CRG.Modules.Data;
 using BHS.CRG.Modules.Work.Crew;
+using BHS.CRG.Modules.Work.DailyAssignments;
 using BHS.CRG.Modules.Work.Devices;
 using BHS.CRG.Modules.Work.Unlisted;
 using Microsoft.EntityFrameworkCore;
@@ -39,6 +40,10 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
 
     /// <summary>Назначения сотрудников на стройки (<c>work-11</c>, ТЗ WORK-21, WORK-46).</summary>
     public DbSet<Assignment> Assignments => Set<Assignment>();
+
+    internal DbSet<DailyAssignmentSource> DailyAssignmentSources => Set<DailyAssignmentSource>();
+    internal DbSet<DailyAssignmentDecision> DailyAssignmentDecisions => Set<DailyAssignmentDecision>();
+    internal DbSet<DailyAssignmentCredit> DailyAssignmentCredits => Set<DailyAssignmentCredit>();
 
     internal DbSet<DeviceInvitation> DeviceInvitations => Set<DeviceInvitation>();
     internal DbSet<DeviceSession> DeviceSessions => Set<DeviceSession>();
@@ -111,6 +116,9 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
 
     internal string VersionOf(DeviceSession session) => TrackedVersion(session, "устройства");
 
+    internal string VersionOf(DailyAssignmentSource source) => TrackedVersion(source, "источника заданий");
+    internal string VersionOf(DailyAssignmentDecision decision) => TrackedVersion(decision, "строки задания");
+
     internal string VersionOf(UnlistedReport report) => TrackedVersion(report, "непривязанного отчёта");
 
     private string TrackedVersion(object entity, string what)
@@ -150,6 +158,15 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
         await Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
     }
 
+    // Всегда после замков назначений стройки, бригады и отчёта, если операция их берёт.
+    internal Task LockDailyAssignmentsAsync(Guid constructionId, CancellationToken ct)
+    {
+        if (Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Дневные задания запираются только внутри транзакции.");
+        var key = $"work.daily-assignments:{constructionId}";
+        return Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
+    }
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
@@ -183,6 +200,7 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
         WorkReportModel.Configure(builder, RowVersion);
         ReportVersion.Configure(builder);
         CrewGroupRecord.Configure(builder);
+        DailyAssignmentModel.Configure(builder);
         DeviceModel.Configure(builder);
         UnlistedModel.Configure(builder);
     }

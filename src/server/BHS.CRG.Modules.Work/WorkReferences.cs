@@ -43,6 +43,21 @@ public static class WorkReferences
         ModuleReference.Holding("assignments", "construction_id", ReferenceTarget.Construction,
             "назначения на эту стройку"),
 
+        ModuleReference.Holding("daily_assignment_decisions", "construction_id", ReferenceTarget.Construction, "дневные задания"),
+        ModuleReference.Holding("daily_assignment_decisions", "employee_id", ReferenceTarget.Record, "дневные задания сотрудников"),
+        ModuleReference.Holding("daily_assignment_decisions", "work_type_id", ReferenceTarget.Record, "дневные задания с этим видом работ"),
+        ModuleReference.Holding("daily_assignment_decisions", "section_id", ReferenceTarget.Section, "дневные задания по этому разделу"),
+        ModuleReference.Holding("daily_assignment_decisions", "unit_id", ReferenceTarget.Record, "дневные задания в этой единице"),
+        ModuleReference.Holding("daily_assignment_sources", "construction_id", ReferenceTarget.Construction, "источники дневных заданий"),
+        ModuleReference.Remembering("daily_assignment_sources", "schedule_id", target: null, "идентификатор графика модуля Plan"),
+        ModuleReference.Remembering("daily_assignment_decisions", "schedule_work_id", target: null,
+            "идентификатор работы Plan хранится и после её снятия из графика"),
+        ModuleReference.Remembering("daily_assignment_credits", "schedule_work_id", target: null, "идентификатор зачтённой работы модуля Plan"),
+        ModuleReference.Remembering("daily_assignment_credits", "credited_by", ReferenceTarget.User, "автор зачёта объёма для истории"),
+        ModuleReference.Remembering("daily_assignment_credits", "work_type_id", ReferenceTarget.Record, "снимок вида работы для сверки с текущей строкой"),
+        ModuleReference.Remembering("daily_assignment_credits", "section_id", ReferenceTarget.Section, "снимок раздела для сверки с текущей строкой"),
+        ModuleReference.Remembering("daily_assignment_credits", "unit_id", ReferenceTarget.Record, "снимок единицы для сверки с текущей строкой"),
+
         // Отчёт монтажника и его строки (work-13). Новая ссылка на архивную запись отвергается
         // (ReportReferenceCheck, CORE-34.4), уже стоящая — остаётся.
         ModuleReference.Holding("reports", "employee_id", ReferenceTarget.Record, "отчёты монтажников"),

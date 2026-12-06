@@ -53,7 +53,7 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
 
         foreach (var (path, module) in new[] { ("/api/quality-docs", "id"), ("/api/costs/invoices", "costs"), ("/api/work/assignments", "work"),
                      ("/api/work/reports", "work"), ("/api/work/entry/reports", "work"), ("/api/work/review/queue", "work"),
-                     ("/api/work/line-details-schema", "work"),
+                     ("/api/work/line-details-schema", "work"), ("/api/work/daily-assignments/mine", "work"),
                      ($"/api/work/materials/hint?constructionId={Guid.NewGuid()}", "work"),
                      ("/api/work/summary?from=2026-10-01&to=2026-10-31", "work"),
                      ($"/api/work/devices/employees/{Guid.NewGuid()}/desk", "work"),
@@ -240,7 +240,8 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
         await ModuleOnlyChecks.DeclaredAndStoredAsync(host, PlanModule.ModuleCode,
             [PlanModule.CalendarEdit, PlanModule.EstimateCost, PlanModule.EstimateEdit, PlanModule.EstimateHint,
              PlanModule.EstimateMaterials, PlanModule.EstimateRead, PlanModule.LaborRead, PlanModule.OfferEdit, PlanModule.OfferRead,
-             PlanModule.OfferSend, PlanModule.PriceListEdit, PlanModule.ScheduleEdit, PlanModule.ScheduleRead], "id", "costs", "work");
+             PlanModule.OfferSend, PlanModule.PriceListEdit, PlanModule.ScheduleEdit, PlanModule.ScheduleRead,
+             IDailyAssignmentSchedules.OwnPermission], "id", "costs", "work");
 
     /// <summary>
     /// Права модуля либо стоят на двери, либо названы здесь как ещё не носящие ни одной (зеркало
@@ -263,6 +264,7 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
             [PlanModule.EstimateMaterials] = "право контракта: часть materials «Плановых работ» (plan-23)",
             [PlanModule.LaborRead] = "право контракта: часть labor «Плановых работ» (plan-23)",
             [PlanModule.EstimateHint] = "право контракта: часть hint «Плановых работ» (plan-23)",
+            [IDailyAssignmentSchedules.OwnPermission] = "право контракта графиков для собственных заданий (work-60)",
         });
 
     /// <summary>
@@ -294,14 +296,15 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
     [Theory]
     [InlineData(SystemRoles.Admin, true, PlanModule.CalendarEdit, PlanModule.EstimateCost, PlanModule.EstimateEdit,
         PlanModule.EstimateHint, PlanModule.EstimateMaterials, PlanModule.EstimateRead, PlanModule.LaborRead, PlanModule.OfferEdit,
-        PlanModule.OfferRead, PlanModule.OfferSend, PlanModule.PriceListEdit, PlanModule.ScheduleEdit, PlanModule.ScheduleRead)]
+        PlanModule.OfferRead, PlanModule.OfferSend, PlanModule.PriceListEdit, PlanModule.ScheduleEdit, PlanModule.ScheduleRead,
+        IDailyAssignmentSchedules.OwnPermission)]
     [InlineData("Estimator", true, PlanModule.EstimateCost, PlanModule.EstimateEdit, PlanModule.EstimateRead)]
     [InlineData("ProjectManager", true, PlanModule.EstimateRead, PlanModule.LaborRead, PlanModule.OfferEdit,
         PlanModule.OfferRead, PlanModule.OfferSend, PlanModule.PriceListEdit, PlanModule.ScheduleEdit, PlanModule.ScheduleRead)]
     [InlineData("Executive", true, PlanModule.EstimateCost, PlanModule.EstimateRead, PlanModule.OfferRead, PlanModule.ScheduleRead)]
     [InlineData(SystemRoles.IdEngineer, false)]
     [InlineData("Accountant", false)]
-    [InlineData("Installer", false, PlanModule.EstimateHint)]
+    [InlineData("Installer", false, PlanModule.EstimateHint, IDailyAssignmentSchedules.OwnPermission)]
     [InlineData("Supplier", false, PlanModule.EstimateMaterials)]
     [InlineData("WorksManager", false)]
     public async Task System_roles_get_exactly_their_plan_permissions(string role, bool opens, params string[] expected) =>
@@ -320,7 +323,8 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
     [Fact]
     public async Task Contract_rights_alone_do_not_open_the_module()
     {
-        string[] contract = ["plan.estimate.materials", "plan.labor.read", "plan.estimate.hint"];
+        string[] contract = ["plan.estimate.materials", "plan.labor.read", "plan.estimate.hint",
+            IDailyAssignmentSchedules.OwnPermission];
 
         var contractOnly = SystemRoles.All
             .Where(r => !r.AllPermissions)
