@@ -72,9 +72,10 @@ public static class ResourceMatchEndpoints
             ?? throw new ConflictException(EstimateRowReferences.NoNomenclature);
         var core = found[0];
 
-        var recalled = ResourceMatching.Recall(
-            await ResourceMatching.FindAsync(db, ResourceMatchKey.Sought(material.SourceCode, material.SourceName), ct),
-            material.SourceCode, material.SourceName);
+        var key = ResourceMatchKey.Of(material.SourceName, material.SourceUnit);
+        var recalled = key is null
+            ? null
+            : (await ResourceMatching.FindAsync(db, [key], ct)).GetValueOrDefault(key.Hash);
         var unusable = recalled is null ? null : await UnusableAsync(catalog, recalled, ct);
 
         return Results.Ok(new ResourceCandidatesDto(

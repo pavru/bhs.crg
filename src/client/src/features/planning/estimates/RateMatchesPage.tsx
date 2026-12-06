@@ -114,7 +114,9 @@ function ResourceList() {
       cell: m => (
         <div className="flex flex-col">
           <span className="text-body-medium">{m.sourceText}</span>
-          <span className="text-label-small text-on-surface-variant">{m.kind === 'code' ? 'по коду ресурса' : 'по наименованию'}</span>
+          <span className="text-label-small text-on-surface-variant">
+            {m.sourceUnit ?? (m.kind === 'code' ? 'прежнее правило по коду' : 'прежнее правило по наименованию')}
+          </span>
         </div>
       ),
     },
@@ -124,29 +126,39 @@ function ResourceList() {
         <div className="flex flex-col items-start gap-0.5">
           <span className="text-body-medium">{m.nomenclatureName ?? (m.issue === 'lost' ? 'позиция удалена' : 'позиция без названия')}</span>
           <Issue issue={m.issue} />
+          {m.legacyStatus && <StatusText tone="neutral">{legacyRuleLabels[m.legacyStatus]}</StatusText>}
         </div>
       ),
     },
     { key: 'updated', label: 'Изменено', width: 'w-36', cell: m => <Updated at={m.updatedAt} by={m.updatedBy} /> },
-    ...(editable ? [actionsColumn<ResourceMatch>(m => setPointing(m.id), m => setForgetting(m.id))] : []),
+    ...(editable ? [actionsColumn<ResourceMatch>(m => setPointing(m.id), m => setForgetting(m.id), m => m.kind === 'nameAndUnit')] : []),
   ];
 
   return (
-    <MatchListBody list={list} query={query} onQuery={setQuery} placeholder="Код или наименование ресурса"
+    <MatchListBody list={list} query={query} onQuery={setQuery} placeholder="Наименование, единица или прежний код"
       empty="Запомненных материалов нет" grid={<DataGrid columns={columns} rows={items} rowKey={m => m.id} fixed />}>
       {pointed && <PointResourceDialog item={pointed} onClose={() => setPointing(null)} />}
       <Forget kind="resource" item={items.find(i => i.id === forgetting) ?? null}
-        what={m => `материал «${(m as ResourceMatch).sourceText}»`} onClose={() => setForgetting(null)} />
+        what={m => {
+          const material = m as ResourceMatch;
+          return `материал «${[material.sourceText, material.sourceUnit].filter(Boolean).join(' · ')}»`;
+        }} onClose={() => setForgetting(null)} />
     </MatchListBody>
   );
 }
 
-function actionsColumn<T>(onPoint: (m: T) => void, onForget: (m: T) => void): DataGridColumn<T> {
+const legacyRuleLabels = {
+  migrated: 'Перенесено в правила по наименованию и единице',
+  conflict: 'Прежние привязки отличаются',
+  unresolved: 'Пара для переноса не подтверждена',
+} as const;
+
+function actionsColumn<T>(onPoint: (m: T) => void, onForget: (m: T) => void, canPoint = (_row: T) => true): DataGridColumn<T> {
   return {
     key: 'actions', label: 'Действия', width: 'w-12',
     cell: m => (
       <RowActionsMenu dense actions={[
-        { key: 'point', label: 'Перенацелить…', icon: MyLocation, onSelect: () => onPoint(m) },
+        ...(canPoint(m) ? [{ key: 'point', label: 'Перенацелить…', icon: MyLocation, onSelect: () => onPoint(m) }] : []),
         { key: 'forget', label: 'Забыть…', icon: Delete, danger: true, onSelect: () => onForget(m) },
       ]} />
     ),
@@ -201,7 +213,7 @@ function MatchListBody({ list, query, onQuery, placeholder, empty, grid, childre
  */
 function Forget({ kind, item, what, onClose }: {
   kind: MatchListKind;
-  item: { id: string; version: string } | null;
+  item: { id: string; version: string; legacyStatus?: ResourceMatch['legacyStatus'] } | null;
   what: (m: { id: string; version: string }) => string;
   onClose: () => void;
 }) {
@@ -210,7 +222,9 @@ function Forget({ kind, item, what, onClose }: {
   return (
     <ConfirmDialog open={item !== null} onOpenChange={o => { if (!o) onClose(); }}
       title="Забыть запомненное?"
-      description={item ? `Следующие импорты перестанут подставлять ${what(item)} сами. Строки, уже сопоставленные им, останутся как есть.` : undefined}
+      description={item ? (item.legacyStatus
+        ? `Из истории исчезнет ${what(item)}. Привязки в редакциях сохранятся.`
+        : `Следующие импорты перестанут подставлять ${what(item)} сами. Строки, уже сопоставленные им, останутся как есть.`) : undefined}
       confirmLabel="Забыть" confirmDanger errorTitle="Не забыто"
       onConfirm={async () => {
         if (!item) throw new Error('Этого запомненного в списке уже нет — его забыли или отбор изменился.');

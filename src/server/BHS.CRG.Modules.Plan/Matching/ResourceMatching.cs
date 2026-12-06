@@ -16,25 +16,21 @@ public sealed record ResourceToRemember(ResourceMatchKey Key, Guid NomenclatureI
 /// </summary>
 public static class ResourceMatching
 {
-    /// <summary>Запомненное по ключам — словарём по виду и отпечатку.</summary>
-    public static async Task<Dictionary<(ResourceMatchKind Kind, string Hash), ResourceMatch>> FindAsync(
+    /// <summary>Для импорта и подсказок подходят только правила пары «наименование, единица».</summary>
+    public static async Task<Dictionary<string, ResourceMatch>> FindAsync(
         PlanDbContext db, IEnumerable<ResourceMatchKey> keys, CancellationToken ct)
     {
-        var list = keys.ToList();
-        var codes = list.Where(k => k.Kind == ResourceMatchKind.Code).Select(k => k.Hash).Distinct().ToList();
-        var names = list.Where(k => k.Kind == ResourceMatchKind.Name).Select(k => k.Hash).Distinct().ToList();
-        if (codes.Count + names.Count == 0) return [];
+        var hashes = keys.Select(k => k.Hash).Distinct().ToArray();
+        if (hashes.Length == 0) return [];
 
         return await db.ResourceMatches.AsNoTracking()
-            .Where(m => (m.Kind == ResourceMatchKind.Code && codes.Contains(m.KeyHash))
-                || (m.Kind == ResourceMatchKind.Name && names.Contains(m.KeyHash)))
-            .ToDictionaryAsync(m => (m.Kind, m.KeyHash), ct);
+            .Where(m => m.Kind == ResourceMatchKind.NameAndUnit && hashes.Contains(m.KeyHash))
+            .ToDictionaryAsync(m => m.KeyHash, ct);
     }
 
-    /// <summary>Запомненное для ресурса — по старшему ключу, который знаком: код, затем наименование.</summary>
     public static ResourceMatch? Recall(
-        IReadOnlyDictionary<(ResourceMatchKind Kind, string Hash), ResourceMatch> known, string? code, string? name) =>
-        ResourceMatchKey.Sought(code, name).Select(k => known.GetValueOrDefault((k.Kind, k.Hash))).FirstOrDefault(m => m is not null);
+        IReadOnlyDictionary<string, ResourceMatch> known, string? name, string? unit) =>
+        ResourceMatchKey.Of(name, unit) is { } key ? known.GetValueOrDefault(key.Hash) : null;
 
     /// <summary>
     /// Позиция номенклатуры, на которую ставят НОВУЮ ссылку: в справочнике номенклатуры и не в архиве (ТЗ
@@ -61,11 +57,12 @@ public static class ResourceMatching
         var hashes = chosen.Select(c => c.Key.Hash).ToList();
         return Remembering<ResourceMatch>.SaveAsync(db, async token =>
         {
-            var known = await db.ResourceMatches.Where(m => hashes.Contains(m.KeyHash)).ToListAsync(token);
+            var known = await db.ResourceMatches.Where(m => m.Kind == ResourceMatchKind.NameAndUnit && hashes.Contains(m.KeyHash))
+                .ToListAsync(token);
             int remembered = 0, replaced = 0;
             foreach (var (key, nomenclatureId) in chosen)
             {
-                var match = known.FirstOrDefault(m => m.Kind == key.Kind && m.KeyHash == key.Hash);
+                var match = known.FirstOrDefault(m => m.KeyHash == key.Hash);
                 if (match is null)
                 {
                     db.ResourceMatches.Add(ResourceMatch.Create(key, nomenclatureId, user.Id, user.Name));

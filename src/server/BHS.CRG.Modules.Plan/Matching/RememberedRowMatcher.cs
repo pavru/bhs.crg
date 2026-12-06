@@ -19,7 +19,7 @@ namespace BHS.CRG.Modules.Plan.Matching;
 /// столько раз, во сколько единицы различаются. Строка остаётся несопоставленной, а пометку
 /// <c>unit-changed</c> чтение строк вычисляет само — она живёт, пока строка ждёт выбора.</para>
 ///
-/// <para><b>Ресурс.</b> Материал со знакомым кодом (или наименованием) получает позицию номенклатуры с
+/// <para><b>Ресурс.</b> Материал со знакомой парой наименования и единицы получает позицию номенклатуры с
 /// пометкой «запомнено» (<see cref="EstimateMaterialDraft.ResourceMatchId" />) — только ДЕЙСТВУЮЩУЮ: ссылки
 /// материалов редакция сверяет до записи, и одна архивная позиция отказала бы всей редакции. Материал с
 /// запомненной архивной или удалённой позицией ложится несопоставленным и ждёт выбора.</para>
@@ -38,7 +38,7 @@ public sealed class RememberedRowMatcher(PlanDbContext db, IModuleCatalog catalo
         var resources = await ResourceMatching.FindAsync(db, rows
             .SelectMany(r => r.Materials ?? [])
             .Where(m => m.NomenclatureId is null)
-            .SelectMany(m => ResourceMatchKey.Sought(m.SourceCode, m.SourceName)), ct);
+            .Select(m => ResourceMatchKey.Of(m.SourceName, m.SourceUnit)).OfType<ResourceMatchKey>(), ct);
         var live = await LiveAsync(resources.Values, ct);
         if (rates.Count == 0 && live.Count == 0) return rows;
 
@@ -58,13 +58,13 @@ public sealed class RememberedRowMatcher(PlanDbContext db, IModuleCatalog catalo
             : row;
 
     private static EstimateRowDraft Materials(
-        EstimateRowDraft row, IReadOnlyDictionary<(ResourceMatchKind, string), ResourceMatch> known, HashSet<Guid> live) =>
+        EstimateRowDraft row, IReadOnlyDictionary<string, ResourceMatch> known, HashSet<Guid> live) =>
         row.Materials is not { Count: > 0 } materials || live.Count == 0
             ? row
             : row with
             {
                 Materials = [.. materials.Select(m =>
-                    m.NomenclatureId is null && ResourceMatching.Recall(known, m.SourceCode, m.SourceName) is { } match
+                    m.NomenclatureId is null && ResourceMatching.Recall(known, m.SourceName, m.SourceUnit) is { } match
                         && live.Contains(match.NomenclatureId)
                         ? m with { NomenclatureId = match.NomenclatureId, ResourceMatchId = match.Id }
                         : m)],

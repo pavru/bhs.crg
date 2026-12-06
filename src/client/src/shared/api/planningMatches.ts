@@ -236,7 +236,11 @@ export interface MaterialGroup {
   sourceName: string;
   sourceCode: string | null;
   sourceUnit: string | null;
+  sourceCodes: string[];
+  resourceId: string;
+  canRemember: boolean;
   rows: number;
+  unmatchedRows: number;
   quantity: number;
   nomenclatureId: string | null;
   /** `unmatched` — есть ресурсы без позиции; `mixed` — позиции у ресурсов разные. */
@@ -260,10 +264,10 @@ export interface MaterialGroupMatchResult {
 export function useMatchMaterialGroup(revisionId: string) {
   const changed = useRevisionChanged();
   return useMutation({
-    mutationFn: ({ key, nomenclatureId, version, remember }: {
-      key: string; nomenclatureId: string; version: string; remember: boolean;
+    mutationFn: ({ key, nomenclatureId, version, remember, onlyUnmatched }: {
+      key: string; nomenclatureId: string; version: string; remember: boolean; onlyUnmatched: boolean;
     }) => apiClient.put<MaterialGroupMatchResult>(`/plan/revisions/${revisionId}/materials/match`,
-      { key, nomenclatureId, remember }, ifMatch(version)).then(r => r.data),
+      { key, nomenclatureId, remember, onlyUnmatched }, ifMatch(version)).then(r => r.data),
     onSettled: changed,
   });
 }
@@ -318,9 +322,10 @@ export interface RateMatch {
 export interface ResourceMatch {
   id: string;
   version: string;
-  /** `code` — узнаётся по коду ресурса, `name` — по наименованию. */
-  kind: 'code' | 'name';
+  kind: 'code' | 'name' | 'nameAndUnit';
   sourceText: string;
+  sourceUnit: string | null;
+  legacyStatus: 'migrated' | 'conflict' | 'unresolved' | null;
   nomenclatureId: string;
   nomenclatureName: string | null;
   issue: MatchIssue;

@@ -349,16 +349,17 @@ public class EstimateCarriersEndpointsTests(PlanOnlyHost host)
     private static HttpRequestMessage MaterialsMatch(Guid revision, string? version, object body) =>
         RateMatchFlow.With(HttpMethod.Put, $"/api/plan/revisions/{revision}/materials/match", version, body);
 
-    /// <summary>Ресурсы группы, как они лежат: код, наименование и единица — как у группы в ответе.</summary>
+    /// <summary>Ресурсы группы по паре из ответа редакции.</summary>
     private async Task<List<EstimateRowMaterial>> ResourcesAsync(Guid revision, JsonElement group)
     {
         string? Text(string name) => group.GetProperty(name).ValueKind == JsonValueKind.Null ? null : group.GetProperty(name).GetString();
-        var (code, name, unit) = (Text("sourceCode"), Text("sourceName"), Text("sourceUnit"));
+        var pair = EstimateMaterialIdentity.Of(Text("sourceName"), Text("sourceUnit"));
         using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<PlanDbContext>();
-        return await (from m in db.EstimateRowMaterials.AsNoTracking()
-                      join r in db.EstimateRows on m.RowId equals r.Id
-                      where r.RevisionId == revision && m.SourceCode == code && m.SourceName == name && m.SourceUnit == unit
-                      select m).ToListAsync();
+        var materials = await (from m in db.EstimateRowMaterials.AsNoTracking()
+                               join r in db.EstimateRows on m.RowId equals r.Id
+                               where r.RevisionId == revision
+                               select m).ToListAsync();
+        return materials.Where(m => EstimateMaterialIdentity.Of(m.SourceName, m.SourceUnit) == pair).ToList();
     }
 }

@@ -40,6 +40,11 @@ beforeEach(() => {
   permissions = ['plan.estimate.read', 'plan.estimate.edit'];
   vi.mocked(apiClient.get).mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
     if (url === '/plan/rate-matches') return { data: { items: [match()], total: 1 } } as never;
+    if (url === '/plan/resource-matches') return { data: { items: [{
+      id: 'legacy1', version: '4', kind: 'code', sourceText: 'ФССЦ-0090', sourceUnit: null,
+      legacyStatus: 'conflict', nomenclatureId: 'n1', nomenclatureName: 'Кабель', issue: null,
+      updatedAt: '2026-10-20T10:00:00Z', updatedBy: null,
+    }], total: 1 } } as never;
     if (url === '/work-types') return { data: WORK_TYPES } as never;
     if (url === '/plan/unit-factor')
       return { data: { factor: 1, sourceUnit: config?.params?.sourceUnit, unitId: config?.params?.unitId, unit: 'шт', reason: null } } as never;
@@ -61,6 +66,14 @@ async function rowAction(name: string) {
   fireEvent.keyDown(await screen.findByRole('button', { name: 'Действия' }), { key: 'Enter' });
   fireEvent.click(await screen.findByRole('menuitem', { name }));
 }
+
+it('показывает конфликт прежнего правила и сохраняет действующие операции списка', async () => {
+  mount();
+  fireEvent.click(screen.getByRole('tab', { name: 'Материалы' }));
+  expect(await screen.findByText('Прежние привязки отличаются')).toBeTruthy();
+  await rowAction('Забыть…');
+  expect(screen.getByText('Из истории исчезнет материал «ФССЦ-0090». Привязки в редакциях сохранятся.')).toBeTruthy();
+});
 
 describe('запомненные шифры', () => {
   it('перенацелить: 409 — причина словами сервера, окно открыто с выбором; повтор — по перечитанной версии', async () => {
