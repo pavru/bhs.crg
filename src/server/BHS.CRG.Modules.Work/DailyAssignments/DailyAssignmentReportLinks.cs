@@ -2,13 +2,37 @@ using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Access;
 using BHS.CRG.Modules.Work.Data;
+using BHS.CRG.Modules.Work.Devices;
+using BHS.CRG.Modules.Work.Endpoints;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Modules.Work.DailyAssignments;
 
 public sealed class DailyAssignmentReportLinks(
-    WorkDbContext db, DailyAssignmentReader assignments, IModuleReaders readers, IModuleEmployees employees)
+    WorkDbContext db, DailyAssignmentReader assignments, IModuleReaders readers, IModuleEmployees employees,
+    DailyAssignmentProofs proofs)
 {
+    internal IReadOnlyList<ReportLineValues> VerifyFieldAssignments(FieldDeviceAccess device, ReportHeaderValues header,
+        ReportRequest body, IReadOnlyList<ReportLineValues> lines)
+    {
+        return lines.Select((line, index) =>
+        {
+            var raw = body.Lines![index];
+            if (!raw.NamesAssignment) return line;
+            if (raw.AssignmentProof is not { } proofValue || line.Volume <= 0m
+                || (line.DailyAssignmentId is null) == (line.AssignmentScheduleWorkId is null))
+                throw DailyAssignmentProofs.Invalid();
+
+            var proof = proofs.Read(proofValue);
+            if (proof.InstanceId != device.InstanceId || proof.EmployeeId != device.EmployeeId
+                || proof.ConstructionId != header.ConstructionId || proof.Date != header.Date
+                || proof.DailyAssignmentId != line.DailyAssignmentId || proof.ScheduleWorkId != line.AssignmentScheduleWorkId
+                || proof.WorkTypeId != line.WorkTypeId || proof.SectionId != line.SectionId || proof.UnitId != line.UnitId)
+                throw DailyAssignmentProofs.Invalid();
+            return line with { VerifiedAssignment = proof };
+        }).ToArray();
+    }
+
     internal async Task<IReadOnlyList<ReportLineValues>> ResolveAsync(
         Report report, Guid site, DateOnly date, IReadOnlyList<ReportLineValues> lines, CancellationToken ct)
     {
@@ -36,7 +60,9 @@ public sealed class DailyAssignmentReportLinks(
                     throw new InvalidRequestException("Укажите строку задания или работу графика одним полем.");
                 if (!byWork.TryGetValue(workId, out row))
                 {
-                    row = await ResolveWorkAsync(report.EmployeeId, site, date, workId, ct);
+                    row = line.VerifiedAssignment is { } proof
+                        ? DailyAssignmentDecision.FromProof(proof, workId)
+                        : await ResolveWorkAsync(report.EmployeeId, site, date, workId, ct);
                     byWork.Add(workId, row);
                     db.DailyAssignmentDecisions.Add(row);
                 }
@@ -44,7 +70,9 @@ public sealed class DailyAssignmentReportLinks(
 
             var explicitLink = line.DailyAssignmentId is not null || line.AssignmentScheduleWorkId is not null;
             var valid = row is not null && Compatible(row, line)
-                && (!row.Excluded || oldId == row.Id);
+                && (!row.Excluded || oldId == row.Id || line.VerifiedAssignment is not null);
+            if (!valid && line.VerifiedAssignment is not null)
+                throw DailyAssignmentProofs.Invalid();
             if (!valid && explicitLink)
                 throw new InvalidRequestException("Работа задания недоступна или её реквизиты не совпадают со строкой отчёта.");
 

@@ -133,8 +133,11 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
             }
             try {
                 server.verifyInstance()
+                val assignments = FieldAssignmentStore(db)
+                assignments.capability(server.dailyAssignmentEntry)
+                assignments.receive(binding.credentials.deviceId, server::get)
                 try {
-                    FieldOutbox(delivery, server::get) { request ->
+                    FieldOutbox(delivery, server::get, server.dailyAssignmentEntry) { request ->
                         server.exchange(request.path, request.method, request.body, request.version)
                     }.deliver()
                     reader.receiveReports(binding.credentials.deviceId)
@@ -193,6 +196,8 @@ internal class FieldExchangeServer(
     private val originalDevice = binding.credentials.deviceId
     var officeNetworkOnly = binding.officeNetworkOnly
         private set
+    var dailyAssignmentEntry = false
+        private set
 
     suspend fun verifyInstance() {
         val (verifiedOrigin, body) = client.discover(origin)
@@ -201,6 +206,7 @@ internal class FieldExchangeServer(
             throw FieldTransportRejected("Сервер не подтвердил идентификатор экземпляра.")
         }
         officeNetworkOnly = info.officeNetworkOnly
+        dailyAssignmentEntry = info.dailyAssignmentEntry
         connection.recordOfficeNetwork(binding, officeNetworkOnly)
     }
 

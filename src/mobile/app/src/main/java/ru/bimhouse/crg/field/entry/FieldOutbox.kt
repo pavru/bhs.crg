@@ -15,6 +15,7 @@ internal const val FIELD_REPORTS = "/api/field/v1/reports"
 internal class FieldOutbox(
     private val store: FieldDeliveryStore,
     private val get: suspend (String) -> ByteArray,
+    private val assignmentEntry: Boolean = false,
     private val send: suspend (FieldOutboxRequest) -> ByteArray,
 ) {
     suspend fun deliver() {
@@ -25,7 +26,7 @@ internal class FieldOutbox(
                 if (current.refusal in explicitChoices) break
                 var inFlight = current
                 try {
-                    val rejected = current.request()?.takeIf { current.refusal == "invalid-request" }
+                    val rejected = current.request()?.takeIf { current.refusal in editableRefusals }
                     val request = if (rejected != null) {
                         val correctiveEdit = outstanding.takeWhile { it.action != ReportAction.SUBMIT }.lastOrNull()
                         if (correctiveEdit == null || correctiveEdit.sequence <= rejected.sequence) break
@@ -36,7 +37,15 @@ internal class FieldOutbox(
                         inFlightJson = fieldSyncJson.encodeToString(request), refusal = null, refusalJson = null,
                     )
                     store.save(inFlight)
+                    if (request.assignmentWrite && !assignmentEntry) {
+                        store.save(inFlight.copy(refusal = "assignment-entry-unavailable"))
+                        break
+                    }
                     val reply = fieldSyncJson.decodeFromString<JsonObject>(send(request).decodeToString())
+                    if (request.assignmentWrite && !reply.confirmsAssignments(request.body)) {
+                        store.save(inFlight.copy(refusal = "assignment-link-unconfirmed"))
+                        break
+                    }
                     outstanding = outstanding.dropWhile { it.sequence <= request.sequence }
                     val managerSubmit = !request.path.endsWith("/submit") && outstanding.firstOrNull()?.action == ReportAction.SUBMIT
                     store.acknowledge(inFlight, request, reply, managerSubmit)
@@ -56,7 +65,8 @@ internal class FieldOutbox(
                         ))
                         continue
                     }
-                    val reason = error.reason ?: "http-${error.status}"
+                    val reason = if (inFlight.request()?.assignmentWrite == true && error.status == 404 &&
+                        error.reason != "report-not-found") "assignment-entry-unavailable" else error.reason ?: "http-${error.status}"
                     store.save(inFlight.copy(refusal = reason, refusalJson = details?.toString()))
                     break
                 }
@@ -92,11 +102,6 @@ internal class FieldOutbox(
         } else store.cache(targetId)
         val version = if (needsManagerSnapshot) remote?.fieldText("version") else state.version ?: remote?.fieldText("version")
         val create = first.action == ReportAction.CREATE && state.confirmedManagerId == null && binding == null
-        val path = when {
-            create -> FIELD_REPORTS
-            submit -> "$FIELD_REPORTS/$targetId/submit"
-            else -> "$FIELD_REPORTS/$targetId"
-        }
         val lines = if (submit) emptyList() else reportLines(local, binding, remote.takeUnless { boundSourceEdit },
             store.removedPhotos(state.reportId))
         // На известной стройке запрос ждёт явно выбранных каталожных позиций.
@@ -107,6 +112,12 @@ internal class FieldOutbox(
         if (!create && version == null) {
             store.save(state.copy(refusal = "version-missing"))
             return null
+        }
+        val collection = if (lines.any { it.fieldText("assignmentProof") != null }) FIELD_ASSIGNMENT_REPORTS else FIELD_REPORTS
+        val path = when {
+            create -> collection
+            submit -> "$FIELD_REPORTS/$targetId/submit"
+            else -> "$collection/$targetId"
         }
         val body = buildJsonObject {
             val changeId = if (state.confirmedManagerId != null) UUID.randomUUID().toString() else correctiveChangeId ?: first.actionId
@@ -134,6 +145,7 @@ internal class FieldOutbox(
 
     private companion object {
         val explicitChoices = setOf("manager-report-conflict", "version-conflict", "report-key-taken")
+        val editableRefusals = setOf("invalid-request", "assignment-link-invalid")
     }
 }
 
@@ -161,6 +173,12 @@ private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonOb
             put("comment", line.comment)
             put("isCrew", line.isCrew)
             put("crewRole", line.crewRole)
+            if (line.assignmentProof != null && !accepted.confirmsAssignment(line.dailyAssignmentId, line.assignmentScheduleWorkId)) {
+                put("assignmentProof", line.assignmentProof)
+                val schedule = line.assignmentScheduleWorkId
+                if (schedule != null) put("assignmentScheduleWorkId", schedule)
+                else put("dailyAssignmentId", line.dailyAssignmentId)
+            }
             put("participants", JsonArray(line.participants.map(::JsonPrimitive)))
             put("materials", JsonArray(line.materials.mapIndexed { index, material ->
                 buildJsonObject {
@@ -190,6 +208,23 @@ private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonOb
 }
 
 private fun JsonObject?.lines(): List<JsonObject> = this?.get("lines")?.jsonArray.orEmpty().map { it.jsonObject }
+
+private val FieldOutboxRequest.assignmentWrite: Boolean
+    get() = path == FIELD_ASSIGNMENT_REPORTS || path.startsWith("$FIELD_ASSIGNMENT_REPORTS/")
+
+private fun JsonObject.confirmsAssignments(request: JsonObject): Boolean {
+    val returned = lines().associateBy { it.fieldText("id") }
+    return request.lines().filter { it.fieldText("assignmentProof") != null }.all { expected ->
+        returned[expected.fieldText("id")].confirmsAssignment(expected.fieldText("dailyAssignmentId"),
+            expected.fieldText("assignmentScheduleWorkId"))
+    }
+}
+
+private fun JsonObject?.confirmsAssignment(manual: String?, schedule: String?): Boolean {
+    val actual = this?.get("assignment") as? JsonObject ?: return false
+    return if (schedule != null) schedule == actual.fieldText("scheduleWorkId")
+    else manual != null && manual == actual.fieldText("dailyAssignmentId")
+}
 
 private fun JsonObject.needsCatalog(): Boolean = fieldText("workTypeId") == null ||
     getValue("materials").jsonArray.any { it.jsonObject.fieldText("nomenclatureId") == null }

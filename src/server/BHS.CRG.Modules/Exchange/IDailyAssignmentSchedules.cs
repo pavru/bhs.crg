@@ -13,6 +13,11 @@ public interface IDailyAssignmentSchedules
 
     Task<ContractAnswer<IReadOnlyList<DailyAssignmentScheduleWork>>> ReadAsync(
         ModuleReader reader, Guid constructionId, Guid scheduleId, bool own, CancellationToken ct = default);
+
+    /// <summary>Work передаёт сотрудника из полевого допуска и стройку из его назначения. Ответ — только работы
+    /// выбранного источника с назначением на сотрудника. Без выбора источник действует при единственном графике.</summary>
+    Task<IReadOnlyList<DailyAssignmentScheduleWork>> ReadForFieldAsync(
+        Guid constructionId, Guid? configuredScheduleId, Guid employeeId, CancellationToken ct);
 }
 
 public sealed record DailyAssignmentSchedule(Guid Id, string Name);

@@ -102,6 +102,17 @@ public sealed partial class FieldDeviceProxyTests(FieldDeviceProxyHost host) : I
 
             using var activePhone = new HttpClient { BaseAddress = uri };
             await ConnectAsync(office, activePhone, employee);
+            var profile = await activePhone.GetFromJsonAsync<JsonElement>("/api/field/info");
+            Assert.True(profile.GetProperty("dailyAssignmentEntry").GetBoolean());
+            using var assignments = await activePhone.GetAsync("/api/field/v1/daily-assignments");
+            Assert.Empty((await ReadAsync(assignments, HttpStatusCode.OK)).GetProperty("items").EnumerateArray());
+            using var invalidLink = new HttpRequestMessage(HttpMethod.Post, "/api/field/v1/assignment-reports")
+            {
+                Content = JsonContent.Create(Draft(Guid.NewGuid(), world.SiteA, "2026-10-31")),
+            };
+            invalidLink.Headers.Add("X-Field-Version-Code",
+                WorkModule.MinimumFieldSenderVersionCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await RefusedAsync(activePhone.SendAsync(invalidLink), HttpStatusCode.BadRequest, "assignment-link-invalid");
             var active = new FieldReportClient(activePhone);
             var own = Guid.NewGuid();
             using var activeWritten = await active.CreateAsync(Draft(own, world.SiteA, "2026-11-01"));
@@ -125,6 +136,7 @@ public sealed partial class FieldDeviceProxyTests(FieldDeviceProxyHost host) : I
                 var credentials = await ConnectAsync(office, phone, employee);
                 await RevokeAsync(office, credentials, cause);
                 var revoked = new FieldReportClient(phone);
+                await RefusedAsync(phone.GetAsync("/api/field/v1/daily-assignments"), HttpStatusCode.Forbidden, "device-revoked");
                 await RefusedAsync(revoked.GetAsync(own), HttpStatusCode.Forbidden, "device-revoked");
                 var days = new[] { "2026-10-30", "2026-10-31" };
                 foreach (var day in days)

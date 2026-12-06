@@ -65,7 +65,7 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
     ) {
         if (!split && editor == null) TextButton(onClick = model::showList) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
-            Text("Мои отчёты", Modifier.padding(start = 8.dp))
+            Text(if (model.assignments.fromAssignment) "Мои задания" else "Мои отчёты", Modifier.padding(start = 8.dp))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (editable && editor == null) TextButton(onClick = { keyOptions = !keyOptions }, modifier = Modifier.weight(1f)) {
@@ -74,10 +74,14 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
             DeliveryIcon(report.id in model.pendingIds)
             LifeStatus(report.status)
         }
-        EntryHeading(profile.siteName(report))
+        EntryHeading(site?.name ?: model.assignments.siteName(report.constructionId) ?: profile.siteName(report))
         if (sections.isNotEmpty()) Text(sections.joinToString(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (report.constructionId == null) Text("Объекта нет в списке", color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (editable && keyOptions && editor == null) {
+            if (local.lines.any { it.assignmentIdentity() != null }) Text(
+                "При смене даты связь с заданием прежней даты снимется, а выполненная работа останется в отчёте.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             OutlinedButton(onClick = { selectingDate = true }, enabled = !model.saving) { Text("Дата начала смены") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Shift.entries.forEach { shift ->
@@ -93,7 +97,18 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
             LineWizard(local, profile, model, editor)
         } else {
             Text("Работы", style = MaterialTheme.typography.titleMedium)
-            if (local.lines.isEmpty()) Text("Добавьте первую работу смены.")
+            val unfinished = model.assignments.drafts[report.id].orEmpty()
+            if (local.lines.isEmpty() && unfinished.isEmpty()) Text("Добавьте первую работу смены.")
+            unfinished.forEach { line ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(profile.lineName(line), style = MaterialTheme.typography.titleSmall)
+                    Text("Объём не введён", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (editable) Row {
+                        TextButton(onClick = { model.beginLine(line, assignmentDraft = true) }) { Text("Открыть строку") }
+                        TextButton(onClick = { model.discardAssignment(line) }) { Text("Убрать") }
+                    }
+                }
+            }
             local.lines.forEach { line ->
                 androidx.compose.runtime.key(line.id) {
                     SavedLine(line, site, profile, linesEditable, onEdit = { model.beginLine(line) }) {
@@ -116,6 +131,9 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
                 }
             }
             model.message?.let { EntryError(it) }
+            model.deliveries[report.id]?.refusal?.takeIf { it.startsWith("assignment-") }?.let {
+                EntryError(fieldExchangeMessage(it, model.pendingIds.size, report))
+            }
             if (editable) Button(onClick = model::submit, enabled = !model.saving, modifier = Modifier.fillMaxWidth().testTag("submit-report")) {
                 Text(if (report.status == ReportStatus.RETURNED) "Подать снова" else "Подать отчёт")
             }
@@ -195,7 +213,7 @@ private fun SavedLine(line: WorkLine, site: EntrySite?, profile: FieldSession, e
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DateChoice(date: LocalDate, onClose: () -> Unit, onSelect: (LocalDate) -> Unit) {
+internal fun DateChoice(date: LocalDate, onClose: () -> Unit, onSelect: (LocalDate) -> Unit) {
     val datePicker = rememberDatePickerState(initialSelectedDateMillis = date.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli())
     DatePickerDialog(
         onDismissRequest = onClose,

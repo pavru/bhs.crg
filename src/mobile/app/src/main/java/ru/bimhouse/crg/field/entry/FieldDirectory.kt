@@ -45,7 +45,8 @@ internal data class FieldSession(
     fun siteName(record: ReportRecord): String =
         site(record.constructionId)?.name ?: record.unlistedSiteName ?: "Стройка из сохранённого отчёта"
 
-    fun lineName(line: WorkLine): String = work(line.workTypeId)?.name ?: line.customName ?: "Сохранённая работа"
+    fun lineName(line: WorkLine): String =
+        line.assignmentName ?: work(line.workTypeId)?.name ?: line.customName ?: "Сохранённая работа"
 
     fun missing(line: WorkLine): List<String> = buildList {
         val kind = work(line.workTypeId)

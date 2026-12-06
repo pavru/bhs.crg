@@ -52,6 +52,9 @@ internal interface OfflineDao {
     @Query("SELECT * FROM reports WHERE id = :id")
     suspend fun report(id: String): ReportRecord?
 
+    @Query("SELECT * FROM reports WHERE constructionId = :site AND date = :date AND shift = :shift")
+    suspend fun reportForAssignment(site: String, date: String, shift: Shift): ReportRecord?
+
     @Query("""
         SELECT * FROM reports AS localReport
         WHERE :includeBoundSources OR NOT EXISTS (
@@ -146,13 +149,15 @@ data class ReportOwner(val instanceKey: String, val employeeId: UUID) {
         ReferenceSyncState::class, CachedReference::class, ReportFeedState::class, CachedFieldReport::class,
         FieldDeliveryState::class, FieldExchangeState::class,
         QueuedPhoto::class, FieldPhotoLimits::class,
+        CachedAssignmentSnapshot::class, FieldAssignmentSyncState::class, FieldAssignmentDraft::class,
     ],
-    version = 7,
+    version = 8,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
         AutoMigration(from = 5, to = 6),
         AutoMigration(from = 6, to = 7),
+        AutoMigration(from = 7, to = 8),
     ],
 )
 @TypeConverters(LineConverters::class)
@@ -161,6 +166,7 @@ internal abstract class OfflineDatabase : RoomDatabase() {
     abstract fun syncDao(): FieldSyncDao
     abstract fun deliveryDao(): FieldDeliveryDao
     abstract fun photoDao(): FieldPhotoDao
+    abstract fun assignmentDao(): FieldAssignmentDao
 
     companion object {
         fun open(context: Context, owner: ReportOwner): OfflineDatabase =

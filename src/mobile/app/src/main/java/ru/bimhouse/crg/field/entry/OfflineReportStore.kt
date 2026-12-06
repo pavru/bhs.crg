@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import ru.bimhouse.crg.field.parseFieldInstant
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 
@@ -17,6 +18,7 @@ data class LocalAction(val id: UUID, val deviceTime: Instant)
 
 class OfflineReportStore internal constructor(private val db: OfflineDatabase) : AutoCloseable {
     private val dao = db.dao()
+    private val assignments = db.assignmentDao()
 
     suspend fun report(id: UUID): LocalReport? = db.withTransaction {
         dao.report(id.toString())?.let { load(it) }
@@ -31,7 +33,16 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
     internal fun exchangeChanges(): Flow<Set<String>> = db.invalidationTracker.createFlow(
         "field_exchange", "field_delivery", "reference_sync", "report_feed", "report_outbox",
         "field_photo_queue", "field_photo_limits",
+        "field_assignment_sync", "field_assignment_snapshots", "field_assignment_drafts",
     )
+
+    internal suspend fun assignmentState() = assignments.state()
+
+    internal suspend fun assignmentSnapshots() = assignments.snapshots()
+
+    internal suspend fun assignmentDrafts() = assignments.drafts().groupBy({ it.reportId }, { it.line() })
+
+    internal suspend fun requestAssignments(scope: String) = FieldAssignmentStore(db).request(scope)
 
     internal suspend fun receivedDirectory(session: FieldSession, now: Instant): FieldSession =
         FieldSyncStore(db).directory(session, now)
@@ -85,10 +96,50 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
                 local[id] = record
                 replaceLines(id, received.lines)
             }
+            for (identity in received.lines.mapNotNull(WorkLine::assignmentIdentity))
+                assignments.deleteDraft(id, identity)
             val version = body.fieldText("version")
             val state = owner ?: FieldDeliveryState(id)
             if (version != null && state.version != version) db.deliveryDao().save(state.copy(version = version))
         }
+    }
+
+    internal data class AssignmentTarget(val report: LocalReport, val line: WorkLine?, val pending: Boolean = false)
+
+    internal suspend fun prepareAssignment(
+        site: FieldAssignmentSite, work: FieldAssignmentWork, companyZone: ZoneId, shift: Shift, action: LocalAction,
+    ): AssignmentTarget = db.withTransaction {
+        val saved = dao.reportForAssignment(site.constructionId, site.date, shift)?.let { load(it) }
+        val existing = saved?.lines?.firstOrNull { it.assignmentIdentity() == work.identity }
+        if (existing != null || saved?.report?.status?.keyEditable == false)
+            return@withTransaction AssignmentTarget(requireNotNull(saved), existing)
+        val pending = saved?.let { local -> assignments.drafts(local.report.id).firstOrNull { it.identity == work.identity } }
+        if (pending != null) return@withTransaction AssignmentTarget(requireNotNull(saved), pending.line(), pending = true)
+        check(work.canTransfer && work.assignmentProof != null) { "Работа из задания сейчас недоступна для переноса." }
+        val placement = ReportPlacement(companyZone, UUID.fromString(site.constructionId), ZoneId.of(site.timeZoneId))
+        val local = saved ?: create(UUID.randomUUID(), ReportInput(placement, LocalDate.parse(site.date), shift), action)
+        val line = WorkLine(
+            id = UUID.randomUUID().toString(), workTypeId = work.workTypeId, unitId = work.unitId, sectionId = work.sectionId,
+            dailyAssignmentId = work.dailyAssignmentId, assignmentScheduleWorkId = work.scheduleWorkId,
+            assignmentProof = work.assignmentProof, assignmentName = work.name,
+        )
+        assignments.saveDraft(FieldAssignmentDraft(local.report.id, work.identity, fieldSyncJson.encodeToString(line)))
+        AssignmentTarget(local, line, pending = true)
+    }
+
+    internal suspend fun saveAssignment(id: String, line: WorkLine, action: LocalAction) = db.withTransaction {
+        val report = requireNotNull(dao.report(id)) { "Отчёт не найден." }
+        check(report.status.keyEditable) { "Отчёт закрыт для переноса из задания." }
+        val unfinished = assignments.drafts(id).firstOrNull { it.line().id == line.id }
+            ?: error("Эта работа уже сохранена. Откройте её в отчёте.")
+        val current = load(report)
+        val input = current.input()
+        edit(UUID.fromString(id), report.revision, input.copy(lines = input.lines + line), action)
+        assignments.deleteDraft(id, unfinished.identity)
+    }
+
+    internal suspend fun discardAssignment(id: String, line: WorkLine) {
+        line.assignmentIdentity()?.let { assignments.deleteDraft(id, it) }
     }
 
     suspend fun suggested(placement: ReportPlacement, now: Instant): SuggestedShift {
@@ -139,6 +190,10 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
             val keyChanged = current.constructionId != constructionId ||
                 current.date != date || current.shift != input.shift
             check(!keyChanged || current.status.keyEditable) { "Стройка, дата и смена поданного отчёта зафиксированы." }
+            val dateOrSiteChanged = current.constructionId != constructionId || current.date != date
+            check(!dateOrSiteChanged || assignments.drafts(key).isEmpty()) {
+                "Сначала сохраните факт или уберите незаполненную работу из задания."
+            }
             val zone = SubmissionWindow.effectiveZone(placement.companyZone, placement.siteZone)
             val report = current.copy(
                 constructionId = constructionId,
@@ -158,16 +213,18 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
                 revision = current.revision + 1,
             )
             dao.update(report)
-            replaceLines(key, input.lines)
+            val lines = if (dateOrSiteChanged) input.lines.map(WorkLine::withoutAssignment) else input.lines
+            replaceLines(key, lines)
             if (added != null) db.photoDao().add(added)
             if (removed != null) db.photoDao().remove(removed)
-            LocalReport(report, input.lines)
+            LocalReport(report, lines)
         }
 
     suspend fun submit(id: UUID, revision: Long, action: LocalAction): LocalReport =
         change(id, action, ReportAction.SUBMIT) { key ->
             val current = requireRevision(key, revision)
             check(current.status.keyEditable) { "Отчёт уже подан." }
+            check(assignments.drafts(key).isEmpty()) { "Введите факт или уберите незаполненные работы из задания." }
             check(current.constructionId != null || !current.unlistedSiteName.isNullOrBlank()) {
                 "Укажите название стройки."
             }

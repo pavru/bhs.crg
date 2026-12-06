@@ -3,6 +3,7 @@ using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Access;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Closing;
+using BHS.CRG.Modules.Work.DailyAssignments;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Crew;
 using BHS.CRG.Modules.Work.Devices;
@@ -44,7 +45,7 @@ internal sealed class ReportVersionConflictException() : ConflictException(Repor
 public sealed class ReportDesk(
     WorkDbContext db, ReportWriter writer, ReportReads reads, ReportViews views, TimeProvider time, ReportJournal journal,
     ReportPeople people, ReportActivity activity, ReportSubmission submission, RequiredFields required, LinePhotos photos,
-    CrewInputs crew, ReportPeriods periods)
+    CrewInputs crew, ReportPeriods periods, DailyAssignmentReportLinks assignments)
 {
     public const string IdTaken =
         "Идентификатор отчёта (id) уже занят — у нового отчёта идентификатор новый, его создаёт клиент.";
@@ -95,6 +96,8 @@ public sealed class ReportDesk(
                 return await ReplayedOrTakenAsync(viewer, id, employeeId, holder, boundaries, ct);
             ReportPeriods.EnsureOpen(boundaries, header.ConstructionId, header.Date);
             await EnsureNotDeletedAsync(id, employeeId, ct);
+            if (viewer.FieldDelivery is { AssignmentWrite: true } assignmentDelivery)
+                lines = assignments.VerifyFieldAssignments(assignmentDelivery.Access, header, body, lines);
             var (seq, now) = (await db.NextReportSeqAsync(employeeId, ct), time.GetUtcNow());
             var report = await writer.CreateAsync(id, employeeId, header, lines, seq, now, ct);
             FieldPhotoDeclarations.MarkNew(viewer.FieldDelivery, report, []);
@@ -201,6 +204,11 @@ public sealed class ReportDesk(
             : new ReportHeaderValues(report.ConstructionId, report.Date, report.Shift, report.Hours, report.Note);
         var lines = binding is null ? body.LineValues() : BoundFieldEdit.Merge(report, binding, body.Lines);
         if (delivery is not null) lines = WithWebDetails(lines, report.Lines);
+        if (delivery is { AssignmentWrite: true })
+        {
+            if (!report.KeyEditable()) throw new ReportStatusException(report.Status);
+            lines = assignments.VerifyFieldAssignments(delivery.Access, header, body, lines);
+        }
 
         var executor = await people.ExecutorAsync(report.EmployeeId, ct);
         var kind = ManagerEdits(viewer, report, actor) ? ReportJournalKinds.ManagerEdited : ReportJournalKinds.Updated;

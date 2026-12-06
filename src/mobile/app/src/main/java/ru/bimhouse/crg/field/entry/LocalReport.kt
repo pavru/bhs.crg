@@ -56,7 +56,20 @@ data class WorkLine(
     val participants: List<String> = emptyList(),
     val customName: String? = null,
     @ColumnInfo(defaultValue = "'[]'") val photos: List<WorkPhotoDeclaration> = emptyList(),
-)
+    val dailyAssignmentId: String? = null,
+    val assignmentScheduleWorkId: String? = null,
+    val assignmentProof: String? = null,
+    val assignmentName: String? = null,
+) {
+    internal fun assignmentIdentity(): String? = assignmentScheduleWorkId?.let { "schedule:$it" }
+        ?: dailyAssignmentId?.let { "manual:$it" }
+
+    internal fun sameAssignmentDetails(other: WorkLine): Boolean =
+        workTypeId == other.workTypeId && unitId == other.unitId && sectionId == other.sectionId
+
+    internal fun withoutAssignment(): WorkLine = if (assignmentIdentity() == null) this else
+        copy(dailyAssignmentId = null, assignmentScheduleWorkId = null, assignmentProof = null, assignmentName = null)
+}
 
 @Serializable
 @Entity(
@@ -102,3 +115,9 @@ internal data class ReportLineRecord(
 
 @Serializable
 data class LocalReport(val report: ReportRecord, val lines: List<WorkLine>)
+
+internal fun LocalReport.input(): ReportInput {
+    val placement = ReportPlacement(ZoneId.of(report.companyZoneId), report.constructionId?.let(UUID::fromString),
+        report.siteZoneId?.let(ZoneId::of), report.unlistedSiteName)
+    return ReportInput(placement, LocalDate.parse(report.date), report.shift, report.hours, report.note, lines)
+}

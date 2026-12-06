@@ -26,6 +26,7 @@ internal static class FieldEndpoints
                 logoUrl = info.HasLogo ? "/api/field/info/logo" : null,
                 protocolVersions = new[] { 1 },
                 minimumSenderVersionCode = exchange.MinimumSenderVersionCode,
+                dailyAssignmentEntry = true,
                 instanceId = instance.InstanceId,
                 officeNetworkOnly = configuration.GetValue<bool>("Field:OfficeNetworkOnly"),
             });
