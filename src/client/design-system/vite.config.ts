@@ -78,6 +78,7 @@ export default defineConfig({
       plan26: resolve(root, 'plan26.html'),
       plan27: resolve(root, 'plan27.html'),
       plan30: resolve(root, 'plan30.html'),
+      materialWorkspace: resolve(root, 'material-workspace.html'),
       mob05: resolve(root, 'mob05.html'),
       mob06: resolve(root, 'mob06.html'),
       mob07: resolve(root, 'mob07.html'),

@@ -3,7 +3,7 @@ import { apiClient } from './client';
 import { invalidateConstructionProgress } from './progress';
 import type { NomenclatureCandidates } from './nomenclatureCandidates';
 import type { NomenclatureSearchResult } from './invoices';
-import type { EstimateRow, HiddenPart, PlanMark } from './planningEstimates';
+import type { EstimateMaterial, EstimateRow, HiddenPart, PlanMark } from './planningEstimates';
 import type { CommonDataEntry } from './types';
 import { useListDocumentTypes } from './documentTypes';
 import { directoryMissingOf, type DirectoryMissingRefusal } from './directoryMissing';
@@ -237,10 +237,14 @@ export interface MaterialGroup {
   sourceCode: string | null;
   sourceUnit: string | null;
   sourceCodes: string[];
+  justifications: string[];
   resourceId: string;
   canRemember: boolean;
   rows: number;
   unmatchedRows: number;
+  standaloneOccurrences: number;
+  embeddedOccurrences: number;
+  unmatchedOccurrences: number;
   quantity: number;
   nomenclatureId: string | null;
   /** `unmatched` — есть ресурсы без позиции; `mixed` — позиции у ресурсов разные. */
@@ -251,6 +255,55 @@ export function useRevisionMaterials(revisionId: string) {
   return useQuery({
     queryKey: ['planning', 'revisions', revisionId, 'materials'],
     queryFn: () => apiClient.get<{ items: MaterialGroup[] }>(`/plan/revisions/${revisionId}/materials`).then(r => r.data.items),
+  });
+}
+
+export type MaterialSource = 'standalone' | 'embedded';
+
+export interface MaterialTarget {
+  id: string;
+  name: string | null;
+  archived: boolean;
+  missing: boolean;
+}
+
+export interface MaterialOccurrence {
+  id: string;
+  rowId: string;
+  rowOrder: number;
+  rowName: string;
+  rowNumber: string | null;
+  section: EstimateRow['lsrSection'];
+  source: MaterialSource;
+  name: string;
+  code: string | null;
+  justification: string | null;
+  unit: string | null;
+  quantity: number;
+  target: MaterialTarget | null;
+  cost?: EstimateMaterial['cost'];
+}
+
+export interface MaterialOccurrences {
+  items: MaterialOccurrence[];
+  total: number;
+  groupTotal: number;
+  nextOffset: number | null;
+  targets: { target: MaterialTarget | null; count: number }[];
+  version: string;
+  frozen: boolean;
+  hidden?: HiddenPart[];
+}
+
+export const MATERIAL_OCCURRENCES_PAGE = 25;
+
+export function useMaterialOccurrences(revisionId: string, key: string, offset: number, source?: MaterialSource, enabled = true) {
+  return useQuery({
+    queryKey: ['planning', 'revisions', revisionId, 'material-occurrences', key, source, offset],
+    queryFn: ({ signal }) => apiClient.get<MaterialOccurrences>(`/plan/revisions/${revisionId}/materials/occurrences`, {
+      params: { key, source, offset, limit: MATERIAL_OCCURRENCES_PAGE }, signal,
+    }).then(r => r.data),
+    enabled,
   });
 }
 
@@ -268,6 +321,17 @@ export function useMatchMaterialGroup(revisionId: string) {
       key: string; nomenclatureId: string; version: string; remember: boolean; onlyUnmatched: boolean;
     }) => apiClient.put<MaterialGroupMatchResult>(`/plan/revisions/${revisionId}/materials/match`,
       { key, nomenclatureId, remember, onlyUnmatched }, ifMatch(version)).then(r => r.data),
+    onSettled: changed,
+  });
+}
+
+export function useMatchMaterialOccurrence(revisionId: string) {
+  const changed = useRevisionChanged();
+  return useMutation({
+    mutationFn: ({ id, nomenclatureId, version, remember }: {
+      id: string; nomenclatureId: string; version: string; remember: boolean;
+    }) => apiClient.put<{ row: EstimateRow; version: string; memory: MatchMemory }>(
+      `/plan/revisions/${revisionId}/resources/${id}/match`, { nomenclatureId, remember }, ifMatch(version)).then(r => r.data),
     onSettled: changed,
   });
 }
