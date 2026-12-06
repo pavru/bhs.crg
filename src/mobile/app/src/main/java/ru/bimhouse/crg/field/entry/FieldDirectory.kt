@@ -57,6 +57,12 @@ internal data class FieldSession(
         if (kind?.requiresPlace == true && line.location.isNullOrBlank()) add("Место")
         if (kind?.requiresMaterial == true && line.materials.none { it.nomenclatureId != null || !it.note.isNullOrBlank() }) add("Материалы")
     }
+
+    fun missingForReport(line: WorkLine, report: ReportRecord): List<String> = buildList {
+        addAll(missing(line))
+        if (line.sectionId == null && line.assignmentIdentity() == null && siteForReport(report)?.sections?.isNotEmpty() == true)
+            add("Раздел стройки")
+    }
 }
 
 internal fun String?.decimalOrNull() = this?.trim()?.replace(',', '.')?.toBigDecimalOrNull()

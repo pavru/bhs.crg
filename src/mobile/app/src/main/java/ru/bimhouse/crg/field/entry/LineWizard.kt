@@ -130,6 +130,9 @@ private fun LineDetails(
         EntrySelect("Вариант вида работы", line.variantId, work.variants, { onChange(line.copy(variantId = it)) }, "line-variant")
     }
     if (site != null && site.sections.isNotEmpty()) {
+        if (line.sectionId == null && line.assignmentIdentity() != null) {
+            Text("По стройке в целом", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         EntrySelect("Раздел стройки", line.sectionId, site.sections, { onChange(line.copy(sectionId = it)) }, "line-section")
     }
     if (work == null) {

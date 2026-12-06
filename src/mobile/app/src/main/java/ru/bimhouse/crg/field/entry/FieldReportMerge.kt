@@ -20,6 +20,9 @@ internal fun JsonObject.toLocalReport(
     val date = LocalDate.parse(requireNotNull(fieldText("date")))
     val shift = Shift.valueOf(requireNotNull(fieldText("shift")).uppercase())
     val constructionId = fieldText("constructionId")
+    val sameAssignmentScope = previous?.report?.let {
+        it.constructionId == constructionId && it.date == date.toString()
+    } == true
     val companyZone = fieldText("companyTimeZoneId")?.let(ZoneId::of)
         ?: previous?.report?.companyZoneId?.let(ZoneId::of) ?: profile.companyZone
     val siteZone = profile.site(constructionId)?.zone
@@ -50,7 +53,7 @@ internal fun JsonObject.toLocalReport(
         val assignment = line["assignment"] as? JsonObject
         val compatible = old?.takeIf { it.workTypeId == line.fieldText("workTypeId") &&
             it.sectionId == line.fieldText("sectionId") && it.unitId == line.fieldText("unitId") }
-        val legacy = compatible?.takeUnless { "assignment" in line }
+        val legacy = compatible?.takeIf { sameAssignmentScope && "assignment" !in line }
         WorkLine(
             id = lineId, workTypeId = line.fieldText("workTypeId"), variantId = line.fieldText("variantId"),
             volume = line.fieldText("volume"), unitId = line.fieldText("unitId"), sectionId = line.fieldText("sectionId"),

@@ -9,6 +9,8 @@ import androidx.room.Upsert
 import androidx.room.withTransaction
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import ru.bimhouse.crg.field.join.FieldHttpFailure
 import ru.bimhouse.crg.field.parseFieldInstant
 import java.io.IOException
@@ -58,6 +60,8 @@ internal data class CachedAssignmentSnapshot(@PrimaryKey val scope: String, val 
     fun snapshot(): FieldAssignmentSnapshot = fieldSyncJson.decodeFromString(body)
 }
 
+private fun String.isTodaySnapshot() = this == ASSIGNMENT_TODAY || startsWith("$ASSIGNMENT_TODAY/")
+
 @Entity(tableName = "field_assignment_sync")
 internal data class FieldAssignmentSyncState(
     @PrimaryKey val id: Int = 1,
@@ -72,7 +76,24 @@ internal data class FieldAssignmentSyncState(
     ForeignKey(entity = ReportRecord::class, parentColumns = ["id"], childColumns = ["reportId"], onDelete = ForeignKey.CASCADE),
 ])
 internal data class FieldAssignmentDraft(val reportId: String, val identity: String, val body: String) {
-    fun line(): WorkLine = fieldSyncJson.decodeFromString(body)
+    fun content(): AssignmentDraftContent {
+        val json = fieldSyncJson.parseToJsonElement(body).jsonObject
+        return if ("line" in json) fieldSyncJson.decodeFromJsonElement(json)
+        else AssignmentDraftContent(fieldSyncJson.decodeFromJsonElement(json))
+    }
+
+    companion object {
+        fun of(reportId: String, site: FieldAssignmentSite, work: FieldAssignmentWork, line: WorkLine) =
+            FieldAssignmentDraft(reportId, "${site.constructionId}/${site.date}/${work.identity}",
+                fieldSyncJson.encodeToString(AssignmentDraftContent(line, site.constructionId, site.date)))
+    }
+}
+
+@Serializable
+internal data class AssignmentDraftContent(val line: WorkLine, val constructionId: String? = null, val date: String? = null) {
+    fun belongsTo(report: ReportRecord): Boolean = forSiteDate(report.constructionId, report.date)
+
+    fun forSiteDate(site: String?, day: String): Boolean = constructionId != null && constructionId == site && date == day
 }
 
 @Dao
@@ -88,6 +109,9 @@ internal interface FieldAssignmentDao {
 
     @Query("SELECT sequence FROM field_assignment_snapshots WHERE scope = :scope")
     suspend fun sequence(scope: String): Long?
+
+    @Query("SELECT * FROM field_assignment_snapshots WHERE scope = 'today'")
+    suspend fun today(): CachedAssignmentSnapshot?
 
     @Upsert
     suspend fun saveSnapshot(snapshot: CachedAssignmentSnapshot)
@@ -121,8 +145,9 @@ internal fun assignmentDisplay(
     fun relevant(site: FieldAssignmentSite, date: String): FieldAssignmentSnapshot? {
         val zone = ZoneId.of(site.timeZoneId)
         return decoded.firstOrNull { (selected, snapshot) ->
-            selected == date || (selected == ASSIGNMENT_TODAY &&
-                parseFieldInstant(snapshot.snapshotAt).atZone(zone).toLocalDate().toString() == date)
+            selected == date || (selected.isTodaySnapshot() &&
+                (snapshot.items.firstOrNull { it.constructionId == site.constructionId }?.date
+                    ?: parseFieldInstant(snapshot.snapshotAt).atZone(zone).toLocalDate().toString()) == date)
         }?.second
     }
     val sites = knownSites.mapNotNull { site ->
@@ -135,8 +160,10 @@ internal fun assignmentDisplay(
         val date = now.atZone(ZoneId.of(site.timeZoneId)).toLocalDate().toString()
         if (relevant(site, date) != null) null else site.copy(date = date, items = emptyList())
     } else emptyList()
-    val exactInstant = exact?.snapshotAt?.let(::parseFieldInstant)
     val zones = knownSites.map { ZoneId.of(it.timeZoneId) }.ifEmpty { listOf(companyZone) }
+    val exactInstant = exact?.snapshotAt?.let(::parseFieldInstant) ?: if (scope == ASSIGNMENT_TODAY) null else
+        decoded.asSequence().filter { it.first.isTodaySnapshot() }.map { parseFieldInstant(it.second.snapshotAt) }
+            .firstOrNull { at -> zones.all { at.atZone(it).toLocalDate().toString() == scope } }
     val current = exactInstant != null && (scope != ASSIGNMENT_TODAY || zones.all {
         now.atZone(it).toLocalDate() == exactInstant.atZone(it).toLocalDate()
     })
@@ -169,8 +196,10 @@ internal class FieldAssignmentStore(private val db: OfflineDatabase) {
             val snapshot = fieldSyncJson.decodeFromString<FieldAssignmentSnapshot>(raw)
             validate(snapshot, scope)
             db.withTransaction {
-                if ((dao.sequence(scope) ?: 0) < requested.sequence)
+                if ((dao.sequence(scope) ?: 0) < requested.sequence) {
+                    if (scope == ASSIGNMENT_TODAY) keepPreviousLocalDates(snapshot)
                     dao.saveSnapshot(CachedAssignmentSnapshot(scope, requested.sequence, raw))
+                }
                 val latest = dao.state()
                 if (latest?.sequence == requested.sequence && latest.scope == scope)
                     dao.saveState(latest.copy(failure = null, blockedDeviceId = null))
@@ -184,6 +213,26 @@ internal class FieldAssignmentStore(private val db: OfflineDatabase) {
         } catch (_: java.time.DateTimeException) {
             failed(requested, null, false)
         }
+    }
+
+    private suspend fun keepPreviousLocalDates(incoming: FieldAssignmentSnapshot) {
+        val saved = dao.today() ?: return
+        val previous = saved.snapshot()
+        val before = parseFieldInstant(previous.snapshotAt)
+        val after = parseFieldInstant(incoming.snapshotAt)
+        val currentSites = (incoming.items + previous.items).distinctBy { it.constructionId }
+        val cachedSites = dao.snapshots().asSequence().flatMap { it.snapshot().items.asSequence() }
+        val zones = (currentSites.asSequence() + cachedSites).map { it.timeZoneId }.distinct().toList()
+            .ifEmpty { ZoneId.getAvailableZoneIds().toList() }
+        val changedDate = zones.any { id ->
+            val zone = ZoneId.of(id)
+            before.atZone(zone).toLocalDate() != after.atZone(zone).toLocalDate()
+        }
+        val changedSiteZone = incoming.items.any { site ->
+            previous.items.any { it.constructionId == site.constructionId && it.date != site.date }
+        }
+        if (changedDate || changedSiteZone)
+            dao.saveSnapshot(saved.copy(scope = "$ASSIGNMENT_TODAY/${saved.sequence}"))
     }
 
     private suspend fun failed(requested: FieldAssignmentSyncState, revoked: String?, unavailable: Boolean) =

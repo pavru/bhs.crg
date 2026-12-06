@@ -6,7 +6,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,6 +70,60 @@ class FieldAssignmentTransferTest {
                 cache.receive("device") { throw FieldHttpFailure(403, "device-revoked") }
                 assertEquals("device", dao.state()?.blockedDeviceId)
                 assertTrue(assignmentDisplay(dao.snapshots(), site.date, at, zone).loaded)
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
+    @Test
+    fun localMidnightPreservesOlderTodayWorkAndDoesNotRestoreWithdrawnWork() = runBlocking {
+        try {
+            val moscow = site.copy(constructionId = UUID.randomUUID().toString(), name = "Москва", timeZoneId = "Europe/Moscow")
+            val before = Instant.parse("2026-12-07T13:45:00Z")
+            val after = Instant.parse("2026-12-07T14:15:00Z")
+            withDatabase { db, _ ->
+                val cache = FieldAssignmentStore(db)
+                suspend fun receive(at: Instant, vararg groups: FieldAssignmentSite) = cache.receive("device") {
+                    fieldSyncJson.encodeToString(FieldAssignmentSnapshot(at.toString(), groups.toList())).encodeToByteArray()
+                }
+                cache.capability(true)
+                cache.request(site.date)
+                receive(before.minusSeconds(1200), site)
+                cache.request(ASSIGNMENT_TODAY)
+                receive(before, site, moscow)
+                receive(before.plusSeconds(60), moscow)
+                receive(after, moscow.copy(items = emptyList()))
+            }
+            withDatabase { db, _ ->
+                val previous = assignmentDisplay(db.assignmentDao().snapshots(), site.date, after, zone)
+                assertTrue(previous.loaded)
+                assertFalse(previous.sites.any { it.constructionId == site.constructionId })
+                // Москва пока осталась в том же дне, поэтому для неё действует новый пустой список работ.
+                assertTrue(previous.sites.single { it.constructionId == moscow.constructionId }.items.isEmpty())
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
+    @Test
+    fun previouslyLoadedTodayCanBeOpenedByDateAfterAnotherRefresh() = runBlocking {
+        try {
+            val before = Instant.parse("2026-12-07T13:45:00Z")
+            val after = Instant.parse("2026-12-07T14:15:00Z")
+            val tomorrow = site.copy(date = "2026-12-08", items = emptyList())
+            withDatabase { db, _ ->
+                val cache = FieldAssignmentStore(db)
+                cache.capability(true)
+                cache.request(ASSIGNMENT_TODAY)
+                cache.receive("device") { fieldSyncJson.encodeToString(FieldAssignmentSnapshot(before.toString(), listOf(site))).encodeToByteArray() }
+                cache.receive("device") { fieldSyncJson.encodeToString(FieldAssignmentSnapshot(after.toString(), listOf(tomorrow))).encodeToByteArray() }
+            }
+            withDatabase { db, _ ->
+                val previous = assignmentDisplay(db.assignmentDao().snapshots(), site.date, after, zone)
+                assertEquals(listOf(site), previous.sites)
+                assertEquals(listOf(tomorrow), assignmentDisplay(db.assignmentDao().snapshots(), ASSIGNMENT_TODAY, after, zone).sites)
             }
         } finally {
             context.deleteDatabase(owner.databaseName())
@@ -192,6 +249,94 @@ class FieldAssignmentTransferTest {
         }
     }
 
+    @Test
+    fun aRemoteDateChangeDetachesTheBlankRowAndAllowsRecoveringItForItsOriginalDate() = runBlocking {
+        try {
+            withDatabase { db, store ->
+                val initial = store.prepareAssignment(site, work, zone, Shift.NIGHT, action())
+                val row = requireNotNull(initial.line)
+                val id = initial.report.report.id
+                val queue = FieldDeliveryStore(db)
+                FieldOutbox(queue, { error("Нет запроса чтения.") }) { reply(id, 1) }.deliver()
+                store.reconcileReports(profile)
+                val nextDate = site.copy(date = "2026-12-08")
+                ReportFeedCache(db.syncDao()).save(fieldSyncJson.decodeFromString(reply(id, 2, date = nextDate.date).decodeToString()))
+                store.reconcileReports(profile)
+                assertEquals(nextDate.date, store.reports().single().report.date)
+                assertTrue(store.assignmentDrafts().isEmpty())
+                assertTrue(runCatching { store.saveAssignment(id, row.copy(volume = "65"), action()) }.isFailure)
+                assertTrue(queue.pending().isEmpty())
+
+                val forNextDay = store.prepareAssignment(nextDate, work, zone, Shift.NIGHT, action())
+                assertEquals(id, forNextDay.report.report.id)
+                assertTrue(forNextDay.line?.id != row.id)
+                val repaired = store.prepareAssignment(site, work, zone, Shift.NIGHT, action())
+                assertEquals(site.date, repaired.report.report.date)
+                assertEquals(row.id, repaired.line?.id)
+                assertTrue(repaired.report.report.id != id)
+                assertNull(repaired.line?.volume)
+                assertEquals(2, store.assignmentDrafts().size)
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
+    @Test
+    fun managerConflictReusesLinkedLineAndRemapsEditsAndPhotosAcrossAcknowledgement() = runBlocking {
+        try {
+            withDatabase { db, store ->
+                val local = store.prepareAssignment(site, work, zone, Shift.NIGHT, action())
+                val id = local.report.report.id
+                val manager = UUID.randomUUID().toString()
+                val serverLineId = UUID.randomUUID().toString()
+                val otherLineId = UUID.randomUUID().toString()
+                val photoId = UUID.randomUUID().toString()
+                val line = requireNotNull(local.line).copy(volume = "65", photos = listOf(WorkPhotoDeclaration(photoId, null)))
+                store.saveAssignment(id, line, action())
+                db.photoDao().add(QueuedPhoto(photoId, id, line.id))
+                val queue = FieldDeliveryStore(db)
+                FieldOutbox(queue, { error("Нет запроса чтения.") }, assignmentEntry = true) {
+                    throw FieldHttpFailure(409, "manager-report-conflict",
+                        buildJsonObject { put("existingId", manager) }.toString().encodeToByteArray())
+                }.deliver()
+                val refused = requireNotNull(queue.state(id).request())
+                queue.confirmManagerEdit(id, manager)
+                // Уже сохранённый 409 от старого алгоритма сопоставления тоже можно отработать.
+                queue.save(queue.state(id).copy(refusal = "report-conflict",
+                    inFlightJson = fieldSyncJson.encodeToString(refused.copy(path = "$FIELD_ASSIGNMENT_REPORTS/$manager", method = "PUT"))))
+                var server = managerReply(manager, 8, line.copy(id = serverLineId), otherLineId)
+                val outbox = FieldOutbox(queue, { server }, assignmentEntry = true) { request ->
+                    assertEquals("$FIELD_REPORTS/$manager", request.path)
+                    val lines = request.body.getValue("lines").jsonArray.map { it.jsonObject }
+                    assertEquals(setOf(serverLineId, otherLineId), lines.mapNotNull { it.fieldText("id") }.toSet())
+                    val sent = lines.single { it.fieldText("id") == serverLineId }
+                    assertNull(sent.fieldText("assignmentProof"))
+                    if (request.version == "8") {
+                        assertEquals("65", sent.fieldText("volume"))
+                        val localEdit = requireNotNull(store.report(UUID.fromString(id)))
+                        store.edit(UUID.fromString(id), localEdit.report.revision,
+                            localEdit.input().copy(lines = listOf(line.copy(volume = "66"))), action())
+                        server = managerReply(manager, 9, line.copy(id = serverLineId), otherLineId)
+                    } else {
+                        assertEquals("9", request.version)
+                        assertEquals("66", sent.fieldText("volume"))
+                        server = managerReply(manager, 10, line.copy(id = serverLineId), otherLineId)
+                    }
+                    server
+                }
+                outbox.deliver()
+                assertEquals(serverLineId, queue.pending().single().snapshot().lines.single().id)
+                assertEquals(serverLineId, db.photoDao().awaiting(photoId)?.lineId)
+                outbox.deliver()
+                assertTrue(queue.pending().isEmpty())
+                assertEquals(manager, queue.state(id).remoteId)
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
     private suspend fun <T> withDatabase(block: suspend (OfflineDatabase, OfflineReportStore) -> T): T {
         val db = OfflineDatabase.open(context, owner)
         try {
@@ -204,12 +349,12 @@ class FieldAssignmentTransferTest {
     private fun action() = LocalAction(UUID.randomUUID(), Instant.parse("2026-12-07T04:30:00Z"))
 
     private fun reply(id: String, seq: Int, line: WorkLine? = null, withLink: Boolean = false,
-        place: String = site.constructionId): ByteArray = buildJsonObject {
+        place: String = site.constructionId, date: String = site.date): ByteArray = buildJsonObject {
         put("id", id)
         put("version", seq.toString())
         put("seq", seq)
         put("constructionId", place)
-        put("date", site.date)
+        put("date", date)
         put("shift", if (place == site.constructionId) "night" else "day")
         put("status", "draft")
         put("lines", JsonArray(listOfNotNull(line?.let {
@@ -217,7 +362,8 @@ class FieldAssignmentTransferTest {
                 put("id", it.id)
                 put("workTypeId", it.workTypeId)
                 put("unitId", it.unitId)
-                put("volume", 65)
+                put("volume", it.volume)
+                put("photos", JsonArray(it.photos.map { photo -> buildJsonObject { put("id", photo.id) } }))
                 if (withLink) put("assignment", buildJsonObject {
                     put("dailyAssignmentId", UUID.randomUUID().toString())
                     put("scheduleWorkId", work.scheduleWorkId)
@@ -225,4 +371,15 @@ class FieldAssignmentTransferTest {
             }
         })))
     }.toString().encodeToByteArray()
+
+    private fun managerReply(id: String, seq: Int, linked: WorkLine, otherId: String): ByteArray {
+        val report = fieldSyncJson.decodeFromString<JsonObject>(reply(id, seq, linked, withLink = true).decodeToString())
+        val other = buildJsonObject {
+            put("id", otherId)
+            put("volume", 80)
+            put("workTypeId", UUID.randomUUID().toString())
+            put("unitId", work.unitId)
+        }
+        return JsonObject(report + ("lines" to JsonArray(report.getValue("lines").jsonArray + other))).toString().encodeToByteArray()
+    }
 }

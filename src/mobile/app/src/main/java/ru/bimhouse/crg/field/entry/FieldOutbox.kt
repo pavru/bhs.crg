@@ -26,12 +26,20 @@ internal class FieldOutbox(
                 if (current.refusal in explicitChoices) break
                 var inFlight = current
                 try {
-                    val rejected = current.request()?.takeIf { current.refusal in editableRefusals }
-                    val request = if (rejected != null) {
+                    val prepared = current.request()
+                    val repairManagerLink = assignmentEntry && current.confirmedManagerId != null &&
+                        prepared?.assignmentWrite == true && prepared.assignmentLineIds.isEmpty() &&
+                        current.refusal in recoverableManagerLinks
+                    val repaired = if (repairManagerLink)
+                        prepare(current, outstanding)?.takeIf { it.assignmentLineIds.isNotEmpty() } else null
+                    if (repairManagerLink && repaired == null && current.refusal == "report-conflict") break
+
+                    val rejected = prepared?.takeIf { current.refusal in editableRefusals }
+                    val request = repaired ?: if (rejected != null) {
                         val correctiveEdit = outstanding.takeWhile { it.action != ReportAction.SUBMIT }.lastOrNull()
                         if (correctiveEdit == null || correctiveEdit.sequence <= rejected.sequence) break
                         prepare(current, outstanding, correctiveEdit.actionId)
-                    } else current.request() ?: prepare(current, outstanding)
+                    } else prepared ?: prepare(current, outstanding)
                     if (request == null) break
                     inFlight = current.copy(
                         inFlightJson = fieldSyncJson.encodeToString(request), refusal = null, refusalJson = null,
@@ -102,8 +110,9 @@ internal class FieldOutbox(
         } else store.cache(targetId)
         val version = if (needsManagerSnapshot) remote?.fieldText("version") else state.version ?: remote?.fieldText("version")
         val create = first.action == ReportAction.CREATE && state.confirmedManagerId == null && binding == null
+        val assignmentLineIds = if (needsManagerSnapshot) local.assignmentLineIds(remote) else emptyMap()
         val lines = if (submit) emptyList() else reportLines(local, binding, remote.takeUnless { boundSourceEdit },
-            store.removedPhotos(state.reportId))
+            store.removedPhotos(state.reportId), assignmentLineIds)
         // На известной стройке запрос ждёт явно выбранных каталожных позиций.
         if (!boundSourceEdit && local.report.constructionId != null && lines.any { it.needsCatalog() }) {
             store.save(state.copy(refusal = "catalog-mapping-required"))
@@ -140,17 +149,19 @@ internal class FieldOutbox(
                 put("lines", JsonArray(preserved + lines))
             }
         }
-        return FieldOutboxRequest(last.sequence, if (create || submit) "POST" else "PUT", path, body, version.takeUnless { create })
+        return FieldOutboxRequest(last.sequence, if (create || submit) "POST" else "PUT", path, body,
+            version.takeUnless { create }, assignmentLineIds)
     }
 
     private companion object {
         val explicitChoices = setOf("manager-report-conflict", "version-conflict", "report-key-taken")
         val editableRefusals = setOf("invalid-request", "assignment-link-invalid")
+        val recoverableManagerLinks = setOf("report-conflict", "assignment-entry-unavailable")
     }
 }
 
 private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonObject?,
-    removed: Map<String, List<QueuedPhoto>>): List<JsonObject> {
+    removed: Map<String, List<QueuedPhoto>>, assignmentLineIds: Map<String, String>): List<JsonObject> {
     val lineIds = binding?.get("lines")?.jsonArray.orEmpty().associate {
         it.jsonObject.fieldText("sourceId") to it.jsonObject.fieldText("targetId")
     }
@@ -158,7 +169,7 @@ private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonOb
         it.jsonObject.fieldText("sourceId") to it.jsonObject.fieldText("targetId")
     }
     return local.lines.map { line ->
-        val id = lineIds[line.id] ?: line.id
+        val id = lineIds[line.id] ?: assignmentLineIds[line.id] ?: line.id
         val removedIds = removed[line.id].orEmpty().map { photoIds[it.id] ?: it.id }.toSet()
         val accepted = remote.lines().find { it.fieldText("id") == id }
         buildJsonObject {
@@ -205,6 +216,18 @@ private fun reportLines(local: LocalReport, binding: JsonObject?, remote: JsonOb
             }
         }
     }
+}
+
+private fun LocalReport.assignmentLineIds(remote: JsonObject?): Map<String, String> {
+    if (remote == null || remote.fieldText("constructionId") != report.constructionId || remote.fieldText("date") != report.date ||
+        !report.shift.name.equals(remote.fieldText("shift"), ignoreCase = true)) return emptyMap()
+    val serverLines = remote.lines()
+    return lines.mapNotNull { local ->
+        val partner = serverLines.singleOrNull { it.confirmsAssignment(local.dailyAssignmentId, local.assignmentScheduleWorkId)
+            && it.fieldText("workTypeId") == local.workTypeId && it.fieldText("sectionId") == local.sectionId
+            && it.fieldText("unitId") == local.unitId }
+        partner?.fieldText("id")?.takeUnless { it == local.id }?.let { local.id to it }
+    }.toMap()
 }
 
 private fun JsonObject?.lines(): List<JsonObject> = this?.get("lines")?.jsonArray.orEmpty().map { it.jsonObject }

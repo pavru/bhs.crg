@@ -38,3 +38,32 @@ internal class AssignmentEntryState {
     fun siteName(constructionId: String?): String? = snapshots.asSequence().flatMap { it.snapshot().items.asSequence() }
         .firstOrNull { it.constructionId == constructionId }?.name
 }
+
+internal fun EntryModel.refreshAssignments(scope: String = assignments.scope) {
+    assignments.scope = scope
+    if (assignmentsVisible) runWrite(quiet = true, scheduleExchange = true) { requestAssignments(scope) }
+}
+
+internal fun EntryModel.selectAssignment(target: AssignmentChoice) {
+    if (!assignmentsVisible) return
+    val candidate = assignments.targets(target.site, reports).singleOrNull()
+    if (candidate == null) assignments.choice = target
+    else openAssignment(target, candidate.report.shift)
+}
+
+internal fun EntryModel.openAssignment(target: AssignmentChoice, shift: Shift) {
+    val profile = session ?: return
+    if (!assignmentsVisible) return
+    assignments.choice = null
+    runWrite(scheduleExchange = true) {
+        reconcileReports(profile)
+        val opened = prepareAssignment(target.site, target.work, profile.companyZone, shift, action())
+        refresh(this)
+        showAssignment(opened)
+    }
+}
+
+internal fun EntryModel.discardAssignment(line: WorkLine) {
+    val reportId = selected ?: return
+    runWrite { discardAssignment(reportId, line) }
+}

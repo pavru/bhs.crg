@@ -85,6 +85,12 @@ internal interface OfflineDao {
     @Query("SELECT * FROM report_outbox WHERE acknowledged = 0 ORDER BY sequence")
     suspend fun pending(): List<PendingReportAction>
 
+    @Query("SELECT * FROM report_outbox WHERE reportId = :reportId AND acknowledged = 0 AND sequence > :sequence")
+    suspend fun pendingAfter(reportId: String, sequence: Long): List<PendingReportAction>
+
+    @Update
+    suspend fun updateAction(action: PendingReportAction)
+
     @Query("UPDATE report_outbox SET acknowledged = 1 WHERE reportId = :reportId AND sequence <= :sequence")
     suspend fun acknowledge(reportId: String, sequence: Long)
 
@@ -99,6 +105,9 @@ internal interface OfflineDao {
 
     @Query("DELETE FROM report_lines WHERE reportId = :id")
     suspend fun deleteLines(id: String)
+
+    @Query("UPDATE report_lines SET id = :serverId WHERE reportId = :reportId AND id = :localId")
+    suspend fun remapLine(reportId: String, localId: String, serverId: String)
 
     @Query("DELETE FROM reports WHERE id = :id")
     suspend fun deleteReport(id: String)

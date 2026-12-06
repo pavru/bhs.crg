@@ -40,7 +40,14 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
 
     internal suspend fun assignmentSnapshots() = assignments.snapshots()
 
-    internal suspend fun assignmentDrafts() = assignments.drafts().groupBy({ it.reportId }, { it.line() })
+    internal suspend fun assignmentDrafts() = db.withTransaction {
+        val editable = dao.reports(includeBoundSources = true).filter { it.status.keyEditable }.associateBy { it.id }
+        assignments.drafts().mapNotNull { draft ->
+            val report = editable[draft.reportId] ?: return@mapNotNull null
+            val content = draft.content()
+            if (content.belongsTo(report)) draft.reportId to content.line else null
+        }.groupBy({ it.first }, { it.second })
+    }
 
     internal suspend fun requestAssignments(scope: String) = FieldAssignmentStore(db).request(scope)
 
@@ -96,8 +103,10 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
                 local[id] = record
                 replaceLines(id, received.lines)
             }
-            for (identity in received.lines.mapNotNull(WorkLine::assignmentIdentity))
-                assignments.deleteDraft(id, identity)
+            val linked = received.lines.mapNotNull(WorkLine::assignmentIdentity).toSet()
+            if (linked.isNotEmpty()) for (draft in activeDrafts(record)) {
+                if (draft.content().line.assignmentIdentity() in linked) assignments.deleteDraft(id, draft.identity)
+            }
             val version = body.fieldText("version")
             val state = owner ?: FieldDeliveryState(id)
             if (version != null && state.version != version) db.deliveryDao().save(state.copy(version = version))
@@ -113,34 +122,60 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         val existing = saved?.lines?.firstOrNull { it.assignmentIdentity() == work.identity }
         if (existing != null || saved?.report?.status?.keyEditable == false)
             return@withTransaction AssignmentTarget(requireNotNull(saved), existing)
-        val pending = saved?.let { local -> assignments.drafts(local.report.id).firstOrNull { it.identity == work.identity } }
-        if (pending != null) return@withTransaction AssignmentTarget(requireNotNull(saved), pending.line(), pending = true)
-        check(work.canTransfer && work.assignmentProof != null) { "Работа из задания сейчас недоступна для переноса." }
+        val pending = saved?.let { local ->
+            activeDrafts(local.report).firstOrNull { it.content().line.assignmentIdentity() == work.identity }
+        }
+        if (pending != null) return@withTransaction AssignmentTarget(requireNotNull(saved), pending.content().line, pending = true)
+
+        val detached = assignments.drafts().firstOrNull { draft ->
+            val content = draft.content()
+            content.line.assignmentIdentity() == work.identity && content.forSiteDate(site.constructionId, site.date)
+                && dao.report(draft.reportId)?.let(content::belongsTo) != true
+        }
+        check(detached != null || (work.canTransfer && work.assignmentProof != null)) {
+            "Работа из задания сейчас недоступна для переноса."
+        }
         val placement = ReportPlacement(companyZone, UUID.fromString(site.constructionId), ZoneId.of(site.timeZoneId))
         val local = saved ?: create(UUID.randomUUID(), ReportInput(placement, LocalDate.parse(site.date), shift), action)
-        val line = WorkLine(
-            id = UUID.randomUUID().toString(), workTypeId = work.workTypeId, unitId = work.unitId, sectionId = work.sectionId,
+        // У записей до добавления контура не было даты и стройки. Их можно открыть заново по выданному заданию.
+        val legacy = if (detached == null) assignments.drafts(local.report.id).firstOrNull {
+            val content = it.content()
+            content.constructionId == null && content.line.assignmentIdentity() == work.identity
+        } else null
+        val line = detached?.content()?.line ?: WorkLine(
+            id = legacy?.content()?.line?.id ?: UUID.randomUUID().toString(),
+            workTypeId = work.workTypeId, unitId = work.unitId, sectionId = work.sectionId,
             dailyAssignmentId = work.dailyAssignmentId, assignmentScheduleWorkId = work.scheduleWorkId,
             assignmentProof = work.assignmentProof, assignmentName = work.name,
         )
-        assignments.saveDraft(FieldAssignmentDraft(local.report.id, work.identity, fieldSyncJson.encodeToString(line)))
+        (detached ?: legacy)?.let { assignments.deleteDraft(it.reportId, it.identity) }
+        assignments.saveDraft(FieldAssignmentDraft.of(local.report.id, site, work, line))
         AssignmentTarget(local, line, pending = true)
     }
 
     internal suspend fun saveAssignment(id: String, line: WorkLine, action: LocalAction) = db.withTransaction {
         val report = requireNotNull(dao.report(id)) { "Отчёт не найден." }
         check(report.status.keyEditable) { "Отчёт закрыт для переноса из задания." }
-        val unfinished = assignments.drafts(id).firstOrNull { it.line().id == line.id }
+        val unfinished = assignments.drafts(id).firstOrNull { it.content().line.id == line.id }
             ?: error("Эта работа уже сохранена. Откройте её в отчёте.")
+        check(unfinished.content().belongsTo(report)) {
+            "Стройка или дата отчёта изменилась. Откройте работу из задания за исходную дату."
+        }
         val current = load(report)
         val input = current.input()
         edit(UUID.fromString(id), report.revision, input.copy(lines = input.lines + line), action)
         assignments.deleteDraft(id, unfinished.identity)
     }
 
-    internal suspend fun discardAssignment(id: String, line: WorkLine) {
-        line.assignmentIdentity()?.let { assignments.deleteDraft(id, it) }
+    internal suspend fun discardAssignment(id: String, line: WorkLine) = db.withTransaction {
+        val report = dao.report(id) ?: return@withTransaction
+        activeDrafts(report).firstOrNull { it.content().line.id == line.id }?.let {
+            assignments.deleteDraft(id, it.identity)
+        }
     }
+
+    private suspend fun activeDrafts(report: ReportRecord) =
+        assignments.drafts(report.id).filter { it.content().belongsTo(report) }
 
     suspend fun suggested(placement: ReportPlacement, now: Instant): SuggestedShift {
         val zone = SubmissionWindow.effectiveZone(placement.companyZone, placement.siteZone)
@@ -191,7 +226,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
                 current.date != date || current.shift != input.shift
             check(!keyChanged || current.status.keyEditable) { "Стройка, дата и смена поданного отчёта зафиксированы." }
             val dateOrSiteChanged = current.constructionId != constructionId || current.date != date
-            check(!dateOrSiteChanged || assignments.drafts(key).isEmpty()) {
+            check(!dateOrSiteChanged || activeDrafts(current).isEmpty()) {
                 "Сначала сохраните факт или уберите незаполненную работу из задания."
             }
             val zone = SubmissionWindow.effectiveZone(placement.companyZone, placement.siteZone)
@@ -224,7 +259,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         change(id, action, ReportAction.SUBMIT) { key ->
             val current = requireRevision(key, revision)
             check(current.status.keyEditable) { "Отчёт уже подан." }
-            check(assignments.drafts(key).isEmpty()) { "Введите факт или уберите незаполненные работы из задания." }
+            check(activeDrafts(current).isEmpty()) { "Введите факт или уберите незаполненные работы из задания." }
             check(current.constructionId != null || !current.unlistedSiteName.isNullOrBlank()) {
                 "Укажите название стройки."
             }

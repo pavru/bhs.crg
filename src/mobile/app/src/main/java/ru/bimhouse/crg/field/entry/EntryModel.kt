@@ -309,43 +309,14 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         showReport = false
     }
 
-    fun refreshAssignments(scope: String = assignments.scope) {
-        assignments.scope = scope
-        if (!realBinding) return
-        runWrite(quiet = true, scheduleExchange = true) { requestAssignments(scope) }
-    }
-
-    fun selectAssignment(target: AssignmentChoice) {
-        if (!assignmentsVisible) return
-        val candidate = assignments.targets(target.site, reports).singleOrNull()
-        if (candidate == null) assignments.choice = target
-        else openAssignment(target, candidate.report.shift)
-    }
-
-    fun openAssignment(target: AssignmentChoice, shift: Shift) {
-        val profile = session ?: return
-        if (!assignmentsVisible) return
-        assignments.choice = null
-        runWrite(scheduleExchange = true) {
-            reconcileReports(profile)
-            val opened = prepareAssignment(target.site, target.work, profile.companyZone, shift, action())
-            refresh(this)
-            open(opened.report.report.id)
-            assignments.fromAssignment = true
-            val line = opened.line
-            if (line != null && opened.report.report.status != ReportStatus.ACCEPTED) {
-                beginLine(line, assignmentDraft = opened.pending)
-            } else if (line == null) {
-                message = "В эту смену работа из задания не добавлена. Отчёт уже подан или принят."
-            }
-        }
-    }
-
-    fun discardAssignment(line: WorkLine) {
-        val reportId = selected ?: return
-        runWrite {
-            discardAssignment(reportId, line)
-            editor = null
+    internal fun showAssignment(opened: OfflineReportStore.AssignmentTarget) {
+        open(opened.report.report.id)
+        assignments.fromAssignment = true
+        val line = opened.line
+        if (line != null && opened.report.report.status != ReportStatus.ACCEPTED) {
+            beginLine(line, assignmentDraft = opened.pending)
+        } else if (line == null) {
+            message = "В эту смену работа из задания не добавлена. Отчёт уже подан или принят."
         }
     }
     fun startReport(open: Boolean) { creating = open }
@@ -412,18 +383,12 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun lineErrors(line: WorkLine, local: LocalReport): List<String> = buildList {
-        val profile = session ?: return@buildList
-        addAll(profile.missing(line))
-        if (profile.siteForReport(local.report)?.sections?.isNotEmpty() == true && line.sectionId == null) {
-            add("Раздел стройки")
-        }
-    }
-
     fun nextLine() {
         val active = editor ?: return
         val local = current ?: return
-        val missing = lineErrors(active.line, local)
+        val edited = if (active.assignmentOrigin?.let(active.line::sameAssignmentDetails) != false) active.line
+            else active.line.withoutAssignment()
+        val missing = session?.missingForReport(edited, local.report).orEmpty()
         if (missing.isNotEmpty()) {
             editor = active.copy(errors = missing)
             return
@@ -432,8 +397,6 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             editor = active.copy(step = WorkStep.EXTRAS)
             return
         }
-        val compatible = active.assignmentOrigin?.let(active.line::sameAssignmentDetails) != false
-        val edited = if (compatible) active.line else active.line.withoutAssignment()
         val line = edited.copy(
             customName = active.line.customName?.trim(),
             materials = active.line.materials.filter { it.nomenclatureId != null || !it.note.isNullOrBlank() },
@@ -451,6 +414,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
 
     fun submit() {
         val report = current ?: return
+        val profile = session ?: return
         val enteredHours = hoursText.trim()
         if (enteredHours.reportHoursOrNull() == null) {
             message = "Укажите часы смены от 0 до 24 с точностью до сотых."
@@ -464,9 +428,9 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             beginCatalogMapping(report.report.id)
             return
         }
-        val incomplete = report.lines.firstOrNull { lineErrors(it, report).isNotEmpty() }
+        val incomplete = report.lines.firstOrNull { profile.missingForReport(it, report.report).isNotEmpty() }
         if (incomplete != null) {
-            message = "Проверьте работу «${session?.lineName(incomplete)}»: ${lineErrors(incomplete, report).joinToString()}."
+            message = "Проверьте работу «${profile.lineName(incomplete)}»: ${profile.missingForReport(incomplete, report.report).joinToString()}."
             return
         }
         runWrite(scheduleExchange = true) {
@@ -480,7 +444,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun runWrite(
+    internal fun runWrite(
         quiet: Boolean = false,
         scheduleExchange: Boolean = false,
         block: suspend OfflineReportStore.() -> Unit,
@@ -559,7 +523,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         return if (old == next) current else editWithPhotos(uuid, record.revision, next, action(), addedPhoto, removedPhoto)
     }
 
-    private suspend fun refresh(currentStore: OfflineReportStore) {
+    internal suspend fun refresh(currentStore: OfflineReportStore) {
         val previous = current?.report?.hours
         reports = currentStore.reports()
         hoursText = refreshedHours(hoursText, previous, current?.report?.hours)
@@ -569,7 +533,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         assignments.refresh(currentStore)
     }
 
-    private fun action() = LocalAction(UUID.randomUUID(), Instant.now())
+    internal fun action() = LocalAction(UUID.randomUUID(), Instant.now())
 
     override fun onCleared() {
         exchangeObserver?.cancel()

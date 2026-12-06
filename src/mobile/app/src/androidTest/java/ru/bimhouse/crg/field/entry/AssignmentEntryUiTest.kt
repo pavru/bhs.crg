@@ -12,6 +12,10 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import ru.bimhouse.crg.field.join.FieldBinding
@@ -55,6 +59,17 @@ class AssignmentEntryUiTest {
                 val store = OfflineReportStore(db)
                 for (shift in Shift.entries) store.create(UUID.randomUUID(), ReportInput(ReportPlacement(zone, id, zone), date, shift),
                     LocalAction(UUID.randomUUID(), now))
+                val refs = FieldSyncStore(db)
+                refs.applyReferencePage(ReferenceScope("sites", date).key, null, FieldReferencePage(listOf(buildJsonObject {
+                    put("id", id.toString())
+                    put("name", site.name)
+                    put("timeZoneId", zone.id)
+                }), "ready", replace = true, more = false, cursor = "sites-fixture"))
+                refs.applyReferencePage(ReferenceScope("sections", date).key, null, FieldReferencePage(listOf(buildJsonObject {
+                    put("id", UUID.randomUUID().toString())
+                    put("constructionId", id.toString())
+                    put("name", "Корпус")
+                }), "ready", replace = true, more = false, cursor = "sections-fixture"))
                 db.assignmentDao().saveState(FieldAssignmentSyncState(scope = ASSIGNMENT_TODAY, capable = true, sequence = 1))
                 db.assignmentDao().saveSnapshot(CachedAssignmentSnapshot(ASSIGNMENT_TODAY, 1,
                     fieldSyncJson.encodeToString(FieldAssignmentSnapshot(now.toString(), listOf(site)))))
@@ -67,10 +82,16 @@ class AssignmentEntryUiTest {
                 see("Выберите смену")
                 compose.onNodeWithText("Дневная смена", substring = true).performClick()
                 compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("line-volume")).fetchSemanticsNodes().isNotEmpty() }
+                see("По стройке в целом")
                 compose.onNodeWithTag("line-volume").performTextInput("65")
                 compose.onNodeWithTag("line-next").performScrollTo().performClick()
                 compose.onNodeWithTag("line-save").performScrollTo().performClick()
                 see("65")
+                write { db ->
+                    val saved = OfflineReportStore(db).reports().single { it.report.shift == Shift.DAY }.lines.single()
+                    assertEquals(row.dailyAssignmentId, saved.dailyAssignmentId)
+                    assertNull(saved.sectionId)
+                }
                 compose.onNodeWithText("Мои задания").performScrollTo().performClick()
                 see("Открыть строку")
                 write { db ->
