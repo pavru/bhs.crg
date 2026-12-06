@@ -268,7 +268,7 @@ export const liveMockups = [
       { path: 'c', title: 'В · Ветки с карточкой вида' },
     ],
     aliases: [],
-    reference: 'openspec/changes/plan-estimate-mapping-01-work-groups/design.md · Макеты',
+    reference: 'openspec/changes/archive/2026-12-07-plan-estimate-mapping-01-work-groups/design.md · Макеты',
   },
   {
     id: 'mob-05-unlisted-site',

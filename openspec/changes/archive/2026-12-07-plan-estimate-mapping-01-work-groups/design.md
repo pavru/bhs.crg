@@ -2,7 +2,7 @@
 
 ## Context
 
-[Справочник ядра](../../../src/server/BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs#L48) выдаёт карточки по тексту и назначению. Группы номенклатуры описаны в [ONEC, D6](../onec-00-epic/design.md#d6-дерево-источника-и-локальные-группы-core-9-core-341-core-344) как самостоятельная работа ядра. См. [зонтик разноски](../plan-estimate-mapping-00-epic/design.md).
+[Справочник ядра](../../../../src/server/BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs#L50) выдаёт карточки по тексту и назначению. Группы номенклатуры описаны в [ONEC, D6](../../onec-00-epic/design.md#d6-дерево-источника-и-локальные-группы-core-9-core-341-core-344) как самостоятельная работа ядра. См. [зонтик разноски](../../plan-estimate-mapping-00-epic/design.md).
 
 ## Goals / Non-Goals
 
