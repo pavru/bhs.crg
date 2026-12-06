@@ -158,6 +158,15 @@ public sealed class WorkDbContext(DbContextOptions<WorkDbContext> options) : Mod
         await Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
     }
 
+    // Всегда после замков назначений стройки, бригады и отчёта, если операция их берёт.
+    internal Task LockDailyAssignmentsAsync(Guid constructionId, CancellationToken ct)
+    {
+        if (Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Дневные задания запираются только внутри транзакции.");
+        var key = $"work.daily-assignments:{constructionId}";
+        return Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
+    }
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);

@@ -17,8 +17,7 @@ public sealed class DailyAssignmentReportLinks(
             && stored.GetValueOrDefault(l.Id) is null))
             return lines;
 
-        if (lines.Any(l => l.AssignmentScheduleWorkId is not null))
-            await db.LockSiteAsync(site, ct);
+        await db.LockDailyAssignmentsAsync(site, ct);
 
         var rows = await db.DailyAssignmentDecisions.Where(d => d.ConstructionId == site
             && d.Date == date && d.EmployeeId == report.EmployeeId).ToListAsync(ct);

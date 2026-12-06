@@ -52,9 +52,8 @@ public sealed class DailyAssignmentReader(
                 var decisions = byEmployee[e.Id].Select(d =>
                 {
                     var state = d.Excluded ? "excluded" : facts.ByAssignment.GetValueOrDefault(d.Id).State(d.PlannedVolume);
-                    if (state == "assigned" && d.ScheduleWorkId is { } id && balances.TryGetValue(id, out var balance))
-                        state = balance.State;
-                    return View(d) with { State = state };
+                    var scheduleWorkState = d.ScheduleWorkId is { } id ? balances.GetValueOrDefault(id)?.State : null;
+                    return View(d) with { State = state, ScheduleWorkState = scheduleWorkState };
                 }).ToArray();
                 var items = DailyAssignmentComposition.Compose(e.Id, date, eligible.Contains(e.Id), live, decisions);
                 return new DailyAssignmentEmployeeView(e.Id, e.FullName, eligible.Contains(e.Id),

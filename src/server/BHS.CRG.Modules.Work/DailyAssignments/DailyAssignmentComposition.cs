@@ -4,7 +4,7 @@ namespace BHS.CRG.Modules.Work.DailyAssignments;
 
 internal sealed record DailyAssignmentRow(
     Guid? Id, Guid? ScheduleWorkId, Guid WorkTypeId, Guid? SectionId, Guid UnitId, string Name,
-    decimal? PlannedVolume, bool Excluded, string? Version, string State = "assigned");
+    decimal? PlannedVolume, bool Excluded, string? Version, string State = "assigned", string? ScheduleWorkState = null);
 
 internal static class DailyAssignmentComposition
 {
@@ -18,7 +18,7 @@ internal static class DailyAssignmentComposition
         var alreadyDecided = decisions.Select(d => d.ScheduleWorkId).OfType<Guid>().ToHashSet();
         var candidates = scheduled.Where(w => !alreadyDecided.Contains(w.Id) && Eligible(w, employee, date));
         return decisions.Concat(candidates.Select(w => new DailyAssignmentRow(
-                null, w.Id, w.WorkTypeId, w.SectionId, w.UnitId, w.Name, null, false, "0")))
+                null, w.Id, w.WorkTypeId, w.SectionId, w.UnitId, w.Name, null, false, "0", ScheduleWorkState: "assigned")))
             .OrderBy(w => w.Name, StringComparer.CurrentCulture).ThenBy(w => w.ScheduleWorkId ?? w.Id)
             .ToArray();
     }

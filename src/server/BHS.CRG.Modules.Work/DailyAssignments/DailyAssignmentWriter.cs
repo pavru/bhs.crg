@@ -4,6 +4,7 @@ using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Access;
 using BHS.CRG.Modules.Work.Data;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace BHS.CRG.Modules.Work.DailyAssignments;
 
@@ -44,10 +45,6 @@ internal sealed class DailyAssignmentWriter(
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var construction = await LockSiteAsync(site, ct);
         var saved = await db.DailyAssignmentDecisions.SingleOrDefaultAsync(d => d.Id == rowId, ct);
-        if (saved is not null && seen == "0" && saved.ScheduleWorkId is null && saved.ConstructionId == site
-            && saved.EmployeeId == employee && saved.Date == date && saved.WorkTypeId == body.WorkTypeId
-            && saved.SectionId == body.SectionId && saved.PlannedVolume == body.PlannedVolume && !saved.Excluded)
-            return reader.View(saved);
         EnsureVersion(seen, saved is null ? "0" : db.VersionOf(saved));
         if (saved is not null)
             throw Changed();
@@ -64,7 +61,12 @@ internal sealed class DailyAssignmentWriter(
         var row = DailyAssignmentDecision.Manual(employee, site, date, kind.Id, body.SectionId, unit, kind.DisplayName, rowId);
         row.Update(body.PlannedVolume, false);
         db.DailyAssignmentDecisions.Add(row);
-        await db.SaveChangesAsync(ct);
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateException e) when (e.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_daily_assignment_decisions" })
+        {
+            throw Changed();
+        }
         await tx.CommitAsync(ct);
         return reader.View(row);
     }
@@ -110,6 +112,7 @@ internal sealed class DailyAssignmentWriter(
     private async Task<ModuleConstruction> LockSiteAsync(Guid site, CancellationToken ct)
     {
         await db.LockSiteAsync(site, ct);
+        await db.LockDailyAssignmentsAsync(site, ct);
         await gate.EnsureAsync(site, ct);
         return (await constructions.ListAsync(ct)).SingleOrDefault(s => s.Id == site)
             ?? throw new NotFoundException("Стройка не найдена.");

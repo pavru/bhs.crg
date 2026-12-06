@@ -37,8 +37,8 @@ public sealed class DailyAssignmentEndpointTests(AssignmentHost host)
         Assert.Equal(HttpStatusCode.BadRequest, (await PutAsync(office, path, null, body)).StatusCode);
 
         var responses = await Task.WhenAll(PutAsync(office, path, "0", body), PutAsync(office, path, "0", body));
-        Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
-        var saved = await JsonAsync(responses[0]);
+        var saved = await JsonAsync(Assert.Single(responses, response => response.StatusCode == HttpStatusCode.OK));
+        Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Conflict);
         var version = saved.GetProperty("version").GetString();
         Assert.Equal(row, saved.GetProperty("id").GetGuid());
         Assert.Equal(HttpStatusCode.Conflict, (await PutAsync(office, path, "0", body with { plannedVolume = 90m })).StatusCode);
