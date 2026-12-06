@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace BHS.CRG.Modules.Plan;
 
@@ -339,9 +340,11 @@ public sealed class PlanModule : IAppModule
     }
 
     /// <summary>
-    /// Инициализировать нечего: справочников у каркаса нет, а системные роли («Сметчик», «Менеджер
-    /// проекта») заводит ядро (<c>SystemRoles</c>) — их составы названы там целиком, включая права этого
-    /// модуля, и наполняются ими, как только права объявлены здесь.
+    /// Восстановить однозначные правила материалов после применения схемы, пока модуль не принимает запросы.
     /// </summary>
-    public Task InitializeAsync(IServiceProvider services, CancellationToken ct) => Task.CompletedTask;
+    public Task InitializeAsync(IServiceProvider services, CancellationToken ct) =>
+        LegacyResourceMatches.RecoverAsync(
+            services.GetRequiredService<PlanDbContext>(),
+            services.GetRequiredService<IModuleCatalog>(),
+            services.GetRequiredService<ILogger<PlanModule>>(), ct);
 }

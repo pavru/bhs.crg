@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using BHS.CRG.Modules;
 using Microsoft.EntityFrameworkCore;
 
@@ -13,15 +14,17 @@ public enum ResourceMatchKind
 
     /// <summary>По наименованию ресурса — когда кода в файле нет.</summary>
     Name,
+
+    /// <summary>По паре наименования и единицы ЛСР.</summary>
+    NameAndUnit,
 }
 
 /// <summary>
-/// Запомненное сопоставление «код ресурса или его наименование → позиция номенклатуры» (change
+/// Запомненное сопоставление «наименование и единица материала ЛСР → позиция номенклатуры» (change
 /// <c>plan-08-matching</c>, ТЗ PLAN-9.1, CORE-9, D8 зонтика): выбор сметчика подставляется в материал
 /// следующей редакции сам, с пометкой «запомнено». По образцу <c>SupplierMatch</c> модуля <c>costs</c>.
 ///
-/// <para><b>Ключ без поставщика и без сметы</b>: код ресурса — слово сборника, а не отдельного расчёта.
-/// Неверное запомненное перенацеливают в списке.</para>
+/// <para>Прежние правила по коду и имени хранятся для истории.</para>
 ///
 /// <para>Коэффициента нет, как у <c>SupplierMatch</c>: запомненное отвечает на один вопрос — «какая это
 /// позиция», а количество материала остаётся в единице файла.</para>
@@ -46,6 +49,10 @@ public sealed class ResourceMatch
     /// если правило приведения изменится.</summary>
     public string SourceText { get; private set; } = null!;
 
+    public string? SourceUnit { get; private set; }
+
+    public LegacyResourceMatchStatus? LegacyStatus { get; private set; }
+
     /// <summary>Позиция номенклатуры ядра — без внешнего ключа (ТЗ CORE-34.1).</summary>
     public Guid NomenclatureId { get; private set; }
 
@@ -66,6 +73,7 @@ public sealed class ResourceMatch
             Id = Guid.CreateVersion7(),
             Kind = key.Kind,
             KeyHash = key.Hash,
+            SourceUnit = key.Unit,
             CreatedAt = DateTimeOffset.UtcNow,
         };
         match.Point(key.Source, nomenclatureId, by, byName);
@@ -83,6 +91,8 @@ public sealed class ResourceMatch
         UpdatedAt = DateTimeOffset.UtcNow;
     }
 
+    internal void RecordMigration(LegacyResourceMatchStatus status) => LegacyStatus = status;
+
     internal static void Map(ModelBuilder builder)
     {
         var match = builder.Entity<ResourceMatch>();
@@ -92,6 +102,8 @@ public sealed class ResourceMatch
         match.Property(m => m.Kind).HasColumnName("kind").HasConversion<string>().HasMaxLength(16);
         match.Property(m => m.KeyHash).HasColumnName("key_hash").HasMaxLength(KeyHashLength).IsFixedLength();
         match.Property(m => m.SourceText).HasColumnName("source_text");
+        match.Property(m => m.SourceUnit).HasColumnName("source_unit").HasMaxLength(EstimateRowMaterial.SourceUnitLength);
+        match.Property(m => m.LegacyStatus).HasColumnName("legacy_status").HasConversion<string>().HasMaxLength(16);
         match.Property(m => m.NomenclatureId).HasColumnName("nomenclature_id");
         match.Property(m => m.CreatedAt).HasColumnName("created_at");
         match.Property(m => m.UpdatedAt).HasColumnName("updated_at");
@@ -110,37 +122,38 @@ public sealed class ResourceMatch
     }
 }
 
-/// <summary>Ключ ресурса: по чему его узнавать и как это записано в файле.</summary>
-/// <param name="Source">Текст как в файле, без краевых пробелов.</param>
-/// <param name="Hash">Отпечаток приведённого текста.</param>
-public sealed record ResourceMatchKey(ResourceMatchKind Kind, string Source, string Hash)
+public enum LegacyResourceMatchStatus
 {
-    /// <summary>
-    /// Ключ, по которому ресурс ЗАПОМИНАЮТ: код, если он есть, иначе наименование; <c>null</c> — узнавать не по
-    /// чему. Ровно один ключ, а не оба: у ресурса было бы два запомненных, и правка одного оставляла бы второе
-    /// подставлять прежнее.
-    /// </summary>
-    public static ResourceMatchKey? Of(string? code, string? name) =>
-        Of(ResourceMatchKind.Code, code) ?? Of(ResourceMatchKind.Name, name);
+    Migrated,
+    Conflict,
+    Unresolved,
+}
 
-    /// <summary>
-    /// Ключи, по которым ресурс ИЩУТ, — в порядке старшинства. Ресурс с кодом ищется и по наименованию:
-    /// запомненное по ресурсу без кода (материал, вписанный сметчиком руками) иначе не нашло бы тот же
-    /// материал с кодом.
-    /// </summary>
-    public static IEnumerable<ResourceMatchKey> Sought(string? code, string? name)
+/// <summary>Идентичность материала ЛСР, общая для групп редакции и запомненных сопоставлений.</summary>
+public sealed record EstimateMaterialIdentity(string Name, string Unit)
+{
+    public bool IsComplete => Name.Length > 0 && Unit.Length > 0;
+
+    public static EstimateMaterialIdentity Of(string? name, string? unit) =>
+        new(MatchKeyText.Normalize(name ?? ""), MatchKeyText.Normalize(StoredUnit(unit) ?? ""));
+
+    public static string? StoredUnit(string? unit) => PlanText.Clip(unit, EstimateRowMaterial.SourceUnitLength);
+
+    public string Hash => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { Name, Unit })));
+}
+
+/// <summary>Ключ правила и исходные тексты, которые видит пользователь.</summary>
+public sealed record ResourceMatchKey(ResourceMatchKind Kind, string Source, string Hash, string? Unit = null)
+{
+    public static ResourceMatchKey? Of(string? name, string? unit)
     {
-        if (Of(ResourceMatchKind.Code, code) is { } byCode) yield return byCode;
-        if (Of(ResourceMatchKind.Name, name) is { } byName) yield return byName;
+        var identity = EstimateMaterialIdentity.Of(name, unit);
+        return identity.IsComplete ? new(ResourceMatchKind.NameAndUnit, name!.Trim(),
+            identity.Hash, EstimateMaterialIdentity.StoredUnit(unit)!.Trim()) : null;
     }
 
-    /// <summary>
-    /// Ключ одного вида. Приведение — общее с соответствиями поставщиков (<see cref="MatchKeyText" />): регистр,
-    /// «ё» и пробелы, и только. Код берётся в той длине, в какой его хранит материал
-    /// (<see cref="EstimateRowMaterial.SourceCodeLength" />): иначе выбор, запомненный по сохранённому материалу, не
-    /// узнал бы тот же длинный код в следующем файле.
-    /// </summary>
-    public static ResourceMatchKey? Of(ResourceMatchKind kind, string? text)
+    /// <summary>Старый ключ для проверки происхождения сохранённой привязки при переносе.</summary>
+    public static ResourceMatchKey? Legacy(ResourceMatchKind kind, string? text)
     {
         if (kind == ResourceMatchKind.Code) text = PlanText.Clip(text, EstimateRowMaterial.SourceCodeLength);
         if (string.IsNullOrWhiteSpace(text)) return null;

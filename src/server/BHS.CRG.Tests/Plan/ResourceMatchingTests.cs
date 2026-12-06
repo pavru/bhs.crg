@@ -11,29 +11,29 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Plan;
 
-/// <summary>Ключ запомненного ресурса: код старше наименования, приведение осторожное (задача 2.1).</summary>
+/// <summary>Материал ЛСР узнаётся по наименованию и единице с сохранением масштаба.</summary>
 public class ResourceMatchKeyTests
 {
     [Fact]
-    public void Код_старше_наименования_а_ищут_по_обоим()
+    public void Память_требует_полную_пару_и_различает_масштаб_единицы()
     {
-        var key = ResourceMatchKey.Of(" 21.1.08.03-0582 ", "Кабель ВВГнг-LS 3х2,5")!;
-        Assert.Equal(ResourceMatchKind.Code, key.Kind);
-        Assert.Equal("21.1.08.03-0582", key.Source);
-        Assert.Equal(ResourceMatchKind.Name, ResourceMatchKey.Of("  ", "Кабель")!.Kind);
-        Assert.Null(ResourceMatchKey.Of(null, " "));
-        Assert.Equal([ResourceMatchKind.Code, ResourceMatchKind.Name],
-            ResourceMatchKey.Sought("21.1.08.03-0582", "Кабель").Select(k => k.Kind));
+        var key = ResourceMatchKey.Of(" Кабель ВВГнг-LS 3х2,5 ", " шт ")!;
+        Assert.Equal(ResourceMatchKind.NameAndUnit, key.Kind);
+        Assert.Equal("Кабель ВВГнг-LS 3х2,5", key.Source);
+        Assert.Equal("шт", key.Unit);
+        Assert.Null(ResourceMatchKey.Of(null, "шт"));
+        Assert.Null(ResourceMatchKey.Of(key.Source, " "));
+        Assert.NotEqual(key.Hash, ResourceMatchKey.Of(key.Source, "1000 шт")!.Hash);
     }
 
     /// <summary>Регистр, «ё» и пробелы — не различие; «х» и «x», «,» и «.» — различие нарочно.</summary>
     [Fact]
     public void Приведение_только_регистр_ё_и_пробелы()
     {
-        var plain = ResourceMatchKey.Of(ResourceMatchKind.Name, "Кабель ВВГнг 3х2,5")!.Hash;
-        Assert.Equal(plain, ResourceMatchKey.Of(ResourceMatchKind.Name, "  кабель   ввгнг 3Х2,5 ")!.Hash);
-        Assert.NotEqual(plain, ResourceMatchKey.Of(ResourceMatchKind.Name, "Кабель ВВГнг 3x2.5")!.Hash);
-        Assert.Equal(ResourceMatchKey.Of(ResourceMatchKind.Name, "Ёрш")!.Hash, ResourceMatchKey.Of(ResourceMatchKind.Name, "ерш")!.Hash);
+        var plain = ResourceMatchKey.Of("Кабель ВВГнг 3х2,5", "м")!.Hash;
+        Assert.Equal(plain, ResourceMatchKey.Of("  кабель   ввгнг 3Х2,5 ", " М ")!.Hash);
+        Assert.NotEqual(plain, ResourceMatchKey.Of("Кабель ВВГнг 3x2.5", "м")!.Hash);
+        Assert.Equal(ResourceMatchKey.Of("Ёрш", "шт")!.Hash, ResourceMatchKey.Of("ерш", "шт")!.Hash);
     }
 }
 
@@ -54,14 +54,14 @@ public class ResourceMatchingTests(PlanOnlyHost host)
         using (var scope = host.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<PlanDbContext>();
-            db.ResourceMatches.Add(ResourceMatch.Create(ResourceMatchKey.Of(code, null)!, c.Nomenclature, null, null));
+            db.ResourceMatches.Add(ResourceMatch.Create(ResourceMatchKey.Of(code, "м")!, c.Nomenclature, null, null));
             await db.SaveChangesAsync();
         }
 
         using (var scope = host.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<PlanDbContext>();
-            db.ResourceMatches.Add(ResourceMatch.Create(ResourceMatchKey.Of(" " + code.ToLowerInvariant(), "другое")!,
+            db.ResourceMatches.Add(ResourceMatch.Create(ResourceMatchKey.Of(" " + code.ToLowerInvariant(), " М ")!,
                 c.Nomenclature, null, null));
             var refused = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
             Assert.Contains("ux_resource_matches_key", refused.InnerException!.Message);
@@ -90,7 +90,7 @@ public class ResourceMatchingTests(PlanOnlyHost host)
     }
 
     /// <summary>
-    /// Выбор сметчика запоминается по коду ресурса, и следующая редакция получает позицию сама — с пометкой
+    /// Выбор сметчика запоминается по наименованию и единице, и следующая редакция получает позицию сама — с пометкой
     /// «запомнено». Запомненная позиция ушла в архив — не подставляется, а похожие говорят почему.
     /// </summary>
     [Fact]
@@ -98,7 +98,8 @@ public class ResourceMatchingTests(PlanOnlyHost host)
     {
         var code = UniqueCode();
         var position = await NomenclatureAsync($"Кабель {Guid.NewGuid():N}");
-        var (estimate, revision, material) = await RevisionAsync(new EstimateMaterialDraft("Кабель силовой", 5m, code, "м"));
+        var name = $"Кабель силовой {Guid.NewGuid():N}";
+        var (estimate, revision, material) = await RevisionAsync(new EstimateMaterialDraft(name, 5m, code, "м"));
         var editor = await EstimateImportFlow.EditorAsync(host);
 
         var response = await editor.SendAsync(Match(revision, material,
@@ -110,17 +111,18 @@ public class ResourceMatchingTests(PlanOnlyHost host)
         Assert.Equal(position, matched.GetProperty("nomenclatureId").GetGuid());
         Assert.Empty(Marks(matched));
 
-        // Следующий файл: тот же код, наименование написано иначе.
-        var next = await RecallAsync(new EstimateMaterialDraft("КАБЕЛЬ силовой ВВГ", 7m, code, "м"));
+        var next = await RecallAsync(new EstimateMaterialDraft(name.ToUpperInvariant(), 7m, UniqueCode(), "м"));
+        Assert.Null((await RecallAsync(new EstimateMaterialDraft(name, 7m, code, "1000 м"))).NomenclatureId);
+        Assert.Null((await RecallAsync(new EstimateMaterialDraft(name, 7m, code))).NomenclatureId);
         Assert.Equal(position, next.NomenclatureId);
         var (_, recalled, _) = await RevisionAsync(next);
         var view = Assert.Single(await RateMatchFlow.RowsAsync(editor, recalled)).GetProperty("materials")[0];
         Assert.Equal(["remembered"], Marks(view));
-        Assert.Contains(code, view.GetProperty("marks")[0].GetProperty("text").GetString());
+        Assert.Contains("по наименованию и единице", view.GetProperty("marks")[0].GetProperty("text").GetString());
 
         // Позиция в архиве: подстановки нет, редакция записывается, похожие называют запомненное.
         await new WorkTypeSeed(host).ArchiveAsync(position);
-        var stale = await RecallAsync(new EstimateMaterialDraft("Кабель силовой", 1m, code, "м"));
+        var stale = await RecallAsync(new EstimateMaterialDraft(name, 1m, code, "м"));
         Assert.Null(stale.NomenclatureId);
         var (_, third, waiting) = await RevisionAsync(stale);
         var candidates = await editor.GetFromJsonAsync<JsonElement>($"/api/plan/revisions/{third}/resources/{waiting}/candidates");
@@ -172,12 +174,12 @@ public class ResourceMatchingTests(PlanOnlyHost host)
         using (var scope = host.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<PlanDbContext>();
-            var created = ResourceMatch.Create(ResourceMatchKey.Of(code, null)!, first, null, null);
+            var created = ResourceMatch.Create(ResourceMatchKey.Of(code, "м")!, first, null, null);
             db.ResourceMatches.Add(created);
             await db.SaveChangesAsync();
             match = created.Id;
         }
-        var (_, revision, _) = await RevisionAsync(await RecallAsync(new EstimateMaterialDraft("Кабель", 1m, code, "м")));
+        var (_, revision, _) = await RevisionAsync(await RecallAsync(new EstimateMaterialDraft(code, 1m, UniqueCode(), "м")));
         var editor = await EstimateImportFlow.EditorAsync(host);
 
         using (var scope = host.Services.CreateScope())
@@ -199,24 +201,20 @@ public class ResourceMatchingTests(PlanOnlyHost host)
         Assert.Equal(first, stored.GetProperty("nomenclatureId").GetGuid());
     }
 
-    /// <summary>
-    /// Код длиннее, чем хранит материал: выбор, запомненный по сохранённому (обрезанному) коду, узнаёт тот же код в
-    /// следующем файле.
-    /// </summary>
     [Fact]
-    public async Task Длинный_код_ресурса_узнаётся_в_следующем_файле()
+    public async Task Без_единицы_можно_сопоставить_без_запоминания()
     {
-        var code = UniqueCode() + new string('7', EstimateRowMaterial.SourceCodeLength);
-        Assert.Equal(ResourceMatchKey.Of(code, null)!.Hash, ResourceMatchKey.Of(code[..EstimateRowMaterial.SourceCodeLength], null)!.Hash);
-
-        var position = await NomenclatureAsync($"Кабель {Guid.NewGuid():N}");
-        var (estimate, revision, material) = await RevisionAsync(new EstimateMaterialDraft("Кабель", 1m, code, "м"));
+        var name = $"Кабель {Guid.NewGuid():N}";
+        var position = await NomenclatureAsync(name);
+        var (estimate, revision, material) = await RevisionAsync(new EstimateMaterialDraft(name, 1m, UniqueCode()));
         var editor = await EstimateImportFlow.EditorAsync(host);
         var response = await editor.SendAsync(Match(revision, material,
-            await RateMatchFlow.VersionAsync(editor, estimate, revision), new { nomenclatureId = position }));
+            await RateMatchFlow.VersionAsync(editor, estimate, revision), new { nomenclatureId = position, remember = true }));
         Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
-
-        Assert.Equal(position, (await RecallAsync(new EstimateMaterialDraft("Кабель", 2m, code, "м"))).NomenclatureId);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(0, body.GetProperty("memory").GetProperty("remembered").GetInt32());
+        Assert.Equal(position, body.GetProperty("row").GetProperty("materials")[0].GetProperty("nomenclatureId").GetGuid());
+        Assert.Null((await RecallAsync(new EstimateMaterialDraft(name, 2m, UniqueCode()))).NomenclatureId);
     }
 
     private static async Task<string> MarkTextAsync(HttpClient client, Guid revision) =>

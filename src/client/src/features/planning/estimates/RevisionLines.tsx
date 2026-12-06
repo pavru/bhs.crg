@@ -99,7 +99,7 @@ export function RevisionLines({ revision, initialQueue = 'all' }: {
       {matching && (
         <MatchDialog revision={revision} rows={items} sections={sections.data} target={matching} onClose={() => setMatching(null)} />
       )}
-      {materials && <ResourceMatchDialog revision={revision} rows={items} onClose={() => setMaterials(false)} />}
+      {materials && <ResourceMatchDialog revision={revision} onClose={() => setMaterials(false)} />}
     </div>
   );
 }

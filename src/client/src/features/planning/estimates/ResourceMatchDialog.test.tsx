@@ -3,9 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/shared/api/client';
-import type { EstimateMaterial } from '@/shared/api/planningEstimates';
 import { ResourceMatchDialog } from './ResourceMatchDialog';
-import { REVISION, line } from './matchFixtures';
+import { REVISION } from './matchFixtures';
 
 vi.mock('@/shared/api/client', () => ({ apiClient: { post: vi.fn(), get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), apiError: vi.fn() }));
@@ -20,16 +19,9 @@ vi.mock('@/shared/api/access', () => ({
  * выдаёт это за «позиции нет», поиск находит, выбор ложится на все строки материала, окно идёт к следующему.
  */
 
-const material = (id: string, sourceName: string, sourceCode: string): EstimateMaterial => ({
-  id, order: 1, nomenclatureId: null, sourceName, sourceCode, sourceUnit: 'м', quantity: 10,
-  marks: [{ code: 'unmatched', text: 'Не сопоставлен' }],
-});
-const ROWS = [
-  line({ id: 'r1', number: '9.4', materials: [material('m1', 'Провод ПуГВ 1х2,5', 'ФССЦ-0071')] }),
-  line({ id: 'r2', number: '9.5', materials: [material('m2', 'Кабель-канал 40х25', 'ФССЦ-0090')] }),
-];
-const group = (key: string, sourceName: string, sourceCode: string) => ({
-  key, sourceName, sourceCode, sourceUnit: 'м', rows: 1, quantity: 10, nomenclatureId: null,
+const group = (key: string, resourceId: string, sourceName: string, sourceCode: string) => ({
+  key, resourceId, sourceName, sourceCode, sourceCodes: [sourceCode], sourceUnit: 'м', canRemember: true,
+  rows: 1, quantity: 10, nomenclatureId: null,
   marks: [{ code: 'unmatched', text: 'Не сопоставлен: нет позиции номенклатуры' }],
 });
 
@@ -37,7 +29,7 @@ beforeEach(() => {
   permissions = ['plan.estimate.edit'];
   vi.mocked(apiClient.get).mockImplementation(async (url: string) => {
     if (url === '/plan/revisions/rev3/materials')
-      return { data: { items: [group('k1', 'Провод ПуГВ 1х2,5', 'ФССЦ-0071'), group('k2', 'Кабель-канал 40х25', 'ФССЦ-0090')] } } as never;
+      return { data: { items: [group('k1', 'm1', 'Провод ПуГВ 1х2,5', 'ФССЦ-0071'), group('k2', 'm2', 'Кабель-канал 40х25', 'ФССЦ-0090')] } } as never;
     if (url.endsWith('/candidates'))
       return { data: { items: [], more: false, inArchive: 0, unreadable: 0, recalledUnusable: null } } as never;
     if (url === '/plan/nomenclature')
@@ -51,7 +43,7 @@ function mount() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
-      <ResourceMatchDialog revision={REVISION} rows={ROWS} onClose={vi.fn()} />
+      <ResourceMatchDialog revision={REVISION} onClose={vi.fn()} />
     </QueryClientProvider>,
   );
 }

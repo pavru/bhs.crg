@@ -2,7 +2,7 @@ import { useId, useRef, useState } from 'react';
 import { Icon } from '@/shared/ui/Icon';
 import { Add, Search } from '@/shared/ui/icons';
 import { useCan } from '@/shared/api/access';
-import { planRefusal, type EstimateRevision, type EstimateRow, type PlanRefusal } from '@/shared/api/planningEstimates';
+import { planRefusal, type EstimateRevision, type PlanRefusal } from '@/shared/api/planningEstimates';
 import {
   useMatchMaterialGroup, usePlanNomenclature, useResourceCandidates, useRevisionMaterials, type MaterialGroup,
 } from '@/shared/api/planningMatches';
@@ -29,10 +29,8 @@ import { memoryText } from './matchRows';
  *
  * «Выбрать и к следующему» ведёт по материалам, не закрывая окна; «Пропустить» оставляет материал ждать.
  */
-export function ResourceMatchDialog({ revision, rows, onClose }: {
+export function ResourceMatchDialog({ revision, onClose }: {
   revision: EstimateRevision;
-  /** Строки редакции — в них ресурс материала, по которому сервер подбирает похожие. */
-  rows: readonly EstimateRow[];
   onClose: () => void;
 }) {
   const materials = useRevisionMaterials(revision.id);
@@ -53,7 +51,7 @@ export function ResourceMatchDialog({ revision, rows, onClose }: {
       ) : !materials.data ? (
         <p className="text-body-medium text-on-surface-variant">Читаем материалы редакции…</p>
       ) : current ? (
-        <MaterialPick key={current.key} group={current} rows={rows} revision={revision} match={match}
+        <MaterialPick key={current.key} group={current} revision={revision} match={match}
           seen={version ?? revision.version} setVersion={setVersion}
           // Номер — от пройденных: перечитанная очередь сопоставленного уже не содержит, и счёт от неё
           // начинался бы заново («1 из 1» после первого же выбора).
@@ -71,17 +69,8 @@ export function ResourceMatchDialog({ revision, rows, onClose }: {
   );
 }
 
-/** Ресурс материала в строках редакции — по словам файла: шифр, наименование, единица. */
-function resourceOf(group: MaterialGroup, rows: readonly EstimateRow[]): string | null {
-  for (const row of rows)
-    for (const m of row.materials)
-      if (m.sourceName === group.sourceName && m.sourceCode === group.sourceCode && m.sourceUnit === group.sourceUnit) return m.id;
-  return null;
-}
-
-function MaterialPick({ group, rows, revision, match, seen, setVersion, place, onDone }: {
+function MaterialPick({ group, revision, match, seen, setVersion, place, onDone }: {
   group: MaterialGroup;
-  rows: readonly EstimateRow[];
   revision: EstimateRevision;
   match: ReturnType<typeof useMatchMaterialGroup>;
   seen: string;
@@ -93,13 +82,13 @@ function MaterialPick({ group, rows, revision, match, seen, setVersion, place, o
   const [typed, setTyped] = useState('');
   const [query, setQuery] = useState('');
   const timer = useRef<number | null>(null);
-  const [remember, setRemember] = useState(true);
+  const [remember, setRemember] = useState(group.canRemember);
   const [refusal, setRefusal] = useState<PlanRefusal | null>(null);
   const [creating, setCreating] = useState(false);
   const canCreate = useCan().permission('core.nomenclature.edit');
   const listId = useId();
 
-  const candidates = useResourceCandidates(revision.id, resourceOf(group, rows));
+  const candidates = useResourceCandidates(revision.id, group.resourceId);
   const found = usePlanNomenclature(query);
   const picked = candidateRows(candidates.isPending ? undefined : candidates.data, [], null);
   const searching = typed.trim() !== '';
@@ -124,7 +113,7 @@ function MaterialPick({ group, rows, revision, match, seen, setVersion, place, o
 
   const choose = (id: string, name: string | null) => {
     setRefusal(null);
-    match.mutate({ key: group.key, nomenclatureId: id, version: seen, remember }, {
+    match.mutate({ key: group.key, nomenclatureId: id, version: seen, remember: group.canRemember && remember }, {
       onSuccess: done => {
         setVersion(done.version);
         toast.success(`«${group.sourceName}» → «${name ?? 'позиция без названия'}» в ${formatCount(group.rows)} `
@@ -146,7 +135,7 @@ function MaterialPick({ group, rows, revision, match, seen, setVersion, place, o
         <p className="text-label-small text-on-surface-variant">{place} · ред. {revision.number}</p>
         <p className="text-body-medium text-on-surface">{group.sourceName}</p>
         <p className="text-body-small text-on-surface-variant tabular-nums">
-          {[group.sourceCode, `${formatQuantity(group.quantity)} ${group.sourceUnit ?? ''}`.trim(),
+          {[group.sourceCodes.join(', '), `${formatQuantity(group.quantity)} ${group.sourceUnit ?? 'без единицы'}`,
             `в ${formatCount(group.rows)} ${ruPlural(group.rows, 'строке', 'строках', 'строках')}`].filter(Boolean).join(' · ')}
         </p>
       </div>
@@ -187,8 +176,11 @@ function MaterialPick({ group, rows, revision, match, seen, setVersion, place, o
         )}
       </div>
 
-      <Checkbox checked={remember} onChange={setRemember}
-        label={group.sourceCode ? 'Запомнить по коду ресурса — следующий импорт подставит сам' : 'Запомнить по наименованию — следующий импорт подставит сам'} />
+      {group.canRemember ? (
+        <Checkbox checked={remember} onChange={setRemember} label="Запомнить по наименованию и единице для следующих импортов" />
+      ) : (
+        <p className="text-body-small text-on-surface-variant">Для запоминания нужны наименование и единица из сметы.</p>
+      )}
       {refusal && <p role="alert" className="text-body-medium text-error">{refusal.text}</p>}
 
       {creating && (

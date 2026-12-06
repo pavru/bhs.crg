@@ -236,6 +236,9 @@ export interface MaterialGroup {
   sourceName: string;
   sourceCode: string | null;
   sourceUnit: string | null;
+  sourceCodes: string[];
+  resourceId: string;
+  canRemember: boolean;
   rows: number;
   quantity: number;
   nomenclatureId: string | null;
@@ -318,9 +321,10 @@ export interface RateMatch {
 export interface ResourceMatch {
   id: string;
   version: string;
-  /** `code` — узнаётся по коду ресурса, `name` — по наименованию. */
-  kind: 'code' | 'name';
+  kind: 'code' | 'name' | 'nameAndUnit';
   sourceText: string;
+  sourceUnit: string | null;
+  legacyStatus: 'migrated' | 'conflict' | 'unresolved' | null;
   nomenclatureId: string;
   nomenclatureName: string | null;
   issue: MatchIssue;
