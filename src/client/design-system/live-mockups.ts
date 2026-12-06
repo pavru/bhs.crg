@@ -162,7 +162,7 @@ export const liveMockups = [
       { path: 'c', title: 'В · Карточки сотрудников', width: 1440 },
     ],
     aliases: [],
-    reference: 'openspec/changes/work-62-daily-assignment-web/design.md',
+    reference: 'openspec/changes/archive/2026-12-06-work-62-daily-assignment-web/design.md',
   },
   {
     id: 'plan-30-plan-item-force-delete',
