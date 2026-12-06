@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
 using static BHS.CRG.Tests.Integration.ReportWorld;
@@ -9,6 +11,75 @@ namespace BHS.CRG.Tests.Integration;
 public sealed class DailyAssignmentEndpointTests(AssignmentHost host)
 {
     private const string Root = "/api/work/daily-assignments";
+
+    [Fact]
+    public async Task Менеджер_без_прав_на_отчёты_выбирает_стройку_и_работу_без_Plan()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var manager = await world.EmployeeAsync("Менеджер");
+        var (user, office) = await world.Assignments.UserAsync("Менеджер", WorkModule.Assign);
+        await world.Assignments.LinkAsync(manager, user);
+        await world.Assignments.AssignedAsync(manager, world.SiteA, AssignmentKind.Manager, "2026-10-01", null);
+
+        var sites = await ReadAsync(office, $"{Root}/sites");
+        var site = Assert.Single(sites.GetProperty("items").EnumerateArray());
+        Assert.Equal(world.SiteA, site.GetProperty("id").GetGuid());
+        Assert.Equal("2026-10-31", site.GetProperty("today").GetString());
+        var catalog = await ReadAsync(office, $"{Root}/sites/{world.SiteA}/catalog/work-types?q=01.02");
+        var item = Assert.Single(catalog.GetProperty("items").EnumerateArray());
+        Assert.Equal(world.WorkType, item.GetProperty("id").GetGuid());
+        Assert.Equal(world.Unit, item.GetProperty("unitId").GetGuid());
+        Assert.Equal("м", item.GetProperty("unitName").GetString());
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await office.GetAsync($"{Root}/sites/{world.SiteB}/catalog/work-types")).StatusCode);
+
+        var (_, all) = await world.Assignments.UserAsync("Работает на всех стройках", WorkModule.Assign, WorkModule.SitesAll);
+        Assert.Equal(2, (await ReadAsync(all, $"{Root}/sites")).GetProperty("items").GetArrayLength());
+        var (_, scopeOnly) = await world.Assignments.UserAsync("Только охват", WorkModule.SitesAll);
+        Assert.Equal(HttpStatusCode.Forbidden, (await scopeOnly.GetAsync($"{Root}/sites")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await scopeOnly.GetAsync($"{Root}/sites/{world.SiteA}/catalog/work-types")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Подписи_сохранённых_строк_видны_в_задании_а_полный_список_разделов_только_менеджеру()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var section = await new WorkTypeSeed(host).SendAsync(new CreateSectionCommand(world.SiteA, "Этаж 2"));
+        var (_, office) = await world.ManagerAsync("Менеджер", world.SiteA, WorkModule.Assign);
+        var (employee, installer) = await world.InstallerAsync("Монтажник");
+        await world.Assignments.AssignedAsync(employee, world.SiteA, AssignmentKind.Installer, "2026-11-16", "2026-11-16");
+        var site = $"{Root}/sites/{world.SiteA}";
+        var manual = $"{site}/employees/{employee}/dates/{Day16}/manual";
+        using var sectionWrite = await PutAsync(office, $"{manual}/{Guid.NewGuid()}", "0",
+            new { workTypeId = world.WorkType, sectionId = section.Id });
+        sectionWrite.EnsureSuccessStatusCode();
+        using var siteWrite = await PutAsync(office, $"{manual}/{Guid.NewGuid()}", "0", new { workTypeId = world.WorkType });
+        siteWrite.EnsureSuccessStatusCode();
+
+        var managerSite = await ReadAsync(office, $"{site}?date={Day16}");
+        Assert.Equal(section.Id, Assert.Single(managerSite.GetProperty("sections").EnumerateArray()).GetProperty("id").GetGuid());
+        var mine = await ReadAsync(installer, $"{Root}/mine?date={Day16}");
+        var ownSite = Assert.Single(mine.GetProperty("items").EnumerateArray());
+        Assert.True(!ownSite.TryGetProperty("sections", out var sections) || sections.ValueKind == JsonValueKind.Null);
+        var rows = Assert.Single(ownSite.GetProperty("employees").EnumerateArray()).GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row => Assert.Equal("м", row.GetProperty("unitName").GetString()));
+        var inSection = Assert.Single(rows, row => row.TryGetProperty("sectionId", out var id) && id.ValueKind == JsonValueKind.String);
+        Assert.Equal("Этаж 2", inSection.GetProperty("sectionName").GetString());
+        var wholeSite = Assert.Single(rows, row => !row.TryGetProperty("sectionId", out var id) || id.ValueKind == JsonValueKind.Null);
+        Assert.True(!wholeSite.TryGetProperty("sectionName", out var name) || name.ValueKind == JsonValueKind.Null);
+        Assert.Empty((await ReadAsync(installer, $"{Root}/mine?date=2026-11-17")).GetProperty("items").EnumerateArray());
+    }
+
+    private static async Task<JsonElement> ReadAsync(HttpClient client, string path)
+    {
+        using var response = await client.GetAsync(path);
+        response.EnsureSuccessStatusCode();
+        return await JsonAsync(response);
+    }
 
     [Fact]
     public async Task Менеджер_редактирует_свою_стройку_а_монтажник_читает_только_себя()

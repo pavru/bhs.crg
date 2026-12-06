@@ -50,6 +50,8 @@ import { PriceListPage } from '@/features/planning/pricelist/PriceListPage';
 import { CompanyCalendarPage } from '@/features/planning/calendars/CompanyCalendarPage';
 import { RateMatchesPage } from '@/features/planning/estimates/RateMatchesPage';
 import { ReviewQueuePage } from '@/features/work/review/ReviewQueuePage';
+import { DailyAssignmentsPage } from '@/features/work/daily-assignments/DailyAssignmentsPage';
+import { MyAssignmentsPage } from '@/features/work/daily-assignments/MyAssignmentsPage';
 import { UnlistedReportPage } from '@/features/work/review/UnlistedReportPage';
 import { SummaryPage } from '@/features/work/summary/SummaryPage';
 import { MyReportsPage } from '@/features/work/entry/MyReportsPage';
@@ -166,6 +168,8 @@ function AppRoutes() {
             <Route path="rate-matches" element={<RateMatchesPage />} />
             <Route path="work-review" element={<ReviewQueuePage />} />
             <Route path="work-summary" element={<SummaryPage />} />
+            <Route path="work-daily-assignments" element={<DailyAssignmentsPage />} />
+            <Route path="my-assignments" element={<MyAssignmentsPage />} />
             <Route path="my-reports" element={<MyReportsPage />} />
             <Route path="my-reports/:reportId" element={<ReportForm mode="own" />} />
             <Route path="reconciliations" element={<ReconciliationsPage />} />

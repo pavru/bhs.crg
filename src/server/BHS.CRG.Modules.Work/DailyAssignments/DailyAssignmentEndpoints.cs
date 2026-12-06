@@ -17,16 +17,45 @@ internal static class DailyAssignmentEndpoints
     {
         var group = endpoints.MapGroup("/api/work/daily-assignments").WithTags("Дневные задания");
         group.MapGet("/mine", MineAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
-        group.MapGet("/sites/{site:guid}", SiteAsync)
-            .RequireAuthorization(AppPolicies.Permission(WorkModule.Assign));
         group.MapPut("/credits/reports/{report:guid}/lines/{line:guid}/works/{work:guid}", CreditAsync)
             .RequireAuthorization(AppPolicies.Permission(WorkModule.ReportReview));
 
-        var changes = group.MapGroup("/sites/{site:guid}").RequireAuthorization(AppPolicies.Permission(WorkModule.Assign));
+        var office = group.MapGroup("/sites").RequireAuthorization(AppPolicies.Permission(WorkModule.Assign));
+        office.MapGet("", SitesAsync);
+        var changes = office.MapGroup("/{site:guid}");
+        changes.MapGet("", SiteAsync);
+        changes.MapGet("/catalog/work-types", CatalogAsync);
         changes.MapPut("/source/{schedule:guid}", ChooseSourceAsync);
         changes.MapPut("/employees/{employee:guid}/dates/{date}/manual/{row:guid}", CreateManualAsync);
         changes.MapPut("/manual/{row:guid}", ChangeManualAsync);
         changes.MapPut("/employees/{employee:guid}/dates/{date}/schedule-works/{work:guid}", ChangeScheduledAsync);
+    }
+
+    private sealed record SiteChoice(Guid Id, string Name, DateOnly Today);
+    private sealed record WorkTypeChoice(Guid Id, string Name, Guid UnitId, string? UnitName);
+
+    private static async Task<IResult> SitesAsync(AssignmentGate gate, IModuleConstructions constructions,
+        IModuleClock clock, CancellationToken ct)
+    {
+        var items = new List<SiteChoice>();
+        foreach (var site in (await constructions.ListAsync(ct)).OrderBy(s => s.Name).ThenBy(s => s.Id))
+            if (await gate.RefusalAsync(site.Id, ct) is null && await clock.TodayOnSiteAsync(site.Id, ct) is { } today)
+                items.Add(new(site.Id, site.Name, today));
+        return Results.Ok(new { items });
+    }
+
+    private static async Task<IResult> CatalogAsync(Guid site, string? q, AssignmentGate gate,
+        IModuleConstructions constructions, IModuleWorkTypes types, CancellationToken ct)
+    {
+        const int limit = 100;
+        await gate.EnsureAsync(site, ct);
+        if (!(await constructions.ListAsync(ct)).Any(s => s.Id == site))
+            throw new NotFoundException("Стройка не найдена.");
+
+        var found = await types.SearchAsync(q?.Trim(), limit + 1, ct);
+        var items = found?.Items.Where(t => !t.Archived && t.UnitId is not null).Take(limit)
+            .Select(t => new WorkTypeChoice(t.Id, t.DisplayName, t.UnitId!.Value, t.UnitName)).ToArray() ?? [];
+        return Results.Ok(new { items, more = found?.Items.Count > limit, reason = found is null ? IModuleWorkTypes.NotSetUp : null });
     }
 
     private static async Task<IResult> SiteAsync(Guid site, DateOnly? date, IModuleReaders readers, AssignmentGate gate,
