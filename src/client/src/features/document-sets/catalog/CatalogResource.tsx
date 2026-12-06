@@ -41,6 +41,7 @@ import { TextField } from '@/shared/ui/TextField';
 import { useWorkTypeBranch } from '@/shared/api/workTypeGroups';
 import { WorkTypeGroupFilter } from './WorkTypeGroupFilter';
 import { WorkTypeMemberships } from './WorkTypeGroupForms';
+import { WorkTypeGroupTable } from './WorkTypeGroupTable';
 
 const NO_TYPE = '__no_type__';
 const PROFILE = '__profile__';
@@ -142,10 +143,10 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
 
   const selectedType = filterTypeId && filterTypeId !== NO_TYPE
     ? allSelectableTypes.find(t => t.id === filterTypeId) : undefined;
-  const workTypeRoot = scope === 'System' ? compositeTypes.find(t => t.code === WORK_TYPE_CODE) : undefined;
+  const workTypeRoot = compositeTypes.find(t => t.code === WORK_TYPE_CODE);
   const liveWorkTypeCount = workTypeRoot ? normalEntries.filter(e => isLive(e) && doorOf(e) === WORK_TYPE_CODE).length : 0;
   const showEmptyWorkTypes = workTypeRoot && !rail.groups.some(g => g.type.id === workTypeRoot.id)
-    && workTypeRoot.name.toLowerCase().includes(tq);
+    && (scope === 'System' || liveWorkTypeCount > 0) && workTypeRoot.name.toLowerCase().includes(tq);
   const workTypeDirectory = !!workTypeRoot && ownDoorCode(selectedType?.id, allDocTypes) === WORK_TYPE_CODE;
   const branch = workTypeDirectory ? workBranch : '';
   const branchRows = useWorkTypeBranch(branch);
@@ -179,8 +180,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
       onToggle={() => batch.toggle(entry.id)} className={border ? 'border-t border-surface-container' : ''} />
   ) : (
     <ObjectRow key={entry.id} entry={entry} siblings={siblings} resolvePool={scopeChain}
-      inspected={workTypeDirectory ? entry.id === inspected?.id : undefined}
-      onEdit={workTypeDirectory ? record => setInspectedId(record.id) : setEditEntry}
+      onEdit={setEditEntry}
       onDelete={canEdit(entry) ? setDeleteTarget : undefined} deleteDisabled={deleteMutation.isPending}
       onArchive={archiveAction(entry)} archiveDisabled={archive.pending}
       showPreview className={border ? 'border-t border-surface-container' : ''} />
@@ -291,7 +291,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
             <>
               <span className="flex-1" />
               {workTypeDirectory && <WorkTypeGroupFilter branch={branch} onPick={setWorkBranch}
-                canEdit={can.permission(recordWritePermission(WORK_TYPE_CODE))} />}
+                canEdit={scope === 'System' && can.permission(recordWritePermission(WORK_TYPE_CODE))} />}
               <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setAddOpen(true)}>Добавить запись</Button>
             </>
           )}
@@ -328,7 +328,12 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
               <span className="text-body-small text-on-surface-variant">{filtered.filter(isLive).length}</span>
               {batch.menu}
             </div>
-            <div>{rows(filtered)}</div>
+            {workTypeDirectory && !batch.picked ? (
+              <WorkTypeGroupTable entries={filtered} scope={scope} scopeId={scopeId} inspectedId={inspected?.id}
+                onInspect={entry => setInspectedId(entry.id)} forceArchiveOpen={searching} resolvePool={scopeChain}
+                onOpenProxy={setEditEntry} canEdit={canEdit} onDelete={setDeleteTarget} deleteDisabled={deleteMutation.isPending}
+                archiveAction={archiveAction} archiveDisabled={archive.pending} />
+            ) : <div>{rows(filtered)}</div>}
           </div>
         ) : (
           // «Все записи» — группы-аккордеоны по типу.

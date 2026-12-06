@@ -69,7 +69,10 @@ public static class WorkTypeEndpoints
             }
             if (groupId is not null || ungrouped == true)
             {
-                var matching = await WorkTypeGroupEndpoints.FilterAsync(db, groupId, ungrouped == true, ct);
+                if (groupId is not null && ungrouped == true)
+                    return Results.BadRequest(new { error = "Выберите либо ветку классификатора, либо виды без группы." });
+                var matching = await WorkTypeGroupEndpoints.FilterAsync(db, groupId, ct);
+                if (matching is null) return WorkTypeGroupEndpoints.GroupNotFound();
                 entries.RemoveAll(entry => matching.Contains(entry.Id) == (ungrouped == true));
             }
             return Results.Ok(entries.Select(CommonDataEntryDto.From).Select(RecordRequests.Elide));

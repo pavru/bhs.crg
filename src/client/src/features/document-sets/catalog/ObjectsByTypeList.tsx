@@ -40,7 +40,7 @@ export function ProxyRoleMarker({ entry, siblings, resolvePool, onOpen }: {
  *  через <paramref name="className"/> на стороне вызывающего. */
 export function ObjectRow({
   entry, siblings, resolvePool, onEdit, onDelete, deleteDisabled = false, onArchive, archiveDisabled = false,
-  dense = false, showPreview = false, docKind = false, className = '', inspected,
+  dense = false, showPreview = false, docKind = false, className = '',
 }: {
   entry: CommonDataEntry;
   siblings: CommonDataEntry[];
@@ -60,8 +60,6 @@ export function ObjectRow({
   showPreview?: boolean;
   docKind?: boolean;   // тип-документ во внешнем каталоге — иконка + бейдж (в плотном виде панели)
   className?: string;
-  /** Строка открывает карточку просмотра, а редактор вызывается из неё. */
-  inspected?: boolean;
 }) {
   // Превью строки: только собственные скалярные поля. Исключаем служебные ключи (`_baseRef` и пр.,
   // с префиксом `_`) — иначе в UI протекал сырой uuid; и составные/массивные значения (объекты) —
@@ -82,8 +80,7 @@ export function ObjectRow({
           onEdit(entry);
         }
       }}
-      aria-current={inspected || undefined}
-      aria-label={`${inspected === undefined ? 'Редактировать' : 'Открыть карточку'} «${entry.displayName}»`}
+      aria-label={`Редактировать «${entry.displayName}»`}
       className={`state-layer group flex items-center cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset ${dense ? 'gap-3 px-3 py-2' : 'gap-4 px-4 py-3'} ${className}`}>
       {docKind && dense && <Icon icon={Description} size={18} className="text-warning shrink-0" />}
       {/* Архивная: имя приглушено, но не зачёркнуто — запись цела, её только нет в выборе. */}
@@ -99,15 +96,26 @@ export function ObjectRow({
         <span className="text-body-small text-on-surface-variant truncate max-w-xs hidden sm:block">{preview}</span>
       )}
       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity shrink-0">
-        {onArchive && (
-          <IconButton label={entry.archived ? 'Вернуть из архива' : 'В архив'}
-            onClick={e => { e.stopPropagation(); onArchive(entry); }} disabled={archiveDisabled} icon={entry.archived ? Unarchive : Archive} />
-        )}
-        {onDelete && (
-          <IconButton label="Удалить" danger
-            onClick={e => { e.stopPropagation(); onDelete(entry); }} disabled={deleteDisabled} icon={Delete} />
-        )}
+        <ObjectRowActions entry={entry} onArchive={onArchive} archiveDisabled={archiveDisabled}
+          onDelete={onDelete} deleteDisabled={deleteDisabled} />
       </div>
     </div>
   );
+}
+
+export function ObjectRowActions({ entry, onDelete, deleteDisabled, onArchive, archiveDisabled }: {
+  entry: CommonDataEntry; onDelete?: (entry: CommonDataEntry) => void; deleteDisabled: boolean;
+  onArchive?: (entry: CommonDataEntry) => void; archiveDisabled: boolean;
+}) {
+  return <>
+    {onArchive && (
+      <IconButton label={entry.archived ? 'Вернуть из архива' : 'В архив'}
+        onClick={e => { e.stopPropagation(); onArchive(entry); }}
+        disabled={archiveDisabled} icon={entry.archived ? Unarchive : Archive} />
+    )}
+    {onDelete && (
+      <IconButton label="Удалить" danger
+        onClick={e => { e.stopPropagation(); onDelete(entry); }} disabled={deleteDisabled} icon={Delete} />
+    )}
+  </>;
 }

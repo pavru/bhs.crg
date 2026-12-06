@@ -19,6 +19,7 @@ internal static class WorkTypeGroupEndpoints
     internal static void Map(RouteGroupBuilder read, RouteGroupBuilder edit)
     {
         read.MapGet("/groups", ListAsync);
+        read.MapGet("/groups/memberships", ListMembershipsAsync);
         read.MapGet("/{id:guid}/groups", AssignmentsAsync);
         edit.MapPost("/groups", CreateAsync);
         edit.MapPut("/groups/{id:guid}", UpdateAsync);
@@ -41,15 +42,26 @@ internal static class WorkTypeGroupEndpoints
         return Results.Ok(ordered);
     }
 
-    internal static async Task<HashSet<Guid>> FilterAsync(AppDbContext db, Guid? groupId, bool ungrouped, CancellationToken ct)
+    private static async Task<IResult> ListMembershipsAsync(CatalogScope scope, Guid? scopeId,
+        IRepository<DocumentType> types, AppDbContext db, CancellationToken ct)
     {
-        if (groupId is not null && ungrouped)
-            throw new InvalidRequestException("Выберите либо ветку классификатора, либо виды без группы.");
+        var family = CoreDirectories.Family(await types.GetAllAsync(ct), CoreRecordTypes.WorkTypeCode);
+        var typeIds = family?.Keys.ToArray() ?? [];
+        var pairs = await (from membership in db.WorkTypeGroupMemberships
+                           join card in db.DomainObjects on membership.WorkTypeId equals card.Id
+                           where card.ScopeLevel == scope && card.ScopeId == scopeId && card.Facet == null
+                               && typeIds.Contains(card.CompositeTypeId)
+                           select new { membership.WorkTypeId, membership.GroupId }).ToListAsync(ct);
+        return Results.Ok(pairs);
+    }
+
+    internal static async Task<HashSet<Guid>?> FilterAsync(AppDbContext db, Guid? groupId, CancellationToken ct)
+    {
         var memberships = db.WorkTypeGroupMemberships.AsNoTracking();
         if (groupId is { } id)
         {
             var groups = await ActiveGroups(db, ct);
-            if (!groups.ContainsKey(id)) throw new NotFoundException("Группа видов работ не найдена.");
+            if (!groups.ContainsKey(id)) return null;
             var children = groups.Values.ToLookup(x => x.ParentId);
             var branch = new HashSet<Guid> { id };
             var queue = new Queue<Guid>();
@@ -66,9 +78,10 @@ internal static class WorkTypeGroupEndpoints
     private static Task<IResult> CreateAsync(GroupRequest request, AppDbContext db, CancellationToken ct) =>
         WriteAsync(db, async () =>
         {
-            var name = WorkTypeGroup.NormalizeName(request.Name);
+            if (WorkTypeGroup.NormalizedNameOrNull(request.Name) is not { } name)
+                return Results.BadRequest(new { error = WorkTypeGroup.InvalidName });
             var groups = await ActiveGroups(db, ct);
-            ValidateMove(groups, null, name, request.ParentId);
+            if (MoveRefusal(groups, null, name, request.ParentId) is { } problem) return problem;
             var created = WorkTypeGroup.Create(name, request.ParentId);
             db.WorkTypeGroups.Add(created);
             await db.SaveChangesAsync(ct);
@@ -80,12 +93,13 @@ internal static class WorkTypeGroupEndpoints
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
         {
-            var group = await db.WorkTypeGroups.SingleOrDefaultAsync(x => x.Id == id && !x.Archived, ct)
-                ?? throw new NotFoundException("Группа видов работ не найдена.");
-            EnsureVersion(seen, group.Version, "Группу видов работ");
-            var name = WorkTypeGroup.NormalizeName(request.Name);
+            var group = await db.WorkTypeGroups.SingleOrDefaultAsync(x => x.Id == id && !x.Archived, ct);
+            if (group is null) return GroupNotFound();
+            if (VersionRefusal(seen, group.Version, "Группу видов работ") is { } version) return version;
+            if (WorkTypeGroup.NormalizedNameOrNull(request.Name) is not { } name)
+                return Results.BadRequest(new { error = WorkTypeGroup.InvalidName });
             var groups = await ActiveGroups(db, ct);
-            ValidateMove(groups, id, name, request.ParentId);
+            if (MoveRefusal(groups, id, name, request.ParentId) is { } problem) return problem;
             group.RenameAndMove(name, request.ParentId);
             await db.SaveChangesAsync(ct);
             return Results.Ok(View(group, groups));
@@ -97,9 +111,9 @@ internal static class WorkTypeGroupEndpoints
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
         {
-            var group = await db.WorkTypeGroups.SingleOrDefaultAsync(x => x.Id == id, ct)
-                ?? throw new NotFoundException("Группа видов работ не найдена.");
-            EnsureVersion(seen, group.Version, "Группу видов работ");
+            var group = await db.WorkTypeGroups.SingleOrDefaultAsync(x => x.Id == id, ct);
+            if (group is null) return GroupNotFound();
+            if (VersionRefusal(seen, group.Version, "Группу видов работ") is { } version) return version;
             var children = await db.WorkTypeGroups.AsNoTracking().Where(x => x.ParentId == id && !x.Archived)
                 .Select(x => new { x.Id, x.Name }).OrderBy(x => x.Name).ToListAsync(ct);
             var workTypes = await (from membership in db.WorkTypeGroupMemberships
@@ -145,14 +159,16 @@ internal static class WorkTypeGroupEndpoints
         {
             if (await WorkTypeEndpoints.WorkTypeAsync(id, mediator, types, ct) is not { } entry)
                 return Results.NotFound();
-            if (entry.IsArchived) throw new ConflictException("Архивный вид работы сохраняет свои назначения. Верните его из архива для правки.");
+            if (entry.IsArchived)
+                return Results.Conflict(new { error = "Архивный вид работы сохраняет свои назначения. Верните его из архива для правки." });
             var set = await db.WorkTypeGroupSets.SingleOrDefaultAsync(x => x.WorkTypeId == id, ct);
-            EnsureVersion(seen, set?.Version, "Назначения вида работ");
-            if (request.GroupIds is null) throw new InvalidRequestException("Передайте список «groupIds». Пустой список снимает все назначения.");
+            if (VersionRefusal(seen, set?.Version, "Назначения вида работ") is { } version) return version;
+            if (request.GroupIds is null)
+                return Results.BadRequest(new { error = "Передайте список «groupIds». Пустой список снимает все назначения." });
             var wanted = request.GroupIds.ToHashSet();
             var allowedCount = await db.WorkTypeGroups.CountAsync(x => !x.Archived && wanted.Contains(x.Id), ct);
             if (allowedCount != wanted.Count)
-                throw new InvalidRequestException("Список содержит неизвестную или архивную группу. Перечитайте классификатор.");
+                return Results.BadRequest(new { error = "Список содержит неизвестную или архивную группу. Перечитайте классификатор." });
 
             var before = await db.WorkTypeGroupMemberships.Where(x => x.WorkTypeId == id).ToListAsync(ct);
             var previous = before.Select(x => x.GroupId).ToHashSet();
@@ -175,14 +191,15 @@ internal static class WorkTypeGroupEndpoints
     private static Task<Dictionary<Guid, WorkTypeGroup>> ActiveGroups(AppDbContext db, CancellationToken ct) =>
         db.WorkTypeGroups.AsNoTracking().Where(x => !x.Archived).ToDictionaryAsync(x => x.Id, ct);
 
-    private static void ValidateMove(IReadOnlyDictionary<Guid, WorkTypeGroup> groups, Guid? id, string name, Guid? parentId)
+    private static IResult? MoveRefusal(IReadOnlyDictionary<Guid, WorkTypeGroup> groups, Guid? id, string name, Guid? parentId)
     {
         if (parentId is { } parent && !groups.ContainsKey(parent))
-            throw new InvalidRequestException("Родитель не найден или находится в архиве.");
+            return Results.BadRequest(new { error = "Родитель не найден или находится в архиве." });
         for (var ancestor = parentId; ancestor is { } key; ancestor = groups[key].ParentId)
-            if (key == id) throw new ConflictException("Группу нельзя перенести в себя или в её подгруппу.");
+            if (key == id) return Results.Conflict(new { error = "Группу нельзя перенести в себя или в её подгруппу." });
         if (groups.Values.Any(x => x.Id != id && x.ParentId == parentId && x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            throw new ConflictException("У выбранного родителя уже есть активная группа с таким названием.");
+            return Results.Conflict(new { error = "У выбранного родителя уже есть активная группа с таким названием." });
+        return null;
     }
 
     private static WorkTypeGroupView View(WorkTypeGroup group, IReadOnlyDictionary<Guid, WorkTypeGroup> groups)
@@ -193,11 +210,11 @@ internal static class WorkTypeGroupEndpoints
         return new(group.Id, group.Name, group.ParentId, FormatVersion(group.Version), [.. path]);
     }
 
-    private static void EnsureVersion(string seen, Guid? version, string title)
-    {
-        if (!RecordSeen.Matches(FormatVersion(version), seen))
-            throw new ConflictException($"{title} тем временем изменили. Перечитайте данные и повторите.");
-    }
+    internal static IResult GroupNotFound() => Results.NotFound(new { error = "Группа видов работ не найдена." });
+
+    private static IResult? VersionRefusal(string seen, Guid? version, string title) =>
+        RecordSeen.Matches(FormatVersion(version), seen) ? null
+            : Results.Conflict(new { error = $"{title} тем временем изменили. Перечитайте данные и повторите." });
 
     // Общий If-Match принимает числовой токен. Кодируем UUID целиком, чтобы после восстановления
     // записи из копии токен отличался от старого и в том же экземпляре, и при переносе базы.

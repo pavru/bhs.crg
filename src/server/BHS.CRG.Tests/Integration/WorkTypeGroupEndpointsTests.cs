@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Tests.Support;
 
@@ -53,6 +54,33 @@ public class WorkTypeGroupEndpointsTests(IntegrationTestFixture fixture) : IAsyn
         using var blocked = await WriteAsync(client, HttpMethod.Post, $"{Groups}/{second.Id}/archive", second.Version);
         Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
         Assert.Contains(work.Id.ToString(), await blocked.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task MembershipListReturnsOnlyWorkTypesInRequestedCatalogLevel()
+    {
+        var (work, _) = await SeedTypesAsync();
+        var construction = await seed.SendAsync(new CreateConstructionCommand("Стройка", Guid.NewGuid()));
+        using var editor = await EditorAsync();
+        using var created = await editor.PostAsJsonAsync(Types, new
+        {
+            displayName = "Локальный вид работы", data = work.Data.RootElement.GetRawText(),
+            scope = "Construction", scopeId = construction.Id,
+        });
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var local = (await created.Content.ReadFromJsonAsync<Entry>())!;
+        var group = await CreateAsync(editor, "Электромонтаж");
+        await AssignAsync(editor, work.Id, "0", [group.Id]);
+        await AssignAsync(editor, local.Id, "0", [group.Id]);
+
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead);
+        var system = await reader.GetFromJsonAsync<Membership[]>($"{Groups}/memberships?scope=System");
+        Assert.Equal(new Membership(work.Id, group.Id), Assert.Single(system!));
+        var scoped = await reader.GetFromJsonAsync<Membership[]>($"{Groups}/memberships?scope=Construction&scopeId={construction.Id}");
+        Assert.Equal(new Membership(local.Id, group.Id), Assert.Single(scoped!));
+        using var stranger = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogEdit);
+        using var forbidden = await stranger.GetAsync($"{Groups}/memberships?scope=System");
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
     }
 
     [Fact]
@@ -152,6 +180,7 @@ public class WorkTypeGroupEndpointsTests(IntegrationTestFixture fixture) : IAsyn
     }
 
     private sealed record Group(Guid Id, string Name, Guid? ParentId, string Version, string[] Path);
+    private sealed record Membership(Guid WorkTypeId, Guid GroupId);
     private sealed record Assignments(string Version, Guid[] GroupIds);
     private sealed record Entry(Guid Id, string Version);
 }

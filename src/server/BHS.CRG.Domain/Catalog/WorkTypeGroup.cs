@@ -6,6 +6,7 @@ namespace BHS.CRG.Domain.Catalog;
 public sealed class WorkTypeGroup
 {
     public const int NameLimit = 200;
+    public static string InvalidName => $"Название группы должно содержать от 1 до {NameLimit} символов.";
 
     private WorkTypeGroup() { }
 
@@ -22,26 +23,29 @@ public sealed class WorkTypeGroup
         new() { Id = id, Name = NormalizeName(name), ParentId = parentId, Archived = archived, Version = Guid.NewGuid() };
 
     public static string NormalizeName(string? name)
+        => NormalizedNameOrNull(name) ?? throw new InvalidRequestException(InvalidName);
+
+    public static string? NormalizedNameOrNull(string? name)
     {
         var trimmed = name?.Trim();
-        if (string.IsNullOrEmpty(trimmed) || trimmed.Length > NameLimit)
-            throw new InvalidRequestException($"Название группы должно содержать от 1 до {NameLimit} символов.");
-        return trimmed;
+        return trimmed is { Length: > 0 and <= NameLimit } ? trimmed : null;
     }
 
     public void RenameAndMove(string name, Guid? parentId)
+        => Apply(name, parentId, Archived);
+
+    public void RestoreState(string name, Guid? parentId, bool archived)
+        => Apply(name, parentId, archived);
+
+    public void Archive() => Apply(Name, ParentId, archived: true);
+
+    private void Apply(string name, Guid? parentId, bool archived)
     {
         var normalized = NormalizeName(name);
-        if (Name == normalized && ParentId == parentId) return;
+        if (Name == normalized && ParentId == parentId && Archived == archived) return;
         Name = normalized;
         ParentId = parentId;
-        Version = Guid.NewGuid();
-    }
-
-    public void Archive()
-    {
-        if (Archived) return;
-        Archived = true;
+        Archived = archived;
         Version = Guid.NewGuid();
     }
 }

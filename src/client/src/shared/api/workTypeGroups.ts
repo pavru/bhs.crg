@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
-import type { CommonDataEntry } from './types';
+import type { CatalogScope, CommonDataEntry } from './types';
 
 export interface WorkTypeGroup {
   id: string;
@@ -17,6 +17,7 @@ interface Assignments {
 }
 
 const GROUPS = ['work-type-groups'] as const;
+const MEMBERSHIPS = ['common-data', 'work-type-group-memberships'] as const;
 export const WORK_TYPE_CHOICES = ['planning', 'work-type-choices'] as const;
 export const UNGROUPED = 'ungrouped';
 export const groupPath = (group: WorkTypeGroup) => group.path.join(' / ');
@@ -32,6 +33,15 @@ export function useWorkTypeGroups(enabled = true) {
     queryKey: GROUPS,
     queryFn: () => apiClient.get<WorkTypeGroup[]>('/work-types/groups').then(r => r.data),
     enabled,
+  });
+}
+
+export function useWorkTypeGroupMemberships(scope: CatalogScope, scopeId: string | null) {
+  return useQuery({
+    queryKey: [...MEMBERSHIPS, scope, scopeId],
+    queryFn: () => apiClient.get<{ workTypeId: string; groupId: string }[]>('/work-types/groups/memberships', {
+      params: { scope, scopeId },
+    }).then(r => r.data),
   });
 }
 
@@ -56,6 +66,7 @@ function useInvalidateGrouping() {
   const qc = useQueryClient();
   return () => Promise.all([
     qc.invalidateQueries({ queryKey: GROUPS, exact: true }),
+    qc.invalidateQueries({ queryKey: MEMBERSHIPS }),
     qc.invalidateQueries({ queryKey: WORK_TYPE_CHOICES }),
     qc.invalidateQueries({ queryKey: ['common-data', 'work-type-branch'] }),
   ]);

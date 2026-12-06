@@ -19,7 +19,14 @@ export function WorkTypeGroupFilter({ branch, onPick, canEdit }: {
     setOpen(false);
   }
 
-  function edit(group: WorkTypeGroup | null) {
+  async function edit(group: WorkTypeGroup | null) {
+    if (group) {
+      const { id } = group;
+      const current = await groups.refetch();
+      const fresh = current.isSuccess ? current.data.find(item => item.id === id) : undefined;
+      if (!fresh) return;
+      group = fresh;
+    }
     setOpen(false);
     setEditing(group);
   }
@@ -37,10 +44,10 @@ export function WorkTypeGroupFilter({ branch, onPick, canEdit }: {
           {groups.data?.map(group => <ListItem key={group.id} headline={group.name} hint={groupPath(group)}
             title={groupPath(group)} depth={group.path.length - 1} selected={branch === group.id} onClick={() => pick(group.id)}
             action={canEdit ? <Button variant="text" aria-label={`Изменить группу ${groupPath(group)}`}
-              onClick={() => edit(group)}>Правка</Button> : undefined} />)}
+              disabled={groups.isFetching} onClick={() => void edit(group)}>Правка</Button> : undefined} />)}
         </nav>}
       {canEdit && groups.data && <div className="p-4">
-        <Button variant="filled" onClick={() => edit(null)}>Добавить группу</Button>
+        <Button variant="filled" onClick={() => void edit(null)}>Добавить группу</Button>
       </div>}
     </SideSheet>
     {editing !== undefined && groups.data && <EditWorkTypeGroup group={editing} groups={groups.data}
