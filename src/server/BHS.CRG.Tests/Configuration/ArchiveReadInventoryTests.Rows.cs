@@ -8,7 +8,7 @@ public partial class ArchiveReadInventoryTests
     /// Места чтения и решение у каждого. Ключ — «файл|строка кода»; причина обязательна у всех:
     /// перепись читают, чтобы понять замысел, а не чтобы убедиться, что она непустая.
     /// </summary>
-    private static Dictionary<string, Row> CoreAndModuleReads() => new(StringComparer.Ordinal)
+    private static Dictionary<string, Row> CoreAndModuleReads() => WithOnecReads(new(StringComparer.Ordinal)
     {
         ["BHS.CRG.Api/Endpoints/Core/ConstructionEndpoints.cs|var counts = await objRepo.CountDocumentsInSetsAsync(setIds, ct);"] =
             Documents("счётчик документов комплекта").X(2),
@@ -500,5 +500,5 @@ public partial class ArchiveReadInventoryTests
             Shown("позиции стоящих строк накладной и перечня отпущенного: название и признак"),
         ["BHS.CRG.Modules.Costs/Tables/InvoiceTableRows.Prepare.cs|var organizations = await catalog.ListAsync(CostsDirectories.Organization, RecordsFor.Display, ct) ?? [];"] =
             Seen("названия поставщиков уже заведённых счетов"),
-    };
+    });
 }

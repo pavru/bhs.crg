@@ -2408,6 +2408,47 @@ namespace BHS.CRG.Infrastructure.Migrations
                     b.ToTable("onec_nomenclature_generations", (string)null);
                 });
 
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecMatch", b =>
+                {
+                    b.Property<Guid>("SourceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("source_id");
+
+                    b.Property<string>("Kind")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("kind");
+
+                    b.Property<Guid>("RefKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ref_key");
+
+                    b.Property<DateTimeOffset>("ChangedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("changed_at");
+
+                    b.Property<Guid>("ChangedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("changed_by");
+
+                    b.Property<Guid?>("LocalPositionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("local_position_id");
+
+                    b.Property<Guid>("Revision")
+                        .HasColumnType("uuid")
+                        .HasColumnName("revision");
+
+                    b.HasKey("SourceId", "Kind", "RefKey");
+
+                    b.HasIndex("LocalPositionId");
+
+                    b.ToTable("onec_nomenclature_matches", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_onec_nomenclature_matches_kind", "kind = 'Nomenclature'");
+                        });
+                });
+
             modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecNode", b =>
                 {
                     b.Property<Guid>("GenerationId")
@@ -3047,6 +3088,21 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("SourceId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecMatch", b =>
+                {
+                    b.HasOne("BHS.CRG.Domain.Objects.DomainObject", null)
+                        .WithMany()
+                        .HasForeignKey("LocalPositionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_onec_nomenclature_matches_target");
+
+                    b.HasOne("BHS.CRG.Infrastructure.Onec.OnecSource", null)
+                        .WithMany()
+                        .HasForeignKey("SourceId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

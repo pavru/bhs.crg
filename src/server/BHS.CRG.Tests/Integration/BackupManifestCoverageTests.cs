@@ -193,6 +193,7 @@ public class BackupManifestCoverageTests(IntegrationTestFixture fixture)
         ["OnecSource"] = nameof(BackupManifest.OnecNomenclature),
         ["OnecGeneration"] = nameof(BackupManifest.OnecNomenclature),
         ["OnecNode"] = nameof(BackupManifest.OnecNomenclature),
+        ["OnecMatch"] = nameof(BackupManifest.OnecNomenclature),
         ["OnecAttempt"] = nameof(BackupManifest.OnecNomenclature),
         ["WorkTypeGroup"] = nameof(BackupManifest.WorkTypeGroups),
         ["WorkTypeGroupSet"] = nameof(BackupManifest.WorkTypeGroups),
@@ -325,6 +326,11 @@ public class BackupManifestCoverageTests(IntegrationTestFixture fixture)
         db.OnecNodes.Add(new OnecNode
         {
             GenerationId = onecGenerationId, Kind = OnecEntityKind.Nomenclature, RefKey = Guid.NewGuid(),
+        });
+        db.OnecMatches.Add(new OnecMatch
+        {
+            SourceId = onecSourceId, RefKey = Guid.NewGuid(), Revision = Guid.NewGuid(),
+            ChangedBy = Guid.NewGuid(), ChangedAt = now,
         });
         var onecSetting = await db.OnecSettings.SingleAsync();
         onecSetting.SourceId = onecSourceId;

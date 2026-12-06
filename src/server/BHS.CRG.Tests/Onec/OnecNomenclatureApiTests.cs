@@ -21,7 +21,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace BHS.CRG.Tests.Onec;
 
 [Collection("Integration")]
-public sealed class OnecNomenclatureApiTests(IntegrationTestFixture fixture) : IAsyncLifetime
+public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixture) : IAsyncLifetime
 {
     private const string Root = "/api/onec/nomenclature";
     private const string Profile = OnecSourceResolver.UnfProfile;

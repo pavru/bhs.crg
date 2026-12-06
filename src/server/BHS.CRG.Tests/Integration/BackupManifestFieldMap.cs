@@ -27,6 +27,7 @@ internal static class BackupManifestFieldMap
         ["OnecSource"] = typeof(BackupOnecSource),
         ["OnecGeneration"] = typeof(BackupOnecGeneration),
         ["OnecNode"] = typeof(BackupOnecNode),
+        ["OnecMatch"] = typeof(BackupOnecMatch),
         ["OnecAttempt"] = typeof(BackupOnecAttempt),
     };
 

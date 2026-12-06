@@ -1,0 +1,25 @@
+using BHS.CRG.Tests.Onec;
+
+namespace BHS.CRG.Tests.Configuration;
+
+public partial class ArchiveReadInventoryTests
+{
+    private static Dictionary<string, Row> WithOnecReads(Dictionary<string, Row> reads)
+    {
+        reads.Add(
+            "BHS.CRG.Api/Endpoints/Onec/OnecMatchEndpoints.cs|await using var targetLock = targetId is { } id ? await records.ReadForUpdateAsync([id], ct) : null;",
+            Service("блокировка цели, пригодность проверяется под замком выборкой RecordsFor.Choice"));
+        reads.Add(
+            "BHS.CRG.Api/Endpoints/Onec/OnecMatchTargets.cs|var records = db.DomainObjects.AsNoTracking().Where(row =>",
+            ByPurpose("выбор исключает архив, выдача сохранённой связи показывает статус цели",
+                nameof(OnecNomenclatureApiTests.Matching_choices_exclude_archived_and_non_system_targets),
+                nameof(OnecNomenclatureApiTests.Matching_removes_an_existing_link_even_when_a_side_is_ineligible)));
+        reads.Add(
+            "BHS.CRG.Api/Endpoints/Onec/OnecMatchTargets.cs|var units = await sender.Send(new CommonDataRefsByIdsQuery(family.Keys.ToArray(), ids), ct);",
+            Shown("название уже заданной единицы позиции, включая архивную единицу"));
+        reads.Add(
+            "BHS.CRG.Infrastructure/Backup/BackupService.OnecNomenclature.cs|var found = await db.DomainObjects.CountAsync(row => batch.Contains(row.Id), ct);",
+            Service("для восстановления проверяется существование цели, включая архивные записи"));
+        return reads;
+    }
+}

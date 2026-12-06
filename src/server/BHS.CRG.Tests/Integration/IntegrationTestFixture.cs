@@ -203,6 +203,7 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
         "onec_nomenclature_sources",
         "onec_nomenclature_attempts",
         "onec_nomenclature_generations",
+        "onec_nomenclature_matches",
         "onec_nomenclature_nodes",
         "subscriptions",
         "document_set_outputs",
