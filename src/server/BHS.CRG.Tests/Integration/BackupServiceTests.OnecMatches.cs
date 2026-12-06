@@ -40,7 +40,7 @@ public partial class BackupServiceTests
             await db.SaveChangesAsync();
         }
 
-        var exported = (await ExportOnecTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
+        var exported = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
         Assert.Equal(3, exported.OnecNomenclature!.Matches!.Length);
         var path = MatchPath(source, generation, visible);
         using var original = await GrantedSignIn.WithPermissionsAsync(fixture,
@@ -91,7 +91,7 @@ public partial class BackupServiceTests
             CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch);
         var path = MatchPath(source, generation, missing);
         var stale = VersionOf(await client.GetFromJsonAsync<JsonElement>(path));
-        var exported = (await ExportOnecTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
+        var exported = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
         var legacy = exported with { OnecNomenclature = exported.OnecNomenclature! with { Matches = null } };
         Assert.True((await ImportManifestZipAsync(legacy)).Success);
         Assert.Equal(HttpStatusCode.Conflict, (await ChangeMatchAsync(client, path, null, stale)).StatusCode);

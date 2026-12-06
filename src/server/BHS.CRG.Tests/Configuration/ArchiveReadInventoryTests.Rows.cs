@@ -8,7 +8,7 @@ public partial class ArchiveReadInventoryTests
     /// Места чтения и решение у каждого. Ключ — «файл|строка кода»; причина обязательна у всех:
     /// перепись читают, чтобы понять замысел, а не чтобы убедиться, что она непустая.
     /// </summary>
-    private static readonly Dictionary<string, Row> Reads = WithOnecReads(new(StringComparer.Ordinal)
+    private static Dictionary<string, Row> CoreAndModuleReads() => WithOnecReads(new(StringComparer.Ordinal)
     {
         ["BHS.CRG.Api/Endpoints/Core/ConstructionEndpoints.cs|var counts = await objRepo.CountDocumentsInSetsAsync(setIds, ct);"] =
             Documents("счётчик документов комплекта").X(2),

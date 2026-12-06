@@ -296,6 +296,64 @@ namespace BHS.CRG.Infrastructure.Migrations
                     b.ToTable("primitive_types", (string)null);
                 });
 
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroup", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("ParentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Version")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ParentId");
+
+                    b.ToTable("work_type_groups", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_work_type_groups_parent", "\"ParentId\" <> \"Id\"");
+                        });
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroupMembership", b =>
+                {
+                    b.Property<Guid>("WorkTypeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("WorkTypeId", "GroupId");
+
+                    b.HasIndex("GroupId");
+
+                    b.ToTable("work_type_group_memberships", (string)null);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroupSet", b =>
+                {
+                    b.Property<Guid>("WorkTypeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Version")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("WorkTypeId");
+
+                    b.ToTable("work_type_group_sets", (string)null);
+                });
+
             modelBuilder.Entity("BHS.CRG.Domain.DataSets.DataSetBinding", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2785,6 +2843,38 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroup", b =>
+                {
+                    b.HasOne("BHS.CRG.Domain.Catalog.WorkTypeGroup", null)
+                        .WithMany()
+                        .HasForeignKey("ParentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroupMembership", b =>
+                {
+                    b.HasOne("BHS.CRG.Domain.Catalog.WorkTypeGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BHS.CRG.Domain.Catalog.WorkTypeGroupSet", null)
+                        .WithMany()
+                        .HasForeignKey("WorkTypeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroupSet", b =>
+                {
+                    b.HasOne("BHS.CRG.Domain.Objects.DomainObject", null)
+                        .WithMany()
+                        .HasForeignKey("WorkTypeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("BHS.CRG.Domain.DataSets.DataSetBinding", b =>

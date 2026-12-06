@@ -57,4 +57,7 @@ public static class AdvisoryLockKeys
 
     /// <summary>Один исполнитель или восстановление снимка 1С на экземпляр.</summary>
     public const long OnecNomenclatureRefresh = 38_313_2026;
+
+    /// <summary>Проверка дерева и членства выполняется до записи под одним замком классификатора.</summary>
+    public const long WorkTypeGroups = 38_314_2026;
 }
