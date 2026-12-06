@@ -28,7 +28,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
             }, ct);
 
             await lease.VerifyAsync(ct);
-            await PublishAsync(lease, work.Value.Attempt.Id, jobId, rows, ct);
+            await CommitSnapshotAsync(lease, work.Value.Attempt.Id, jobId, rows, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -106,7 +106,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         return now - attempt.CreatedAt >= OnecRefreshState.QueueLifetime ? OnecRefreshState.Expired : null;
     }
 
-    private async Task PublishAsync(OnecRefreshLease lease, Guid attemptId, Guid jobId, IReadOnlyList<OnecNomenclatureRow> rows,
+    private async Task CommitSnapshotAsync(OnecRefreshLease lease, Guid attemptId, Guid jobId, IReadOnlyList<OnecNomenclatureRow> rows,
         CancellationToken ct)
     {
         await using var tx = await lease.BeginTransactionAsync(db, ct);
