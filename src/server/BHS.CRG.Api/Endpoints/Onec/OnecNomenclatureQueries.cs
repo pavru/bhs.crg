@@ -1,6 +1,8 @@
 using System.Data;
+using System.Security.Claims;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Api.Endpoints.Onec;
@@ -51,7 +53,8 @@ internal static class OnecNomenclatureQueries
     }
 
     internal static async Task<IResult> SnapshotAsync(
-        Guid? generationId, OnecEntityKind? kind, int? offset, int? limit, AppDbContext db, CancellationToken ct)
+        Guid? generationId, OnecEntityKind? kind, int? offset, int? limit, AppDbContext db,
+        ClaimsPrincipal user, IAuthorizationService authorization, CancellationToken ct)
     {
         if (!PageIsValid(offset, limit) || kind is { } selected && !Enum.IsDefined(selected))
             return InvalidPage();
@@ -77,7 +80,7 @@ internal static class OnecNomenclatureQueries
             var page = await nodes.OrderBy(row => row.Kind).ThenBy(row => row.RefKey)
                 .Skip(offset ?? 0).Take((limit ?? DefaultPageSize) + 1)
                 .Select(row => new NodeDto(row.Kind, row.RefKey, row.ParentKey, row.UnitKey, row.CategoryKey,
-                    row.Code, row.Description, row.Article, row.DataVersion, row.IsFolder, row.DeletionMark, null))
+                    row.Code, row.Description, row.Article, row.DataVersion, row.IsFolder, row.DeletionMark, false, null))
                 .ToListAsync(ct);
             items = TrimPage(page, offset, limit, out nextOffset);
             var keys = items.Where(row => row.Kind == OnecEntityKind.Nomenclature).Select(row => row.RefKey).ToArray();
@@ -86,11 +89,13 @@ internal static class OnecNomenclatureQueries
                 var matches = await db.OnecMatches.AsNoTracking().Where(row => row.SourceId == sourceId &&
                     row.Kind == OnecEntityKind.Nomenclature && row.LocalPositionId != null &&
                     keys.Contains(row.RefKey)).ToListAsync(ct);
-                var targets = await OnecMatchEndpoints.SummariesAsync(db, matches, ct);
-                var byKey = matches.ToDictionary(row => row.RefKey, row =>
-                    OnecMatchTargets.GetSummary(targets, row.LocalPositionId!.Value));
-                items = [.. items.Select(row => row.Kind == OnecEntityKind.Nomenclature
-                    ? row with { Match = byKey.GetValueOrDefault(row.RefKey) } : row)];
+                var canReadTargets = await OnecMatchEndpoints.CanReadTargetsAsync(user, authorization);
+                var targets = await OnecMatchEndpoints.SummariesAsync(db, matches, canReadTargets, ct);
+                var byKey = matches.ToDictionary(match => match.RefKey, match => match.LocalPositionId);
+                items = [.. items.Select(row => row.Kind == OnecEntityKind.Nomenclature &&
+                    byKey.TryGetValue(row.RefKey, out var positionId)
+                    ? row with { HasMatch = true, Match = OnecMatchTargets.GetSummary(targets, positionId) }
+                    : row)];
             }
         }
         return Results.Ok(new
@@ -123,5 +128,5 @@ internal static class OnecNomenclatureQueries
 
     private sealed record NodeDto(OnecEntityKind Kind, Guid RefKey, Guid? ParentKey, Guid? UnitKey,
         Guid? CategoryKey, string? Code, string? Description, string? Article, string? DataVersion,
-        bool IsFolder, bool DeletionMark, OnecMatchTargets.Summary? Match);
+        bool IsFolder, bool DeletionMark, bool HasMatch, OnecMatchTargets.Summary? Match);
 }

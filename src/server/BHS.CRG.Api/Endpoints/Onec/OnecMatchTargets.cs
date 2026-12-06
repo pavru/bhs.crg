@@ -42,8 +42,10 @@ internal sealed class OnecMatchTargets(AppDbContext db, ResolvedRole role, IRead
             row.ArchivedAt is null ? "eligible" : "archived", row.DisplayName, role.Family[row.CompositeTypeId]));
     }
 
-    internal static Summary GetSummary(Dictionary<Guid, Summary> summaries, Guid id) =>
-        summaries.GetValueOrDefault(id) ?? new(id, "unavailable", null, null);
+    internal static Summary? GetSummary(Dictionary<Guid, Summary>? summaries, Guid? positionId) =>
+        summaries is not null && positionId is { } id
+            ? summaries.GetValueOrDefault(id) ?? new(id, "unavailable", null, null)
+            : null;
 
     internal async Task<IResult?> RefuseTargetAsync(Guid id, CancellationToken ct)
     {
