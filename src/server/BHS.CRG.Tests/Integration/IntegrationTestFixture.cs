@@ -200,6 +200,10 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
         "notification_user_states",
         "notifications",
         "jobs",
+        "onec_nomenclature_sources",
+        "onec_nomenclature_attempts",
+        "onec_nomenclature_generations",
+        "onec_nomenclature_nodes",
         "subscriptions",
         "document_set_outputs",
         "generated_files",
@@ -331,6 +335,14 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
         // досталась бы следующему тесту. Замок с вопросом стоят 2,6 мс против 60 у усечения всех
         // таблиц: файлов замок не заводит. Сторож — FixtureResetTouchedTests.
         await using var tx = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync(
+            "SELECT id FROM onec_nomenclature_settings WHERE id = 1 FOR UPDATE");
+        await db.OnecSettings.Where(row => row.SourceId != null || row.Enabled).ExecuteUpdateAsync(setters => setters
+            .SetProperty(row => row.Enabled, false)
+            .SetProperty(row => row.SourceId, (Guid?)null)
+            .SetProperty(row => row.Profile, (string?)null)
+            .SetProperty(row => row.Fingerprint, (string?)null)
+            .SetProperty(row => row.Version, Guid.NewGuid()));
 #pragma warning disable EF1003
         await db.Database.ExecuteSqlRawAsync(
             "LOCK TABLE " + Quoted(TruncatedTables) + " IN ACCESS EXCLUSIVE MODE");

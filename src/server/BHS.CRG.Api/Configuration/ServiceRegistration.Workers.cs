@@ -47,6 +47,8 @@ internal static class WorkerRegistration
     // Запуск долгих операций вместе с их защитами — одно ядро для HTTP и MCP (issue #898).
     builder.Services.AddScoped<BHS.CRG.Application.Jobs.IOperationLauncher, OperationLauncher>();
     builder.Services.AddHostedService<JobBackgroundService>();
+    builder.AddOnecOData();
+    builder.Services.AddOnecRefresh();
 
     // ── Notifications + health monitoring ───────────────────────────────────────────
     builder.Services.AddScoped<INotificationService, NotificationService>();

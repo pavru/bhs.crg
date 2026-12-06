@@ -6567,6 +6567,35 @@ Issue #1001 (ТЗ AUTH-16.1–16.5, OVW-18.1). Пространство сужа
 
 ## REST API: основные маршруты
 
+### Снимок номенклатуры 1С
+
+Маршруты ядра имеют префикс `/api/onec/nomenclature` и доступны при выключенном Costs.
+Передайте параметры подключения процессу API и перезапустите его. Профиль проверенного локального
+источника УНФ называется `unf`. [Параметры развёртывания](DEPLOYMENT.md#4-конфигурация-env).
+
+| Метод и путь | Право | Контракт |
+|---|---|---|
+| `GET /settings` | `core.system.manage` | Возвращает `sourceId`, `profile`, `enabled` и `version`. |
+| `POST /settings/check` | `core.system.manage` | Принимает `{ sourceId, profile }` и при совместимых метаданных отвечает `200 { compatible: true }`. |
+| `PUT /settings` | `core.system.manage` | Принимает `{ enabled: true, sourceId, profile }` для проверки и активации или `{ enabled: false }` для отключения. Передайте `version` из чтения в `If-Match`. |
+| `POST /refresh` | `core.onec-nomenclature.refresh` и `core.onec-nomenclature.read` | Возвращает `202 { attemptId, statusUrl }`. Повтор во время активной попытки этой настройки возвращает её же идентификатор. |
+| `GET /status` | `core.onec-nomenclature.read` | Возвращает выбранный источник, состояние активации, опубликованное поколение, дату последнего полного чтения, последнюю попытку и последний успех. |
+| `GET /attempts?offset=&limit=` | `core.onec-nomenclature.read` | История выбранного источника от новых попыток к старым, с `items` и `nextOffset`. |
+| `GET /snapshot?kind=&generationId=&offset=&limit=` | `core.onec-nomenclature.read` | Узлы поколения с типом `Nomenclature`, `Category` или `Unit`, внешними ключами и ссылками. `generationId: null` означает, что снимка ещё нет. |
+
+Первую страницу снимка запрашивают без `generationId`. Передавайте возвращённый `generationId`
+вместе с `nextOffset` на следующих страницах. После очистки поколения или смены выбранного источника
+сервер вернёт `409 generation-unavailable`. Начните чтение с первой страницы. Пустое успешное
+поколение имеет идентификатор и время публикации. Стандартный размер страницы 100, предел 500.
+
+Настройка возвращает 400 при отсутствующей или неверной версии и `409 settings-changed` при
+устаревшей версии. Ошибка проверки подключения возвращает HTTP 422 и поле `code`. При неактивном
+источнике ручное обновление возвращает `409 source-not-active`. Статус и история сохраняют
+итог попытки с безопасным `errorCode`. Среди кодов `source-access-denied`, `incompatible-metadata`,
+`invalid-source-tree`, `unresolved-unit`, `route-not-confirmed`, `settings-changed`,
+`queue-expired`, `cancelled` и `interrupted`. Последний опубликованный снимок доступен после
+отключения, сетевого отказа или неудачной проверки метаданных.
+
 ### Печать записи модуля
 
 Модуль объявляет `ModulePrintForm` в `IAppModule.PrintForms`, указывая код собственного `RecordTypes`,

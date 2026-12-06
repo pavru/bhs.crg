@@ -21,6 +21,10 @@ internal static class BackupManifestFieldMap
     internal static readonly Dictionary<string, Type> NestedRecords = new()
     {
         ["GeneratedFile"] = typeof(BackupGeneratedFile),
+        ["OnecSource"] = typeof(BackupOnecSource),
+        ["OnecGeneration"] = typeof(BackupOnecGeneration),
+        ["OnecNode"] = typeof(BackupOnecNode),
+        ["OnecAttempt"] = typeof(BackupOnecAttempt),
     };
 
     /// <summary>Поле сущности → свойство записи манифеста, когда имена разные.</summary>
@@ -29,6 +33,7 @@ internal static class BackupManifestFieldMap
         ["DomainObject.ScopeLevel"] = nameof(BackupCommonDataEntry.Scope),
         // Фасета едет одной записью с документом: её ключ — идентификатор документа.
         ["DocumentFacet.ObjectId"] = nameof(BackupDocument.Id),
+        ["OnecSetting.SourceId"] = nameof(BackupOnecNomenclature.SelectedSourceId),
     };
 
     /// <summary>Поле сущности и свойство записи манифеста, которым оно едет (<c>null</c> — не едет).</summary>

@@ -12,6 +12,7 @@ using BHS.CRG.Domain.Reconciliation;
 using BHS.CRG.Domain.Recognition;
 using BHS.CRG.Domain.Templates;
 using BHS.CRG.Infrastructure.Backup;
+using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -188,6 +189,11 @@ public class BackupManifestCoverageTests(IntegrationTestFixture fixture)
         ["ActivityRecord"] = nameof(BackupManifest.ActivityLog),
         // Закрытия учётного периода (ТЗ CORE-35, issue #1081) — в полной копии.
         ["PeriodClosure"] = nameof(BackupManifest.PeriodClosures),
+        ["OnecSetting"] = nameof(BackupManifest.OnecNomenclature),
+        ["OnecSource"] = nameof(BackupManifest.OnecNomenclature),
+        ["OnecGeneration"] = nameof(BackupManifest.OnecNomenclature),
+        ["OnecNode"] = nameof(BackupManifest.OnecNomenclature),
+        ["OnecAttempt"] = nameof(BackupManifest.OnecNomenclature),
         // Представления таблиц (ТЗ CORE-33, issue #1095): в копию идут ОБЩИЕ — настройка компании.
         // Личные не идут по той же причине, что настройки пользователя: адресуют учётную запись.
         ["SavedTableView"] = nameof(BackupManifest.TableViews),
@@ -283,6 +289,11 @@ public class BackupManifestCoverageTests(IntegrationTestFixture fixture)
             "Экспорт не заполнил секции, за которые в карте покрытия отвечает сущность: " +
             string.Join(", ", empty) + ".\nЛибо сущность выпала из BuildManifestAsync, либо её надо " +
             "перенести в список исключений.");
+        var onec = Assert.IsType<BackupOnecNomenclature>(manifest.OnecNomenclature);
+        var source = Assert.Single(onec.Sources);
+        Assert.Equal(source.Id, onec.SelectedSourceId);
+        Assert.Single(source.Current!.Nodes);
+        Assert.Single(onec.Attempts);
     }
 
     /// <summary>По одной записи каждой сущности, которую копия обязана переносить.</summary>
@@ -304,6 +315,22 @@ public class BackupManifestCoverageTests(IntegrationTestFixture fixture)
 
         db.AppSettings.Add(BHS.CRG.Domain.Settings.AppSetting.Create(
             BHS.CRG.Application.Settings.AppSettingKeys.CompanyTimeZone, "Europe/Moscow"));
+        var onecSourceId = Guid.NewGuid();
+        var onecGenerationId = Guid.NewGuid();
+        db.OnecSources.Add(new OnecSource { Id = onecSourceId, Profile = "unf", CurrentGenerationId = onecGenerationId });
+        db.OnecGenerations.Add(new OnecGeneration { Id = onecGenerationId, SourceId = onecSourceId, PublishedAt = now });
+        db.OnecNodes.Add(new OnecNode
+        {
+            GenerationId = onecGenerationId, Kind = OnecEntityKind.Nomenclature, RefKey = Guid.NewGuid(),
+        });
+        var onecSetting = await db.OnecSettings.SingleAsync();
+        onecSetting.SourceId = onecSourceId;
+        onecSetting.Profile = "unf";
+        db.OnecAttempts.Add(new OnecAttempt
+        {
+            Id = Guid.NewGuid(), SourceId = onecSourceId, SettingsVersion = onecSetting.Version,
+            Status = OnecAttemptStatus.Succeeded, CreatedAt = now, FinishedAt = now, NomenclatureCount = 1,
+        });
         db.PrimitiveTypes.Add(PrimitiveType.Restore(
             Guid.NewGuid(), "Строка", $"str-{Guid.NewGuid():N}", "string", null, JsonDocument.Parse("{}"), now, now));
         db.EnumTypes.Add(EnumType.Restore(

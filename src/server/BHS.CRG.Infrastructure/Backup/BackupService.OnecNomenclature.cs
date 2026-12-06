@@ -1,0 +1,125 @@
+using BHS.CRG.Application.Backup;
+using BHS.CRG.Infrastructure.Onec;
+using Microsoft.EntityFrameworkCore;
+
+namespace BHS.CRG.Infrastructure.Backup;
+
+public partial class BackupService
+{
+    private const int OnecRestoreBatchSize = 2_000;
+
+    // BuildManifestAsync acquires a repeatable-read snapshot before reading the setting or pointers.
+    private async Task<BackupOnecNomenclature> ExportOnecNomenclatureAsync(CancellationToken ct)
+    {
+        var selected = await db.OnecSettings.Select(s => s.SourceId).SingleAsync(ct);
+        var sources = await db.OnecSources.AsNoTracking().OrderBy(s => s.Id).ToListAsync(ct);
+        var current = from generation in db.OnecGenerations.AsNoTracking()
+                      join source in db.OnecSources on generation.SourceId equals source.Id
+                      where source.CurrentGenerationId == generation.Id
+                      select generation;
+        var generations = await current.ToDictionaryAsync(g => g.SourceId, ct);
+        var currentIds = current.Select(g => g.Id);
+        var nodes = (await db.OnecNodes.AsNoTracking().Where(n => currentIds.Contains(n.GenerationId))
+            .OrderBy(n => n.Kind).ThenBy(n => n.RefKey).ToListAsync(ct))
+            .ToLookup(n => n.GenerationId, n => new BackupOnecNode(n.Kind.ToString(), n.RefKey,
+                n.ParentKey, n.UnitKey, n.CategoryKey, n.Code, n.Description, n.Article,
+                n.DataVersion, n.IsFolder, n.DeletionMark));
+        var attempts = await db.OnecAttempts.AsNoTracking()
+            .Where(a => a.FinishedAt != null && a.Status != OnecAttemptStatus.Queued && a.Status != OnecAttemptStatus.Running)
+            .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).ToListAsync(ct);
+
+        return new BackupOnecNomenclature(selected, sources.Select(s =>
+        {
+            var snapshot = generations.GetValueOrDefault(s.Id);
+            return new BackupOnecSource(s.Id, s.Profile, snapshot is null ? null :
+                new BackupOnecGeneration(snapshot.Id, snapshot.PublishedAt, nodes[snapshot.Id].ToArray()));
+        }).ToArray(), attempts.Select(a => new BackupOnecAttempt(a.Id, a.SourceId, a.SettingsVersion,
+            a.Status.ToString(), a.CreatedAt, a.StartedAt, a.FinishedAt!.Value, a.ErrorCode,
+            a.NomenclatureCount, a.CategoryCount, a.UnitCount)).ToArray());
+    }
+
+    // Only a present full section replaces local data. The caller owns the restore transaction.
+    private async Task RestoreOnecNomenclatureAsync(BackupOnecNomenclature section, RestoreStats stats,
+        CancellationToken ct)
+    {
+        var sourceIds = section.Sources.Select(s => s.Id).ToHashSet();
+        if (sourceIds.Count != section.Sources.Length || sourceIds.Contains(Guid.Empty)
+            || section.Sources.Any(s => string.IsNullOrWhiteSpace(s.Profile))
+            || section.SelectedSourceId is { } selected && !sourceIds.Contains(selected)
+            || section.Attempts.Any(a => !sourceIds.Contains(a.SourceId)))
+            throw new ConflictException("Копия содержит несогласованные идентификаторы источников 1С.");
+
+        // Updating the singleton takes the row lock used by publication and invalidates old attempts.
+        // Clear its source until the replacement sources exist, including when a source has an FK.
+        var version = Guid.NewGuid();
+        await db.OnecSettings.ExecuteUpdateAsync(set => set
+            .SetProperty(s => s.Enabled, false).SetProperty(s => s.Version, version)
+            .SetProperty(s => s.Fingerprint, (string?)null).SetProperty(s => s.SourceId, (Guid?)null)
+            .SetProperty(s => s.Profile, (string?)null), ct);
+        await db.OnecAttempts.ExecuteDeleteAsync(ct);
+        await db.OnecNodes.ExecuteDeleteAsync(ct);
+        await db.OnecGenerations.ExecuteDeleteAsync(ct);
+        await db.OnecSources.ExecuteDeleteAsync(ct);
+
+        db.OnecSources.AddRange(section.Sources.Select(s => new OnecSource
+        {
+            Id = s.Id, Profile = s.Profile, CurrentGenerationId = s.Current?.Id,
+        }));
+        foreach (var source in section.Sources)
+        {
+            if (source.Current is not { } generation) continue;
+            if (generation.Id == Guid.Empty)
+                throw new ConflictException("Копия содержит пустой идентификатор поколения 1С.");
+            db.OnecGenerations.Add(new OnecGeneration
+            {
+                Id = generation.Id, SourceId = source.Id, PublishedAt = generation.PublishedAt,
+            });
+        }
+        db.OnecAttempts.AddRange(section.Attempts.Select(RestoreOnecAttempt));
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+
+        var nodes = section.Sources.Select(s => s.Current).OfType<BackupOnecGeneration>()
+            .SelectMany(g => g.Nodes.Select(n => (GenerationId: g.Id, Node: n)));
+        foreach (var batch in nodes.Chunk(OnecRestoreBatchSize))
+        {
+            db.OnecNodes.AddRange(batch.Select(row => new OnecNode
+            {
+                GenerationId = row.GenerationId, Kind = ParseOnecEnum<OnecEntityKind>(row.Node.Kind),
+                RefKey = row.Node.RefKey, ParentKey = row.Node.ParentKey, UnitKey = row.Node.UnitKey,
+                CategoryKey = row.Node.CategoryKey, Code = row.Node.Code, Description = row.Node.Description,
+                Article = row.Node.Article, DataVersion = row.Node.DataVersion, IsFolder = row.Node.IsFolder,
+                DeletionMark = row.Node.DeletionMark,
+            }));
+            await db.SaveChangesAsync(ct);
+            db.ChangeTracker.Clear();
+        }
+
+        var selection = section.Sources.SingleOrDefault(s => s.Id == section.SelectedSourceId);
+        if (selection is not null)
+            await db.OnecSettings.ExecuteUpdateAsync(set => set
+                .SetProperty(s => s.SourceId, selection.Id).SetProperty(s => s.Profile, selection.Profile), ct);
+
+        stats.Count("Источники номенклатуры 1С", section.Sources.Length, 0);
+    }
+
+    private static OnecAttempt RestoreOnecAttempt(BackupOnecAttempt attempt)
+    {
+        var status = ParseOnecEnum<OnecAttemptStatus>(attempt.Status);
+        if (status is OnecAttemptStatus.Queued or OnecAttemptStatus.Running)
+            throw new ConflictException("В секции снимка 1С допустимы только завершённые попытки.");
+        return new OnecAttempt
+        {
+            Id = attempt.Id, SourceId = attempt.SourceId, SettingsVersion = attempt.SettingsVersion,
+            Status = status, CreatedAt = attempt.CreatedAt, StartedAt = attempt.StartedAt,
+            FinishedAt = attempt.FinishedAt, ErrorCode = attempt.ErrorCode,
+            NomenclatureCount = attempt.NomenclatureCount, CategoryCount = attempt.CategoryCount,
+            UnitCount = attempt.UnitCount,
+        };
+    }
+
+    private static T ParseOnecEnum<T>(string text) where T : struct, Enum =>
+        Enum.TryParse<T>(text, out var value) && Enum.IsDefined(value) && text == value.ToString()
+            ? value
+            : throw new ConflictException("Копия содержит неизвестный вид записи или статус попытки 1С.");
+}

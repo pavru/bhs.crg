@@ -35,6 +35,7 @@ public enum JobKind
     /// кодом операции.
     /// </summary>
     ModuleWork = 7,
+    OnecNomenclatureRefresh = 8,
 }
 
 /// <summary>Статус фоновой задачи. Активные (для индикатора) — Queued/Running.</summary>
