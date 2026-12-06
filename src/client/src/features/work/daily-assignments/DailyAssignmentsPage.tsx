@@ -12,8 +12,8 @@ import { Add, ArrowBack, Engineering } from '@/shared/ui/icons';
 import { LIST_CONTAINER, ListItem } from '@/shared/ui/ListItem';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { Select, SelectItem } from '@/shared/ui/Select';
-import { apiError } from '@/shared/utils/apiError';
-import { AssignmentEditor, isVersionConflict } from './AssignmentEditor';
+import { apiError, isConflict } from '@/shared/utils/apiError';
+import { AssignmentEditor } from './AssignmentEditor';
 import { AssignmentBalances, AssignmentRows } from './AssignmentRows';
 
 function nextDay(today: string) {
@@ -111,7 +111,7 @@ function AssignmentDay({ assignment }: { assignment: DailyAssignment }) {
     setProblem('');
     try { await action(); }
     catch (error) {
-      if (isVersionConflict(error)) await writes.refresh();
+      if (isConflict(error)) await writes.refresh();
       setProblem(apiError(error, 'Не удалось сохранить задание.'));
     }
   }

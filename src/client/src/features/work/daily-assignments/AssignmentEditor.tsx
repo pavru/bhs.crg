@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { isAxiosError } from 'axios';
 import { formatDatePrecise } from '@/shared/format/format';
 import { useDailyAssignmentWorkTypes, type AssignmentEmployee, type AssignmentRow, type DailyAssignment,
   type WorkTypeChoice } from '@/shared/api/dailyAssignments';
@@ -9,10 +8,8 @@ import { Modal, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { SearchInput } from '@/shared/ui/SearchInput';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
-import { apiError } from '@/shared/utils/apiError';
+import { apiError, isConflict } from '@/shared/utils/apiError';
 import { newUuid } from '@/shared/utils/localId';
-
-export const isVersionConflict = (error: unknown) => isAxiosError(error) && error.response?.status === 409;
 
 export interface ManualAssignmentDraft {
   id: string;
@@ -58,7 +55,7 @@ export function AssignmentEditor({ assignment, employee, row, latest, onClose, c
       else if (type) await create({ id, workTypeId: type.id, sectionId: section === 'site' ? null : section, plannedVolume: volume });
       onClose();
     } catch (error) {
-      if (isVersionConflict(error)) {
+      if (isConflict(error)) {
         await refresh();
         setConflict(true);
       }

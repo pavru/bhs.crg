@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { newLocalId } from '@/shared/utils/localId';
 import { Modal, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
@@ -18,7 +19,7 @@ export function AssignmentDialog({ site, worker, row, date, onClose, save }: {
   function submit() {
     if (invalid || (!row && !type)) return;
     save(row ? { ...row, volume: amount } : {
-      id: crypto.randomUUID(), employee: worker.id, work: type!.name, unit: type!.unit, volume: amount,
+      id: newLocalId(), employee: worker.id, work: type!.name, unit: type!.unit, volume: amount,
       section: section === 'site' ? '' : section, source: 'manual', state: 'assigned',
     });
   }

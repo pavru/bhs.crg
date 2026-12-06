@@ -124,6 +124,7 @@ try {
     }
   });
 
+  await page.setViewportSize({ width: 390, height: 844 });
   await clearSession(page);
   await login(page, data.installer.email, PASSWORD);
   await check('installer-only-sees-own-date-and-cannot-open-manager-link', async () => {
@@ -134,10 +135,11 @@ try {
     await page.getByText(workName, { exact: true }).waitFor();
     assert.equal(await page.getByText(secondWorkName, { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Сегодня', exact: true }).click();
-    await page.waitForURL(url => !url.searchParams.has('date'));
+    await page.waitForURL(url => !url.searchParams.has('date'), { waitUntil: 'commit' });
   });
 
   if (data.hasPlan) {
+    await page.setViewportSize({ width: 1440, height: 980 });
     await check('submitted-report-reserves-tomorrow-without-an-assignment-row', async () => {
       const own = (await api('GET', '/work/sites/mine')).items.find(site => site.id === data.site.id);
       const id = randomUUID();
