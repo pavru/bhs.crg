@@ -173,6 +173,8 @@ public partial class BackupService
             var cleanedOfferAudit = await PlanOfferAuditMaintenance.DuringRestoreAsync(db, ct);
             await RestoreActivityLogAsync(activity, stats, ct);
             await RestorePeriodClosuresAsync(manifest.PeriodClosures ?? [], stats, warnings, ct);
+            if (manifest is { IncludesProjectData: true, OnecNomenclature: { } onec })
+                await RestoreOnecNomenclatureAsync(onec, stats, ct);
             if (plan is { ChangesInstance: true }) RequireRestoredProjects(manifest, stats);
             // Схемы модулей — ПОСЛЕДНИМИ и в ЭТОЙ ЖЕ транзакции (issue #1073). Последними потому,
             // что строка модуля адресует объект ядра идентификатором: до объектов ей ссылаться не на

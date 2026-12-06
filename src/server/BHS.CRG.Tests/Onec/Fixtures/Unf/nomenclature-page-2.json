@@ -1,0 +1,17 @@
+{
+  "odata.metadata": "https://onec.example.invalid/odata/standard.odata/$metadata#Catalog_Номенклатура",
+  "value": [
+    {
+      "Ref_Key": "10000000-0000-4000-8000-000000000003",
+      "DataVersion": "SYNTHETIC--000000000003",
+      "Description": "Тестовая помеченная позиция",
+      "Code": "SYN-003",
+      "IsFolder": false,
+      "DeletionMark": true,
+      "Parent_Key": "00000000-0000-0000-0000-000000000000",
+      "Артикул": "SYN-A3",
+      "КатегорияНоменклатуры_Key": "20000000-0000-4000-8000-000000000002",
+      "ЕдиницаИзмерения_Key": "30000000-0000-4000-8000-000000000001"
+    }
+  ]
+}

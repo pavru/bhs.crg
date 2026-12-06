@@ -43,6 +43,15 @@ public class BackupManifestFieldCoverageTests(IntegrationTestFixture fixture)
         ["SavedTableView.Shared"] = "в копии только общие представления: признак у всех записей один",
         ["SavedTableView.OwnerId"] = "автор — учётная запись, а их копия не переносит; на новом месте автора нет",
         ["SavedTableView.RowVersion"] = "системная колонка xmin: её ведёт база, перенести нельзя и незачем",
+        ["OnecSetting.Id"] = "единственный слот настройки с постоянным идентификатором",
+        ["OnecSetting.Profile"] = "профиль берётся из записи выбранного источника",
+        ["OnecSetting.Fingerprint"] = "маршрут проверяет администратор целевой установки при активации",
+        ["OnecSetting.Version"] = "при восстановлении выдаётся новая версия настройки",
+        ["OnecSetting.Enabled"] = "восстановленная настройка выключена до явной активации",
+        ["OnecSource.CurrentGenerationId"] = "идентификатор хранится во вложенной записи текущего поколения",
+        ["OnecGeneration.SourceId"] = "источник называет вложенность: поколение лежит внутри записи источника",
+        ["OnecNode.GenerationId"] = "поколение называет вложенность: узел лежит внутри записи поколения",
+        ["OnecAttempt.JobId"] = "ссылка на очередь выполнения, которая не переносится",
     };
 
     private List<(string Key, bool Present)> Fields()

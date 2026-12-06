@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Security.Claims;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Jobs;
+using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -25,7 +27,7 @@ public record JobInfo(
 /// уведомлений не бывает, и задача для него просто перестаёт существовать.
 /// </summary>
 [McpServerToolType]
-public class JobTools(IJobService jobs, IHttpContextAccessor http)
+public class JobTools(IJobService jobs, IHttpContextAccessor http, IAuthorizationService authorization)
 {
     /// <summary>Агент действует ОТ ИМЕНИ пользователя — идентичность берём из его же JWT.</summary>
     internal static Guid RequireUserId(IHttpContextAccessor http)
@@ -39,13 +41,8 @@ public class JobTools(IJobService jobs, IHttpContextAccessor http)
             : throw new McpException("Не удалось определить пользователя: запрос без действительного токена.");
     }
 
-    // ⚠️ ЕДИНСТВЕННЫЙ инструмент без права (issue #948), и это решение, а не пропуск. Он отвечает
-    // данными САМОГО пользователя: чужая задача для спрашивающего не существует — IJobService
-    // сверяет владельца и отвечает отказом «задача не найдена». Тем же правилом живёт /api/jobs.
-    //
-    // Право «смотреть свои задачи» пришлось бы выдавать каждой роли и никогда не снимать — запись,
-    // которая ничего не разграничивает, но которую сопровождают вечно. А без него запуск операции
-    // был бы доступен, а её итог — нет.
+    // Инструмент доступен всем вошедшим (issue #948). IJobService сверяет владельца, а JobAccess
+    // применяет дополнительное право чтения для задач 1С. Те же проверки выполняет /api/jobs.
     [McpServerTool(Name = "get_job", ReadOnly = true, Idempotent = true, Destructive = false,
         Title = "Состояние фоновой задачи")]
     [Description("""
@@ -66,9 +63,9 @@ public class JobTools(IJobService jobs, IHttpContextAccessor http)
     {
         // Отсутствие задачи — ОШИБКА, а не пустой ответ. Пустоту опрашивающий в цикле прочтёт как
         // «ещё не готово» и будет ждать того, чего нет: отказ, переодетый в правдоподобный результат.
-        var job = await jobs.GetAsync(jobId, RequireUserId(http), ct)
-            ?? throw new McpException(
-                "Задача не найдена: такой задачи нет либо она принадлежит другому пользователю.");
+        var job = await jobs.GetAsync(jobId, RequireUserId(http), ct);
+        if (job is null || !await JobAccess.CanReadAsync(job, authorization, http.HttpContext!.User))
+            throw new McpException("Задача не найдена: такой задачи нет либо она принадлежит другому пользователю.");
         return new JobInfo(job.Id, job.Kind, job.Status, job.Title, job.TargetId,
             job.Progress, job.Error, job.CreatedAt, job.StartedAt, job.FinishedAt);
     }

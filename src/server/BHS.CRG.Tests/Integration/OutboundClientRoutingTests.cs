@@ -1,5 +1,6 @@
 using System.Net;
 using BHS.CRG.Infrastructure.Http;
+using BHS.CRG.Infrastructure.Onec;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Options;
@@ -18,7 +19,7 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public class OutboundClientRoutingTests(IntegrationTestFixture fixture)
 {
-    /// <summary>Сервис клиента; <c>null</c> — внутренний, всегда напрямую. Новый клиент вписывается сюда осознанно.</summary>
+    /// <summary>Сервис клиента. Значение <c>null</c> означает прямое подключение без прокси.</summary>
     private static readonly Dictionary<string, OutboundService?> Expected = new()
     {
         ["GeminiRecognizerEngine"] = OutboundService.Gemini,
@@ -37,6 +38,8 @@ public class OutboundClientRoutingTests(IntegrationTestFixture fixture)
         ["IFileUrlFetcher"] = OutboundService.ExternalLinks,
         // Конвертер офисных файлов — свой сервис в сети без выхода наружу (issue #1267).
         ["office-converter"] = null,
+        // 1С — доверенная точка из конфигурации развёртывания с собственным списком разрешённых IP.
+        [OnecSourceResolver.ClientName] = null,
     };
 
     private IReadOnlyList<string> RegisteredNames() =>

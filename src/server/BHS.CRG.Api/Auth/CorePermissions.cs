@@ -27,6 +27,8 @@ public static class CorePermissions
 
     /// <summary>Обслуживание экземпляра: копии, обновление, почта, внешние службы (ТЗ CORE-37.1).</summary>
     public const string SystemManage = "core.system.manage";
+    public const string OnecNomenclatureRead = "core.onec-nomenclature.read";
+    public const string OnecNomenclatureRefresh = "core.onec-nomenclature.refresh";
 
     /// <summary>
     /// Работа с файлами хранилища (ТЗ CORE-37.2).
@@ -235,6 +237,16 @@ public static class CorePermissions
             "обслуживать экземпляр: копии, обновление, почта, внешние службы",
             "настройки всего экземпляра и его резервные копии — по сути, доступ к данным целиком",
             [AuditRead]),
+
+        new(OnecNomenclatureRead,
+            "читать внешний снимок номенклатуры 1С",
+            "опубликованные позиции, категории, единицы измерения и история попыток для выбранного источника",
+            []),
+
+        new(OnecNomenclatureRefresh,
+            "запускать обновление номенклатуры 1С",
+            "ручное чтение с настроенного источника 1С",
+            [OnecNomenclatureRead]),
 
         new(FilesUse,
             "загружать вложения и получать файлы из хранилища",

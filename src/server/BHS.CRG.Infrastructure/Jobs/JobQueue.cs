@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using System.Collections.Concurrent;
 
 namespace BHS.CRG.Infrastructure.Jobs;
 
@@ -14,6 +15,13 @@ public sealed class JobQueue
 
     // Поставлено и ещё не доработано — включая ту задачу, что выполняется сейчас.
     private int _outstanding;
+    private readonly ConcurrentDictionary<Guid, byte> _recoverableJobs = new();
+
+    // Соседние и повторные сигналы для долговечной задачи не копятся в локальном канале.
+    internal void EnqueueOnce(Guid jobId)
+    {
+        if (_recoverableJobs.TryAdd(jobId, 0)) Enqueue(jobId);
+    }
 
     public void Enqueue(Guid jobId)
     {
@@ -43,7 +51,11 @@ public sealed class JobQueue
         await foreach (var jobId in _channel.Reader.ReadAllAsync(ct))
         {
             try { await handle(jobId); }
-            finally { Interlocked.Decrement(ref _outstanding); }
+            finally
+            {
+                _recoverableJobs.TryRemove(jobId, out _);
+                Interlocked.Decrement(ref _outstanding);
+            }
         }
     }
 }

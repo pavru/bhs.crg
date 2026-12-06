@@ -24,6 +24,7 @@ using BHS.CRG.Api.Endpoints.Activity;
 using BHS.CRG.Api.Endpoints.Schema;
 using BHS.CRG.Api.Endpoints.Notifications;
 using BHS.CRG.Api.Endpoints.Jobs;
+using BHS.CRG.Api.Endpoints.Onec;
 
 namespace BHS.CRG.Api.Configuration;
 
@@ -128,6 +129,7 @@ internal static class EndpointMap
     }).AllowAnonymous();
     app.MapNotificationsEndpoints();
     app.MapJobsEndpoints();
+    app.MapOnecNomenclatureEndpoints();
     app.MapTagsEndpoints();
     }
 }
