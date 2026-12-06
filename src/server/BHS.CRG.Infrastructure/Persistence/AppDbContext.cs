@@ -1,7 +1,8 @@
-﻿using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Templates;
+using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Onec;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -19,6 +20,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
 {
     public DbSet<CatalogEntity> CatalogEntities => Set<CatalogEntity>();
     public DbSet<BHS.CRG.Domain.Objects.DomainObject> DomainObjects => Set<BHS.CRG.Domain.Objects.DomainObject>();
+    public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroup> WorkTypeGroups => Set<BHS.CRG.Domain.Catalog.WorkTypeGroup>();
+    public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroupSet> WorkTypeGroupSets => Set<BHS.CRG.Domain.Catalog.WorkTypeGroupSet>();
+    public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroupMembership> WorkTypeGroupMemberships => Set<BHS.CRG.Domain.Catalog.WorkTypeGroupMembership>();
     public DbSet<BHS.CRG.Domain.Objects.DocumentFacet> DocumentFacets => Set<BHS.CRG.Domain.Objects.DocumentFacet>();
     public DbSet<PrimitiveType> PrimitiveTypes => Set<PrimitiveType>();
     public DbSet<EnumType> EnumTypes => Set<EnumType>();
@@ -72,6 +76,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<OnecAttempt> OnecAttempts => Set<OnecAttempt>();
     public DbSet<OnecGeneration> OnecGenerations => Set<OnecGeneration>();
     public DbSet<OnecNode> OnecNodes => Set<OnecNode>();
+    public DbSet<OnecMatch> OnecMatches => Set<OnecMatch>();
     public DbSet<BHS.CRG.Domain.Reconciliation.ReconciliationDefinition> Reconciliations
         => Set<BHS.CRG.Domain.Reconciliation.ReconciliationDefinition>();
     public DbSet<BHS.CRG.Domain.Reconciliation.ReconciliationRun> ReconciliationRuns
@@ -134,10 +139,17 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
-    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken ct = default)
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken ct = default)
     {
         RefuseAppendOnlyEdits();
-        return base.SaveChangesAsync(acceptAllChangesOnSuccess, ct);
+        try { return await base.SaveChangesAsync(acceptAllChangesOnSuccess, ct); }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException
+            { SqlState: Npgsql.PostgresErrorCodes.ForeignKeyViolation, ConstraintName: OnecMatch.TargetForeignKey }
+            && ChangeTracker.Entries<DomainObject>().Any(entry => entry.State == EntityState.Deleted))
+        {
+            throw new BHS.CRG.Domain.Common.ConflictException(
+                "Нельзя удалить запись — на неё ссылаются сопоставления номенклатуры 1С.");
+        }
     }
 
     /// <summary>

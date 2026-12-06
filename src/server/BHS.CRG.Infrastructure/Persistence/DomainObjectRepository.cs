@@ -14,6 +14,10 @@ namespace BHS.CRG.Infrastructure.Persistence;
 /// </summary>
 public partial class DomainObjectRepository(AppDbContext db) : Repository<DomainObject>(db), IDomainObjectRepository
 {
+    public async Task<HashSet<Guid>> OnecMatchTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
+        (await Db.OnecMatches.Where(match => match.LocalPositionId != null && ids.Contains(match.LocalPositionId.Value))
+            .Select(match => match.LocalPositionId!.Value).Distinct().ToListAsync(ct)).ToHashSet();
+
     public override Task<DomainObject?> GetByIdAsync(Guid id, CancellationToken ct = default)
         => Db.Set<DomainObject>()
             .Include(o => o.Facet)

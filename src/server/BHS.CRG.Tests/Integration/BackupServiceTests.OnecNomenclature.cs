@@ -4,11 +4,13 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Jobs;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace BHS.CRG.Tests.Integration;
 
@@ -41,6 +43,15 @@ public partial class BackupServiceTests
 
     private async Task AssertOnecFullRoundTripAsync(Guid source)
     {
+        // Запущенную попытку в этом сценарии держит исполнитель. Без его замка фоновое
+        // восстановление успевает перевести синтетическую попытку в терминальное состояние.
+        var connection = new NpgsqlConnectionStringBuilder(IntegrationTestFixture.TestConnectionString) { Pooling = false };
+        await using var lease = new NpgsqlConnection(connection.ConnectionString);
+        await lease.OpenAsync();
+        await using var take = new NpgsqlCommand("SELECT pg_advisory_lock(@key)", lease);
+        take.Parameters.AddWithValue("key", AdvisoryLockKeys.OnecNomenclatureRefresh);
+        await take.ExecuteNonQueryAsync();
+
         var emptySource = Guid.NewGuid();
         var current = Guid.NewGuid();
         var empty = Guid.NewGuid();
@@ -80,9 +91,9 @@ public partial class BackupServiceTests
             await db.SaveChangesAsync();
         }
 
-        var config = await ExportOnecTestManifestAsync(BackupScope.Configuration);
+        var config = await ExportTestManifestAsync(BackupScope.Configuration);
         Assert.False(config.TryGetProperty(nameof(BackupManifest.OnecNomenclature), out _));
-        var full = await ExportOnecTestManifestAsync(BackupScope.Full);
+        var full = await ExportTestManifestAsync(BackupScope.Full);
         var section = full.GetProperty(nameof(BackupManifest.OnecNomenclature));
         Assert.DoesNotContain("backup-test-user", full.GetRawText());
         Assert.DoesNotContain("backup-test-password", full.GetRawText());
@@ -91,6 +102,7 @@ public partial class BackupServiceTests
         Assert.DoesNotContain(previous.ToString(), section.GetRawText());
         Assert.DoesNotContain("JobId", section.GetRawText());
         Assert.Equal(2, section.GetProperty(nameof(BackupOnecNomenclature.Attempts)).GetArrayLength());
+        await lease.CloseAsync();
 
         await fixture.ResetDatabaseAsync();
         var report = await ImportManifestZipAsync(full.Deserialize<BackupManifest>()!);
@@ -178,7 +190,7 @@ public partial class BackupServiceTests
         Assert.False(await target.OnecSettings.Select(s => s.Enabled).SingleAsync());
     }
 
-    private async Task<JsonElement> ExportOnecTestManifestAsync(BackupScope backupScope)
+    private async Task<JsonElement> ExportTestManifestAsync(BackupScope backupScope)
     {
         using var scope = fixture.Services.CreateScope();
         var (stream, _) = await Backup(scope).ExportAsync(backupScope);

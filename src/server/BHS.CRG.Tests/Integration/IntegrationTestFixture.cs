@@ -203,6 +203,7 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
         "onec_nomenclature_sources",
         "onec_nomenclature_attempts",
         "onec_nomenclature_generations",
+        "onec_nomenclature_matches",
         "onec_nomenclature_nodes",
         "subscriptions",
         "document_set_outputs",
@@ -211,6 +212,7 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
         // Связь «учётная запись → сотрудник» (work-01): строки адресуют объекты, которые усекаются рядом.
         "employee_accounts",
         "domain_objects",
+        "work_type_groups", "work_type_group_sets", "work_type_group_memberships",
         "document_set_plans",
         "work_plan_items",
         "document_sets",

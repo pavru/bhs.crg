@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { apiClient } from '@/shared/api/client';
+import type { CommonDataEntry } from '@/shared/api/types';
+import { WorkTypeGroupFilter } from './WorkTypeGroupFilter';
+import { WorkTypeMemberships } from './WorkTypeGroupForms';
+import { WorkTypeGroupTable } from './WorkTypeGroupTable';
+import type { ReactNode } from 'react';
+
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn() } }));
+
+const groups = [
+  { id: 'outside', name: 'Кабели', parentId: 'exterior', path: ['Наружные сети', 'Кабели'], version: '1' },
+  { id: 'inside', name: 'Кабели', parentId: 'interior', path: ['Внутренние сети', 'Кабели'], version: '2' },
+];
+
+beforeEach(() => {
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path === '/work-types/groups') return { data: groups };
+    if (path === '/work-types/w1/groups') return { data: { version: '3', groupIds: ['outside', 'inside'] } };
+    throw new Error(`Неожиданный адрес ${path}`);
+  });
+});
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+function mount(node: ReactNode) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}><MemoryRouter>{node}</MemoryRouter></QueryClientProvider>);
+}
+
+it('показывает дерево в боковой панели и закрывает её после выбора ветки', async () => {
+  const pick = vi.fn();
+  mount(<WorkTypeGroupFilter branch="" onPick={pick} canEdit={false} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Группы видов работ' }));
+  const tree = await screen.findByRole('dialog', { name: 'Группы видов работ' });
+  const cables = await within(tree).findAllByRole('button', { name: 'Кабели' });
+  expect(cables).toHaveLength(2);
+  expect(within(tree).queryByRole('button', { name: 'Добавить группу' })).toBeNull();
+  expect(within(tree).queryByRole('button', { name: /^Изменить группу/ })).toBeNull();
+  fireEvent.click(cables[1]);
+  expect(pick).toHaveBeenCalledWith('inside');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Группы видов работ' })).toBeNull());
+});
+
+it('снимает ровно одну группу по полному пути и отправляет версию набора', async () => {
+  mount(<WorkTypeMemberships id="w1" name="Прокладка кабеля" canEdit />);
+  expect(await screen.findByText('Наружные сети / Кабели')).toBeTruthy();
+  expect(screen.getByText('Внутренние сети / Кабели')).toBeTruthy();
+  vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { version: '4', groupIds: ['outside'] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Изменить назначения' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Группы · Прокладка кабеля' });
+  fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Внутренние сети / Кабели' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/work-types/w1/groups',
+    { groupIds: ['outside'] }, { headers: { 'If-Match': '3' } }));
+  await waitFor(() => expect(screen.queryByText('Внутренние сети / Кабели')).toBeNull());
+  expect(screen.getByText('Наружные сети / Кабели')).toBeTruthy();
+});
+
+it('после 409 повторно открывает группу с актуальной версией', async () => {
+  let version = '1';
+  vi.mocked(apiClient.get).mockImplementation(async () => ({
+    data: [{ ...groups[0], parentId: null, version }],
+  }));
+  vi.mocked(apiClient.put)
+    .mockRejectedValueOnce({ response: { status: 409, data: { error: 'Группу тем временем изменили.' } } })
+    .mockResolvedValueOnce({ data: {} });
+  mount(<WorkTypeGroupFilter branch="" onPick={vi.fn()} canEdit />);
+
+  async function edit() {
+    fireEvent.click(screen.getByRole('button', { name: 'Группы видов работ' }));
+    const tree = await screen.findByRole('dialog', { name: 'Группы видов работ' });
+    const button = await within(tree).findByRole('button', { name: /Изменить группу/ });
+    await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(button);
+    return await screen.findByRole('dialog', { name: 'Редактировать группу' });
+  }
+
+  const stale = await edit();
+  version = '4';
+  fireEvent.change(within(stale).getByLabelText('Название группы'), { target: { value: 'Силовые кабели' } });
+  fireEvent.click(within(stale).getByRole('button', { name: 'Сохранить' }));
+  expect((await within(stale).findByRole('alert')).textContent).toContain('тем временем изменили');
+  fireEvent.click(within(stale).getByRole('button', { name: 'Отмена' }));
+  const discard = await screen.findByRole('alertdialog', { name: 'Закрыть без сохранения?' });
+  fireEvent.click(within(discard).getByRole('button', { name: 'Закрыть' }));
+  await screen.findByRole('button', { name: 'Группы видов работ' });
+  const current = await edit();
+  fireEvent.change(within(current).getByLabelText('Название группы'), { target: { value: 'Силовые кабели' } });
+  fireEvent.click(within(current).getByRole('button', { name: 'Сохранить' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/work-types/groups/outside',
+    { name: 'Силовые кабели', parentId: null }, { headers: { 'If-Match': '4' } }));
+});
+
+it('на уровне стройки показывает группы всех строк и выделяет открытую карточку', async () => {
+  const original = vi.mocked(apiClient.get).getMockImplementation()!;
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path === '/work-types/groups/memberships') return { data: [
+      { workTypeId: 'w1', groupId: 'outside' }, { workTypeId: 'w1', groupId: 'inside' },
+    ] };
+    return original(path, config);
+  });
+  const entries = [
+    { id: 'w1', displayName: 'Прокладка кабеля', data: {}, archived: false },
+    { id: 'w2', displayName: 'Монтаж лотков', data: {}, archived: false },
+  ] as CommonDataEntry[];
+  const inspect = vi.fn();
+  mount(<WorkTypeGroupTable entries={entries} scope="Construction" scopeId="site" inspectedId="w1" onInspect={inspect}
+    forceArchiveOpen={false} resolvePool={[]} onOpenProxy={vi.fn()} canEdit={() => false} onDelete={vi.fn()}
+    deleteDisabled={false} archiveAction={() => undefined} archiveDisabled={false} />);
+  expect(screen.getByRole('columnheader', { name: 'Группы' })).toBeTruthy();
+  const opened = (await screen.findByText('Наружные сети / Кабели · Внутренние сети / Кабели')).closest('tr');
+  expect(opened?.getAttribute('aria-current')).toBe('true');
+  expect(opened?.className).toContain('--color-secondary-container');
+  expect(screen.getByText('Без группы')).toBeTruthy();
+  fireEvent.keyDown(screen.getByText('Монтаж лотков').closest('tr')!, { key: 'Enter' });
+  expect(inspect).toHaveBeenCalledWith(entries[1], 1);
+  expect(apiClient.get).toHaveBeenCalledWith('/work-types/groups/memberships', {
+    params: { scope: 'Construction', scopeId: 'site' },
+  });
+});

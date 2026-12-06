@@ -201,6 +201,9 @@ public partial class CommonDataHandlers(
         // измерения позиции (ТЗ CORE-10). Её удаление запрещает внешний ключ, и без этой проверки
         // человек получил бы внутреннюю ошибку сервера вместо отказа: отказ, переодетый в поломку,
         // читается как «система сломалась», а не «так нельзя».
+        if ((await objects.OnecMatchTargetsAsync([id], ct)).Contains(id))
+            throw new ConflictException(OnecMatchTargetInUse);
+
         var inPlan = await WorkPlanItemPurge.FindAsync(planRepo, id, ct);
         if (inPlan.Count > 0)
         {

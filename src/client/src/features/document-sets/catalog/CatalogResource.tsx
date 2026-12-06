@@ -16,10 +16,10 @@ import { PickRow } from './PickRow';
 import { usePurgeBatchControls } from './usePurgeBatchControls';
 import {
   useListCommonData, useDeleteCommonDataEntry, useCommonDataForScope, useCommonDataEntry, archiveOffered,
-  ownDoorCode, recordWritePermission,
+  ownDoorCode, recordWritePermission, WORK_TYPE_CODE,
 } from '@/shared/api/commonData';
 import { useCan } from '@/shared/api/access';
-import { isConflict } from '@/shared/utils/apiError';
+import { apiError, isConflict } from '@/shared/utils/apiError';
 import type { CommonDataEntry, CatalogScope, DocumentType } from '@/shared/api/types';
 import { SCOPE_LABELS } from '@/shared/api/types';
 import { FUNCTIONAL_TAG } from '@/shared/api/tags';
@@ -38,6 +38,10 @@ import { CATALOG_RECORD } from '@/shared/ui/recordRoutes';
 import { StatusText } from '@/shared/ui/StatusText';
 import { Card } from '@/shared/ui/Card';
 import { TextField } from '@/shared/ui/TextField';
+import { useWorkTypeBranch } from '@/shared/api/workTypeGroups';
+import { WorkTypeGroupFilter } from './WorkTypeGroupFilter';
+import { WorkTypeMemberships } from './WorkTypeGroupForms';
+import { WorkTypeGroupTable } from './WorkTypeGroupTable';
 
 const NO_TYPE = '__no_type__';
 const PROFILE = '__profile__';
@@ -75,6 +79,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   // Выбранный тип — в URL (?type=id), deep-link/back-forward. Пустой = «Все записи».
   const [searchParams, setSearchParams] = useSearchParams();
   const filterTypeId = searchParams.get('type') ?? '';
+  const [workBranch, setWorkBranch] = useState('');
+  const [inspectedId, setInspectedId] = useState('');
   const setFilterTypeId = (id: string) => setSearchParams(prev => {
     const next = new URLSearchParams(prev);
     if (id) next.set('type', id); else next.delete('type');
@@ -137,17 +143,25 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
 
   const selectedType = filterTypeId && filterTypeId !== NO_TYPE
     ? allSelectableTypes.find(t => t.id === filterTypeId) : undefined;
+  const workTypeRoot = compositeTypes.find(t => t.code === WORK_TYPE_CODE);
+  const liveWorkTypeCount = workTypeRoot ? normalEntries.filter(e => isLive(e) && doorOf(e) === WORK_TYPE_CODE).length : 0;
+  const showEmptyWorkTypes = workTypeRoot && !rail.groups.some(g => g.type.id === workTypeRoot.id)
+    && (scope === 'System' || liveWorkTypeCount > 0) && workTypeRoot.name.toLowerCase().includes(tq);
+  const workTypeDirectory = !!workTypeRoot && ownDoorCode(selectedType?.id, allDocTypes) === WORK_TYPE_CODE;
+  const branch = workTypeDirectory ? workBranch : '';
+  const branchRows = useWorkTypeBranch(branch);
+  const batch = usePurgeBatchControls({ scope, scopeId, type: selectedType });
 
   // Записи справа: фильтр по тексту + выбранному типу.
   const matchType = (e: CommonDataEntry) =>
     !filterTypeId ? true
       : filterTypeId === NO_TYPE ? !allSelectableTypes.some(t => t.id === e.compositeTypeId)
-        : e.compositeTypeId === filterTypeId;
+        : workTypeRoot?.id === filterTypeId && !batch.picked ? doorOf(e) === WORK_TYPE_CODE : e.compositeTypeId === filterTypeId;
   // Текстовый матч комплексный (issue #249): имя записи + имя типа + значения скалярных полей — см.
   // entryMatchesQuery. Раньше искали только по displayName (искали «орга» → тип «Организация» не находился).
   const matchText = (e: CommonDataEntry) =>
     entryMatchesQuery(e, allSelectableTypes.find(t => t.id === e.compositeTypeId)?.name, search);
-  const filtered = normalEntries.filter(e => matchText(e) && matchType(e))
+  const filtered = normalEntries.filter(e => matchText(e) && matchType(e) && (!branch || branchRows.data?.has(e.id)))
     .sort((a, b) => {
       const typeCmp = (allSelectableTypes.find(t => t.id === a.compositeTypeId)?.name ?? '').localeCompare(
         allSelectableTypes.find(t => t.id === b.compositeTypeId)?.name ?? '');
@@ -155,8 +169,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
     });
   const { groups, noType } = groupObjectsByType(filtered, allSelectableTypes);
 
-  // Пакетная очистка (issue #1245): меню типа, режим выбора и диалог — всё в своём файле.
-  const batch = usePurgeBatchControls({ scope, scopeId, type: selectedType });
+  const inspected = workTypeDirectory && !batch.picked
+    ? filtered.find(entry => entry.id === inspectedId) ?? filtered.find(isLive) : undefined;
 
   // При поиске группы раскрыты все (ревью PR #1226): совпадение в свёрнутой группе — тем более
   // архивное, которого нет и в её счётчике, — читалось бы как «такой записи нет».
@@ -166,7 +180,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
       onToggle={() => batch.toggle(entry.id)} className={border ? 'border-t border-surface-container' : ''} />
   ) : (
     <ObjectRow key={entry.id} entry={entry} siblings={siblings} resolvePool={scopeChain}
-      onEdit={setEditEntry} onDelete={canEdit(entry) ? setDeleteTarget : undefined} deleteDisabled={deleteMutation.isPending}
+      onEdit={setEditEntry}
+      onDelete={canEdit(entry) ? setDeleteTarget : undefined} deleteDisabled={deleteMutation.isPending}
       onArchive={archiveAction(entry)} archiveDisabled={archive.pending}
       showPreview className={border ? 'border-t border-surface-container' : ''} />
   );
@@ -246,10 +261,12 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
         )}
         <TypeNavItem icon={Layers} label="Все записи" count={normalEntries.filter(isLive).length}
           active={!filterTypeId} onClick={() => setFilterTypeId('')} />
+        {showEmptyWorkTypes && <TypeNavItem icon={Database} label={workTypeRoot.name} count={liveWorkTypeCount}
+          active={filterTypeId === workTypeRoot.id} onClick={() => setFilterTypeId(workTypeRoot.id)} />}
         {railGroups.map(({ type: t, items }) => (
           <TypeNavItem key={t.id}
             icon={isDocType(t.id) ? Description : Database}
-            label={t.name} count={items.filter(isLive).length} doc={isDocType(t.id)}
+            label={t.name} count={t.id === workTypeRoot?.id ? liveWorkTypeCount : items.filter(isLive).length} doc={isDocType(t.id)}
             active={filterTypeId === t.id} onClick={() => setFilterTypeId(t.id)} />
         ))}
         {rail.noType.length > 0 && !tq && (
@@ -273,6 +290,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
           {batch.picked ? batch.bar(filtered.map(e => e.id)) : (
             <>
               <span className="flex-1" />
+              {workTypeDirectory && <WorkTypeGroupFilter branch={branch} onPick={setWorkBranch}
+                canEdit={scope === 'System' && can.permission(recordWritePermission(WORK_TYPE_CODE))} />}
               <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setAddOpen(true)}>Добавить запись</Button>
             </>
           )}
@@ -288,6 +307,10 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
 
         {isLoading ? (
           <div className="text-center py-12 text-on-surface-variant text-body-medium">Загрузка...</div>
+        ) : branch && branchRows.isError ? (
+          <p role="alert" className="text-body-medium text-error">{apiError(branchRows.error, 'Ветка не прочиталась')}</p>
+        ) : branch && branchRows.isPending ? (
+          <p role="status" className="text-body-medium">Читаем ветку…</p>
         ) : entries.length === 0 ? (
           <EmptyState icon={<Icon icon={Database} size={40} />} title="Каталог пуст"
             description="Добавьте справочные данные (организации, лица, объекты) этого уровня."
@@ -305,7 +328,12 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
               <span className="text-body-small text-on-surface-variant">{filtered.filter(isLive).length}</span>
               {batch.menu}
             </div>
-            <div>{rows(filtered)}</div>
+            {workTypeDirectory && !batch.picked ? (
+              <WorkTypeGroupTable entries={filtered} scope={scope} scopeId={scopeId} inspectedId={inspected?.id}
+                onInspect={entry => setInspectedId(entry.id)} forceArchiveOpen={searching} resolvePool={scopeChain}
+                onOpenProxy={setEditEntry} canEdit={canEdit} onDelete={setDeleteTarget} deleteDisabled={deleteMutation.isPending}
+                archiveAction={archiveAction} archiveDisabled={archive.pending} />
+            ) : <div>{rows(filtered)}</div>}
           </div>
         ) : (
           // «Все записи» — группы-аккордеоны по типу.
@@ -344,6 +372,14 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
             })()}
           </div>
         )}
+        {inspected && <Card className="mt-3 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-title-medium">{inspected.displayName}</h2>
+            <Button variant="outlined" onClick={() => setEditEntry(inspected)}>Открыть запись</Button>
+          </div>
+          <WorkTypeMemberships key={inspected.id} id={inspected.id} name={inspected.displayName}
+            canEdit={canEdit(inspected) && !inspected.archived} />
+        </Card>}
         </>
         )}
       </div>

@@ -44,6 +44,8 @@ public class RecordDeletionInventoryTests
     {
         ["BHS.CRG.Api/Endpoints/Core/EmployeeAccountLinks.cs"] =
             "удаляет строку связи «учётная запись → сотрудник» (отвязывание, work-01); карточку сотрудника только читает",
+        ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs"] =
+            "снимает лишь назначения групп; карточки видов работ читает для проверки и показа",
         ["BHS.CRG.Modules.Costs/Endpoints/PurchaseRequestEndpoints.cs"] =
             "удаляет только черновик заявки модуля без счетов; стройки и разделы для мастера только читает (plan-26)",
         ["BHS.CRG.Modules.Plan/Distribution/DistributionWriter.cs"] =
@@ -65,6 +67,8 @@ public class RecordDeletionInventoryTests
             "удаляет прежний прогон проверки комплекта",
         ["BHS.CRG.Application/Templates/Handlers.cs"] =
             "удаляет шаблоны и их ассеты; тип документа только читает",
+        ["BHS.CRG.Infrastructure/Backup/BackupService.OnecNomenclature.cs"] =
+            "при импорте заменяет строки интеграции 1С; локальные карточки только читает для проверки ссылок",
         ["BHS.CRG.Infrastructure/Backup/BackupService.Restore.cs"] =
             "восстановление копии: заменяет файлы библиотеки Typst и спорные псевдонимы сверки, записей не удаляет",
         ["BHS.CRG.Infrastructure/DataFixups/ImageSizeToInstanceFixup.cs"] =

@@ -15,6 +15,9 @@ public partial class CommonDataHandlers :
     IRequestHandler<PreviewRecordPurgeQuery, PurgeBatchPreview>,
     IRequestHandler<PurgeHeldRecordsCommand, PurgedBatch>
 {
+    private const string OnecMatchTargetInUse =
+        "Нельзя удалить запись — на неё ссылаются сопоставления номенклатуры 1С.";
+
     public async ValueTask<PurgeBatchPreview> Handle(PreviewRecordPurgeQuery q, CancellationToken ct)
     {
         if (q.Ids is { Count: > 0 } named)
@@ -95,7 +98,9 @@ public partial class CommonDataHandlers :
         CancellationToken ct)
     {
         // Разбор — без названий документов: у готового отбора это все записи типа.
-        var each = await holders.FindEachAsync([.. records.Select(r => r.Id)], documents: false, ct);
+        var ids = records.Select(r => r.Id).ToArray();
+        var each = await holders.FindEachAsync(ids, documents: false, ct);
+        var matched = await objects.OnecMatchTargetsAsync(ids, ct);
         // Не «никто не держит»: непрочитанные данные могли держать — пакета нет вовсе.
         if (each.Unverified is { } unverified) throw new ConflictException($"Пакет не собран. {unverified.Lines[0]}");
 
@@ -103,6 +108,13 @@ public partial class CommonDataHandlers :
         var releasable = new List<(CommonDataRef Record, DormantRelease Release)>();
         foreach (var record in records.OrderBy(r => r.DisplayName, StringComparer.CurrentCultureIgnoreCase))
         {
+            if (matched.Contains(record.Id))
+            {
+                if (named || each.ByRecord.GetValueOrDefault(record.Id)?.Release is not null)
+                    excluded.Add(new(record.Id, record.DisplayName ?? "", OnecMatchTargetInUse));
+                continue;
+            }
+
             var holdings = each.ByRecord.GetValueOrDefault(record.Id);
             if (holdings?.Release is { } release) releasable.Add((record, release));
             else if (named)
