@@ -18,6 +18,8 @@
   Проверки — профильный `dotnet test`, `FileSizeRatchet` и сборка backend. Реализация вошла в версию
   3.1.0, все 10 задач дочернего change выполнены. [PR #2253](https://github.com/pavru/bhs.crg/pull/2253),
   [CI реализации](https://github.com/pavru/bhs.crg/actions/runs/47600099926).
+  [Интеграционный тест выбора источника](../../../src/server/BHS.CRG.Tests/Plan/DailyAssignmentRealWorkTests.cs)
+  проверяет отсутствие автоподстановки до выбора, сохранение выбора и выдачу работ выбранного графика.
 
 ## 2. Задания в вебе
 
