@@ -4,7 +4,7 @@
 |---|---|---|---|
 | [plan-estimate-mapping-01-work-groups](../plan-estimate-mapping-01-work-groups/proposal.md) | 3. Группы видов работ | Модель ONEC D6, без зависимости от OData | — |
 | [plan-estimate-mapping-02-work-assignments](../plan-estimate-mapping-02-work-assignments/proposal.md) | 1–2. Состав работ, основной вид, объёмы | Группы для фильтра по ветке. Модель назначений можно готовить параллельно | — |
-| [plan-estimate-mapping-03-material-key](../plan-estimate-mapping-03-material-key/proposal.md) | 5. Ключ группы и памяти | Независим | — |
+| [plan-estimate-mapping-03-material-key](../archive/2026-12-06-plan-estimate-mapping-03-material-key/proposal.md) | 5. Ключ группы и памяти | Независим | [#2254](https://github.com/pavru/bhs.crg/pull/2254) |
 | [plan-estimate-mapping-04-material-workspace](../plan-estimate-mapping-04-material-workspace/proposal.md) | 4 и 6. Управление связями и просмотр встроенных ресурсов | Ключ материалов из 03 | — |
 | `plan-estimate-mapping-05-position-progress` | 1. Расчёт выполнения исходной позиции по основному виду | 02 и выбор владельцем правила расчёта | — |
 

@@ -1564,6 +1564,11 @@ namespace BHS.CRG.Modules.Plan.Migrations
                         .HasColumnType("character varying(16)")
                         .HasColumnName("kind");
 
+                    b.Property<string>("LegacyStatus")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("legacy_status");
+
                     b.Property<Guid>("NomenclatureId")
                         .HasColumnType("uuid")
                         .HasColumnName("nomenclature_id");
@@ -1578,6 +1583,11 @@ namespace BHS.CRG.Modules.Plan.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("source_text");
+
+                    b.Property<string>("SourceUnit")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("source_unit");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")

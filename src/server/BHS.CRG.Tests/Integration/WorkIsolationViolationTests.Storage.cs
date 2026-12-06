@@ -23,6 +23,9 @@ internal sealed partial class WorkIsolationScenario
     {
         ["Assignment"] = "Назначения сотрудников на стройки, общие для смен.",
         ["CrewGroupRecord"] = "Ключ группы и её утверждённый итог. Содержимое строк читается из отчётов.",
+        ["DailyAssignmentCredit"] = "Связь строки отчёта с работой графика, снимок идентификаторов и автор зачёта.",
+        ["DailyAssignmentDecision"] = "Поручение монтажнику и дневной плановый объём. Содержимое отчёта хранится в строке отчёта.",
+        ["DailyAssignmentSource"] = "Идентификаторы стройки и выбранного графика.",
         ["DeviceInvitation"] = "Привязка приглашения к сотруднику, сроки и хеш одноразового кода.",
         ["DeviceObservation"] = "Версия приложения, счётчик очереди и время контакта устройства без содержимого отчётов.",
         ["DeviceSession"] = "Полевые полномочия, сроки сессии и запись об отзыве устройства.",
@@ -77,6 +80,9 @@ internal sealed partial class WorkIsolationScenario
         var entities = work.Model.GetEntityTypes().ToDictionary(type => type.ClrType.Name);
         AssertInventory(entities.Keys);
         Assert.Equal(WorkDbContext.SchemaName, entities["DeviceObservation"].GetSchema());
+        Assert.Equal(WorkDbContext.SchemaName, entities["DailyAssignmentCredit"].GetSchema());
+        Assert.Equal(WorkDbContext.SchemaName, entities["DailyAssignmentDecision"].GetSchema());
+        Assert.Equal(WorkDbContext.SchemaName, entities["DailyAssignmentSource"].GetSchema());
         Assert.Equal(WorkDbContext.SchemaName, entities[nameof(UnlistedPhotoFile)].GetSchema());
         var unlisted = await work.Set<UnlistedPhotoFile>().SingleAsync(file => file.ReportId == unlistedReport);
         Assert.Equal((unlistedPhoto, unlistedLine), (unlisted.PhotoId, unlisted.LineId));

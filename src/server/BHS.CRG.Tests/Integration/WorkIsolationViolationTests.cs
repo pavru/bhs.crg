@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Modules.Work;
+using BHS.CRG.Modules.Work.DailyAssignments;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
 using BHS.CRG.Tests.Generation;
@@ -83,6 +84,8 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
     private readonly Guid lineB = Guid.NewGuid();
     private readonly Guid photoB = Guid.NewGuid();
     private readonly Guid retainedPhotoB = Guid.NewGuid();
+    private readonly Guid assignmentA = Guid.NewGuid();
+    private readonly Guid assignmentB = Guid.NewGuid();
     private Guid employeeB;
     private Guid managerEmployee;
     private Guid groupB;
@@ -159,6 +162,16 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
         var (_, executive) = await world.Assignments.UserAsync("Руководитель", WorkModule.ReportRead, CorePermissions.DataSetsRead);
         await world.Assignments.AssignedAsync(ownerId, world.SiteB, AssignmentKind.Installer, "2026-10-01", "2026-11-30");
         await world.Assignments.AssignedAsync(installerId, world.SiteA, AssignmentKind.Installer, "2026-10-01", "2026-11-30");
+        using (var scope = testHost.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<WorkDbContext>();
+            db.DailyAssignmentDecisions.AddRange(
+                DailyAssignmentDecision.Manual(installerId, world.SiteA, AssignmentWorld.Day(Day),
+                    world.WorkType, null, world.Unit, "Задание А", assignmentA),
+                DailyAssignmentDecision.Manual(ownerId, world.SiteB, AssignmentWorld.Day(Day),
+                    world.WorkType, null, world.Unit, "Задание Б", assignmentB));
+            await db.SaveChangesAsync();
+        }
         var own = await CrewWorld.CreateAsync(installer, world.Draft(reportA, world.SiteA, hours: HoursA,
             lineId: lineA, location: "Участок А", volume: VolumeA));
         await CrewWorld.SubmitAsync(installer, reportA, own);

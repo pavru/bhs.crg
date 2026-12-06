@@ -57,6 +57,9 @@ public sealed class ReportLine : IIsolatedRecord
     /// <summary>Позиция перечня работ стройки — ставит сервер по ключу строки (ТЗ CORE-12).</summary>
     public Guid WorkPlanItemId { get; private set; }
 
+    /// <summary>Строка дневного задания, из которой добавили работу в отчёт.</summary>
+    public Guid? DailyAssignmentId { get; private set; }
+
     /// <summary>Сведения строки — JSON по схеме типа <c>СтрокаРаботыСведения</c>; пусто — <c>{}</c>.</summary>
     public string Details { get; private set; } = "{}";
 
@@ -118,6 +121,7 @@ public sealed class ReportLine : IIsolatedRecord
         IsCrew = values.IsCrew;
         CrewRole = IsCrew ? values.CrewRole ?? CrewRole ?? "lead" : null;
         WorkPlanItemId = workPlanItemId;
+        DailyAssignmentId = values.DailyAssignmentId;
         Details = string.IsNullOrWhiteSpace(values.Details) ? "{}" : values.Details;
 
         // Материалы и участники пересобираются, только когда изменились: правка объёма не переписывает их строки.
@@ -146,7 +150,7 @@ public sealed record ReportLineValues(
     Guid Id, Guid WorkTypeId, Guid? VariantId, decimal Volume, Guid UnitId, Guid? SectionId,
     string? Location, string? Comment, bool IsCrew, string? Details,
     IReadOnlyList<ReportMaterialValues> Materials, IReadOnlyList<Guid> Participants, IReadOnlyList<ReportPhotoValues>? Photos = null,
-    string? CrewRole = null)
+    string? CrewRole = null, Guid? DailyAssignmentId = null, Guid? AssignmentScheduleWorkId = null)
 {
     /// <summary>Ключ позиции перечня строки на стройке.</summary>
     public PlanItemKey KeyOn(Guid constructionId) => new(WorkTypeId, constructionId, SectionId, UnitId);

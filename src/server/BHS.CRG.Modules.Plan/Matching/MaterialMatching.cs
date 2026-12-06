@@ -54,7 +54,7 @@ public sealed class MaterialMatching(
                 after: $"{where}: {position.DisplayName}", ct: ct);
         }
 
-        return remember && ResourceMatchKey.Of(material.SourceCode, material.SourceName) is { } key
+        return remember && ResourceMatchKey.Of(material.SourceName, material.SourceUnit) is { } key
             ? await ResourceMatching.RememberSafelyAsync(db, [new(key, position.Id)], user, logger, ct)
             : MatchMemory.Nothing;
     }
@@ -64,7 +64,7 @@ public sealed class MaterialMatching(
     /// сдвигается раз. Правило зафиксированной редакции — то же, что у ресурса: не сопоставленный — можно,
     /// пересопоставить сопоставленный — 409, и тогда не меняется ни один ресурс группы.
     /// </summary>
-    /// <param name="materials">Ресурсы группы, отслеживаемые контекстом; первый — образец кода и наименования.</param>
+    /// <param name="materials">Ресурсы группы, отслеживаемые контекстом; первый — образец наименования и единицы.</param>
     /// <returns>Сколько ресурсов получили позицию этим запросом — и что запомнено.</returns>
     public async Task<(int Matched, MatchMemory Memory)> MatchGroupAsync(
         EstimateRevision revision, IReadOnlyList<EstimateRowMaterial> materials, Guid nomenclatureId, bool remember,
@@ -85,7 +85,7 @@ public sealed class MaterialMatching(
                 ct: ct);
         }
 
-        var memory = remember && ResourceMatchKey.Of(sample.SourceCode, sample.SourceName) is { } key
+        var memory = remember && ResourceMatchKey.Of(sample.SourceName, sample.SourceUnit) is { } key
             ? await ResourceMatching.RememberSafelyAsync(db, [new(key, position.Id)], user, logger, ct)
             : MatchMemory.Nothing;
         return (changed.Count, memory);

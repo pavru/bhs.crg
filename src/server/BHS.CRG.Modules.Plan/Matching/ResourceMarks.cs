@@ -30,9 +30,12 @@ internal sealed class ResourceMarks
         if (!byId.TryGetValue(id, out var match))
             return [new(RateMarks.Remembered, "Подставлено из запомненного; с тех пор его забыли — материал остался как был.")];
 
-        var said = match.Kind == ResourceMatchKind.Code
-            ? $"Подставлено из запомненного по коду «{match.SourceText}»"
-            : "Подставлено из запомненного по наименованию";
+        var said = match.Kind switch
+        {
+            ResourceMatchKind.Code => $"Подставлено из прежнего правила по коду «{match.SourceText}»",
+            ResourceMatchKind.Name => "Подставлено из прежнего правила по наименованию",
+            _ => "Подставлено из запомненного по наименованию и единице",
+        };
         return
         [
             new(RateMarks.Remembered, match.NomenclatureId != material.NomenclatureId

@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace BHS.CRG.Modules.Plan;
 
@@ -193,6 +194,10 @@ public sealed class PlanModule : IAppModule
             "читать производственный календарь компании, календари строек и графики работ",
             ["core.constructions.read"],
             ReadAllMark.In),
+        new(IDailyAssignmentSchedules.OwnPermission,
+            "получать свои работы из графика для дневного задания",
+            "свои назначенные работы графика через модуль «Учёт работ» после проверки назначения на стройку",
+            ["work.report.own"], ContractOut, Contract: true),
         new(ScheduleEdit,
             "править графики и календари строек",
             "задавать рабочую неделю, сменность и исключения календаря стройки и править её графики",
@@ -205,7 +210,10 @@ public sealed class PlanModule : IAppModule
     /// если модуль включён. Имя названо и здесь, и в контексте: <c>dotnet ef</c> создаёт контекст вне
     /// приложения, где реестра модулей нет, — ядро сверяет два объявления.
     /// </summary>
-    public ModuleSchema? Schema => new(PlanDbContext.SchemaName, typeof(PlanDbContext));
+    public ModuleSchema? Schema => new(PlanDbContext.SchemaName, typeof(PlanDbContext))
+    {
+        AfterRestoreAsync = InitializeAsync,
+    };
 
     /// <summary>Тип сметного наполнения строки — <see cref="PlanRecordTypes" /> (ТЗ TYPE-16).</summary>
     public IReadOnlyList<ModuleRecordType> RecordTypes => PlanRecordTypes.All;
@@ -303,6 +311,7 @@ public sealed class PlanModule : IAppModule
         services.AddScoped<Schedules.ScheduleLinkStore>();
         // Контракт «Плановые работы» (plan-23): потребители берут его портом IModuleContracts.
         services.AddModuleContract<IPlannedWorks, PlannedWorksProvider>(ModuleCode);
+        services.AddModuleContract<IDailyAssignmentSchedules, DailyAssignmentSchedulesProvider>(ModuleCode);
         services.AddModuleContract<IProgressContribution, PlanProgressContribution>(ModuleCode);
     }
 
@@ -339,9 +348,11 @@ public sealed class PlanModule : IAppModule
     }
 
     /// <summary>
-    /// Инициализировать нечего: справочников у каркаса нет, а системные роли («Сметчик», «Менеджер
-    /// проекта») заводит ядро (<c>SystemRoles</c>) — их составы названы там целиком, включая права этого
-    /// модуля, и наполняются ими, как только права объявлены здесь.
+    /// Восстановить однозначные правила материалов после применения схемы, пока модуль не принимает запросы.
     /// </summary>
-    public Task InitializeAsync(IServiceProvider services, CancellationToken ct) => Task.CompletedTask;
+    public Task InitializeAsync(IServiceProvider services, CancellationToken ct) =>
+        LegacyResourceMatches.RecoverAsync(
+            services.GetRequiredService<PlanDbContext>(),
+            services.GetRequiredService<IModuleCatalog>(),
+            services.GetRequiredService<ILogger<PlanModule>>(), ct);
 }
