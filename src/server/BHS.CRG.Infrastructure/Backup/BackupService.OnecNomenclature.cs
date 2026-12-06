@@ -48,7 +48,7 @@ public partial class BackupService
     {
         var matches = section.Matches is { } supplied
             ? await ReadArchivedOnecMatchesAsync(supplied, ValidateOnecSourceSection(section), ct)
-            : legacyMatches ?? throw new InvalidOperationException("Старая секция 1С требует предварительной проверки.");
+            : legacyMatches ?? throw new ConflictException("Проверка сопоставлений старой копии 1С не была завершена.");
 
         // Updating the singleton invalidates old attempts and versions. The caller has already
         // locked it before restoring local records, in the same order as a match writer.
