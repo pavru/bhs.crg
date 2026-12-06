@@ -1,6 +1,6 @@
 ## Context
 
-Выпущенный [контракт onec-03](../archive/2026-12-07-onec-03-nomenclature-matching/design.md#d3-операторский-контракт-auth-8-auth-82-auth-9-core-9) использует внешнюю тройку «источник, вид, ключ», выбранное полное поколение и сохранённую ревизию. На базовом master `OnecMatchEndpoints.Map` ставит чтение 1С на все адреса и право сопоставления на PUT и DELETE. Каталожного права на поиске и PUT нет. `OnecNomenclatureQueries.SnapshotAsync` и `OnecMatchEndpoints.Describe` собирают локальную сводку без учёта этого права. `OnecMatchEndpoints.Version` уже выдаёт строку десятичных цифр.
+Выпущенный [контракт onec-03](../2026-12-07-onec-03-nomenclature-matching/design.md#d3-операторский-контракт-auth-8-auth-82-auth-9-core-9) использует внешнюю тройку «источник, вид, ключ», выбранное полное поколение и сохранённую ревизию. На базовом master `OnecMatchEndpoints.Map` ставит чтение 1С на все адреса и право сопоставления на PUT и DELETE. Каталожного права на поиске и PUT нет. `OnecNomenclatureQueries.SnapshotAsync` и `OnecMatchEndpoints.Describe` собирают локальную сводку без учёта этого права. `OnecMatchEndpoints.Version` уже выдаёт строку десятичных цифр.
 
 ## Goals / Non-Goals
 
