@@ -87,6 +87,32 @@ try {
     await open(`/work-daily-assignments?site=${data.other.id}`);
     await page.getByText('Стройка недоступна для управления заданиями.').waitFor();
   });
+  await check('manager-split-uses-available-width-and-keeps-one-main', async () => {
+    await page.setViewportSize({ width: 900, height: 980 });
+    await open(managerPath);
+    const list = page.getByRole('navigation', { name: 'Сотрудники' });
+    const details = page.getByRole('heading', { name: data.idle.displayName, exact: true });
+    const back = page.getByRole('button', { name: 'К сотрудникам' });
+
+    await selectEmployee(data.idle.displayName).click();
+    await details.waitFor();
+    await list.waitFor();
+    assert.equal(await page.locator('main').count(), 1);
+    assert.equal(await page.locator('h1').count(), 1);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(managerPath);
+    await list.waitFor();
+    await page.getByRole('button', { name: 'Добавить работу' }).waitFor({ state: 'hidden' });
+    await selectEmployee(data.idle.displayName).click();
+    await details.waitFor();
+    await list.waitFor({ state: 'hidden' });
+    await back.click();
+    await list.waitFor();
+    await details.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('h1').count(), 1);
+  });
+  await page.setViewportSize({ width: 1440, height: 980 });
   await check('manager-edits-the-assignment-for-tomorrow', async () => {
     await open(`/work-daily-assignments?site=${data.site.id}`);
     await page.getByRole('button', { name: 'Завтра', exact: true }).click();
@@ -133,6 +159,7 @@ try {
     await open(`/my-assignments?date=${dayAt(data.day, 1)}`);
     await page.getByRole('heading', { name: 'Мои задания' }).waitFor();
     await page.getByText(workName, { exact: true }).waitFor();
+    assert.equal(await page.locator('main').count(), 1);
     assert.equal(await page.getByText(secondWorkName, { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Сегодня', exact: true }).click();
     await page.waitForURL(url => !url.searchParams.has('date'), { waitUntil: 'commit' });
@@ -153,6 +180,11 @@ try {
       await open(managerPath);
       const balances = page.getByRole('region', { name: 'Объёмы по графику' });
       await balances.getByText('Объём на приёмке', { exact: true }).filter({ visible: true }).waitFor();
+      const density = await balances.getByRole('table').evaluate(table => {
+        const style = getComputedStyle(table);
+        return ['--dt-head', '--dt-row'].map(name => style.getPropertyValue(name).trim());
+      });
+      assert.deepEqual(density, ['56px', '48px']);
       const personal = page.getByRole('region', { name: 'Задания монтажников' });
       await personal.getByText('Снято на дату').waitFor();
       assert.equal(await personal.getByText(workName, { exact: true }).count(), 0);

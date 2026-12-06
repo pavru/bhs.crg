@@ -8,7 +8,9 @@ import { Card } from '@/shared/ui/Card';
 import { DateField } from '@/shared/ui/DateField';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { Icon } from '@/shared/ui/Icon';
-import { Add, ArrowBack, Engineering } from '@/shared/ui/icons';
+import { Add, Engineering } from '@/shared/ui/icons';
+import { ListDetailShell } from '@/shared/ui/ListDetailShell';
+import { useListDetailView } from '@/shared/ui/listDetailView';
 import { LIST_CONTAINER, ListItem } from '@/shared/ui/ListItem';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { Select, SelectItem } from '@/shared/ui/Select';
@@ -53,7 +55,7 @@ export function DailyAssignmentsPage() {
     }
   }
 
-  return <main className="h-full min-w-0 overflow-auto px-4 py-4 md:px-6">
+  return <div className="h-full min-w-0 overflow-auto px-4 py-4 md:px-6">
     <div className="mx-auto grid max-w-7xl gap-4">
       <PageHeader title="Дневные задания" />
       {sites.isError ? <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void sites.refetch() }]}>
@@ -91,13 +93,13 @@ export function DailyAssignmentsPage() {
               : <p role="status" className="text-body-medium">Загружаем задания…</p>}
         </>}
     </div>
-  </main>;
+  </div>;
 }
 
 function AssignmentDay({ assignment }: { assignment: DailyAssignment }) {
   const { constructionId, date, employees, source, workBalances } = assignment;
   const [employeeId, setEmployeeId] = useState(employees[0]?.employeeId);
-  const [detailOpen, setDetailOpen] = useState(false);
+  const view = useListDetailView();
   const [editor, setEditor] = useState<{ employeeId: string; row?: AssignmentRow }>();
   const [problem, setProblem] = useState('');
   const writes = useDailyAssignmentWrites(constructionId);
@@ -123,20 +125,15 @@ function AssignmentDay({ assignment }: { assignment: DailyAssignment }) {
     <AssignmentBalances balances={workBalances ?? []} />
     <section aria-labelledby="daily-assignment-workers" className="grid gap-2">
       <h2 id="daily-assignment-workers" className="text-title-medium">Задания монтажников</h2>
-      {selected ? <div className="grid items-start gap-3 lg:grid-cols-[minmax(15rem,0.8fr)_minmax(0,2fr)]">
-        <div className={detailOpen ? 'hidden lg:block' : undefined}>
-          <Card title="Сотрудники" flush>
-            <div className={`${LIST_CONTAINER} divide-y divide-outline-variant`}>
-              {employees.map(person => <ListItem key={person.employeeId} headline={person.name}
-                supporting={employeeSummary(person)} selected={person.employeeId === selected.employeeId}
-                onClick={() => { setEmployeeId(person.employeeId); setDetailOpen(true); }} />)}
-            </div>
-          </Card>
-        </div>
-        <div className={detailOpen ? 'grid gap-2' : 'hidden lg:block'}>
-          <div className="lg:hidden">
-            <Button icon={<Icon icon={ArrowBack} size={18} aria-hidden />} onClick={() => setDetailOpen(false)}>К сотрудникам</Button>
+      {selected ? <ListDetailShell title="Сотрудники" view={view} embedded navWidth="w-64" backLabel="К сотрудникам"
+        nav={<Card title="Сотрудники" flush>
+          <div className={`${LIST_CONTAINER} divide-y divide-outline-variant`}>
+            {employees.map(person => <ListItem key={person.employeeId} headline={person.name}
+              supporting={employeeSummary(person)} selected={person.employeeId === selected.employeeId}
+              onClick={() => { setEmployeeId(person.employeeId); view.showDetail(); }} />)}
           </div>
+        </Card>}
+        detail={<div className="w-full @2xl/ld:pl-3">
           <Card title={selected.name} flush actions={selected.assigned && <Button variant="text"
             icon={<Icon icon={Add} size={18} aria-hidden />} disabled={busy}
             onClick={() => setEditor({ employeeId: selected.employeeId })}>Добавить работу</Button>}>
@@ -146,8 +143,7 @@ function AssignmentDay({ assignment }: { assignment: DailyAssignment }) {
                 row, employee: selected.employeeId, date, plannedVolume: row.plannedVolume ?? null, excluded: !row.excluded,
               }))} />
           </Card>
-        </div>
-      </div> : <EmptyState icon={<Icon icon={Engineering} size={24} />} title="На эту дату нет назначенных монтажников" />}
+        </div>} /> : <EmptyState icon={<Icon icon={Engineering} size={24} />} title="На эту дату нет назначенных монтажников" />}
     </section>
     {editor && editingEmployee && <AssignmentEditor assignment={assignment} employee={editingEmployee} row={editor.row}
       latest={latest} refresh={writes.refresh} onClose={() => setEditor(undefined)}

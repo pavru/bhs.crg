@@ -28,7 +28,7 @@ export function MyAssignmentsPage() {
   const reason = query.data?.reason;
   const restriction = reason === 'not-linked' ? 'Учётная запись не связана с сотрудником. Обратитесь к администратору.'
     : reason === 'directory-missing' ? 'Справочник сотрудников не заведён.' : null;
-  return <main className="h-full min-w-0 overflow-auto px-4 py-4 md:px-6">
+  return <div className="h-full min-w-0 overflow-auto px-4 py-4 md:px-6">
     <div className="mx-auto grid max-w-3xl gap-4">
       <PageHeader title="Мои задания" />
       <div className="flex flex-wrap items-end gap-2">
@@ -46,5 +46,5 @@ export function MyAssignmentsPage() {
             <AssignmentRows rows={site.employees.flatMap(employee => employee.items)} />
           </Card>) : <EmptyState icon={<Icon icon={Assignment} size={24} />} title="На эту дату заданий нет" />}
     </div>
-  </main>;
+  </div>;
 }

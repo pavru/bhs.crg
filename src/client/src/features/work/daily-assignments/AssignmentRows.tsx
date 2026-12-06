@@ -63,7 +63,7 @@ export function AssignmentBalances({ balances }: { balances: WorkBalance[] }) {
   return <section aria-labelledby="daily-assignment-balances" className="grid gap-2">
     <h2 id="daily-assignment-balances" className="text-title-medium">Объёмы по графику</h2>
     <div className="hidden lg:block">
-      <DataGrid rows={balances} columns={balanceColumns} rowKey={row => row.scheduleWorkId} density="compact" />
+      <DataGrid rows={balances} columns={balanceColumns} rowKey={row => row.scheduleWorkId} />
     </div>
     <div className={`${LIST_CONTAINER} divide-y divide-outline-variant rounded-md border border-outline-variant lg:hidden`}>
       {balances.map(row => <ListItem key={row.scheduleWorkId} passive headline={<span className="whitespace-normal">{row.name}</span>}
