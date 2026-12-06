@@ -72,13 +72,14 @@
 
 ## 4. Верификация
 
-- [ ] 4.1 Прогнать профильные серверные тесты и переписи [MOB-41] [AUTH-8] [AUTH-9].
+- [x] 4.1 Прогнать профильные серверные тесты и переписи [MOB-41] [AUTH-8] [AUTH-9].
   Из `src/server` выполнить `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj` с фильтром
   `FieldReportExchangeTests|FieldDeviceProxyTests|FieldDeviceSessionTests|DailyAssignment|WorkIsolationViolationTests|ModuleReferenceInventoryTests|ModuleBoundaryTests|FileSizeRatchet`
   по `FullyQualifiedName`. Из `src/client` выполнить `npx tsc -b` и `npm run ui:ratchet`.
   Из `src/mobile` выполнить `gradlew :app:assembleDebug :app:testDebugUnitTest` и
   `:app:connectedDebugAndroidTest` с тестами Room, обмена и Compose из раздела 3.
   Проверить `openspec validate --all --strict --no-interactive`.
+  [Результаты прогона и способ выбора эмулятора](verification.md#автоматические-проверки).
 - [ ] 4.2 Проверить полный путь на изолированных экземплярах и реальном Android по пунктам
   3.2, 4.1 и 4.2 эпика [MOB-41] [WORK-60] [WORK-61] [WORK-62]. С Plan менеджер выдаёт
   работу на завтра, телефон получает снимок, переносит её и сохраняет факт без сети.
