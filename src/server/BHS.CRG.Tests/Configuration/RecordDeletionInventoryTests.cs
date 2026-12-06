@@ -65,6 +65,8 @@ public class RecordDeletionInventoryTests
             "удаляет прежний прогон проверки комплекта",
         ["BHS.CRG.Application/Templates/Handlers.cs"] =
             "удаляет шаблоны и их ассеты; тип документа только читает",
+        ["BHS.CRG.Infrastructure/Backup/BackupService.OnecNomenclature.cs"] =
+            "при импорте заменяет строки интеграции 1С; локальные карточки только читает для проверки ссылок",
         ["BHS.CRG.Infrastructure/Backup/BackupService.Restore.cs"] =
             "восстановление копии: заменяет файлы библиотеки Typst и спорные псевдонимы сверки, записей не удаляет",
         ["BHS.CRG.Infrastructure/DataFixups/ImageSizeToInstanceFixup.cs"] =

@@ -23,6 +23,7 @@ internal static class OnecNomenclatureEndpoints
         read.MapGet("/status", OnecNomenclatureQueries.StatusAsync);
         read.MapGet("/attempts", OnecNomenclatureQueries.AttemptsAsync);
         read.MapGet("/snapshot", OnecNomenclatureQueries.SnapshotAsync);
+        OnecMatchEndpoints.Map(read);
 
         routes.MapPost("/refresh", RefreshAsync).RequireAuthorization(
             AppPolicies.Permission(CorePermissions.OnecNomenclatureRefresh),

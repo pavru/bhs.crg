@@ -28,6 +28,7 @@ public static class CorePermissions
     /// <summary>Обслуживание экземпляра: копии, обновление, почта, внешние службы (ТЗ CORE-37.1).</summary>
     public const string SystemManage = "core.system.manage";
     public const string OnecNomenclatureRead = "core.onec-nomenclature.read";
+    public const string OnecNomenclatureMatch = "core.onec-nomenclature.match";
     public const string OnecNomenclatureRefresh = "core.onec-nomenclature.refresh";
 
     /// <summary>
@@ -242,6 +243,11 @@ public static class CorePermissions
             "читать внешний снимок номенклатуры 1С",
             "опубликованные позиции, категории, единицы измерения и история попыток для выбранного источника",
             []),
+
+        new(OnecNomenclatureMatch,
+            "сопоставлять номенклатуру 1С",
+            "назначать, изменять и снимать связь с существующей карточкой",
+            [OnecNomenclatureRead]),
 
         new(OnecNomenclatureRefresh,
             "запускать обновление номенклатуры 1С",
