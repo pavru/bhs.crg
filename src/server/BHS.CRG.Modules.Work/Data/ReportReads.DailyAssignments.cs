@@ -10,13 +10,20 @@ namespace BHS.CRG.Modules.Work.Data;
 
 public sealed partial class ReportReads
 {
-    internal async Task<DailyAssignmentFacts> DailyAssignmentFactsAsync(ModuleReader reader, Guid site, bool own,
+    internal Task<DailyAssignmentFacts> DailyAssignmentFactsAsync(ModuleReader reader, Guid site, bool own,
         Guid[] workIds, Guid[] assignmentIds, IModulePlanItems planItems, CancellationToken ct)
     {
         var permitted = !reader.IsSystem && (own ? reader.Allows(WorkModule.ReportOwn)
             : reader.Allows(WorkModule.Assign));
         if (!permitted)
             throw new ForbiddenException("Нет права читать объёмы дневного задания.");
+        return DailyAssignmentFactsForSiteAsync(site, workIds, assignmentIds, planItems, ct);
+    }
+
+    // Work проверяет полевой допуск и охват; агрегаты остаются внутри расчёта состава задания.
+    internal async Task<DailyAssignmentFacts> DailyAssignmentFactsForSiteAsync(
+        Guid site, Guid[] workIds, Guid[] assignmentIds, IModulePlanItems planItems, CancellationToken ct)
+    {
         if (workIds.Length == 0 && assignmentIds.Length == 0)
             return new();
 

@@ -8,9 +8,11 @@ internal sealed class FieldReportRefusal(int status, string reason) : Exception(
     public string Reason { get; } = reason;
 }
 
-internal sealed class FieldReportDelivery(DeviceSessions sessions, FieldDeviceAccess initialAccess, string token)
+internal sealed class FieldReportDelivery(DeviceSessions sessions, FieldDeviceAccess initialAccess, string token,
+    bool assignmentWrite = false)
 {
     internal FieldDeviceAccess Access { get; private set; } = initialAccess;
+    internal bool AssignmentWrite => assignmentWrite;
     private DateTimeOffset _checkedAt;
 
     // В той же транзакции, что отчёт. Если отзыв уже получил замок, используем обновлённые ограничения сессии.

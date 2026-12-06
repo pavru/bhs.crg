@@ -23,6 +23,11 @@ public sealed record ReportLineRequest(
 {
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; init; }
+
+    public string? AssignmentProof { get; init; }
+
+    internal bool NamesAssignment => DailyAssignmentId is not null
+        || AssignmentScheduleWorkId is not null || AssignmentProof is not null;
 }
 
 /// <summary>

@@ -45,7 +45,8 @@ internal data class FieldSession(
     fun siteName(record: ReportRecord): String =
         site(record.constructionId)?.name ?: record.unlistedSiteName ?: "Стройка из сохранённого отчёта"
 
-    fun lineName(line: WorkLine): String = work(line.workTypeId)?.name ?: line.customName ?: "Сохранённая работа"
+    fun lineName(line: WorkLine): String =
+        line.assignmentName ?: work(line.workTypeId)?.name ?: line.customName ?: "Сохранённая работа"
 
     fun missing(line: WorkLine): List<String> = buildList {
         val kind = work(line.workTypeId)
@@ -55,6 +56,12 @@ internal data class FieldSession(
         if (kind != null && kind.variants.isNotEmpty() && kind.variants.none { it.id == line.variantId }) add("Вариант вида работы")
         if (kind?.requiresPlace == true && line.location.isNullOrBlank()) add("Место")
         if (kind?.requiresMaterial == true && line.materials.none { it.nomenclatureId != null || !it.note.isNullOrBlank() }) add("Материалы")
+    }
+
+    fun missingForReport(line: WorkLine, report: ReportRecord): List<String> = buildList {
+        addAll(missing(line))
+        if (line.sectionId == null && line.assignmentIdentity() == null && siteForReport(report)?.sections?.isNotEmpty() == true)
+            add("Раздел стройки")
     }
 }
 

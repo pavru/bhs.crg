@@ -152,6 +152,19 @@ const workMaterialsMockup: LiveMockup = {
 
 export const liveMockups = [
   {
+    id: 'mob-41-daily-assignment-entry',
+    title: 'Дневные задания на телефоне · MOB-41',
+    kind: 'design',
+    entry: 'mob41.html',
+    pages: [
+      { path: 'a', title: 'А · Мои задания', width: 900, height: 900 },
+      { path: 'b', title: 'Б · Список смен', width: 900, height: 900 },
+      { path: 'c', title: 'В · Из черновика', width: 900, height: 900 },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/mob-41-daily-assignment-entry/design.md · D4',
+  },
+  {
     id: 'work-62-daily-assignment-web',
     title: 'Дневные задания · Work-62',
     kind: 'design',

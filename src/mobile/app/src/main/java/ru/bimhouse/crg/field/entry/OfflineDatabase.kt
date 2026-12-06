@@ -52,6 +52,9 @@ internal interface OfflineDao {
     @Query("SELECT * FROM reports WHERE id = :id")
     suspend fun report(id: String): ReportRecord?
 
+    @Query("SELECT * FROM reports WHERE constructionId = :site AND date = :date AND shift = :shift")
+    suspend fun reportForAssignment(site: String, date: String, shift: Shift): ReportRecord?
+
     @Query("""
         SELECT * FROM reports AS localReport
         WHERE :includeBoundSources OR NOT EXISTS (
@@ -82,6 +85,12 @@ internal interface OfflineDao {
     @Query("SELECT * FROM report_outbox WHERE acknowledged = 0 ORDER BY sequence")
     suspend fun pending(): List<PendingReportAction>
 
+    @Query("SELECT * FROM report_outbox WHERE reportId = :reportId AND acknowledged = 0 AND sequence > :sequence")
+    suspend fun pendingAfter(reportId: String, sequence: Long): List<PendingReportAction>
+
+    @Update
+    suspend fun updateAction(action: PendingReportAction)
+
     @Query("UPDATE report_outbox SET acknowledged = 1 WHERE reportId = :reportId AND sequence <= :sequence")
     suspend fun acknowledge(reportId: String, sequence: Long)
 
@@ -96,6 +105,9 @@ internal interface OfflineDao {
 
     @Query("DELETE FROM report_lines WHERE reportId = :id")
     suspend fun deleteLines(id: String)
+
+    @Query("UPDATE report_lines SET id = :serverId WHERE reportId = :reportId AND id = :localId")
+    suspend fun remapLine(reportId: String, localId: String, serverId: String)
 
     @Query("DELETE FROM reports WHERE id = :id")
     suspend fun deleteReport(id: String)
@@ -146,13 +158,15 @@ data class ReportOwner(val instanceKey: String, val employeeId: UUID) {
         ReferenceSyncState::class, CachedReference::class, ReportFeedState::class, CachedFieldReport::class,
         FieldDeliveryState::class, FieldExchangeState::class,
         QueuedPhoto::class, FieldPhotoLimits::class,
+        CachedAssignmentSnapshot::class, FieldAssignmentSyncState::class, FieldAssignmentDraft::class,
     ],
-    version = 7,
+    version = 8,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
         AutoMigration(from = 5, to = 6),
         AutoMigration(from = 6, to = 7),
+        AutoMigration(from = 7, to = 8),
     ],
 )
 @TypeConverters(LineConverters::class)
@@ -161,6 +175,7 @@ internal abstract class OfflineDatabase : RoomDatabase() {
     abstract fun syncDao(): FieldSyncDao
     abstract fun deliveryDao(): FieldDeliveryDao
     abstract fun photoDao(): FieldPhotoDao
+    abstract fun assignmentDao(): FieldAssignmentDao
 
     companion object {
         fun open(context: Context, owner: ReportOwner): OfflineDatabase =

@@ -152,6 +152,8 @@ public sealed record ReportLineValues(
     IReadOnlyList<ReportMaterialValues> Materials, IReadOnlyList<Guid> Participants, IReadOnlyList<ReportPhotoValues>? Photos = null,
     string? CrewRole = null, Guid? DailyAssignmentId = null, Guid? AssignmentScheduleWorkId = null)
 {
+    internal DailyAssignments.DailyAssignmentProof? VerifiedAssignment { get; init; }
+
     /// <summary>Ключ позиции перечня строки на стройке.</summary>
     public PlanItemKey KeyOn(Guid constructionId) => new(WorkTypeId, constructionId, SectionId, UnitId);
 }

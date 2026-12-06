@@ -2,6 +2,7 @@ using System.Text.Json;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Closing;
 using BHS.CRG.Modules.Work.Data;
+using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Modules.Work.Endpoints;
 
@@ -35,7 +36,12 @@ public sealed record ReportLineDto(
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Guid? DailyAssignmentId { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public FieldAssignmentIdentity? Assignment { get; init; }
 }
+
+public sealed record FieldAssignmentIdentity(Guid DailyAssignmentId, Guid? ScheduleWorkId);
 
 /// <summary>Кто ввёл отчёт за сотрудника (ТЗ WORK-31): учётная запись и имя снимком на момент заведения.</summary>
 public sealed record ReportEnteredByDto(Guid UserId, string Name);
@@ -138,6 +144,11 @@ public sealed class ReportViews(
         var returns = await reads.LastReturnsAsync(viewer,
             includesFieldReturnHistory ? ids : [.. reports.Where(r => r.Status == ReportStatus.Returned).Select(r => r.Id)],
             includesFieldReturnHistory && reports.Count == 1 ? reports[0].Seq : null, ct);
+        var assignmentIds = viewer.FieldDelivery is null ? [] : reports.SelectMany(r => r.Lines)
+            .Select(l => l.DailyAssignmentId).OfType<Guid>().Distinct().ToArray();
+        var assignments = assignmentIds.Length == 0 ? new Dictionary<Guid, FieldAssignmentIdentity>()
+            : await db.DailyAssignmentDecisions.AsNoTracking().Where(a => assignmentIds.Contains(a.Id))
+                .ToDictionaryAsync(a => a.Id, a => new FieldAssignmentIdentity(a.Id, a.ScheduleWorkId), ct);
         return
         [
             .. reports.Select(r =>
@@ -159,6 +170,9 @@ public sealed class ReportViews(
                     LastReturn = includesFieldReturnHistory ? lastReturn : null,
                     HasWebFields = hasWebFields && r.Lines.Count > 0,
                 }, acceptance);
+                if (assignments.Count != 0)
+                    dto = dto with { Lines = dto.Lines.Select(l => l.DailyAssignmentId is { } id
+                        ? l with { Assignment = assignments.GetValueOrDefault(id) } : l).ToArray() };
                 return dto with { Marks = ReviewMarks.WithText(dto.Marks,
                     flags is null ? null : ReportReads.DeliveryMarksOf(flags.Delivery)) };
             }),
