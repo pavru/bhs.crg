@@ -72,7 +72,7 @@ function PointAssignmentTemplate({ item, onClose }: { item: RateMatch; onClose: 
     });
   }
   return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={`Перенацелить шифр «${item.rateCode}»`}
-    wide busy={point.isPending}>
+    wide busy={point.isPending} isDirty={state.dirty}>
     <div className="space-y-4">
       <p className="text-body-medium text-on-surface-variant">Состав применяется к следующим импортам. Явный объём указывается в каждой новой строке.</p>
       <WorkAssignmentTable state={state} sourceVolume={null} />

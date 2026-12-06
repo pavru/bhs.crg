@@ -101,15 +101,33 @@ internal sealed class DistributionReader(PlanDbContext db, IModuleConstructions 
     private static DistributionLineDto Line(EstimateRow row, LineState state, IReadOnlyDictionary<Guid, string> unitNames)
     {
         var facts = LineFacts.Of(row);
-        QuantityDto Both(decimal quantity) => new(quantity, DistributionMath.ToPlan(quantity, facts.Factor));
+        var (parts, rest) = Quantities(row, state, facts.Factor);
         return new DistributionLineDto(
             row.Id, row.Order, row.LsrSectionCode, facts.Number, row.Name, row.IsMaterial ? "material" : "work",
             row.Subordinate, Code(state.Source), Code(state.Status), facts.Splittable,
             facts.Splittable ? null : "no-volume",
             row.SourceVolume is { } volume ? new QuantityDto(volume, row.Volume) : null,
             new LineUnitsDto(row.SourceUnit, row.UnitId is { } unit ? unitNames.GetValueOrDefault(unit) : null),
-            [.. state.Parts.Select(p => new DistributionPartDto(p.SectionId, Both(p.Quantity)))],
-            state.Rest is { } rest ? Both(rest) : null, state.Targets, state.Whole);
+            parts, rest, state.Targets, state.Whole);
+    }
+
+    private static (IReadOnlyList<DistributionPartDto> Parts, QuantityDto? Remainder) Quantities(
+        EstimateRow row, LineState state, decimal? factor)
+    {
+        if (row.Factor is not null || row.PlanItemId is null || row.Volume is not { } explicitVolume || state.Parts.Count == 0)
+        {
+            QuantityDto Both(decimal quantity) => new(quantity, DistributionMath.ToPlan(quantity, factor));
+            return ([.. state.Parts.Select(p => new DistributionPartDto(p.SectionId, Both(p.Quantity)))],
+                state.Rest is { } rest ? Both(rest) : null);
+        }
+
+        var ordered = state.Parts.OrderBy(p => p.SectionId).ToArray();
+        var shares = ordered.Select(p => p.Quantity).ToList();
+        if (state.Rest is > 0m) shares.Add(state.Rest.Value);
+        var volumes = AssignmentDistribution.Explicit(explicitVolume, row.SourceVolume, [.. shares]);
+        var bySection = ordered.Select((p, i) => (p.SectionId, Volume: volumes[i])).ToDictionary(x => x.SectionId, x => x.Volume);
+        return ([.. state.Parts.Select(p => new DistributionPartDto(p.SectionId, new QuantityDto(p.Quantity, bySection[p.SectionId])))],
+            state.Rest is { } remainder ? new QuantityDto(remainder, remainder > 0m ? volumes[^1] : 0m) : null);
     }
 
     /// <summary>Отчёт переноса: числа по категориям за всё время и позиции, по которым ещё не решили.</summary>

@@ -76,6 +76,13 @@ internal static class WorkAssignmentSet
             && old.PlanItemId.HasValue));
     }
 
+    internal static bool CompletesSavedSet(IReadOnlyList<EstimateWorkAssignment> previous,
+        IReadOnlyList<ResolvedWorkAssignment> choices) =>
+        previous.Count == choices.Count && choices.All(choice => previous.Any(old =>
+            old.WorkTypeId == choice.WorkType.Id && old.UnitId == choice.Unit.Id && old.IsPrimary == choice.IsPrimary
+            && old.Mode == choice.Mode && old.Factor == choice.Factor
+            && (old.Mode == AssignmentVolumeMode.Factor || old.Volume is null || old.Volume == choice.ExplicitVolume)));
+
     internal static void Replace(PlanDbContext db, EstimateRow row, IReadOnlyList<EstimateWorkAssignment> previous,
         IReadOnlyList<ResolvedWorkAssignment> choices, IReadOnlyDictionary<Guid, Guid> items)
     {

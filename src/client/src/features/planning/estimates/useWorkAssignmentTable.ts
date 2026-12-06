@@ -47,13 +47,15 @@ export function useWorkAssignmentTable(sourceUnit: string | null, batch: boolean
   const types = useWorkTypeChoices();
   const groups = useWorkTypeGroups(!!types.data && !types.data.missing);
   const [branch, setBranch] = useState('');
-  const [drafts, setDrafts] = useState(() => initial(row));
+  const [saved, setSaved] = useState(() => initial(row));
+  const [drafts, setDrafts] = useState(saved);
   const next = useRef(drafts.length);
   const filtered = useWorkTypeChoices(!!branch, branch);
   const choices = branch ? filtered.data?.items : types.data?.items;
   const targets = drafts.map(draft => {
     const target = types.data?.items.find(type => type.id === draft.workTypeId);
-    return { target, unitId: draft.unitId ?? target?.unitId ?? null };
+    const unitId = draft.mode === 'explicit' ? target?.unitId : draft.unitId ?? target?.unitId;
+    return { target, unitId: unitId ?? null };
   });
   const customUnits = useUnitNames(targets.filter(x => x.unitId && x.unitId !== x.target?.unitId).map(x => x.unitId!));
   const suggestions = useQueries({ queries: drafts.map((draft, index) =>
@@ -101,8 +103,13 @@ export function useWorkAssignmentTable(sourceUnit: string | null, batch: boolean
     setDrafts(current => current.length === 1 && !current[0].workTypeId && type
       ? [blank(current[0].key, true, type)] : [...current, blank(key, current.length === 0, type)]);
   }
+  const dirty = drafts.length !== saved.length || drafts.some((draft, index) => {
+    const before = saved[index];
+    return draft.workTypeId !== before.workTypeId || draft.unitId !== before.unitId || draft.primary !== before.primary
+      || draft.mode !== before.mode || draft.factor !== before.factor || draft.volume !== before.volume;
+  });
   return { rows, types, groups, branch, setBranch, filtered, choices, choice, assignments, missing, batch, sourceUnit,
-    primary, hasExplicit: rows.some(x => x.mode === 'explicit'), update, remove, add,
+    primary, dirty, markSaved: () => setSaved(drafts), hasExplicit: rows.some(x => x.mode === 'explicit'), update, remove, add,
     makePrimary: (key: number) => setDrafts(current => current.map(item => ({ ...item, primary: item.key === key }))),
     resetFactors: () => setDrafts(current => current.map(item => ({ ...item, factor: '' }))),
   };

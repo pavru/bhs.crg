@@ -65,7 +65,7 @@ public sealed class RowMatching(
         if (choices is null)
         {
             if (row.Bare && previous.Count == 0) return new(Units(row, null), MatchMemory.Nothing);
-            if (!row.Unmatched) revision.EnsureEditable("Снять сопоставление строки");
+            if (!row.Unmatched || previous.Count > 0) revision.EnsureEditable("Снять сопоставление строки");
             db.EstimateWorkAssignments.RemoveRange(previous);
             row.Unmatch();
             revision.RowsMatched(DateTimeOffset.UtcNow);
@@ -83,7 +83,9 @@ public sealed class RowMatching(
         var primary = resolved.Single(x => x.IsPrimary);
         if (!WorkAssignmentSet.Same(row, previous, resolved))
         {
-            if (!row.Unmatched) revision.EnsureEditable("Пересопоставить строку");
+            if (revision.Frozen && (!row.Unmatched
+                || previous.Count > 0 && !WorkAssignmentSet.CompletesSavedSet(previous, resolved)))
+                revision.EnsureEditable("Пересопоставить строку");
             foreach (var choice in resolved) choice.Quantity(row.SourceVolume);
             var estimate = await db.Estimates.FirstAsync(e => e.Id == revision.EstimateId, ct);
             await using (await HoldAsync(resolved, ct))
@@ -228,6 +230,7 @@ public sealed class RowMatching(
         var openIds = open.Select(row => row.Id).ToArray();
         var previous = (await db.EstimateWorkAssignments.Where(x => openIds.Contains(x.RowId)).ToListAsync(ct))
             .ToLookup(x => x.RowId);
+        if (previous.Any()) revision.EnsureEditable("Заменить сохранённые назначения");
         await using (await HoldAsync(resolved, ct))
         {
             var items = await PlanItemsAsync(estimate, resolved, ct);
@@ -263,6 +266,8 @@ public sealed class RowMatching(
         return [.. choices.Zip(targets, (choice, target) =>
         {
             var mode = choice.Mode == "explicit" ? AssignmentVolumeMode.Explicit : AssignmentVolumeMode.Factor;
+            if (mode == AssignmentVolumeMode.Explicit && target.Unit.Id != target.WorkType.UnitId)
+                throw new InvalidRequestException($"Явный объём задаётся в единице вида работы «{target.WorkType.DisplayName}».");
             var factor = mode == AssignmentVolumeMode.Factor && calculateFactor
                 ? WorkAssignmentSet.Precise(RateMatching.FactorOf(choice.Factor, sourceUnit, target.Unit), "Коэффициент")
                 : choice.Factor;

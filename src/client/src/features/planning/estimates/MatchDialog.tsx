@@ -56,23 +56,19 @@ export function MatchDialog({ revision, rows, sections, target, onClose }: {
   const title = at.kind === 'section'
     ? (at.code === null ? 'Сопоставить строки вне разделов' : `Сопоставить раздел ${at.code}`)
     : `Строка ${row ? rowNumber(row) : ''}: виды работ`;
-  const common = { revision, seen, setVersion, busy, onClose };
+  const common = { title, revision, seen, setVersion, busy, onClose };
 
-  return (
-    <Modal open onOpenChange={o => { if (!o) onClose(); }} title={title} wide busy={busy}>
-      {at.kind === 'section' ? (
-        <SectionMatch key={at.code ?? ''} code={at.code} rows={rows} sections={sections} match={matchLines}
-          onNext={code => setAt({ kind: 'section', code })} {...common} />
-      ) : row ? (
-        <RowMatch key={row.id} row={row} match={matchRow} {...common} />
-      ) : (
-        <p role="alert" className="text-body-medium text-error">Строки больше нет в редакции — перечитайте смету.</p>
-      )}
-    </Modal>
-  );
+  if (at.kind === 'section')
+    return <SectionMatch key={at.code ?? ''} code={at.code} rows={rows} sections={sections} match={matchLines}
+      onNext={code => setAt({ kind: 'section', code })} {...common} />;
+  if (row) return <RowMatch key={row.id} row={row} match={matchRow} {...common} />;
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={title} wide busy={busy}>
+    <p role="alert" className="text-body-medium text-error">Строки больше нет в редакции — перечитайте смету.</p>
+  </Modal>;
 }
 
 interface Common {
+  title: string;
   revision: EstimateRevision;
   seen: string;
   setVersion: (v: string | null) => void;
@@ -82,7 +78,7 @@ interface Common {
 
 const rowsWord = (n: number) => `${formatCount(n)} ${ruPlural(n, 'строку', 'строки', 'строк')}`;
 
-function SectionMatch({ code, rows, sections, match, onNext, revision, seen, setVersion, busy, onClose }: Common & {
+function SectionMatch({ code, rows, sections, match, onNext, title, revision, seen, setVersion, busy, onClose }: Common & {
   code: string | null;
   rows: readonly EstimateRow[];
   sections: readonly RevisionSection[];
@@ -116,6 +112,7 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
     match.mutate({ lineIds: picked.map(r => r.id), version: seen, choice: state.choice, sourceUnit: chosenUnit, remember }, {
       onSuccess: done => {
         setVersion(done.version);
+        if (done.matched > 0) state.markSaved();
         const skipped = done.skipped.length ? ` · пропущено: ${formatCount(done.skipped.length)} — ${done.skipped[0].text}` : '';
         toast.success(`Сопоставлено: ${rowsWord(done.matched)} — «${state.primary?.target?.name}»${memoryText(done.memory)}${skipped}`);
         if (done.skipped.length) setOutcome(done);
@@ -128,7 +125,7 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
   const ready = state.choice !== null && picked.length > 0;
   const hint = state.missing ?? (picked.length === 0 ? 'Отметьте строки, которые сопоставить.' : null);
 
-  return (
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={title} wide busy={busy} isDirty={state.dirty}>
     <div className="space-y-4">
       <p className="text-body-medium text-on-surface-variant">
         {section?.name ?? (code === null ? 'Строки вне разделов ЛСР' : '')} · ред. {revision.number} ·{' '}
@@ -186,7 +183,7 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
         </ModalPrimary>
       </Footer>
     </div>
-  );
+  </Modal>;
 }
 
 /** Строки раздела в окне: ждущие выбранной единицы — с флажком, остальные — почему не в выборе. */
@@ -237,7 +234,7 @@ function SectionRows({ rows, unit, off, state, onToggle }: {
     tone={r => (r.marks.some(m => m.code === 'unit-changed') ? 'warning' : null)} />;
 }
 
-function RowMatch({ row, match, revision, seen, setVersion, busy, onClose }: Common & {
+function RowMatch({ row, match, title, revision, seen, setVersion, busy, onClose }: Common & {
   row: EstimateRow;
   match: ReturnType<typeof useMatchRow>;
 }) {
@@ -272,7 +269,7 @@ function RowMatch({ row, match, revision, seen, setVersion, busy, onClose }: Com
     onClose();
   });
 
-  return (
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={title} wide busy={busy} isDirty={state.dirty}>
     <div className="space-y-4">
       <div className="rounded-md bg-surface-container px-3 py-2 space-y-0.5">
         <p className="font-mono text-body-small text-on-surface-variant">{row.rateCode}</p>
@@ -307,7 +304,7 @@ function RowMatch({ row, match, revision, seen, setVersion, busy, onClose }: Com
         <ModalPrimary disabled={state.choice === null} loading={busy} onClick={submit}>Сопоставить</ModalPrimary>
       </Footer>
     </div>
-  );
+  </Modal>;
 }
 
 /**

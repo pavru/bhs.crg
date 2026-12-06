@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using BHS.CRG.Modules.Access;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Modules.Exchange;
 using BHS.CRG.Modules.Plan;
 using BHS.CRG.Modules.Plan.Data;
@@ -50,6 +51,7 @@ public sealed class EstimateWorkAssignmentTests(PlanOnlyHost host)
             choices.Select(x => x with { isPrimary = true }).ToArray(),
             [choices[0] with { volume = -1m }, choices[1]],
             [choices[0] with { unitId = classifier.Nomenclature }, choices[1]],
+            [choices[0] with { unitId = classifier.Piece }, choices[1]],
         })
             Assert.Equal(HttpStatusCode.BadRequest, await MatchStatusAsync(new { assignments = invalid }, version));
 
@@ -131,7 +133,7 @@ public sealed class EstimateWorkAssignmentTests(PlanOnlyHost host)
         var position = Assert.Single(file.Descendants(), x => (string?)x.Attribute("Code") == code);
         const decimal newQuantity = 2m;
         position.Element("Quantity")!.SetAttributeValue("Result", newQuantity);
-        var (_, second) = await RateMatchFlow.ImportAsync(editor, site.Construction,
+        var (secondEstimate, second) = await RateMatchFlow.ImportAsync(editor, site.Construction,
             Encoding.UTF8.GetBytes(file.ToString(SaveOptions.DisableFormatting)));
         var proposed = await RateMatchFlow.RowAsync(editor, second, code);
         Assert.Contains("explicit-required", RateMatchFlow.Marks(proposed));
@@ -143,6 +145,65 @@ public sealed class EstimateWorkAssignmentTests(PlanOnlyHost host)
         Assert.Equal(newQuantity * 20m, assignments[1].GetProperty("volume").GetDecimal());
         var (_, changed) = await RateMatchFlow.ImportAsync(editor, site.Construction, RateMatchFlow.Sample(code, "10 шт"));
         Assert.Equal(["unmatched", "unit-changed"], RateMatchFlow.Marks(await RateMatchFlow.RowAsync(editor, changed, code)));
+
+        await DistributionFlow.FreezeAsync(host, second);
+        var frozenVersion = await RateMatchFlow.VersionAsync(editor, secondEstimate, second);
+        foreach (var modification in new object[]
+        {
+            new { clear = true },
+            new { assignments = new[] {
+                new { workTypeId = classifier.WorkType, isPrimary = false, mode = "explicit", volume = (decimal?)42, factor = (decimal?)null },
+                new { workTypeId = bolts, isPrimary = true, mode = "factor", volume = (decimal?)null, factor = (decimal?)20 },
+            } },
+        })
+        {
+            using var refused = await editor.SendAsync(RateMatchFlow.MatchRow(second, Id(proposed), frozenVersion, modification));
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        }
+        using (var refused = await editor.SendAsync(RateMatchFlow.With(HttpMethod.Post,
+            $"/api/plan/revisions/{second}/lines/match", frozenVersion,
+            new { lineIds = new[] { Id(proposed) }, workTypeId = classifier.WorkType, factor = 1m })))
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+
+        var completed = await ReadAsync(editor.SendAsync(RateMatchFlow.MatchRow(second, Id(proposed), frozenVersion,
+            new { assignments = choices, remember = false })));
+        Assert.Equal(42m, completed.GetProperty("row").GetProperty("volume").GetDecimal());
+
+        using (var scope = host.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IRecordArchive>().SetAsync(bolts, archived: true);
+        var preview = await EstimateImportFlow.OutcomeAsync(editor, await EstimateImportFlow.UploadAsync(editor,
+            EstimateImportFlow.Form(RateMatchFlow.Sample(code), "Data.xml", site.Construction, newName: "Архивный вид")));
+        var mark = Assert.Single(preview.GetProperty("marks").EnumerateArray(), x => x.GetProperty("code").GetString() == "assignmentTemplates");
+        Assert.Contains("нужен явный объём: 0", mark.GetProperty("text").GetString());
+        Assert.Contains("вид или единица недоступны: 1", mark.GetProperty("text").GetString());
+        var commit = await ReadAsync(editor.SendAsync(EstimateImportFlow.Commit(Id(preview), Version(preview))), HttpStatusCode.Created);
+        var unassigned = await RateMatchFlow.RowAsync(editor, commit.GetProperty("revisionId").GetGuid(), code);
+        Assert.Empty(unassigned.GetProperty("assignments").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Явный_объём_делится_между_разделами_одинаково_в_форме_графике_и_плане()
+    {
+        var scene = await CreateAsync(host);
+        var classifier = await EstimateSeed.ClassifierAsync(host);
+        var revision = await scene.RevisionAsync(new EstimateRowDraft("Профиль", SourceVolume: 2m, SourceUnit: "т"));
+        var row = Id(Assert.Single(await RateMatchFlow.RowsAsync(scene.Editor, revision)));
+        const decimal volume = 10.000003m;
+        var matched = await ReadAsync(scene.Editor.SendAsync(RateMatchFlow.MatchRow(revision, row,
+            await RateMatchFlow.VersionAsync(scene.Editor, scene.Estimate, revision),
+            new { assignments = new[] { new { workTypeId = classifier.WorkType, isPrimary = true, mode = "explicit", volume } } })));
+        var item = matched.GetProperty("row").GetProperty("planItemId").GetGuid();
+        await DistributionFlow.LinesAsync(scene.Editor, revision, DistributionFlow.Line(row, "row", (scene.Site.Section, 1m)));
+        var split = DistributionFlow.LineOf(await DistributionFlow.GetAsync(scene.Editor, revision), row);
+        var part = Assert.Single(split.GetProperty("parts").EnumerateArray()).GetProperty("quantity").GetProperty("plan").GetDecimal();
+        var rest = split.GetProperty("rest").GetProperty("plan").GetDecimal();
+        Assert.Equal(5.000002m, part);
+        Assert.Equal(volume, part + rest);
+        var works = Works(await scene.BuildAsync(revision));
+        Assert.Equal(part, Assert.Single(works, x => GuidOrNull(x, "sectionId") == scene.Site.Section).GetProperty("volume").GetDecimal());
+        Assert.Equal(rest, Assert.Single(works, x => GuidOrNull(x, "sectionId") is null).GetProperty("volume").GetDecimal());
+        var plan = await PlanAsync(new(scene.Site.Construction, SectionId: scene.Site.Section, PlanItemIds: [item]));
+        Assert.Equal(part, Assert.Single(Shown(plan.Volumes).Items).Volume);
     }
 
     private async Task<Guid> BoltsAsync(EstimateSeed.Classifier classifier)

@@ -12,6 +12,14 @@ internal static class EstimateAssignmentRestore
     internal static async Task PrepareAsync(DbTransaction transaction, IDictionary<string, JsonElement[]> tables,
         CancellationToken ct)
     {
+        // Старые скалярные поля и новый JSON описывают одно правило и восстанавливаются вместе.
+        if (tables.TryGetValue("rate_matches", out var matches))
+            tables["rate_matches"] = [.. matches.Select(match => match.TryGetProperty("assignment_template", out _)
+                ? match : WithProperty(match, "assignment_template", null))];
+
+        if (tables.TryGetValue(Assignments, out var savedAssignments) && savedAssignments.Length > 0)
+            await MergeAssignmentsAsync(transaction, tables, savedAssignments, ct);
+
         if (!tables.TryGetValue("estimate_rows", out var rows) || rows.Length == 0) return;
         var stored = tables.TryGetValue(Assignments, out var fromCopy);
         var present = (fromCopy ?? []).Select(x => x.GetProperty("row_id").GetGuid()).ToHashSet();
@@ -56,12 +64,77 @@ internal static class EstimateAssignmentRestore
             tables["schedule_works"] = [.. works.Select(x => WithAssignment(x, sourceIds))];
     }
 
+    private static async Task MergeAssignmentsAsync(DbTransaction tx, IDictionary<string, JsonElement[]> tables,
+        JsonElement[] saved, CancellationToken ct)
+    {
+        var rowIds = saved.Select(x => x.GetProperty("row_id").GetGuid()).Distinct().ToArray();
+        var current = await CurrentAssignmentsAsync(tx, rowIds, ct);
+        if (current.Count == 0) return;
+
+        var restored = new List<JsonElement>(saved.Length);
+        var mappedIds = new Dictionary<Guid, Guid>();
+        var primary = new Dictionary<Guid, Guid>();
+        foreach (var item in saved)
+        {
+            var row = item.GetProperty("row_id").GetGuid();
+            var kind = item.GetProperty("work_type_id").GetGuid();
+            var fromCopy = item.GetProperty("id").GetGuid();
+            var target = current.TryGetValue((row, kind), out var active) ? active.GetProperty("id").GetGuid() : fromCopy;
+            if (fromCopy != target) mappedIds.Add(fromCopy, target);
+            restored.Add(fromCopy == target ? item : WithProperty(item, "id", JsonValue.Create(target)));
+            if (item.GetProperty("is_primary").GetBoolean()) primary.Add(row, target);
+        }
+
+        // Назначения, появившиеся после копии, сохраняются. Роль основного возвращается назначению из копии.
+        var inCopy = restored.Select(x => x.GetProperty("id").GetGuid()).ToHashSet();
+        foreach (var item in current.Values)
+        {
+            var id = item.GetProperty("id").GetGuid();
+            if (item.GetProperty("is_primary").GetBoolean() && !inCopy.Contains(id)
+                && primary.ContainsKey(item.GetProperty("row_id").GetGuid()))
+                restored.Add(WithProperty(item, "is_primary", JsonValue.Create(false)));
+        }
+        tables[Assignments] = [.. restored];
+
+        if (mappedIds.Count > 0 && tables.TryGetValue("schedule_works", out var works))
+            tables["schedule_works"] = [.. works.Select(work =>
+                GuidOrNull(work, "source_assignment_id") is { } source && mappedIds.TryGetValue(source, out var target)
+                    ? WithProperty(work, "source_assignment_id", JsonValue.Create(target)) : work)];
+    }
+
+    private static async Task<Dictionary<(Guid Row, Guid Work), JsonElement>> CurrentAssignmentsAsync(
+        DbTransaction tx, Guid[] rows, CancellationToken ct)
+    {
+        await using var cmd = tx.Connection!.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT assignment.row_id, assignment.work_type_id, to_jsonb(assignment)
+            FROM plan.estimate_work_assignments AS assignment
+            WHERE assignment.row_id = ANY(@rows)
+            ORDER BY assignment.id FOR UPDATE
+            """;
+        AddRows(cmd, rows);
+        var result = new Dictionary<(Guid Row, Guid Work), JsonElement>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            using var json = JsonDocument.Parse(reader.GetString(2));
+            result.Add((reader.GetGuid(0), reader.GetGuid(1)), json.RootElement.Clone());
+        }
+        return result;
+    }
+
     private static JsonElement WithAssignment(JsonElement work, IReadOnlyDictionary<Guid, Guid> ids)
     {
-        var item = JsonNode.Parse(work.GetRawText())!.AsObject();
         var id = GuidOrNull(work, "source_row_id");
-        item["source_assignment_id"] = id is { } row && ids.TryGetValue(row, out var assignment)
-            ? JsonValue.Create(assignment) : null;
+        var value = id is { } row && ids.TryGetValue(row, out var assignment) ? JsonValue.Create(assignment) : null;
+        return WithProperty(work, "source_assignment_id", value);
+    }
+
+    private static JsonElement WithProperty(JsonElement record, string property, JsonNode? value)
+    {
+        var item = JsonNode.Parse(record.GetRawText())!.AsObject();
+        item[property] = value;
         return JsonSerializer.SerializeToElement(item);
     }
 
@@ -92,10 +165,7 @@ internal static class EstimateAssignmentRestore
             JOIN plan.estimate_rows AS source ON source.id = assignment.row_id
             WHERE assignment.is_primary AND assignment.row_id = ANY(@rows)
             """;
-        var parameter = cmd.CreateParameter();
-        parameter.ParameterName = "rows";
-        parameter.Value = rows;
-        cmd.Parameters.Add(parameter);
+        AddRows(cmd, rows);
         var result = new Dictionary<Guid, Existing>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -103,5 +173,13 @@ internal static class EstimateAssignmentRestore
                 reader.IsDBNull(4) ? null : reader.GetGuid(4), reader.IsDBNull(5) ? null : reader.GetDecimal(5),
                 reader.IsDBNull(6) ? null : reader.GetDecimal(6)));
         return result;
+    }
+
+    private static void AddRows(DbCommand cmd, Guid[] rows)
+    {
+        var parameter = cmd.CreateParameter();
+        parameter.ParameterName = "rows";
+        parameter.Value = rows;
+        cmd.Parameters.Add(parameter);
     }
 }

@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Plan;
 using BHS.CRG.Modules.Plan.Data;
@@ -111,12 +112,74 @@ public sealed class EstimateAssignmentsMigrationTests
         Assert.All(Works(recovered), work => Assert.Equal(
             GuidOrNull(work, "sourceRowId"), GuidOrNull(work, "sourceAssignmentId")));
         Assert.Equal(Id(link), Id(Assert.Single(recovered.GetProperty("links").EnumerateArray())));
+
+        await RestoreOverChangedSetAsync(host, editor, core, db, backup, site, mapped);
     }
 
-    private static JsonElement WithoutAssignment(JsonElement work)
+    private static async Task RestoreOverChangedSetAsync(AssignmentsMigrationHost host, HttpClient editor, AppDbContext core,
+        PlanDbContext db, IModuleSchemaBackup backup, EstimateSeed.Site site, EstimateRowDraft mapped)
     {
-        var record = JsonNode.Parse(work.GetRawText())!.AsObject();
-        record.Remove("source_assignment_id");
+        var classifier = await EstimateSeed.ClassifierAsync(host);
+        using var services = host.Services.CreateScope();
+        var pieces = await services.ServiceProvider.GetRequiredService<IDomainObjectRepository>().GetByIdAsync(classifier.Piece);
+        var other = await new WorkTypeSeed(host).RecordAsync(classifier.WorkTypeClass, "Покрытие",
+            WorkTypeSeed.WorkTypeData($"ПОК-{Guid.NewGuid():N}", "Покрытие", pieces!));
+        var estimate = await EstimateSeed.EstimateAsync(host, site.Construction);
+        var revision = await EstimateSeed.RevisionAsync(host, estimate, mapped);
+        var row = Id(Assert.Single(await RateMatchFlow.RowsAsync(editor, revision.Id)));
+        var key = RateMatchKey.Of(RateMatchFlow.UniqueCode(), null)!;
+        var memory = RateMatch.Create(key, new(mapped.WorkTypeId!.Value, mapped.UnitId!.Value, 100m, "100 м"), null, null);
+        db.RateMatches.Add(memory);
+        await db.SaveChangesAsync();
+
+        BackupModuleSchema saved;
+        await using (var reading = await core.Database.BeginTransactionAsync())
+        {
+            saved = Assert.Single(await backup.ReadAsync(reading.GetDbTransaction(), [], default));
+            await reading.CommitAsync();
+        }
+
+        var changed = await ReadAsync(editor.SendAsync(RateMatchFlow.MatchRow(revision.Id, row,
+            await RateMatchFlow.VersionAsync(editor, estimate, revision.Id), new { assignments = new object[]
+            {
+                new { workTypeId = mapped.WorkTypeId, isPrimary = false, mode = "factor", factor = 100m },
+                new { workTypeId = other.Id, unitId = classifier.Piece, isPrimary = true, mode = "factor", factor = 2m },
+            }, remember = false })));
+        var newer = Id(Assert.Single(changed.GetProperty("row").GetProperty("assignments").EnumerateArray(),
+            x => x.GetProperty("workTypeId").GetGuid() == other.Id));
+
+        memory.Point(key.RateCode, new(other.Id, classifier.Piece, 2m, "шт",
+            [new(other.Id, classifier.Piece, true, 2m), new(mapped.WorkTypeId.Value, mapped.UnitId.Value, false, 50m)]), null, null);
+        await db.SaveChangesAsync();
+        saved = saved with { Tables = [.. saved.Tables.Select(table => table.Table == "rate_matches"
+            ? table with { Rows = [.. table.Rows.Select(r => WithoutProperty(r, "assignment_template"))] }
+            : table)] };
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await using var restoring = await core.Database.BeginTransactionAsync();
+            await backup.RestoreAsync([saved], restoring.GetDbTransaction(), [], default);
+            await restoring.CommitAsync();
+        }
+
+        var recovered = Assert.Single(await RateMatchFlow.RowsAsync(editor, revision.Id));
+        var assignments = recovered.GetProperty("assignments").EnumerateArray().ToArray();
+        Assert.Equal(2, assignments.Length);
+        Assert.Equal(row, Id(Assert.Single(assignments, x => x.GetProperty("isPrimary").GetBoolean())));
+        Assert.Contains(assignments, x => Id(x) == newer && !x.GetProperty("isPrimary").GetBoolean());
+        Assert.Equal(mapped.WorkTypeId, recovered.GetProperty("workTypeId").GetGuid());
+        var restoredMemory = await db.RateMatches.AsNoTracking().SingleAsync(m => m.Id == memory.Id);
+        Assert.Null(restoredMemory.Value.Assignments);
+        Assert.Equal(mapped.WorkTypeId, restoredMemory.WorkTypeId);
+        Assert.Equal("100 м", restoredMemory.SourceUnit);
+        Assert.Equal(100m, restoredMemory.Factor);
+    }
+
+    private static JsonElement WithoutAssignment(JsonElement work) => WithoutProperty(work, "source_assignment_id");
+
+    private static JsonElement WithoutProperty(JsonElement row, string property)
+    {
+        var record = JsonNode.Parse(row.GetRawText())!.AsObject();
+        record.Remove(property);
         return JsonSerializer.SerializeToElement(record);
     }
 

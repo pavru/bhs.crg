@@ -50,14 +50,17 @@ export function WorkAssignmentTable({ state, sourceVolume, sample }: {
       placeholder={row.mode === 'factor' && row.suggested !== null ? formatInput(row.suggested) : undefined}
       onChange={value => state.update(row.key, row.mode === 'explicit' ? { volume: value } : { factor: value })} />;
   const preview = (row: Row) => {
-    if (row.value === null) return null;
-    if (row.mode === 'explicit') return <span className="tabular-nums">{formatQuantity(row.value)} {row.unitName}</span>;
-    if (sourceVolume === null) return null;
-    return <span className="text-body-small tabular-nums">
-      {sample ? `например, ${sample}: ` : ''}{formatQuantity(sourceVolume)} × {formatQuantity(row.value)} ={' '}
-      <b className="font-medium">{formatQuantity(sourceVolume * row.value)} {row.unitName}</b>
-      {row.suggested !== null && !row.factor.trim() && ' · коэффициент предложен единицами'}
-    </span>;
+    if (row.mode === 'explicit') return row.value === null ? null
+      : <span className="tabular-nums">{formatQuantity(row.value)} {row.unitName}</span>;
+    if (!row.unitName) return null;
+    return <div className="space-y-0.5 text-body-small tabular-nums">
+      <p className="text-on-surface-variant">{state.sourceUnit ?? 'без единицы'} → {row.unitName}</p>
+      {sourceVolume !== null && row.value !== null && <p>
+        {sample ? `например, ${sample}: ` : ''}{formatQuantity(sourceVolume)} × {formatQuantity(row.value)} ={' '}
+        <b className="font-medium">{formatQuantity(sourceVolume * row.value)} {row.unitName}</b>
+        {row.suggested !== null && !row.factor.trim() && ' · коэффициент предложен единицами'}
+      </p>}
+    </div>;
   };
   const remove = (row: Row) => <IconButton icon={Delete} onClick={() => state.remove(row.key)}
     label={`Снять назначение — ${row.target?.name ?? 'вид работы'}`} />;
