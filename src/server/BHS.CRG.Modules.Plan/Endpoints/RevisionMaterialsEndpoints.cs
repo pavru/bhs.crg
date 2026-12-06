@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using BHS.CRG.Modules.Exchange;
 using BHS.CRG.Domain.Common;
+using BHS.CRG.Domain.Schema;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Modules.Plan.Matching;
 using BHS.CRG.Modules.Ports;
@@ -29,6 +30,8 @@ public static class RevisionMaterialsEndpoints
     {
         endpoints.MapGet("/api/plan/revisions/{id:guid}/materials", ListAsync)
             .WithTags("Сметы").RequireAuthorization(AppPolicies.Permission(PlanModule.EstimateRead));
+        endpoints.MapGet("/api/plan/revisions/{id:guid}/materials/occurrences", OccurrencesAsync)
+            .WithTags("Сметы").RequireAuthorization(AppPolicies.Permission(PlanModule.EstimateRead));
         endpoints.MapPut("/api/plan/revisions/{id:guid}/materials/match", MatchAsync)
             .WithTags("Сметы").RequireAuthorization(AppPolicies.Permission(PlanModule.EstimateEdit));
     }
@@ -42,6 +45,60 @@ public static class RevisionMaterialsEndpoints
         return Results.Ok(new RevisionMaterialsDto([.. groups.Select(g => View(g, hidden is null))], hidden));
     }
 
+    private static async Task<IResult> OccurrencesAsync(
+        Guid id, string key, string? source, int? offset, int? limit,
+        PlanDbContext db, IModuleUser user, IModuleCatalog catalog, CancellationToken ct)
+    {
+        EnsureGroupKey(key);
+        var kind = source switch
+        {
+            null => (EstimateRowKind?)null,
+            "standalone" => EstimateRowKind.Material,
+            "embedded" => EstimateRowKind.Work,
+            _ => throw new InvalidRequestException("Источник материала должен быть «standalone» или «embedded»."),
+        };
+        var skip = offset ?? 0;
+        if (skip < 0) throw new InvalidRequestException("Смещение страницы не может быть отрицательным.");
+        // Версия xmin — теневое свойство контекста и читается у отслеживаемой редакции.
+        var revision = await db.EstimateRevisions.FirstOrDefaultAsync(r => r.Id == id, ct)
+            ?? throw new NotFoundException("Редакция не найдена — возможно, её удалили.");
+        var members = await MembersAsync(db, id, key, ct);
+        var filtered = members.Where(m => kind is null || m.Kind == kind).ToList();
+        var take = EstimateRowsEndpoints.PageSize(limit ?? 50);
+        var pageIds = filtered.Skip(skip).Take(take).Select(m => m.Id).ToArray();
+
+        var targets = members.ToLookup(m => m.NomenclatureId);
+        var targetIds = targets.Select(g => g.Key).OfType<Guid>().ToArray();
+        var refs = targetIds.Length == 0 ? []
+            : (await catalog.RefsAsync(FunctionalTag.RoleNomenclature, targetIds, ct) ?? []);
+        var byTarget = refs.ToDictionary(r => r.Id, r => new MaterialOccurrenceTargetDto(r.Id, r.DisplayName, r.Archived, false));
+        MaterialOccurrenceTargetDto Target(Guid targetId) => byTarget.GetValueOrDefault(targetId)
+            ?? new MaterialOccurrenceTargetDto(targetId, null, false, true);
+
+        var hidden = await EstimateViews.HiddenAsync(user, ct);
+        var items = await (from m in db.EstimateRowMaterials.AsNoTracking()
+                           join r in db.EstimateRows.AsNoTracking() on m.RowId equals r.Id
+                           where r.RevisionId == id && pageIds.Contains(m.Id)
+                           orderby r.Order, m.Order, m.Id
+                           select new
+                           {
+                               Material = m, RowId = r.Id, RowOrder = r.Order, r.Name, r.Kind,
+                               r.Number, r.NumberInSection, r.LsrSectionCode, r.LsrSectionName,
+                           }).ToListAsync(ct);
+        return Results.Ok(new MaterialOccurrencesDto(
+            [.. items.Select(x => new MaterialOccurrenceDto(
+                x.Material.Id, x.RowId, x.RowOrder, x.Name, x.Number ?? x.NumberInSection,
+                x.LsrSectionCode is null && x.LsrSectionName is null ? null : new LsrSectionDto(x.LsrSectionCode, x.LsrSectionName),
+                x.Kind == EstimateRowKind.Material ? "standalone" : "embedded",
+                x.Material.SourceName, x.Material.SourceCode, x.Material.SourceUnit, x.Material.Quantity,
+                x.Material.NomenclatureId is { } targetId ? Target(targetId) : null,
+                hidden is null ? new MaterialCostDto(x.Material.UnitPrice, x.Material.Amount,
+                    x.Material.UnitPriceBasis, x.Material.AmountBasis) : null))],
+            filtered.Count, members.Count, skip < filtered.Count - take ? skip + take : null,
+            [.. targets.Select(g => new MaterialOccurrenceTargetCountDto(g.Key is { } targetId ? Target(targetId) : null, g.Count()))],
+            db.VersionOf(revision), revision.Frozen, hidden));
+    }
+
     private static async Task<IResult> MatchAsync(
         Guid id, MaterialGroupMatchRequest body, HttpRequest request, PlanDbContext db, MaterialMatching matching,
         CancellationToken ct)
@@ -50,23 +107,13 @@ public static class RevisionMaterialsEndpoints
             throw new InvalidRequestException("Группа не названа («key») — поле «key» из чтения материалов редакции.");
         if (body.NomenclatureId is not { } nomenclature)
             throw new InvalidRequestException("Позиция номенклатуры не названа («nomenclatureId»).");
-        if (!IsGroupKey(body.Key))
-            throw new InvalidRequestException("Ключ группы устарел или записан неверно — перечитайте материалы редакции.");
+        EnsureGroupKey(body.Key);
         var revision = await db.EstimateRevisions.FirstOrDefaultAsync(r => r.Id == id, ct)
             ?? throw new NotFoundException("Редакция не найдена — возможно, её удалили.");
         EstimateEndpoints.EnsureSeen(request, db.VersionOf(revision), "Редакцию", "редакцию");
 
-        // Канонизация общая с импортом. Читаем реквизиты только этой редакции, отслеживаем только выбранную группу.
-        var candidates = await (from m in db.EstimateRowMaterials
-                                join r in db.EstimateRows on m.RowId equals r.Id
-                                where r.RevisionId == id
-                                orderby r.Order, m.Order
-                                select new { m.Id, m.SourceName, m.SourceUnit }).ToListAsync(ct);
-        var ids = candidates
-            .Where(m => KeyOf(EstimateMaterialIdentity.Of(m.SourceName, m.SourceUnit), m.Id) == body.Key)
-            .Select(m => m.Id).ToArray();
-        if (ids.Length == 0)
-            throw new NotFoundException("Такого материала в редакции нет — перечитайте материалы редакции.");
+        var members = await MembersAsync(db, id, body.Key, ct);
+        var ids = members.Select(m => m.Id).ToArray();
         var tracked = await db.EstimateRowMaterials.Where(m => ids.Contains(m.Id)).ToDictionaryAsync(m => m.Id, ct);
         if (tracked.Count != ids.Length)
             throw new ConflictException("Материалы редакции изменились — перечитайте редакцию.");
@@ -79,8 +126,23 @@ public static class RevisionMaterialsEndpoints
         return Results.Ok(new MaterialGroupMatchDto(materials.Count, matched, db.VersionOf(revision), memory));
     }
 
+    private sealed record Member(Guid Id, EstimateRowKind Kind, Guid? NomenclatureId, string Name, string? Unit);
+
+    // Канонизация общая с импортом. Для страниц и записи сначала читаются лёгкие реквизиты одной редакции.
+    private static async Task<List<Member>> MembersAsync(PlanDbContext db, Guid revisionId, string key, CancellationToken ct)
+    {
+        var candidates = await (from m in db.EstimateRowMaterials.AsNoTracking()
+                                join r in db.EstimateRows.AsNoTracking() on m.RowId equals r.Id
+                                where r.RevisionId == revisionId
+                                orderby r.Order, m.Order, m.Id
+                                select new Member(m.Id, r.Kind, m.NomenclatureId, m.SourceName, m.SourceUnit)).ToListAsync(ct);
+        var members = candidates.Where(m => KeyOf(EstimateMaterialIdentity.Of(m.Name, m.Unit), m.Id) == key).ToList();
+        return members.Count > 0 ? members
+            : throw new NotFoundException("Такого материала в редакции нет — перечитайте материалы редакции.");
+    }
+
     /// <summary>Материал файла и его ресурсы в строках редакции — в порядке первого появления.</summary>
-    private sealed record Group(string Key, bool CanRemember, int Rows, IReadOnlyList<EstimateRowMaterial> Materials);
+    private sealed record Group(string Key, bool CanRemember, int Rows, int Standalone, IReadOnlyList<EstimateRowMaterial> Materials);
 
     /// <param name="materials">Материалы — все или уже отобранные; отслеживание задаёт вызывающий у обоих источников.</param>
     private static async Task<List<Group>> GroupsAsync(
@@ -90,17 +152,18 @@ public static class RevisionMaterialsEndpoints
                          join r in rows on m.RowId equals r.Id
                          where r.RevisionId == revisionId
                          orderby r.Order, m.Order
-                         select new { Material = m, r.Id })
+                         select new { Material = m, r.Id, r.Kind })
             .ToListAsync(ct);
         return
         [
             .. all.Select(x =>
                 {
                     var pair = EstimateMaterialIdentity.Of(x.Material.SourceName, x.Material.SourceUnit);
-                    return new { x.Material, x.Id, Key = KeyOf(pair, x.Material.Id), CanRemember = pair.IsComplete };
+                    return new { x.Material, x.Id, x.Kind, Key = KeyOf(pair, x.Material.Id), CanRemember = pair.IsComplete };
                 })
                 .GroupBy(x => (x.Key, x.CanRemember))
                 .Select(g => new Group(g.Key.Key, g.Key.CanRemember, g.Select(x => x.Id).Distinct().Count(),
+                    g.Count(x => x.Kind == EstimateRowKind.Material),
                     [.. g.Select(x => x.Material)])),
         ];
     }
@@ -110,6 +173,12 @@ public static class RevisionMaterialsEndpoints
 
     private static string KeyOf(EstimateMaterialIdentity identity, Guid resourceId) =>
         identity.IsComplete ? PairPrefix + identity.Hash : OccurrencePrefix + resourceId.ToString("N");
+
+    private static void EnsureGroupKey(string key)
+    {
+        if (!IsGroupKey(key))
+            throw new InvalidRequestException("Ключ группы устарел или записан неверно — перечитайте материалы редакции.");
+    }
 
     private static bool IsGroupKey(string key) =>
         (key.Length == PairPrefix.Length + ResourceMatch.KeyHashLength && key.StartsWith(PairPrefix, StringComparison.Ordinal)
@@ -140,6 +209,7 @@ public static class RevisionMaterialsEndpoints
             g.Materials.Sum(m => m.Quantity), positions is [{ } only] ? only : null, marks,
             codes, representative.Id, g.CanRemember,
             g.Materials.Where(m => m.Unmatched).Select(m => m.RowId).Distinct().Count(),
+            g.Standalone, g.Materials.Count - g.Standalone, unmatched,
             cost
                 ? new MaterialCostDto(commonPrice,
                     g.Materials.All(m => m.Amount is not null) ? g.Materials.Sum(m => m.Amount!.Value) : null,
@@ -164,10 +234,27 @@ public sealed record MaterialGroupDto(
     string Key, string SourceName, string? SourceCode, string? SourceUnit, int Rows, decimal Quantity,
     Guid? NomenclatureId, IReadOnlyList<PlanMark> Marks,
     IReadOnlyList<string> SourceCodes, Guid ResourceId, bool CanRemember, int UnmatchedRows,
+    int StandaloneOccurrences, int EmbeddedOccurrences, int UnmatchedOccurrences,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MaterialCostDto? Cost);
 
 public sealed record RevisionMaterialsDto(
     IReadOnlyList<MaterialGroupDto> Items,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<HiddenPart>? Hidden);
+
+public sealed record MaterialOccurrenceTargetDto(Guid Id, string? Name, bool Archived, bool Missing);
+
+public sealed record MaterialOccurrenceTargetCountDto(MaterialOccurrenceTargetDto? Target, int Count);
+
+public sealed record MaterialOccurrenceDto(
+    Guid Id, Guid RowId, int RowOrder, string RowName, string? RowNumber, LsrSectionDto? Section, string Source,
+    string Name, string? Code, string? Unit, decimal Quantity, MaterialOccurrenceTargetDto? Target,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MaterialCostDto? Cost);
+
+/// <param name="Targets">Все текущие цели группы и их охват, включая вхождения без цели и за пределами страницы.</param>
+/// <param name="Version">Версия редакции, которую следует использовать после просмотра охвата.</param>
+public sealed record MaterialOccurrencesDto(
+    IReadOnlyList<MaterialOccurrenceDto> Items, int Total, int GroupTotal, int? NextOffset,
+    IReadOnlyList<MaterialOccurrenceTargetCountDto> Targets, string Version, bool Frozen,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<HiddenPart>? Hidden);
 
 /// <param name="Resources">Ресурсов в группе.</param>

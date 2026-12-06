@@ -232,6 +232,19 @@ export const liveMockups = [
   duplicatePaymentMockup, paymentRequisitesMockup, workEntryMockup, planOffersMockup, planCalendarsMockup,
   planSchedulesMockup, planProgressMockup, workSummaryMockup, workCustomerFieldsMockup, workMaterialsMockup,
   {
+    id: 'plan-estimate-mapping-04-material-workspace',
+    title: 'Материалы редакции ЛСР',
+    kind: 'design',
+    entry: 'material-workspace.html',
+    pages: [
+      { path: 'a', title: 'А · Таблица с раскрытием' },
+      { path: 'b', title: 'Б · Список и карточка' },
+      { path: 'c', title: 'В · Полноэкранный мастер' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/plan-estimate-mapping-04-material-workspace/design.md · Макеты',
+  },
+  {
     id: 'mob-05-unlisted-site',
     title: 'Привязка отчёта без стройки · MOB-05',
     kind: 'design',

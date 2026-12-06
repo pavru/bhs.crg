@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@/shared/ui/Icon';
 import { Add, ChevronRight, Inventory, KeyboardArrowDown, LinkOff, Straighten } from '@/shared/ui/icons';
 import {
@@ -10,6 +10,7 @@ import { Chip } from '@/shared/ui/Chip';
 import { DataGrid, type DataGridColumn } from '@/shared/ui/DataGrid';
 import { SearchInput } from '@/shared/ui/SearchInput';
 import { StatusText } from '@/shared/ui/StatusText';
+import type { MaterialOccurrence } from '@/shared/api/planningMatches';
 import { apiError } from '@/shared/utils/apiError';
 import { formatAmount, formatCount, formatQuantity } from '@/shared/format/format';
 import { gridLines, queueCount, rowNumber, sectionKey, type GridLine, type RowQueue } from './estimateRows';
@@ -29,19 +30,23 @@ import { useEstimateEdit } from './useEstimateEdit';
  *   материалы — очередью. Только с `plan.estimate.edit` на широком экране и не у зафиксированной редакции:
  *   строки той не правятся (ТЗ PLAN-5).
  */
-export function RevisionLines({ revision, initialQueue = 'all' }: {
+export function RevisionLines({ revision, initialQueue = 'all', initialRow }: {
   revision: EstimateRevision;
   /** Отбор при открытии: редакция, созданная с несопоставленным, открывается на нём (ответ П1). */
   initialQueue?: RowQueue;
+  initialRow?: Pick<MaterialOccurrence, 'rowId' | 'section'>;
 }) {
   const rows = useRevisionRows(revision.id);
   const sections = useRevisionSections(revision.id);
   const workTypes = useWorkTypeNames();
   const [queue, setQueue] = useState<RowQueue>(initialQueue);
   const [query, setQuery] = useState('');
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const [opened, setOpened] = useState<ReadonlySet<string>>(
+    () => new Set(initialRow ? [sectionKey(initialRow.section?.code)] : []),
+  );
   const [matching, setMatching] = useState<MatchTarget | null>(null);
   const [materials, setMaterials] = useState(false);
+  const [jumped, setJumped] = useState(false);
   const editable = useEstimateEdit() && revision.frozen === null;
 
   const items = useMemo(() => rows.data?.items ?? [], [rows.data]);
@@ -52,6 +57,16 @@ export function RevisionLines({ revision, initialQueue = 'all' }: {
   const remembered = useMemo(() => queueCount(items, 'remembered'), [items]);
   const noNomenclature = useMemo(() => queueCount(items, 'no-nomenclature'), [items]);
   const units = useUnitNames(useMemo(() => items.flatMap(r => (r.unitId ? [r.unitId] : [])), [items]));
+  useEffect(() => {
+    if (!initialRow || jumped || !rows.data || !sections.data) return;
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(rowAnchor(initialRow.rowId));
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: 'center' });
+      setJumped(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [initialRow, jumped, rows.data, sections.data]);
 
   if (rows.isError || sections.isError)
     return <p role="alert" className="text-body-medium text-error">{apiError(rows.error ?? sections.error, 'Строки редакции не прочитались')}</p>;
@@ -105,6 +120,8 @@ export function RevisionLines({ revision, initialQueue = 'all' }: {
 }
 
 /** Колонки строк редакции. Стоимость — всегда на месте: без права она называет причину, а не исчезает. */
+const rowAnchor = (id: string) => `estimate-lsr-row-${id}`;
+
 function lineColumns(hidden: HiddenPart[] | undefined, names: Names, onMatch: OnMatch): DataGridColumn<GridLine>[] {
   const closed = costHidden(hidden);
   const row = (line: GridLine) => (line.kind === 'row' ? line.row : null);
@@ -116,7 +133,8 @@ function lineColumns(hidden: HiddenPart[] | undefined, names: Names, onMatch: On
       // Обрезанный шифр целиком показывает сетка — и только обрезанный ([UI-53]).
       cell: l => <span className="block truncate font-mono text-body-small">{row(l)!.rateCode}</span>,
     },
-    { key: 'name', label: 'Наименование', wrap: true, rowHeader: true, cell: l => <span className="text-body-medium">{row(l)!.name}</span> },
+    { key: 'name', label: 'Наименование', wrap: true, rowHeader: true, cell: l =>
+      <span id={rowAnchor(row(l)!.id)} tabIndex={-1} className="text-body-medium focus-ring">{row(l)!.name}</span> },
     {
       key: 'sourceVolume', label: 'Объём', align: 'right', width: 'w-20',
       cell: l => { const v = row(l)!.sourceVolume; return v === null ? null : <span className="tabular-nums">{formatQuantity(v)}</span>; },

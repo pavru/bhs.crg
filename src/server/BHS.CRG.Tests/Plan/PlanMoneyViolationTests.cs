@@ -133,7 +133,12 @@ public partial class PlanMoneyViolationTests(PlanMoneyTestHost host) : IClassFix
             await ReadAsync($"/api/plan/estimates/{estimate}", readsEstimates, seesEstimateCost, false);
             await ReadAsync($"/api/plan/estimates?constructionId={site.Construction}",
                 readsEstimates, seesEstimateCost, false);
-            await ReadAsync($"/api/plan/revisions/{revision.Id}/materials", readsEstimates, seesEstimateCost, false);
+            var groups = await ReadAsync($"/api/plan/revisions/{revision.Id}/materials", readsEstimates, seesEstimateCost, false);
+            var groupKey = readsEstimates
+                ? Assert.Single(groups.GetProperty("items").EnumerateArray()).GetProperty("key").GetString()!
+                : "unavailable";
+            await ReadAsync($"/api/plan/revisions/{revision.Id}/materials/occurrences?key={Uri.EscapeDataString(groupKey)}",
+                readsEstimates, seesEstimateCost, false);
             foreach (var path in new[]
             {
                 $"/api/plan/estimates/{estimate}/derivatives",

@@ -4,6 +4,7 @@ import { Menu, MenuItem } from '@/shared/ui/Menu';
 import { Icon } from '@/shared/ui/Icon';
 import { ChevronLeft, LockIcon, Upload } from '@/shared/ui/icons';
 import { costHidden, useEstimate, type Estimate, type EstimateRevision } from '@/shared/api/planningEstimates';
+import type { MaterialOccurrence } from '@/shared/api/planningMatches';
 import { Button } from '@/shared/ui/Button';
 import { Chip } from '@/shared/ui/Chip';
 import { CountText } from '@/shared/ui/CountText';
@@ -25,6 +26,7 @@ import { PendingImports } from './PendingImports';
 import { RevisionDistribution } from '../distribution/RevisionDistribution';
 import { estimateRowsTableLink } from '../planTableLinks';
 import { RevisionLines } from './RevisionLines';
+import { RevisionMaterialWorkspace } from './materials/RevisionMaterialWorkspace';
 import { useAttachmentsOf } from './useAttachmentsOf';
 import { useEstimateEdit } from './useEstimateEdit';
 
@@ -61,6 +63,8 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
   }, [arrived, navigate, location.pathname, location.search, location.hash]);
   const [importing, setImporting] = useState<{ importId?: string; attach?: boolean } | null>(null);
   const [mode, setMode] = useState<Mode>(opening?.mode ?? 'match');
+  const [materialsOf, setMaterialsOf] = useState<string | null>(null);
+  const [jump, setJump] = useState<{ revisionId: string; row: MaterialOccurrence; visit: number } | null>(null);
   const [params, setParams] = useSearchParams();
   const view: View = params.get('view') === 'attachments' ? 'attachments' : 'revisions';
   const attachments = useAttachmentsOf(estimateId);
@@ -90,6 +94,7 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
   const linkedRevision = params.get('revision');
   const shown = data.revisions.find(r => r.id === (chosen ?? linkedRevision)) ?? latestRevision(data);
   const linkedQueue = shown?.id === linkedRevision && params.get('queue') === 'unmatched' ? 'unmatched' : 'all';
+  const materialJump = jump?.revisionId === shown?.id ? jump : null;
   const viewId = `estimate-${data.id}-view`;
   const revisionsId = `estimate-${data.id}`;
   return (
@@ -127,7 +132,7 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
           <>
             <RevisionTabs id={revisionsId} estimate={data} selected={shown.id} onSelect={setChosen} />
             <TabPanel id={revisionsId} value={shown.id} className="space-y-3">
-              <RevisionBand estimate={data} revision={shown} />
+              <RevisionBand estimate={data} revision={shown} onMaterials={() => setMaterialsOf(shown.id)} />
               {data.sectionId === null && (
                 <SegmentedButton aria-label="Режим строк редакции" value={mode} onChange={setMode}
                   items={[{ value: 'match', label: 'Сопоставление' }, { value: 'distribution', label: 'Распределение' }]} />
@@ -136,10 +141,19 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
                 <RevisionDistribution key={shown.id} revision={shown} constructionId={data.constructionId}
                   initialQueue={opening?.revisionId === shown.id && opening.mode === 'distribution' ? 'carry-over' : 'all'} />
               ) : (
-                <RevisionLines key={`${shown.id}:${linkedQueue}`} revision={shown}
-                  initialQueue={opening?.revisionId === shown.id ? opening.queue : linkedQueue} />
+                <RevisionLines key={`${shown.id}:${linkedQueue}:${materialJump?.visit ?? 0}`} revision={shown}
+                  initialQueue={materialJump ? 'all' : opening?.revisionId === shown.id ? opening.queue : linkedQueue}
+                  initialRow={materialJump?.row} />
               )}
               <EstimateDerivatives estimateId={data.id} revisionId={shown.id} />
+              {materialsOf === shown.id && (
+                <RevisionMaterialWorkspace revision={shown} onClose={() => setMaterialsOf(null)}
+                  onRow={row => {
+                    setMaterialsOf(null);
+                    setMode('match');
+                    setJump(previous => ({ row, revisionId: shown.id, visit: (previous?.visit ?? 0) + 1 }));
+                  }} />
+              )}
             </TabPanel>
           </>
         )}
@@ -195,7 +209,7 @@ function RevisionTabs({ id, estimate, selected, onSelect }: {
  * Полоса редакции: откуда она, сколько строк, действующая ли и чем зафиксирована. «Не действующая» — тоном
  * neutral, а не warning (§75 E): это не ошибка, а состояние, у живой сметы таких редакций большинство.
  */
-function RevisionBand({ estimate, revision }: { estimate: Estimate; revision: EstimateRevision }) {
+function RevisionBand({ estimate, revision, onMaterials }: { estimate: Estimate; revision: EstimateRevision; onMaterials: () => void }) {
   const [asked, setAsked] = useState<{ id: string; number: number } | null>(null);
   const editable = useEstimateEdit();
   const closed = costHidden(estimate.hidden);
@@ -231,6 +245,7 @@ function RevisionBand({ estimate, revision }: { estimate: Estimate; revision: Es
       {estimate.sectionId === null && <DistributedText counts={revision.distribution} />}
       {/* Итог — только с правом: без него суммы нет вовсе, причину называет колонка стоимости таблицы. */}
       {!closed && revision.cost && <span>итог <span className="font-medium text-on-surface">{formatMoney(revision.cost.total)}</span></span>}
+      <Button variant="text" onClick={onMaterials}>Материалы</Button>
       {revision.current && <Link className="text-primary hover:underline" to={table} onClick={guardedClick(table)}>
         Открыть таблицей
       </Link>}

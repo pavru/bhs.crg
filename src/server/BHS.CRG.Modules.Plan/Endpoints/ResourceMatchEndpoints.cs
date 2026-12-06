@@ -113,7 +113,7 @@ public static class ResourceMatchEndpoints
 }
 
 /// <param name="Clear"><c>true</c> — снять сопоставление материала; остальные поля тогда не читаются.</param>
-/// <param name="Remember">Запомнить выбор по коду ресурса (без кода — по наименованию); не названо — запомнить.</param>
+/// <param name="Remember">Запомнить по полной паре «наименование, единица»; не названо — запомнить.</param>
 public sealed record ResourceMatchRequest(Guid? NomenclatureId, bool? Remember, bool? Clear);
 
 /// <param name="Row">Строка материала целиком — как её покажет следующее чтение.</param>

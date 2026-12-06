@@ -424,6 +424,8 @@ public partial class ArchiveReadInventoryTests
                 nameof(BHS.CRG.Tests.Plan.EstimateRowReferencesTests.Архивная_номенклатура_материала_отвергается)),
         ["BHS.CRG.Modules.Plan/Matching/LegacyResourceMatches.cs|: (await catalog.RefsAsync(FunctionalTag.RoleNomenclature, targetIds, ct) ?? [])"] =
             Service("перенос прежних правил при запуске и восстановлении, архивные цели не переносятся"),
+        ["BHS.CRG.Modules.Plan/Endpoints/RevisionMaterialsEndpoints.cs|: (await catalog.RefsAsync(FunctionalTag.RoleNomenclature, targetIds, ct) ?? []);"] =
+            Shown("сохранённые цели вхождений материала; признак архива передаётся в target.archived"),
         ["BHS.CRG.Modules.Plan/Matching/ResourceMatching.cs|var position = (await catalog.RefsAsync(FunctionalTag.RoleNomenclature, [nomenclatureId], ct)"] =
             Choice("новая позиция материала сметы и перенацеливание запомненного ресурса (plan-08): архивная отвергается",
                 nameof(BHS.CRG.Tests.Plan.ResourceMatchingTests.Архивная_позиция_материалу_не_ставится)),

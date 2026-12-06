@@ -21,6 +21,7 @@ public partial class PlanMoneyViolationTests
             "/api/plan/estimates/{id:guid}/current-revision/preview",
             "/api/plan/imports/{id:guid}",
             "/api/plan/revisions/{id:guid}/materials",
+            "/api/plan/revisions/{id:guid}/materials/occurrences",
             "/api/plan/revisions/{id:guid}/rows",
         ],
         ["Цена продажи и история КП"] =

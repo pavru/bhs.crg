@@ -142,6 +142,41 @@ it('ссылка из предупреждения открывает несоп
   expect(screen.getByTestId('search').textContent).toBe('?revision=r1&queue=unmatched');
 });
 
+it('открывает материалы старой редакции и переходит к строке со следующей страницы ЛСР', async () => {
+  serve(false);
+  const original = vi.mocked(apiClient.get).getMockImplementation()!;
+  const current = estimate(false);
+  const old = { ...current.revisions[0], current: false };
+  const newer = { ...old, id: 'r2', number: 2, current: true };
+  const lateRow = line(false, { id: 'late-row', order: 1200, number: '1200', name: 'Прокладка кабеля за пределами первой страницы', marks: [] });
+  vi.mocked(apiClient.get).mockImplementation(async (url, config) => {
+    if (url === '/plan/estimates/e1') return { data: { ...current, currentRevisionId: newer.id,
+      currentRevisionNumber: newer.number, revisions: [newer, old] } } as never;
+    if (url === '/plan/revisions/r1/rows') return { data: config?.params?.cursor
+      ? { items: [lateRow], next: null, hidden: HIDDEN }
+      : { items: [line(false)], next: '1000', hidden: HIDDEN } } as never;
+    if (url === '/plan/revisions/r1/materials') return { data: { items: [{
+      key: 'wire', sourceName: 'Кабель', sourceUnit: 'м', sourceCodes: ['ФСБЦ-1'], resourceId: 'm1',
+      rows: 1, standaloneOccurrences: 0, embeddedOccurrences: 1, unmatchedOccurrences: 0, quantity: 3, marks: [],
+    }] } } as never;
+    if (url === '/plan/revisions/r1/materials/occurrences') return { data: {
+      items: [{ id: 'm1', rowId: lateRow.id, rowOrder: lateRow.order, rowNumber: lateRow.number, rowName: lateRow.name,
+        section: lateRow.lsrSection, source: 'embedded', code: 'ФСБЦ-1', unit: 'м', quantity: 3, target: null }],
+      total: 1, groupTotal: 1, nextOffset: null, targets: [{ target: null, count: 1 }],
+      version: '3', frozen: false, hidden: HIDDEN,
+    } } as never;
+    return original(url, config);
+  });
+  mount(undefined, '?revision=r1&queue=unmatched');
+  fireEvent.click(await screen.findByRole('button', { name: 'Материалы' }));
+  await screen.findByRole('dialog', { name: 'Материалы редакции № 1' });
+  fireEvent.click(await screen.findByRole('button', { name: /Кабель/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Перейти к строке ЛСР № 1200' }));
+  await waitFor(() => expect(document.activeElement?.id).toBe('estimate-lsr-row-late-row'));
+  expect(screen.queryByRole('dialog', { name: 'Материалы редакции № 1' })).toBeNull();
+  expect(apiClient.get).toHaveBeenCalledWith('/plan/revisions/r1/rows', expect.objectContaining({ params: { cursor: '1000', limit: 1000 } }));
+});
+
 describe('карточка сметы и право на стоимость', () => {
   it('без права: колонка стоимости — «скрыто правами», сумм нет ни в таблице, ни у редакции', async () => {
     serve(false);

@@ -170,6 +170,7 @@ public class ResourceMatchWithoutModuleTests(IntegrationTestFixture fixture)
                      .Append(RateMatchFlow.With(HttpMethod.Put, $"/api/plan/revisions/{revision}/materials/match", "1",
                          new { key = "x", nomenclatureId = Guid.NewGuid() }))
                      .Append(new HttpRequestMessage(HttpMethod.Get, "/api/plan/resource-matches"))
+                     .Append(new HttpRequestMessage(HttpMethod.Get, $"/api/plan/revisions/{revision}/materials/occurrences?key=x"))
                      .Append(new HttpRequestMessage(HttpMethod.Get, $"/api/plan/revisions/{revision}/resources/{material}/candidates"))
                      .Append(new HttpRequestMessage(HttpMethod.Get, "/api/plan/nomenclature")))
         {
