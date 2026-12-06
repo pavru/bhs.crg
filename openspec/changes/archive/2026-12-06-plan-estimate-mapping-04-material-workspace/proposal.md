@@ -20,4 +20,4 @@
 
 ## Impact
 
-Использует ключ из [03](../archive/2026-12-06-plan-estimate-mapping-03-material-key/proposal.md), текущий поиск номенклатуры и правила фиксации редакции. См. [зонтик](../plan-estimate-mapping-00-epic/design.md).
+Использует ключ из [03](../2026-12-06-plan-estimate-mapping-03-material-key/proposal.md), текущий поиск номенклатуры и правила фиксации редакции. См. [зонтик](../../plan-estimate-mapping-00-epic/design.md).
