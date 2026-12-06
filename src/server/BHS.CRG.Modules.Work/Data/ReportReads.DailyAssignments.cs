@@ -14,7 +14,7 @@ public sealed partial class ReportReads
         Guid[] workIds, Guid[] assignmentIds, IModulePlanItems planItems, CancellationToken ct)
     {
         var permitted = !reader.IsSystem && (own ? reader.Allows(WorkModule.ReportOwn)
-            : reader.Allows(WorkModule.Assign) || reader.Allows(WorkModule.SitesAll));
+            : reader.Allows(WorkModule.Assign));
         if (!permitted)
             throw new ForbiddenException("Нет права читать объёмы дневного задания.");
         if (workIds.Length == 0 && assignmentIds.Length == 0)

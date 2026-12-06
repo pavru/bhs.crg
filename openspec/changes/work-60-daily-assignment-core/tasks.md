@@ -32,3 +32,6 @@
   тесты `dotnet test` для заданий и отчётов, `ModuleBoundaryTests`, `FileSizeRatchet`, сборка
   `src/server/BHS.CRG.slnx` и `openspec validate --all --strict --no-interactive`. Проверки клиента
   `npx tsc -b` и `npm run ui:ratchet` используются, если потребуется правка клиентских файлов.
+- [x] 4.2 Проверить ссылки ядра, охват прав, маршруты и таблицы заданий в переписях Work
+  [WORK-60] [WORK-62] [CORE-34.1] [AUTH-8]. Проверки — `ModuleReferenceInventoryTests`,
+  `WorkIsolationViolationTests` и `WorkOnlyHostTests`.

@@ -190,6 +190,15 @@ namespace BHS.CRG.Modules.Work.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SectionId")
+                        .HasDatabaseName("ix_daily_assignment_section");
+
+                    b.HasIndex("UnitId")
+                        .HasDatabaseName("ix_daily_assignment_unit");
+
+                    b.HasIndex("WorkTypeId")
+                        .HasDatabaseName("ix_daily_assignment_work_type");
+
                     b.HasIndex("ConstructionId", "Date")
                         .HasDatabaseName("ix_daily_assignment_site_date");
 

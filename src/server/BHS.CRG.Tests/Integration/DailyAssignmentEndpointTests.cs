@@ -28,6 +28,12 @@ public sealed class DailyAssignmentEndpointTests(AssignmentHost host)
         var body = new { workTypeId = world.WorkType, plannedVolume = 80m };
         Assert.Equal(HttpStatusCode.Forbidden, (await phone.GetAsync($"{site}?date={Day16}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await office.GetAsync($"{Root}/sites/{world.SiteB}?date={Day16}")).StatusCode);
+        var (_, scopeOnlyClient) = await world.Assignments.UserAsync("Охват без права назначать", WorkModule.SitesAll);
+        using var scopeOnly = scopeOnlyClient;
+        Assert.Equal(HttpStatusCode.Forbidden, (await scopeOnly.GetAsync($"{site}?date={Day16}")).StatusCode);
+        var (_, allSitesClient) = await world.Assignments.UserAsync("Менеджер всех строек", WorkModule.Assign, WorkModule.SitesAll);
+        using var allSites = allSitesClient;
+        Assert.Equal(HttpStatusCode.OK, (await allSites.GetAsync($"{Root}/sites/{world.SiteB}?date={Day16}")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await PutAsync(office, path, null, body)).StatusCode);
 
         var responses = await Task.WhenAll(PutAsync(office, path, "0", body), PutAsync(office, path, "0", body));

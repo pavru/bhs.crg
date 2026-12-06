@@ -34,6 +34,9 @@ internal static class DailyAssignmentModel
             .IsUnique().HasFilter("schedule_work_id IS NOT NULL").HasDatabaseName("ux_daily_assignment_scheduled");
         decision.HasIndex(d => new { d.ConstructionId, d.Date }).HasDatabaseName("ix_daily_assignment_site_date");
         decision.HasIndex(d => new { d.EmployeeId, d.Date }).HasDatabaseName("ix_daily_assignment_employee_date");
+        decision.HasIndex(d => d.WorkTypeId).HasDatabaseName("ix_daily_assignment_work_type");
+        decision.HasIndex(d => d.SectionId).HasDatabaseName("ix_daily_assignment_section");
+        decision.HasIndex(d => d.UnitId).HasDatabaseName("ix_daily_assignment_unit");
 
         builder.Entity<ReportLine>().HasOne<DailyAssignmentDecision>().WithMany()
             .HasForeignKey(l => l.DailyAssignmentId).OnDelete(DeleteBehavior.Restrict);

@@ -72,6 +72,10 @@ internal sealed partial class WorkIsolationScenario
             new(photo + "/preview", Missing, Missing, Ok, Photo: PhotoKind.Preview, Expanded: ExpandedReader.Installer),
             new("/api/work/photos/limits", Ok, Ok, Closed, NonReportReason: "Настройки загрузки фото."),
             new("/api/work/sites/mine", Ok, Ok, Ok, date, NonReportReason: "Стройки по действующим назначениям."),
+            new("/api/work/daily-assignments/mine", Ok, Closed, Closed, date, Control: ControlReader.Owner,
+                NonReportReason: "Собственные задания сотрудника, без содержимого отчёта."),
+            new("/api/work/daily-assignments/sites/{site:guid}", Closed, Closed, Closed, date, Control: ControlReader.Manager,
+                NonReportReason: "Задания сотрудников назначенной стройки, без содержимого отчёта."),
             // Справочники и назначения читают свои записи. Совпадение стройки или сотрудника с
             // отчётом само по себе ничего не говорит о доступе к содержимому отчёта.
             new("/api/work/assignments", Closed, Ok, Closed, site, NonReportReason: "Назначения на стройку."),
@@ -314,6 +318,18 @@ internal sealed partial class WorkIsolationScenario
                 if (includesA) Assert.Equal(world.SiteA, Assert.Single(Items(body)).GetProperty("id").GetGuid());
                 else Assert.Empty(Items(body));
                 break;
+            case "/api/work/daily-assignments/mine":
+                var ownSite = Assert.Single(Items(body));
+                Assert.Equal(includesA ? world.SiteA : world.SiteB, ownSite.GetProperty("constructionId").GetGuid());
+                var ownTasks = Assert.Single(ownSite.GetProperty("employees").EnumerateArray());
+                Assert.Equal(includesA ? assignmentA : assignmentB, Assert.Single(Items(ownTasks)).GetProperty("id").GetGuid());
+                break;
+            case "/api/work/daily-assignments/sites/{site:guid}":
+                Assert.Equal(world.SiteB, body.GetProperty("constructionId").GetGuid());
+                var employeeTasks = Assert.Single(body.GetProperty("employees").EnumerateArray());
+                Assert.Equal(employeeB, employeeTasks.GetProperty("employeeId").GetGuid());
+                Assert.Equal(assignmentB, Assert.Single(Items(employeeTasks)).GetProperty("id").GetGuid());
+                break;
             case "/api/work/photos/limits":
                 Assert.True(body.GetProperty("count").GetInt32() > 0);
                 Assert.True(body.GetProperty("maxBytes").GetInt64() > 0);
@@ -361,7 +377,7 @@ internal sealed partial class WorkIsolationScenario
                 "id" => reportB.ToString(),
                 "employeeId" => employeeB.ToString(),
                 "photoId" => (template.StartsWith(UnlistedPath + "/", StringComparison.Ordinal) ? unlistedPhoto : photoB).ToString(),
-                "siteId" => world.SiteB.ToString(),
+                "siteId" or "site" => world.SiteB.ToString(),
                 "kind" => "work-types",
                 _ => throw new InvalidOperationException($"{template}: неизвестный параметр {parameter.Name}."),
             };

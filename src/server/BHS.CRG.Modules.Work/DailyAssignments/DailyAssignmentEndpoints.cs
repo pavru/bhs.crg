@@ -18,7 +18,7 @@ internal static class DailyAssignmentEndpoints
         var group = endpoints.MapGroup("/api/work/daily-assignments").WithTags("Дневные задания");
         group.MapGet("/mine", MineAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
         group.MapGet("/sites/{site:guid}", SiteAsync)
-            .RequireAuthorization(AppPolicies.AnyPermission(WorkModule.Assign, WorkModule.SitesAll));
+            .RequireAuthorization(AppPolicies.Permission(WorkModule.Assign));
         group.MapPut("/credits/reports/{report:guid}/lines/{line:guid}/works/{work:guid}", CreditAsync)
             .RequireAuthorization(AppPolicies.Permission(WorkModule.ReportReview));
 
