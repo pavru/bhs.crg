@@ -74,7 +74,7 @@ internal sealed class RateMarks
             .ToDictionary(g => g.Key, g => g.Sum(x => x.Rows));
     }
 
-    public IReadOnlyList<PlanMark> Of(EstimateRow row)
+    public IReadOnlyList<PlanMark> Of(EstimateRow row, IEnumerable<EstimateWorkAssignment> assignments)
     {
         if (row.RateMatchId is { } id)
         {
@@ -83,7 +83,7 @@ internal sealed class RateMarks
             [
                 new(Remembered, !byId.TryGetValue(id, out var match)
                     ? $"{said}; с тех пор его забыли — строка осталась как была."
-                    : match.WorkTypeId != row.WorkTypeId || match.UnitId != row.UnitId || match.Factor != row.Factor
+                    : !StillMatches(match, row, assignments)
                         ? $"{said}; с тех пор его перенацелили — строка осталась как была."
                         : $"{said}. Не то — сопоставьте строку заново."),
             ];
@@ -98,5 +98,14 @@ internal sealed class RateMarks
                     "запомненное не подставлено, коэффициент считался от другой единицы."),
             ];
         return [];
+    }
+
+    private static bool StillMatches(RateMatch match, EstimateRow row, IEnumerable<EstimateWorkAssignment> assignments)
+    {
+        var actual = assignments.Select(x => new RateMatchAssignment(x.WorkTypeId, x.UnitId, x.IsPrimary, x.Factor))
+            .OrderBy(x => x.WorkTypeId).ToArray();
+        return actual.Length == 0
+            ? match.Value.Assignments is null && match.WorkTypeId == row.WorkTypeId && match.UnitId == row.UnitId && match.Factor == row.Factor
+            : match.Value.EffectiveAssignments.OrderBy(x => x.WorkTypeId).SequenceEqual(actual);
     }
 }

@@ -2,6 +2,7 @@ using System.Globalization;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Modules.Plan.GrandSmeta;
 using BHS.CRG.Modules.Plan.Import;
+using BHS.CRG.Modules.Plan.Matching;
 using BHS.CRG.Modules.Ports;
 using Microsoft.EntityFrameworkCore;
 
@@ -60,6 +61,8 @@ internal static class EstimateImportViews
                 marks.Add(new("otherCalculation",
                     $"Номер расчёта в файле — «{import.LsrNumber}», а у прежней редакции сметы — «{previous}». Проверьте, " +
                     "что это тот же расчёт: иначе стоит импортировать его в новую смету."));
+            if (import.RevisionId is null && await RateMatchPreview.MarkAsync(db, model, ct) is { } matches)
+                marks.Add(matches);
         }
 
         var target = Target(import.EstimateId,

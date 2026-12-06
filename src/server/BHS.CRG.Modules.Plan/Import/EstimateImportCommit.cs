@@ -158,6 +158,7 @@ public sealed class EstimateImportCommit(
     {
         var rows = drafts.ToList();
         var unmatched = new List<UnmatchedImportRow>();
+        await AssignmentImport.ResolveAsync(estimate, rows, unmatched, planItems, ct);
         var keyed = rows.Select((r, i) => (Index: i, Key: Key(estimate, r))).Where(x => x.Key is not null)
             .Select(x => (x.Index, Key: x.Key!.Value)).ToList();
         if (keyed.Count == 0) return (rows, unmatched);

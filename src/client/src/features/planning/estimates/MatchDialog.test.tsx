@@ -214,6 +214,35 @@ describe('классификатор не заведён — состояние,
 });
 
 describe('строка: «запомнено» с отменой', () => {
+  it('сохраняет два вида, смену основного и нулевой явный объём', async () => {
+    const onClose = mount({ kind: 'row', rowId: 'r1' });
+    await pickWorkType('02 Монтаж электроустановочных изделий');
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить вид' }));
+    const second = screen.getAllByRole('combobox', { name: 'Вид работы' })[1];
+    fireEvent.keyDown(second, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Прокладка кабеля до 1 кВ/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Сделать основным — Прокладка кабеля/ }));
+    fireEvent.keyDown(screen.getAllByRole('combobox', { name: 'Способ задания объёма' })[1], { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Явный ввод' }));
+    const save = screen.getByRole('button', { name: 'Сопоставить' });
+    expect(save.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Объём работы' }), { target: { value: '0' } });
+    expect(save.hasAttribute('disabled')).toBe(false);
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: {
+      row: ROWS[0], version: '6', units: { sourceUnit: '100 шт', unit: 'м', factor: null },
+      memory: { remembered: 1, replaced: 0, failed: false },
+    } } as never);
+    fireEvent.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(apiClient.put).toHaveBeenCalledWith('/plan/revisions/rev3/lines/r1/match', {
+      assignments: [
+        { workTypeId: 'w2', unitId: 'u-sht', isPrimary: false, mode: 'factor', factor: undefined },
+        { workTypeId: 'w1', unitId: 'u-m', isPrimary: true, mode: 'explicit', volume: 0 },
+      ],
+      remember: true,
+    }, { headers: { 'If-Match': '5' } });
+  });
+
   it('«Отменить подстановку» снимает сопоставление строки — она снова ждёт', async () => {
     const onClose = mount({ kind: 'row', rowId: 'r4' });
     expect(await screen.findByText('запомнено')).toBeTruthy();

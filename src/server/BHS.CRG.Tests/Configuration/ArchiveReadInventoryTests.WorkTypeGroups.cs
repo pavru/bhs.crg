@@ -7,6 +7,8 @@ public partial class ArchiveReadInventoryTests
 
     private static Dictionary<string, Row> WorkTypeGroupReads() => new(StringComparer.Ordinal)
     {
+        ["BHS.CRG.Api/Modules/Ports/ModuleCatalogReferenceGuard.cs|held = await records.ReadForUpdateAsync(ids, ct);"] =
+            Service("чтение под блокировкой для проверки, что модуль не записывает новые ссылки на архивные карточки"),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|join card in db.DomainObjects on membership.WorkTypeId equals card.Id"] =
             Seen("выдаёт только связи для показа групп существующих карточек, включая архивные записи каталога"),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|join workType in db.DomainObjects on membership.WorkTypeId equals workType.Id"] =

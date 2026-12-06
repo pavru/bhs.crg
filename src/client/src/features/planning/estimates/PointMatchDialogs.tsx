@@ -13,6 +13,8 @@ import { foundRows } from '@/features/costs/pickerCandidates';
 import { usePickerSelection } from '@/features/costs/pickerSelection';
 import { RateChoiceFields } from './RateChoiceFields';
 import { useRateChoice } from './useRateChoice';
+import { WorkAssignmentTable } from './WorkAssignmentTable';
+import { useWorkAssignmentTable } from './useWorkAssignmentTable';
 
 /**
  * «Перенацелить» запомненное (ТЗ PLAN-6.1, D8 зонтика): один шифр в разных сметах может значить разные работы, и
@@ -20,6 +22,11 @@ import { useRateChoice } from './useRateChoice';
  * кнопкой, окно остаётся открытым с набранным: список перечитан, повтор идёт по новой версии.
  */
 export function PointRateDialog({ item, onClose }: { item: RateMatch; onClose: () => void }) {
+  if (item.assignments?.length) return <PointAssignmentTemplate item={item} onClose={onClose} />;
+  return <PointSingleRate item={item} onClose={onClose} />;
+}
+
+function PointSingleRate({ item, onClose }: { item: RateMatch; onClose: () => void }) {
   const point = usePointRateMatch();
   const toast = useSnackbar();
   const state = useRateChoice(item.sourceUnit, { workTypeId: item.workTypeId, factor: item.factor });
@@ -49,6 +56,34 @@ export function PointRateDialog({ item, onClose }: { item: RateMatch; onClose: (
       </div>
     </Modal>
   );
+}
+
+function PointAssignmentTemplate({ item, onClose }: { item: RateMatch; onClose: () => void }) {
+  const state = useWorkAssignmentTable(item.sourceUnit, true, item);
+  const point = usePointRateMatch();
+  const toast = useSnackbar();
+  const [refusal, setRefusal] = useState<PlanRefusal | null>(null);
+
+  function submit() {
+    setRefusal(null);
+    point.mutate({ item, choice: { assignments: state.assignments } }, {
+      onSuccess: done => { toast.success(`Шаблон шифра «${done.rateCode}» сохранён`); onClose(); },
+      onError: error => setRefusal(planRefusal(error)),
+    });
+  }
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={`Перенацелить шифр «${item.rateCode}»`}
+    wide busy={point.isPending}>
+    <div className="space-y-4">
+      <p className="text-body-medium text-on-surface-variant">Состав применяется к следующим импортам. Явный объём указывается в каждой новой строке.</p>
+      <WorkAssignmentTable state={state} sourceVolume={null} />
+      {refusal && <p role="alert" className="text-body-medium text-error">{refusal.text}</p>}
+      <ModalButtons className="border-t border-outline-variant pt-3">
+        {state.missing && <ModalNote>{state.missing}</ModalNote>}
+        <ModalExit />
+        <ModalPrimary disabled={!state.choice} loading={point.isPending} onClick={submit}>Перенацелить</ModalPrimary>
+      </ModalButtons>
+    </div>
+  </Modal>;
 }
 
 /** Перенацелить запомненный ресурс: поиск позиции номенклатуры — тем же поиском ядра, что окно материала. */

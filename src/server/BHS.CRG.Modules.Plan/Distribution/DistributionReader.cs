@@ -101,7 +101,7 @@ internal sealed class DistributionReader(PlanDbContext db, IModuleConstructions 
     private static DistributionLineDto Line(EstimateRow row, LineState state, IReadOnlyDictionary<Guid, string> unitNames)
     {
         var facts = LineFacts.Of(row);
-        QuantityDto Both(decimal quantity) => new(quantity, DistributionMath.ToPlan(quantity, row.Factor));
+        QuantityDto Both(decimal quantity) => new(quantity, DistributionMath.ToPlan(quantity, facts.Factor));
         return new DistributionLineDto(
             row.Id, row.Order, row.LsrSectionCode, facts.Number, row.Name, row.IsMaterial ? "material" : "work",
             row.Subordinate, Code(state.Source), Code(state.Status), facts.Splittable,

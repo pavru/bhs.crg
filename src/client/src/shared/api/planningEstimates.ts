@@ -106,6 +106,17 @@ export interface EstimateMaterial {
 
 export type EstimateRowKind = 'work' | 'material';
 
+export interface EstimateWorkAssignment {
+  id: string;
+  workTypeId: string;
+  unitId: string;
+  planItemId: string | null;
+  isPrimary: boolean;
+  mode: 'factor' | 'explicit';
+  factor: number | null;
+  volume: number | null;
+}
+
 export interface EstimateRow {
   id: string;
   order: number;
@@ -125,6 +136,7 @@ export interface EstimateRow {
   factor: number | null;
   volume: number | null;
   planItemId: string | null;
+  assignments?: EstimateWorkAssignment[];
   marks: PlanMark[];
   materials: EstimateMaterial[];
   labor: { manHours: number }[];

@@ -23,6 +23,7 @@ public sealed record SkippedRow(Guid RowId, int Order, string Reason, string Tex
     public const string AlreadyMatched = "alreadyMatched";
     public const string DifferentUnit = "differentUnit";
     public const string Material = "material";
+    public const string ExplicitRequired = "explicitRequired";
 }
 
 public sealed record RowMatchOutcome(MatchUnits Units, MatchMemory Memory);
@@ -48,21 +49,24 @@ public sealed record SectionMatchOutcome(int Matched, IReadOnlyList<SkippedRow> 
 /// </summary>
 public sealed class RowMatching(
     PlanDbContext db, IModuleWorkTypes workTypes, IModuleUnits units, IModulePlanItems planItems, IModuleUser user,
-    IModuleActivityLog log, ILogger<RowMatching> logger)
+    IModuleActivityLog log, ILogger<RowMatching> logger, IModuleCatalogReferenceGuard guard)
 {
     /// <summary>Отказ виду работы для строки-материала (D2 <c>plan-31</c>) — и путь, которым её сопоставляют.</summary>
     public const string NotWork =
         "Это материал, а не работа: вида работы строке не нужно, в план она не входит. Сопоставьте её материал с " +
         "номенклатурой.";
 
-    /// <summary>Сопоставить строку; <paramref name="choice" /> = <c>null</c> — снять сопоставление.</summary>
+    /// <summary>Сопоставить строку; <paramref name="choices" /> = <c>null</c> — снять сопоставление.</summary>
     public async Task<RowMatchOutcome> MatchRowAsync(
-        EstimateRevision revision, EstimateRow row, RateChoice? choice, bool remember, CancellationToken ct)
+        EstimateRevision revision, EstimateRow row, IReadOnlyList<WorkAssignmentChoice>? choices,
+        bool remember, CancellationToken ct)
     {
-        if (choice is null)
+        var previous = await WorkAssignmentSet.ReadAsync(db, row.Id, ct);
+        if (choices is null)
         {
-            if (row.Bare) return new(Units(row, null), MatchMemory.Nothing);
+            if (row.Bare && previous.Count == 0) return new(Units(row, null), MatchMemory.Nothing);
             if (!row.Unmatched) revision.EnsureEditable("Снять сопоставление строки");
+            db.EstimateWorkAssignments.RemoveRange(previous);
             row.Unmatch();
             revision.RowsMatched(DateTimeOffset.UtcNow);
             await db.SaveChangesAsync(ct);
@@ -73,35 +77,40 @@ public sealed class RowMatching(
         }
 
         if (row.IsMaterial) throw new InvalidRequestException(NotWork);
-        var (workType, unit) = await ResolveAsync(choice, ct);
-        var estimate = await db.Estimates.FirstAsync(e => e.Id == revision.EstimateId, ct);
-        var factor = RateMatching.FactorOf(choice.Factor, row.SourceUnit, unit);
-        // Тот же выбор строку не меняет, но запомнить его можно: сопоставивший без запоминания передумал.
-        if (!row.MatchedAs(workType.Id, unit.Id, factor))
+        var resolved = await ResolveAssignmentsAsync(choices, row.SourceUnit, calculateFactor: true, ct);
+        if (resolved.Any(x => x.Mode == AssignmentVolumeMode.Explicit && x.ExplicitVolume is null))
+            throw new InvalidRequestException("Укажите явный объём каждого назначения. Ноль можно ввести явно.");
+        var primary = resolved.Single(x => x.IsPrimary);
+        if (!WorkAssignmentSet.Same(row, previous, resolved))
         {
             if (!row.Unmatched) revision.EnsureEditable("Пересопоставить строку");
-            row.Match(workType.Id, unit.Id, factor, await PlanItemAsync(estimate, workType, unit, ct), rateMatchId: null);
-            revision.RowsMatched(DateTimeOffset.UtcNow);
-            await db.SaveChangesAsync(ct);
+            foreach (var choice in resolved) choice.Quantity(row.SourceVolume);
+            var estimate = await db.Estimates.FirstAsync(e => e.Id == revision.EstimateId, ct);
+            await using (await HoldAsync(resolved, ct))
+            {
+                var items = await PlanItemsAsync(estimate, resolved, ct);
+                WorkAssignmentSet.Replace(db, row, previous, resolved, items);
+                revision.RowsMatched(DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(ct);
+            }
             await log.RecordAsync(EstimateActions.Matched, estimate.Id.ToString(), EstimateActions.Label(estimate),
-                after: $"редакция {revision.Number}, строка {row.Order}: {workType.DisplayName}, {unit.Name} × {factor}", ct: ct);
+                after: $"редакция {revision.Number}, строка {row.Order}: назначений {resolved.Count}, основной — {primary.WorkType.DisplayName}", ct: ct);
         }
 
         var memory = remember && RateMatchKey.Of(row.RateCode, revision.NormativeBase) is { } key
             ? await RateMatching.RememberSafelyAsync(db,
-                [new(key, new(workType.Id, unit.Id, factor, row.SourceUnit))], user, logger, ct)
+                [new(key, Template(resolved, row.SourceUnit))], user, logger, ct)
             : MatchMemory.Nothing;
-        return new(Units(row, unit), memory);
+        return new(Units(row, primary.Unit), memory);
     }
 
     /// <summary>
-    /// Сопоставить раздел ЛСР одним действием: несопоставленные строки раздела в единице расценки
-    /// <paramref name="sourceUnit" /> (не названа — единица первой несопоставленной) — одним видом работы и
-    /// коэффициентом. Сопоставленные и строки другой единицы пропускаются с причиной: коэффициент, названный
-    /// для «100 м», к строке в «м» ошибся бы во сто раз.
+    /// Применить набор работ к несопоставленным строкам раздела с указанной единицей расценки.
+    /// Сопоставленные строки, строки другой единицы и строки с явным объёмом пропускаются с причиной.
     /// </summary>
     public async Task<SectionMatchOutcome> MatchSectionAsync(
-        EstimateRevision revision, string sectionCode, RateChoice choice, string? sourceUnit, bool remember,
+        EstimateRevision revision, string sectionCode, IReadOnlyList<WorkAssignmentChoice> choices,
+        string? sourceUnit, bool remember,
         CancellationToken ct)
     {
         var rows = await db.EstimateRows
@@ -110,7 +119,7 @@ public sealed class RowMatching(
             .ToListAsync(ct);
         if (rows.Count == 0)
             throw new NotFoundException($"В редакции нет раздела ЛСР «{sectionCode}» — перечитайте строки редакции.");
-        return await MatchRowsAsync(revision, rows, choice, sourceUnit, remember,
+        return await MatchRowsAsync(revision, rows, choices, sourceUnit, remember,
             $"раздел «{rows[0].LsrSectionName ?? sectionCode}»", ct);
     }
 
@@ -123,7 +132,7 @@ public sealed class RowMatching(
     /// <param name="sections">Коды разделов ЛСР; <c>null</c> — названы строки.</param>
     public async Task<SectionMatchOutcome> MatchLinesAsync(
         EstimateRevision revision, IReadOnlyCollection<Guid>? lineIds, IReadOnlyCollection<string>? sections,
-        RateChoice choice, string? sourceUnit, bool remember, CancellationToken ct)
+        IReadOnlyList<WorkAssignmentChoice> choices, string? sourceUnit, bool remember, CancellationToken ct)
     {
         if ((lineIds is { Count: > 0 }) == (sections is { Count: > 0 }))
             throw new InvalidRequestException(
@@ -165,7 +174,7 @@ public sealed class RowMatching(
         var what = ids is not null
             ? "выбранные строки"
             : $"разделы {string.Join(", ", rows.Select(r => r.LsrSectionName ?? r.LsrSectionCode).Distinct().Select(n => $"«{n}»"))}";
-        return await MatchRowsAsync(revision, rows, choice, sourceUnit, remember, what, ct);
+        return await MatchRowsAsync(revision, rows, choices, sourceUnit, remember, what, ct);
     }
 
     /// <summary>Единицы расценки несопоставленных строк — тем же сравнением, что у отбора строк в единице.</summary>
@@ -184,17 +193,19 @@ public sealed class RowMatching(
     private static string TooMany(int count) =>
         $"За раз сопоставляется не больше {EstimateRowsEndpoints.MaxLimit} строк, а названо {count} — разбейте выбор.";
 
-    /// <summary>Строки — одним видом работы и коэффициентом: несопоставленные в единице расценки <paramref name="sourceUnit" />.</summary>
+    /// <summary>Массовое сопоставление не переносит явный объём между строками.</summary>
     /// <param name="what">Что сопоставлено, для журнала: «раздел «…»», «выбранные строки».</param>
     private async Task<SectionMatchOutcome> MatchRowsAsync(
-        EstimateRevision revision, List<EstimateRow> rows, RateChoice choice, string? sourceUnit, bool remember,
+        EstimateRevision revision, List<EstimateRow> rows, IReadOnlyList<WorkAssignmentChoice> choices,
+        string? sourceUnit, bool remember,
         string what, CancellationToken ct)
     {
         var estimate = await db.Estimates.FirstAsync(e => e.Id == revision.EstimateId, ct);
-        var (workType, unit) = await ResolveAsync(choice, ct);
         var source = sourceUnit ?? rows.FirstOrDefault(r => r.Unmatched)?.SourceUnit;
         var open = rows.Where(r => r.Unmatched && RateMatching.SameUnit(r.SourceUnit, source)).ToList();
-        decimal? factor = open.Count > 0 ? RateMatching.FactorOf(choice.Factor, source, unit) : choice.Factor;
+        var resolved = await ResolveAssignmentsAsync(choices, source, open.Count > 0, ct);
+        var primary = resolved.Single(x => x.IsPrimary);
+        var units = new MatchUnits(source, primary.Unit.Name, primary.Factor);
 
         var skipped = rows.Except(open).Select(r => r.IsMaterial
                 ? new SkippedRow(r.Id, r.Order, SkippedRow.Material, NotWork)
@@ -203,21 +214,35 @@ public sealed class RowMatching(
                     $"Единица расценки «{r.SourceUnit}», а коэффициент назван для «{source}» — сопоставьте строку отдельно.")
                 : new SkippedRow(r.Id, r.Order, SkippedRow.AlreadyMatched, "Строка уже сопоставлена."))
             .ToList();
-        var units = new MatchUnits(source, unit.Name, factor);
         if (open.Count == 0) return new(0, skipped, units, MatchMemory.Nothing);
+        if (resolved.Any(x => x.Mode == AssignmentVolumeMode.Explicit))
+        {
+            skipped.AddRange(open.Select(row => new SkippedRow(row.Id, row.Order, SkippedRow.ExplicitRequired,
+                "Этой строке нужен явный объём. Сопоставьте её отдельно.")));
+            return new(0, skipped.OrderBy(row => row.Order).ToArray(), units, MatchMemory.Nothing);
+        }
 
-        var planItem = await PlanItemAsync(estimate, workType, unit, ct);
-        foreach (var row in open) row.Match(workType.Id, unit.Id, factor!.Value, planItem, rateMatchId: null);
-        revision.RowsMatched(DateTimeOffset.UtcNow);
-        await db.SaveChangesAsync(ct);
+        foreach (var row in open)
+            foreach (var choice in resolved)
+                choice.Quantity(row.SourceVolume);
+        var openIds = open.Select(row => row.Id).ToArray();
+        var previous = (await db.EstimateWorkAssignments.Where(x => openIds.Contains(x.RowId)).ToListAsync(ct))
+            .ToLookup(x => x.RowId);
+        await using (await HoldAsync(resolved, ct))
+        {
+            var items = await PlanItemsAsync(estimate, resolved, ct);
+            foreach (var row in open) WorkAssignmentSet.Replace(db, row, [.. previous[row.Id]], resolved, items);
+            revision.RowsMatched(DateTimeOffset.UtcNow);
+            await db.SaveChangesAsync(ct);
+        }
         await log.RecordAsync(EstimateActions.Matched, estimate.Id.ToString(), EstimateActions.Label(estimate),
-            after: $"редакция {revision.Number}, {what}: строк {open.Count} — {workType.DisplayName}, {unit.Name} × {factor}", ct: ct);
+            after: $"редакция {revision.Number}, {what}: строк {open.Count}, основной — {primary.WorkType.DisplayName}", ct: ct);
 
         var memory = remember
             ? await RateMatching.RememberSafelyAsync(db, RateMatching.Worth(open
                 .Select(r => (Key: RateMatchKey.Of(r.RateCode, revision.NormativeBase), Row: r))
                 .Where(x => x.Key is not null)
-                .Select(x => new RateToRemember(x.Key!, new(workType.Id, unit.Id, factor!.Value, x.Row.SourceUnit)))), user, logger, ct)
+                .Select(x => new RateToRemember(x.Key!, Template(resolved, x.Row.SourceUnit)))), user, logger, ct)
             : MatchMemory.Nothing;
         return new(open.Count, skipped, units, memory);
     }
@@ -227,36 +252,75 @@ public sealed class RowMatching(
     /// PLAN-6.1): «прокладка кабеля, м» и «…, шт» — разные позиции перечня (ТЗ CORE-10), и выбрать другую
     /// можно, назвав её.
     /// </summary>
-    internal async Task<(ModuleWorkType WorkType, ModuleUnit Unit)> ResolveAsync(RateChoice choice, CancellationToken ct)
-    {
-        var workType = (await workTypes.GetAsync([choice.WorkTypeId], ct)
-                ?? throw new InvalidRequestException(IModuleWorkTypes.NotSetUp))
-            .FirstOrDefault(w => w.Id == choice.WorkTypeId)
-            ?? throw new InvalidRequestException("Такого вида работы нет — его удалили либо это запись другого вида.");
-        if (workType.Archived)
-            throw new InvalidRequestException(
-                $"Вид работы «{workType.DisplayName}» в архиве — новая строка на него не сопоставляется. Выберите действующий.");
+    internal async Task<(ModuleWorkType WorkType, ModuleUnit Unit)> ResolveAsync(RateChoice choice, CancellationToken ct) =>
+        (await ResolveClassifiersAsync([choice], ct))[0];
 
-        var unitId = choice.UnitId ?? workType.UnitId
-            ?? throw new InvalidRequestException(
-                $"У вида работы «{workType.DisplayName}» не стоит единица — назовите единицу классификатора («unitId»).");
-        var unit = (await units.GetAsync([unitId], ct) ?? throw new InvalidRequestException(IModuleUnits.NotSetUp))
-            .FirstOrDefault(u => u.Id == unitId)
-            ?? throw new InvalidRequestException("Такой единицы измерения нет — её удалили либо это запись другого вида.");
-        if (unit.Archived)
-            throw new InvalidRequestException($"Единица «{unit.Name}» в архиве — выберите действующую.");
-        return (workType, unit);
+    internal async Task<List<ResolvedWorkAssignment>> ResolveAssignmentsAsync(IReadOnlyList<WorkAssignmentChoice> choices,
+        string? sourceUnit, bool calculateFactor, CancellationToken ct)
+    {
+        WorkAssignmentSet.Validate(choices);
+        var targets = await ResolveClassifiersAsync(choices.Select(x => new RateChoice(x.WorkTypeId, x.UnitId, x.Factor)).ToArray(), ct);
+        return [.. choices.Zip(targets, (choice, target) =>
+        {
+            var mode = choice.Mode == "explicit" ? AssignmentVolumeMode.Explicit : AssignmentVolumeMode.Factor;
+            var factor = mode == AssignmentVolumeMode.Factor && calculateFactor
+                ? WorkAssignmentSet.Precise(RateMatching.FactorOf(choice.Factor, sourceUnit, target.Unit), "Коэффициент")
+                : choice.Factor;
+            return new ResolvedWorkAssignment(target.WorkType, target.Unit, choice.IsPrimary, mode, factor, choice.Volume);
+        })];
     }
 
-    /// <summary>Позиция перечня «вид работы, стройка, раздел сметы, единица» — «стройка в целом» у сметы без раздела.</summary>
-    private async Task<Guid> PlanItemAsync(Estimate estimate, ModuleWorkType workType, ModuleUnit unit, CancellationToken ct)
+    private async Task<List<(ModuleWorkType WorkType, ModuleUnit Unit)>> ResolveClassifiersAsync(
+        IReadOnlyList<RateChoice> choices, CancellationToken ct)
     {
-        var outcome = await planItems.FindOrCreateAsync(
-            new PlanItemKey(workType.Id, estimate.ConstructionId, estimate.SectionId, unit.Id), ct);
-        return outcome.Found
-            ? outcome.Item.Id
-            : throw new InvalidRequestException($"Позиция перечня работ не заведена: {outcome.Refusal.Reason}.");
+        var types = (await workTypes.GetAsync(choices.Select(x => x.WorkTypeId).Distinct().ToArray(), ct)
+            ?? throw new InvalidRequestException(IModuleWorkTypes.NotSetUp)).ToDictionary(x => x.Id);
+        var requests = choices.Select(choice =>
+        {
+            if (!types.TryGetValue(choice.WorkTypeId, out var workType))
+                throw new InvalidRequestException("Такого вида работы нет — его удалили либо это запись другого вида.");
+            if (workType.Archived)
+                throw new InvalidRequestException(
+                    $"Вид работы «{workType.DisplayName}» в архиве — новая строка на него не сопоставляется. Выберите действующий.");
+            return (WorkType: workType, UnitId: choice.UnitId ?? workType.UnitId
+                ?? throw new InvalidRequestException(
+                    $"У вида работы «{workType.DisplayName}» не стоит единица — назовите единицу классификатора («unitId»)."));
+        }).ToArray();
+        var available = (await units.GetAsync(requests.Select(x => x.UnitId).Distinct().ToArray(), ct)
+            ?? throw new InvalidRequestException(IModuleUnits.NotSetUp)).ToDictionary(x => x.Id);
+        return requests.Select(x =>
+        {
+            if (!available.TryGetValue(x.UnitId, out var unit))
+                throw new InvalidRequestException("Такой единицы измерения нет — её удалили либо это запись другого вида.");
+            if (unit.Archived) throw new InvalidRequestException($"Единица «{unit.Name}» в архиве — выберите действующую.");
+            return (x.WorkType, unit);
+        }).ToList();
+    }
+
+    private async Task<Dictionary<Guid, Guid>> PlanItemsAsync(Estimate estimate,
+        IReadOnlyList<ResolvedWorkAssignment> assignments, CancellationToken ct)
+    {
+        var keys = assignments.Select(x => new PlanItemKey(x.WorkType.Id, estimate.ConstructionId, estimate.SectionId, x.Unit.Id)).ToArray();
+        var batch = await planItems.FindOrCreateManyAsync(keys, ct);
+        if (batch.Refusals.Count > 0)
+            throw new InvalidRequestException($"Позиция перечня работ не заведена: {batch.Refusals[0].Reason}.");
+        return batch.Items.ToDictionary(x => x.Key.WorkTypeId, x => x.Value.Id);
     }
 
     private static MatchUnits Units(EstimateRow row, ModuleUnit? unit) => new(row.SourceUnit, unit?.Name, row.Factor);
+
+    private async Task<IAsyncDisposable> HoldAsync(IEnumerable<ResolvedWorkAssignment> assignments, CancellationToken ct) =>
+        await guard.HoldActiveAsync([.. assignments.SelectMany(x => new[] { x.WorkType.Id, x.Unit.Id }).Distinct()], ct)
+        ?? throw new ConflictException("Запись справочника тем временем удалена или отправлена в архив. Перечитайте справочник.");
+
+    internal static RateMatchValue Template(IReadOnlyList<ResolvedWorkAssignment> assignments, string? sourceUnit)
+    {
+        var main = assignments.Single(x => x.IsPrimary);
+        if (assignments.Count == 1 && main.Factor is { } factor)
+            return new(main.WorkType.Id, main.Unit.Id, factor, sourceUnit);
+
+        return new(main.WorkType.Id, main.Unit.Id, main.Factor ?? 1m, sourceUnit,
+            [.. assignments.OrderBy(x => x.WorkType.Id)
+                .Select(x => new RateMatchAssignment(x.WorkType.Id, x.Unit.Id, x.IsPrimary, x.Factor))]);
+    }
 }

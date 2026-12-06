@@ -212,6 +212,8 @@ public sealed class PlanModule : IAppModule
     /// </summary>
     public ModuleSchema? Schema => new(PlanDbContext.SchemaName, typeof(PlanDbContext))
     {
+        PrepareRestoreAsync = EstimateAssignmentRestore.PrepareAsync,
+        DeferredRestoreForeignKeys = [PlanDbContext.CurrentRevisionKey],
         AfterRestoreAsync = InitializeAsync,
     };
 

@@ -63,6 +63,14 @@ export interface RateChoice {
   factor?: number | null;
 }
 
+export interface WorkAssignmentChoice extends RateChoice {
+  isPrimary: boolean;
+  mode: 'factor' | 'explicit';
+  volume?: number | null;
+}
+
+export type WorkMatchChoice = RateChoice | { assignments: WorkAssignmentChoice[] };
+
 /** Вид работы на выбор: код, наименование и единица классификатора — из данных записи. */
 export interface WorkTypeChoice {
   id: string;
@@ -132,14 +140,18 @@ export interface UnitFactor {
 }
 
 /** Коэффициент из единицы расценки в единицу классификатора — тем же правилом, что у сопоставления, без записи. */
-export function useUnitFactor(sourceUnit: string | null, unitId: string | null) {
-  return useQuery({
+export function unitFactorQuery(sourceUnit: string | null, unitId: string | null) {
+  return {
     queryKey: ['planning', 'unit-factor', sourceUnit, unitId],
     queryFn: () => apiClient.get<UnitFactor>('/plan/unit-factor', { params: { sourceUnit: sourceUnit ?? undefined, unitId } })
       .then(r => r.data),
     enabled: unitId !== null,
     staleTime: 5 * 60_000,
-  });
+  };
+}
+
+export function useUnitFactor(sourceUnit: string | null, unitId: string | null) {
+  return useQuery(unitFactorQuery(sourceUnit, unitId));
 }
 
 /** Код справочника единиц измерения — зеркало серверного `CoreRecordTypes.UnitCode`. */
@@ -211,7 +223,7 @@ export function useMatchRow(revisionId: string) {
   const changed = useRevisionChanged();
   return useMutation({
     mutationFn: ({ lineId, version, choice, remember }: {
-      lineId: string; version: string; choice: RateChoice | null; remember: boolean;
+      lineId: string; version: string; choice: WorkMatchChoice | null; remember: boolean;
     }) => apiClient.put<RowMatchResult>(`/plan/revisions/${revisionId}/lines/${lineId}/match`,
       choice ? { ...choice, remember } : { clear: true }, ifMatch(version)).then(r => r.data),
     onSettled: changed,
@@ -223,7 +235,7 @@ export function useMatchLines(revisionId: string) {
   const changed = useRevisionChanged();
   return useMutation({
     mutationFn: ({ lineIds, version, choice, sourceUnit, remember }: {
-      lineIds: string[]; version: string; choice: RateChoice; sourceUnit: string | null; remember: boolean;
+      lineIds: string[]; version: string; choice: WorkMatchChoice; sourceUnit: string | null; remember: boolean;
     }) => apiClient.post<LinesMatchResult>(`/plan/revisions/${revisionId}/lines/match`,
       { lineIds, ...choice, sourceUnit, remember }, ifMatch(version)).then(r => r.data),
     onSettled: changed,
@@ -381,6 +393,7 @@ export interface RateMatch {
   issue: MatchIssue;
   updatedAt: string;
   updatedBy: string | null;
+  assignments?: (WorkAssignmentChoice & { workTypeName: string | null; unitName: string | null })[] | null;
 }
 
 export interface ResourceMatch {
@@ -443,7 +456,7 @@ function useListsChanged() {
 export function usePointRateMatch() {
   const changed = useListsChanged();
   return useMutation({
-    mutationFn: ({ item, choice }: { item: RateMatch; choice: RateChoice }) =>
+    mutationFn: ({ item, choice }: { item: RateMatch; choice: WorkMatchChoice }) =>
       apiClient.put<RateMatch>(`${LIST_PATH.rate}/${item.id}`, choice, ifMatch(item.version)).then(r => r.data),
     onSettled: changed,
   });
