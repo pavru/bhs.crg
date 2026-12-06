@@ -42,12 +42,13 @@ public static class ResourceMatchListEndpoints
         {
             // По словам файла — коду и наименованию. Название позиции живёт в справочнике ядра.
             var pattern = MatchLists.Contains(query);
-            selected = selected.Where(m => EF.Functions.ILike(m.SourceText, pattern, "\\"));
+            selected = selected.Where(m => EF.Functions.ILike(m.SourceText, pattern, "\\")
+                || (m.SourceUnit != null && EF.Functions.ILike(m.SourceUnit, pattern, "\\")));
         }
 
         var total = await selected.CountAsync(ct);
         // Отслеживаемыми — ради версии записи: она теневое свойство и вне отслеживания не читается.
-        var page = await selected.OrderBy(m => m.SourceText).ThenBy(m => m.Kind).ThenBy(m => m.Id)
+        var page = await selected.OrderBy(m => m.SourceText).ThenBy(m => m.SourceUnit).ThenBy(m => m.Kind).ThenBy(m => m.Id)
             .Skip(skip).Take(portion).ToListAsync(ct);
         var names = await NamesAsync(catalog, page, ct);
         return Results.Ok(new ResourceMatchListDto([.. page.Select(m => View(db, m, names))], total));
@@ -61,6 +62,8 @@ public static class ResourceMatchListEndpoints
         if (body.NomenclatureId is not { } nomenclatureId)
             throw new InvalidRequestException("Позиция номенклатуры не названа («nomenclatureId»): перенацелить запомненное некуда.");
         var match = await SeenAsync(db, id, request, ct);
+        if (match.Kind != ResourceMatchKind.NameAndUnit)
+            throw new ConflictException("Прежнее правило хранится для истории. Сопоставьте материал с единицей в редакции сметы.");
         var before = await NamesAsync(catalog, [match], ct);
         var position = await ResourceMatching.ResolveAsync(catalog, nomenclatureId, ct);
 
@@ -116,20 +119,27 @@ public static class ResourceMatchListEndpoints
     {
         var position = names.GetValueOrDefault(match.NomenclatureId);
         var issue = position is null ? IssueLost : position.Archived ? IssueArchived : null;
-        return new(match.Id, db.VersionOf(match), match.Kind == ResourceMatchKind.Code ? "code" : "name", match.SourceText,
-            match.NomenclatureId, position?.DisplayName, issue, match.UpdatedAt, match.UpdatedByName);
+        var kind = match.Kind switch { ResourceMatchKind.Code => "code", ResourceMatchKind.Name => "name", _ => "nameAndUnit" };
+        var legacy = match.Kind == ResourceMatchKind.NameAndUnit ? null : match.LegacyStatus switch
+        {
+            LegacyResourceMatchStatus.Migrated => "migrated",
+            LegacyResourceMatchStatus.Conflict => "conflict",
+            _ => "unresolved",
+        };
+        return new(match.Id, db.VersionOf(match), kind, match.SourceText,
+            match.NomenclatureId, position?.DisplayName, issue, match.UpdatedAt, match.UpdatedByName, match.SourceUnit, legacy);
     }
 }
 
 public sealed record ResourceMatchPointRequest(Guid? NomenclatureId);
 
 /// <param name="Version">Версия записи — её называет правка заголовком <c>If-Match</c>.</param>
-/// <param name="Kind"><c>code</c> — узнаётся по коду ресурса, <c>name</c> — по наименованию.</param>
+/// <param name="Kind"><c>nameAndUnit</c> — действующий формат; <c>code</c>, <c>name</c> — прежние правила для разбора.</param>
 /// <param name="Issue">Почему запомненное НЕ подставится: <c>lost</c> — позиции нет, <c>archived</c> — в архиве;
 /// <c>null</c> — подставится.</param>
 public sealed record ResourceMatchDto(
     Guid Id, string Version, string Kind, string SourceText, Guid NomenclatureId, string? NomenclatureName,
-    string? Issue, DateTimeOffset UpdatedAt, string? UpdatedBy);
+    string? Issue, DateTimeOffset UpdatedAt, string? UpdatedBy, string? SourceUnit, string? LegacyStatus);
 
 /// <param name="Total">Сколько запомненного под отбором всего: без числа порция читалась бы как весь список.</param>
 public sealed record ResourceMatchListDto(IReadOnlyList<ResourceMatchDto> Items, int Total);

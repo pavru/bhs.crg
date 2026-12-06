@@ -81,8 +81,8 @@ export function PointResourceDialog({ item, onClose }: { item: ResourceMatch; on
     <Modal open onOpenChange={o => { if (!o) onClose(); }} title="Перенацелить материал" wide busy={point.isPending}>
       <div className="space-y-3">
         <div className="rounded-md bg-surface-container px-3 py-2 space-y-0.5">
-          <p className="text-label-small text-on-surface-variant">{item.kind === 'code' ? 'Код ресурса' : 'Наименование'}</p>
-          <p className="text-body-medium text-on-surface">{item.sourceText}</p>
+          <p className="text-label-small text-on-surface-variant">Материал в смете</p>
+          <p className="text-body-medium text-on-surface">{[item.sourceText, item.sourceUnit].filter(Boolean).join(' · ')}</p>
           <p className="text-body-small text-on-surface-variant">Сейчас: {item.nomenclatureName ?? 'позиция без названия'}</p>
         </div>
         <div className="flex items-center gap-2 rounded-sm border border-outline px-2.5 h-10">

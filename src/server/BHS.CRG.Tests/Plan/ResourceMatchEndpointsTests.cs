@@ -128,7 +128,7 @@ public class ResourceMatchEndpointsTests(PlanOnlyHost host)
 
         using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<PlanDbContext>();
-        var match = ResourceMatch.Create(ResourceMatchKey.Of(ResourceMatchingTests.UniqueCode(), null)!, c.Nomenclature, null, null);
+        var match = ResourceMatch.Create(ResourceMatchKey.Of(ResourceMatchingTests.UniqueCode(), "м")!, c.Nomenclature, null, null);
         db.ResourceMatches.Add(match);
         await db.SaveChangesAsync();
         return (estimate, revision, material, match.Id);
@@ -167,6 +167,8 @@ public class ResourceMatchWithoutModuleTests(IntegrationTestFixture fixture)
         var client = fixture.CreateClient();
         var (revision, material) = (Guid.NewGuid(), Guid.NewGuid());
         foreach (var request in ResourceMatchEndpointsTests.Writes(revision, material, Guid.NewGuid(), "1")
+                     .Append(RateMatchFlow.With(HttpMethod.Put, $"/api/plan/revisions/{revision}/materials/match", "1",
+                         new { key = "x", nomenclatureId = Guid.NewGuid() }))
                      .Append(new HttpRequestMessage(HttpMethod.Get, "/api/plan/resource-matches"))
                      .Append(new HttpRequestMessage(HttpMethod.Get, $"/api/plan/revisions/{revision}/resources/{material}/candidates"))
                      .Append(new HttpRequestMessage(HttpMethod.Get, "/api/plan/nomenclature")))

@@ -1,9 +1,10 @@
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Modules;
 
 namespace BHS.CRG.Api.Modules;
 
 /// <summary>
-/// После восстановления копии — проекция типов, как при старте (issue #1400).
+/// После восстановления копии — проекция типов и обработка восстановленных данных модулей.
 ///
 /// <para>Своя область служб, а не та, в которой шло восстановление: проекция читает типы заново, и
 /// контекст, помнящий восстановленное по-своему, был бы ей не помощник.</para>
@@ -17,9 +18,9 @@ public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ILo
 {
     public async Task RunAsync(List<string> warnings, CancellationToken ct = default)
     {
+        await using var scope = scopes.CreateAsyncScope();
         try
         {
-            await using var scope = scopes.CreateAsyncScope();
             await scope.ServiceProvider.ProjectModuleTypesAsync(ct);
             await scope.ServiceProvider.SeedModulePrintTemplatesAsync(ct);
         }
@@ -30,6 +31,23 @@ public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ILo
             warnings.Add("Типы и стартовые шаблоны модулей после восстановления не сверены — причина в журнале приложения. " +
                          "Данные восстановлены; до исправления причины API не запустится: при старте эта " +
                          "сверка повторяется.");
+            return;
+        }
+
+        var services = scope.ServiceProvider;
+        foreach (var module in services.GetRequiredService<ModuleRegistry>().Enabled)
+        {
+            if (module.Schema?.AfterRestoreAsync is not { } afterRestore) continue;
+            try
+            {
+                await afterRestore(services, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError(ex, "Восстановление: не обработаны данные модуля {Module}", module.Code);
+                warnings.Add($"Данные модуля «{module.Title}» восстановлены, но не приведены к действующему формату. " +
+                             "Причина в журнале приложения.");
+            }
         }
     }
 }
