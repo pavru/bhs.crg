@@ -1,7 +1,10 @@
 namespace BHS.CRG.Application.Backup;
 
 public sealed record BackupOnecNomenclature(Guid? SelectedSourceId, BackupOnecSource[] Sources,
-    BackupOnecAttempt[] Attempts);
+    BackupOnecAttempt[] Attempts, BackupOnecMatch[]? Matches = null);
+
+public sealed record BackupOnecMatch(Guid SourceId, string Kind, Guid RefKey,
+    Guid? LocalPositionId, Guid Revision, Guid ChangedBy, DateTimeOffset ChangedAt);
 
 public sealed record BackupOnecSource(Guid Id, string Profile, BackupOnecGeneration? Current);
 
