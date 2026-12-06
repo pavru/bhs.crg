@@ -242,7 +242,7 @@ export const liveMockups = [
       { path: 'c', title: 'В · Полноэкранный мастер' },
     ],
     aliases: [],
-    reference: 'openspec/changes/plan-estimate-mapping-04-material-workspace/design.md · Макеты',
+    reference: 'openspec/changes/archive/2026-12-06-plan-estimate-mapping-04-material-workspace/design.md · Макеты',
   },
   {
     id: 'mob-05-unlisted-site',
