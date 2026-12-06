@@ -1,0 +1,62 @@
+using BHS.CRG.Domain.Common;
+using BHS.CRG.Modules.Exchange;
+using BHS.CRG.Modules.Work.Data;
+
+namespace BHS.CRG.Modules.Work.DailyAssignments;
+
+internal sealed class DailyAssignmentDecision
+{
+    private DailyAssignmentDecision() { }
+
+    public Guid Id { get; private init; }
+    public Guid EmployeeId { get; private init; }
+    public Guid ConstructionId { get; private init; }
+    public DateOnly Date { get; private init; }
+    public Guid? ScheduleWorkId { get; private init; }
+    public Guid WorkTypeId { get; private init; }
+    public Guid? SectionId { get; private init; }
+    public Guid UnitId { get; private init; }
+    public string Name { get; private init; } = null!;
+    public decimal? PlannedVolume { get; private set; }
+    public bool Excluded { get; private set; }
+
+    internal static DailyAssignmentDecision Manual(
+        Guid employeeId, Guid site, DateOnly date, Guid workTypeId, Guid? sectionId, Guid unitId, string name,
+        Guid? id = null) =>
+        new()
+        {
+            Id = id ?? Guid.NewGuid(), EmployeeId = employeeId, ConstructionId = site, Date = date,
+            WorkTypeId = workTypeId, SectionId = sectionId, UnitId = unitId, Name = name,
+        };
+
+    internal static DailyAssignmentDecision FromSchedule(
+        Guid employeeId, Guid site, DateOnly date, DailyAssignmentScheduleWork work) =>
+        new()
+        {
+            Id = Guid.NewGuid(), EmployeeId = employeeId, ConstructionId = site, Date = date,
+            ScheduleWorkId = work.Id, WorkTypeId = work.WorkTypeId, SectionId = work.SectionId,
+            UnitId = work.UnitId, Name = work.Name,
+        };
+
+    internal void Update(decimal? volume, bool excluded)
+    {
+        if (volume is { } value && (value <= 0m || value > ReportRules.MaxVolume
+            || decimal.Round(value, ReportRules.VolumeScale) != value))
+            throw new InvalidRequestException("Дневной объём должен быть положительным и содержать до четырёх дробных знаков.");
+        PlannedVolume = volume;
+        Excluded = excluded;
+    }
+}
+
+internal sealed class DailyAssignmentSource
+{
+    private DailyAssignmentSource() { }
+
+    public Guid ConstructionId { get; private init; }
+    public Guid ScheduleId { get; private set; }
+
+    internal static DailyAssignmentSource Create(Guid site, Guid schedule) =>
+        new() { ConstructionId = site, ScheduleId = schedule };
+
+    internal void Change(Guid schedule) => ScheduleId = schedule;
+}

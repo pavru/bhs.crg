@@ -33,6 +33,16 @@ namespace BHS.CRG.Tests.Integration;
 public class WorkOnlyHostTests(WorkOnlyHost host)
 {
     [Fact]
+    public void Графики_для_заданий_без_Plan_не_подключены()
+    {
+        using var scope = host.Services.CreateScope();
+        var answer = Assert.IsType<ModuleContractAnswer<IDailyAssignmentSchedules>.NotConnected>(
+            scope.ServiceProvider.GetRequiredService<IModuleContracts>().Get<IDailyAssignmentSchedules>());
+
+        Assert.Equal("plan", answer.Provider);
+    }
+
+    [Fact]
     public void Материалы_на_объекте_без_модуля_счетов_не_подключены()
     {
         using var scope = host.Services.CreateScope();

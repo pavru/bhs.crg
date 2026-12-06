@@ -96,6 +96,138 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.ToTable("crew_groups", "work");
                 });
 
+            modelBuilder.Entity("BHS.CRG.Modules.Work.DailyAssignments.DailyAssignmentCredit", b =>
+                {
+                    b.Property<Guid>("LineId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("line_id");
+
+                    b.Property<DateTimeOffset>("CreditedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("credited_at");
+
+                    b.Property<Guid>("CreditedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("credited_by");
+
+                    b.Property<Guid>("ScheduleWorkId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("schedule_work_id");
+
+                    b.Property<Guid?>("SectionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("section_id");
+
+                    b.Property<Guid>("UnitId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("unit_id");
+
+                    b.Property<Guid>("WorkTypeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("work_type_id");
+
+                    b.HasKey("LineId");
+
+                    b.HasIndex("ScheduleWorkId")
+                        .HasDatabaseName("ix_daily_assignment_credit_work");
+
+                    b.ToTable("daily_assignment_credits", "work");
+                });
+
+            modelBuilder.Entity("BHS.CRG.Modules.Work.DailyAssignments.DailyAssignmentDecision", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("ConstructionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("construction_id");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date")
+                        .HasColumnName("date");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("employee_id");
+
+                    b.Property<bool>("Excluded")
+                        .HasColumnType("boolean")
+                        .HasColumnName("excluded");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<decimal?>("PlannedVolume")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("planned_volume");
+
+                    b.Property<uint>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.Property<Guid?>("ScheduleWorkId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("schedule_work_id");
+
+                    b.Property<Guid?>("SectionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("section_id");
+
+                    b.Property<Guid>("UnitId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("unit_id");
+
+                    b.Property<Guid>("WorkTypeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("work_type_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConstructionId", "Date")
+                        .HasDatabaseName("ix_daily_assignment_site_date");
+
+                    b.HasIndex("EmployeeId", "Date")
+                        .HasDatabaseName("ix_daily_assignment_employee_date");
+
+                    b.HasIndex("ConstructionId", "Date", "EmployeeId", "ScheduleWorkId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_daily_assignment_scheduled")
+                        .HasFilter("schedule_work_id IS NOT NULL");
+
+                    b.ToTable("daily_assignment_decisions", "work", t =>
+                        {
+                            t.HasCheckConstraint("ck_daily_assignment_planned_volume", "planned_volume IS NULL OR planned_volume > 0");
+                        });
+                });
+
+            modelBuilder.Entity("BHS.CRG.Modules.Work.DailyAssignments.DailyAssignmentSource", b =>
+                {
+                    b.Property<Guid>("ConstructionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("construction_id");
+
+                    b.Property<uint>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.Property<Guid>("ScheduleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("schedule_id");
+
+                    b.HasKey("ConstructionId");
+
+                    b.ToTable("daily_assignment_sources", "work");
+                });
+
             modelBuilder.Entity("BHS.CRG.Modules.Work.Data.Assignment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -542,6 +674,10 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("character varying(6)")
                         .HasColumnName("crew_role");
 
+                    b.Property<Guid?>("DailyAssignmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("daily_assignment_id");
+
                     b.Property<string>("Details")
                         .IsRequired()
                         .HasColumnType("jsonb")
@@ -604,6 +740,11 @@ namespace BHS.CRG.Modules.Work.Migrations
 
                     b.HasIndex("WorkTypeId")
                         .HasDatabaseName("ix_report_lines_work_type");
+
+                    b.HasIndex("DailyAssignmentId", "ReportId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_report_lines_daily_assignment")
+                        .HasFilter("daily_assignment_id IS NOT NULL");
 
                     b.HasIndex("ReportId", "Position")
                         .HasDatabaseName("ix_report_lines_report");
@@ -1150,6 +1291,15 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.ToTable("unlisted_report_changes", "work");
                 });
 
+            modelBuilder.Entity("BHS.CRG.Modules.Work.DailyAssignments.DailyAssignmentCredit", b =>
+                {
+                    b.HasOne("BHS.CRG.Modules.Work.Data.ReportLine", null)
+                        .WithMany()
+                        .HasForeignKey("LineId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("BHS.CRG.Modules.Work.Data.LinePhoto", b =>
                 {
                     b.HasOne("BHS.CRG.Modules.Work.Data.ReportLine", null)
@@ -1170,6 +1320,11 @@ namespace BHS.CRG.Modules.Work.Migrations
 
             modelBuilder.Entity("BHS.CRG.Modules.Work.Data.ReportLine", b =>
                 {
+                    b.HasOne("BHS.CRG.Modules.Work.DailyAssignments.DailyAssignmentDecision", null)
+                        .WithMany()
+                        .HasForeignKey("DailyAssignmentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("BHS.CRG.Modules.Work.Data.Report", null)
                         .WithMany("Lines")
                         .HasForeignKey("ReportId")

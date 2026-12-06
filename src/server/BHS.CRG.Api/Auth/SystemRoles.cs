@@ -69,7 +69,7 @@ public static class SystemRoles
                 // количеств — ярус «смета» подсказки в отчёте. Модуль `plan` монтажнику оно не открывает
                 // (AUTH-8.1, D11 зонтика plan-00-epic): признак права контракта строит plan-21, объявляет
                 // право plan-23 — до тех пор код пропускается при наполнении.
-                "plan.estimate.hint", "costs.materials.hint",
+                "plan.estimate.hint", "plan.schedule.assignment", "costs.materials.hint",
             ]),
 
         new("ProjectManager", "Менеджер проекта",

@@ -79,6 +79,7 @@ internal static class WorkReportModel
         line.Property(l => l.IsCrew).HasColumnName("is_crew");
         line.Property(l => l.CrewRole).HasColumnName("crew_role").HasMaxLength(6);
         line.Property(l => l.WorkPlanItemId).HasColumnName("work_plan_item_id");
+        line.Property(l => l.DailyAssignmentId).HasColumnName("daily_assignment_id");
         line.Property(l => l.Details).HasColumnName("details").HasColumnType("jsonb");
         line.HasMany(l => l.Materials).WithOne().HasForeignKey(m => m.LineId).OnDelete(DeleteBehavior.Cascade);
         line.HasMany(l => l.Participants).WithOne().HasForeignKey(p => p.LineId).OnDelete(DeleteBehavior.Cascade);
@@ -89,6 +90,8 @@ internal static class WorkReportModel
         line.HasIndex(l => l.UnitId).HasDatabaseName("ix_report_lines_unit");
         line.HasIndex(l => l.SectionId).HasDatabaseName("ix_report_lines_section");
         line.HasIndex(l => l.WorkPlanItemId).HasDatabaseName("ix_report_lines_plan_item");
+        line.HasIndex(l => new { l.DailyAssignmentId, l.ReportId }).IsUnique()
+            .HasFilter("daily_assignment_id IS NOT NULL").HasDatabaseName("ux_report_lines_daily_assignment");
 
         var material = builder.Entity<ReportLineMaterial>();
         material.ToTable("report_line_materials");
