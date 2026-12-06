@@ -28,6 +28,10 @@ public partial class BackupService
             .Where(a => a.FinishedAt != null && a.Status != OnecAttemptStatus.Queued && a.Status != OnecAttemptStatus.Running)
             .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).ToListAsync(ct);
 
+        var matches = await db.OnecMatches.AsNoTracking().OrderBy(row => row.SourceId).ThenBy(row => row.RefKey)
+            .Select(row => new BackupOnecMatch(row.SourceId, row.Kind.ToString(), row.RefKey,
+                row.LocalPositionId, row.Revision, row.ChangedBy, row.ChangedAt)).ToArrayAsync(ct);
+
         return new BackupOnecNomenclature(selected, sources.Select(s =>
         {
             var snapshot = generations.GetValueOrDefault(s.Id);
@@ -35,7 +39,7 @@ public partial class BackupService
                 new BackupOnecGeneration(snapshot.Id, snapshot.PublishedAt, nodes[snapshot.Id].ToArray()));
         }).ToArray(), attempts.Select(a => new BackupOnecAttempt(a.Id, a.SourceId, a.SettingsVersion,
             a.Status.ToString(), a.CreatedAt, a.StartedAt, a.FinishedAt!.Value, a.ErrorCode,
-            a.NomenclatureCount, a.CategoryCount, a.UnitCount)).ToArray());
+            a.NomenclatureCount, a.CategoryCount, a.UnitCount)).ToArray(), matches);
     }
 
     // Only a present full section replaces local data. The caller owns the restore transaction.
@@ -49,13 +53,17 @@ public partial class BackupService
             || section.Attempts.Any(a => !sourceIds.Contains(a.SourceId)))
             throw new ConflictException("Копия содержит несогласованные идентификаторы источников 1С.");
 
-        // Updating the singleton takes the row lock used by publication and invalidates old attempts.
+        var matches = await RestoreMatchesFromAsync(section, ct);
+
+        // Updating the singleton invalidates old attempts and versions. The caller has already
+        // locked it before restoring local records, in the same order as a match writer.
         // Clear its source until the replacement sources exist, including when a source has an FK.
         var version = Guid.NewGuid();
         await db.OnecSettings.ExecuteUpdateAsync(set => set
             .SetProperty(s => s.Enabled, false).SetProperty(s => s.Version, version)
             .SetProperty(s => s.Fingerprint, (string?)null).SetProperty(s => s.SourceId, (Guid?)null)
             .SetProperty(s => s.Profile, (string?)null), ct);
+        await db.OnecMatches.ExecuteDeleteAsync(ct);
         await db.OnecAttempts.ExecuteDeleteAsync(ct);
         await db.OnecNodes.ExecuteDeleteAsync(ct);
         await db.OnecGenerations.ExecuteDeleteAsync(ct);
@@ -95,12 +103,58 @@ public partial class BackupService
             db.ChangeTracker.Clear();
         }
 
+        foreach (var batch in matches.Chunk(OnecRestoreBatchSize))
+        {
+            db.OnecMatches.AddRange(batch);
+            await db.SaveChangesAsync(ct);
+            db.ChangeTracker.Clear();
+        }
+
         var selection = section.Sources.SingleOrDefault(s => s.Id == section.SelectedSourceId);
         if (selection is not null)
             await db.OnecSettings.ExecuteUpdateAsync(set => set
                 .SetProperty(s => s.SourceId, selection.Id).SetProperty(s => s.Profile, selection.Profile), ct);
 
         stats.Count("Источники номенклатуры 1С", section.Sources.Length, 0);
+    }
+
+    private async Task<OnecMatch[]> RestoreMatchesFromAsync(BackupOnecNomenclature section, CancellationToken ct)
+    {
+        if (section.Matches is not { } supplied)
+        {
+            var profiles = section.Sources.ToDictionary(source => source.Id, source => source.Profile);
+            var original = await (from match in db.OnecMatches.AsNoTracking()
+                join source in db.OnecSources.AsNoTracking() on match.SourceId equals source.Id
+                select new { Match = match, source.Profile }).ToListAsync(ct);
+            if (original.Any(row => row.Match.LocalPositionId is not null &&
+                profiles.GetValueOrDefault(row.Match.SourceId) != row.Profile))
+                throw new ConflictException(
+                    "Копия 1С не содержит источник действующего сопоставления с прежним профилем.");
+            return [.. original.Where(row => profiles.GetValueOrDefault(row.Match.SourceId) == row.Profile)
+                .Select(row => row.Match)];
+        }
+
+        var sourceIds = section.Sources.Select(source => source.Id).ToHashSet();
+        if (supplied.Any(row => row is null || !sourceIds.Contains(row.SourceId) ||
+                row.Kind != nameof(OnecEntityKind.Nomenclature) || row.RefKey == Guid.Empty ||
+                row.Revision == Guid.Empty || row.ChangedBy == Guid.Empty || row.ChangedAt == default ||
+                row.LocalPositionId == Guid.Empty) ||
+            supplied.Select(row => (row.SourceId, row.Kind, row.RefKey)).Distinct().Count() != supplied.Length)
+            throw new ConflictException("Копия содержит несогласованные сопоставления номенклатуры 1С.");
+
+        var targets = supplied.Select(row => row.LocalPositionId).OfType<Guid>().Distinct().ToArray();
+        foreach (var batch in targets.Chunk(OnecRestoreBatchSize))
+        {
+            var found = await db.DomainObjects.CountAsync(row => batch.Contains(row.Id), ct);
+            if (found != batch.Length)
+                throw new ConflictException("В копии отсутствует локальная цель сопоставления номенклатуры 1С.");
+        }
+
+        return [.. supplied.Select(row => new OnecMatch
+        {
+            SourceId = row.SourceId, RefKey = row.RefKey, LocalPositionId = row.LocalPositionId,
+            Revision = row.Revision, ChangedBy = row.ChangedBy, ChangedAt = row.ChangedAt.ToUniversalTime()
+        })];
     }
 
     private static OnecAttempt RestoreOnecAttempt(BackupOnecAttempt attempt)

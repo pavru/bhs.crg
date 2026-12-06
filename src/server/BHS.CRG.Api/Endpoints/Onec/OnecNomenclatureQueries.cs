@@ -7,7 +7,7 @@ namespace BHS.CRG.Api.Endpoints.Onec;
 
 internal static class OnecNomenclatureQueries
 {
-    private const int DefaultPageSize = 100;
+    internal const int DefaultPageSize = 100;
     private const int MaximumPageSize = 500;
 
     internal sealed record AttemptDto(
@@ -77,9 +77,21 @@ internal static class OnecNomenclatureQueries
             var page = await nodes.OrderBy(row => row.Kind).ThenBy(row => row.RefKey)
                 .Skip(offset ?? 0).Take((limit ?? DefaultPageSize) + 1)
                 .Select(row => new NodeDto(row.Kind, row.RefKey, row.ParentKey, row.UnitKey, row.CategoryKey,
-                    row.Code, row.Description, row.Article, row.DataVersion, row.IsFolder, row.DeletionMark))
+                    row.Code, row.Description, row.Article, row.DataVersion, row.IsFolder, row.DeletionMark, null))
                 .ToListAsync(ct);
             items = TrimPage(page, offset, limit, out nextOffset);
+            var keys = items.Where(row => row.Kind == OnecEntityKind.Nomenclature).Select(row => row.RefKey).ToArray();
+            if (keys.Length > 0)
+            {
+                var matches = await db.OnecMatches.AsNoTracking().Where(row => row.SourceId == sourceId &&
+                    row.Kind == OnecEntityKind.Nomenclature && row.LocalPositionId != null &&
+                    keys.Contains(row.RefKey)).ToListAsync(ct);
+                var targets = await OnecMatchEndpoints.SummariesAsync(db, matches, ct);
+                var byKey = matches.ToDictionary(row => row.RefKey, row =>
+                    OnecMatchTargets.GetSummary(targets, row.LocalPositionId!.Value));
+                items = [.. items.Select(row => row.Kind == OnecEntityKind.Nomenclature
+                    ? row with { Match = byKey.GetValueOrDefault(row.RefKey) } : row)];
+            }
         }
         return Results.Ok(new
         {
@@ -89,19 +101,19 @@ internal static class OnecNomenclatureQueries
         });
     }
 
-    private static Task<OnecGeneration?> CurrentGenerationAsync(AppDbContext db, Guid? sourceId, CancellationToken ct)
+    internal static Task<OnecGeneration?> CurrentGenerationAsync(AppDbContext db, Guid? sourceId, CancellationToken ct)
         => (from source in db.OnecSources.AsNoTracking()
             join generation in db.OnecGenerations.AsNoTracking() on source.CurrentGenerationId equals generation.Id
             where source.Id == sourceId && generation.SourceId == source.Id
             select generation).SingleOrDefaultAsync(ct);
 
-    private static bool PageIsValid(int? offset, int? limit)
+    internal static bool PageIsValid(int? offset, int? limit)
         => (offset is null or >= 0 and <= int.MaxValue - MaximumPageSize) &&
            (limit is null or >= 1 and <= MaximumPageSize);
 
-    private static IResult InvalidPage() => Results.BadRequest(new { code = "invalid-page" });
+    internal static IResult InvalidPage() => Results.BadRequest(new { code = "invalid-page" });
 
-    private static T[] TrimPage<T>(List<T> items, int? offset, int? limit, out int? nextOffset)
+    internal static T[] TrimPage<T>(List<T> items, int? offset, int? limit, out int? nextOffset)
     {
         var size = limit ?? DefaultPageSize;
         nextOffset = items.Count > size ? (offset ?? 0) + size : null;
@@ -111,5 +123,5 @@ internal static class OnecNomenclatureQueries
 
     private sealed record NodeDto(OnecEntityKind Kind, Guid RefKey, Guid? ParentKey, Guid? UnitKey,
         Guid? CategoryKey, string? Code, string? Description, string? Article, string? DataVersion,
-        bool IsFolder, bool DeletionMark);
+        bool IsFolder, bool DeletionMark, OnecMatchTargets.Summary? Match);
 }

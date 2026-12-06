@@ -103,6 +103,8 @@ public partial class BackupService
         var tx = continuation ?? ordinaryImport!;
         try
         {
+            if (manifest is { IncludesProjectData: true, OnecNomenclature: not null })
+                await BHS.CRG.Infrastructure.Onec.OnecRefreshState.LockSettingsAsync(db, ct);
             await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, warnings, ct);
             await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, warnings, ct);
             // Тёзки профилей — до самих профилей (issue #1570): встроенный профиль новая система

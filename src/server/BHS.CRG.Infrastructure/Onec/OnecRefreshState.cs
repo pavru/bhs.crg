@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Infrastructure.Onec;
 
-internal static class OnecRefreshState
+public static class OnecRefreshState
 {
     internal static readonly TimeSpan QueueLifetime = TimeSpan.FromMinutes(15);
     internal const string StaleSettings = "settings-changed";
@@ -14,7 +14,7 @@ internal static class OnecRefreshState
     internal const string InternalError = "internal-error";
     private const string MissingAttempt = "attempt-unavailable";
 
-    internal static async Task<OnecSetting> LockSettingsAsync(AppDbContext db, CancellationToken ct)
+    public static async Task<OnecSetting> LockSettingsAsync(AppDbContext db, CancellationToken ct)
     {
         await db.Database.ExecuteSqlRawAsync(
             "SELECT id FROM onec_nomenclature_settings WHERE id = 1 FOR UPDATE", ct);
