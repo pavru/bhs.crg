@@ -23,6 +23,42 @@ public sealed class DailyAssignmentRealWorkTests(DailyAssignmentRealWorkHost hos
     : IClassFixture<DailyAssignmentRealWorkHost>
 {
     [Fact]
+    public async Task Менеджер_выбирает_график_и_задания_формируются_из_сохранённого_источника()
+    {
+        var (world, manager, installer, originalWorkId) = await SeedAsync();
+        var employee = (await OwnEmployeeAsync(installer, Day16)).GetProperty("employeeId").GetGuid();
+        var (alternativeScheduleId, alternativeWorkId) = await CreateScheduleAsync(world, manager, employee, "Второй график");
+        var sitePath = $"/api/work/daily-assignments/sites/{world.SiteA}";
+        var dayPath = $"{sitePath}?date={Day16}";
+        var before = await SuccessAsync(manager.GetAsync(dayPath));
+        var beforeSource = before.GetProperty("source");
+        Assert.Equal("choose", beforeSource.GetProperty("state").GetString());
+        Assert.Equal("0", ReviewWorld.Version(beforeSource));
+        Assert.Empty(Assert.Single(before.GetProperty("employees").EnumerateArray()).GetProperty("items").EnumerateArray());
+        Assert.Empty((await OwnEmployeeAsync(installer, Day16)).GetProperty("items").EnumerateArray());
+
+        var options = beforeSource.GetProperty("options").EnumerateArray().Select(ScheduleScenario.Id).ToArray();
+        Assert.Equal(2, options.Length);
+        Assert.Contains(alternativeScheduleId, options);
+        var selectedScheduleId = options[1];
+        var selectedWorkId = selectedScheduleId == alternativeScheduleId ? alternativeWorkId : originalWorkId;
+        var choice = await SuccessAsync(PutAsync(manager, $"{sitePath}/source/{selectedScheduleId}",
+            ReviewWorld.Version(beforeSource), new { }));
+
+        var after = await SuccessAsync(manager.GetAsync(dayPath));
+        var savedSource = after.GetProperty("source");
+        Assert.Equal("ready", savedSource.GetProperty("state").GetString());
+        Assert.Equal(selectedScheduleId, savedSource.GetProperty("configuredId").GetGuid());
+        Assert.Equal(selectedScheduleId, savedSource.GetProperty("scheduleId").GetGuid());
+        Assert.NotEqual("0", ReviewWorld.Version(savedSource));
+        Assert.Equal(ReviewWorld.Version(choice), ReviewWorld.Version(savedSource));
+        var managerEmployee = Assert.Single(after.GetProperty("employees").EnumerateArray());
+        var managerRow = Assert.Single(managerEmployee.GetProperty("items").EnumerateArray());
+        Assert.Equal(selectedWorkId, managerRow.GetProperty("scheduleWorkId").GetGuid());
+        Assert.Equal(selectedWorkId, (await OwnRowAsync(installer, Day16)).GetProperty("scheduleWorkId").GetGuid());
+    }
+
+    [Fact]
     public async Task Перенос_в_отчёт_не_ждёт_замок_назначений_стройки()
     {
         var (world, _, installer, workId) = await SeedAsync();
@@ -227,16 +263,23 @@ public sealed class DailyAssignmentRealWorkTests(DailyAssignmentRealWorkHost hos
         var (_, manager) = await world.ManagerAsync("Менеджер", world.SiteA,
             WorkModule.Assign, WorkModule.CrewApprove, PlanModule.ScheduleRead, PlanModule.ScheduleEdit);
         var (employee, installer) = await ScheduleInstallerAsync(world, "Монтажник");
+        var (_, workId) = await CreateScheduleAsync(world, manager, employee, "Работы на неделю");
+        return (world, manager, installer, workId);
+    }
+
+    private static async Task<(Guid ScheduleId, Guid WorkId)> CreateScheduleAsync(
+        ReportWorld world, HttpClient manager, Guid employee, string name)
+    {
         var schedule = await SuccessAsync(manager.PostAsJsonAsync(ScheduleScenario.Root, new
         {
-            constructionId = world.SiteA, creationKey = Guid.NewGuid(), name = "Работы на неделю",
+            constructionId = world.SiteA, creationKey = Guid.NewGuid(), name,
         }));
         var work = await SuccessAsync(manager.PostAsJsonAsync($"{ScheduleScenario.ScheduleUrl(schedule)}/works", new
         {
             workTypeId = world.WorkType,
             work = new { start = Day16, end = "2026-11-20", volume = 80m, employeeIds = new[] { employee } },
         }));
-        return (world, manager, installer, ScheduleScenario.Id(work));
+        return (ScheduleScenario.Id(schedule), ScheduleScenario.Id(work));
     }
 
     private static async Task<(Guid Employee, HttpClient Client)> ScheduleInstallerAsync(ReportWorld world, string name)
