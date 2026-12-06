@@ -2,6 +2,7 @@ using System.Text.Json;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Crew;
+using BHS.CRG.Modules.Work.DailyAssignments;
 using BHS.CRG.Modules.Work.Photos;
 using BHS.CRG.Modules.Work.Submission;
 
@@ -54,7 +55,7 @@ public sealed class ReportKeyTakenException(Guid existingId) : ConflictException
 public sealed class ReportWriter(
     WorkDbContext db, IModuleConstructions constructions, IModuleWorkTypes workTypes, IModuleTypes types,
     IModuleWriteGuard guard, ReportReferenceCheck references, WorkPlanItemLink planItems, ReportReads reads,
-    IModuleSettings settings, CrewCandidates crew)
+    IModuleSettings settings, CrewCandidates crew, DailyAssignmentReportLinks assignmentLinks)
 {
     /// <summary>Завести отчёт со строками в контекст модуля (без сохранения).</summary>
     public async Task<Report> CreateAsync(
@@ -67,7 +68,7 @@ public sealed class ReportWriter(
         await EnsureFreeAsync(reportId, employeeId, header, lines, ct);
 
         var report = NewReport(reportId, employeeId, header, seq, now, site, inheritedWindow);
-        await PlaceLinesAsync(report, site, storedSite: site.Id, lines, now, closingId: null, ct);
+        await PlaceLinesAsync(report, site, header.Date, storedSite: site.Id, lines, now, closingId: null, ct);
         db.Add(report);
         return report;
     }
@@ -92,7 +93,7 @@ public sealed class ReportWriter(
 
         // Ключи лежащих строк — на ПРЕЖНЕЙ стройке: отчёт, перенесённый на другую, меняет ключ каждой строки.
         var storedSite = report.ConstructionId;
-        var dropped = await PlaceLinesAsync(report, site, storedSite, lines, now, closingId, ct);
+        var dropped = await PlaceLinesAsync(report, site, header.Date, storedSite, lines, now, closingId, ct);
         ChangeHeader(report, header, seq, now, site);
         return dropped;
     }
@@ -166,11 +167,12 @@ public sealed class ReportWriter(
     /// файлов снятых фото — снятых строкой и ушедших вместе с удалённой строкой — в ответе.
     /// </summary>
     private async Task<IReadOnlyList<string>> PlaceLinesAsync(
-        Report report, ModuleConstruction site, Guid storedSite, IReadOnlyList<ReportLineValues> lines, DateTimeOffset now,
+        Report report, ModuleConstruction site, DateOnly date, Guid storedSite, IReadOnlyList<ReportLineValues> lines, DateTimeOffset now,
         Guid? closingId, CancellationToken ct)
     {
         var stored = report.Lines.ToDictionary(l => l.Id);
         await EnsureAllowedAsync(lines, stored, ct);
+        lines = await assignmentLinks.ResolveAsync(report, site.Id, date, lines, ct);
         var items = await planItems.ResolveAsync(site.Id,
             [.. lines.Select((l, i) => stored.TryGetValue(l.Id, out var was)
                 ? new PlanItemDemand(i, l, was.KeyOn(storedSite), was.WorkPlanItemId)

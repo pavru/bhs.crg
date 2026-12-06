@@ -193,6 +193,10 @@ public sealed class PlanModule : IAppModule
             "читать производственный календарь компании, календари строек и графики работ",
             ["core.constructions.read"],
             ReadAllMark.In),
+        new(IDailyAssignmentSchedules.OwnPermission,
+            "получать свои работы из графика для дневного задания",
+            "свои назначенные работы графика через модуль «Учёт работ» после проверки назначения на стройку",
+            ["work.report.own"], ContractOut, Contract: true),
         new(ScheduleEdit,
             "править графики и календари строек",
             "задавать рабочую неделю, сменность и исключения календаря стройки и править её графики",
@@ -303,6 +307,7 @@ public sealed class PlanModule : IAppModule
         services.AddScoped<Schedules.ScheduleLinkStore>();
         // Контракт «Плановые работы» (plan-23): потребители берут его портом IModuleContracts.
         services.AddModuleContract<IPlannedWorks, PlannedWorksProvider>(ModuleCode);
+        services.AddModuleContract<IDailyAssignmentSchedules, DailyAssignmentSchedulesProvider>(ModuleCode);
         services.AddModuleContract<IProgressContribution, PlanProgressContribution>(ModuleCode);
     }
 

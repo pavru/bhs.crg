@@ -75,6 +75,7 @@ public sealed class ReportJournal(WorkDbContext db)
             values[(id, "comment")] = line.Comment;
             values[(id, "isCrew")] = line.IsCrew;
             if (line.CrewRole is not null) values[(id, "crewRole")] = line.CrewRole;
+            if (line.DailyAssignmentId is { } assignment) values[(id, "dailyAssignmentId")] = assignment.ToString();
             values[(id, "materials")] = new JsonArray([
                 .. line.Materials.OrderBy(m => m.Position)
                     .Select(m => (JsonNode)new JsonObject { ["nomenclatureId"] = m.NomenclatureId.ToString(), ["note"] = m.Note }),

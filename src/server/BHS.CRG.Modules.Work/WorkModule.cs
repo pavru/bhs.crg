@@ -259,6 +259,10 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         services.AddAuthorizationBuilder().AddPolicy(FieldReportEndpoints.DevicePolicy, policy =>
             policy.AddAuthenticationSchemes(FieldDeviceAuthentication.SchemeName).RequireAuthenticatedUser());
         services.AddScoped<AssignmentGate>();
+        services.AddScoped<DailyAssignments.DailyAssignmentReader>();
+        services.AddScoped<DailyAssignments.DailyAssignmentWriter>();
+        services.AddScoped<DailyAssignments.DailyAssignmentReportLinks>();
+        services.AddScoped<DailyAssignments.DailyAssignmentCredits>();
         services.AddScoped<WorkPlanItemLink>();
         services.AddScoped<ReportReferenceCheck>();
         services.AddScoped<ReportReads>();
@@ -340,6 +344,7 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
     {
         AssignmentEndpoints.Map(endpoints);
         MySitesEndpoint.Map(endpoints);
+        DailyAssignments.DailyAssignmentEndpoints.Map(endpoints);
         ReportEndpoints.Map(endpoints);
         ReportDetailsSchema.Map(endpoints);
         EntryReportEndpoints.Map(endpoints);

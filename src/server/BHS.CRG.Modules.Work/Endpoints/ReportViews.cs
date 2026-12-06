@@ -32,6 +32,9 @@ public sealed record ReportLineDto(
     // Снимок версии хранит значения, а пометки рассчитываются при чтении по действующей схеме.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ModuleAcceptanceField>? MissingFields { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? DailyAssignmentId { get; init; }
 }
 
 /// <summary>Кто ввёл отчёт за сотрудника (ТЗ WORK-31): учётная запись и имя снимком на момент заведения.</summary>
@@ -232,6 +235,6 @@ public sealed class ReportViews(
                 OriginalName = p.OriginalName,
                 CanDeliver = p.State == LinePhotoState.Pending ? canDeliver?.Invoke(p) : null,
             })],
-            l.CrewRole);
+            l.CrewRole) { DailyAssignmentId = l.DailyAssignmentId };
     }
 }
