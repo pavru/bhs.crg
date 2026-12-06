@@ -179,6 +179,33 @@ public sealed partial class OnecNomenclatureApiTests
         Assert.Equal("target-role-unavailable", (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
     }
 
+    [Theory]
+    [InlineData("number", "12345", "12345")]
+    [InlineData("string", "\"00123\"", "00123")]
+    public async Task Matching_choices_return_tagged_articles_as_strings(string fieldType, string storedArticle, string expected)
+    {
+        using var host = Host(Guid.NewGuid(), new MetadataSource());
+        using var client = await MatchOperatorAsync(host);
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var name = $"Карточка артикула {Guid.NewGuid():N}";
+        var card = await SeedMatchCardAsync(db, name);
+        var directory = await db.DocumentTypes.SingleAsync(row => row.Id == card.CompositeTypeId);
+        directory.UpdateSchema(JsonDocument.Parse($$"""
+            {"tags":["role.nomenclature"],"fields":[
+              {"key":"Артикул","type":"{{fieldType}}","title":"Артикул","tags":["nomenclature.article"]}
+            ]}
+            """));
+        card.SetData(JsonDocument.Parse($$"""{"Артикул":{{storedArticle}}}"""));
+        await db.SaveChangesAsync();
+
+        var result = await client.GetFromJsonAsync<JsonElement>(Root + "/match-targets?q=" + Uri.EscapeDataString(name));
+
+        var target = Assert.Single(result.GetProperty("items").EnumerateArray());
+        Assert.Equal(card.Id, target.GetProperty("id").GetGuid());
+        Assert.Equal(expected, target.GetProperty("article").GetString());
+    }
+
     [Fact]
     public async Task Matching_keeps_links_independent_across_sources_and_snapshot_generations()
     {

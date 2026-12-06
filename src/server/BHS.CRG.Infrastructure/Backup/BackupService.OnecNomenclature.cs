@@ -42,18 +42,13 @@ public partial class BackupService
             a.NomenclatureCount, a.CategoryCount, a.UnitCount)).ToArray(), matches);
     }
 
-    // Only a present full section replaces local data. The caller owns the restore transaction.
-    private async Task RestoreOnecNomenclatureAsync(BackupOnecNomenclature section, RestoreStats stats,
-        CancellationToken ct)
+    // Только полная секция заменяет локальные данные. Транзакцией владеет вызывающий.
+    private async Task RestoreOnecNomenclatureAsync(BackupOnecNomenclature section, OnecMatch[]? legacyMatches,
+        RestoreStats stats, CancellationToken ct)
     {
-        var sourceIds = section.Sources.Select(s => s.Id).ToHashSet();
-        if (sourceIds.Count != section.Sources.Length || sourceIds.Contains(Guid.Empty)
-            || section.Sources.Any(s => string.IsNullOrWhiteSpace(s.Profile))
-            || section.SelectedSourceId is { } selected && !sourceIds.Contains(selected)
-            || section.Attempts.Any(a => !sourceIds.Contains(a.SourceId)))
-            throw new ConflictException("Копия содержит несогласованные идентификаторы источников 1С.");
-
-        var matches = await RestoreMatchesFromAsync(section, ct);
+        var matches = section.Matches is { } supplied
+            ? await ReadArchivedOnecMatchesAsync(supplied, ValidateOnecSourceSection(section), ct)
+            : legacyMatches ?? throw new InvalidOperationException("Старая секция 1С требует предварительной проверки.");
 
         // Updating the singleton invalidates old attempts and versions. The caller has already
         // locked it before restoring local records, in the same order as a match writer.
@@ -118,23 +113,35 @@ public partial class BackupService
         stats.Count("Источники номенклатуры 1С", section.Sources.Length, 0);
     }
 
-    private async Task<OnecMatch[]> RestoreMatchesFromAsync(BackupOnecNomenclature section, CancellationToken ct)
+    private static HashSet<Guid> ValidateOnecSourceSection(BackupOnecNomenclature section)
     {
-        if (section.Matches is not { } supplied)
-        {
-            var profiles = section.Sources.ToDictionary(source => source.Id, source => source.Profile);
-            var original = await (from match in db.OnecMatches.AsNoTracking()
-                join source in db.OnecSources.AsNoTracking() on match.SourceId equals source.Id
-                select new { Match = match, source.Profile }).ToListAsync(ct);
-            if (original.Any(row => row.Match.LocalPositionId is not null &&
-                profiles.GetValueOrDefault(row.Match.SourceId) != row.Profile))
-                throw new ConflictException(
-                    "Копия 1С не содержит источник действующего сопоставления с прежним профилем.");
-            return [.. original.Where(row => profiles.GetValueOrDefault(row.Match.SourceId) == row.Profile)
-                .Select(row => row.Match)];
-        }
+        var sourceIds = section.Sources.Select(s => s.Id).ToHashSet();
+        if (sourceIds.Count != section.Sources.Length || sourceIds.Contains(Guid.Empty)
+            || section.Sources.Any(s => string.IsNullOrWhiteSpace(s.Profile))
+            || section.SelectedSourceId is { } selected && !sourceIds.Contains(selected)
+            || section.Attempts.Any(a => !sourceIds.Contains(a.SourceId)))
+            throw new ConflictException("Копия содержит несогласованные идентификаторы источников 1С.");
+        return sourceIds;
+    }
 
-        var sourceIds = section.Sources.Select(source => source.Id).ToHashSet();
+    private async Task<OnecMatch[]> PreserveLegacyOnecMatchesAsync(BackupOnecNomenclature section, CancellationToken ct)
+    {
+        ValidateOnecSourceSection(section);
+        var profiles = section.Sources.ToDictionary(source => source.Id, source => source.Profile);
+        var original = await (from match in db.OnecMatches.AsNoTracking()
+            join source in db.OnecSources.AsNoTracking() on match.SourceId equals source.Id
+            select new { Match = match, source.Profile }).ToListAsync(ct);
+        if (original.Any(row => row.Match.LocalPositionId is not null &&
+            profiles.GetValueOrDefault(row.Match.SourceId) != row.Profile))
+            throw new ConflictException(
+                "Копия 1С не содержит источник действующего сопоставления с прежним профилем.");
+        return [.. original.Where(row => profiles.GetValueOrDefault(row.Match.SourceId) == row.Profile)
+            .Select(row => row.Match)];
+    }
+
+    private async Task<OnecMatch[]> ReadArchivedOnecMatchesAsync(BackupOnecMatch[] supplied,
+        HashSet<Guid> sourceIds, CancellationToken ct)
+    {
         if (supplied.Any(row => row is null || !sourceIds.Contains(row.SourceId) ||
                 row.Kind != nameof(OnecEntityKind.Nomenclature) || row.RefKey == Guid.Empty ||
                 row.Revision == Guid.Empty || row.ChangedBy == Guid.Empty || row.ChangedAt == default ||

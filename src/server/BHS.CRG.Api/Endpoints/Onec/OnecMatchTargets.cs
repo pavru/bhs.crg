@@ -88,7 +88,7 @@ internal sealed class OnecMatchTargets(AppDbContext db, ResolvedRole role, IRead
             items = items.Select(row => new
             {
                 row.Id, name = row.DisplayName, type = role.Family[row.CompositeTypeId],
-                article = Text(Field(row.Data.RootElement, article)),
+                article = CoreDirectories.Text(row.Data.RootElement, article),
                 unit = UnitName(Field(row.Data.RootElement, unit), unitNames)
             }),
             nextOffset

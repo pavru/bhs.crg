@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Tests.Support;
@@ -120,6 +121,59 @@ public partial class BackupServiceTests
         Assert.Equal(2, await stored.OnecMatches.CountAsync());
         Assert.True((await ImportManifestZipAsync(legacy with { OnecNomenclature = section with { Matches = [] } })).Success);
         Assert.False(await stored.OnecMatches.AnyAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BackupManifest_OnecNomenclature_Incompatible_legacy_section_leaves_files_untouched(bool sourceMissing)
+    {
+        var source = Guid.NewGuid();
+        var key = Guid.NewGuid();
+        var existingPath = $"assets/{Guid.NewGuid():N}.txt";
+        var newPath = $"assets/{Guid.NewGuid():N}.txt";
+        byte[] existingBytes = [1, 2, 3];
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var card = await SeedMatchCardAsync(db, "Локальная");
+        var generation = await PublishMatchesAsync(db, source);
+        await SelectMatchSourceAsync(db, source);
+        db.OnecMatches.Add(Match(source, key, card.Id, Guid.NewGuid(), DateTimeOffset.UtcNow));
+        await db.SaveChangesAsync();
+
+        var blob = scope.ServiceProvider.GetRequiredService<IBlobStorage>();
+        var storage = fixture.Services.GetRequiredService<FakeBlobStorage>();
+        using var content = new MemoryStream(existingBytes);
+        await blob.PutAsync(existingPath, content, "text/plain");
+        try
+        {
+            var legacy = ManifestWith([]) with
+            {
+                AppVersion = "3.1.3",
+                IncludesProjectData = true,
+                OnecNomenclature = sourceMissing
+                    ? new(null, [], [])
+                    : new(source, [new(source, "other", null)], [])
+            };
+
+            var report = await ImportManifestZipAsync(legacy, (existingPath, [9]), (newPath, [8]));
+
+            Assert.False(report.Success);
+            Assert.Contains(report.Warnings, warning =>
+                warning.Contains("Копия 1С не содержит источник действующего сопоставления", StringComparison.Ordinal));
+            Assert.Equal(existingBytes, await ReadAsync(blob, existingPath));
+            Assert.Null(await storage.GetSizeAsync(newPath));
+            Assert.False(await db.BlobRegistry.AnyAsync(row => row.Path == newPath));
+            Assert.Equal(generation, await db.OnecSources.Where(row => row.Id == source)
+                .Select(row => row.CurrentGenerationId).SingleAsync());
+            Assert.Equal(card.Id, await db.OnecMatches.Where(row => row.SourceId == source && row.RefKey == key)
+                .Select(row => row.LocalPositionId).SingleAsync());
+        }
+        finally
+        {
+            await blob.DeleteAsync(existingPath);
+            await blob.DeleteAsync(newPath);
+        }
     }
 
     private static OnecMatch Match(Guid source, Guid key, Guid? target, Guid author, DateTimeOffset time) =>

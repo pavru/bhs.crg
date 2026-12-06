@@ -4,6 +4,7 @@ using System.Text.Json;
 using BHS.CRG.Application.Activity;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Domain.Storage;
+using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -48,14 +49,33 @@ public partial class BackupService
         var activity = PlanOfferAuditMaintenance.FromBackup(manifest.ActivityLog ?? []);
         await PlanOfferAuditMaintenance.ValidateLocalAsync(db, ct);
 
-        await using var continuation = continueAtVersion.HasValue
+        var onec = manifest.IncludesProjectData == true ? manifest.OnecNomenclature : null;
+        var legacyOnec = onec is { Matches: null } ? onec : null;
+        await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null
             ? await db.Database.BeginTransactionAsync(ct) : null;
         var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
         var source = plan?.Source;
         if (source is null && manifest.IncludesProjectData == true && (manifest.InstanceId is null || manifest.InstanceId == Guid.Empty))
             warnings.Add("В полной копии нет UUID источника. Прежние полевые подключения из неё продолжить нельзя.");
 
-        // Restore blobs first (before DB, so references are valid on use)
+        OnecMatch[]? legacyMatches = null;
+        if (legacyOnec is not null)
+        {
+            // Отказ для старой секции проверяем до любых записей в хранилище. Слот
+            // остаётся заблокирован до применения секции, поэтому связи не изменятся.
+            try
+            {
+                await OnecRefreshState.LockSettingsAsync(db, ct);
+                legacyMatches = await PreserveLegacyOnecMatchesAsync(legacyOnec, ct);
+            }
+            catch (ConflictException ex)
+            {
+                warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+                return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
+            }
+        }
+
+        // Файлы должны существовать к моменту появления ссылок на них в БД.
         var blobEntries = zip.Entries.Where(e => e.FullName.StartsWith("blobs/", StringComparison.OrdinalIgnoreCase)).ToList();
         // Всё, что лежит в архиве, — положенное и то, что положить не удалось: о втором отчёт говорит
         // ниже сам, и проверки файлов не должны звать его «в копии нет».
@@ -99,12 +119,12 @@ public partial class BackupService
 
         var stats = new RestoreStats();
         BackupModuleSchema[] restoredModules = [];
-        await using var ordinaryImport = continuation is null ? await db.Database.BeginTransactionAsync(ct) : null;
-        var tx = continuation ?? ordinaryImport!;
+        await using var ordinaryImport = earlyTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var tx = earlyTransaction ?? ordinaryImport!;
         try
         {
-            if (manifest is { IncludesProjectData: true, OnecNomenclature: not null })
-                await BHS.CRG.Infrastructure.Onec.OnecRefreshState.LockSettingsAsync(db, ct);
+            if (onec is not null && legacyOnec is null)
+                await OnecRefreshState.LockSettingsAsync(db, ct);
             await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, warnings, ct);
             await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, warnings, ct);
             // Тёзки профилей — до самих профилей (issue #1570): встроенный профиль новая система
@@ -175,8 +195,8 @@ public partial class BackupService
             var cleanedOfferAudit = await PlanOfferAuditMaintenance.DuringRestoreAsync(db, ct);
             await RestoreActivityLogAsync(activity, stats, ct);
             await RestorePeriodClosuresAsync(manifest.PeriodClosures ?? [], stats, warnings, ct);
-            if (manifest is { IncludesProjectData: true, OnecNomenclature: { } onec })
-                await RestoreOnecNomenclatureAsync(onec, stats, ct);
+            if (onec is not null)
+                await RestoreOnecNomenclatureAsync(onec, legacyMatches, stats, ct);
             if (plan is { ChangesInstance: true }) RequireRestoredProjects(manifest, stats);
             // Схемы модулей — ПОСЛЕДНИМИ и в ЭТОЙ ЖЕ транзакции (issue #1073). Последними потому,
             // что строка модуля адресует объект ядра идентификатором: до объектов ей ссылаться не на
@@ -214,13 +234,12 @@ public partial class BackupService
         {
             await tx.RollbackAsync(CancellationToken.None);
             warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
-            // Файлы пишутся ДО транзакции (ссылки должны быть валидны к моменту использования) и
-            // откатом не снимаются. Удалять их здесь нельзя: путь мог совпасть с уже существующим
-            // файлом, и «компенсация» уничтожила бы чужие данные. Поэтому говорим прямо.
+            // Записи объектов в хранилище не участвуют в транзакции БД. Удалять
+            // их при откате нельзя: путь мог совпасть с уже существующим файлом.
             if (blobsRestored > 0)
                 warnings.Insert(1,
-                    $"В хранилище остались {blobsRestored} файлов из копии: запись файлов идёт до " +
-                    "транзакции БД и откатом не отменяется. Повторное восстановление перезапишет их " +
+                    $"В хранилище остались {blobsRestored} файлов из копии: откат БД не отменяет запись в хранилище. " +
+                    "Повторное восстановление перезапишет их " +
                     "теми же данными — удалять вручную не требуется.");
             return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
         }

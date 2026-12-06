@@ -65,14 +65,21 @@ public partial class BackupServiceTests(IntegrationTestFixture fixture) : IAsync
     /// То же, но БЕЗ очистки: для случаев, где проверяется встреча копии с уже существующими
     /// данными (связки, скан, дубль имени) — очистка снесла бы то самое, ради чего тест написан.
     /// </summary>
-    private async Task<RestoreReport> ImportManifestZipAsync(BackupManifest manifest)
+    private async Task<RestoreReport> ImportManifestZipAsync(BackupManifest manifest,
+        params (string Path, byte[] Bytes)[] files)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
             var entry = zip.CreateEntry("manifest.json");
-            await using var w = entry.Open();
-            await JsonSerializer.SerializeAsync(w, manifest, new JsonSerializerOptions { WriteIndented = true });
+            await using (var w = entry.Open())
+                await JsonSerializer.SerializeAsync(w, manifest, new JsonSerializerOptions { WriteIndented = true });
+
+            foreach (var (path, bytes) in files)
+            {
+                await using var file = zip.CreateEntry($"blobs/{path}").Open();
+                await file.WriteAsync(bytes);
+            }
         }
         ms.Position = 0;
 
