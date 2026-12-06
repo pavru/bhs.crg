@@ -206,7 +206,10 @@ public sealed class PlanModule : IAppModule
     /// если модуль включён. Имя названо и здесь, и в контексте: <c>dotnet ef</c> создаёт контекст вне
     /// приложения, где реестра модулей нет, — ядро сверяет два объявления.
     /// </summary>
-    public ModuleSchema? Schema => new(PlanDbContext.SchemaName, typeof(PlanDbContext));
+    public ModuleSchema? Schema => new(PlanDbContext.SchemaName, typeof(PlanDbContext))
+    {
+        AfterRestoreAsync = InitializeAsync,
+    };
 
     /// <summary>Тип сметного наполнения строки — <see cref="PlanRecordTypes" /> (ТЗ TYPE-16).</summary>
     public IReadOnlyList<ModuleRecordType> RecordTypes => PlanRecordTypes.All;

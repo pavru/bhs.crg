@@ -1,11 +1,10 @@
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Modules;
-using BHS.CRG.Modules.Plan;
 
 namespace BHS.CRG.Api.Modules;
 
 /// <summary>
-/// После восстановления копии — проекция типов и перенос прежних правил материалов, как при старте.
+/// После восстановления копии — проекция типов и обработка восстановленных данных модулей.
 ///
 /// <para>Своя область служб, а не та, в которой шло восстановление: проекция читает типы заново, и
 /// контекст, помнящий восстановленное по-своему, был бы ей не помощник.</para>
@@ -36,16 +35,19 @@ public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ILo
         }
 
         var services = scope.ServiceProvider;
-        var plan = services.GetRequiredService<ModuleRegistry>().Find(PlanModule.ModuleCode);
-        if (plan is null) return;
-        try
+        foreach (var module in services.GetRequiredService<ModuleRegistry>().Enabled)
         {
-            await plan.InitializeAsync(services, ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            log.LogError(ex, "Восстановление: не перенесены прежние правила материалов ЛСР");
-            warnings.Add("Данные восстановлены, но прежние правила материалов ЛСР пока не перенесены. Причина в журнале приложения.");
+            if (module.Schema?.AfterRestoreAsync is not { } afterRestore) continue;
+            try
+            {
+                await afterRestore(services, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError(ex, "Восстановление: не обработаны данные модуля {Module}", module.Code);
+                warnings.Add($"Данные модуля «{module.Title}» восстановлены, но не приведены к действующему формату. " +
+                             "Причина в журнале приложения.");
+            }
         }
     }
 }
