@@ -21,7 +21,7 @@ vi.mock('@/shared/api/access', () => ({
 
 const group = (key: string, resourceId: string, sourceName: string, sourceCode: string) => ({
   key, resourceId, sourceName, sourceCode, sourceCodes: [sourceCode], sourceUnit: 'м', canRemember: true,
-  rows: 1, quantity: 10, nomenclatureId: null,
+  rows: 2, unmatchedRows: 1, quantity: 10, nomenclatureId: null,
   marks: [{ code: 'unmatched', text: 'Не сопоставлен: нет позиции номенклатуры' }],
 });
 
@@ -53,6 +53,7 @@ describe('окно материала: незнакомый материал', (
     mount();
     expect(await screen.findByText('Материал 1 из 2 · ред. 3')).toBeTruthy();
     expect(await screen.findByText('По словам строки подходящих не нашлось.')).toBeTruthy();
+    expect(screen.getByText(/без привязки в 1 строке/)).toBeTruthy();
     expect(screen.getByText(/Это не значит, что позиции в справочнике нет/)).toBeTruthy();
     // Без права на номенклатуру «Новой позиции» нет вовсе.
     expect(screen.queryByRole('button', { name: 'Новая позиция…' })).toBeNull();
@@ -66,7 +67,7 @@ describe('окно материала: незнакомый материал', (
     fireEvent.click(found);
 
     await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/plan/revisions/rev3/materials/match',
-      { key: 'k1', nomenclatureId: 'n1', remember: true }, { headers: { 'If-Match': '5' } }));
+      { key: 'k1', nomenclatureId: 'n1', remember: true, onlyUnmatched: true }, { headers: { 'If-Match': '5' } }));
     // Следующий материал — в этом же окне, по версии из ответа.
     expect(await screen.findByText('Материал 2 из 2 · ред. 3')).toBeTruthy();
     expect(screen.getByText('Кабель-канал 40х25')).toBeTruthy();

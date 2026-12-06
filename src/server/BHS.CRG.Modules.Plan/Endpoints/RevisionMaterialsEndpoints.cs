@@ -50,8 +50,7 @@ public static class RevisionMaterialsEndpoints
             throw new InvalidRequestException("Группа не названа («key») — поле «key» из чтения материалов редакции.");
         if (body.NomenclatureId is not { } nomenclature)
             throw new InvalidRequestException("Позиция номенклатуры не названа («nomenclatureId»).");
-        if (body.Key.Length != 67 || !body.Key.StartsWith("v2.", StringComparison.Ordinal)
-            || !body.Key[3..].All(char.IsAsciiHexDigitLower))
+        if (!IsGroupKey(body.Key))
             throw new InvalidRequestException("Ключ группы устарел или записан неверно — перечитайте материалы редакции.");
         var revision = await db.EstimateRevisions.FirstOrDefaultAsync(r => r.Id == id, ct)
             ?? throw new NotFoundException("Редакция не найдена — возможно, её удалили.");
@@ -64,20 +63,24 @@ public static class RevisionMaterialsEndpoints
                                 orderby r.Order, m.Order
                                 select new { m.Id, m.SourceName, m.SourceUnit }).ToListAsync(ct);
         var ids = candidates
-            .Where(m => KeyOf(EstimateMaterialIdentity.Of(m.SourceName, m.SourceUnit)) == body.Key)
+            .Where(m => KeyOf(EstimateMaterialIdentity.Of(m.SourceName, m.SourceUnit), m.Id) == body.Key)
             .Select(m => m.Id).ToArray();
         if (ids.Length == 0)
             throw new NotFoundException("Такого материала в редакции нет — перечитайте материалы редакции.");
         var tracked = await db.EstimateRowMaterials.Where(m => ids.Contains(m.Id)).ToDictionaryAsync(m => m.Id, ct);
         if (tracked.Count != ids.Length)
             throw new ConflictException("Материалы редакции изменились — перечитайте редакцию.");
-        var materials = ids.Select(resourceId => tracked[resourceId]).ToList();
+        var materials = ids.Select(resourceId => tracked[resourceId])
+            .Where(m => body.OnlyUnmatched != true || m.Unmatched).ToList();
+        if (materials.Count == 0)
+            return Results.Ok(new MaterialGroupMatchDto(0, 0, db.VersionOf(revision), MatchMemory.Nothing));
+
         var (matched, memory) = await matching.MatchGroupAsync(revision, materials, nomenclature, body.Remember ?? true, ct);
         return Results.Ok(new MaterialGroupMatchDto(materials.Count, matched, db.VersionOf(revision), memory));
     }
 
     /// <summary>Материал файла и его ресурсы в строках редакции — в порядке первого появления.</summary>
-    private sealed record Group(EstimateMaterialIdentity Identity, int Rows, IReadOnlyList<EstimateRowMaterial> Materials);
+    private sealed record Group(string Key, bool CanRemember, int Rows, IReadOnlyList<EstimateRowMaterial> Materials);
 
     /// <param name="materials">Материалы — все или уже отобранные; отслеживание задаёт вызывающий у обоих источников.</param>
     private static async Task<List<Group>> GroupsAsync(
@@ -91,12 +94,28 @@ public static class RevisionMaterialsEndpoints
             .ToListAsync(ct);
         return
         [
-            .. all.GroupBy(x => EstimateMaterialIdentity.Of(x.Material.SourceName, x.Material.SourceUnit))
-                .Select(g => new Group(g.Key, g.Select(x => x.Id).Distinct().Count(), [.. g.Select(x => x.Material)])),
+            .. all.Select(x =>
+                {
+                    var pair = EstimateMaterialIdentity.Of(x.Material.SourceName, x.Material.SourceUnit);
+                    return new { x.Material, x.Id, Key = KeyOf(pair, x.Material.Id), CanRemember = pair.IsComplete };
+                })
+                .GroupBy(x => (x.Key, x.CanRemember))
+                .Select(g => new Group(g.Key.Key, g.Key.CanRemember, g.Select(x => x.Id).Distinct().Count(),
+                    [.. g.Select(x => x.Material)])),
         ];
     }
 
-    private static string KeyOf(EstimateMaterialIdentity identity) => "v2." + identity.Hash;
+    private const string PairPrefix = "v2.";
+    private const string OccurrencePrefix = "v2.resource.";
+
+    private static string KeyOf(EstimateMaterialIdentity identity, Guid resourceId) =>
+        identity.IsComplete ? PairPrefix + identity.Hash : OccurrencePrefix + resourceId.ToString("N");
+
+    private static bool IsGroupKey(string key) =>
+        (key.Length == PairPrefix.Length + ResourceMatch.KeyHashLength && key.StartsWith(PairPrefix, StringComparison.Ordinal)
+            && key[PairPrefix.Length..].All(char.IsAsciiHexDigitLower))
+        || (key.StartsWith(OccurrencePrefix, StringComparison.Ordinal)
+            && Guid.TryParseExact(key.AsSpan(OccurrencePrefix.Length), "N", out _));
 
     private static MaterialGroupDto View(Group g, bool cost)
     {
@@ -117,9 +136,10 @@ public static class RevisionMaterialsEndpoints
         var codes = g.Materials.Select(m => m.SourceCode).OfType<string>().Distinct().ToList();
         var representative = g.Materials.FirstOrDefault(m => m.Unmatched) ?? first;
         return new MaterialGroupDto(
-            KeyOf(g.Identity), first.SourceName, codes is [var onlyCode] ? onlyCode : null, first.SourceUnit, g.Rows,
+            g.Key, first.SourceName, codes is [var onlyCode] ? onlyCode : null, first.SourceUnit, g.Rows,
             g.Materials.Sum(m => m.Quantity), positions is [{ } only] ? only : null, marks,
-            codes, representative.Id, g.Identity.IsComplete,
+            codes, representative.Id, g.CanRemember,
+            g.Materials.Where(m => m.Unmatched).Select(m => m.RowId).Distinct().Count(),
             cost
                 ? new MaterialCostDto(commonPrice,
                     g.Materials.All(m => m.Amount is not null) ? g.Materials.Sum(m => m.Amount!.Value) : null,
@@ -131,7 +151,8 @@ public static class RevisionMaterialsEndpoints
 }
 
 /// <param name="Remember">Запомнить по полной паре «наименование, единица»; не названо — запомнить.</param>
-public sealed record MaterialGroupMatchRequest(string? Key, Guid? NomenclatureId, bool? Remember);
+/// <param name="OnlyUnmatched">Очередь сопоставляет только вхождения без карточки.</param>
+public sealed record MaterialGroupMatchRequest(string? Key, Guid? NomenclatureId, bool? Remember, bool? OnlyUnmatched);
 
 /// <param name="Key">Ключ группы — его называет <c>PUT …/materials/match</c>.</param>
 /// <param name="Rows">Строк редакции, где стоит материал.</param>
@@ -142,7 +163,7 @@ public sealed record MaterialGroupMatchRequest(string? Key, Guid? NomenclatureId
 public sealed record MaterialGroupDto(
     string Key, string SourceName, string? SourceCode, string? SourceUnit, int Rows, decimal Quantity,
     Guid? NomenclatureId, IReadOnlyList<PlanMark> Marks,
-    IReadOnlyList<string> SourceCodes, Guid ResourceId, bool CanRemember,
+    IReadOnlyList<string> SourceCodes, Guid ResourceId, bool CanRemember, int UnmatchedRows,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MaterialCostDto? Cost);
 
 public sealed record RevisionMaterialsDto(

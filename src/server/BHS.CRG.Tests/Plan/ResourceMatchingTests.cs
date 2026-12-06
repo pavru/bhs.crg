@@ -24,6 +24,9 @@ public class ResourceMatchKeyTests
         Assert.Null(ResourceMatchKey.Of(null, "шт"));
         Assert.Null(ResourceMatchKey.Of(key.Source, " "));
         Assert.NotEqual(key.Hash, ResourceMatchKey.Of(key.Source, "1000 шт")!.Hash);
+        Assert.Equal(ResourceMatchKey.Of(key.Source, "1000 ШТ")!.Hash, ResourceMatchKey.Of(key.Source, "1000 шт")!.Hash);
+        Assert.NotEqual(ResourceMatchKey.Of(key.Source, "мВт")!.Hash, ResourceMatchKey.Of(key.Source, "МВт")!.Hash);
+        Assert.NotEqual(ResourceMatchKey.Of(key.Source, "mW")!.Hash, ResourceMatchKey.Of(key.Source, "MW")!.Hash);
     }
 
     /// <summary>Регистр, «ё» и пробелы — не различие; «х» и «x», «,» и «.» — различие нарочно.</summary>

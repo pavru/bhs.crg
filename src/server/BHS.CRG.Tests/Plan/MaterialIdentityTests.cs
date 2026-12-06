@@ -65,6 +65,78 @@ public class MaterialIdentityTests(PlanOnlyHost host)
     }
 
     [Fact]
+    public async Task Неполные_пары_сопоставляются_по_вхождению_и_разный_масштаб_не_сливается()
+    {
+        var seed = new ResourceMatchingTests(host);
+        var target = await seed.NomenclatureAsync($"Позиция {Guid.NewGuid():N}");
+        var (estimate, revision, _) = await seed.RevisionAsync(
+            new EstimateMaterialDraft("", 1m, "код 1", "шт"),
+            new EstimateMaterialDraft("", 2m, "код 2", "шт"),
+            new EstimateMaterialDraft("Модуль", 3m, "код 3"),
+            new EstimateMaterialDraft("Модуль", 4m, "код 4"),
+            new EstimateMaterialDraft("Источник", 5m, "код 5", "мВт"),
+            new EstimateMaterialDraft("Источник", 6m, "код 6", "МВт"));
+        var editor = await EstimateImportFlow.EditorAsync(host);
+        var address = $"/api/plan/revisions/{revision}/materials";
+        var list = await editor.GetFromJsonAsync<JsonElement>(address);
+        var groups = list.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(6, groups.Length);
+        Assert.Equal(6, groups.Select(g => g.GetProperty("key").GetString()).Distinct().Count());
+        Assert.All(groups.Take(4), g => Assert.False(g.GetProperty("canRemember").GetBoolean()));
+        var firstKey = groups[0].GetProperty("key").GetString();
+        var version = await RateMatchFlow.VersionAsync(editor, estimate, revision);
+        var response = await editor.SendAsync(RateMatchFlow.With(HttpMethod.Put, address + "/match", version,
+            new { key = firstKey, nomenclatureId = target, remember = true }));
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, result.GetProperty("matched").GetInt32());
+        Assert.Equal(0, result.GetProperty("memory").GetProperty("remembered").GetInt32());
+        var row = Assert.Single(await RateMatchFlow.RowsAsync(editor, revision));
+        var materials = row.GetProperty("materials").EnumerateArray().ToArray();
+        Assert.Equal(target, materials[0].GetProperty("nomenclatureId").GetGuid());
+        Assert.All(materials.Skip(1), m => Assert.Equal(JsonValueKind.Null, m.GetProperty("nomenclatureId").ValueKind));
+    }
+
+    [Fact]
+    public async Task Очередь_сопоставляет_только_пропуски_а_полная_замена_всегда_явна()
+    {
+        var seed = new ResourceMatchingTests(host);
+        var first = await seed.NomenclatureAsync($"Первая {Guid.NewGuid():N}");
+        var second = await seed.NomenclatureAsync($"Вторая {Guid.NewGuid():N}");
+        var name = $"Материал {Guid.NewGuid():N}";
+        var (estimate, revision, _) = await seed.RevisionAsync(
+            new EstimateMaterialDraft(name, 1m, "код 1", "шт", first),
+            new EstimateMaterialDraft(name, 2m, "код 2", "шт"));
+        var editor = await EstimateImportFlow.EditorAsync(host);
+        var address = $"/api/plan/revisions/{revision}/materials";
+        var group = Assert.Single((await editor.GetFromJsonAsync<JsonElement>(address)).GetProperty("items").EnumerateArray());
+        var key = group.GetProperty("key").GetString();
+        var version = await RateMatchFlow.VersionAsync(editor, estimate, revision);
+        Assert.Equal(1, group.GetProperty("unmatchedRows").GetInt32());
+
+        HttpRequestMessage Match(Guid target, bool onlyUnmatched, bool remember = true) =>
+            RateMatchFlow.With(HttpMethod.Put, address + "/match", version, new { key, nomenclatureId = target, onlyUnmatched, remember });
+        async Task<Guid[]> LinksAsync() => Assert.Single(await RateMatchFlow.RowsAsync(editor, revision))
+            .GetProperty("materials").EnumerateArray().Select(m => m.GetProperty("nomenclatureId").GetGuid()).ToArray();
+
+        var response = await editor.SendAsync(Match(second, onlyUnmatched: true, remember: false));
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        version = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetString()!;
+        Assert.Equal([first, second], await LinksAsync());
+
+        var noOp = await editor.SendAsync(Match(first, onlyUnmatched: true));
+        Assert.True(noOp.IsSuccessStatusCode, await noOp.Content.ReadAsStringAsync());
+        var result = await noOp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(0, result.GetProperty("matched").GetInt32());
+        Assert.Equal(0, result.GetProperty("memory").GetProperty("remembered").GetInt32());
+        Assert.Equal(version, result.GetProperty("version").GetString());
+
+        var replace = await editor.SendAsync(Match(first, onlyUnmatched: false, remember: false));
+        Assert.True(replace.IsSuccessStatusCode, await replace.Content.ReadAsStringAsync());
+        Assert.Equal([first, first], await LinksAsync());
+    }
+
+    [Fact]
     public async Task Перенос_использует_подтверждённое_происхождение_и_оставляет_историю()
     {
         var seed = new ResourceMatchingTests(host);

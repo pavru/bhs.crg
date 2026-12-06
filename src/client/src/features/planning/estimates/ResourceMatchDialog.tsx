@@ -21,7 +21,7 @@ import { memoryText } from './matchRows';
 
 /**
  * Окно материала (ТЗ PLAN-9.1, макет П1 1д, «по материалу» — из варианта 3): материалы без номенклатуры по очереди,
- * одно решение — на все строки, где материал стоит (D10 `plan-31`).
+ * одно решение — на все вхождения материала, которые ждут привязки.
  *
  * Части — окна выбора позиции счетов: кандидаты с причиной, поиск по справочнику (свой адрес модуля смет — тот же
  * поиск ядра), «Новая позиция…» шагом окна с показом похожих и только при `core.nomenclature.edit`. Карточки позиции
@@ -113,11 +113,11 @@ function MaterialPick({ group, revision, match, seen, setVersion, place, onDone 
 
   const choose = (id: string, name: string | null) => {
     setRefusal(null);
-    match.mutate({ key: group.key, nomenclatureId: id, version: seen, remember: group.canRemember && remember }, {
+    match.mutate({ key: group.key, nomenclatureId: id, version: seen, remember: group.canRemember && remember, onlyUnmatched: true }, {
       onSuccess: done => {
         setVersion(done.version);
-        toast.success(`«${group.sourceName}» → «${name ?? 'позиция без названия'}» в ${formatCount(group.rows)} `
-          + `${ruPlural(group.rows, 'строке', 'строках', 'строках')}${memoryText(done.memory)}`);
+        toast.success(`«${group.sourceName}» → «${name ?? 'позиция без названия'}» в ${formatCount(group.unmatchedRows)} `
+          + `${ruPlural(group.unmatchedRows, 'строке', 'строках', 'строках')}${memoryText(done.memory)}`);
         onDone();
       },
       onError: e => { setRefusal(planRefusal(e)); setVersion(null); },
@@ -136,7 +136,7 @@ function MaterialPick({ group, revision, match, seen, setVersion, place, onDone 
         <p className="text-body-medium text-on-surface">{group.sourceName}</p>
         <p className="text-body-small text-on-surface-variant tabular-nums">
           {[group.sourceCodes.join(', '), `${formatQuantity(group.quantity)} ${group.sourceUnit ?? 'без единицы'}`,
-            `в ${formatCount(group.rows)} ${ruPlural(group.rows, 'строке', 'строках', 'строках')}`].filter(Boolean).join(' · ')}
+            `без привязки в ${formatCount(group.unmatchedRows)} ${ruPlural(group.unmatchedRows, 'строке', 'строках', 'строках')}`].filter(Boolean).join(' · ')}
         </p>
       </div>
 

@@ -132,10 +132,29 @@ public enum LegacyResourceMatchStatus
 /// <summary>Идентичность материала ЛСР, общая для групп редакции и запомненных сопоставлений.</summary>
 public sealed record EstimateMaterialIdentity(string Name, string Unit)
 {
+    private static readonly HashSet<string> UnitsWithCaseVariants = new(StringComparer.Ordinal)
+    {
+        "шт", "шт.", "ед", "ед.", "пара", "компл", "компл.", "комплект", "упак", "упак.",
+        "мм", "см", "м", "км", "пог. м", "м2", "м²", "м3", "м³", "г", "кг", "т", "л",
+    };
+
     public bool IsComplete => Name.Length > 0 && Unit.Length > 0;
 
     public static EstimateMaterialIdentity Of(string? name, string? unit) =>
-        new(MatchKeyText.Normalize(name ?? ""), MatchKeyText.Normalize(StoredUnit(unit) ?? ""));
+        new(MatchKeyText.Normalize(name ?? ""), NormalizeUnit(StoredUnit(unit)));
+
+    private static string NormalizeUnit(string? unit)
+    {
+        var text = string.Join(' ', (unit ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var folded = text.ToLowerInvariant();
+        if (UnitsWithCaseVariants.Contains(folded)) return folded;
+
+        // «1000 ШТ» и «1000 шт» обозначают одну единицу, а «мВт» и «МВт» — разные масштабы.
+        var space = text.IndexOf(' ');
+        if (space > 0 && text[..space].All(char.IsAsciiDigit) && UnitsWithCaseVariants.Contains(folded[(space + 1)..]))
+            return folded;
+        return text;
+    }
 
     public static string? StoredUnit(string? unit) => PlanText.Clip(unit, EstimateRowMaterial.SourceUnitLength);
 

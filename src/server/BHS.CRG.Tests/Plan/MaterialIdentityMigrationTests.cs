@@ -1,7 +1,9 @@
 using System.Data.Common;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Plan.Data;
+using BHS.CRG.Modules.Plan.Import;
 using BHS.CRG.Tests.Integration;
 using BHS.CRG.Tests.Support;
 using Microsoft.EntityFrameworkCore;
@@ -19,13 +21,12 @@ public class MaterialIdentityMigrationTests
     {
         var old = ResourceMatchKey.Legacy(ResourceMatchKind.Code, "старое обоснование")!;
         const string name = "Профиль для миграции";
-        string connection;
         Guid ruleId, materialId, target;
+        using var oldArchive = new MemoryStream();
 
         await using (var original = new MaterialIdentityMigrationHost(reset: true))
         {
             await original.InitializeAsync();
-            connection = original.ConnectionString;
             var classifier = await EstimateSeed.ClassifierAsync(original);
             target = classifier.Nomenclature;
             var site = await EstimateSeed.SiteAsync(original);
@@ -43,16 +44,15 @@ public class MaterialIdentityMigrationTests
                                 join r in db.EstimateRows on m.RowId equals r.Id
                                 where r.RevisionId == revision
                                 select m.Id).SingleAsync();
-        }
 
-        var options = new DbContextOptionsBuilder<PlanDbContext>();
-        PlanDbContext.Configure(options, connection);
-        await using (var oldDb = new PlanDbContext(options.Options))
-        {
-            var migrations = oldDb.Database.GetMigrations().ToList();
+            var migrations = db.Database.GetMigrations().ToList();
             var at = migrations.FindIndex(m => m.EndsWith("_MaterialNameAndUnit", StringComparison.Ordinal));
             Assert.True(at > 0);
-            await oldDb.GetService<IMigrator>().MigrateAsync(migrations[at - 1]);
+            await db.GetService<IMigrator>().MigrateAsync(migrations[at - 1]);
+            var backup = scope.ServiceProvider.GetRequiredService<BackupService>();
+            var (zip, _) = await backup.ExportAsync(BackupScope.Full);
+            await using var oldZip = zip;
+            await oldZip.CopyToAsync(oldArchive);
         }
 
         await using var updated = new MaterialIdentityMigrationHost(reset: false);
@@ -80,6 +80,17 @@ public class MaterialIdentityMigrationTests
         Assert.Equal(migrated.KeyHash, Assert.Single(restored, m => m.Id == migrated.Id).KeyHash);
         Assert.Equal("1000 шт", Assert.Single(restored, m => m.Id == migrated.Id).SourceUnit);
         Assert.Equal(LegacyResourceMatchStatus.Migrated, Assert.Single(restored, m => m.Id == ruleId).LegacyStatus);
+
+        // На уже работающем экземпляре восстанавливаем ZIP предыдущей версии и сразу пробуем импорт.
+        await plan.ResourceMatches.ExecuteDeleteAsync();
+        oldArchive.Position = 0;
+        var restoredOld = await updatedScope.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(oldArchive);
+        Assert.True(restoredOld.Success, string.Join("\n", restoredOld.Warnings));
+        var rows = await updatedScope.ServiceProvider.GetRequiredService<IEstimateRowMatcher>().ApplyAsync(
+            new EstimateRowMatchTarget(Guid.NewGuid(), null),
+            [new(name, Kind: EstimateRowKind.Material, Materials: [new(name, 2m, "новое обоснование", "1000 шт")])],
+            CancellationToken.None);
+        Assert.Equal(target, Assert.Single(Assert.Single(rows).Materials!).NomenclatureId);
     }
 
     private static async Task<T> WithBackupAsync<T>(
