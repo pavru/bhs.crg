@@ -7,6 +7,7 @@ import type { EstimateMaterial, EstimateRow, HiddenPart, PlanMark } from './plan
 import type { CommonDataEntry } from './types';
 import { useListDocumentTypes } from './documentTypes';
 import { directoryMissingOf, type DirectoryMissingRefusal } from './directoryMissing';
+import { branchParams, WORK_TYPE_CHOICES } from './workTypeGroups';
 
 /**
  * Сопоставление строк смет с видами работ и материалов с номенклатурой (change `plan-09-estimate-ui`, ТЗ PLAN-6.1,
@@ -86,7 +87,6 @@ export function workTypeChoice(entry: CommonDataEntry): WorkTypeChoice {
   };
 }
 
-const WORK_TYPES = ['planning', 'work-type-choices'] as const;
 
 /** Запасные слова отказа «классификатор не заведён» — если сервер их не прислал. */
 export const WORK_TYPES_MISSING = 'Классификатор видов работ ещё не заведён.';
@@ -104,12 +104,12 @@ export interface WorkTypeChoices {
  * исключение: это состояние экземпляра, а не поломка чтения. Исключением отказ повторялся бы по `retry`
  * и рисовался бы веткой ошибки, а пустым списком — сливался бы с «классификатор пуст».
  */
-export function useWorkTypeChoices(enabled = true) {
+export function useWorkTypeChoices(enabled = true, branch = '') {
   return useQuery({
-    queryKey: WORK_TYPES,
+    queryKey: branch ? [...WORK_TYPE_CHOICES, branch] : WORK_TYPE_CHOICES,
     queryFn: async (): Promise<WorkTypeChoices> => {
       try {
-        const r = await apiClient.get<CommonDataEntry[]>('/work-types', { params: { purpose: 'choice' } });
+        const r = await apiClient.get<CommonDataEntry[]>('/work-types', { params: { purpose: 'choice', ...branchParams(branch) } });
         return { items: r.data.map(workTypeChoice), missing: null };
       } catch (e) {
         const missing = directoryMissingOf(e, WORK_TYPES_MISSING);
@@ -185,7 +185,7 @@ export function useCreateWorkType() {
       }),
     }).then(r => workTypeChoice(r.data)),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: WORK_TYPES });
+      void qc.invalidateQueries({ queryKey: WORK_TYPE_CHOICES });
       void qc.invalidateQueries({ queryKey: ['planning', 'work-type-names'] });
     },
   });

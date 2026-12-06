@@ -28,6 +28,8 @@ public class BackupManifestFieldCoverageTests(IntegrationTestFixture fixture)
     /// <summary>Поля, которых в копии нет СОЗНАТЕЛЬНО, и почему.</summary>
     private static readonly Dictionary<string, string> DeliberatelyOmitted = new()
     {
+        ["WorkTypeGroup.Version"] = "при восстановлении группа получает новую версию",
+        ["WorkTypeGroupSet.Version"] = "при восстановлении набор назначений получает новую версию",
         ["GeneratedFile.ObjectId"] = "владельца называет вложенность: файл лежит внутри записи своего документа",
         ["TypstUserLib.Id"] = "запись одна на систему, идентификатор постоянный (TypstUserLib.SingletonId)",
         // Признак «заводской профиль с тех пор обновился» сидер выставляет сам, сравнивая BuiltInHash
