@@ -10,6 +10,7 @@ using BHS.CRG.Domain.Notifications;
 using BHS.CRG.Infrastructure.DataSets;
 using BHS.CRG.Infrastructure.Generation;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Infrastructure.Onec;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -53,6 +54,18 @@ public class JobBackgroundService(
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, ct);
             if (job is null || job.Status != JobStatus.Queued) return; // уже обработана/потеряна
+            if (job.Kind == JobKind.OnecNomenclatureRefresh)
+            {
+                // Старт, публикация и итог этого вида требуют одной сессии с advisory lock.
+                using var onec = scopeFactory.CreateScope();
+                try { await onec.ServiceProvider.GetRequiredService<OnecRefreshWorker>().RunAsync(jobId, ct); }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    logger.LogWarning("Задача 1С {JobId} передана восстановлению: {Type}", jobId, ex.GetType().Name);
+                }
+                return;
+            }
+
             kind = job.Kind; targetId = job.TargetId; payload = job.Payload; userId = job.UserId; title = job.Title;
             author = await AuthorAsync(db, job, ct);
             job.Start();

@@ -1,0 +1,7 @@
+{
+  "odata.metadata": "https://onec.example.invalid/odata/standard.odata/$metadata#Catalog_КлассификаторЕдиницИзмерения/@Element",
+  "Ref_Key": "30000000-0000-4000-8000-000000000001",
+  "Description": "Тестовая единица",
+  "Code": "SYN-U01",
+  "DeletionMark": false
+}

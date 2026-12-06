@@ -2266,6 +2266,214 @@ namespace BHS.CRG.Infrastructure.Migrations
                     b.ToTable("template_assets", (string)null);
                 });
 
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int?>("CategoryCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("category_count");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("ErrorCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("error_code");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("finished_at");
+
+                    b.Property<Guid?>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<int?>("NomenclatureCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("nomenclature_count");
+
+                    b.Property<Guid>("SettingsVersion")
+                        .HasColumnType("uuid")
+                        .HasColumnName("settings_version");
+
+                    b.Property<Guid>("SourceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("source_id");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.Property<int?>("UnitCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("unit_count");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobId")
+                        .IsUnique();
+
+                    b.HasIndex("SourceId", "CreatedAt", "Id");
+
+                    b.ToTable("onec_nomenclature_attempts", (string)null);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecGeneration", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("PublishedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("published_at");
+
+                    b.Property<Guid>("SourceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("source_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SourceId");
+
+                    b.ToTable("onec_nomenclature_generations", (string)null);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecNode", b =>
+                {
+                    b.Property<Guid>("GenerationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("generation_id");
+
+                    b.Property<string>("Kind")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("kind");
+
+                    b.Property<Guid>("RefKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ref_key");
+
+                    b.Property<string>("Article")
+                        .HasColumnType("text")
+                        .HasColumnName("article");
+
+                    b.Property<Guid?>("CategoryKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("category_key");
+
+                    b.Property<string>("Code")
+                        .HasColumnType("text")
+                        .HasColumnName("code");
+
+                    b.Property<string>("DataVersion")
+                        .HasColumnType("text")
+                        .HasColumnName("data_version");
+
+                    b.Property<bool>("DeletionMark")
+                        .HasColumnType("boolean")
+                        .HasColumnName("deletion_mark");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
+                    b.Property<bool>("IsFolder")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_folder");
+
+                    b.Property<Guid?>("ParentKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("parent_key");
+
+                    b.Property<Guid?>("UnitKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("unit_key");
+
+                    b.HasKey("GenerationId", "Kind", "RefKey");
+
+                    b.ToTable("onec_nomenclature_nodes", (string)null);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecSetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<string>("Fingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("fingerprint");
+
+                    b.Property<string>("Profile")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("profile");
+
+                    b.Property<Guid?>("SourceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("source_id");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("onec_nomenclature_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_onec_setting_active", "NOT enabled OR (source_id IS NOT NULL AND profile IS NOT NULL AND fingerprint IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_onec_setting_slot", "id = 1");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            Enabled = false,
+                            Version = new Guid("9a402bd3-8839-4599-94bc-261d4f383960")
+                        });
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecSource", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("CurrentGenerationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("current_generation_id");
+
+                    b.Property<string>("Profile")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("profile");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("onec_nomenclature_sources", (string)null);
+                });
+
             modelBuilder.Entity("BHS.CRG.Infrastructure.Persistence.ApplicationUser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2731,6 +2939,33 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("DocumentTypeId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecAttempt", b =>
+                {
+                    b.HasOne("BHS.CRG.Infrastructure.Onec.OnecSource", null)
+                        .WithMany()
+                        .HasForeignKey("SourceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecGeneration", b =>
+                {
+                    b.HasOne("BHS.CRG.Infrastructure.Onec.OnecSource", null)
+                        .WithMany()
+                        .HasForeignKey("SourceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BHS.CRG.Infrastructure.Onec.OnecNode", b =>
+                {
+                    b.HasOne("BHS.CRG.Infrastructure.Onec.OnecGeneration", null)
+                        .WithMany()
+                        .HasForeignKey("GenerationId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

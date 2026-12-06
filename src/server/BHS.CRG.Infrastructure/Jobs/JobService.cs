@@ -3,6 +3,7 @@ using BHS.CRG.Application.Jobs;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Jobs;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Infrastructure.Onec;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -29,15 +30,7 @@ public class JobService(AppDbContext db, JobQueue queue, TimeProvider? time = nu
 
     public async Task<Guid> EnqueueAsync(JobKind kind, Guid userId, Guid targetId, string title, string? payload, CancellationToken ct)
     {
-        // Канал — того, кто ставит, в момент постановки, то есть в запросе (issue #1336, design D3): задача
-        // выполняется вне запроса, и узнать канал там уже не у кого. Тестам, создающим службу руками, автор
-        // не нужен — тогда канал по заказчику (Job.Create).
-        //
-        // Внутри задачи с заказчиком канал — её (JobActivityScope), а не «системы» автора действия: дочерняя
-        // задача, поставленная работой агента, остаётся работой агента (ревью PR #1997).
-        var channel = JobActivityScope.Author?.Channel ?? actor?.Current.Channel;
-        var job = Job.Create(kind, userId, targetId, title, payload, _time.GetUtcNow(), channel);
-        db.Jobs.Add(job);
+        var job = Stage(kind, userId, targetId, title, payload);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -63,6 +56,21 @@ public class JobService(AppDbContext db, JobQueue queue, TimeProvider? time = nu
         }
         queue.Enqueue(job.Id);
         return job.Id;
+    }
+
+    // Сохраняющую транзакцию и сигнал очереди задаёт вызывающий, если у Job есть связанный итог.
+    internal Job Stage(JobKind kind, Guid userId, Guid targetId, string title, string? payload)
+    {
+        // Канал — того, кто ставит, в момент постановки, то есть в запросе (issue #1336, design D3): задача
+        // выполняется вне запроса, и узнать канал там уже не у кого. Тестам, создающим службу руками, автор
+        // не нужен — тогда канал по заказчику (Job.Create).
+        //
+        // Внутри задачи с заказчиком канал — её (JobActivityScope), а не «системы» автора действия: дочерняя
+        // задача, поставленная работой агента, остаётся работой агента (ревью PR #1997).
+        var channel = JobActivityScope.Author?.Channel ?? actor?.Current.Channel;
+        var job = Job.Create(kind, userId, targetId, title, payload, _time.GetUtcNow(), channel);
+        db.Jobs.Add(job);
+        return job;
     }
 
     public async Task<IReadOnlyList<JobDto>> GetActiveForUserAsync(Guid userId, CancellationToken ct)
@@ -126,6 +134,12 @@ public class JobService(AppDbContext db, JobQueue queue, TimeProvider? time = nu
     public async Task<bool> CancelAsync(Guid jobId, Guid userId, CancellationToken ct)
     {
         var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId && j.UserId == userId, ct);
+        if (job?.Kind == JobKind.OnecNomenclatureRefresh)
+        {
+            db.Entry(job).State = EntityState.Detached;
+            return await OnecRefreshState.CancelAsync(db, jobId, userId, _time.GetUtcNow(), ct);
+        }
+
         if (job is null || !job.TryCancel()) return false; // не найдена/чужая или уже стартовала/завершена
         await db.SaveChangesAsync(ct);
         // id остаётся в очереди — фоновый сервис при извлечении увидит Status != Queued и пропустит.

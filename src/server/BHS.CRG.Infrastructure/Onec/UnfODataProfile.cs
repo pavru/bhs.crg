@@ -1,0 +1,142 @@
+using System.Xml;
+using System.Xml.Linq;
+
+namespace BHS.CRG.Infrastructure.Onec;
+
+internal static class UnfODataProfile
+{
+    internal sealed record Catalog(
+        string Name, OnecEntityKind Kind, (string Name, string Type)[] Fields, (string Name, string Target)[] Navigation)
+    {
+        internal string Projection => string.Join(',', Fields.Select(property => property.Name));
+    }
+
+    private const string NomenclatureName = "Catalog_Номенклатура";
+    private const string CategoryName = "Catalog_КатегорииНоменклатуры";
+    private const string UnitName = "Catalog_КлассификаторЕдиницИзмерения";
+    internal const string UnitKey = "ЕдиницаИзмерения_Key";
+    internal const string CategoryKey = "КатегорияНоменклатуры_Key";
+    internal const string Article = "Артикул";
+    private const string StandardOData = "StandardODATA";
+
+    private static readonly (string Name, string Type)[] Common =
+    [
+        ("Ref_Key", "Edm.Guid"), ("Code", "Edm.String"), ("Description", "Edm.String"), ("DeletionMark", "Edm.Boolean")
+    ];
+    private static readonly (string Name, string Type)[] Tree =
+    [
+        .. Common, ("DataVersion", "Edm.String"), ("IsFolder", "Edm.Boolean"),
+        ("Parent_Key", "Edm.Guid"), (UnitKey, "Edm.Guid")
+    ];
+
+    internal static readonly Catalog Nomenclature = new(NomenclatureName, OnecEntityKind.Nomenclature,
+        [.. Tree, (Article, "Edm.String"), (CategoryKey, "Edm.Guid")],
+        [("ЕдиницаИзмерения", UnitName), ("КатегорияНоменклатуры", CategoryName)]);
+    internal static readonly Catalog Category = new(CategoryName, OnecEntityKind.Category,
+        Tree, [("ЕдиницаИзмерения", UnitName)]);
+    internal static readonly Catalog Unit = new(UnitName, OnecEntityKind.Unit, Common, []);
+
+    private static readonly XNamespace Edmx = "http://schemas.microsoft.com/ado/2007/06/edmx";
+    private static readonly XNamespace Edm = "http://schemas.microsoft.com/ado/2009/11/edm";
+    private static readonly XNamespace Metadata = "http://schemas.microsoft.com/ado/2007/08/dataservices/metadata";
+
+    internal static async Task ValidateAsync(Stream stream, CancellationToken ct)
+    {
+        var settings = new XmlReaderSettings
+        {
+            Async = true,
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = OnecODataClient.MaxMetadataBytes
+        };
+
+        XDocument document;
+        try
+        {
+            using var reader = XmlReader.Create(stream, settings);
+            document = await XDocument.LoadAsync(reader, LoadOptions.None, ct);
+        }
+        catch (XmlException)
+        {
+            throw new OnecODataException("incompatible-metadata");
+        }
+
+        var services = document.Element(Edmx + "Edmx")?.Element(Edmx + "DataServices");
+        var schema = Find(services, "Schema", "Namespace", StandardOData);
+        var container = FindContainer(schema);
+        if ((string?)services?.Attribute(Metadata + "DataServiceVersion") != "3.0"
+            || schema is null || container is null
+            || !ValidateCatalog(schema, container, Nomenclature)
+            || !ValidateCatalog(schema, container, Category)
+            || !ValidateCatalog(schema, container, Unit))
+            throw new OnecODataException("incompatible-metadata");
+    }
+
+    private static bool ValidateCatalog(XElement schema, XElement container, Catalog catalog)
+    {
+        var qualifiedName = Qualified(catalog.Name);
+        var entitySet = Find(container, "EntitySet", "Name", catalog.Name);
+        var type = Find(schema, "EntityType", "Name", catalog.Name);
+        var keys = type?.Element(Edm + "Key")?.Elements(Edm + "PropertyRef").ToArray();
+        if ((string?)entitySet?.Attribute("EntityType") != qualifiedName
+            || keys is not [{ } key] || (string?)key.Attribute("Name") != "Ref_Key"
+            || (string?)Find(type, "Property", "Name", "Ref_Key")?.Attribute("Nullable") != "false")
+            return false;
+
+        return catalog.Fields.All(field =>
+                (string?)Find(type, "Property", "Name", field.Name)?.Attribute("Type") == field.Type)
+            && catalog.Navigation.All(nav =>
+                ValidateNavigation(schema, container, type!, catalog.Name, nav.Name, nav.Target));
+    }
+
+    private static bool ValidateNavigation(XElement schema, XElement container, XElement type,
+        string source, string navigation, string target)
+    {
+        var nav = Find(type, "NavigationProperty", "Name", navigation);
+        var relation = (string?)nav?.Attribute("Relationship");
+        if (relation is null || !relation.StartsWith(StandardOData + ".", StringComparison.Ordinal))
+            return false;
+
+        var fromRole = (string?)nav?.Attribute("FromRole");
+        var toRole = (string?)nav?.Attribute("ToRole");
+        var name = relation[(StandardOData.Length + 1)..];
+        var association = Find(schema, "Association", "Name", name);
+        if (fromRole is null || toRole is null
+            || (string?)Find(association, "End", "Role", fromRole)?.Attribute("Type") != Qualified(source)
+            || (string?)Find(association, "End", "Role", toRole)?.Attribute("Type") != Qualified(target))
+            return false;
+
+        // УНФ может публиковать Association и EntitySet без отдельного AssociationSet.
+        var sets = container.Elements(Edm + "AssociationSet")
+            .Where(candidate => (string?)candidate.Attribute("Association") is { } reference
+                && (reference == relation || reference == name))
+            .Take(2).ToArray();
+        return sets.Length == 0 || sets is [{ } set]
+            && (string?)Find(set, "End", "Role", fromRole)?.Attribute("EntitySet") == source
+            && (string?)Find(set, "End", "Role", toRole)?.Attribute("EntitySet") == target;
+    }
+
+    private static XElement? FindContainer(XElement? schema)
+    {
+        if (schema is null)
+            return null;
+
+        var defaults = schema.Elements(Edm + "EntityContainer")
+            .Where(container => (string?)container.Attribute(Metadata + "IsDefaultEntityContainer") is "true" or "1")
+            .Take(2).ToArray();
+        return defaults.Length switch
+        {
+            0 => Find(schema, "EntityContainer", "Name", "EnterpriseV8"),
+            1 => defaults[0],
+            _ => null
+        };
+    }
+
+    private static string Qualified(string name) => $"{StandardOData}.{name}";
+
+    private static XElement? Find(XElement? parent, string element, XName attribute, string value)
+    {
+        var matches = parent?.Elements(Edm + element).Where(e => (string?)e.Attribute(attribute) == value).Take(2).ToArray();
+        return matches is [{ } match] ? match : null;
+    }
+}

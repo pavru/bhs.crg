@@ -64,6 +64,8 @@ public class DomainExceptionPolicyTests
         ["BHS.CRG.Modules.Costs/Data/PurchaseRequestModel.cs"] = "замок заявки запрошен вне транзакции — ошибка пути записи; проверка не даёт снять замок до записи ссылки",
         ["BHS.CRG.Domain/Storage/BlobRegistryEntry.cs"] = "негодный владелец файла (пустой, «любой», длиннее предела, ТЗ CORE-37.2): промах кода, кладущего файл, — владельца называет порт или служба, а не человек",
         ["BHS.CRG.Infrastructure/Storage/RegisteredBlobStorage.cs"] = "файл кладётся от имени «любого» (ТЗ CORE-37.2): маркер резервной копии для чтения, записать его — промах кода, а не действие человека",
+        ["BHS.CRG.Infrastructure/Onec/OnecRefreshLease.cs"] =
+            "потеря владения сессией PostgreSQL прерывает работу исполнителя. Статус попытки восстанавливается под новым замком",
         ["BHS.CRG.Infrastructure/DataSets/StreamingSheetFonts.cs"] = "NPOI сменил устройство потокового листа, и замер ширины шрифтом машины выключить нечем: несовместимость пакета, которую ловят тесты выгрузки до выпуска, а не отказ человеку",
         ["BHS.CRG.Infrastructure/Generation/TypstGenerator.cs"] = "сбой компилятора Typst: stderr с путями временной папки — диагностика для лога",
         ["BHS.CRG.Application/Documents/CommonDataRefs.cs"] = "назначение чтения не названо (issue #1185): промах кода, собравшего запрос, а не действие человека — адреса на неназванное отвечают своим 400 раньше",

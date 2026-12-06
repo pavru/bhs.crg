@@ -2,6 +2,7 @@
 using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Templates;
+using BHS.CRG.Infrastructure.Onec;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
@@ -66,6 +67,11 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<BHS.CRG.Domain.Notifications.NotificationUserState> NotificationUserStates
         => Set<BHS.CRG.Domain.Notifications.NotificationUserState>();
     public DbSet<BHS.CRG.Domain.Jobs.Job> Jobs => Set<BHS.CRG.Domain.Jobs.Job>();
+    public DbSet<OnecSetting> OnecSettings => Set<OnecSetting>();
+    public DbSet<OnecSource> OnecSources => Set<OnecSource>();
+    public DbSet<OnecAttempt> OnecAttempts => Set<OnecAttempt>();
+    public DbSet<OnecGeneration> OnecGenerations => Set<OnecGeneration>();
+    public DbSet<OnecNode> OnecNodes => Set<OnecNode>();
     public DbSet<BHS.CRG.Domain.Reconciliation.ReconciliationDefinition> Reconciliations
         => Set<BHS.CRG.Domain.Reconciliation.ReconciliationDefinition>();
     public DbSet<BHS.CRG.Domain.Reconciliation.ReconciliationRun> ReconciliationRuns

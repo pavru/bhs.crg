@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Modules;
@@ -8,6 +8,7 @@ using BHS.CRG.Domain.Jobs;
 using BHS.CRG.Infrastructure.Settings;
 using BHS.CRG.Infrastructure.Http;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Plugins;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -122,9 +123,12 @@ internal static class StartupTasks
 
         // Зависшие фоновые задачи (in-process очередь потеряна при рестарте) — помечаем Failed, чтобы
         // индикатор не «висел» вечно (тот же приём восстановления, что и сид ролей ниже).
-        var stuckJobs = await db.Jobs.Where(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Running).ToListAsync();
+        var stuckJobs = await db.Jobs.Where(j => j.Kind != JobKind.OnecNomenclatureRefresh &&
+            (j.Status == JobStatus.Queued || j.Status == JobStatus.Running)).ToListAsync();
         foreach (var job in stuckJobs) job.MarkAbandoned();
         if (stuckJobs.Count > 0) await db.SaveChangesAsync();
+        using (var onecRecovery = app.Services.CreateScope())
+            await onecRecovery.ServiceProvider.GetRequiredService<OnecRefreshRecovery>().ReconcileAsync(stopping);
 
         // Права, объявленные кодом, — в базу (AUTH-1). ДО ролей: роль ссылается на права, и
         // справочник обязан быть на месте раньше, чем кто-то начнёт их раздавать.

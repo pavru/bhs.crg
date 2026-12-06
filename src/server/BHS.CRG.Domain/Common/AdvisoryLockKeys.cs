@@ -54,4 +54,7 @@ public static class AdvisoryLockKeys
 
     /// <summary>Барьер между стартовыми записями уходящего и следующего владельцев.</summary>
     public const long DatabaseStartupWrites = 38_312_2026;
+
+    /// <summary>Один исполнитель или восстановление снимка 1С на экземпляр.</summary>
+    public const long OnecNomenclatureRefresh = 38_313_2026;
 }

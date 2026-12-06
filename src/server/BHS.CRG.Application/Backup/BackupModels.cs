@@ -89,7 +89,9 @@ public record BackupManifest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     Guid? InstanceId = null,
     // Сохранённые схемы, пропущенные при снятии Full, делают копию непригодной для продолжения.
-    string[]? OmittedModules = null);
+    string[]? OmittedModules = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    BackupOnecNomenclature? OnecNomenclature = null);
 
 /// <summary>
 /// Профиль печати (issue #1454). Перечни — именами, как в базе. Системный узнаётся по признаку и по

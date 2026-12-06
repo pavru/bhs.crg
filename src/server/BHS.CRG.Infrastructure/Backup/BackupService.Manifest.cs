@@ -233,6 +233,7 @@ public partial class BackupService
                 v.Id, v.TableAddress, v.BasedOn, v.Title, v.State, v.CreatedAt, v.UpdatedAt)).ToArray(),
             PrintProfiles: printProfiles.Select(p => new BackupPrintProfile(
                 p.Id, p.Name, p.Paper.ToString(), p.Orientation.ToString(), p.Fit.ToString(),
-                p.MarginTop, p.MarginBottom, p.MarginLeft, p.MarginRight, p.IsSystem, p.CreatedAt, p.UpdatedAt)).ToArray());
+                p.MarginTop, p.MarginBottom, p.MarginLeft, p.MarginRight, p.IsSystem, p.CreatedAt, p.UpdatedAt)).ToArray(),
+            OnecNomenclature: full ? await ExportOnecNomenclatureAsync(ct) : null);
     }
 }

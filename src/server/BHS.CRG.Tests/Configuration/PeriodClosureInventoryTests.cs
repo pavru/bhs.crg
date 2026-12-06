@@ -82,19 +82,16 @@ public class PeriodClosureInventoryTests
     }
 
     /// <summary>
-    /// Ключи совещательных замков различны, а ключ записи в учёт у ядра и у контрактов модулей —
-    /// один. Разойдись две константы, запись и закрытие перестали бы видеть друг друга, и не упало
-    /// бы ничего; совпади ключ с замком прогона тестов — закрытие в тесте ждало бы весь прогон.
-    /// </summary>
-    /// <summary>
     /// Совещательные замки операций — транзакционные (<c>pg_advisory_xact_lock*</c>). Сессионный
     /// живёт, пока живёт соединение, а соединение возвращается в пул: замок записи в учёт, взятый так,
     /// остался бы на чужом запросе — и <c>OpenPeriodWrite.EnsureHeldAsync</c>, которая сессионный от
     /// транзакционного не отличает, ответила бы «держится» вне всякой записи (ревью PR #1357).
     /// Общий старт держит отдельный сессионный замок на подключении без пула (MOB-07.1).
+    /// Исполнитель обновления 1С держит собственный сессионный замок на подключении без пула
+    /// от перевода попытки в Running до публикации или отказа (onec-02).
     /// </summary>
     [Fact]
-    public void Сессионный_совещательный_замок_только_у_запуска()
+    public void Сессионные_совещательные_замки_только_в_явных_границах()
     {
         var session = new System.Text.RegularExpressions.Regex(@"\bpg_(try_)?advisory_lock(_shared)?\s*\(");
         var found = Projects.SelectMany(SourceTree.Files)
@@ -103,11 +100,16 @@ public class PeriodClosureInventoryTests
             .ToList();
 
         Assert.Equal([
+            "BHS.CRG.Infrastructure/Onec/OnecRefreshLease.cs",
             "BHS.CRG.Infrastructure/Persistence/DatabaseStartupLock.cs",
             "BHS.CRG.Infrastructure/Persistence/StartupDatabaseWrites.cs",
         ], found.Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// Ключи совещательных замков различны, а ключ записи в учёт у ядра и у контрактов модулей — один.
+    /// Он также отличается от замка прогона тестов, чтобы закрытие не ждало весь прогон.
+    /// </summary>
     [Fact]
     public void Ключи_замков_сверены()
     {
