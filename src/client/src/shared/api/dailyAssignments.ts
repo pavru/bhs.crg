@@ -68,6 +68,7 @@ export function useDailyAssignment(site: string, date: string) {
   return useQuery({
     queryKey: [...siteKey(site), date || null],
     enabled: !!site,
+    refetchOnMount: 'always',
     queryFn: ({ signal }) => apiClient.get<DailyAssignment>(pathForSite(site),
       { params: { date: date || undefined }, signal }).then(r => r.data),
   });
@@ -76,6 +77,7 @@ export function useDailyAssignment(site: string, date: string) {
 export function useOwnDailyAssignments(date: string) {
   return useQuery({
     queryKey: [...mineKey, date || null],
+    refetchOnMount: 'always',
     queryFn: ({ signal }) => apiClient.get<{ items: DailyAssignment[]; reason?: string | null }>(`${api}/mine`,
       { params: { date: date || undefined }, signal }).then(r => r.data),
   });

@@ -31,8 +31,8 @@ const site = {
   employees: [{ employeeId: 'e', name: 'Монтажник', assigned: true, items: [row] }],
 } satisfies DailyAssignment;
 
-function mount(page: 'office' | 'own', path = '/') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function mount(page: 'office' | 'own', path = '/',
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } })) {
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}>
     {page === 'office' ? <DailyAssignmentsPage /> : <MyAssignmentsPage />}
   </MemoryRouter></QueryClientProvider>);
@@ -67,6 +67,18 @@ it('берёт завтра от местного дня стройки и по�
   expect(within(balances).getAllByText(/0\sм/).length).toBeGreaterThan(0);
   expect(screen.getByText('На эту дату работ нет')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Действия: Прокладка кабеля' })).toBeNull();
+});
+
+it('перечитывает общий объём при возврате на экран до истечения свежести кеша', async () => {
+  let balance = pendingBalance;
+  setupOffice(() => ({ ...site, workBalances: [balance] }));
+  const client = mount('office');
+  expect((await screen.findAllByText('Объём на приёмке')).length).toBeGreaterThan(0);
+
+  cleanup();
+  balance = { ...pendingBalance, accepted: 80, submitted: 0, remaining: 0, state: 'completed' };
+  mount('office', '/', client);
+  expect((await screen.findAllByText('Общий объём выполнен')).length).toBeGreaterThan(0);
 });
 
 it('сохраняет выбранный график с версией источника и перечитывает стройку', async () => {
