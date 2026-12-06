@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { apiClient } from '@/shared/api/client';
+import type { AssignmentRow, DailyAssignment, WorkBalance } from '@/shared/api/dailyAssignments';
+import { formatDatePrecise } from '@/shared/format/format';
+import { DailyAssignmentsPage } from './DailyAssignmentsPage';
+import { MyAssignmentsPage } from './MyAssignmentsPage';
+
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn() } }));
+beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => {};
+});
+afterEach(cleanup);
+
+const row: AssignmentRow = {
+  id: 'row', name: 'Монтаж лотка', workTypeId: 'type', sectionId: 'section', sectionName: 'Этаж 2',
+  unitId: 'unit', unitName: 'м', plannedVolume: 12, excluded: false, state: 'assigned', version: 'v1',
+};
+const pendingBalance: WorkBalance = {
+  scheduleWorkId: 'work', name: 'Прокладка кабеля', unitName: 'м', total: 80, accepted: 20,
+  submitted: 60, remaining: 60, available: 0, state: 'pending', needsCrewReview: false,
+};
+const site = {
+  constructionId: 'a', name: 'Маяк', date: '2026-12-07', sections: [{ id: 'section', name: 'Этаж 2' }],
+  source: { state: 'not-connected', version: '0', options: [] },
+  employees: [{ employeeId: 'e', name: 'Монтажник', assigned: true, items: [row] }],
+} satisfies DailyAssignment;
+
+function mount(page: 'office' | 'own', path = '/') {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}>
+    {page === 'office' ? <DailyAssignmentsPage /> : <MyAssignmentsPage />}
+  </MemoryRouter></QueryClientProvider>);
+  return client;
+}
+
+function setupOffice(read: (date?: string) => DailyAssignment = () => site) {
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path.endsWith('/catalog/work-types')) return { data: { items: [{ id: 'type', name: 'Монтаж лотка', unitName: 'м' }] } };
+    if (path.endsWith('/sites/a')) return { data: read(config?.params?.date) };
+    return { data: { items: [{ id: 'a', name: 'Маяк', today: '2026-12-07' }] } };
+  });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: {} });
+}
+
+async function select(label: string, value: string) {
+  const field = await screen.findByRole('combobox', { name: label });
+  await waitFor(() => expect((field as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.keyDown(field, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: value }));
+}
+
+it('берёт завтра от местного дня стройки и показывает полный резерв без строки монтажника', async () => {
+  setupOffice(date => ({ ...site, date: date ?? site.date, workBalances: [pendingBalance],
+    employees: [{ ...site.employees[0], items: [] }] }));
+  mount('office');
+  fireEvent.click(await screen.findByRole('button', { name: 'Завтра' }));
+  await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(
+    '/work/daily-assignments/sites/a', expect.objectContaining({ params: { date: '2026-12-08' } })));
+  const balances = await screen.findByRole('region', { name: 'Объёмы по графику' });
+  expect(within(balances).getAllByText('Объём на приёмке').length).toBeGreaterThan(0);
+  expect(within(balances).getAllByText(/0\sм/).length).toBeGreaterThan(0);
+  expect(screen.getByText('На эту дату работ нет')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Действия: Прокладка кабеля' })).toBeNull();
+});
+
+it('сохраняет выбранный график с версией источника и перечитывает стройку', async () => {
+  const options = [{ id: 'one', name: 'Первый' }, { id: 'two', name: 'Второй' }];
+  let source: DailyAssignment['source'] = { state: 'choose', options, version: '0' };
+  setupOffice(() => ({ ...site, source }));
+  vi.mocked(apiClient.put).mockImplementation(async () => {
+    source = { state: 'ready', options, configuredId: 'two', scheduleId: 'two', version: 'v2' };
+    return { data: source };
+  });
+  mount('office');
+  expect(await screen.findByText(/Выберите один график/)).toBeTruthy();
+  await select('Источник заданий', 'Второй');
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить источник' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith(
+    '/work/daily-assignments/sites/a/source/two', {}, { headers: { 'If-Match': '0' } }));
+  await waitFor(() => expect(screen.queryByText(/Выберите один график/)).toBeNull());
+  expect(screen.queryByRole('button', { name: 'Сохранить источник' })).toBeNull();
+});
+
+it('добавляет работу без Plan и дневного объёма с If-Match: 0 и обновляет свои задания', async () => {
+  setupOffice();
+  const client = mount('office');
+  client.setQueryData(['work', 'daily-assignments', 'mine', null], { items: [] });
+  expect(await screen.findByText(/Plan выключен/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить работу' }));
+  await select('Вид работы', 'Монтаж лотка');
+  const dialog = screen.getByRole('dialog', { name: 'Добавить работу' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Добавить' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith(
+    expect.stringMatching(/sites\/a\/employees\/e\/dates\/2026-12-07\/manual\//),
+    { workTypeId: 'type', sectionId: null, plannedVolume: null }, { headers: { 'If-Match': '0' } }));
+  await waitFor(() => expect(client.getQueryState(['work', 'daily-assignments', 'mine', null])?.isInvalidated).toBe(true));
+});
+
+it('при 409 сохраняет ввод и ждёт повторного действия с новой версией', async () => {
+  let current = row;
+  setupOffice(() => ({ ...site, employees: [{ ...site.employees[0], items: [current] }] }));
+  vi.mocked(apiClient.put).mockImplementationOnce(async () => {
+    current = { ...row, version: 'v2', plannedVolume: 15 };
+    throw { isAxiosError: true, response: { status: 409, data: { error: 'Строка изменилась' } } };
+  });
+  mount('office');
+  fireEvent.pointerDown(await screen.findByRole('button', { name: 'Действия: Монтаж лотка' }), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Уточнить объём' }));
+  const dialog = screen.getByRole('dialog', { name: 'Дневной объём' });
+  const input = within(dialog).getByRole('textbox', { name: /Дневной объём/ });
+  fireEvent.change(input, { target: { value: '40' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+  expect(await within(dialog).findByText(/Сейчас в задании: 15/)).toBeTruthy();
+  expect((input as HTMLInputElement).value).toBe('40');
+  expect(apiClient.put).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/work/daily-assignments/sites/a/manual/row',
+    { plannedVolume: 40, excluded: false }, { headers: { 'If-Match': 'v2' } }));
+});
+
+it('в Мои задания показывает местные даты строек и отделяет статус работы от личного', async () => {
+  const localDates = ['2026-12-07', '2026-12-08'];
+  vi.mocked(apiClient.get).mockImplementation(async (_path, config) => ({ data: { items: [
+    { ...site, date: config?.params?.date ?? localDates[0],
+      employees: [{ ...site.employees[0], assigned: false, items: [{ ...row, scheduleWorkState: 'completed' }] }] },
+    { ...site, constructionId: 'b', name: 'Север', date: config?.params?.date ?? localDates[1],
+      employees: [{ ...site.employees[0], items: [] }] },
+  ] } }));
+  mount('own', '/my-assignments?date=2026-12-06');
+  await screen.findByText('Общий объём выполнен');
+  expect(screen.getByText('Назначено')).toBeTruthy();
+  expect(screen.getAllByText(formatDatePrecise('2026-12-06'))).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
+  await screen.findByText(formatDatePrecise(localDates[1]));
+  expect(screen.getByText(formatDatePrecise(localDates[0]))).toBeTruthy();
+});
+
+it('отличает отсутствие связи с сотрудником от пустого списка заданий', async () => {
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { reason: 'not-linked', items: [] } });
+  mount('own');
+  expect(await screen.findByText(/Учётная запись не связана с сотрудником/)).toBeTruthy();
+  expect(screen.queryByText('На эту дату заданий нет')).toBeNull();
+});

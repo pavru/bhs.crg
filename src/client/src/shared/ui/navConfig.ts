@@ -188,10 +188,14 @@ export const workNav: NavItem[] = [
     permission: 'plan.estimate.read', rail: 'plan', group: PLAN_DIRECTORIES },
   { to: '/my-reports',    label: 'Мои отчёты', icon: Assignment, module: 'work',
     permission: 'work.report.own', rail: 'work', entry: WORK_ENTRY_RANK.myReports },
+  { to: '/my-assignments', label: 'Мои задания', icon: Assignment, module: 'work',
+    permission: 'work.report.own', rail: 'work' },
   { to: '/work-review',     label: 'Приёмка', icon: Assignment, module: 'work',
     permission: [...WORK_REVIEW_REPORT_PERMISSIONS, 'work.unlisted.read', 'work.crew.approve'], rail: 'work', entry: WORK_ENTRY_RANK.review },
   { to: '/work-summary',    label: 'Сводка', icon: TableChart, module: 'work',
     permission: [...WORK_REVIEW_REPORT_PERMISSIONS], rail: 'work' },
+  { to: '/work-daily-assignments', label: 'Дневные задания', icon: Assignment, module: 'work',
+    permission: 'work.assignment.edit', rail: 'work' },
 ];
 
 /**

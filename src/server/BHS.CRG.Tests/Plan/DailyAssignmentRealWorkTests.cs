@@ -137,7 +137,9 @@ public sealed class DailyAssignmentRealWorkTests(DailyAssignmentRealWorkHost hos
         Assert.Equal(80m, (await TomorrowAsync(world, manager)).GetProperty("available").GetDecimal());
 
         var submitted = await SuccessAsync(SubmissionTests.SubmitAsync(installer, path, ReviewWorld.Version(draft), ReviewWorld.Evening16));
-        Assert.Equal("pending", (await TomorrowAsync(world, manager)).GetProperty("state").GetString());
+        var reserved = await TomorrowAsync(world, manager);
+        Assert.Equal("pending", reserved.GetProperty("state").GetString());
+        Assert.Equal("м", reserved.GetProperty("unitName").GetString());
         var installerTomorrow = await installer.GetFromJsonAsync<JsonElement>("/api/work/daily-assignments/mine?date=2026-11-17");
         var tomorrow = installerTomorrow.GetProperty("items")[0].GetProperty("employees")[0];
         Assert.Empty(tomorrow.GetProperty("items").EnumerateArray());

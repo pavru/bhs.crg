@@ -152,6 +152,19 @@ const workMaterialsMockup: LiveMockup = {
 
 export const liveMockups = [
   {
+    id: 'work-62-daily-assignment-web',
+    title: 'Дневные задания · Work-62',
+    kind: 'design',
+    entry: 'work62.html',
+    pages: [
+      { path: 'a', title: 'А · Таблица дня', width: 1440 },
+      { path: 'b', title: 'Б · Список и детали', width: 1440 },
+      { path: 'c', title: 'В · Карточки сотрудников', width: 1440 },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/work-62-daily-assignment-web/design.md',
+  },
+  {
     id: 'plan-30-plan-item-force-delete',
     title: 'Удаление позиций перечня · Plan-30',
     kind: 'design',

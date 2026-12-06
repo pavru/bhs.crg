@@ -43,7 +43,7 @@ describe('рейл разделов', () => {
       'Затраты': [['', 'Счета', 'Заявки', 'Накладные'],
         ['Отчёты и закрытие месяца', 'Реестр счетов', 'Затраты по стройке', 'Учётный период']],
       'Планы': [['', 'Сметы', 'Коммерческие предложения', 'Прайс-лист', 'Производственный календарь'], ['Справочники', 'Запомненные сопоставления']],
-      'Работы': [['', 'Мои отчёты', 'Приёмка', 'Сводка']],
+      'Работы': [['', 'Мои отчёты', 'Мои задания', 'Приёмка', 'Сводка', 'Дневные задания']],
       'Система': [
         ['Документы', 'Типы документов', 'Шаблоны', 'Составные типы', 'Типы полей', 'Сопоставление полей',
           'Профили распознавания', 'Профили печати'],
@@ -96,8 +96,10 @@ describe('рейл разделов', () => {
     // Право контракта модуль не открывает (plan-21): он приходит с `available: false`, и раздела нет.
     const engineer = work(false, ['work.facts.read', 'work.report.own']);
     expect(buildRail(visibleNav(menu, engineer), []).map(s => s.def.id)).toEqual(['home']);
-    const noReportAccess = work(true, ['work.assignment.edit']);
-    expect(buildRail(visibleNav(menu, noReportAccess), []).map(s => s.def.id)).toEqual(['home']);
+    const assignmentsOnly = work(true, ['work.assignment.edit']);
+    expect(buildRail(visibleNav(menu, assignmentsOnly), []).find(s => s.def.id === 'work')?.home)
+      .toBe('/work-daily-assignments');
+    expect(buildRail(visibleNav(menu, work(true, ['work.sites.all'])), []).map(s => s.def.id)).toEqual(['home']);
     for (const permission of ['work.report.review', 'work.report.read']) {
       expect(buildRail(visibleNav(menu, work(true, [permission])), []).find(s => s.def.id === 'work')?.home)
         .toBe('/work-review');
