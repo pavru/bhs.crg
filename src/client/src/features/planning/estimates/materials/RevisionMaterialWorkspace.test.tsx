@@ -15,8 +15,10 @@ vi.mock('@/shared/hooks/useMedia', async importOriginal => ({
   ...await importOriginal<typeof import('@/shared/hooks/useMedia')>(), useMedia: () => true,
 }));
 
+const invoice = 'Счёт-фактура №68 от 21.08.2026';
 const group: MaterialGroup = {
-  key: 'group', sourceName: 'Кабель', sourceCode: null, sourceCodes: ['ФСБЦ-1', 'ТЦ_2'], sourceUnit: 'м',
+  key: 'group', sourceName: 'Кабель', sourceCode: 'ФСБЦ-1', sourceCodes: ['ФСБЦ-1'], sourceUnit: 'м',
+  justifications: ['ФСБЦ-1', invoice],
   resourceId: 'embedded', canRemember: true, rows: 2, unmatchedRows: 0, quantity: 5, nomenclatureId: null,
   standaloneOccurrences: 1, embeddedOccurrences: 1, unmatchedOccurrences: 0, marks: [{ code: 'mixed', text: 'Разные цели' }],
 };
@@ -25,12 +27,12 @@ const second: MaterialTarget = { id: 'm2', name: 'Старая карточка 
 const third: MaterialTarget = { id: 'm3', name: 'Действующая карточка', archived: false, missing: false };
 const base = {
   rowOrder: 30, rowName: 'Прокладка кабеля', rowNumber: '30', section: { code: '1', name: 'Монтаж' },
-  name: 'Кабель', code: 'ФСБЦ-1', unit: 'м', quantity: 2, target: first,
+  name: 'Кабель', code: 'ФСБЦ-1', justification: 'ФСБЦ-1', unit: 'м', quantity: 2, target: first,
 };
 const embedded: MaterialOccurrence = { ...base, id: 'embedded', rowId: 'row1', source: 'embedded' };
 const standalone: MaterialOccurrence = {
   ...base, id: 'standalone', rowId: 'row2', rowNumber: '31', rowName: 'Поставка кабеля',
-  source: 'standalone', code: 'ТЦ_2', quantity: 3, target: second,
+  source: 'standalone', code: null, justification: invoice, quantity: 3, target: second,
 };
 const page: MaterialOccurrences = {
   items: [embedded, standalone], total: 2, groupTotal: 2, nextOffset: null,
@@ -41,6 +43,8 @@ const page: MaterialOccurrences = {
 const prefix = '/plan/revisions/rev3';
 let frozen = false;
 let reload = false;
+let groupReply = group;
+let occurrencesReply = page;
 
 beforeEach(() => {
   Element.prototype.hasPointerCapture ??= () => false;
@@ -49,11 +53,13 @@ beforeEach(() => {
   write = true;
   frozen = false;
   reload = false;
+  groupReply = group;
+  occurrencesReply = page;
   vi.mocked(apiClient.get).mockImplementation(async (url, config) => {
-    if (url === `${prefix}/materials`) return { data: { items: [group] } } as never;
+    if (url === `${prefix}/materials`) return { data: { items: [groupReply] } } as never;
     if (url === `${prefix}/materials/occurrences`) {
-      const items = page.items.filter(item => !config?.params?.source || item.source === config.params.source);
-      return { data: { ...page, items, total: items.length, frozen, version: reload ? '18' : '17' } } as never;
+      const items = occurrencesReply.items.filter(item => !config?.params?.source || item.source === config.params.source);
+      return { data: { ...occurrencesReply, items, total: items.length, frozen, version: reload ? '18' : '17' } } as never;
     }
     if (url.endsWith('/candidates') || url === '/plan/nomenclature') return { data: {
       items: [{ id: third.id, name: third.name, type: 'Материал', matchedAlias: null, why: [], strong: false }],
@@ -82,6 +88,36 @@ async function startChoice(edit: string | RegExp) {
   fireEvent.click(await screen.findByRole('option', { name: third.name! }));
   fireEvent.click(screen.getByRole('button', { name: 'Проверить изменения' }));
 }
+
+it('показывает обоснование самостоятельной позиции и находит по номеру документа', async () => {
+  mount();
+  const search = await screen.findByPlaceholderText('Материал или обоснование');
+  fireEvent.change(search, { target: { value: 'Счёт-фактура №9' } });
+  expect(await screen.findByText('По этому отбору материалов нет')).toBeTruthy();
+  fireEvent.change(search, { target: { value: '№68' } });
+  const detail = await screen.findByRole('region', { name: 'Вхождения материала' });
+  expect(await within(detail).findByText(invoice)).toBeTruthy();
+});
+
+it('видит один материал и в частично сопоставленных, и в конфликтных группах', async () => {
+  groupReply = { ...group, rows: 3, embeddedOccurrences: 2, unmatchedOccurrences: 1, unmatchedRows: 1 };
+  occurrencesReply = { ...page,
+    items: [...page.items, { ...embedded, id: 'unmatched', rowId: 'row3', rowNumber: '32', target: null }],
+    groupTotal: 3, total: 3, targets: [...page.targets, { target: null, count: 1 }],
+  };
+  mount();
+  const filter = await screen.findByRole('combobox', { name: 'Состояние привязки' });
+  const list = await screen.findByRole('navigation', { name: 'Группы материалов' });
+  for (const option of ['Частично сопоставлено', 'Конфликт']) {
+    fireEvent.keyDown(filter, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: option }));
+    expect(await within(list).findByText('Кабель')).toBeTruthy();
+    expect(within(list).getByText('Без привязки: 1')).toBeTruthy();
+  }
+  fireEvent.keyDown(filter, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Сопоставлено' }));
+  expect(await within(list).findByText('По этому отбору материалов нет')).toBeTruthy();
+});
 
 it('фильтрует встроенные ресурсы, исправляет полный конфликт с подтверждением всей группы', async () => {
   mount();

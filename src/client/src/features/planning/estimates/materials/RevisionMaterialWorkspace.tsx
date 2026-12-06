@@ -22,17 +22,34 @@ import { MaterialOccurrenceGrid, OccurrencePages } from './MaterialOccurrenceGri
 
 const statusLabel = { unmatched: 'Без привязки', partial: 'Частично сопоставлено', matched: 'Сопоставлено', mixed: 'Конфликт' };
 type Status = keyof typeof statusLabel;
+type StatusFilter = Status | '';
+type SourceFilter = MaterialSource | '';
+
+function partiallyMatched(group: MaterialGroup): boolean {
+  return group.unmatchedOccurrences > 0
+    && group.unmatchedOccurrences < group.standaloneOccurrences + group.embeddedOccurrences;
+}
 
 function groupStatus(group: MaterialGroup): Status {
   if (group.marks.some(mark => mark.code === 'mixed')) return 'mixed';
   if (!group.unmatchedOccurrences) return 'matched';
-  return group.unmatchedOccurrences === group.standaloneOccurrences + group.embeddedOccurrences ? 'unmatched' : 'partial';
+  return partiallyMatched(group) ? 'partial' : 'unmatched';
+}
+
+function matchesStatus(group: MaterialGroup, status: StatusFilter): boolean {
+  if (!status) return true;
+  return status === 'partial' ? partiallyMatched(group) : groupStatus(group) === status;
 }
 
 function GroupStatus({ group }: { group: MaterialGroup }) {
   const status = groupStatus(group);
   const tone = status === 'matched' ? 'success' : status === 'mixed' || status === 'partial' ? 'warning' : 'neutral';
-  return <StatusText tone={tone}>{statusLabel[status]}</StatusText>;
+  return <>
+    <StatusText tone={tone}>{statusLabel[status]}</StatusText>
+    {status === 'mixed' && partiallyMatched(group) && (
+      <StatusText tone="warning">Без привязки: {formatCount(group.unmatchedOccurrences)}</StatusText>
+    )}
+  </>;
 }
 
 export function RevisionMaterialWorkspace({ revision, onClose, onRow }: {
@@ -42,14 +59,14 @@ export function RevisionMaterialWorkspace({ revision, onClose, onRow }: {
   const view = useListDetailView();
   const editable = useEstimateEdit();
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState<Status | 'all'>('all');
-  const [source, setSource] = useState<MaterialSource | 'all'>('all');
+  const [status, setStatus] = useState<StatusFilter>('');
+  const [source, setSource] = useState<SourceFilter>('');
   const [selected, setSelected] = useState<string>();
   const term = query.trim().toLocaleLowerCase('ru');
   const groups = (materials.data ?? []).filter(group =>
-    (status === 'all' || groupStatus(group) === status)
-    && (source === 'all' || (source === 'embedded' ? group.embeddedOccurrences : group.standaloneOccurrences) > 0)
-    && [group.sourceName, ...group.sourceCodes].some(value => value.toLocaleLowerCase('ru').includes(term)));
+    matchesStatus(group, status)
+    && (!source || (source === 'embedded' ? group.embeddedOccurrences : group.standaloneOccurrences) > 0)
+    && [group.sourceName, ...group.justifications].some(value => value.toLocaleLowerCase('ru').includes(term)));
   const focused = groups.find(group => group.key === selected) ?? groups[0];
 
   return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={`Материалы редакции № ${revision.number}`}
@@ -57,13 +74,13 @@ export function RevisionMaterialWorkspace({ revision, onClose, onRow }: {
     <ListDetailShell title="Группы материалов" bare view={view} backLabel="К материалам"
       nav={<>
         <NavSearchInput value={query} onChange={setQuery} placeholder="Материал или обоснование" />
-        <div className="shrink-0 space-y-3 px-3 pb-3">
-          <Select label="Состояние привязки" value={status} onValueChange={value => setStatus(value as Status | 'all')}>
-            <SelectItem value="all">Все состояния</SelectItem>
+        <div className="flex shrink-0 flex-wrap gap-2 px-3 pb-3">
+          <Select variant="chip" aria-label="Состояние привязки" emptyItem="Все состояния"
+            value={status} onValueChange={value => setStatus(value as StatusFilter)}>
             {Object.entries(statusLabel).map(([key, label]) => <SelectItem value={key} key={key}>{label}</SelectItem>)}
           </Select>
-          <Select label="Источник" value={source} onValueChange={value => setSource(value as MaterialSource | 'all')}>
-            <SelectItem value="all">Все источники</SelectItem>
+          <Select variant="chip" aria-label="Источник" emptyItem="Все источники"
+            value={source} onValueChange={value => setSource(value as SourceFilter)}>
             {Object.entries(sourceLabel).map(([key, label]) => <SelectItem value={key} key={key}>{label}</SelectItem>)}
           </Select>
         </div>
@@ -84,7 +101,7 @@ export function RevisionMaterialWorkspace({ revision, onClose, onRow }: {
         </div>
       </>}
       detail={focused ? <MaterialGroupDetail key={`${focused.key}:${source}`} revision={revision}
-        group={focused} source={source === 'all' ? undefined : source} editable={editable} onRow={onRow} />
+        group={focused} source={source || undefined} editable={editable} onRow={onRow} />
         : <div className="w-full p-4"><EmptyState icon={<Icon icon={Inventory} size={24} aria-hidden />} title="Нет выбранного материала" /></div>} />
   </Modal>;
 }

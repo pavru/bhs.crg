@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -5,7 +6,9 @@ using BHS.CRG.Modules.Plan;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Tests.Integration;
 using BHS.CRG.Tests.Support;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Plan;
@@ -13,6 +16,8 @@ namespace BHS.CRG.Tests.Plan;
 [Collection(PlanOnlyCollection.Name)]
 public class MaterialWorkspaceEndpointsTests(PlanOnlyHost host)
 {
+    private const string InvoiceJustification = "Счёт-фактура №68 от 21.08.2026";
+
     [Fact]
     public async Task Вхождения_из_двух_источников_страницами_с_целями_и_ценами_под_правом()
     {
@@ -25,6 +30,9 @@ public class MaterialWorkspaceEndpointsTests(PlanOnlyHost host)
         Assert.Equal(1, group.GetProperty("standaloneOccurrences").GetInt32());
         Assert.Equal(1, group.GetProperty("embeddedOccurrences").GetInt32());
         Assert.Equal(0, group.GetProperty("unmatchedOccurrences").GetInt32());
+        Assert.Equal(["01.07.04", InvoiceJustification],
+            group.GetProperty("justifications").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal("01.07.04", Assert.Single(group.GetProperty("sourceCodes").EnumerateArray()).GetString());
 
         var url = OccurrencesUrl(revision, key);
         var page = await reader.GetFromJsonAsync<JsonElement>(url + "&limit=1");
@@ -35,6 +43,7 @@ public class MaterialWorkspaceEndpointsTests(PlanOnlyHost host)
         Assert.Equal("embedded", embedded.GetProperty("source").GetString());
         Assert.Equal("12", embedded.GetProperty("rowNumber").GetString());
         Assert.Equal(name, embedded.GetProperty("name").GetString());
+        Assert.Equal("01.07.04", embedded.GetProperty("justification").GetString());
         Assert.Equal(first, Target(embedded));
         Assert.False(embedded.TryGetProperty("cost", out _));
         Assert.Equal("cost", Assert.Single(page.GetProperty("hidden").EnumerateArray()).GetProperty("code").GetString());
@@ -46,7 +55,8 @@ public class MaterialWorkspaceEndpointsTests(PlanOnlyHost host)
         Assert.Equal("standalone", standalone.GetProperty("source").GetString());
         Assert.Equal("13.1", standalone.GetProperty("rowNumber").GetString());
         Assert.Equal("Материалы", standalone.GetProperty("section").GetProperty("name").GetString());
-        Assert.Equal("ТЦ_2", standalone.GetProperty("code").GetString());
+        Assert.Equal(JsonValueKind.Null, standalone.GetProperty("code").ValueKind);
+        Assert.Equal(InvoiceJustification, standalone.GetProperty("justification").GetString());
         Assert.Equal(3m, standalone.GetProperty("quantity").GetDecimal());
         Assert.Equal(second, Target(standalone));
         Assert.True(standalone.GetProperty("target").GetProperty("archived").GetBoolean());
@@ -70,6 +80,57 @@ public class MaterialWorkspaceEndpointsTests(PlanOnlyHost host)
         Assert.Equal(2, older.GetProperty("items").GetArrayLength());
         var noAccess = await GrantedSignIn.WithPermissionsAsync(host, PlanModule.EstimateCost);
         Assert.Equal(HttpStatusCode.Forbidden, (await noAccess.GetAsync(url)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Предпросмотр_держит_один_снимок_если_карточку_заменили_между_запросами()
+    {
+        var (estimate, revision, name, first, second) = await SeedAsync();
+        using var editor = await EstimateImportFlow.EditorAsync(host);
+        var key = (await GroupAsync(editor, revision)).GetProperty("key").GetString()!;
+        var version = await RateMatchFlow.VersionAsync(editor, estimate, revision);
+        var chosen = await new ResourceMatchingTests(host).NomenclatureAsync("Новая карточка для " + name);
+        var race = new AssignAfterGroupRead(async ct =>
+        {
+            using var response = await editor.SendAsync(GroupMatch(revision, version,
+                new { key, nomenclatureId = chosen, onlyUnmatched = false, remember = false }), ct);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(ct));
+        });
+        await using var probed = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddDbContext<PlanDbContext>(options => options.AddInterceptors(race))));
+        using var reader = probed.CreateClient();
+        reader.DefaultRequestHeaders.Authorization = editor.DefaultRequestHeaders.Authorization;
+
+        var url = OccurrencesUrl(revision, key);
+        var snapshot = await reader.GetFromJsonAsync<JsonElement>(url + "&limit=1");
+        Assert.True(race.Fired, "Запись должна произойти между чтением группы и чтением страницы.");
+        Assert.Equal(version, snapshot.GetProperty("version").GetString());
+        var item = Assert.Single(snapshot.GetProperty("items").EnumerateArray());
+        Assert.Equal(first, Target(item));
+        Assert.False(item.GetProperty("target").GetProperty("missing").GetBoolean());
+        Assert.Equal([first, second], snapshot.GetProperty("targets").EnumerateArray().Select(Target));
+
+        var current = await editor.GetFromJsonAsync<JsonElement>(url);
+        Assert.NotEqual(version, current.GetProperty("version").GetString());
+        Assert.All(current.GetProperty("items").EnumerateArray(), occurrence => Assert.Equal(chosen, Target(occurrence)));
+    }
+
+    private sealed class AssignAfterGroupRead(Func<CancellationToken, Task> assign) : DbCommandInterceptor
+    {
+        public bool Fired { get; private set; }
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result,
+            CancellationToken ct = default)
+        {
+            if (!Fired && command.CommandText.Contains("FROM plan.estimate_row_materials", StringComparison.Ordinal)
+                && command.CommandText.Contains("source_name", StringComparison.Ordinal))
+            {
+                Fired = true;
+                await assign(ct);
+            }
+            return result;
+        }
     }
 
     [Fact]
@@ -147,8 +208,9 @@ public class MaterialWorkspaceEndpointsTests(PlanOnlyHost host)
     private static EstimateRowDraft Row(string name, decimal amount, Guid? target, bool standalone) => new(
         standalone ? name : "Прокладка кабеля",
         LsrSectionCode: standalone ? "2" : "1", LsrSectionName: standalone ? "Материалы" : "Монтаж",
+        RateCode: standalone ? InvoiceJustification : "ГЭСНм08-02-399-01",
         Number: standalone ? "13.1" : "12", Kind: standalone ? EstimateRowKind.Material : EstimateRowKind.Work,
-        Materials: [new(name, amount, standalone ? "ТЦ_2" : "01.07.04", "м",
+        Materials: [new(name, amount, standalone ? null : "01.07.04", "м",
             NomenclatureId: target, UnitPrice: 50m, Amount: amount * 50m)]);
 
     private static async Task<JsonElement> GroupAsync(HttpClient client, Guid revision) =>

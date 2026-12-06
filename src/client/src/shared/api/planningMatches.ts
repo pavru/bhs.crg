@@ -237,6 +237,7 @@ export interface MaterialGroup {
   sourceCode: string | null;
   sourceUnit: string | null;
   sourceCodes: string[];
+  justifications: string[];
   resourceId: string;
   canRemember: boolean;
   rows: number;
@@ -276,6 +277,7 @@ export interface MaterialOccurrence {
   source: MaterialSource;
   name: string;
   code: string | null;
+  justification: string | null;
   unit: string | null;
   quantity: number;
   target: MaterialTarget | null;

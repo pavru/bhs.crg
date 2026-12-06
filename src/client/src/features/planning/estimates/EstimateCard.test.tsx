@@ -156,12 +156,12 @@ it('открывает материалы старой редакции и пе�
       ? { items: [lateRow], next: null, hidden: HIDDEN }
       : { items: [line(false)], next: '1000', hidden: HIDDEN } } as never;
     if (url === '/plan/revisions/r1/materials') return { data: { items: [{
-      key: 'wire', sourceName: 'Кабель', sourceUnit: 'м', sourceCodes: ['ФСБЦ-1'], resourceId: 'm1',
+      key: 'wire', sourceName: 'Кабель', sourceUnit: 'м', sourceCodes: ['ФСБЦ-1'], justifications: ['ФСБЦ-1'], resourceId: 'm1',
       rows: 1, standaloneOccurrences: 0, embeddedOccurrences: 1, unmatchedOccurrences: 0, quantity: 3, marks: [],
     }] } } as never;
     if (url === '/plan/revisions/r1/materials/occurrences') return { data: {
       items: [{ id: 'm1', rowId: lateRow.id, rowOrder: lateRow.order, rowNumber: lateRow.number, rowName: lateRow.name,
-        section: lateRow.lsrSection, source: 'embedded', code: 'ФСБЦ-1', unit: 'м', quantity: 3, target: null }],
+        section: lateRow.lsrSection, source: 'embedded', code: 'ФСБЦ-1', justification: 'ФСБЦ-1', unit: 'м', quantity: 3, target: null }],
       total: 1, groupTotal: 1, nextOffset: null, targets: [{ target: null, count: 1 }],
       version: '3', frozen: false, hidden: HIDDEN,
     } } as never;

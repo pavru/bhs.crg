@@ -20,7 +20,11 @@ const pageSize = 12;
 function GroupStatus({ occurrences }: { occurrences: Occurrence[] }) {
   const status = statusOf(occurrences);
   const tone = status === 'mixed' ? 'error' : status === 'matched' ? 'success' : status === 'partial' ? 'warning' : 'neutral';
-  return <StatusText tone={tone}>{statusLabels[status]}</StatusText>;
+  const unmatched = occurrences.filter(item => !item.target).length;
+  return <>
+    <StatusText tone={tone}>{statusLabels[status]}</StatusText>
+    {status === 'mixed' && unmatched > 0 && <StatusText tone="warning">Без привязки: {unmatched}</StatusText>}
+  </>;
 }
 
 function Occurrences({ items, unit, onRow, onEdit }: {
@@ -45,8 +49,8 @@ function Occurrences({ items, unit, onRow, onEdit }: {
 export function MaterialWorkspace({ variant }: { variant: Variant }) {
   const [groups, setGroups] = useState(sampleGroups);
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('all');
-  const [source, setSource] = useState('all');
+  const [status, setStatus] = useState('');
+  const [source, setSource] = useState('');
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState(variant === 'c' ? '' : sampleGroups[0].id);
   const [editing, setEditing] = useState<{ groupId: string; item?: Occurrence }>();
@@ -55,8 +59,10 @@ export function MaterialWorkspace({ variant }: { variant: Variant }) {
   const [memory, setMemory] = useState<Record<string, string>>({});
   const term = search.trim().toLocaleLowerCase('ru');
   const matching = groups.filter(group =>
-    (status === 'all' || statusOf(group.occurrences) === status)
-    && (source === 'all' || group.occurrences.some(item => item.source === source))
+    (!status || (status === 'partial'
+      ? group.occurrences.some(item => item.target) && group.occurrences.some(item => !item.target)
+      : statusOf(group.occurrences) === status))
+    && (!source || group.occurrences.some(item => item.source === source))
     && (group.name.toLocaleLowerCase('ru').includes(term) || group.occurrences.some(item => item.code.toLowerCase().includes(term))));
   const shown = matching.slice(page * pageSize, (page + 1) * pageSize);
   const focused = matching.find(group => group.id === selected);
@@ -73,7 +79,7 @@ export function MaterialWorkspace({ variant }: { variant: Variant }) {
   }
 
   function detail(group: MaterialGroup) {
-    const visible = group.occurrences.filter(item => source === 'all' || item.source === source);
+    const visible = group.occurrences.filter(item => !source || item.source === source);
     return <section className="min-w-0 space-y-3 rounded-lg border border-outline-variant bg-surface p-4" aria-label="Вхождения материала">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
@@ -104,15 +110,17 @@ export function MaterialWorkspace({ variant }: { variant: Variant }) {
     { key: 'status', label: 'Привязка', cell: group => <GroupStatus occurrences={group.occurrences} /> },
   ];
 
-  const filters = <div className="grid gap-3 md:grid-cols-[2fr_1fr_1fr]">
-    <TextField label="Материал или обоснование" value={search}
-      onChange={event => { setSearch(event.currentTarget.value); setPage(0); }} />
-    <Select label="Состояние привязки" value={status} onValueChange={value => { setStatus(value); setPage(0); }}>
-      <SelectItem value="all">Все состояния</SelectItem>
+  const filters = <div className="flex flex-wrap items-center gap-3">
+    <div className="min-w-0 flex-1">
+      <TextField label="Материал или обоснование" value={search}
+        onChange={event => { setSearch(event.currentTarget.value); setPage(0); }} />
+    </div>
+    <Select variant="chip" aria-label="Состояние привязки" emptyItem="Все состояния"
+      value={status} onValueChange={value => { setStatus(value); setPage(0); }}>
       {Object.entries(statusLabels).map(([key, title]) => <SelectItem value={key} key={key}>{title}</SelectItem>)}
     </Select>
-    <Select label="Источник" value={source} onValueChange={value => { setSource(value); setPage(0); }}>
-      <SelectItem value="all">Все источники</SelectItem>
+    <Select variant="chip" aria-label="Источник" emptyItem="Все источники"
+      value={source} onValueChange={value => { setSource(value); setPage(0); }}>
       {Object.entries(sourceLabels).map(([key, title]) => <SelectItem value={key} key={key}>{title}</SelectItem>)}
     </Select>
   </div>;

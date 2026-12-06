@@ -35,7 +35,7 @@ export function MaterialOccurrenceGrid({ page, onRow, onEdit }: {
       <div className="text-body-small text-on-surface-variant">{item.rowName}</div>
     </div> },
     { key: 'source', label: 'Источник', wrap: true, cell: item => <div>
-      {sourceLabel[item.source]}<div className="text-body-small text-on-surface-variant">{item.code}</div>
+      {sourceLabel[item.source]}<div className="text-body-small text-on-surface-variant">{item.justification}</div>
     </div> },
     { key: 'quantity', label: 'Количество', align: 'right', cell: item => `${formatQuantity(item.quantity)} ${item.unit ?? ''}`.trimEnd() },
     { key: 'target', label: 'Карточка номенклатуры', wrap: true, cell: item => <OccurrenceTarget target={item.target} /> },

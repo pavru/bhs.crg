@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json.Serialization;
 using BHS.CRG.Modules.Exchange;
 using BHS.CRG.Domain.Common;
@@ -59,6 +60,8 @@ public static class RevisionMaterialsEndpoints
         };
         var skip = offset ?? 0;
         if (skip < 0) throw new InvalidRequestException("Смещение страницы не может быть отрицательным.");
+        // Версия, состав группы и показанная страница должны описывать одну редакцию до или после чужой правки.
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         // Версия xmin — теневое свойство контекста и читается у отслеживаемой редакции.
         var revision = await db.EstimateRevisions.FirstOrDefaultAsync(r => r.Id == id, ct)
             ?? throw new NotFoundException("Редакция не найдена — возможно, её удалили.");
@@ -66,6 +69,17 @@ public static class RevisionMaterialsEndpoints
         var filtered = members.Where(m => kind is null || m.Kind == kind).ToList();
         var take = EstimateRowsEndpoints.PageSize(limit ?? 50);
         var pageIds = filtered.Skip(skip).Take(take).Select(m => m.Id).ToArray();
+
+        var items = await (from m in db.EstimateRowMaterials.AsNoTracking()
+                           join r in db.EstimateRows.AsNoTracking() on m.RowId equals r.Id
+                           where r.RevisionId == id && pageIds.Contains(m.Id)
+                           orderby r.Order, m.Order, m.Id
+                           select new
+                           {
+                               Material = m, RowId = r.Id, RowOrder = r.Order, r.Name, r.Kind, r.RateCode,
+                               r.Number, r.NumberInSection, r.LsrSectionCode, r.LsrSectionName,
+                           }).ToListAsync(ct);
+        await transaction.CommitAsync(ct);
 
         var targets = members.ToLookup(m => m.NomenclatureId);
         var targetIds = targets.Select(g => g.Key).OfType<Guid>().ToArray();
@@ -76,21 +90,13 @@ public static class RevisionMaterialsEndpoints
             ?? new MaterialOccurrenceTargetDto(targetId, null, false, true);
 
         var hidden = await EstimateViews.HiddenAsync(user, ct);
-        var items = await (from m in db.EstimateRowMaterials.AsNoTracking()
-                           join r in db.EstimateRows.AsNoTracking() on m.RowId equals r.Id
-                           where r.RevisionId == id && pageIds.Contains(m.Id)
-                           orderby r.Order, m.Order, m.Id
-                           select new
-                           {
-                               Material = m, RowId = r.Id, RowOrder = r.Order, r.Name, r.Kind,
-                               r.Number, r.NumberInSection, r.LsrSectionCode, r.LsrSectionName,
-                           }).ToListAsync(ct);
         return Results.Ok(new MaterialOccurrencesDto(
             [.. items.Select(x => new MaterialOccurrenceDto(
                 x.Material.Id, x.RowId, x.RowOrder, x.Name, x.Number ?? x.NumberInSection,
                 x.LsrSectionCode is null && x.LsrSectionName is null ? null : new LsrSectionDto(x.LsrSectionCode, x.LsrSectionName),
                 x.Kind == EstimateRowKind.Material ? "standalone" : "embedded",
-                x.Material.SourceName, x.Material.SourceCode, x.Material.SourceUnit, x.Material.Quantity,
+                x.Material.SourceName, x.Material.SourceCode, Justification(x.Kind, x.RateCode, x.Material.SourceCode),
+                x.Material.SourceUnit, x.Material.Quantity,
                 x.Material.NomenclatureId is { } targetId ? Target(targetId) : null,
                 hidden is null ? new MaterialCostDto(x.Material.UnitPrice, x.Material.Amount,
                     x.Material.UnitPriceBasis, x.Material.AmountBasis) : null))],
@@ -142,7 +148,9 @@ public static class RevisionMaterialsEndpoints
     }
 
     /// <summary>Материал файла и его ресурсы в строках редакции — в порядке первого появления.</summary>
-    private sealed record Group(string Key, bool CanRemember, int Rows, int Standalone, IReadOnlyList<EstimateRowMaterial> Materials);
+    private sealed record Group(
+        string Key, bool CanRemember, int Rows, int Standalone,
+        IReadOnlyList<string> Justifications, IReadOnlyList<EstimateRowMaterial> Materials);
 
     /// <param name="materials">Материалы — все или уже отобранные; отслеживание задаёт вызывающий у обоих источников.</param>
     private static async Task<List<Group>> GroupsAsync(
@@ -152,24 +160,29 @@ public static class RevisionMaterialsEndpoints
                          join r in rows on m.RowId equals r.Id
                          where r.RevisionId == revisionId
                          orderby r.Order, m.Order
-                         select new { Material = m, r.Id, r.Kind })
+                         select new { Material = m, r.Id, r.Kind, r.RateCode })
             .ToListAsync(ct);
         return
         [
             .. all.Select(x =>
                 {
                     var pair = EstimateMaterialIdentity.Of(x.Material.SourceName, x.Material.SourceUnit);
-                    return new { x.Material, x.Id, x.Kind, Key = KeyOf(pair, x.Material.Id), CanRemember = pair.IsComplete };
+                    return new { x.Material, x.Id, x.Kind, x.RateCode, Key = KeyOf(pair, x.Material.Id), CanRemember = pair.IsComplete };
                 })
                 .GroupBy(x => (x.Key, x.CanRemember))
                 .Select(g => new Group(g.Key.Key, g.Key.CanRemember, g.Select(x => x.Id).Distinct().Count(),
                     g.Count(x => x.Kind == EstimateRowKind.Material),
+                    [.. g.Select(x => Justification(x.Kind, x.RateCode, x.Material.SourceCode)).OfType<string>().Distinct()],
                     [.. g.Select(x => x.Material)])),
         ];
     }
 
     private const string PairPrefix = "v2.";
     private const string OccurrencePrefix = "v2.resource.";
+
+    // У позиции по КА обоснование может быть номером документа. Его хранят в строке, отдельно от кода материала.
+    private static string? Justification(EstimateRowKind kind, string? rowCode, string? resourceCode) =>
+        kind == EstimateRowKind.Material && !string.IsNullOrWhiteSpace(rowCode) ? rowCode : resourceCode;
 
     private static string KeyOf(EstimateMaterialIdentity identity, Guid resourceId) =>
         identity.IsComplete ? PairPrefix + identity.Hash : OccurrencePrefix + resourceId.ToString("N");
@@ -207,7 +220,7 @@ public static class RevisionMaterialsEndpoints
         return new MaterialGroupDto(
             g.Key, first.SourceName, codes is [var onlyCode] ? onlyCode : null, first.SourceUnit, g.Rows,
             g.Materials.Sum(m => m.Quantity), positions is [{ } only] ? only : null, marks,
-            codes, representative.Id, g.CanRemember,
+            codes, g.Justifications, representative.Id, g.CanRemember,
             g.Materials.Where(m => m.Unmatched).Select(m => m.RowId).Distinct().Count(),
             g.Standalone, g.Materials.Count - g.Standalone, unmatched,
             cost
@@ -233,7 +246,7 @@ public sealed record MaterialGroupMatchRequest(string? Key, Guid? NomenclatureId
 public sealed record MaterialGroupDto(
     string Key, string SourceName, string? SourceCode, string? SourceUnit, int Rows, decimal Quantity,
     Guid? NomenclatureId, IReadOnlyList<PlanMark> Marks,
-    IReadOnlyList<string> SourceCodes, Guid ResourceId, bool CanRemember, int UnmatchedRows,
+    IReadOnlyList<string> SourceCodes, IReadOnlyList<string> Justifications, Guid ResourceId, bool CanRemember, int UnmatchedRows,
     int StandaloneOccurrences, int EmbeddedOccurrences, int UnmatchedOccurrences,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MaterialCostDto? Cost);
 
@@ -247,7 +260,7 @@ public sealed record MaterialOccurrenceTargetCountDto(MaterialOccurrenceTargetDt
 
 public sealed record MaterialOccurrenceDto(
     Guid Id, Guid RowId, int RowOrder, string RowName, string? RowNumber, LsrSectionDto? Section, string Source,
-    string Name, string? Code, string? Unit, decimal Quantity, MaterialOccurrenceTargetDto? Target,
+    string Name, string? Code, string? Justification, string? Unit, decimal Quantity, MaterialOccurrenceTargetDto? Target,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MaterialCostDto? Cost);
 
 /// <param name="Targets">Все текущие цели группы и их охват, включая вхождения без цели и за пределами страницы.</param>
