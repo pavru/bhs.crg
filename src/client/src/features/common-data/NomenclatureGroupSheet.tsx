@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import {
   matchesNomenclaturePath, nomenclaturePath, NO_NOMENCLATURE_GROUP, useArchiveNomenclatureGroup,
   useNomenclatureGroups, useSaveNomenclatureGroup, type NomenclatureGroup,
@@ -7,10 +7,12 @@ import { Button, IconButton } from '@/shared/ui/Button';
 import { Close, Edit, FilterAlt, Folder, FolderOpen, KeyboardArrowDown, ChevronRight } from '@/shared/ui/icons';
 import { Icon } from '@/shared/ui/Icon';
 import { ListItem } from '@/shared/ui/ListItem';
+import { Modal, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { SearchInput } from '@/shared/ui/SearchInput';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { SideSheet } from '@/shared/ui/SideSheet';
 import { TextField } from '@/shared/ui/TextField';
+import { focusFromLayer } from '@/shared/ui/layerFocus';
 import { apiError } from '@/shared/utils/apiError';
 
 export function NomenclatureGroupSheet({ branch, onPick, canEdit }: {
@@ -20,6 +22,7 @@ export function NomenclatureGroupSheet({ branch, onPick, canEdit }: {
   const [edit, setEdit] = useState<NomenclatureGroup | null>();
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const manageButton = useRef<HTMLButtonElement>(null);
   const groups = useNomenclatureGroups();
   const tree = groups.data ?? [];
   const selected = tree.find(group => group.id === branch);
@@ -33,6 +36,13 @@ export function NomenclatureGroupSheet({ branch, onPick, canEdit }: {
   function open(next: 'filter' | 'manage') {
     setSearch('');
     setMode(next);
+  }
+
+  function close() {
+    setMode(undefined);
+    if (mode === 'manage') requestAnimationFrame(() => {
+      if (manageButton.current) focusFromLayer(manageButton.current);
+    });
   }
 
   const render = (group: NomenclatureGroup, depth: number) => {
@@ -67,35 +77,36 @@ export function NomenclatureGroupSheet({ branch, onPick, canEdit }: {
         : archivedBranch ? 'Недоступна' : 'Все позиции'}
     </Button>
     {archivedBranch && <IconButton icon={Close} label="Сбросить недоступную ветку" onClick={() => choose('')} />}
-    {canEdit && <Button variant="tonal" aria-expanded={mode === 'manage'} onClick={() => open('manage')}>Управление группами</Button>}
-    <SideSheet variant="modal" open={!!mode} onClose={() => { setEdit(undefined); setMode(undefined); }}
+    {canEdit && <Button ref={manageButton} variant="tonal" aria-expanded={mode === 'manage' && edit === undefined}
+      onClick={() => open('manage')}>Управление группами</Button>}
+    <SideSheet variant="modal" open={!!mode && edit === undefined} onClose={close}
       title={mode === 'manage' ? 'Управление группами' : 'Фильтр по ветке'}>
-      {edit !== undefined ? <GroupEditor key={edit?.version ?? 'new'} group={edit} tree={tree} initialParent={selected?.id ?? ''}
-        onClose={() => setEdit(undefined)} onArchive={id => { if (id === branch) onPick(''); }}
-        onReload={async id => {
-          const fresh = await groups.refetch();
-          if (fresh.isSuccess) setEdit(fresh.data.find(item => item.id === id));
-        }} /> :
-        <div className="space-y-3">
-          <SearchInput value={search} onChange={setSearch} ariaLabel="Поиск групп в дереве" placeholder="Название или полный путь" />
-          {mode === 'manage' && <Button variant="tonal" onClick={() => setEdit(null)}>Новая группа</Button>}
-          <nav aria-label="Дерево локальных групп">
-            {mode === 'filter' && <>
-              <ListItem headline="Все позиции" selected={!branch} onClick={() => choose('')} />
-              <ListItem headline="Без группы" selected={branch === NO_NOMENCLATURE_GROUP} onClick={() => choose(NO_NOMENCLATURE_GROUP)} />
-            </>}
-            {groups.isPending && <p role="status">Загрузка групп…</p>}
-            {groups.isError && <div className="space-y-2">
-              <p role="alert" className="text-error">{apiError(groups.error, 'Группы не загрузились')}</p>
-              <Button variant="outlined" loading={groups.isFetching} onClick={() => void groups.refetch()}>Повторить чтение</Button>
-            </div>}
-            {groups.isSuccess && (roots.length > 0 ? <ul>{roots.map(group => render(group, 0))}</ul>
-              : <p className="p-3 text-body-medium text-on-surface-variant">
-                {search.trim() ? 'Группы по запросу не найдены.' : 'Локальных групп пока нет.'}
-              </p>)}
-          </nav>
-        </div>}
+      <div className="space-y-3">
+        <SearchInput value={search} onChange={setSearch} ariaLabel="Поиск групп в дереве" placeholder="Название или полный путь" />
+        {mode === 'manage' && <Button variant="tonal" onClick={() => setEdit(null)}>Новая группа</Button>}
+        <nav aria-label="Дерево локальных групп">
+          {mode === 'filter' && <>
+            <ListItem headline="Все позиции" selected={!branch} onClick={() => choose('')} />
+            <ListItem headline="Без группы" selected={branch === NO_NOMENCLATURE_GROUP} onClick={() => choose(NO_NOMENCLATURE_GROUP)} />
+          </>}
+          {groups.isPending && <p role="status">Загрузка групп…</p>}
+          {groups.isError && <div className="space-y-2">
+            <p role="alert" className="text-error">{apiError(groups.error, 'Группы не загрузились')}</p>
+            <Button variant="outlined" loading={groups.isFetching} onClick={() => void groups.refetch()}>Повторить чтение</Button>
+          </div>}
+          {groups.isSuccess && (roots.length > 0 ? <ul>{roots.map(group => render(group, 0))}</ul>
+            : <p className="p-3 text-body-medium text-on-surface-variant">
+              {search.trim() ? 'Группы по запросу не найдены.' : 'Локальных групп пока нет.'}
+            </p>)}
+        </nav>
+      </div>
     </SideSheet>
+    {edit !== undefined && <GroupEditor key={edit?.version ?? 'new'} group={edit} tree={tree} initialParent={selected?.id ?? ''}
+      onClose={() => setEdit(undefined)} onArchive={id => { if (id === branch) onPick(''); }}
+      onReload={async id => {
+        const fresh = await groups.refetch();
+        if (fresh.isSuccess) setEdit(fresh.data.find(item => item.id === id));
+      }} />}
   </>;
 }
 
@@ -103,8 +114,11 @@ function GroupEditor({ group, tree, initialParent, onClose, onArchive, onReload 
   group: NomenclatureGroup | null; tree: NomenclatureGroup[]; initialParent: string;
   onClose: () => void; onArchive: (id: string) => void; onReload: (id: string) => Promise<void>;
 }) {
-  const [name, setName] = useState(group?.name ?? '');
-  const [parent, setParent] = useState(group ? group.parentId ?? '' : initialParent);
+  const formId = useId();
+  const originalName = group?.name ?? '';
+  const originalParent = group ? group.parentId ?? '' : initialParent;
+  const [name, setName] = useState(originalName);
+  const [parent, setParent] = useState(originalParent);
   const [confirm, setConfirm] = useState(false);
   const save = useSaveNomenclatureGroup();
   const archive = useArchiveNomenclatureGroup();
@@ -116,37 +130,38 @@ function GroupEditor({ group, tree, initialParent, onClose, onArchive, onReload 
   } } } | undefined)?.response?.data;
   const children = new Set(group ? [group.id] : []);
   for (const item of tree) if (item.parentId && children.has(item.parentId)) children.add(item.id);
-  return <form className="space-y-4" onSubmit={event => {
-    event.preventDefault();
-    if (name.trim() && !stale && !archive.isPending && !save.isPending) {
-      save.mutate({ name, parentId: parent || null, id: group?.id, version: group?.version }, { onSuccess: onClose });
-    }
-  }}>
-    <h3 className="text-title-small">{group ? 'Изменить группу' : 'Новая группа'}</h3>
-    <TextField autoFocus label="Название группы" value={name} onChange={event => setName(event.currentTarget.value)} />
-    <Select label="Родитель" emptyItem="Корневая группа" value={parent} onValueChange={setParent}>
-      {tree.filter(item => !children.has(item.id)).map(item =>
-        <SelectItem key={item.id} value={item.id}>{nomenclaturePath(item)}</SelectItem>)}
-    </Select>
-    {group && <Button danger disabled={archive.isPending || stale} onClick={() => setConfirm(true)}>Архивировать</Button>}
-    {group && confirm && <div className="space-y-2 border-y border-outline-variant py-3">
-      <p className="text-body-medium">Архивировать «{group.name}»?</p>
-      <Button danger variant="outlined" loading={archive.isPending} onClick={() => archive.mutate(group, {
-        onSuccess: () => { onArchive(group.id); onClose(); },
-        onError: () => setConfirm(false),
-      })}>Подтвердить архивирование</Button>
-      <Button onClick={() => setConfirm(false)} disabled={archive.isPending}>Отмена архива</Button>
-    </div>}
-    {(save.isError || archive.isError) && <div role="alert" className="space-y-1 text-body-medium text-error">
-      <p>{apiError(save.error ?? archive.error, 'Не удалось сохранить изменение группы')}</p>
-      {!!refusal?.children?.length && <p>Подгруппы: {refusal.children.map(x => x.name).join(', ')}</p>}
-      {!!refusal?.positions?.length && <p>Позиции: {refusal.positions.map(x =>
-        `${x.name ?? 'Без названия'}${x.archived ? ' (в архиве)' : ''}`).join(', ')}</p>}
-      {stale && group && <Button variant="outlined" onClick={() => void onReload(group.id)}>Перечитать группу</Button>}
-    </div>}
-    <div className="flex flex-wrap justify-end gap-2">
-      <Button onClick={onClose}>Отмена</Button>
-      <Button type="submit" variant="filled" disabled={!name.trim() || archive.isPending || stale} loading={save.isPending}>Сохранить группу</Button>
-    </div>
-  </form>;
+  const busy = save.isPending || archive.isPending;
+  const canSave = !!name.trim() && !stale && !busy;
+  return <Modal open title={group ? 'Изменить группу' : 'Новая группа'}
+    isDirty={name !== originalName || parent !== originalParent} busy={busy}
+    onOpenChange={open => { if (!open) onClose(); }}
+    footer={<><ModalExit /><ModalPrimary form={formId} type="submit" disabled={!canSave}
+      loading={save.isPending}>Сохранить группу</ModalPrimary></>}>
+    <form id={formId} className="space-y-4" onSubmit={event => {
+      event.preventDefault();
+      if (canSave) save.mutate({ name, parentId: parent || null, id: group?.id, version: group?.version }, { onSuccess: onClose });
+    }}>
+      <TextField autoFocus label="Название группы" value={name} onChange={event => setName(event.currentTarget.value)} />
+      <Select label="Родитель" emptyItem="Корневая группа" value={parent} onValueChange={setParent}>
+        {tree.filter(item => !children.has(item.id)).map(item =>
+          <SelectItem key={item.id} value={item.id}>{nomenclaturePath(item)}</SelectItem>)}
+      </Select>
+      {group && <Button danger disabled={busy || stale} onClick={() => setConfirm(true)}>Архивировать</Button>}
+      {group && confirm && <div className="space-y-2 border-y border-outline-variant py-3">
+        <p className="text-body-medium">Архивировать «{group.name}»?</p>
+        <Button danger variant="outlined" disabled={save.isPending} loading={archive.isPending} onClick={() => archive.mutate(group, {
+          onSuccess: () => { onArchive(group.id); onClose(); },
+          onError: () => setConfirm(false),
+        })}>Подтвердить архивирование</Button>
+        <Button onClick={() => setConfirm(false)} disabled={archive.isPending}>Отмена архива</Button>
+      </div>}
+      {(save.isError || archive.isError) && <div role="alert" className="space-y-1 text-body-medium text-error">
+        <p>{apiError(save.error ?? archive.error, 'Не удалось сохранить изменение группы')}</p>
+        {!!refusal?.children?.length && <p>Подгруппы: {refusal.children.map(x => x.name).join(', ')}</p>}
+        {!!refusal?.positions?.length && <p>Позиции: {refusal.positions.map(x =>
+          `${x.name ?? 'Без названия'}${x.archived ? ' (в архиве)' : ''}`).join(', ')}</p>}
+        {stale && group && <Button variant="outlined" onClick={() => void onReload(group.id)}>Перечитать группу</Button>}
+      </div>}
+    </form>
+  </Modal>;
 }

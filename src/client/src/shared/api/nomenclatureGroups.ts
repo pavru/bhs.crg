@@ -1,10 +1,16 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 
 export const NOMENCLATURE_DIRECTORY = '__nomenclature__';
 export const NO_NOMENCLATURE_GROUP = '__ungrouped__';
 const base = '/nomenclature';
 const key = ['nomenclature-groups'] as const;
+const branchKey = [...key, 'branch'] as const;
+
+/** У новой позиции ещё нет назначений, поэтому меняется только отбор «Без группы». */
+export function invalidateUngroupedNomenclature(cache: QueryClient) {
+  return cache.invalidateQueries({ queryKey: [...branchKey, NO_NOMENCLATURE_GROUP] });
+}
 
 export interface NomenclatureGroup {
   id: string;
@@ -47,7 +53,7 @@ export function useNomenclatureGroups(enabled = true) {
 
 export function useNomenclatureBranch(branch: string) {
   return useQuery({
-    queryKey: [...key, 'branch', branch], enabled: !!branch,
+    queryKey: [...branchKey, branch], enabled: !!branch,
     queryFn: ({ signal }) => apiClient.get<string[]>(`${base}/groups/memberships`, {
       params: branch === NO_NOMENCLATURE_GROUP ? { ungrouped: true, purpose: 'display' } : { groupId: branch, purpose: 'display' },
       signal,
@@ -91,7 +97,7 @@ export function useSaveNomenclatureAssignments(id: string) {
         .then(result => result.data),
     onSuccess: async result => {
       cache.setQueryData([...key, 'assignments', id], result);
-      await cache.invalidateQueries({ queryKey: [...key, 'branch'] });
+      await cache.invalidateQueries({ queryKey: branchKey });
     },
   });
 }

@@ -1,20 +1,23 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { apiClient } from '@/shared/api/client';
+import { useCreateCommonDataEntry } from '@/shared/api/commonData';
+import { NO_NOMENCLATURE_GROUP, useNomenclatureBranch } from '@/shared/api/nomenclatureGroups';
+import type { CommonDataEntry, DocumentType } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
 import { NomenclatureGroupSheet } from './NomenclatureGroupSheet';
 import { NomenclatureMemberships } from './NomenclatureMemberships';
 import { CatalogResource } from '../document-sets/catalog/CatalogResource';
 
-vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn() } }));
-const permission = vi.hoisted(() => ({ readOnly: false }));
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
+const permission = vi.hoisted(() => ({ allowed: undefined as string[] | undefined }));
 vi.mock('@/shared/api/access', async importOriginal => ({
   ...await importOriginal<typeof import('@/shared/api/access')>(),
-  useCan: () => ({ permission: (right: string) => !permission.readOnly || right === 'core.catalog.read' }),
+  useCan: () => ({ permission: (right: string) => permission.allowed?.includes(right) ?? true }),
 }));
 
 const groups = [
@@ -26,7 +29,7 @@ const groups = [
 let current = { positionId: 'card', groupIds: ['fast', 'low'], version: '5', ineligibility: 'outside-family' };
 
 beforeEach(() => {
-  permission.readOnly = false;
+  permission.allowed = undefined;
   current = { positionId: 'card', groupIds: ['fast', 'low'], version: '5', ineligibility: 'outside-family' };
   vi.mocked(apiClient.get).mockImplementation(async path => {
     if (path === '/nomenclature/groups') return { data: groups };
@@ -36,8 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-function mount(node: ReactNode, path = '/') {
-  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function mount(node: ReactNode, path = '/', cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={[path]}>
     <SnackbarProvider>{node}</SnackbarProvider>
   </MemoryRouter></QueryClientProvider>);
@@ -87,10 +89,11 @@ it('после конфликта перечитывает набор и ждё�
   expect(apiClient.put).toHaveBeenCalledTimes(1);
 });
 
-it('показывает системную номенклатуру и карточку читателю без схем типов', async () => {
-  permission.readOnly = true;
-  const card = { id: 'card', compositeTypeId: 'type', displayName: 'Скоба монтажная',
-    data: {}, aliases: [], scope: 'System', scopeId: null, archived: false, version: '1' };
+const systemCard: CommonDataEntry = { id: 'card', compositeTypeId: 'type', displayName: 'Скоба монтажная',
+  data: { Маркировка: 'М16' }, aliases: ['Скоба'], scope: 'System', scopeId: null,
+  archived: false, version: '1', createdAt: '', updatedAt: '' };
+
+function mockCatalog(card: CommonDataEntry) {
   vi.mocked(apiClient.get).mockImplementation(async path => {
     if (path === '/nomenclature/groups/context') {
       return { data: { status: 'ready', rootTypeId: 'type', types: [{ id: 'type', name: 'Материал' }] } };
@@ -101,12 +104,69 @@ it('показывает системную номенклатуру и карт
     if (path === '/nomenclature/groups') return { data: groups };
     return { data: [] };
   });
+}
+
+it('показывает системную номенклатуру и кнопку выхода читателю без схем типов', async () => {
+  permission.allowed = ['core.catalog.read'];
+  mockCatalog(systemCard);
   mount(<CatalogResource scope="System" scopeId={null} allDocTypes={[]} />, '/common-data?type=__nomenclature__');
   fireEvent.click(await screen.findByText('Скоба монтажная'));
   const dialog = await screen.findByRole('dialog', { name: 'Карточка записи' });
   expect(await within(dialog).findByText('Электромонтаж / Крепёж')).toBeTruthy();
   expect(within(dialog).queryByRole('button', { name: 'Изменить группы' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Управление группами' })).toBeNull();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Карточка записи' })).toBeNull());
+});
+
+it('сохраняет разрешённую правку имени системной записи без схемы и передаёт прежние данные', async () => {
+  permission.allowed = ['core.catalog.read', 'core.catalog.edit'];
+  mockCatalog(systemCard);
+  vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { ...systemCard, version: '2' } });
+  mount(<CatalogResource scope="System" scopeId={null} allDocTypes={[]} />, '/common-data?type=__nomenclature__');
+  fireEvent.click(await screen.findByText('Скоба монтажная'));
+  const dialog = await screen.findByRole('dialog', { name: 'Редактировать запись' });
+  fireEvent.change(await within(dialog).findByLabelText('Наименование'), { target: { value: 'Скоба М16' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: /^Сохранить$/ }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/common-data/card',
+    { displayName: 'Скоба М16', aliases: ['Скоба'], data: JSON.stringify(systemCard.data) },
+    { headers: { 'If-Match': '1' } }));
+});
+
+it('оставляет корневой тип в навигации стройки при сохранённом контексте системного каталога', async () => {
+  const type: DocumentType = { id: 'type', name: 'Материал', code: 'Материал', kind: 'Composite', isAbstract: false,
+    allowsProxy: false, parentId: null, module: 'core', storage: 'SharedObject', editLevel: 'Open',
+    visibility: 'Shared', readChannels: [], schema: {}, pluginBindings: {}, group: null, createdAt: '', updatedAt: '' };
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  cache.setQueryData(['nomenclature-groups', 'context'], {
+    status: 'ready', rootTypeId: type.id, types: [{ id: type.id, name: type.name }],
+  });
+  mockCatalog({ ...systemCard, scope: 'Construction', scopeId: 'site' });
+  mount(<CatalogResource scope="Construction" scopeId="site" allDocTypes={[type]} />, '/', cache);
+  const typesRail = screen.getByRole('complementary');
+  fireEvent.click(await within(typesRail).findByText('Материал'));
+  expect(await screen.findByRole('button', { name: /Скоба монтажная/ })).toBeTruthy();
+  expect(apiClient.get).not.toHaveBeenCalledWith('/nomenclature/groups/context', expect.anything());
+});
+
+it('перечитывает активный отбор «Без группы» после создания системной позиции', async () => {
+  let ids = ['previous'];
+  vi.mocked(apiClient.get).mockImplementation(async () => ({ data: ids }));
+  vi.mocked(apiClient.post).mockImplementationOnce(async () => {
+    ids = [...ids, systemCard.id];
+    return { data: systemCard };
+  });
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  const { result } = renderHook(() => ({
+    ungrouped: useNomenclatureBranch(NO_NOMENCLATURE_GROUP),
+    create: useCreateCommonDataEntry(),
+  }), { wrapper: ({ children }) => <QueryClientProvider client={cache}>{children}</QueryClientProvider> });
+  await waitFor(() => expect(result.current.ungrouped.data).toEqual(new Set(['previous'])));
+  await act(async () => {
+    await result.current.create.mutateAsync({ displayName: systemCard.displayName, compositeTypeId: 'type',
+      data: '{}', scope: 'System' });
+  });
+  await waitFor(() => expect(result.current.ungrouped.data).toEqual(new Set(['previous', 'card'])));
 });
 
 it('после конфликта группы перечитывает версию до повторного сохранения', async () => {
@@ -120,13 +180,14 @@ it('после конфликта группы перечитывает верс
   fireEvent.click(screen.getByRole('button', { name: 'Управление группами' }));
   const sheet = await screen.findByRole('dialog', { name: 'Управление группами' });
   fireEvent.click(await within(sheet).findByRole('button', { name: 'Изменить Электромонтаж' }));
-  fireEvent.change(within(sheet).getByLabelText('Название группы'), { target: { value: 'Старая правка' } });
-  fireEvent.click(within(sheet).getByRole('button', { name: 'Сохранить группу' }));
+  const editor = await screen.findByRole('dialog', { name: 'Изменить группу' });
+  fireEvent.change(within(editor).getByLabelText('Название группы'), { target: { value: 'Старая правка' } });
+  fireEvent.click(within(editor).getByRole('button', { name: 'Сохранить группу' }));
   version = '7';
-  fireEvent.click(await within(sheet).findByRole('button', { name: 'Перечитать группу' }));
-  const name = await within(sheet).findByDisplayValue('Монтаж и кабели');
+  fireEvent.click(await within(editor).findByRole('button', { name: 'Перечитать группу' }));
+  const name = await screen.findByDisplayValue('Монтаж и кабели');
   fireEvent.change(name, { target: { value: 'Новая правка' } });
-  fireEvent.click(within(sheet).getByRole('button', { name: 'Сохранить группу' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить группу' }));
   await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/nomenclature/groups/outside',
     { name: 'Новая правка', parentId: null }, { headers: { 'If-Match': '7' } }));
 });

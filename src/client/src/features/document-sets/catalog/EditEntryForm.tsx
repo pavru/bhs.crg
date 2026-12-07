@@ -35,13 +35,6 @@ export function EditEntryForm({ id, onClose, employee, archiveBusy, onUnarchive,
   const systemGroups = rest.scope === 'System' && !readBase;
   const archived = entry.archived && <ArchivedBanner employee={employee} busy={archiveBusy}
     onReturn={onUnarchive && (() => onUnarchive(entry))} />;
-  if (systemGroups && !rest.allDocTypes.some(type => type.id === entry.compositeTypeId)) {
-    return <>
-      <h2 className="px-6 pt-4 text-title-medium">{entry.displayName}</h2>
-      {archived}
-      <NomenclatureMemberships id={entry.id} name={entry.displayName} />
-    </>;
-  }
   // Архивную запись править можно; плашка объясняет состояние и даёт вернуть (issue #1185).
   return (
     <>

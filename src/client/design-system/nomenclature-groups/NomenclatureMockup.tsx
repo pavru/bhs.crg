@@ -8,6 +8,7 @@ import { SearchInput } from '@/shared/ui/SearchInput';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { SideSheet } from '@/shared/ui/SideSheet';
 import { ArrowBack, FilterAlt, Folder, FolderCopy, Package2 } from '@/shared/ui/icons';
+import { focusFromLayer } from '@/shared/ui/layerFocus';
 import { newLocalId } from '@/shared/utils/localId';
 import { AssignmentPicker } from './AssignmentPicker';
 import { GroupEditor, GroupTree } from './GroupTree';
@@ -95,7 +96,9 @@ function Workspace({ variant, scenario }: { variant: Variant; scenario: Scenario
   function closePanel() {
     setPanel(undefined);
     setEditing(undefined);
-    if (dedicatedManager || treeStep) requestAnimationFrame(() => manageButton.current?.focus());
+    if (dedicatedManager || treeStep || (variant === 'a' && panel === 'manage')) {
+      requestAnimationFrame(() => { if (manageButton.current) focusFromLayer(manageButton.current); });
+    }
   }
 
   function closePicker() {
@@ -153,14 +156,14 @@ function Workspace({ variant, scenario }: { variant: Variant; scenario: Scenario
             {groups.map(group => <SelectItem key={group.id} value={group.id}>{path(group.id)}</SelectItem>)}
           </Select>
         </div> : variant === 'a' || !wide ?
-          <Button ref={manageButton} variant="outlined" icon={<Icon icon={FilterAlt} size={18} />} multiline
+          <Button ref={variant === 'b' ? manageButton : undefined} variant="outlined" icon={<Icon icon={FilterAlt} size={18} />} multiline
             onClick={() => {
               setPanel('filter');
               if (variant === 'b') requestAnimationFrame(() => stepHeading.current?.focus());
             }}>Ветка: {branchName}</Button> :
           <span className="break-words text-body-medium text-on-surface-variant">Ветка: {branchName}</span>}
       </div>
-      {variant !== 'b' && !readonly && <Button ref={variant === 'c' ? manageButton : undefined} variant="tonal"
+      {variant !== 'b' && !readonly && <Button ref={manageButton} variant="tonal"
         icon={<Icon icon={FolderCopy} size={18} />}
         onClick={() => {
           setPanel('manage');
@@ -229,15 +232,12 @@ function Workspace({ variant, scenario }: { variant: Variant; scenario: Scenario
         </div>
       </section>}
     </div>
-    {variant === 'a' && <SideSheet variant="modal" open={!!panel} onClose={closePanel}
+    {variant === 'a' && <SideSheet variant="modal" open={!!panel && !editing} onClose={closePanel}
       title={panel === 'manage' ? 'Управление группами' : 'Фильтр по ветке'}>
-      {editing ? <div className="space-y-4">
-        <h3 className="text-title-small">{editing.id ? `Изменить группу «${editing.name}»` : 'Новая группа'}</h3>
-        {editor(editing, false)}
-      </div> : tree(panel === 'manage' ? 'manage' : 'filter', panel === 'manage')}
+      {tree(panel === 'manage' ? 'manage' : 'filter', panel === 'manage')}
     </SideSheet>}
     {row && assigning && variant !== 'b' && picker(row)}
-    {editing && variant !== 'a' && editor(editing, true)}
+    {editing && editor(editing, true)}
   </div>;
 
   function picker(position: Position) {

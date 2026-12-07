@@ -279,7 +279,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
           active={filterTypeId === NOMENCLATURE_DIRECTORY} onClick={() => setFilterTypeId(NOMENCLATURE_DIRECTORY)} />}
         {showEmptyWorkTypes && <TypeNavItem icon={Database} label={workTypeRoot.name} count={liveWorkTypeCount}
           active={filterTypeId === workTypeRoot.id} onClick={() => setFilterTypeId(workTypeRoot.id)} />}
-        {railGroups.filter(({ type }) => type.id !== nomenclature.data?.rootTypeId).map(({ type: t, items }) => (
+        {railGroups.filter(({ type }) => scope !== 'System' || type.id !== nomenclature.data?.rootTypeId).map(({ type: t, items }) => (
           <TypeNavItem key={t.id}
             icon={isDocType(t.id) ? Description : Database}
             label={t.name} count={t.id === workTypeRoot?.id ? liveWorkTypeCount : items.filter(isLive).length} doc={isDocType(t.id)}
