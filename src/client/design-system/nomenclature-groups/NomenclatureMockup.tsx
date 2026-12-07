@@ -8,6 +8,7 @@ import { SearchInput } from '@/shared/ui/SearchInput';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { SideSheet } from '@/shared/ui/SideSheet';
 import { ArrowBack, FilterAlt, Folder, FolderCopy, Package2 } from '@/shared/ui/icons';
+import { newLocalId } from '@/shared/utils/localId';
 import { AssignmentPicker } from './AssignmentPicker';
 import { GroupEditor, GroupTree } from './GroupTree';
 import { groupPath, initialGroups, initialPositions, matches, restriction, within,
@@ -78,7 +79,7 @@ function Workspace({ variant, scenario }: { variant: Variant; scenario: Scenario
   }
 
   function saveGroup(input: Group) {
-    const saved = input.id ? input : { ...input, id: crypto.randomUUID() };
+    const saved = input.id ? input : { ...input, id: newLocalId() };
     setGroups(current => input.id ? current.map(item => item.id === saved.id ? saved : item) : [...current, saved]);
     setEditing(dedicatedManager ? saved : undefined);
     setStatus(input.id ? 'Изменения группы сохранены.' : 'Группа создана.');
