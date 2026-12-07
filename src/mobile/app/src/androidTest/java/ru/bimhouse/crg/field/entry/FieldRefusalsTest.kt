@@ -6,8 +6,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.bimhouse.crg.field.join.FieldHttpFailure
+import ru.bimhouse.crg.field.join.FieldInfo
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -44,11 +47,22 @@ class FieldRefusalsTest {
                     LocalDate.parse("2026-09-17"), hours = "8", note = "Сохранённый черновик",
                 ), action)
                 val delivery = FieldDeliveryStore(db)
-                val outbox = FieldOutbox(delivery, { error("No GET is expected") }) { throw failure }
+                val compatibility = FieldCompatibilityGate(20, persist = { true })
+                compatibility.check { FieldInfo("Тест", protocolVersions = listOf(1), minimumSenderVersionCode = 20) }
+                val outbox = FieldOutbox(delivery, { error("No GET is expected") }) {
+                    compatibility.write({ true }) { throw failure }
+                }
                 val result = runCatching { outbox.deliver() }
                 val state = delivery.state(id.toString())
-                if (failure is FieldHttpFailure) assertEquals(reason, state.refusal)
-                else assertNotNull(result.exceptionOrNull())
+                if (reason == "client-outdated") {
+                    assertTrue(compatibility.status.value.awaitingProof)
+                    assertNull(state.refusal)
+                    assertEquals(reason, (result.exceptionOrNull() as FieldHttpFailure).reason)
+                } else if (failure is FieldHttpFailure) {
+                    assertEquals(reason, state.refusal)
+                } else {
+                    assertNotNull(result.exceptionOrNull())
+                }
                 assertEquals(action.id.toString(), delivery.pending().single().actionId)
                 assertEquals(action.id.toString(), state.request()?.body?.fieldText("changeId"))
                 assertEquals(draft, store.report(id))

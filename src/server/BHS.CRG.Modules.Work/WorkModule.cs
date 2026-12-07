@@ -246,6 +246,7 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         services.AddSingleton<IModuleActivityActions, DeviceActions>();
         services.AddScoped<ManagerSites>();
         services.AddScoped<DeviceSessions>();
+        services.AddSingleton(new FieldSenderCompatibility(MinimumFieldSenderVersionCode));
         services.AddScoped<DeviceReplacementEligibility>();
         services.AddScoped<DeviceReplacementOffice>();
         services.AddScoped<DeviceReplacementJournal>();
@@ -327,7 +328,8 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
 
     internal const int MinimumFieldSenderVersionCode = 1;
 
-    int IFieldReportExchange.MinimumSenderVersionCode => MinimumFieldSenderVersionCode;
+    int IFieldReportExchange.GetMinimumSenderVersionCode(IServiceProvider services) =>
+        services.GetRequiredService<FieldSenderCompatibility>().MinimumVersionCode;
 
     void IFieldReportExchange.MapReports(IEndpointRouteBuilder fieldV1)
     {

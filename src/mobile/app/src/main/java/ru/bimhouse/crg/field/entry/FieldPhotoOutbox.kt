@@ -1,7 +1,6 @@
 package ru.bimhouse.crg.field.entry
 
 import android.content.Context
-import androidx.core.content.pm.PackageInfoCompat
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -12,6 +11,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import ru.bimhouse.crg.field.join.FieldConnection
 import ru.bimhouse.crg.field.join.FieldHttpFailure
+import ru.bimhouse.crg.field.join.FieldIncompatible
 import java.io.File
 import java.io.IOException
 
@@ -90,9 +90,7 @@ class FieldPhotoWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val binding = connection.load() ?: return@withContext Result.success()
         val owner = binding.reportOwner ?: return@withContext Result.success()
         if (owner.databaseName() != inputData.getString(OWNER_KEY)) return@withContext Result.success()
-        val version = PackageInfoCompat.getLongVersionCode(
-            applicationContext.packageManager.getPackageInfo(applicationContext.packageName, 0),
-        ).toInt()
+        val version = applicationContext.installedFieldVersion()
         val server = FieldExchangeServer(connection, binding, version)
         val db = OfflineDatabase.open(applicationContext, owner)
         try {
@@ -101,7 +99,10 @@ class FieldPhotoWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 FieldPhotoOutbox(db, LocalPhotoFiles(applicationContext, owner)).deliver(server::upload)
                 Result.success()
             } catch (error: FieldHttpFailure) {
-                if (error.status == 429 || error.status >= 500) Result.retry() else Result.success()
+                if (error.status == 429 || error.status >= 500 || error.reason == "client-outdated") Result.retry()
+                else Result.success()
+            } catch (_: FieldIncompatible) {
+                if (server.needsRecoveryRetry) Result.retry() else Result.success()
             } catch (_: IOException) {
                 if (runAttemptCount < 5) Result.retry() else Result.success()
             } catch (_: IllegalArgumentException) {

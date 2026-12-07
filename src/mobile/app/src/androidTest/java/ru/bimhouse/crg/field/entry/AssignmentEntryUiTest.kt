@@ -49,13 +49,12 @@ class AssignmentEntryUiTest {
             unitId = UUID.randomUUID().toString(), name = "Прокладка кабеля из задания", unitName = "м",
             plannedVolume = JsonPrimitive(80), state = "assigned", canTransfer = true, assignmentProof = "fixture-proof")
         val site = FieldAssignmentSite(id.toString(), "Тестовая стройка MOB-41", date.toString(), zone.id, listOf(row))
-        fun write(block: suspend (OfflineDatabase) -> Unit) = runBlocking {
-            val db = OfflineDatabase.open(context, owner)
-            try { block(db) } finally { db.close() }
-        }
+        // Сохраняем соединение, пока открыта Activity, для межэкземплярных уведомлений Room.
+        val db = OfflineDatabase.open(context, owner)
+        fun write(block: suspend () -> Unit) = runBlocking { block() }
         try {
             bindings.save(binding)
-            write { db ->
+            write {
                 val store = OfflineReportStore(db)
                 for (shift in Shift.entries) store.create(UUID.randomUUID(), ReportInput(ReportPlacement(zone, id, zone), date, shift),
                     LocalAction(UUID.randomUUID(), now))
@@ -87,19 +86,19 @@ class AssignmentEntryUiTest {
                 compose.onNodeWithTag("line-next").performScrollTo().performClick()
                 compose.onNodeWithTag("line-save").performScrollTo().performClick()
                 see("65")
-                write { db ->
+                write {
                     val saved = OfflineReportStore(db).reports().single { it.report.shift == Shift.DAY }.lines.single()
                     assertEquals(row.dailyAssignmentId, saved.dailyAssignmentId)
                     assertNull(saved.sectionId)
                 }
                 compose.onNodeWithText("Мои задания").performScrollTo().performClick()
                 see("Открыть строку")
-                write { db ->
+                write {
                     db.assignmentDao().saveSnapshot(CachedAssignmentSnapshot(ASSIGNMENT_TODAY, 2,
                         fieldSyncJson.encodeToString(FieldAssignmentSnapshot(now.toString(), emptyList()))))
                 }
                 see("Заданий на эту дату нет")
-                write { db ->
+                write {
                     val state = requireNotNull(db.assignmentDao().state())
                     db.assignmentDao().saveState(state.copy(blockedDeviceId = device))
                 }
@@ -107,6 +106,7 @@ class AssignmentEntryUiTest {
             }
         } finally {
             FieldExchangeSchedule(context).stop(owner)
+            db.close()
             if (previous == null) bindings.disconnect() else bindings.save(previous)
             context.deleteDatabase(owner.databaseName())
         }

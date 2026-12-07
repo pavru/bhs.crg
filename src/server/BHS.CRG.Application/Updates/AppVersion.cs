@@ -81,10 +81,10 @@ public readonly record struct AppVersion(int Major, int Minor, int Patch) : ICom
     /// Единственное место, где он читается, — его же использует эндпоинт <c>/api/version</c>.
     /// </summary>
     public static string InformationalOfEntryAssembly()
-        => Assembly.GetEntryAssembly()
-               ?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-               ?.InformationalVersion
-           ?? "0.0.0";
+        => InformationalOf(Assembly.GetEntryAssembly());
+
+    public static string InformationalOf(Assembly? assembly)
+        => assembly?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
 
     /// <summary>Разбор InformationalVersion на «номер» и «хеш коммита» (пустой, если его нет).</summary>
     public static (string Version, string Commit) SplitInformational(string informational)

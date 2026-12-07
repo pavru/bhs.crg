@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
@@ -26,6 +27,7 @@ internal class InvitationHttp(private val allowedOrigin: FieldOrigin) {
         version: String? = null,
         versionCode: Int? = null,
         file: File? = null,
+        download: File? = null,
     ): FieldReply {
         if (endpoint.scheme != "http" || endpoint.rawFragment != null ||
             FieldOrigin.parse(endpoint.resolve("/").toString()) != allowedOrigin
@@ -53,7 +55,7 @@ internal class InvitationHttp(private val allowedOrigin: FieldOrigin) {
             if (body != null) output.write(body)
             if (file != null) file.inputStream().use { it.copyTo(output) }
             output.flush()
-            HttpResponse(BufferedInputStream(socket.getInputStream())).read(limit)
+            HttpResponse(BufferedInputStream(socket.getInputStream())).read(limit, method, download)
         }
     }
 
@@ -65,15 +67,24 @@ internal class InvitationHttp(private val allowedOrigin: FieldOrigin) {
 private class HttpResponse(private val input: BufferedInputStream) {
     private var headerBudget = 16 * 1024
 
-    fun read(limit: Int): FieldReply {
+    fun read(limit: Int, method: String, download: File?): FieldReply {
         val status = statusLine.matchEntire(line())?.groupValues?.get(1)?.toInt()
             ?: throw IOException("Некорректный статус HTTP.")
         if (status < 200) throw IOException("Неожиданный промежуточный ответ HTTP.")
         val headers = readHeaders()
         val location = headers["location"]?.singleOrNull()
-        val body = if (status in 300..399 || status == 204 || status == 205) byteArrayOf()
-            else readBody(headers, limit)
-        return FieldReply(status, location, body, headers["content-type"]?.singleOrNull())
+        val type = headers["content-type"]?.singleOrNull()
+        val body = if (method == "HEAD" || status in 300..399 || status == 204 || status == 205) {
+            byteArrayOf()
+        } else if (download != null) {
+            if (status == 200 && isApk(type)) download.outputStream().use { readBody(headers, limit, it) }
+            byteArrayOf()
+        } else {
+            val memory = ByteArrayOutputStream()
+            readBody(headers, limit, memory)
+            memory.toByteArray()
+        }
+        return FieldReply(status, location, body, type)
     }
 
     private fun readHeaders(): Map<String, List<String>> {
@@ -87,49 +98,43 @@ private class HttpResponse(private val input: BufferedInputStream) {
         }
     }
 
-    private fun readBody(headers: Map<String, List<String>>, limit: Int): ByteArray {
+    private fun readBody(headers: Map<String, List<String>>, limit: Int, out: OutputStream) {
         val transfer = headers["transfer-encoding"]
         val length = headers["content-length"]
         if (transfer != null) {
             if (length != null || !transfer.singleOrNull().equals("chunked", ignoreCase = true)) {
                 throw IOException("Неподдерживаемый способ передачи HTTP.")
             }
-            return readChunks(limit)
+            readChunks(limit, out)
+            return
         }
-        val body = ByteArrayOutputStream()
         if (length != null) {
             val count = length.singleOrNull()?.takeIf { it.matches(decimalCount) }?.toLongOrNull()
                 ?: throw IOException("Некорректный размер ответа HTTP.")
             if (count > limit) throw IOException("Ответ сервера слишком большой.")
-            copy(body, count.toInt())
+            copy(out, count.toInt())
         } else {
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                if (count > limit - body.size()) throw IOException("Ответ сервера слишком большой.")
-                body.write(buffer, 0, count)
-            }
+            input.copyLimited(out, limit)
         }
-        return body.toByteArray()
     }
 
-    private fun readChunks(limit: Int): ByteArray {
-        val body = ByteArrayOutputStream()
+    private fun readChunks(limit: Int, out: OutputStream) {
+        var remaining = limit
         while (true) {
             val size = line().substringBefore(";").takeIf { it.matches(hexCount) }?.toLongOrNull(16)
                 ?: throw IOException("Некорректный размер блока HTTP.")
             if (size == 0L) {
                 readHeaders()
-                return body.toByteArray()
+                return
             }
-            if (size > limit - body.size()) throw IOException("Ответ сервера слишком большой.")
-            copy(body, size.toInt())
+            if (size > remaining) throw IOException("Ответ сервера слишком большой.")
+            copy(out, size.toInt())
+            remaining -= size.toInt()
             if (input.read() != '\r'.code || input.read() != '\n'.code) throw IOException("Некорректный блок HTTP.")
         }
     }
 
-    private fun copy(destination: ByteArrayOutputStream, size: Int) {
+    private fun copy(destination: OutputStream, size: Int) {
         val buffer = ByteArray(minOf(8192, size))
         var remaining = size
         while (remaining > 0) {

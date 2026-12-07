@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using System.Text.RegularExpressions;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Branding;
@@ -160,6 +161,25 @@ public class FieldContractTests(WorkOnlyHost host)
     }
 
     [Fact]
+    public async Task Public_info_advertises_the_android_code_without_exposing_build_metadata()
+    {
+        using var client = host.CreateClient();
+        using var response = await FirstFieldClient.SendAsync(client, "info");
+        response.EnsureSuccessStatusCode();
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var info = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var versionPayload = await client.GetFromJsonAsync<JsonElement>("/api/version");
+        var productVersion = XDocument.Load(RepoPaths.File("src", "server", "Directory.Build.props"))
+            .Descendants("Version").Single().Value;
+        Assert.Equal(productVersion, versionPayload.GetProperty("version").GetString());
+        var parts = productVersion.Split('.').Select(int.Parse).ToArray();
+        Assert.Equal(parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2],
+            info.GetProperty("androidReleaseVersionCode").GetInt32());
+        foreach (var attribute in new[] { "version", "commit", "buildDate", "applicationId", "sha256", "apkPath" })
+            Assert.False(info.TryGetProperty(attribute, out _), attribute);
+    }
+
+    [Fact]
     public async Task Logo_resource_serves_the_configured_file_under_the_field_prefix()
     {
         using var client = host.CreateClient();
@@ -253,6 +273,7 @@ public class FieldContractWorkOffTests(PlanOnlyHost host)
             using var response = await FirstFieldClient.SendAsync(client, operation);
             var actual = await FirstFieldClient.ReadAsync(response, FirstFieldClient.WorkDisabled);
             Assert.False(string.IsNullOrWhiteSpace(actual.GetProperty("error").GetString()));
+            Assert.False(actual.TryGetProperty("androidReleaseVersionCode", out _));
         }
 
         foreach (var path in new[] { "/api/work/assignments", $"/api/work/devices/employees/{Guid.NewGuid():D}/desk" })

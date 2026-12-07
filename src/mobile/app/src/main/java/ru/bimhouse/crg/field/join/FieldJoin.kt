@@ -19,6 +19,7 @@ internal data class FieldInfo(
     val logoUrl: String? = null,
     val protocolVersions: List<Int>,
     val minimumSenderVersionCode: Int,
+    val androidReleaseVersionCode: Int? = null,
     val instanceId: String? = null,
     val officeNetworkOnly: Boolean = false,
     val dailyAssignmentEntry: Boolean = false,
@@ -57,7 +58,18 @@ internal class PendingJoin private constructor(
     private val invitationCode: String,
     private val client: FieldClient,
 ) {
+    suspend fun freshInfo(): FieldInfo = withContext(Dispatchers.IO) {
+        val verified = fieldJson.decodeFromString<FieldInfo>(client.info(server.origin).decodeToString())
+        if (instanceUuid(verified.instanceId) != instanceUuid(server.info.instanceId)) {
+            throw FieldTransportRejected("Сервер подключения не совпал с проверенным экземпляром.")
+        }
+        verified
+    }
+
     suspend fun accept(): FieldCredentials = withContext(Dispatchers.IO) {
+        if (freshInfo().compatibility(Int.MAX_VALUE) == ExchangeCompatibility.NO_COMMON_PROTOCOL) {
+            throw FieldIncompatible(ExchangeCompatibility.NO_COMMON_PROTOCOL)
+        }
         val body = fieldJson.encodeToString(JoinRequest(invitationCode)).encodeToByteArray()
         val credentials = decodeCredentials(client.post(server.origin, JOIN_PATH, body))
         if (credentials.instance == null || credentials.instance != instanceUuid(server.info.instanceId)) {
@@ -74,6 +86,7 @@ internal class PendingJoin private constructor(
                 Transport.SYSTEM
             } else invitation.transport
             val info = fieldJson.decodeFromString<FieldInfo>(response.decodeToString())
+            info.compatibility(Int.MAX_VALUE)
             if (info.organizationName.isBlank()) throw IOException("Сервер не передал название компании.")
             if (instanceUuid(info.instanceId) == null) {
                 throw FieldTransportRejected("Сервер не подтвердил идентификатор экземпляра. Обновите сервер для подключения.")

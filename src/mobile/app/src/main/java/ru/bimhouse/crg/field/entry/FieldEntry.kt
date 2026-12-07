@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import ru.bimhouse.crg.field.join.FieldBinding
 import ru.bimhouse.crg.field.join.FieldProfile
@@ -58,7 +60,9 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, binding: FieldBinding?) {
+internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, binding: FieldBinding?,
+    update: FieldUpdateUi = FieldUpdateUi(), compatibility: FieldCompatibilityStatus? = null,
+    download: () -> Unit = {}, retryUpdate: () -> Unit = {}) {
     val configuration = LocalConfiguration.current
     val split = configuration.smallestScreenWidthDp >= 600 ||
         configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -117,7 +121,8 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                 profile == null -> Text(model.message ?: "Подключите устройство", Modifier.padding(20.dp))
                 model.page == EntryPage.ASSIGNMENTS -> if (model.assignmentsVisible) AssignmentEntry(model, profile, online)
                     else Text("Доступ к заданиям закрыт.", Modifier.padding(20.dp))
-                model.page == EntryPage.CONNECTION -> FieldConnectionPage(model, profile, online, binding != null)
+                model.page == EntryPage.CONNECTION ->
+                    FieldConnectionPage(model, profile, online, binding != null, update, compatibility, download, retryUpdate)
                 model.page == EntryPage.PROFILE -> Column(
                     Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -135,14 +140,19 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                 }
                 model.assignments.fromAssignment && model.showReport -> model.current?.let { ReportPanel(it, model, profile, split = false) }
                 split -> Row(Modifier.fillMaxSize()) {
-                    ReportList(model, profile, Modifier.weight(0.36f))
+                    ReportList(model, profile, Modifier.weight(0.36f)) {
+                        if (!model.showReport && model.editor == null)
+                            FieldUpdateCard(update, compatibility, online, download = download, retry = retryUpdate)
+                    }
                     Box(Modifier.weight(0.64f).testTag("report-panel")) {
                         model.current?.let { ReportPanel(it, model, profile, split = true) }
                             ?: Text("Откройте отчёт", Modifier.padding(20.dp))
                     }
                 }
                 model.showReport -> model.current?.let { ReportPanel(it, model, profile, split = false) }
-                else -> ReportList(model, profile, Modifier.fillMaxSize())
+                else -> ReportList(model, profile, Modifier.fillMaxSize()) {
+                    FieldUpdateCard(update, compatibility, online, download = download, retry = retryUpdate)
+                }
             }
         }
     }
@@ -156,7 +166,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
 }
 
 @Composable
-private fun ReportList(model: EntryModel, profile: FieldSession, modifier: Modifier) {
+private fun ReportList(model: EntryModel, profile: FieldSession, modifier: Modifier, compatibility: @Composable () -> Unit) {
     var now by rememberSaveable { mutableStateOf(Instant.now().epochSecond) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -170,6 +180,7 @@ private fun ReportList(model: EntryModel, profile: FieldSession, modifier: Modif
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         EntryHeading("Мои отчёты")
+        compatibility()
         model.night(Instant.ofEpochSecond(now))?.let { local ->
             OutlinedButton(onClick = model::openNight, modifier = Modifier.fillMaxWidth().testTag("continue-night")) {
                 Text("Ночная смена ${shortDate(local.report.date)}")
@@ -213,6 +224,9 @@ private fun CreateReport(model: EntryModel, profile: FieldSession) {
     var name by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { if (!model.saving) model.startReport(false) },
+        // Диалог учитывает клавиатуру при расчёте высоты, в том числе в альбомной ориентации.
+        modifier = Modifier.safeDrawingPadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text("Новый отчёт") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -25,6 +25,7 @@ using BHS.CRG.Api.Endpoints.Schema;
 using BHS.CRG.Api.Endpoints.Notifications;
 using BHS.CRG.Api.Endpoints.Jobs;
 using BHS.CRG.Api.Endpoints.Onec;
+using BHS.CRG.Application.Updates;
 
 namespace BHS.CRG.Api.Configuration;
 
@@ -115,17 +116,15 @@ internal static class EndpointMap
     // хешу сборка сопоставляется с историей до конкретного коммита. Вошедшему пользователю они видны.
     app.MapGet("/api/version", (HttpContext ctx) =>
     {
-        var asm = System.Reflection.Assembly.GetEntryAssembly()!;
-        var info = asm.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-            .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "0.0.0";
-        var parts = info.Split('+', 2); // "0.1.0+<sha>"
+        var asm = typeof(EndpointMap).Assembly;
+        var (version, revision) = AppVersion.SplitInformational(AppVersion.InformationalOf(asm));
         if (ctx.User.Identity?.IsAuthenticated != true)
-            return Results.Ok(new { version = parts[0], commit = "", buildDate = (DateTimeOffset?)null });
+            return Results.Ok(new { version, commit = "", buildDate = (DateTimeOffset?)null });
 
-        var commit = parts.Length > 1 ? parts[1][..Math.Min(7, parts[1].Length)] : ""; // короткий sha для показа
+        var commit = revision[..Math.Min(7, revision.Length)];
         DateTimeOffset? buildDate = null;
         try { buildDate = File.GetLastWriteTimeUtc(asm.Location); } catch { /* single-file/unknown */ }
-        return Results.Ok(new { version = parts[0], commit, buildDate });
+        return Results.Ok(new { version, commit, buildDate });
     }).AllowAnonymous();
     app.MapNotificationsEndpoints();
     app.MapJobsEndpoints();

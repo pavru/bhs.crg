@@ -152,6 +152,19 @@ const workMaterialsMockup: LiveMockup = {
 
 export const liveMockups = [
   {
+    id: 'mob-field-version-compatibility',
+    title: 'Обновление полевого приложения',
+    kind: 'design',
+    entry: 'field-version.html',
+    pages: [
+      { path: 'a', title: 'А · Карточка в отчётах' },
+      { path: 'b', title: 'Б · Общая плашка' },
+      { path: 'c', title: 'В · Индикатор связи' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/mob-field-version-compatibility/design.md · D5',
+  },
+  {
     id: 'mob-41-daily-assignment-entry',
     title: 'Дневные задания на телефоне · MOB-41',
     kind: 'design',
