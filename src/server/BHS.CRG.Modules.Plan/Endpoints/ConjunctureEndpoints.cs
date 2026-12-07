@@ -2,6 +2,7 @@ using System.Net.Mime;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Modules.Plan.Import;
+using BHS.CRG.Modules.Plan.Matching;
 using BHS.CRG.Modules.Ports;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -66,14 +67,15 @@ public static class ConjunctureEndpoints
     /// </summary>
     private static async Task<IResult> UploadAsync(
         Guid id, IFormFile file, PlanDbContext db, IModuleUser user, IModuleJobs jobs,
-        [FromKeyedServices(PlanModule.ModuleCode)] IModuleBlobs blobs, ILoggerFactory logs, CancellationToken ct)
+        [FromKeyedServices(PlanModule.ModuleCode)] IModuleBlobs blobs, ILoggerFactory logs, RateMatchPreview preview,
+        CancellationToken ct)
     {
         EstimateImportEndpoints.EnsureFile(file);
         var estimate = await db.Estimates.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, ct) ?? throw EstimateViews.NotFound();
         var import = await EstimateImportEndpoints.StartAsync(file, db, jobs, blobs, logs,
             (path, now) => EstimateImport.IntoEstimate(estimate, path, file.FileName, user.Id, user.Name, now), ct);
         return Results.Created($"/api/plan/imports/{import.Id}",
-            await EstimateImportViews.OneAsync(db, user, jobs, import.Id, CancellationToken.None));
+            await EstimateImportViews.OneAsync(db, user, jobs, preview, import.Id, CancellationToken.None));
     }
 
     /// <summary>

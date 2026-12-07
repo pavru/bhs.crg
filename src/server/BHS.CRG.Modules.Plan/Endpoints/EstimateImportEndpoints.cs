@@ -3,6 +3,7 @@ using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Files;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Modules.Plan.Import;
+using BHS.CRG.Modules.Plan.Matching;
 using BHS.CRG.Modules.Ports;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -63,7 +64,7 @@ public static class EstimateImportEndpoints
     private static async Task<IResult> CreateAsync(
         IFormFile file, HttpRequest request, PlanDbContext db, IModuleUser user, IModuleConstructions constructions,
         IModuleJobs jobs, [FromKeyedServices(PlanModule.ModuleCode)] IModuleBlobs blobs, ILoggerFactory logs,
-        CancellationToken ct)
+        RateMatchPreview preview, CancellationToken ct)
     {
         EnsureFile(file);
         var form = request.Form;
@@ -103,7 +104,7 @@ public static class EstimateImportEndpoints
             ? EstimateImport.IntoEstimate(estimate, path, file.FileName, user.Id, user.Name, now)
             : EstimateImport.IntoNewEstimate(site.Id, newName!, sectionId, kind, path, file.FileName, user.Id, user.Name, now), ct);
         return Results.Created($"/api/plan/imports/{import.Id}",
-            await EstimateImportViews.OneAsync(db, user, jobs, import.Id, CancellationToken.None));
+            await EstimateImportViews.OneAsync(db, user, jobs, preview, import.Id, CancellationToken.None));
     }
 
     /// <summary>Файл сметы не пуст и не больше предела — до того, как он ляжет в хранилище.</summary>
@@ -203,8 +204,8 @@ public static class EstimateImportEndpoints
     }
 
     private static async Task<IResult> GetAsync(
-        Guid id, PlanDbContext db, IModuleUser user, IModuleJobs jobs, CancellationToken ct) =>
-        Results.Ok(await EstimateImportViews.OneAsync(db, user, jobs, id, ct));
+        Guid id, PlanDbContext db, IModuleUser user, IModuleJobs jobs, RateMatchPreview preview, CancellationToken ct) =>
+        Results.Ok(await EstimateImportViews.OneAsync(db, user, jobs, preview, id, ct));
 
     /// <summary>
     /// Создать редакцию из разобранного импорта (ТЗ PLAN-6, PLAN-7) — <see cref="EstimateImportCommit" />.
@@ -213,7 +214,7 @@ public static class EstimateImportEndpoints
     /// </summary>
     private static async Task<IResult> CommitAsync(
         Guid id, EstimateImportCommitRequest? body, HttpRequest request, PlanDbContext db, IModuleUser user,
-        IModuleJobs jobs, EstimateImportCommit commit, CancellationToken ct)
+        IModuleJobs jobs, EstimateImportCommit commit, RateMatchPreview preview, CancellationToken ct)
     {
         var import = await db.EstimateImports.FirstOrDefaultAsync(i => i.Id == id, ct) ?? throw EstimateImportViews.NotFound();
         EstimateEndpoints.EnsureSeen(request, db.VersionOf(import), "Импорт", "отчёт импорта");
@@ -233,7 +234,7 @@ public static class EstimateImportEndpoints
         }
 
         var dto = new EstimateImportCommitDto(
-            await EstimateImportViews.OneAsync(db, user, jobs, id, ct),
+            await EstimateImportViews.OneAsync(db, user, jobs, preview, id, ct),
             await EstimateViews.OneAsync(db, user, done.Estimate.Id, ct),
             done.Revision.Id, done.Revision.Number, done.EstimateCreated, done.Repeated,
             [.. done.Unmatched.Select(u => new UnmatchedImportRowDto(u.Row, u.Reason))], done.CarryOver?.Dto());

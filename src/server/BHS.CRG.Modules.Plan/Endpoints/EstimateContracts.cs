@@ -91,7 +91,11 @@ public sealed record EstimateRowDto(
     decimal? SourceVolume, string? SourceUnit, Guid? WorkTypeId, Guid? UnitId, decimal? Factor, decimal? Volume,
     Guid? PlanItemId, IReadOnlyList<PlanMark> Marks, IReadOnlyList<EstimateMaterialDto> Materials,
     IReadOnlyList<EstimateLaborDto> Labor,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EstimateRowCostDto? Cost);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EstimateRowCostDto? Cost,
+    IReadOnlyList<EstimateWorkAssignmentDto>? Assignments = null);
+
+public sealed record EstimateWorkAssignmentDto(Guid Id, Guid WorkTypeId, Guid UnitId, bool IsPrimary,
+    string Mode, decimal? Factor, decimal? Volume, Guid? PlanItemId);
 
 /// <param name="Next">Курсор следующей страницы; <c>null</c> — строк больше нет.</param>
 public sealed record EstimateRowsPageDto(

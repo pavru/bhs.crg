@@ -165,6 +165,19 @@ export const liveMockups = [
     reference: 'openspec/changes/mob-41-daily-assignment-entry/design.md · D4',
   },
   {
+    id: 'onec-04-nomenclature-desk',
+    title: 'Сопоставление с 1С · Onec-04',
+    kind: 'design',
+    entry: 'onec04.html',
+    pages: [
+      { path: 'a', title: 'А · Окно из номенклатуры', width: 1440 },
+      { path: 'b', title: 'Б · Список и детали', width: 1440 },
+      { path: 'c', title: 'В · Таблица и боковой лист', width: 1440 },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/onec-04-nomenclature-desk/design.md',
+  },
+  {
     id: 'work-62-daily-assignment-web',
     title: 'Дневные задания · Work-62',
     kind: 'design',
@@ -282,6 +295,19 @@ export const liveMockups = [
     ],
     aliases: [],
     reference: 'openspec/changes/archive/2026-12-07-plan-estimate-mapping-01-work-groups/design.md · Макеты',
+  },
+  {
+    id: 'plan-estimate-mapping-02-work-assignments',
+    title: 'Разноска сметной позиции на виды работ',
+    kind: 'design',
+    entry: 'estimate-work-assignments.html',
+    pages: [
+      { path: 'a', title: 'А · Список и карточка' },
+      { path: 'b', title: 'Б · Таблица назначений' },
+      { path: 'c', title: 'В · Пошаговая разноска' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/plan-estimate-mapping-02-work-assignments/design.md · Макеты',
   },
   {
     id: 'mob-05-unlisted-site',

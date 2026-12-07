@@ -47,8 +47,16 @@ internal static class CurrentRevisionPreview
         var current = found.CurrentRevisionId;
         List<Guid> ids = current is { } was && was != target ? [target, was] : [target];
 
-        var volumes = await db.EstimateRows.AsNoTracking()
-            .Where(r => ids.Contains(r.RevisionId) && r.Kind == EstimateRowKind.Work && r.WorkTypeId != null && r.PlanItemId != null)
+        var mapped = db.EstimateRows.AsNoTracking()
+            .Where(r => ids.Contains(r.RevisionId) && r.Kind == EstimateRowKind.Work && r.WorkTypeId != null && r.PlanItemId != null);
+        var assignments = from row in mapped
+                          join assignment in db.EstimateWorkAssignments.AsNoTracking() on row.Id equals assignment.RowId
+                          where assignment.PlanItemId != null
+                          select new { row.RevisionId, WorkTypeId = (Guid?)assignment.WorkTypeId,
+                              UnitId = (Guid?)assignment.UnitId, assignment.Volume };
+        var legacy = mapped.Where(row => !db.EstimateWorkAssignments.Any(a => a.RowId == row.Id))
+            .Select(row => new { row.RevisionId, row.WorkTypeId, row.UnitId, row.Volume });
+        var volumes = await assignments.Concat(legacy)
             .GroupBy(r => new { r.RevisionId, r.WorkTypeId, r.UnitId })
             .Select(g => new { g.Key.RevisionId, WorkTypeId = g.Key.WorkTypeId!.Value, g.Key.UnitId, Volume = g.Sum(r => r.Volume ?? 0m) })
             .ToListAsync(ct);

@@ -30,7 +30,8 @@ internal sealed record ScheduleWorkDto(
     int? DurationWorkingDays, string? UnitName, IReadOnlyList<ScheduleAssigneeDto> Assignees,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ScheduleWarning>? Warnings,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScheduleWorkFact? Fact = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScheduleWorkProductivity? Productivity = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScheduleWorkProductivity? Productivity = null,
+    Guid? SourceAssignmentId = null);
 
 internal sealed record ScheduleWorkFact(string State, decimal? Volume = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Permission = null,
@@ -42,9 +43,10 @@ internal sealed record ScheduleWorkProductivity(string State,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Permission = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null);
 
-internal sealed record ScheduleDifference(Guid? WorkId, Guid RowId, Guid? SectionId, string Name, decimal? Volume);
+internal sealed record ScheduleDifference(Guid? WorkId, Guid RowId, Guid? SectionId, string Name, decimal? Volume,
+    Guid? AssignmentId = null);
 internal sealed record ScheduleVolumeChange(
-    Guid WorkId, Guid RowId, Guid? SectionId, string Name, decimal? Before, decimal? After);
+    Guid WorkId, Guid RowId, Guid? SectionId, string Name, decimal? Before, decimal? After, Guid? AssignmentId = null);
 internal sealed record SchedulePreview(string Version, string Fingerprint,
     IReadOnlyList<ScheduleDifference> Added, IReadOnlyList<ScheduleDifference> Removed,
     IReadOnlyList<ScheduleVolumeChange> Changed, ScheduleSkipped Skipped, IReadOnlyList<ScheduleRemovedLink> RemovedLinks);

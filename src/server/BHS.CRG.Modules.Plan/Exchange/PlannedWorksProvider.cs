@@ -68,7 +68,7 @@ internal sealed class PlannedWorksProvider(PlanDbContext db) : IPlannedWorks
 
         var estimates = needsWork ? await CurrentEstimatesAsync(construction, query.SectionId, ct) : [];
         var revisions = estimates.Select(e => e.RevisionId).ToArray();
-        var rows = needsWork ? await WorkRowsAsync(query, revisions, ct) : [];
+        var rows = needsWork ? await WorkRowsAsync(query, revisions, volumesRefusal is null, ct) : [];
         if (needsMaterialRows) rows = [.. rows, .. await MaterialRowsAsync(query, revisions, ct)];
 
         var shares = await SharesAsync(rows, estimates, ct);
@@ -79,6 +79,12 @@ internal sealed class PlannedWorksProvider(PlanDbContext db) : IPlannedWorks
             rows = [.. rows.Where(r => shares[r.Id].Weight(section) > 0m)];
         }
 
+        var volumeRows = volumesRefusal is null ? await VolumeRowsAsync(rows, query.PlanItemIds, ct) : [];
+        if (query.PlanItemIds is { } selected)
+        {
+            var ids = selected.ToHashSet();
+            rows = [.. rows.Where(row => row.PlanItemId is { } item && ids.Contains(item))];
+        }
         var rowIds = rows.Select(r => r.Id).ToArray();
         var materials = costRefusal is null || materialsRefusal is null || hintRefusal is null
             ? await MaterialsAsync(rowIds, ct) : [];
@@ -87,7 +93,7 @@ internal sealed class PlannedWorksProvider(PlanDbContext db) : IPlannedWorks
 
         return ContractAnswer.Shown(new PlannedWorksAnswer(
             volumesRefusal ?? ContractAnswer.Shown(new PlannedVolumes(
-                PlannedWorksMath.Items(workRows, shares, query.SectionId),
+                PlannedWorksMath.Items(volumeRows, shares, query.SectionId),
                 [.. estimates.Select(e => new PlannedBasis(e.EstimateId, e.Name, e.RevisionId, e.Number))])),
             costRefusal ?? ContractAnswer.Shown(PlannedWorksMath.Cost(rows, materials, shares, query.SectionId)),
             materialsRefusal ?? ContractAnswer.Shown(PlannedWorksMath.Materials(rows, materials, shares, query.SectionId)),
@@ -113,15 +119,45 @@ internal sealed class PlannedWorksProvider(PlanDbContext db) : IPlannedWorks
                select new CurrentEstimate(estimate.Id, estimate.Name, estimate.SectionId, revision.Id, revision.Number))
             .ToListAsync(ct);
 
-    private async Task<List<PlannedRow>> WorkRowsAsync(PlannedWorksQuery query, Guid[] revisions, CancellationToken ct)
+    private async Task<List<PlannedRow>> WorkRowsAsync(PlannedWorksQuery query, Guid[] revisions, bool includeAssignments,
+        CancellationToken ct)
     {
         var rows = OfRevisions(PlanRows.Current(db, query.ConstructionId).AsNoTracking(), query, revisions);
         if (query.PlanItemIds is { } items)
         {
             var ids = items.Distinct().ToArray();
-            rows = rows.Where(r => ids.Contains(r.PlanItemId!.Value));
+            rows = rows.Where(r => ids.Contains(r.PlanItemId!.Value) || (includeAssignments &&
+                db.EstimateWorkAssignments.Any(a => a.RowId == r.Id && a.PlanItemId != null && ids.Contains(a.PlanItemId.Value))));
         }
         return await Project(rows).ToListAsync(ct);
+    }
+
+    private async Task<List<PlannedRow>> VolumeRowsAsync(List<PlannedRow> rows, IReadOnlyCollection<Guid>? selected,
+        CancellationToken ct)
+    {
+        var work = rows.Where(r => r.PlanItemId.HasValue).ToArray();
+        if (work.Length == 0) return [];
+        var rowIds = work.Select(r => r.Id).ToArray();
+        var stored = await db.EstimateWorkAssignments.AsNoTracking()
+            .Where(a => rowIds.Contains(a.RowId) && a.PlanItemId != null).ToListAsync(ct);
+        var byRow = stored.ToLookup(a => a.RowId);
+        var items = selected?.ToHashSet();
+        var volumes = new List<PlannedRow>();
+        foreach (var row in work)
+        {
+            if (!byRow.Contains(row.Id))
+            {
+                if (items is null || items.Contains(row.PlanItemId!.Value)) volumes.Add(row);
+                continue;
+            }
+            volumes.AddRange(byRow[row.Id].Where(x => items is null || items.Contains(x.PlanItemId!.Value))
+                .Select(x => row with
+                {
+                    PlanItemId = x.PlanItemId, UnitId = x.UnitId, Volume = x.Volume,
+                    Explicit = x.Mode == AssignmentVolumeMode.Explicit,
+                }));
+        }
+        return volumes;
     }
 
     private async Task<List<PlannedRow>> MaterialRowsAsync(PlannedWorksQuery query, Guid[] revisions, CancellationToken ct) =>

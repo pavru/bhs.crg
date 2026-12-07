@@ -23,6 +23,7 @@ import { LoginPage } from '@/features/catalog/LoginPage';
 import { DocumentTypesPage } from '@/features/settings/DocumentTypesPage';
 import { TemplatesPage } from '@/features/templates/TemplatesPage';
 import { DocumentSetsPage } from '@/features/document-sets/DocumentSetsPage';
+import { OnecNomenclaturePage } from '@/features/common-data/onec/OnecNomenclaturePage';
 import { SystemCommonDataPage } from '@/features/common-data/SystemCommonDataPage';
 import { EmployeesPage } from '@/features/employees/EmployeesPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
@@ -146,6 +147,7 @@ function AppRoutes() {
           <Route path="profile" element={<ProfilePage />} />
           <Route element={<RequireAccess />}>
             <Route path="common-data" element={<SystemCommonDataPage />} />
+            <Route path="common-data/onec-nomenclature" element={<OnecNomenclaturePage />} />
             <Route path="employees" element={<EmployeesPage />} />
             <Route path="datasets" element={<DataSetsPage />} />
             <Route path="datasets/files/:fileId/grouping" element={<PdfGroupingEditor />} />

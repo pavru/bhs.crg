@@ -212,6 +212,8 @@ public sealed class PlanModule : IAppModule
     /// </summary>
     public ModuleSchema? Schema => new(PlanDbContext.SchemaName, typeof(PlanDbContext))
     {
+        PrepareRestoreAsync = EstimateAssignmentRestore.PrepareAsync,
+        DeferredRestoreForeignKeys = [PlanDbContext.CurrentRevisionKey],
         AfterRestoreAsync = InitializeAsync,
     };
 
@@ -296,6 +298,7 @@ public sealed class PlanModule : IAppModule
         // Подстановка запомненного при импорте (plan-08) — в точку расширения, оставленную plan-07.
         services.TryAddScoped<IEstimateRowMatcher, RememberedRowMatcher>();
         services.AddScoped<RowMatching>();
+        services.AddScoped<RateMatchPreview>();
         services.AddScoped<MaterialMatching>();
         services.AddScoped<EstimateImportCommit>();
         services.AddScoped<EstimateAttach>();

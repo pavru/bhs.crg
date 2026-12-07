@@ -120,17 +120,16 @@ public sealed class EstimateRow
     public bool IsMaterial => Kind == EstimateRowKind.Material;
 
     /// <summary>
-    /// Сопоставить строку (<c>plan-08</c>, ТЗ PLAN-6.1): вид работы, единица классификатора, коэффициент и
-    /// позиция перечня. Объём плана — объём файла × коэффициент; объём файла остаётся как в ЛСР — смета
-    /// свидетельство расчёта, а не плана.
+    /// Проекция основного назначения для потребителей одной связи с перечнем работ. Исходный объём
+    /// и единица ЛСР остаются в <see cref="SourceVolume" /> и <see cref="SourceUnit" />.
     /// </summary>
-    /// <param name="rateMatchId">Запомненное, которым строка сопоставлена; <c>null</c> — выбор человека.</param>
-    internal void Match(Guid workTypeId, Guid unitId, decimal factor, Guid planItemId, Guid? rateMatchId)
+    internal void ProjectAssignment(Guid workTypeId, Guid unitId, decimal? factor, decimal? volume,
+        Guid planItemId, Guid? rateMatchId)
     {
         WorkTypeId = workTypeId;
         UnitId = unitId;
         Factor = factor;
-        Volume = SourceVolume * factor;
+        Volume = volume;
         PlanItemId = planItemId;
         RateMatchId = rateMatchId;
     }

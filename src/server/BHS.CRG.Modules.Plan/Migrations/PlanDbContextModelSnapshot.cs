@@ -1094,6 +1094,65 @@ namespace BHS.CRG.Modules.Plan.Migrations
                     b.ToTable("estimate_row_materials", "plan");
                 });
 
+            modelBuilder.Entity("BHS.CRG.Modules.Plan.Data.EstimateWorkAssignment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<decimal?>("Factor")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
+                        .HasColumnName("factor");
+
+                    b.Property<bool>("IsPrimary")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_primary");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("mode");
+
+                    b.Property<Guid?>("PlanItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("plan_item_id");
+
+                    b.Property<Guid>("RowId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("row_id");
+
+                    b.Property<Guid>("UnitId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("unit_id");
+
+                    b.Property<decimal?>("Volume")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
+                        .HasColumnName("volume");
+
+                    b.Property<Guid>("WorkTypeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("work_type_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlanItemId");
+
+                    b.HasIndex("UnitId");
+
+                    b.HasIndex("WorkTypeId");
+
+                    b.HasIndex("RowId", "WorkTypeId")
+                        .IsUnique();
+
+                    b.ToTable("estimate_work_assignments", "plan", t =>
+                        {
+                            t.HasCheckConstraint("ck_estimate_work_assignments_volume_mode", "(mode = 'Factor' AND factor IS NOT NULL AND factor > 0) OR (mode = 'Explicit' AND factor IS NULL AND (volume IS NULL OR volume >= 0))");
+                        });
+                });
+
             modelBuilder.Entity("BHS.CRG.Modules.Plan.Data.Offer", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1467,6 +1526,10 @@ namespace BHS.CRG.Modules.Plan.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasColumnName("id");
+
+                    b.Property<string>("AssignmentTemplate")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("assignment_template");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -1969,6 +2032,10 @@ namespace BHS.CRG.Modules.Plan.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("section_id");
 
+                    b.Property<Guid?>("SourceAssignmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("source_assignment_id");
+
                     b.Property<Guid?>("SourceRowId")
                         .HasColumnType("uuid")
                         .HasColumnName("source_row_id");
@@ -1992,11 +2059,19 @@ namespace BHS.CRG.Modules.Plan.Migrations
 
                     b.HasIndex("SectionId");
 
+                    b.HasIndex("SourceAssignmentId");
+
                     b.HasIndex("SourceRowId");
+
+                    b.HasIndex("ScheduleId", "SourceAssignmentId", "SectionId")
+                        .IsUnique()
+                        .HasFilter("source_assignment_id IS NOT NULL");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ScheduleId", "SourceAssignmentId", "SectionId"), false);
 
                     b.HasIndex("ScheduleId", "SourceRowId", "SectionId")
                         .IsUnique()
-                        .HasFilter("source_row_id IS NOT NULL");
+                        .HasFilter("source_row_id IS NOT NULL AND source_assignment_id IS NULL");
 
                     NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ScheduleId", "SourceRowId", "SectionId"), false);
 
@@ -2162,6 +2237,15 @@ namespace BHS.CRG.Modules.Plan.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("BHS.CRG.Modules.Plan.Data.EstimateWorkAssignment", b =>
+                {
+                    b.HasOne("BHS.CRG.Modules.Plan.Data.EstimateRow", null)
+                        .WithMany()
+                        .HasForeignKey("RowId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("BHS.CRG.Modules.Plan.Data.Offer", b =>
                 {
                     b.HasOne("BHS.CRG.Modules.Plan.Data.EstimateRevision", null)
@@ -2274,6 +2358,11 @@ namespace BHS.CRG.Modules.Plan.Migrations
                         .HasForeignKey("ScheduleId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("BHS.CRG.Modules.Plan.Data.EstimateWorkAssignment", null)
+                        .WithMany()
+                        .HasForeignKey("SourceAssignmentId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("BHS.CRG.Modules.Plan.Data.EstimateRow", null)
                         .WithMany()
