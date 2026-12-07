@@ -9,14 +9,14 @@ using Microsoft.EntityFrameworkCore;
 namespace BHS.CRG.Modules.Plan.Schedules;
 
 internal sealed record SchedulePart(Guid RowId, Guid? SourceAssignmentId, PlanItemKey Item, string Name, decimal? Volume,
-    bool IsPrimary, int Order)
+    bool IsPrimary, int Order, string? Number)
 {
     public (Guid Assignment, Guid? Section) Key => (SourceAssignmentId ?? RowId, Item.SectionId);
 }
 
 internal sealed record ScheduleSource(IReadOnlyList<SchedulePart> Parts, int Unmapped, string Fingerprint)
 {
-    private sealed record Row(Guid Id, Guid RevisionId, int Order, string Name, string? LsrSection, decimal? SourceVolume, decimal? Volume,
+    private sealed record Row(Guid Id, Guid RevisionId, int Order, string? Number, string Name, string? LsrSection, decimal? SourceVolume, decimal? Volume,
         decimal? Factor, Guid? PlanItemId, Guid? WorkTypeId, Guid? UnitId);
 
     private sealed record Assignment(Guid? Id, Guid WorkType, Guid Unit, string Name, decimal? Volume,
@@ -34,7 +34,7 @@ internal sealed record ScheduleSource(IReadOnlyList<SchedulePart> Parts, int Unm
         var rows = await db.EstimateRows.AsNoTracking()
             .Where(r => revisionIds.Contains(r.RevisionId) && r.Kind == EstimateRowKind.Work)
             .OrderBy(r => r.Order).ThenBy(r => r.Id)
-            .Select(r => new Row(r.Id, r.RevisionId, r.Order, r.Name, r.LsrSectionCode, r.SourceVolume, r.Volume, r.Factor,
+            .Select(r => new Row(r.Id, r.RevisionId, r.Order, r.Number ?? r.NumberInSection, r.Name, r.LsrSectionCode, r.SourceVolume, r.Volume, r.Factor,
                 r.PlanItemId, r.WorkTypeId, r.UnitId))
             .ToListAsync(ct);
         var stored = await (from a in db.EstimateWorkAssignments.AsNoTracking()
@@ -110,7 +110,7 @@ internal sealed record ScheduleSource(IReadOnlyList<SchedulePart> Parts, int Unm
 
     private static SchedulePart Part(Row row, Assignment assignment, Guid construction, Guid? section, decimal? volume) =>
         new(row.Id, assignment.Id, new PlanItemKey(assignment.WorkType, construction, section, assignment.Unit),
-            assignment.Name, volume, assignment.IsPrimary, row.Order);
+            assignment.Name, volume, assignment.IsPrimary, row.Order, row.Number);
 
     private static string? Quantity(decimal? volume) => volume?.ToString("G29", CultureInfo.InvariantCulture);
     internal static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));

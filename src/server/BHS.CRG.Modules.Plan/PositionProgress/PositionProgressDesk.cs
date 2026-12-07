@@ -163,10 +163,11 @@ internal sealed class PositionProgressDesk(PlanDbContext db, IModuleConstruction
     private static PositionFactView View(PositionFactProjection fact) => new(Summary(fact), fact.Version,
         [.. fact.Candidates.OrderBy(t => t.Revision.EstimateName).ThenBy(t => t.Plan.Order)
             .Select(t => new PositionFactTarget(t.Revision.Id, t.Plan.RowId, t.AssignmentId, t.Revision.EstimateName,
-                t.Revision.Number, t.Plan.Name, t.Plan.Volume, fact.Editable(t)))], fact.Previous);
+                t.Revision.Number, t.Plan.Number ?? t.Plan.Order.ToString(CultureInfo.InvariantCulture),
+                t.Plan.Name, t.Plan.Volume, fact.Editable(t)))], fact.Previous);
 
     private static PositionFactSummary Summary(PositionFactProjection fact) =>
-        new(fact.Key, fact.Fact.Work.Date, fact.Fact.Work.Shift, fact.Fact.Work.SectionId, fact.UnitId,
+        new(fact.Key, fact.Fact.Work.Date, fact.Fact.Work.Shift, fact.Fact.Work.SectionId, fact.SectionName, fact.UnitId,
             fact.Fact.Work.Volume, fact.Remaining, fact.IsStale ? "stale"
                 : fact.Remaining == 0 ? "distributed" : fact.Fact.ScheduleWorkId.HasValue ? "missing-source" : "unallocated");
 }

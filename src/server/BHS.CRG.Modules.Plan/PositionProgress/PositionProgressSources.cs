@@ -23,21 +23,24 @@ internal sealed class PositionProgressSources
     private readonly ILookup<PlanItemKey, ProgressTarget> targets;
     private readonly Dictionary<Guid, ProgressScheduleWork> scheduled;
     private readonly ILookup<(Guid PlanItemId, Guid? SectionId), ProgressScheduleWork> scheduledByPosition;
+    private readonly Dictionary<Guid, string> sections;
     private readonly TimeZoneInfo timeZone;
 
     internal PositionProgressSources(IEnumerable<ModulePlanItem> positions, IReadOnlyList<ProgressTarget> targets,
-        IEnumerable<ProgressScheduleWork> scheduled, TimeZoneInfo timeZone)
+        IEnumerable<ProgressScheduleWork> scheduled, ModuleConstruction site)
     {
         this.positions = positions.ToDictionary(p => p.Id);
         this.targets = targets.ToLookup(t => t.Plan.Item);
         this.scheduled = scheduled.ToDictionary(w => w.Id);
         scheduledByPosition = this.scheduled.Values.ToLookup(w => (w.PlanItemId, w.SectionId));
-        this.timeZone = timeZone;
+        sections = site.Sections.ToDictionary(section => section.Id, section => section.Name);
+        timeZone = TimeZoneInfo.FindSystemTimeZoneById(site.TimeZoneId);
         Targets = targets;
     }
 
     internal IReadOnlyList<ProgressTarget> Targets { get; }
     internal ModulePlanItem? Position(Guid id) => positions.GetValueOrDefault(id);
+    internal string? Section(Guid? id) => id is { } sectionId ? sections.GetValueOrDefault(sectionId) : null;
 
     internal ProgressTarget[] Candidates(Guid planItemId, Guid? sectionId) =>
         positions.TryGetValue(planItemId, out var item) && item.Key.SectionId == sectionId ? targets[item.Key].ToArray() : [];
@@ -92,7 +95,6 @@ internal sealed class PositionProgressSources
         var history = await db.DeletedScheduleWorks.AsNoTracking().Where(w => w.ConstructionId == site.Id)
             .Select(w => new ProgressScheduleWork(w.WorkId, w.PlanItemId, w.SectionId,
                 w.RevisionId, w.RowId, w.AssignmentId, w.UnitId)).ToListAsync(ct);
-        return new(await items.ForSitesAsync([site.Id], ct), targets, active.Concat(history),
-            TimeZoneInfo.FindSystemTimeZoneById(site.TimeZoneId));
+        return new(await items.ForSitesAsync([site.Id], ct), targets, active.Concat(history), site);
     }
 }

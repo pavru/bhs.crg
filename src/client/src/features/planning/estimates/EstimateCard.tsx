@@ -8,7 +8,7 @@ import type { MaterialOccurrence } from '@/shared/api/planningMatches';
 import { Button } from '@/shared/ui/Button';
 import { Chip } from '@/shared/ui/Chip';
 import { CountText } from '@/shared/ui/CountText';
-import { useGuardedNavClick } from '@/shared/ui/NavigationGuard';
+import { useGuardedLeave, useGuardedNavClick } from '@/shared/ui/NavigationGuard';
 import { SegmentedButton } from '@/shared/ui/SegmentedButton';
 import { StatusText } from '@/shared/ui/StatusText';
 import { TabPanel, Tabs } from '@/shared/ui/Tabs';
@@ -57,6 +57,7 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
   const [opening, setOpening] = useState<RevisionOpening | null>((location.state as RevisionOpening | null) ?? null);
   const [chosen, setChosen] = useState<string | null>(opening?.revisionId ?? null);
   const editable = useEstimateEdit();
+  const leave = useGuardedLeave();
   const arrived = location.state !== null && location.state !== undefined;
   useEffect(() => {
     if (arrived) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
@@ -117,7 +118,7 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
         }}
         onAttached={a => showView('attachments', attachmentKey(a))} />
 
-      <Tabs id={viewId} variant="primary" aria-label="Разделы сметы" value={view} onChange={next => showView(next)}
+      <Tabs id={viewId} variant="primary" aria-label="Разделы сметы" value={view} onChange={next => leave(() => showView(next))}
         items={[
           { value: 'revisions', label: 'Редакции', badge: <Count n={data.revisions.length} /> },
           { value: 'attachments', label: 'Приложения', badge: attachments.count !== null ? <Count n={attachments.count} /> : undefined },
@@ -130,11 +131,11 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
           <p className="text-body-medium text-on-surface-variant">Редакций у сметы нет — их создаёт загрузка файла ЛСР.</p>
         ) : (
           <>
-            <RevisionTabs id={revisionsId} estimate={data} selected={shown.id} onSelect={setChosen} />
+            <RevisionTabs id={revisionsId} estimate={data} selected={shown.id} onSelect={id => leave(() => setChosen(id))} />
             <TabPanel id={revisionsId} value={shown.id} className="space-y-3">
               <RevisionBand estimate={data} revision={shown} onMaterials={() => setMaterialsOf(shown.id)} />
               {data.sectionId === null && (
-                <SegmentedButton aria-label="Режим строк редакции" value={mode} onChange={setMode}
+                <SegmentedButton aria-label="Режим строк редакции" value={mode} onChange={next => leave(() => setMode(next))}
                   items={[{ value: 'match', label: 'Сопоставление' }, { value: 'distribution', label: 'Распределение' }]} />
               )}
               {mode === 'distribution' && data.sectionId === null ? (

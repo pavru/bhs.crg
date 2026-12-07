@@ -36,6 +36,8 @@ public sealed class PositionProgressTests(ScheduleFactProbeHost host) : IClassFi
         var key = Key(page[0]);
         var address = AllocationUrl(example.Site, key);
         var initial = await ReadAsync(editor.GetAsync(address));
+        Assert.DoesNotContain("1234567.89", initial.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("1234567.89", JsonSerializer.Serialize(page), StringComparison.Ordinal);
         var assignments = initial.GetProperty("targets").EnumerateArray().Select(t => t.GetProperty("assignmentId").GetGuid()).ToArray();
         Assert.Equal(2, assignments.Length);
         var one = new[] { new { assignmentId = assignments[0], volume = 12m } };
@@ -132,6 +134,17 @@ public sealed class PositionProgressTests(ScheduleFactProbeHost host) : IClassFi
             new { workTypeId = type.WorkType, work = new { volume = 15m } }));
         Publish(example, address, orphan, new EstimateActualWork(address.Work with { Volume = 15m }, Id(manual), "manual", false));
         Assert.Equal([29m, 0m], (await PageAsync(editor, example.Revision)).Select(x => x.GetProperty("actual").GetDecimal()));
+
+        var oldRows = await RateMatchFlow.RowsAsync(editor, example.Revision);
+        Assert.Equal([0.42m, 0.18m], oldRows.Select(row => row.GetProperty("sourceVolume").GetDecimal()));
+        var copy = await EstimateSeed.RevisionAsync(host, example.Estimate,
+            await EstimateSeed.MatchedRowAsync(host, example.Area, 42m, "Рамы в новой редакции"));
+        var estimateUrl = $"/api/plan/estimates/{example.Estimate}";
+        var estimate = await ReadAsync(editor.GetAsync(estimateUrl));
+        await ReadAsync(editor.SendAsync(AssignmentWorld.Versioned(HttpMethod.Post,
+            $"{estimateUrl}/current-revision", Version(estimate), new { revisionId = copy.Id })));
+        Assert.Equal(0m, Assert.Single(await PageAsync(editor, copy.Id)).GetProperty("actual").GetDecimal());
+        Assert.Equal([29m, 0m], (await PageAsync(editor, example.Revision)).Select(x => x.GetProperty("actual").GetDecimal()));
     }
 
     [Fact]
@@ -192,7 +205,7 @@ public sealed class PositionProgressTests(ScheduleFactProbeHost host) : IClassFi
     {
         var area = await EstimateSeed.SiteAsync(host);
         var id = await EstimateSeed.EstimateAsync(host, area.Construction);
-        var first = await EstimateSeed.MatchedRowAsync(host, area, 42m, "Рамы");
+        var first = await EstimateSeed.MatchedRowAsync(host, area, 42m, "Рамы") with { Total = 1234567.89m };
         var revision = await EstimateSeed.RevisionAsync(host, id, twoRows
             ? [first, first with { Name = "Кронштейны", SourceVolume = 0.18m, Volume = 18m }] : [first]);
         using var scope = host.Services.CreateScope();

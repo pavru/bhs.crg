@@ -43,6 +43,7 @@ internal sealed class PositionFactProjection
     internal bool IsStale { get; }
     internal decimal Remaining => IsManual ? Fact.Work.Volume - Shares.Sum(p => p.Volume) : 0m;
     internal Guid? UnitId => sources.Position(Fact.Work.PlanItemId)?.Key.UnitId;
+    internal string? SectionName => sources.Section(Fact.Work.SectionId);
 
     // A changed target list invalidates the client's editing snapshot even if no saved share was affected.
     internal string Version
