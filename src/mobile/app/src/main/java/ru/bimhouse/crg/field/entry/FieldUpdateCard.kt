@@ -35,11 +35,15 @@ internal fun FieldUpdateCard(
     details: Boolean = false,
     download: () -> Unit,
     retry: () -> Unit,
+    exchangeReady: Boolean = true,
 ) {
     val fresh = ui.check?.info?.compatibility(ui.installed)
-    val compatibility = if (online) fresh ?: previous?.state else previous?.state
+    val confirmedPause = previous?.takeIf { it.confirmedAt != null && it.state != ExchangeCompatibility.COMPATIBLE }?.state
+    val compatibility = if (online) confirmedPause ?: fresh ?: previous?.state else previous?.state
     val recovering = previous?.awaitingProof == true
-    val candidate = ui.check?.apk?.takeIf { online }
+    val candidate = ui.check?.apk?.takeIf {
+        online && (confirmedPause == null || fresh == confirmedPause && it.versionCode == previous?.androidReleaseVersionCode)
+    }
     val paused = recovering || compatibility == ExchangeCompatibility.BELOW_MINIMUM ||
         compatibility == ExchangeCompatibility.NO_COMMON_PROTOCOL
     if (!details && !paused && candidate == null && !ui.actionFailed) return
@@ -51,7 +55,9 @@ internal fun FieldUpdateCard(
             "Для отправки нужно обновление" to "Отправка отчётов и фото на паузе. Черновики и очередь остаются на устройстве."
         recovering -> "Отправка ждёт подтверждения" to
             "Отчёты и фото остаются на устройстве. После проверки совместимости доставка продолжится."
-        candidate != null -> "Доступно обновление" to "Можно установить версию ${candidate.versionName}. Обмен продолжается."
+        candidate != null -> "Доступно обновление" to
+            if (exchangeReady) "Можно установить версию ${candidate.versionName}. Обмен продолжается."
+            else "Можно установить версию ${candidate.versionName}."
         ui.actionFailed -> "Обновление не завершено" to "Работу можно продолжить в установленном приложении."
         online && fresh == ExchangeCompatibility.COMPATIBLE &&
             ui.check?.info?.androidReleaseVersionCode?.let { it < ui.installed } == true ->

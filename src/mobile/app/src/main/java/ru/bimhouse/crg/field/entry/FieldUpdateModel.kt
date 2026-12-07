@@ -14,8 +14,10 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ru.bimhouse.crg.field.join.ExchangeCompatibility
 import ru.bimhouse.crg.field.join.FieldBinding
 import ru.bimhouse.crg.field.join.FieldHttpFailure
 import ru.bimhouse.crg.field.join.FieldTransportRejected
@@ -28,6 +30,8 @@ internal class FieldUpdateModel(private val application: Application) : AndroidV
     private val source = FieldApkUpdate(application)
     private var target: FieldApkTarget? = null
     private var inspection: Job? = null
+    private var exchangeSignal: Triple<ExchangeCompatibility?, Int?, Boolean>? = null
+    private var inspectionInvalidated = false
     private var downloaded: File? = null
     private var selected: FieldApk? = null
     private var state by mutableStateOf(FieldUpdateUi())
@@ -42,16 +46,30 @@ internal class FieldUpdateModel(private val application: Application) : AndroidV
     fun isCurrent(binding: FieldBinding?, pending: PendingJoin?): Boolean =
         target?.let { it.key == (binding?.compatibilityIdentity() ?: pending) } == true
 
-    fun refresh(binding: FieldBinding?, pending: PendingJoin?) {
+    fun refresh(binding: FieldBinding?, pending: PendingJoin?, exchange: FieldCompatibilityStatus? = null) {
         val key = binding?.compatibilityIdentity() ?: pending
         if (key != target?.key) {
             inspection?.cancel()
+            inspection = null
+            exchangeSignal = null
+            inspectionInvalidated = false
             clearDownload()
             state = FieldUpdateUi()
             target = if (key == null) null else FieldApkTarget(binding, pending)
         }
         val current = target ?: return
+        val signal = exchange?.takeIf { it.state != null || it.awaitingProof }
+            ?.let { Triple(it.state, it.androidReleaseVersionCode, it.awaitingProof) }
+        if (signal != null && signal != exchangeSignal) {
+            exchangeSignal = signal
+            // Ответ о прежнем состоянии может прийти уже после проверки обмена.
+            inspection?.cancel()
+            inspection = null
+            state = state.copy(check = null)
+            inspectionInvalidated = true
+        }
         if (state.busy || downloaded != null || inspection?.isActive == true) return
+        inspectionInvalidated = false
         inspection = viewModelScope.launch {
             try {
                 val checked = withContext(Dispatchers.IO) { source.inspect(current) }
@@ -59,6 +77,7 @@ internal class FieldUpdateModel(private val application: Application) : AndroidV
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                ensureActive()
                 if (target === current) state = FieldUpdateUi(message = error.updateMessage())
             }
         }
@@ -68,6 +87,7 @@ internal class FieldUpdateModel(private val application: Application) : AndroidV
         val current = target ?: return
         val apk = state.check?.apk ?: return
         if (state.busy || downloaded != null) return
+        inspection?.cancel()
         runUpdate(current) {
             val file = withContext(Dispatchers.IO) { source.download(current, apk) }
             if (target !== current) {
@@ -91,6 +111,7 @@ internal class FieldUpdateModel(private val application: Application) : AndroidV
         if (!application.packageManager.canRequestPackageInstalls()) {
             clearDownload()
             state = state.copy(message = "Установка из этого источника не разрешена.", actionFailed = true)
+            refreshInvalidatedInspection()
             return
         }
         runUpdate(current) { prepareInstaller(current) }
@@ -109,6 +130,7 @@ internal class FieldUpdateModel(private val application: Application) : AndroidV
     fun installerUnavailable() {
         clearDownload()
         state = state.copy(message = "Не удалось открыть установщик Android.", actionFailed = true)
+        refreshInvalidatedInspection()
     }
 
     private suspend fun prepareInstaller(current: FieldApkTarget) {
@@ -142,9 +164,16 @@ internal class FieldUpdateModel(private val application: Application) : AndroidV
                     state = state.copy(check = state.check?.copy(apk = null), message = error.updateMessage(), actionFailed = true)
                 }
             } finally {
-                if (target === current) state = state.copy(busy = false)
+                if (target === current) {
+                    state = state.copy(busy = false)
+                    refreshInvalidatedInspection()
+                }
             }
         }
+    }
+
+    private fun refreshInvalidatedInspection() {
+        if (inspectionInvalidated) target?.let { refresh(it.binding, it.pending) }
     }
 
     private fun clearDownload() {

@@ -69,7 +69,7 @@ class EntryActivity : ComponentActivity() {
                 val retry = { updates.refresh(join.binding, join.pending) }
                 LaunchedEffect(binding?.compatibilityIdentity(), pending, online, compatibility?.awaitingProof,
                     compatibility?.state, compatibility?.androidReleaseVersionCode) {
-                    if (online || binding == null && pending == null) retry()
+                    if (online || binding == null && pending == null) updates.refresh(binding, pending, compatibility)
                 }
                 LaunchedEffect(updates.launch) {
                     val event = updates.launch ?: return@LaunchedEffect
@@ -99,7 +99,7 @@ class EntryActivity : ComponentActivity() {
                         update, compatibility, updates::download, retry)
                     join.requested || binding != null || (owner == null && !model.loading) ->
                         JoinScreen(join, ::scanInvitation, model.message.takeIf { binding != null }, update,
-                            online, installedFieldVersion(), updates::download, retry)
+                            online, installedFieldVersion(), updates::download, retry, compatibility)
                     else -> FieldEntry(model, online, join, null)
                 }
             }

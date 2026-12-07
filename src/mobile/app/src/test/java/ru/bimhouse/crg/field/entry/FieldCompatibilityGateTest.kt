@@ -113,6 +113,73 @@ class FieldCompatibilityGateTest {
         oldCheck.await()
         assertTrue(runCatching { gate.write({ true }) { error("stale information") } }.exceptionOrNull() is FieldIncompatible)
     }
+
+    @Test
+    fun assignmentRefusalConfirmsTheVersionButStillReachesTheOutbox() = runBlocking {
+        val gate = gate()
+        gate.check { info }
+        runCatching { gate.write({ true }) { throw FieldHttpFailure(409, "client-outdated") } }
+        gate.check { info }
+
+        val domainRefusal = FieldHttpFailure(400, "assignment-link-invalid")
+        val result = runCatching { gate.write({ true }) { throw domainRefusal } }
+
+        assertEquals(domainRefusal, result.exceptionOrNull())
+        assertFalse(persisted.awaitingProof)
+        assertTrue(gate.write({ true }) { byteArrayOf(1) }.contentEquals(byteArrayOf(1)))
+    }
+
+    @Test
+    fun aProbeFromBeforeANewerPauseConfirmsOnlyItsOwnOperation() = runBlocking {
+        val gate = gate()
+        gate.check { info }
+        runCatching { gate.write({ true }) { throw FieldHttpFailure(409, "client-outdated") } }
+        gate.check { info }
+        val started = CompletableDeferred<Unit>()
+        val response = CompletableDeferred<ByteArray>()
+        val oldWrite = async {
+            gate.write({ true }) { started.complete(Unit); response.await() }
+        }
+        started.await()
+        val reservedUntil = persisted.nextAttemptAt
+        clock.advance(3)
+        gate.check { info.copy(minimumSenderVersionCode = 21) }
+        response.complete(byteArrayOf(1))
+
+        assertTrue(oldWrite.await().contentEquals(byteArrayOf(1)))
+        assertEquals(ExchangeCompatibility.BELOW_MINIMUM, persisted.state)
+        assertTrue(persisted.awaitingProof)
+        assertEquals(reservedUntil, persisted.nextAttemptAt)
+        clock.advance(3)
+        gate.check { info }
+        assertTrue(runCatching { gate.write({ true }) { error("wait for a fresh probe") } }.exceptionOrNull() is FieldIncompatible)
+        clock.advance(15)
+        gate.check { info }
+        gate.write({ true }) { byteArrayOf(2) }
+        assertFalse(persisted.awaitingProof)
+    }
+
+    @Test
+    fun failedReservationDoesNotKeepTheProbeInFlight() = runBlocking {
+        var rejectReservation = false
+        val gate = FieldCompatibilityGate(20, persist = { status ->
+            if (rejectReservation && status.nextAttemptAt > clock.millis()) false
+            else { persisted = status; true }
+        }, clock = clock)
+        gate.check { info }
+        runCatching { gate.write({ true }) { throw FieldHttpFailure(409, "client-outdated") } }
+        gate.check { info }
+        rejectReservation = true
+        val failed = runCatching { gate.write({ true }) { error("reservation was not saved") } }
+        assertEquals(IOException::class.java, failed.exceptionOrNull()?.javaClass)
+        assertTrue(persisted.awaitingProof)
+
+        rejectReservation = false
+        clock.advance(15)
+        gate.check { info }
+        gate.write({ true }) { byteArrayOf(1) }
+        assertFalse(persisted.awaitingProof)
+    }
 }
 
 private class AdjustableClock(private var now: Instant = Instant.parse("2026-12-07T01:00:00Z")) : Clock() {

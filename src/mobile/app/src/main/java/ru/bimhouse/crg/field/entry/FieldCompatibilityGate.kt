@@ -83,6 +83,8 @@ internal class FieldCompatibilityGate(
                 lastInfo = info
                 lastCheck = clock.instant()
                 val current = updates.value
+                // Запись, начатая до нового подтверждения паузы, может подтвердить только свою операцию.
+                if (state != ExchangeCompatibility.COMPATIBLE && state != current.state) revision++
                 eligible = state == ExchangeCompatibility.COMPATIBLE &&
                     (!current.awaitingProof || lastCheck.toEpochMilli() >= current.nextAttemptAt)
                 save(updates.value.copy(state = state, confirmedAt = lastCheck.toEpochMilli(),
@@ -103,9 +105,9 @@ internal class FieldCompatibilityGate(
                 if (!eligible || probeInFlight || clock.millis() < current.nextAttemptAt) {
                     throw FieldIncompatible(ExchangeCompatibility.COMPATIBLE)
                 }
-                probeInFlight = true
                 // Сохраняем задержку до запроса, чтобы рестарт процесса не запускал тот же повтор сразу.
                 save(current.copy(nextAttemptAt = retryAt(current.failures)))
+                probeInFlight = true
             }
             revision to current.awaitingProof
         }
@@ -179,6 +181,7 @@ internal class FieldCompatibilityGate(
 }
 
 private fun FieldHttpFailure.isAfterVersionGate() = when (status) {
+    400 -> reason == "assignment-link-invalid"
     404 -> reason == "report-not-found"
     409 -> reason in setOf("period-closed", "version-conflict", "report-status", "report-conflict",
         "report-key-taken", "manager-report-conflict")
