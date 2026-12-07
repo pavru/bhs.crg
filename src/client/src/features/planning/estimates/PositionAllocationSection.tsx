@@ -71,6 +71,9 @@ interface Draft {
   edits: Record<string, string>;
 }
 
+// Рабочий объём хранится с четырьмя дробными знаками. Сумма 0,1 и 0,2 не должна превышать 0,3.
+const roundVolume = (value: number) => Math.round(value * 10_000) / 10_000;
+
 function draftValues(view: PositionFactView, edits: Draft['edits'], locale: string) {
   const previous = new Map(view.previous.map(part => [part.assignmentId, part.volume]));
   const targets = view.targets.filter(target => target.editable);
@@ -78,13 +81,13 @@ function draftValues(view: PositionFactView, edits: Draft['edits'], locale: stri
     const saved = previous.get(target.assignmentId);
     const text = edits[target.assignmentId] ?? (saved === undefined ? '' : formatNumber(saved, 4));
     const volume = text.trim() === '' ? 0 : parseNumber(text, locale);
-    const valid = volume !== null && volume >= 0 && volume < 1e12 && Number(volume.toFixed(4)) === volume;
+    const valid = volume !== null && volume >= 0 && volume < 1e12 && roundVolume(volume) === volume;
     return { target, text, volume, valid };
   });
   const protectedParts = view.targets.filter(target => !target.editable)
     .map(target => previous.get(target.assignmentId) ?? 0);
-  const total = Number((values.reduce((sum, item) => sum + (item.valid ? item.volume ?? 0 : 0), 0)
-    + protectedParts.reduce((sum, value) => sum + value, 0)).toFixed(4));
+  const total = roundVolume(values.reduce((sum, item) => sum + (item.valid ? item.volume ?? 0 : 0), 0)
+    + protectedParts.reduce((sum, value) => sum + value, 0));
   return { values, total, previous };
 }
 
@@ -140,7 +143,7 @@ function AllocationEditor({ site, factKey, unit, editable, buttonsBusy }: {
   const { values, total, previous } = draftValues(view, changes, locale);
   const byId = new Map(values.map(value => [value.target.assignmentId, value]));
   const unavailable = Object.keys(changes).filter(id => !byId.has(id));
-  const remaining = Number((view.fact.accepted - total).toFixed(4));
+  const remaining = roundVolume(view.fact.accepted - total);
   const dirty = values.some(({ target, valid, volume }) => !valid || (previous.get(target.assignmentId) ?? 0) !== volume);
   const canSave = editable && !busy && !blocked && !query.isFetching && unavailable.length === 0
     && (dirty || view.fact.state === 'stale') && remaining >= 0 && values.every(value => value.valid);

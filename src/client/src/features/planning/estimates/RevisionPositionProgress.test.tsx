@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import type { EstimateRevision, EstimateRow } from '@/shared/api/planningEstimates';
 import type { PositionFactView, PositionProgressRow } from '@/shared/api/planningPositionProgress';
-import { LocaleContext } from '@/shared/hooks/useLocale';
+import { setFormatLocale } from '@/shared/format/format';
+import { LocaleContext, SYSTEM_LOCALE } from '@/shared/hooks/useLocale';
 import { NavigationGuardProvider } from '@/shared/ui/NavigationGuardProvider';
 import { RevisionLines } from './RevisionLines';
 
@@ -89,6 +90,7 @@ async function openAllocation() {
 }
 
 beforeEach(() => {
+  setFormatLocale('ru-RU');
   view = { version: '1', targets, previous: [], fact: {
     key: 'shift', accepted: 21, remaining: 21, date: '2026-12-07', shift: 'day', sectionId: 'corp',
     sectionName: 'Корпус 1', unitId: 'metre', state: 'unallocated',
@@ -109,7 +111,7 @@ beforeEach(() => {
     throw new Error(`Неожиданный запрос: ${url}`);
   });
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); setFormatLocale(SYSTEM_LOCALE); vi.clearAllMocks(); });
 
 it('показывает в строке 50%, 0% и превышение плана отдельно от исходного объёма', async () => {
   view = { ...view, previous: [{ assignmentId: 'aa', revisionId: revision.id, rowId: 'a', volume: 21 }],
@@ -181,6 +183,22 @@ it('при 409 сохраняет ввод и требует перечитат�
   expect(await within(panel).findByText('Зачтено 12 м')).toBeTruthy();
   expect(apiClient.put).toHaveBeenLastCalledWith(path, { unitId: 'metre', parts: [{ assignmentId: 'aa', volume: 12 }] },
     { headers: { 'If-Match': '2' } });
+});
+
+it('дробные части проверяет с точностью четырёх знаков без ложного превышения', async () => {
+  view = { ...view, fact: { ...view.fact, accepted: 0.3, remaining: 0.3 } };
+  mount();
+  const panel = await openAllocation();
+  const first = await within(panel).findByRole('textbox', { name: 'Факт строки 18, м' });
+  const second = within(panel).getByRole('textbox', { name: 'Факт строки 24, м' });
+  const save = within(panel).getByRole<HTMLButtonElement>('button', { name: 'Сохранить разноску' });
+  fireEvent.change(first, { target: { value: '0,10001' } });
+  expect(save.disabled).toBe(true);
+  fireEvent.change(first, { target: { value: '0,1' } });
+  fireEvent.change(second, { target: { value: '0,2' } });
+  expect(within(panel).queryByText(/Превышение/)).toBeNull();
+  expect(within(panel).getByText('Остаток к разноске 0 м')).toBeTruthy();
+  expect(save.disabled).toBe(false);
 });
 
 it('при скрытом факте оставляет план без нулевого выполнения и без действий', async () => {
