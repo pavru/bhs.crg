@@ -2,7 +2,7 @@
 
 ## Context
 
-Группировка по тройке и поиск памяти по коду/имени подтверждены в [исследовании зонтика](../../plan-estimate-mapping-00-epic/design.md). В сохранённом правиле поля `Kind`, `SourceText` и хеш фиксируют одну составляющую. У сохранённых вхождений есть `SourceName`, `SourceUnit`, `SourceCode` и иногда `ResourceMatchId`.
+Группировка по тройке и поиск памяти по коду/имени подтверждены в [исследовании зонтика](../2026-12-07-plan-estimate-mapping-00-epic/design.md). В сохранённом правиле поля `Kind`, `SourceText` и хеш фиксируют одну составляющую. У сохранённых вхождений есть `SourceName`, `SourceUnit`, `SourceCode` и иногда `ResourceMatchId`.
 
 ## Goals / Non-Goals
 
