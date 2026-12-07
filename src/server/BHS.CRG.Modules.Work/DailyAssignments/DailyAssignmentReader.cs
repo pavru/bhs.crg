@@ -26,12 +26,20 @@ public sealed class DailyAssignmentReader(
     WorkDbContext db, IModuleContracts contracts, IModuleEmployees employees, IModulePlanItems planItems,
     IModuleUnits units, ReportReads reports)
 {
-    internal async Task<DailyAssignmentSiteView> ReadAsync(
-        ModuleReader reader, ModuleConstruction site, DateOnly date, Guid? ownEmployeeId, CancellationToken ct)
+    internal Task<DailyAssignmentSiteView> ReadAsync(
+        ModuleReader reader, ModuleConstruction site, DateOnly date, Guid? ownEmployeeId, CancellationToken ct) =>
+        ReadAsync(site, date, ownEmployeeId, reader, ct);
+
+    internal Task<DailyAssignmentSiteView> ReadForFieldAsync(
+        ModuleConstruction site, DateOnly date, Guid employeeId, CancellationToken ct) =>
+        ReadAsync(site, date, employeeId, null, ct);
+
+    private async Task<DailyAssignmentSiteView> ReadAsync(
+        ModuleConstruction site, DateOnly date, Guid? ownEmployeeId, ModuleReader? reader, CancellationToken ct)
     {
         var own = ownEmployeeId is not null;
         var assigned = await db.Assignments.AsNoTracking().Where(a => a.ConstructionId == site.Id
-            && a.Kind == AssignmentKind.Installer && a.DateFrom <= date && a.DateTo >= date
+            && a.Kind == AssignmentKind.Installer && a.DateFrom <= date && (a.DateTo == null || a.DateTo >= date)
             && (ownEmployeeId == null || a.EmployeeId == ownEmployeeId))
             .Select(a => a.EmployeeId).Distinct().ToListAsync(ct);
         var saved = await db.DailyAssignmentDecisions.Where(d => d.ConstructionId == site.Id && d.Date == date
@@ -42,9 +50,14 @@ public sealed class DailyAssignmentReader(
         var eligible = assigned.ToHashSet();
         eligible.IntersectWith(known.Where(e => !e.Archived && e.NotWorkingOn(date) is null).Select(e => e.Id));
         var byEmployee = saved.ToLookup(d => d.EmployeeId);
-        var (source, works) = await ReadScheduleAsync(reader, site.Id, own, ct);
-        var facts = await reports.DailyAssignmentFactsAsync(reader, site.Id, own,
-            works.Select(w => w.Id).ToArray(), saved.Select(d => d.Id).ToArray(), planItems, ct);
+        var (source, works) = reader is null
+            ? (null, await FieldWorksAsync(site.Id, ownEmployeeId!.Value, ct))
+            : await ReadScheduleAsync(reader, site.Id, own, ct);
+        var workIds = works.Select(w => w.Id).ToArray();
+        var savedIds = saved.Select(d => d.Id).ToArray();
+        var facts = reader is null
+            ? await reports.DailyAssignmentFactsForSiteAsync(site.Id, workIds, savedIds, planItems, ct)
+            : await reports.DailyAssignmentFactsAsync(reader, site.Id, own, workIds, savedIds, planItems, ct);
         var balances = works.Select(w => Balance(w, facts)).ToDictionary(b => b.ScheduleWorkId);
         var live = works.Where(w => balances[w.Id].State == "assigned").ToArray();
         var people = known.Where(e => eligible.Contains(e.Id) || byEmployee.Contains(e.Id))
@@ -89,6 +102,16 @@ public sealed class DailyAssignmentReader(
             }).ToArray(),
             WorkBalances = view.WorkBalances?.Select(b => b with { UnitName = names.GetValueOrDefault(b.UnitId) }).ToArray(),
         };
+    }
+
+    private async Task<IReadOnlyList<DailyAssignmentScheduleWork>> FieldWorksAsync(
+        Guid site, Guid employeeId, CancellationToken ct)
+    {
+        if (contracts.Get<IDailyAssignmentSchedules>() is not ModuleContractAnswer<IDailyAssignmentSchedules>.Connected connected)
+            return [];
+        var configured = await db.DailyAssignmentSources.Where(s => s.ConstructionId == site)
+            .Select(s => (Guid?)s.ScheduleId).SingleOrDefaultAsync(ct);
+        return await connected.Contract.ReadForFieldAsync(site, configured, employeeId, ct);
     }
 
     internal async Task<(DailyAssignmentSourceView Source, IReadOnlyList<DailyAssignmentScheduleWork> Works)>

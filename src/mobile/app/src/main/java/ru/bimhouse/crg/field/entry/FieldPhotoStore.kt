@@ -43,6 +43,9 @@ internal interface FieldPhotoDao {
     @Query("SELECT * FROM field_photo_queue WHERE reportId = :reportId AND state = 'pending'")
     suspend fun unconfirmed(reportId: String): List<QueuedPhoto>
 
+    @Query("UPDATE field_photo_queue SET lineId = :serverId WHERE reportId = :reportId AND lineId = :localId")
+    suspend fun remapLine(reportId: String, localId: String, serverId: String)
+
     @Query("SELECT EXISTS(SELECT 1 FROM field_photo_queue WHERE state IN ('pending', 'announced'))")
     suspend fun hasPending(): Boolean
 

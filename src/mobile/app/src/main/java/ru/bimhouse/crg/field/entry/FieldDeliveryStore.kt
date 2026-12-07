@@ -63,6 +63,7 @@ internal data class FieldOutboxRequest(
     val path: String,
     val body: JsonObject,
     val version: String?,
+    val assignmentLineIds: Map<String, String> = emptyMap(),
 )
 
 internal class FieldDeliveryStore(private val db: OfflineDatabase) {
@@ -100,6 +101,7 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
             val remoteId = requireNotNull(binding?.fieldText("reportId") ?: reply.fieldText("id"))
             val cached = if (binding == null) ReportFeedCache(db.syncDao()).save(reply) else null
             val version = requireNotNull(binding?.fieldText("version") ?: cached?.fieldText("version") ?: reply.fieldText("version"))
+            if (request.assignmentLineIds.isNotEmpty()) remapAssignmentLines(state.reportId, request)
             val photoMap = binding ?: state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
             for (photo in db.photoDao().unconfirmed(state.reportId)) {
                 val line = photoMap?.target("lines", photo.lineId) ?: photo.lineId
@@ -107,6 +109,8 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
                 if (reply.declaresPhoto(line, id) || (binding?.target("lines", photo.lineId) != null &&
                     binding.target("photos", photo.id) != null)) db.photoDao().announce(photo.id)
             }
+            val keepManager = state.confirmedManagerId != null &&
+                (managerSubmit || offline.pendingAfter(state.reportId, request.sequence).isNotEmpty())
             dao.save(state.copy(
                 remoteId = remoteId,
                 version = version,
@@ -114,10 +118,24 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
                 inFlightJson = null,
                 refusal = null,
                 refusalJson = null,
-                confirmedManagerId = state.confirmedManagerId.takeIf { managerSubmit },
+                confirmedManagerId = state.confirmedManagerId.takeIf { keepManager },
             ))
             offline.acknowledge(state.reportId, request.sequence)
         }
+
+    private suspend fun remapAssignmentLines(reportId: String, request: FieldOutboxRequest) {
+        val mapped = request.assignmentLineIds
+        for ((localId, serverId) in mapped) {
+            offline.remapLine(reportId, localId, serverId)
+            db.photoDao().remapLine(reportId, localId, serverId)
+        }
+        for (action in offline.pendingAfter(reportId, request.sequence)) {
+            val snapshot = action.snapshot()
+            val lines = snapshot.lines.map { line -> mapped[line.id]?.let { line.copy(id = it) } ?: line }
+            if (lines != snapshot.lines) offline.updateAction(action.copy(
+                snapshotJson = fieldSyncJson.encodeToString(snapshot.copy(lines = lines))))
+        }
+    }
 
     suspend fun confirmManagerEdit(reportId: String, existingId: String) = db.withTransaction {
         val state = requireNotNull(dao.state(reportId))

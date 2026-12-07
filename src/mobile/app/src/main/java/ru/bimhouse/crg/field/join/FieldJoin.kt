@@ -21,6 +21,7 @@ internal data class FieldInfo(
     val minimumSenderVersionCode: Int,
     val instanceId: String? = null,
     val officeNetworkOnly: Boolean = false,
+    val dailyAssignmentEntry: Boolean = false,
 )
 
 @Serializable

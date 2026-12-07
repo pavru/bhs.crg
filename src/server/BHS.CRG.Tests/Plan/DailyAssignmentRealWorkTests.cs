@@ -23,6 +23,49 @@ public sealed class DailyAssignmentRealWorkTests(DailyAssignmentRealWorkHost hos
     : IClassFixture<DailyAssignmentRealWorkHost>
 {
     [Fact]
+    public async Task Полевой_перенос_работы_без_офисной_учётной_записи_после_смены_источника()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        using var manager = (await world.ManagerAsync("Менеджер", world.SiteA, WorkModule.Assign,
+            WorkModule.DevicesManage, PlanModule.ScheduleRead, PlanModule.ScheduleEdit)).Client;
+        using var phone = host.CreateClient();
+        var employee = await world.EmployeeAsync("Монтажник без офисной записи");
+        var other = await world.EmployeeAsync("Другой монтажник");
+        await world.Assignments.AssignedAsync(employee, world.SiteA, AssignmentKind.Installer, "2026-10-01", "2026-11-30");
+        await world.Assignments.AssignedAsync(other, world.SiteA, AssignmentKind.Installer, "2026-10-01", "2026-11-30");
+        var (schedule, workId) = await CreateScheduleAsync(world, manager, employee, "Первый график");
+        var (replacement, _) = await CreateScheduleAsync(world, manager, other, "Другой график");
+        await FieldReportClient.ConnectAsync(manager, phone, employee);
+        var source = $"/api/work/daily-assignments/sites/{world.SiteA}/source";
+        const string assignments = $"/api/field/v1/daily-assignments?date={Day16}";
+        var chosen = await SuccessAsync(PutAsync(manager, $"{source}/{schedule}", "0", new { }));
+        var issued = await SuccessAsync(phone.GetAsync(assignments));
+        var own = Assert.Single(Assert.Single(issued.GetProperty("items").EnumerateArray()).GetProperty("items").EnumerateArray());
+        Assert.Equal(workId, own.GetProperty("scheduleWorkId").GetGuid());
+        var proof = own.GetProperty("assignmentProof").GetString();
+        await SuccessAsync(PutAsync(manager, $"{source}/{replacement}", ReviewWorld.Version(chosen), new { }));
+        var refreshed = await SuccessAsync(phone.GetAsync(assignments));
+        Assert.Empty(Assert.Single(refreshed.GetProperty("items").EnumerateArray()).GetProperty("items").EnumerateArray());
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/field/v1/assignment-reports")
+        {
+            Content = JsonContent.Create(new
+            {
+                id = Guid.NewGuid(), changeId = Guid.NewGuid(), constructionId = world.SiteA, date = Day16, hours = 8,
+                lines = new[] { new { id = Guid.NewGuid(), workTypeId = world.WorkType, unitId = world.Unit,
+                    volume = 65m, assignmentScheduleWorkId = workId, assignmentProof = proof } },
+            }),
+        };
+        request.Headers.Add("X-Field-Version-Code",
+            WorkModule.MinimumFieldSenderVersionCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var delivered = await SuccessAsync(phone.SendAsync(request));
+        var line = Assert.Single(delivered.GetProperty("lines").EnumerateArray());
+        Assert.Equal(workId, line.GetProperty("assignment").GetProperty("scheduleWorkId").GetGuid());
+        Assert.Equal(65m, line.GetProperty("volume").GetDecimal());
+    }
+
+    [Fact]
     public async Task Менеджер_выбирает_график_и_задания_формируются_из_сохранённого_источника()
     {
         var (world, manager, installer, originalWorkId) = await SeedAsync();

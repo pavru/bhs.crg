@@ -52,7 +52,7 @@ internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryM
             Modifier.padding(start = 8.dp),
         )
     }
-    EntryHeading(if (editor.step == WorkStep.PICK) "Выберите работу" else kind?.name ?: "Своя работа")
+    EntryHeading(if (editor.step == WorkStep.PICK) "Выберите работу" else editor.line.assignmentName ?: kind?.name ?: "Своя работа")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         phases.forEachIndexed { index, label ->
             val active = index == editor.step.ordinal
@@ -64,6 +64,10 @@ internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryM
         }
     }
     if (editor.errors.isNotEmpty()) EntryError("Заполните поля: ${editor.errors.joinToString()}.")
+    if (editor.assignmentOrigin?.let(editor.line::sameAssignmentDetails) == false) {
+        Text("При сохранении с изменёнными реквизитами строка потеряет связь с заданием.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     model.message?.let { EntryError(it) }
     when (editor.step) {
         WorkStep.PICK -> WorkPicker(model, profile, site, editor)
@@ -126,6 +130,9 @@ private fun LineDetails(
         EntrySelect("Вариант вида работы", line.variantId, work.variants, { onChange(line.copy(variantId = it)) }, "line-variant")
     }
     if (site != null && site.sections.isNotEmpty()) {
+        if (line.sectionId == null && line.assignmentIdentity() != null) {
+            Text("По стройке в целом", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         EntrySelect("Раздел стройки", line.sectionId, site.sections, { onChange(line.copy(sectionId = it)) }, "line-section")
     }
     if (work == null) {

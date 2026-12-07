@@ -50,6 +50,8 @@ internal static class EndpointInventory
 
     private static bool IsFieldDeviceRoute(string route) =>
         Matches(route, BHS.CRG.Modules.Work.Devices.FieldReportEndpoints.Path)
+        || Matches(route, BHS.CRG.Modules.Work.Devices.FieldReportEndpoints.AssignmentPath)
+        || route == "/api/field/v1" + BHS.CRG.Modules.Work.DailyAssignments.FieldDailyAssignments.Path
         || route == "/api/field/v1" + BHS.CRG.Modules.Work.Devices.FieldReferences.Path
         || route == "/api/field/v1" + BHS.CRG.Modules.Work.Devices.FieldObservationEndpoints.Path;
 

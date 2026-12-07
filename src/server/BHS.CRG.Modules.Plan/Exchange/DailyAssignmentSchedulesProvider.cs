@@ -17,11 +17,13 @@ internal sealed class DailyAssignmentSchedulesProvider(
         if (own && await OwnEmployeeAsync(reader, ct) is null)
             return ContractAnswer.Shown<IReadOnlyList<DailyAssignmentSchedule>>([]);
 
-        var schedules = await db.Schedules.AsNoTracking().Where(s => s.ConstructionId == constructionId)
+        return ContractAnswer.Shown(await SchedulesAsync(constructionId, ct));
+    }
+
+    private async Task<IReadOnlyList<DailyAssignmentSchedule>> SchedulesAsync(Guid constructionId, CancellationToken ct) =>
+        await db.Schedules.AsNoTracking().Where(s => s.ConstructionId == constructionId)
             .OrderBy(s => s.Name).ThenBy(s => s.Id)
             .Select(s => new DailyAssignmentSchedule(s.Id, s.Name)).ToListAsync(ct);
-        return ContractAnswer.Shown<IReadOnlyList<DailyAssignmentSchedule>>(schedules);
-    }
 
     public async Task<ContractAnswer<IReadOnlyList<DailyAssignmentScheduleWork>>> ReadAsync(
         ModuleReader reader, Guid constructionId, Guid scheduleId, bool own, CancellationToken ct)
@@ -33,6 +35,26 @@ internal sealed class DailyAssignmentSchedulesProvider(
         if (own && employee is null)
             return ContractAnswer.Shown<IReadOnlyList<DailyAssignmentScheduleWork>>([]);
 
+        return ContractAnswer.Shown(await ReadWorksAsync(constructionId, scheduleId, employee, ct));
+    }
+
+    public async Task<IReadOnlyList<DailyAssignmentScheduleWork>> ReadForFieldAsync(
+        Guid constructionId, Guid? configuredScheduleId, Guid employeeId, CancellationToken ct)
+    {
+        var scheduleId = configuredScheduleId;
+        if (scheduleId is null)
+        {
+            var candidates = await db.Schedules.AsNoTracking().Where(s => s.ConstructionId == constructionId)
+                .Select(s => s.Id).Take(2).ToArrayAsync(ct);
+            if (candidates.Length != 1) return [];
+            scheduleId = candidates[0];
+        }
+        return await ReadWorksAsync(constructionId, scheduleId.Value, employeeId, ct);
+    }
+
+    private async Task<IReadOnlyList<DailyAssignmentScheduleWork>> ReadWorksAsync(
+        Guid constructionId, Guid scheduleId, Guid? employee, CancellationToken ct)
+    {
         var assignees = db.ScheduleWorkAssignees.AsNoTracking();
         if (employee is { } employeeId)
             assignees = assignees.Where(a => a.EmployeeId == employeeId);
@@ -41,12 +63,12 @@ internal sealed class DailyAssignmentSchedulesProvider(
                     join schedule in db.Schedules.AsNoTracking() on work.ScheduleId equals schedule.Id
                     where schedule.Id == scheduleId && schedule.ConstructionId == constructionId
                     select work;
-        if (own)
+        if (employee is not null)
             works = works.Where(w => assignees.Any(a => a.WorkId == w.Id));
 
         var rows = await works.OrderBy(w => w.Name).ThenBy(w => w.Id).ToListAsync(ct);
         if (rows.Count == 0)
-            return ContractAnswer.Shown<IReadOnlyList<DailyAssignmentScheduleWork>>([]);
+            return [];
 
         var workIds = rows.Select(w => w.Id).ToArray();
         var assignments = await assignees.Where(a => workIds.Contains(a.WorkId))
@@ -63,7 +85,7 @@ internal sealed class DailyAssignmentSchedulesProvider(
                 work.Start, work.End, work.Volume, employeesByWork[work.Id].ToArray()));
         }
 
-        return ContractAnswer.Shown<IReadOnlyList<DailyAssignmentScheduleWork>>(result);
+        return result;
     }
 
     private async Task<Guid?> OwnEmployeeAsync(ModuleReader reader, CancellationToken ct) =>

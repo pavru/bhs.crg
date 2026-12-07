@@ -38,6 +38,14 @@ internal sealed class DailyAssignmentDecision
             UnitId = work.UnitId, Name = work.Name,
         };
 
+    internal static DailyAssignmentDecision FromProof(DailyAssignmentProof proof, Guid workId) =>
+        new()
+        {
+            Id = Guid.NewGuid(), EmployeeId = proof.EmployeeId, ConstructionId = proof.ConstructionId, Date = proof.Date,
+            ScheduleWorkId = workId, WorkTypeId = proof.WorkTypeId, SectionId = proof.SectionId, UnitId = proof.UnitId,
+            Name = proof.Name,
+        };
+
     internal void Update(decimal? volume, bool excluded)
     {
         if (volume is { } value && (value <= 0m || value > ReportRules.MaxVolume

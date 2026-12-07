@@ -89,9 +89,14 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
         bottomBar = {
             if (profile != null) NavigationBar(windowInsets = WindowInsets.navigationBars) {
                 NavigationBarItem(
-                    selected = model.page == EntryPage.REPORTS,
+                    selected = model.page == EntryPage.REPORTS && !model.assignments.fromAssignment,
                     onClick = { model.navigate(EntryPage.REPORTS) },
                     icon = { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Отчёты") },
+                )
+                if (model.assignmentsVisible) NavigationBarItem(
+                    selected = model.page == EntryPage.ASSIGNMENTS || model.assignments.fromAssignment,
+                    onClick = { model.navigate(EntryPage.ASSIGNMENTS) },
+                    icon = { Icon(Icons.Filled.DateRange, null) }, label = { Text("Задания") },
                 )
                 NavigationBarItem(
                     selected = model.page == EntryPage.CONNECTION,
@@ -110,6 +115,8 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
             when {
                 model.loading -> Text("Открываем сохранённые данные…", Modifier.padding(20.dp))
                 profile == null -> Text(model.message ?: "Подключите устройство", Modifier.padding(20.dp))
+                model.page == EntryPage.ASSIGNMENTS -> if (model.assignmentsVisible) AssignmentEntry(model, profile, online)
+                    else Text("Доступ к заданиям закрыт.", Modifier.padding(20.dp))
                 model.page == EntryPage.CONNECTION -> FieldConnectionPage(model, profile, online, binding != null)
                 model.page == EntryPage.PROFILE -> Column(
                     Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
@@ -126,6 +133,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                         join.message?.let { EntryError(it) }
                     }
                 }
+                model.assignments.fromAssignment && model.showReport -> model.current?.let { ReportPanel(it, model, profile, split = false) }
                 split -> Row(Modifier.fillMaxSize()) {
                     ReportList(model, profile, Modifier.weight(0.36f))
                     Box(Modifier.weight(0.64f).testTag("report-panel")) {

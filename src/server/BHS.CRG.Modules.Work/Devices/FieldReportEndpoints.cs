@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Work.Closing;
+using BHS.CRG.Modules.Work.DailyAssignments;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
 using BHS.CRG.Modules.Work.Photos;
@@ -18,7 +19,9 @@ namespace BHS.CRG.Modules.Work.Devices;
 internal static class FieldReportEndpoints
 {
     internal const string Path = "/api/field/v1/reports";
+    internal const string AssignmentPath = "/api/field/v1/assignment-reports";
     internal const string DevicePolicy = "field-device-own-report";
+    private sealed class AssignmentWrite;
 
     internal static void Map(IEndpointRouteBuilder endpoints)
     {
@@ -32,6 +35,12 @@ internal static class FieldReportEndpoints
         group.MapPost("/{id:guid}/submit", SubmitAsync);
         group.MapPut("/{id:guid}/lines/{lineId:guid}/photos/{photoId:guid}", ReceivePhotoAsync);
         group.MapGet("/photo-limits", PhotoLimitsAsync);
+
+        var assignments = endpoints.MapGroup("/assignment-reports")
+            .RequireAuthorization(DevicePolicy).RequireRateLimiting("field-exchange")
+            .WithMetadata(new AssignmentWrite());
+        assignments.MapPost("", CreateAsync);
+        assignments.MapPut("/{id:guid}", ChangeAsync);
     }
 
     private static Task<IResult> ReceivePhotoAsync(Guid id, Guid lineId, Guid photoId, HttpContext context,
@@ -69,6 +78,7 @@ internal static class FieldReportEndpoints
         ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
     {
         var viewer = Viewer(context, sessions, writing: true);
+        CheckAssignmentRoute(viewer, body);
         var me = viewer.EmployeeId!.Value;
         if (body.BoundSourceId is not null) return Refusal(400, "invalid-request");
         if (body.EmployeeId is { } employee && employee != me) return Refusal(400, "invalid-request");
@@ -80,10 +90,20 @@ internal static class FieldReportEndpoints
         ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
     {
         var viewer = Viewer(context, sessions, writing: true);
-        if (body.BoundSourceId is null && await unlisted.EditAsync(viewer, id, body, context.Request, ct) is { } result)
+        CheckAssignmentRoute(viewer, body);
+        if (!viewer.FieldDelivery!.AssignmentWrite && body.BoundSourceId is null
+            && await unlisted.EditAsync(viewer, id, body, context.Request, ct) is { } result)
             return result;
         return await WithKeyConflictAsync(viewer, reads, () => desk.ChangeAsync(viewer, id, body, context.Request, ct), ct);
     });
+
+    private static void CheckAssignmentRoute(ReportViewer viewer, ReportRequest body)
+    {
+        var assignmentWrite = viewer.FieldDelivery!.AssignmentWrite;
+        if ((body.Lines?.Any(line => line.NamesAssignment) == true) != assignmentWrite
+            || (assignmentWrite && (body.UnlistedSiteName is not null || body.BoundSourceId is not null)))
+            throw DailyAssignmentProofs.Invalid();
+    }
 
     private static async Task<IResult> WithKeyConflictAsync(
         ReportViewer viewer, ReportReads reads, Func<Task<IResult>> write, CancellationToken ct)
@@ -111,7 +131,7 @@ internal static class FieldReportEndpoints
             ?? await desk.SubmitAsync(viewer, id, body, context.Request, ct);
     });
 
-    private static ReportViewer Viewer(HttpContext context, DeviceSessions sessions, bool writing)
+    internal static ReportViewer Viewer(HttpContext context, DeviceSessions sessions, bool writing)
     {
         context.Response.Headers.CacheControl = "no-store";
         var access = context.Features.Get<FieldDeviceAccess>()!;
@@ -125,10 +145,11 @@ internal static class FieldReportEndpoints
                 throw new FieldReportRefusal(409, "client-outdated");
         }
         return ReportViewer.ForField(access.EmployeeId, new FieldReportDelivery(sessions, access,
-            context.Request.Headers.Authorization.ToString()[7..]));
+            context.Request.Headers.Authorization.ToString()[7..],
+            context.GetEndpoint()?.Metadata.GetMetadata<AssignmentWrite>() is not null));
     }
 
-    private static async Task<IResult> RunAsync(Func<Task<IResult>> run)
+    internal static async Task<IResult> RunAsync(Func<Task<IResult>> run)
     {
         try { return await run(); }
         catch (FieldReportRefusal e) { return Refusal(e.Status, e.Reason); }
@@ -199,6 +220,7 @@ internal sealed class FieldReportBody(ReportDto report)
         line.Location, line.Comment, line.IsCrew, line.WorkPlanItemId, line.Materials, line.Participants,
         Photos = line.Photos.Select(photo => new { photo.Id, photo.State, photo.OriginalName }),
         line.CrewRole,
+        line.Assignment,
     });
 
     // PostgreSQL хранит timestamptz с точностью до микросекунды. Ответ на запись совпадает с перечитанным.

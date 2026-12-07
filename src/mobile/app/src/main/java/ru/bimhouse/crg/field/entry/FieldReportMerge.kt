@@ -20,6 +20,9 @@ internal fun JsonObject.toLocalReport(
     val date = LocalDate.parse(requireNotNull(fieldText("date")))
     val shift = Shift.valueOf(requireNotNull(fieldText("shift")).uppercase())
     val constructionId = fieldText("constructionId")
+    val sameAssignmentScope = previous?.report?.let {
+        it.constructionId == constructionId && it.date == date.toString()
+    } == true
     val companyZone = fieldText("companyTimeZoneId")?.let(ZoneId::of)
         ?: previous?.report?.companyZoneId?.let(ZoneId::of) ?: profile.companyZone
     val siteZone = profile.site(constructionId)?.zone
@@ -47,6 +50,10 @@ internal fun JsonObject.toLocalReport(
         val sourceId = sourceLineIds[lineId]
         val old = previous?.lines?.find { it.id == lineId }
             ?: if (sourceId == null) null else (sourceLines.ifEmpty { previous?.lines.orEmpty() }).find { it.id == sourceId }
+        val assignment = line["assignment"] as? JsonObject
+        val compatible = old?.takeIf { it.workTypeId == line.fieldText("workTypeId") &&
+            it.sectionId == line.fieldText("sectionId") && it.unitId == line.fieldText("unitId") }
+        val legacy = compatible?.takeIf { sameAssignmentScope && "assignment" !in line }
         WorkLine(
             id = lineId, workTypeId = line.fieldText("workTypeId"), variantId = line.fieldText("variantId"),
             volume = line.fieldText("volume"), unitId = line.fieldText("unitId"), sectionId = line.fieldText("sectionId"),
@@ -60,6 +67,9 @@ internal fun JsonObject.toLocalReport(
             },
             participants = line["participants"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content },
             customName = old?.customName ?: line.fieldText("customName"),
+            dailyAssignmentId = assignment?.fieldText("dailyAssignmentId") ?: legacy?.dailyAssignmentId,
+            assignmentScheduleWorkId = assignment?.fieldText("scheduleWorkId") ?: legacy?.assignmentScheduleWorkId,
+            assignmentName = compatible?.assignmentName?.takeIf { assignment != null || legacy != null },
             photos = line["photos"]?.jsonArray.orEmpty().map { entry ->
                 val photo = entry.jsonObject
                 WorkPhotoDeclaration(
