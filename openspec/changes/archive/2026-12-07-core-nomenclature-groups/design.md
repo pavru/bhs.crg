@@ -2,7 +2,7 @@
 
 ## Context
 
-Change закрывает §§4.1–4.2 и локальную часть проверки §6.2 [зонтика 1С](../../onec-00-epic/tasks.md). Граница владения описана в [D6 зонтика](../../onec-00-epic/design.md). [onec-04](../2026-12-07-onec-04-nomenclature-desk/design.md) уже поставил операторское рабочее место. Оно читает внешние папки снимка и ручные связи по ключам источника.
+Change закрывает §§4.1–4.2 и локальную часть проверки §6.2 [зонтика 1С](../2026-12-08-onec-00-epic/tasks.md). Граница владения описана в [D6 зонтика](../2026-12-08-onec-00-epic/design.md). [onec-04](../2026-12-07-onec-04-nomenclature-desk/design.md) уже поставил операторское рабочее место. Оно читает внешние папки снимка и ручные связи по ключам источника.
 
 `SystemCommonDataPage` открывает `CatalogResource` с `scope="System"`. Реквизиты карточки отображает общий каталог, их редактирует `CatalogEntryForm` из `features/document-sets/catalog/index.tsx`. Чтение через `CommonDataEndpoints` и `shared/api/commonData.ts` использует `CommonDataEntryDto` и клиентский `CommonDataEntry` с `version` карточки, JSON-объектом `data` и признаком архива. `useListDocumentTypes` получает схемы под `core.types.read`. Отдельная короткая форма создания использует `NomenclatureIntakeEndpoints`, `shared/api/nomenclatureIntake.ts` и узкий `PositionDto` с ID, именем, типом и архивным признаком. `OnecMatchTargets` уже проверяет принадлежность к действующему системному справочнику через `RoleResolution` и `role.nomenclature`.
 
