@@ -92,6 +92,7 @@ export default defineConfig({
       mob081: resolve(root, 'mob081.html'),
       mob10: resolve(root, 'mob10.html'),
       mob41: resolve(root, 'mob41.html'),
+      fieldVersion: resolve(root, 'field-version.html'),
       employeeDeviceEntry: resolve(root, 'work-employee-device-entry.html'),
     } },
   },

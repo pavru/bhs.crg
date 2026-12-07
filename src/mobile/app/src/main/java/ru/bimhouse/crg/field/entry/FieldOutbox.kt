@@ -58,7 +58,8 @@ internal class FieldOutbox(
                     val managerSubmit = !request.path.endsWith("/submit") && outstanding.firstOrNull()?.action == ReportAction.SUBMIT
                     store.acknowledge(inFlight, request, reply, managerSubmit)
                 } catch (error: FieldHttpFailure) {
-                    if (error.status == 401 || error.status == 429 || error.status >= 500) throw error
+                    if (error.status == 401 || error.status == 429 || error.status >= 500 ||
+                        (error.status == 409 && error.reason == "client-outdated")) throw error
                     val details = runCatching { fieldSyncJson.decodeFromString<JsonObject>(error.response.decodeToString()) }
                         .getOrNull()
                     val binding = details?.get("binding") as? JsonObject
@@ -232,10 +233,10 @@ private fun LocalReport.assignmentLineIds(remote: JsonObject?): Map<String, Stri
 
 private fun JsonObject?.lines(): List<JsonObject> = this?.get("lines")?.jsonArray.orEmpty().map { it.jsonObject }
 
-private val FieldOutboxRequest.assignmentWrite: Boolean
+internal val FieldOutboxRequest.assignmentWrite: Boolean
     get() = path == FIELD_ASSIGNMENT_REPORTS || path.startsWith("$FIELD_ASSIGNMENT_REPORTS/")
 
-private fun JsonObject.confirmsAssignments(request: JsonObject): Boolean {
+internal fun JsonObject.confirmsAssignments(request: JsonObject): Boolean {
     val returned = lines().associateBy { it.fieldText("id") }
     return request.lines().filter { it.fieldText("assignmentProof") != null }.all { expected ->
         returned[expected.fieldText("id")].confirmsAssignment(expected.fieldText("dailyAssignmentId"),

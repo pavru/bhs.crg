@@ -13,6 +13,7 @@ using BHS.CRG.Modules.Work.Unlisted;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Modules.Work.Devices;
 
@@ -141,7 +142,7 @@ internal static class FieldReportEndpoints
             var supplied = context.Request.Headers["X-Field-Version-Code"];
             if (!int.TryParse(supplied, NumberStyles.None, CultureInfo.InvariantCulture, out var version))
                 throw new FieldReportRefusal(400, "invalid-request");
-            if (version < WorkModule.MinimumFieldSenderVersionCode)
+            if (version < context.RequestServices.GetRequiredService<FieldSenderCompatibility>().MinimumVersionCode)
                 throw new FieldReportRefusal(409, "client-outdated");
         }
         return ReportViewer.ForField(access.EmployeeId, new FieldReportDelivery(sessions, access,

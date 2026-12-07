@@ -6,6 +6,8 @@ import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
@@ -117,7 +119,66 @@ class FieldHttpsTest {
         assertEquals(listOf(INFO_PATH, LOGO_PATH), synchronized(paths) { paths.toList() })
         val credentials = runBlocking { pending.accept() }
         assertEquals("test-r", credentials.refreshToken)
-        assertEquals(listOf(INFO_PATH, LOGO_PATH, JOIN_PATH), synchronized(paths) { paths.toList() })
+        assertEquals(listOf(INFO_PATH, LOGO_PATH, INFO_PATH, JOIN_PATH), synchronized(paths) { paths.toList() })
+    }
+
+    @Test
+    fun unsupportedProtocolLeavesTheInvitationUnconsumed() = withServer { fixture ->
+        val joins = AtomicInteger()
+        fixture.server.createContext(INFO_PATH) {
+            it.reply(200, instanceInfo().replace("[1]", "[2]"))
+        }
+        fixture.server.createContext(JOIN_PATH) {
+            joins.incrementAndGet()
+            it.reply(200, credentials())
+        }
+        val invitation = Invitation.fromFields(fixture.origin.address, "Code_123", "https-pinned", fixture.pin)
+        val pending = runBlocking { PendingJoin.inspect(invitation) }
+        assertThrows(FieldIncompatible::class.java) { runBlocking { pending.accept() } }
+        assertEquals(0, joins.get())
+    }
+
+    @Test
+    fun apkDownloadDoesNotFollowRedirectsOrAcceptHtmlEvenOnAnExplicitOfficeAddress() {
+        val received = AtomicInteger()
+        val field = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val hash = "b".repeat(64)
+        val path = "/m/apk/$hash/bhs-crg-field.apk"
+        val type = java.util.concurrent.atomic.AtomicReference("text/html")
+        val destination = Files.createTempFile("field-apk-", ".apk").toFile()
+        field.createContext(path) {
+            if (it.requestHeaders.getFirst("Authorization") != null || it.requestURI.rawQuery != null) {
+                it.reply(400)
+            } else if (type.get() == "redirect") {
+                it.responseHeaders.set("Location", "/elsewhere")
+                it.reply(302)
+            } else {
+                it.responseHeaders.set("Content-Type", type.get())
+                it.reply(200, "apk-bytes".takeUnless { _ -> it.requestMethod == "HEAD" })
+            }
+        }
+        field.createContext("/elsewhere") {
+            received.incrementAndGet()
+            it.reply(200, "never")
+        }
+        field.start()
+        try {
+            val origin = FieldOrigin.parse("http://127.0.0.1:${field.address.port}")
+            val client = FieldClient(Transport.HTTP, cleartextOrigin = origin)
+            assertFalse(client.apkAvailable(origin, path))
+            assertThrows(IOException::class.java) { client.downloadApk(origin, path, destination) }
+            type.set(APK_MIME)
+            assertTrue(client.apkAvailable(origin, path))
+            client.downloadApk(origin, path, destination)
+            assertEquals("apk-bytes", destination.readText())
+            type.set("redirect")
+            assertFalse(client.apkAvailable(origin, path))
+            assertThrows(IOException::class.java) { client.downloadApk(origin, path, destination) }
+            assertEquals(0, received.get())
+        } finally {
+            field.stop(0)
+            destination.delete()
+        }
     }
 
     @Test

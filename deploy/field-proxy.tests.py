@@ -5,6 +5,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -23,7 +24,12 @@ def docker(*args):
     return subprocess.check_output(["docker", *args], text=True).strip()
 
 
-def verify(base, work_disabled, invitation):
+APK = "bhs-crg-field.apk"
+APK_TYPE = "application/vnd.android.package-archive"
+APK_BYTES = b"fixture for the field APK proxy"
+
+
+def verify(base, work_disabled, invitation, metadata):
     snapshot = json.loads((DEPLOY.parent / "docs/field/client-v1.json").read_text(encoding="utf-8"))
     for name in ("info", "ping"):
         case = snapshot["operations"][name]
@@ -39,9 +45,13 @@ def verify(base, work_disabled, invitation):
             body = json.load(response)
             if response.status != case["status"]:
                 raise ValueError(f"{name}: HTTP {response.status}")
+            if response.headers.get("Cache-Control") != "no-store":
+                raise ValueError(f"{name}: не подтверждён Cache-Control: no-store")
         if name == "info":
             if not body["organizationName"] or 1 not in body["protocolVersions"]:
                 raise ValueError("Сведения не подтверждают организацию и протокол v1")
+            if body.get("androidReleaseVersionCode") != metadata["versionCode"]:
+                raise ValueError("Полевой прокси не передал ожидаемый код подставленного выпуском APK")
         elif body.get("ok") is not True:
             raise ValueError("Проверка связи не подтверждена")
 
@@ -49,13 +59,32 @@ def verify(base, work_disabled, invitation):
         if response.read() != b"field fixture":
             raise ValueError("Префикс /m/ не отдал файл поставки")
 
-    for path in ("/", "/api/version", "/api/work/assignments", "/api/field-suggestions", "/m/missing.apk"):
+    with urlopen(base + "/m/android-release.json", timeout=15) as response:
+        if response.headers.get("Cache-Control") != "no-store" or json.load(response) != metadata:
+            raise ValueError("Прокси не передал актуальные метаданные APK")
+    for path in (f"/m/{APK}", metadata["apkPath"]):
+        with urlopen(Request(base + path, method="HEAD"), timeout=15) as response:
+            if response.headers.get_content_type() != APK_TYPE:
+                raise ValueError(f"{path}: неверный тип APK")
+        with urlopen(base + path, timeout=15) as response:
+            if hashlib.sha256(response.read()).hexdigest() != metadata["sha256"]:
+                raise ValueError(f"{path}: изменились байты APK")
+            if path == metadata["apkPath"] and "immutable" not in response.headers.get("Cache-Control", ""):
+                raise ValueError(f"{path}: потеряна политика кеширования хеш-адреса")
+    with urlopen(base + "/m/join", timeout=15) as response:
+        if not response.read().startswith(b"<!doctype html>"):
+            raise ValueError("Прокси потерял страницу приглашения")
+
+    retired_apk = f"/m/apk/{'0' * 64}/{APK}"
+    for path in ("/", "/api/version", "/api/work/assignments", "/api/field-suggestions", "/m/missing.apk", retired_apk):
         try:
             with urlopen(base + path, timeout=15) as response:
                 raise ValueError(f"{path}: HTTP {response.status}, ожидался 404")
         except HTTPError as error:
             if error.code != 404:
                 raise
+            if path == retired_apk and error.headers.get("Cache-Control") != "no-store":
+                raise ValueError(f"{path}: ответ об отсутствии APK не должен кешироваться")
     if invitation is not None:
         verify_session(base, snapshot["operations"], invitation)
 
@@ -110,13 +139,27 @@ def run(port, temp, work_disabled, invitation=None, hold=False):
     (temp / "public.conf").write_text(public, encoding="utf-8")
     (temp / "web.conf").write_text(web, encoding="utf-8")
     (temp / "body-size.conf").write_text("client_max_body_size 600m;\n", encoding="utf-8")
-    (temp / "probe.txt").write_bytes(b"field fixture")
+    with urlopen(f"http://127.0.0.1:{port}/api/version", timeout=15) as response:
+        version = json.load(response)["version"]
+    major, minor, patch = map(int, version.split("."))
+    digest = hashlib.sha256(APK_BYTES).hexdigest()
+    metadata = dict(versionCode=major * 1000000 + minor * 1000 + patch, versionName=version,
+                    applicationId="biz.bimhouse.crg.fieldapp", minSdk=26, protocolVersions=[1],
+                    signerSha256="a" * 64, sha256=digest, apkPath=f"/m/apk/{digest}/{APK}")
+    static = temp / "m"
+    hashed = static / "apk" / digest
+    hashed.mkdir(parents=True)
+    (hashed / APK).write_bytes(APK_BYTES)
+    (static / APK).write_bytes(APK_BYTES)
+    (static / "probe.txt").write_bytes(b"field fixture")
+    (static / "join.html").write_bytes(b'<!doctype html><div id="root"></div>')
+    (static / "android-release.json").write_text(json.dumps(metadata), encoding="utf-8")
     args = []
     for name, path in (
         ("public.conf", "/etc/nginx/conf.d/public.conf"),
         ("web.conf", "/etc/nginx/conf.d/default.conf"),
         ("body-size.conf", "/tmp/nginx/body-size.conf"),
-        ("probe.txt", "/usr/share/nginx/html/m/probe.txt"),
+        ("m", "/usr/share/nginx/html/m"),
     ):
         args.extend(["--mount", f"type=bind,source={temp / name},target={path},readonly"])
     container = docker("run", "-d", "-p", "127.0.0.1::8081", "--add-host", "host.docker.internal:host-gateway",
@@ -125,7 +168,7 @@ def run(port, temp, work_disabled, invitation=None, hold=False):
         docker("exec", container, "nginx", "-t")
         address = docker("port", container, "8081/tcp")
         base = "http://" + address
-        verify(base, work_disabled, invitation)
+        verify(base, work_disabled, invitation, metadata)
         if hold:
             print(base, flush=True)
             sys.stdin.read()

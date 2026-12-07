@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
-import androidx.core.content.pm.PackageInfoCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -23,14 +22,17 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import ru.bimhouse.crg.field.join.FieldBinding
+import ru.bimhouse.crg.field.join.ExchangeCompatibility
 import ru.bimhouse.crg.field.join.FieldClient
 import ru.bimhouse.crg.field.join.FieldConnection
 import ru.bimhouse.crg.field.join.FieldHttpFailure
 import ru.bimhouse.crg.field.join.FieldInfo
+import ru.bimhouse.crg.field.join.FieldIncompatible
 import ru.bimhouse.crg.field.join.FieldKeyMismatch
 import ru.bimhouse.crg.field.join.FieldOrigin
 import ru.bimhouse.crg.field.join.FieldTransportRejected
 import ru.bimhouse.crg.field.join.Transport
+import ru.bimhouse.crg.field.join.compatibility
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -120,9 +122,7 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
         val db = OfflineDatabase.open(applicationContext, owner)
         try {
             val delivery = FieldDeliveryStore(db)
-            val versionCode = PackageInfoCompat.getLongVersionCode(
-                applicationContext.packageManager.getPackageInfo(applicationContext.packageName, 0),
-            ).toInt()
+            val versionCode = applicationContext.installedFieldVersion()
             val server = FieldExchangeServer(connection, binding, versionCode)
             val reader = FieldReferenceSync(FieldSyncStore(db), server::get)
             val now = Instant.now()
@@ -137,9 +137,13 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 assignments.capability(server.dailyAssignmentEntry)
                 assignments.receive(binding.credentials.deviceId, server::get)
                 try {
-                    FieldOutbox(delivery, server::get, server.dailyAssignmentEntry) { request ->
-                        server.exchange(request.path, request.method, request.body, request.version)
-                    }.deliver()
+                    try {
+                        FieldOutbox(delivery, server::get, server.dailyAssignmentEntry, server::sendReport).deliver()
+                    } catch (_: FieldIncompatible) {
+                        // Чтение и наблюдение остаются доступны при общем протоколе.
+                    } catch (error: FieldHttpFailure) {
+                        if (error.status != 409 || error.reason != "client-outdated") throw error
+                    }
                     reader.receiveReports(binding.credentials.deviceId)
                 } finally {
                     if (db.photoDao().hasPending())
@@ -163,10 +167,11 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 val observed = fieldSyncJson.decodeFromString<JsonObject>(response.decodeToString())
                 delivery.observe(snapshot.copy(lastContactAt = observed.fieldText("lastContactAt")))
                 reader.completeDirectory()
-                Result.success()
+                if (server.needsRecoveryRetry) Result.retry() else Result.success()
             } catch (error: IOException) {
                 if (error is FieldHttpFailure && error.status == 429) return@withContext Result.retry()
                 val reason = when {
+                    error is FieldIncompatible -> "no-common-protocol"
                     generateSequence<Throwable>(error) { it.cause }.any { it is FieldKeyMismatch || it is SSLPeerUnverifiedException } ||
                         error is FieldTransportRejected -> "server-identity"
                     error is FieldHttpFailure && (error.reason == "device-revoked" || error.status == 401) -> "device-revoked"
@@ -193,18 +198,26 @@ internal class FieldExchangeServer(
 ) {
     private val origin = FieldOrigin.parse(binding.address)
     private val client = FieldClient(binding.transport, binding.keyFingerprint, origin.takeIf { binding.transport == Transport.HTTP })
-    private val originalDevice = binding.credentials.deviceId
+    private val identity = binding.compatibilityIdentity()
+    private val compatibility = FieldCompatibilityGate.forBinding(connection.context, binding, versionCode)
+    val needsRecoveryRetry: Boolean get() = compatibility.needsRecoveryRetry
     var officeNetworkOnly = binding.officeNetworkOnly
         private set
     var dailyAssignmentEntry = false
         private set
 
     suspend fun verifyInstance() {
-        val (verifiedOrigin, body) = client.discover(origin)
-        val info = fieldSyncJson.decodeFromString<FieldInfo>(body.decodeToString())
-        if (verifiedOrigin != origin || !info.instanceId.equals(binding.credentials.instanceId, ignoreCase = true)) {
-            throw FieldTransportRejected("Сервер не подтвердил идентификатор экземпляра.")
+        val info = compatibility.check {
+            val checked = fieldSyncJson.decodeFromString<FieldInfo>(client.info(origin).decodeToString())
+            if (!checked.instanceId.equals(binding.credentials.instanceId, ignoreCase = true)) {
+                throw FieldTransportRejected("Сервер не подтвердил идентификатор экземпляра.")
+            }
+            requireActive()
+            checked
         }
+        requireActive()
+        val state = info.compatibility(versionCode)
+        if (state == ExchangeCompatibility.NO_COMMON_PROTOCOL) throw FieldIncompatible(state)
         officeNetworkOnly = info.officeNetworkOnly
         dailyAssignmentEntry = info.dailyAssignmentEntry
         connection.recordOfficeNetwork(binding, officeNetworkOnly)
@@ -212,14 +225,22 @@ internal class FieldExchangeServer(
 
     suspend fun get(path: String): ByteArray = exchange(path, "GET", null)
 
-    suspend fun upload(path: String, file: File): ByteArray = exchange(path, "PUT", null, file = file)
+    suspend fun upload(path: String, file: File): ByteArray =
+        compatibility.write({ response ->
+            fieldSyncJson.decodeFromString<JsonObject>(response.decodeToString()).fieldText("state") == "stored"
+        }) { exchange(path, "PUT", null, file = file) }
+
+    suspend fun sendReport(request: FieldOutboxRequest): ByteArray =
+        compatibility.write({ response ->
+            val reply = fieldSyncJson.decodeFromString<JsonObject>(response.decodeToString())
+            reply.fieldText("id") != null && reply.fieldText("version") != null &&
+                (!request.assignmentWrite || reply.confirmsAssignments(request.body))
+        }) { exchange(request.path, request.method, request.body, request.version) }
 
     suspend fun exchange(path: String, method: String, body: JsonObject?, version: String? = null, file: File? = null): ByteArray {
-        val active = connection.load()
-        if (active?.credentials?.deviceId != originalDevice || active.reportOwner != binding.reportOwner ||
-            active.address != binding.address
-        ) throw FieldHttpFailure(403, "device-revoked")
-        binding = active
+        binding = requireActive()
+        if (compatibility.status.value.state == ExchangeCompatibility.NO_COMMON_PROTOCOL)
+            throw FieldIncompatible(ExchangeCompatibility.NO_COMMON_PROTOCOL)
         val bytes = body?.toString()?.encodeToByteArray()
         fun request() = client.exchange(origin, path, binding.credentials.accessToken, method, bytes, version, versionCode, file)
         return try {
@@ -230,4 +251,8 @@ internal class FieldExchangeServer(
             request()
         }
     }
+
+    private suspend fun requireActive(): FieldBinding = connection.load()?.takeIf {
+        it.compatibilityIdentity() == identity
+    } ?: throw FieldHttpFailure(403, "device-revoked")
 }

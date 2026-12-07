@@ -37,6 +37,7 @@ YES=0              # к --gc: удалять, а не только показы�
 ROLLBACK=0
 CHECK=0
 GC=0
+VERIFY_MOBILE=0
 ACCEPT_DEFAULTS_SEEN=0
 TARGET=""
 AUTOFILL=()        # новые переменные, которые скрипт впишет в .env сам (см. check_new_vars)
@@ -64,6 +65,7 @@ usage() {
   ./update.sh --check       есть ли выпуск новее вашего; ничего не меняет
                             (коды выхода для cron: 0 — есть, 3 — нет, 1 — спросить не удалось)
   ./update.sh --rollback    вернуть прежнюю версию (пока миграции не применились)
+  ./update.sh --verify-mobile  сверить API и APK установленного выпуска
   ./update.sh --gc          показать старые образы BHS.CRG, не нужные текущей версии
                             (удалить их — тот же вызов с --yes)
 
@@ -83,6 +85,7 @@ while [ $# -gt 0 ]; do
         --rollback)        ROLLBACK=1 ;;
         --check)           CHECK=1 ;;
         --gc)              GC=1 ;;
+        --verify-mobile)   VERIFY_MOBILE=1 ;;
         --force)           FORCE=1 ;;
         --no-backup)       NO_BACKUP=1 ;;
         --compose-merged)  COMPOSE_MERGED=1 ;;
@@ -106,7 +109,11 @@ done
 
 # Команды взаимно исключают друг друга. Молча предпочесть одну другой — значит сделать не то, о чём
 # просили: `--check --gc` человек пишет, ожидая обе, а получил бы одну и не заметил.
-[ $((CHECK + GC + ROLLBACK)) -le 1 ] || stop "--check, --gc и --rollback — разные команды, вместе не выполняются."
+[ $((CHECK + GC + ROLLBACK + VERIFY_MOBILE)) -le 1 ] || stop "Укажите только одну команду: --check, --gc, --rollback или --verify-mobile."
+if [ "$VERIFY_MOBILE" -eq 1 ]; then
+    [ -z "$TARGET" ] && [ $((FORCE + NO_BACKUP + COMPOSE_MERGED)) -eq 0 ] ||
+        stop "--verify-mobile проверяет установленный выпуск и не принимает ключи обновления."
+fi
 if [ "$CHECK" -eq 1 ] || [ "$GC" -eq 1 ]; then
     [ -z "$TARGET" ] || stop "Номер версии здесь не нужен: --check спрашивает про последний выпуск, --gc смотрит на установленную версию."
 fi
@@ -140,6 +147,11 @@ compose() { docker compose "$@"; }
 # который в петлю сервера не попадает, и обновление ждёт готовности до самого таймаута — при
 # работающей системе. Загрузки с github.com идут обычным curl: там прокси и есть путь наружу.
 curl_local() { curl --noproxy '*' "$@"; }
+
+verify_mobile() {
+    compose exec -T web /usr/local/bin/verify-mobile "$1" || stop \
+        "Мобильная поставка выпуска $1 не подтверждена. Проверьте согласованность образов и доступ через полевой прокси. Повторите ./update.sh --verify-mobile после исправления."
+}
 
 # ── Общий предполёт ─────────────────────────────────────────────────────────────
 preflight_common() {
@@ -1351,6 +1363,8 @@ EOF
 
     head2 "Проверка"
     if wait_for_version "$TARGET"; then
+        say "API ответил версией $TARGET."
+        verify_mobile "$TARGET"
         compose ps
         say ""
         say "Готово: $CURRENT → $TARGET."
@@ -1383,6 +1397,9 @@ EOF
 
 if [ "$CHECK" -eq 1 ]; then
     do_check
+elif [ "$VERIFY_MOBILE" -eq 1 ]; then
+    preflight_common
+    verify_mobile "$CURRENT"
 elif [ "$GC" -eq 1 ]; then
     do_gc
 elif [ "$ROLLBACK" -eq 1 ]; then

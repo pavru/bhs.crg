@@ -205,6 +205,8 @@ internal class JoinModel(application: Application, private val savedState: Saved
                     "invalid-session", "device-revoked" -> "Полевой доступ отозван. Обратитесь к менеджеру."
                     else -> fallback
                 })
+            } catch (error: FieldIncompatible) {
+                fail(error.message ?: fallback)
             } catch (_: SSLException) {
                 fail("Не удалось проверить сертификат сервера. Сверьте адрес и ключ из приглашения.")
             } catch (error: FieldTransportRejected) {

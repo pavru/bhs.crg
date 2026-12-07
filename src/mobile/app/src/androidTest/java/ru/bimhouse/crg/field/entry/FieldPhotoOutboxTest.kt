@@ -1,8 +1,8 @@
 package ru.bimhouse.crg.field.entry
 
 import android.graphics.Bitmap
-import android.media.ExifInterface
 import android.net.Uri
+import androidx.exifinterface.media.ExifInterface
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
@@ -35,7 +35,7 @@ class FieldPhotoOutboxTest {
         val raw = File.createTempFile("photo-fixture-", ".jpg", context.cacheDir)
         try {
             val bitmap = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888)
-            raw.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            raw.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
             bitmap.recycle()
             ExifInterface(raw.absolutePath).apply {
                 setAttribute(ExifInterface.TAG_ORIENTATION, "6")

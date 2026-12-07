@@ -451,5 +451,42 @@ else
     check "номер разобран (получено: $latest)" да "$r"
 fi
 
+echo
+echo '── --verify-mobile: повторная сверка уже переключённого выпуска ──'
+mkdir -p verify-install/bin
+printf 'APP_VERSION=3.3.5\n' > verify-install/.env
+printf 'services: {}\n' > verify-install/docker-compose.yml
+cat > verify-install/bin/docker <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> docker-calls
+case "$*" in
+    'compose version') exit 0 ;;
+    'compose exec -T web /usr/local/bin/verify-mobile 3.3.5')
+        [ -f web-repaired ] && exit 0
+        printf '%s\n' 'Метаданные web не подтверждают APK выпуска 3.3.5.' >&2
+        exit 1 ;;
+    *) exit 99 ;;
+esac
+SH
+printf '#!/usr/bin/env bash\ntouch network-called\nexit 99\n' > verify-install/bin/curl
+chmod +x verify-install/bin/{docker,curl}
+(
+    cd verify-install || exit 1
+    cp .env env.before
+    cp docker-compose.yml compose.before
+    export PATH="$PWD/bin:$PATH"
+    bash "$SRC" --verify-mobile > previous-output 2>&1
+    echo $? > first-result
+    touch web-repaired
+    bash "$SRC" --verify-mobile > repaired-output 2>&1
+    echo $? > second-result
+)
+check 'раньше API переключился, но мобильная поставка не подтверждена' 1 "$(cat verify-install/first-result)"
+check 'после исправления подтверждается тот же выпуск' 0 "$(cat verify-install/second-result)"
+check 'ошибка называет выпуск и команду повторной проверки' 0 "$(grep -q '3.3.5.*--verify-mobile' verify-install/previous-output; echo $?)"
+check 'режим не перезапускает Compose и не откатывает выпуск' 0 "$(grep -qEv '^(compose version|compose exec -T web /usr/local/bin/verify-mobile 3\.3\.5)$' verify-install/docker-calls; [ $? -eq 1 ]; echo $?)"
+check 'режим не обращается к GitHub' 0 "$([ ! -e verify-install/network-called ]; echo $?)"
+check 'рабочие .env и Compose не меняются' 0 "$(cmp -s verify-install/{.env,env.before} && cmp -s verify-install/{docker-compose.yml,compose.before}; echo $?)"
+
 printf '\nИТОГО: ок %d, фейлов %d\n' "$ok" "$bad"
 [ "$bad" -eq 0 ]

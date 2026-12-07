@@ -1,4 +1,5 @@
 using BHS.CRG.Application.Branding;
+using BHS.CRG.Application.Updates;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using Microsoft.Net.Http.Headers;
@@ -13,6 +14,8 @@ internal static class FieldEndpoints
         if (modules.Enabled.OfType<IFieldReportExchange>().SingleOrDefault() is not { } exchange) return;
 
         var field = app.MapGroup("/api/field");
+        var (release, _) = AppVersion.SplitInformational(AppVersion.InformationalOf(typeof(FieldEndpoints).Assembly));
+        var androidReleaseVersionCode = AndroidReleaseVersion.VersionCode(release);
         exchange.MapReports(field.MapGroup("/v1"));
         field.MapGet("/info", async (IBrandingService branding, InstanceIdentityStore identity, IConfiguration configuration,
             HttpResponse response, CancellationToken ct) =>
@@ -25,7 +28,8 @@ internal static class FieldEndpoints
                 organizationName = info.ProductName,
                 logoUrl = info.HasLogo ? "/api/field/info/logo" : null,
                 protocolVersions = new[] { 1 },
-                minimumSenderVersionCode = exchange.MinimumSenderVersionCode,
+                minimumSenderVersionCode = exchange.GetMinimumSenderVersionCode(response.HttpContext.RequestServices),
+                androidReleaseVersionCode,
                 dailyAssignmentEntry = true,
                 instanceId = instance.InstanceId,
                 officeNetworkOnly = configuration.GetValue<bool>("Field:OfficeNetworkOnly"),

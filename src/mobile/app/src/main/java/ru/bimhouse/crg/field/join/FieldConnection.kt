@@ -10,7 +10,7 @@ import ru.bimhouse.crg.field.parseFieldInstant
 import java.io.IOException
 import java.time.Instant
 
-internal class FieldConnection(context: Context) {
+internal class FieldConnection(val context: Context) {
     private val store = FieldBindingStore(context)
     suspend fun renewAfterRejection(original: FieldBinding): FieldBinding = withContext(Dispatchers.IO) {
         changes.withLock {

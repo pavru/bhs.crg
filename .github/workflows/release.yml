@@ -205,7 +205,7 @@ jobs:
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0'
-          (cd src/mobile && bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease)
+          (cd src/mobile && bash gradlew --no-daemon :app:verifyAndroidVersionCodes :app:testDebugUnitTest :app:assembleRelease)
           apk=src/mobile/app/build/outputs/apk/release/app-release-unsigned.apk
           badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")
           grep -F "package: name='biz.bimhouse.crg.fieldapp'" <<< "$badging" |
@@ -224,6 +224,12 @@ jobs:
           APK_KEY_PASSWORD: ${{ secrets.APK_KEY_PASSWORD }}
           APK_CERT_SHA256: ${{ vars.APK_CERT_SHA256 }}
         run: bash scripts/sign-android-apk.sh production src/mobile/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/android-release"
+
+      - name: Метаданные подписанного APK
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          python3 scripts/android-release-metadata.py "$RUNNER_TEMP/android-release" "$VERSION" "$ANDROID_HOME/build-tools/36.0.0"
 
       - name: Образ web
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

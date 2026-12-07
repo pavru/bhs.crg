@@ -58,7 +58,7 @@ class JoinUiTest {
 
     private fun denyPermission(node: AccessibilityNodeInfo): Boolean {
         if (node.viewIdResourceName?.substringAfter(":id/")?.startsWith("permission_deny") == true &&
-            node.packageName?.endsWith("permissioncontroller") == true
+            node.packageName?.let { it.endsWith("permissioncontroller") || it == "com.android.packageinstaller" } == true
         ) {
             return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }

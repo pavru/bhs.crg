@@ -44,10 +44,15 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import ru.bimhouse.crg.field.entry.FieldCompatibilityStatus
+import ru.bimhouse.crg.field.entry.FieldUpdateCard
+import ru.bimhouse.crg.field.entry.FieldUpdateUi
 import java.util.Base64
 
 @Composable
-internal fun JoinScreen(model: JoinModel, scan: () -> Unit, profileReadError: String? = null) {
+internal fun JoinScreen(model: JoinModel, scan: () -> Unit, profileReadError: String? = null,
+    update: FieldUpdateUi = FieldUpdateUi(), online: Boolean = true, installed: Int = 0,
+    download: () -> Unit = {}, retryUpdate: () -> Unit = {}, compatibility: FieldCompatibilityStatus? = null) {
     val binding = model.binding
     val pending = model.pending
     BackHandler(enabled = (model.requested || model.manual || pending != null) && !model.busy && binding == null, onBack = model::goBack)
@@ -62,8 +67,12 @@ internal fun JoinScreen(model: JoinModel, scan: () -> Unit, profileReadError: St
                     binding != null -> {
                         if (binding.transport == Transport.HTTP) HttpWarning()
                         FieldProfile(model, binding)
+                        if (binding.reportOwner != null) {
+                            FieldUpdateCard(update, compatibility, online, details = true, download = download,
+                                retry = retryUpdate, exchangeReady = false)
+                        }
                     }
-                    pending != null -> ConfirmCompany(pending.server, model)
+                    pending != null -> ConfirmCompany(pending.server, model, update, online, installed, download, retryUpdate)
                     model.manual -> ManualJoin(model)
                     else -> {
                         JoinHeading("Подключение к компании")
@@ -128,7 +137,8 @@ private fun ManualJoin(model: JoinModel) {
 }
 
 @Composable
-private fun ConfirmCompany(server: InspectedServer, model: JoinModel) {
+private fun ConfirmCompany(server: InspectedServer, model: JoinModel, update: FieldUpdateUi,
+    online: Boolean, installed: Int, download: () -> Unit, retryUpdate: () -> Unit) {
     JoinHeading("Подключиться к компании?")
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         server.logo?.let { CompanyLogo(it) }
@@ -138,7 +148,11 @@ private fun ConfirmCompany(server: InspectedServer, model: JoinModel) {
         }
     }
     if (server.transport == Transport.HTTP) HttpWarning()
-    Button(onClick = model::confirm, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+    val state = (update.check?.info ?: server.info).compatibility(installed)
+    FieldUpdateCard(update, FieldCompatibilityStatus(state),
+        online, download = download, retry = retryUpdate, exchangeReady = false)
+    Button(onClick = model::confirm, enabled = !model.busy && state != ExchangeCompatibility.NO_COMMON_PROTOCOL,
+        modifier = Modifier.fillMaxWidth()) {
         Text("Подключиться")
     }
     TextButton(onClick = model::goBack, enabled = !model.busy) { Text("Отказаться") }

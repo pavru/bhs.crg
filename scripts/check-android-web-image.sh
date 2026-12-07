@@ -31,4 +31,16 @@ curl --silent --show-error --fail "$origin/m/$apk.sha256" -o "$scratch/$apk.sha2
 cmp "$release_files/$apk" "$scratch/$apk"
 cmp "$release_files/$apk.sha256" "$scratch/$apk.sha256"
 (cd "$scratch" && sha256sum --check "$apk.sha256")
-java -jar "${ANDROID_HOME:?Set ANDROID_HOME}/build-tools/36.0.0/lib/apksigner.jar" verify "$scratch/$apk"
+curl --silent --show-error --fail -D "$scratch/manifest.headers" \
+    "$origin/m/android-release.json" -o "$scratch/android-release.json"
+grep -qi '^Cache-Control: no-store' "$scratch/manifest.headers"
+cmp "$release_files/android-release.json" "$scratch/android-release.json"
+digest="$(cut -d' ' -f1 "$scratch/$apk.sha256")"
+apk_path="/m/apk/$digest/$apk"
+curl --silent --show-error --fail -D "$scratch/download.headers" "$origin$apk_path" -o "$scratch/hashed.apk"
+grep -qi '^Cache-Control: .*immutable' "$scratch/download.headers"
+grep -qi '^Content-Type: application/vnd.android.package-archive' "$scratch/download.headers"
+cmp "$scratch/$apk" "$scratch/hashed.apk"
+missing=$(printf '%064d' 0)
+[[ $(curl --silent --show-error -w '%{http_code}' -o /dev/null "$origin/m/apk/$missing/$apk") == 404 ]]
+java -jar "${ANDROID_HOME:?Set ANDROID_HOME}/build-tools/36.0.0/lib/apksigner.jar" verify "$scratch/hashed.apk"
