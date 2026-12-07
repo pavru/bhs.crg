@@ -45,17 +45,27 @@ public sealed class RememberedRowMatcher(PlanDbContext db, IModuleCatalog catalo
         return [.. rows.Select((row, i) => Materials(Rate(row, keys[i], rates), resources, live))];
     }
 
-    private static EstimateRowDraft Rate(EstimateRowDraft row, RateMatchKey? key, Dictionary<string, RateMatch> known) =>
-        key is not null && known.TryGetValue(key.Hash, out var match) && RateMatching.SameUnit(match.SourceUnit, row.SourceUnit)
-            ? row with
+    private static EstimateRowDraft Rate(EstimateRowDraft row, RateMatchKey? key, Dictionary<string, RateMatch> known)
+    {
+        if (key is null || !known.TryGetValue(key.Hash, out var match) || !RateMatching.SameUnit(match.SourceUnit, row.SourceUnit))
+            return row;
+        if (match.Value.Assignments is { } template)
+            return row with
             {
-                WorkTypeId = match.WorkTypeId,
-                UnitId = match.UnitId,
-                Factor = match.Factor,
-                Volume = row.SourceVolume * match.Factor,
+                Assignments = [.. template.Select(option => new EstimateAssignmentDraft(
+                    option.WorkTypeId, option.UnitId, option.IsPrimary, option.Factor,
+                    row.SourceVolume * option.Factor, IsExplicit: option.Factor is null))],
                 RateMatchId = match.Id,
-            }
-            : row;
+            };
+        return row with
+        {
+            WorkTypeId = match.WorkTypeId,
+            UnitId = match.UnitId,
+            Factor = match.Factor,
+            Volume = row.SourceVolume * match.Factor,
+            RateMatchId = match.Id,
+        };
+    }
 
     private static EstimateRowDraft Materials(
         EstimateRowDraft row, IReadOnlyDictionary<string, ResourceMatch> known, HashSet<Guid> live) =>

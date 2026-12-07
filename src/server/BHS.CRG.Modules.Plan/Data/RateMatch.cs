@@ -1,13 +1,22 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Modules.Plan.Data;
 
-/// <summary>Что запомнено за шифром: вид работы, единица классификатора, коэффициент и единица расценки.</summary>
-/// <param name="Factor">Множитель «объём расценки → объём в единице классификатора», больше нуля.</param>
+/// <summary>Запомненный набор работ и единица расценки. Старое правило хранит одно назначение с коэффициентом.</summary>
+/// <param name="Factor">Коэффициент прежнего одноэлементного правила.</param>
 /// <param name="SourceUnit">Единица расценки, от которой считался коэффициент, — как в файле.</param>
-public sealed record RateMatchValue(Guid WorkTypeId, Guid UnitId, decimal Factor, string? SourceUnit);
+public sealed record RateMatchValue(Guid WorkTypeId, Guid UnitId, decimal Factor, string? SourceUnit,
+    IReadOnlyList<RateMatchAssignment>? Assignments = null)
+{
+    public IReadOnlyList<RateMatchAssignment> EffectiveAssignments =>
+        Assignments ?? [new(WorkTypeId, UnitId, true, Factor)];
+}
+
+/// <summary>Способ задания объёма: коэффициент хранится, явное число вводится для нового вхождения.</summary>
+public sealed record RateMatchAssignment(Guid WorkTypeId, Guid UnitId, bool IsPrimary, decimal? Factor);
 
 /// <summary>
 /// Запомненное сопоставление «шифр расценки (+ нормативная база) → вид работы, единица классификатора,
@@ -22,13 +31,13 @@ public sealed record RateMatchValue(Guid WorkTypeId, Guid UnitId, decimal Factor
 /// шифр в разных сметах может значить разные работы — поэтому запомненное только предлагается, с пометкой и
 /// отменой, а список запомненного умеет «перенацелить».</para>
 ///
-/// <para>⚠️ <b>Коэффициент обязателен</b> — в отличие от <c>SupplierMatch</c>, где его нет нарочно: расценка
-/// ГЭСН считает в «100 м», классификатор и монтажник — в «м», и позиция, заведённая без пересчёта, никогда
-/// не встретилась бы с фактом. Поэтому запомнена и единица расценки: файл, где у того же шифра единица другая,
-/// запомненного не получает (<c>unit-changed</c>, D17 зонтика).</para>
+/// <para>Шаблон хранит основной вид и способ задания объёма каждой работы. Для новой строки с явным объёмом
+/// требуется новое число. Правило применяется к той же единице расценки (<c>unit-changed</c>, D17 зонтика).</para>
 /// </summary>
 public sealed class RateMatch
 {
+    private static readonly JsonSerializerOptions AssignmentJson = new(JsonSerializerDefaults.Web);
+
     /// <summary>Длина отпечатка ключа: SHA-256 шестнадцатеричной строкой.</summary>
     public const int KeyHashLength = 64;
 
@@ -56,6 +65,7 @@ public sealed class RateMatch
     public Guid UnitId { get; private set; }
 
     public decimal Factor { get; private set; }
+    public string? AssignmentTemplate { get; private set; }
 
     /// <summary>Единица расценки, от которой считался <see cref="Factor" />, — как в файле.</summary>
     public string? SourceUnit { get; private set; }
@@ -70,7 +80,8 @@ public sealed class RateMatch
     /// <summary>Имя запомнившего снимком: учётную запись могут удалить, а вопрос «кто это запомнил» останется.</summary>
     public string? UpdatedByName { get; private set; }
 
-    public RateMatchValue Value => new(WorkTypeId, UnitId, Factor, SourceUnit);
+    public RateMatchValue Value => new(WorkTypeId, UnitId, Factor, SourceUnit,
+        AssignmentTemplate is null ? null : JsonSerializer.Deserialize<RateMatchAssignment[]>(AssignmentTemplate, AssignmentJson));
 
     public static RateMatch Create(RateMatchKey key, RateMatchValue value, Guid? by, string? byName)
     {
@@ -95,6 +106,7 @@ public sealed class RateMatch
         WorkTypeId = value.WorkTypeId;
         UnitId = value.UnitId;
         Factor = value.Factor;
+        AssignmentTemplate = value.Assignments is null ? null : JsonSerializer.Serialize(value.Assignments, AssignmentJson);
         SourceUnit = PlanText.Clip(value.SourceUnit, EstimateRow.UnitLength);
         UpdatedBy = by;
         UpdatedByName = PlanText.Clip(byName, ByNameLength);
@@ -113,6 +125,7 @@ public sealed class RateMatch
         match.Property(m => m.WorkTypeId).HasColumnName("work_type_id");
         match.Property(m => m.UnitId).HasColumnName("unit_id");
         match.Property(m => m.Factor).HasColumnName("factor").HasPrecision(18, 6);
+        match.Property(m => m.AssignmentTemplate).HasColumnName("assignment_template").HasColumnType("jsonb");
         match.Property(m => m.SourceUnit).HasColumnName("source_unit").HasMaxLength(EstimateRow.UnitLength);
         match.Property(m => m.CreatedAt).HasColumnName("created_at");
         match.Property(m => m.UpdatedAt).HasColumnName("updated_at");

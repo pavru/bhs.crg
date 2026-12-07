@@ -111,6 +111,7 @@ export interface ScheduleWorkRef {
 }
 
 interface ScheduleDifference {
+  assignmentId?: string | null;
   workId: string | null;
   rowId: string;
   sectionId: string | null;

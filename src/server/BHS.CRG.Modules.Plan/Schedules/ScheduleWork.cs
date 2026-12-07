@@ -10,6 +10,7 @@ internal sealed class ScheduleWork
     public Guid ScheduleId { get; private init; }
     public Guid PlanItemId { get; private init; }
     public Guid? SourceRowId { get; private init; }
+    public Guid? SourceAssignmentId { get; private init; }
     public Guid? SectionId { get; private init; }
     public string Name { get; private init; } = null!;
     public decimal? Volume { get; private set; }
@@ -18,10 +19,11 @@ internal sealed class ScheduleWork
     public DateTimeOffset UpdatedAt { get; private set; }
 
     internal static ScheduleWork Create(
-        Guid schedule, Guid item, Guid? row, Guid? section, string name, decimal? volume) =>
+        Guid schedule, Guid item, Guid? row, Guid? section, string name, decimal? volume, Guid? assignment = null) =>
         new()
         {
-            Id = Guid.NewGuid(), ScheduleId = schedule, PlanItemId = item, SourceRowId = row, SectionId = section,
+            Id = Guid.NewGuid(), ScheduleId = schedule, PlanItemId = item, SourceRowId = row,
+            SourceAssignmentId = assignment, SectionId = section,
             Name = name, Volume = volume, UpdatedAt = DateTimeOffset.UtcNow,
         };
 

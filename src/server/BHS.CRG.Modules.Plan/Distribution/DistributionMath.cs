@@ -37,7 +37,9 @@ public sealed record LineFacts(Guid RowId, string Number, string Name, decimal? 
     public bool Splittable => SourceVolume is > 0m;
 
     public static LineFacts Of(EstimateRow row) =>
-        new(row.Id, NumberOf(row), row.Name, row.SourceVolume, row.Factor, row.Volume);
+        new(row.Id, NumberOf(row), row.Name, row.SourceVolume,
+            row.Factor ?? (row.PlanItemId is not null && row.SourceVolume is > 0m
+                ? row.Volume / row.SourceVolume : null), row.Volume);
 
     /// <summary>Чем строку назвать человеку: номер файла, иначе номер в разделе, иначе порядок.</summary>
     public static string NumberOf(EstimateRow row) =>
@@ -116,7 +118,7 @@ public static class DistributionMath
             return (null, Refuse("not-positive", Limit(row, unit), "часть должна быть больше нуля"));
         if (unit == PartUnit.Plan && (row.Factor is not > 0m || row.Volume is null))
             return (null, Refuse("not-matched", null,
-                "строка не сопоставлена — единицы плана у неё нет, части принимаются в единице строки"));
+                "объём нельзя распределить в единице плана — задайте части в исходной единице строки"));
 
         var limit = Limit(row, unit)!.Value;
         if (sum > limit)

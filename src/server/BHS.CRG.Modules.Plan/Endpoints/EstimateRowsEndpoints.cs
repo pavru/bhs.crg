@@ -80,13 +80,17 @@ public static class EstimateRowsEndpoints
         var labor = (await db.EstimateRowLabor.AsNoTracking()
                 .Where(x => rowIds.Contains(x.RowId)).OrderBy(x => x.Order).ToListAsync(ct))
             .ToLookup(x => x.RowId);
+        var assignments = (await db.EstimateWorkAssignments.AsNoTracking()
+                .Where(x => rowIds.Contains(x.RowId)).OrderByDescending(x => x.IsPrimary).ThenBy(x => x.Id).ToListAsync(ct))
+            .ToLookup(x => x.RowId);
         var memory = await RateMarks.ForAsync(db, revision, rows, ct);
         var resources = await ResourceMarks.ForAsync(db, materials.SelectMany(g => g), ct);
-        return [.. rows.Select(r => Row(r, materials[r.Id], labor[r.Id], memory.Of(r), resources, cost))];
+        return [.. rows.Select(r => Row(r, materials[r.Id], labor[r.Id], assignments[r.Id], memory.Of(r, assignments[r.Id]), resources, cost))];
     }
 
     private static EstimateRowDto Row(
         EstimateRow row, IEnumerable<EstimateRowMaterial> materials, IEnumerable<EstimateRowLabor> labor,
+        IEnumerable<EstimateWorkAssignment> assignments,
         IReadOnlyList<PlanMark> rateMarks, ResourceMarks resources, bool cost)
     {
         var section = row.LsrSectionCode is null && row.LsrSectionName is null
@@ -95,10 +99,23 @@ public static class EstimateRowsEndpoints
         return new EstimateRowDto(
             row.Id, row.Order, section, row.NumberInSection, row.Number, row.Subordinate, KindCode(row.Kind),
             row.RateCode, row.Name, row.SourceVolume, row.SourceUnit,
-            row.WorkTypeId, row.UnitId, row.Factor, row.Volume, row.PlanItemId, [.. Marks(row), .. rateMarks],
+            row.WorkTypeId, row.UnitId, row.Factor, row.Volume, row.PlanItemId, [.. Marks(row, assignments), .. rateMarks],
             [.. materials.Select(m => Material(m, resources.Of(m), cost))],
             [.. labor.Select(x => new EstimateLaborDto(x.ManHours))],
-            cost ? new EstimateRowCostDto(row.UnitCost, row.Total, Data(row.Data)) : null);
+            cost ? new EstimateRowCostDto(row.UnitCost, row.Total, Data(row.Data)) : null,
+            AssignmentViews(row, assignments));
+    }
+
+    private static IReadOnlyList<EstimateWorkAssignmentDto> AssignmentViews(
+        EstimateRow row, IEnumerable<EstimateWorkAssignment> assignments)
+    {
+        var views = assignments.Select(x => new EstimateWorkAssignmentDto(x.Id, x.WorkTypeId, x.UnitId, x.IsPrimary,
+            x.Mode == AssignmentVolumeMode.Explicit ? "explicit" : "factor", x.Factor, x.Volume, x.PlanItemId)).ToArray();
+        if (views.Length == 0 && !row.IsMaterial && row.WorkTypeId is { } workType && row.UnitId is { } unit
+            && row.PlanItemId is not null)
+            return [new(row.Id, workType, unit, true, row.Factor is null ? "explicit" : "factor",
+                row.Factor, row.Volume, row.PlanItemId)];
+        return views;
     }
 
     private static EstimateMaterialDto Material(EstimateRowMaterial m, IReadOnlyList<PlanMark> remembered, bool cost) => new(
@@ -109,9 +126,12 @@ public static class EstimateRowsEndpoints
     internal static string KindCode(EstimateRowKind kind) => kind == EstimateRowKind.Material ? "material" : "work";
 
     /// <summary>«Не сопоставлена» (ТЗ PLAN-4, D17 зонтика): строка видна, но в план не входит — и сказано почему.</summary>
-    private static IReadOnlyList<PlanMark> Marks(EstimateRow row)
+    private static IReadOnlyList<PlanMark> Marks(EstimateRow row, IEnumerable<EstimateWorkAssignment> assignments)
     {
         if (!row.Unmatched) return [];
+        if (assignments.Any(a => a.Mode == AssignmentVolumeMode.Explicit && a.Volume is null))
+            return [new("unmatched", "Для завершения сопоставления укажите явный объём каждого назначения."),
+                new("explicit-required", "Запомненный набор требует явного объёма для новой строки.")];
         var missing = new List<string>(2);
         if (row.WorkTypeId is null) missing.Add("вида работы");
         if (row.PlanItemId is null) missing.Add("позиции перечня");

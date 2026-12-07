@@ -3,7 +3,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/shared/api/client';
+import type { RateMatch } from '@/shared/api/planningMatches';
 import { MatchDialog, type MatchTarget } from './MatchDialog';
+import { PointRateDialog } from './PointMatchDialogs';
 import { REVISION, ROWS, SECTIONS, WORK_TYPES } from './matchFixtures';
 
 vi.mock('@/shared/api/client', () => ({ apiClient: { post: vi.fn(), get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
@@ -214,6 +216,45 @@ describe('классификатор не заведён — состояние,
 });
 
 describe('строка: «запомнено» с отменой', () => {
+  it('просит подтверждение при выходе после правки назначения', async () => {
+    const onClose = mount({ kind: 'row', rowId: 'r4' });
+    const factor = await screen.findByRole('textbox', { name: 'Коэффициент пересчёта' });
+    await waitFor(() => expect(factor.hasAttribute('disabled')).toBe(false));
+    fireEvent.change(factor, { target: { value: '120' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+    expect(await screen.findByText('Закрыть без сохранения?')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('сохраняет два вида, смену основного и нулевой явный объём', async () => {
+    const onClose = mount({ kind: 'row', rowId: 'r1' });
+    await pickWorkType('02 Монтаж электроустановочных изделий');
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить вид' }));
+    const second = screen.getAllByRole('combobox', { name: 'Вид работы' })[1];
+    fireEvent.keyDown(second, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Прокладка кабеля до 1 кВ/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Сделать основным — Прокладка кабеля/ }));
+    fireEvent.keyDown(screen.getAllByRole('combobox', { name: 'Способ задания объёма' })[1], { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Явный ввод' }));
+    const save = screen.getByRole('button', { name: 'Сопоставить' });
+    expect(save.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Объём работы' }), { target: { value: '0' } });
+    expect(save.hasAttribute('disabled')).toBe(false);
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: {
+      row: ROWS[0], version: '6', units: { sourceUnit: '100 шт', unit: 'м', factor: null },
+      memory: { remembered: 1, replaced: 0, failed: false },
+    } } as never);
+    fireEvent.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(apiClient.put).toHaveBeenCalledWith('/plan/revisions/rev3/lines/r1/match', {
+      assignments: [
+        { workTypeId: 'w2', unitId: 'u-sht', isPrimary: false, mode: 'factor', factor: undefined },
+        { workTypeId: 'w1', unitId: 'u-m', isPrimary: true, mode: 'explicit', volume: 0 },
+      ],
+      remember: true,
+    }, { headers: { 'If-Match': '5' } });
+  });
+
   it('«Отменить подстановку» снимает сопоставление строки — она снова ждёт', async () => {
     const onClose = mount({ kind: 'row', rowId: 'r4' });
     expect(await screen.findByText('запомнено')).toBeTruthy();
@@ -233,4 +274,27 @@ describe('строка: «запомнено» с отменой', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Прокладка кабеля до 1 кВ'));
     expect((screen.getByRole('textbox', { name: 'Коэффициент пересчёта' }) as HTMLInputElement).value).toBe('100');
   });
+});
+
+it('показывает единицы коэффициента без исходного объёма и защищает смену основного вида в шаблоне', async () => {
+  const template: RateMatch = {
+    id: 'template', version: '1', rateCode: 'Шифр', normativeBase: null, factor: 100, sourceUnit: '100 м',
+    workTypeId: 'w1', workTypeName: WORK_TYPES[0].displayName, unitId: 'u-m', unitName: 'м',
+    issue: null, updatedAt: '2026-12-01', updatedBy: null,
+    assignments: [
+      { workTypeId: 'w1', workTypeName: WORK_TYPES[0].displayName, unitId: 'u-m', unitName: 'м',
+        isPrimary: true, mode: 'factor', factor: 100 },
+      { workTypeId: 'w2', workTypeName: WORK_TYPES[1].displayName, unitId: 'u-sht', unitName: 'шт',
+        isPrimary: false, mode: 'factor', factor: 2 },
+    ],
+  };
+  const onClose = vi.fn();
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={qc}><PointRateDialog item={template} onClose={onClose} /></QueryClientProvider>);
+  expect(await screen.findByText('100 м → м')).toBeTruthy();
+  expect(screen.getByText('100 м → шт')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Сделать основным — Монтаж/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+  expect(await screen.findByText('Закрыть без сохранения?')).toBeTruthy();
+  expect(onClose).not.toHaveBeenCalled();
 });

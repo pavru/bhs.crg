@@ -21,7 +21,10 @@ public sealed record EstimateRowDraft(
     Guid? PlanItemId = null, decimal? UnitCost = null, decimal? Total = null, string? Data = null,
     IReadOnlyList<EstimateMaterialDraft>? Materials = null, IReadOnlyList<decimal>? Labor = null,
     Guid? RateMatchId = null, string? Number = null, bool Subordinate = false,
-    EstimateRowKind Kind = EstimateRowKind.Work);
+    EstimateRowKind Kind = EstimateRowKind.Work, IReadOnlyList<EstimateAssignmentDraft>? Assignments = null);
+
+public sealed record EstimateAssignmentDraft(Guid WorkTypeId, Guid UnitId, bool IsPrimary,
+    decimal? Factor, decimal? Volume, Guid? PlanItemId = null, bool IsExplicit = false);
 
 /// <summary>Материал строки будущей редакции.</summary>
 /// <param name="ResourceMatchId">Запомненное сопоставление, подставившее позицию номенклатуры (<c>plan-08</c>).</param>
@@ -107,6 +110,13 @@ public sealed class EstimateRevisionWriter(
         foreach (var (row, draft) in created)
         {
             db.EstimateRows.Add(row);
+            foreach (var item in draft.Assignments ?? LegacyAssignment(draft))
+            {
+                var assignment = EstimateWorkAssignment.Create(item.IsPrimary ? row.Id : Guid.CreateVersion7(), row.Id, item.WorkTypeId);
+                assignment.Update(item.UnitId, item.PlanItemId, item.IsPrimary,
+                    item.IsExplicit ? AssignmentVolumeMode.Explicit : AssignmentVolumeMode.Factor, item.Factor, item.Volume);
+                db.EstimateWorkAssignments.Add(assignment);
+            }
             foreach (var (material, m) in (draft.Materials ?? []).Select((x, m) => (x, m)))
                 db.EstimateRowMaterials.Add(EstimateRowMaterial.Create(row.Id, m + 1, material));
             foreach (var (hours, l) in (draft.Labor ?? []).Select((x, l) => (x, l)))
@@ -116,6 +126,11 @@ public sealed class EstimateRevisionWriter(
         if (estimate.CurrentRevisionId is null) estimate.MakeCurrent(revision);
         return revision;
     }
+
+    private static IReadOnlyList<EstimateAssignmentDraft> LegacyAssignment(EstimateRowDraft row) =>
+        row is { Kind: EstimateRowKind.Work, WorkTypeId: { } workType, UnitId: { } unit, PlanItemId: { } item, Factor: > 0m }
+            ? [new(workType, unit, true, row.Factor, row.Volume, item)]
+            : [];
 
     private static string Normalized(string? json, int number)
     {

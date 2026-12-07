@@ -48,12 +48,10 @@ public static class MatchEndpoints
         var row = await db.EstimateRows.FirstOrDefaultAsync(r => r.Id == lineId && r.RevisionId == id, ct)
             ?? throw new NotFoundException("Строки нет в этой редакции — перечитайте строки редакции.");
 
-        RateChoice? choice = body.Clear == true
+        var choices = body.Clear == true
             ? null
-            : new(body.WorkTypeId ?? throw new InvalidRequestException(
-                "Вид работы не назван («workTypeId»). Чтобы снять сопоставление строки, пришлите «clear»: true."),
-                body.UnitId, body.Factor);
-        var outcome = await matching.MatchRowAsync(revision, row, choice, body.Remember ?? true, ct);
+            : Choices(body.Assignments, body.WorkTypeId, body.UnitId, body.Factor);
+        var outcome = await matching.MatchRowAsync(revision, row, choices, body.Remember ?? true, ct);
 
         var hidden = await EstimateViews.HiddenAsync(user, ct);
         var view = (await EstimateRowsEndpoints.ViewsAsync(db, revision, [row], hidden is null, ct))[0];
@@ -65,12 +63,11 @@ public static class MatchEndpoints
     {
         if (string.IsNullOrWhiteSpace(body.LsrSectionCode))
             throw new InvalidRequestException("Раздел ЛСР не назван («lsrSectionCode») — поле «lsrSection.code» строки.");
-        if (body.WorkTypeId is not { } workType)
-            throw new InvalidRequestException("Вид работы не назван («workTypeId»).");
+        var choices = Choices(body.Assignments, body.WorkTypeId, body.UnitId, body.Factor);
         var revision = await SeenAsync(db, id, request, ct);
 
         var outcome = await matching.MatchSectionAsync(revision, body.LsrSectionCode,
-            new RateChoice(workType, body.UnitId, body.Factor), body.SourceUnit, body.Remember ?? true, ct);
+            choices, body.SourceUnit, body.Remember ?? true, ct);
         return Results.Ok(new SectionMatchDto(
             outcome.Matched, outcome.Skipped, db.VersionOf(revision), outcome.Units, outcome.Memory));
     }
@@ -78,12 +75,11 @@ public static class MatchEndpoints
     private static async Task<IResult> MatchLinesAsync(
         Guid id, LinesMatchRequest body, HttpRequest request, PlanDbContext db, RowMatching matching, CancellationToken ct)
     {
-        if (body.WorkTypeId is not { } workType)
-            throw new InvalidRequestException("Вид работы не назван («workTypeId»).");
+        var choices = Choices(body.Assignments, body.WorkTypeId, body.UnitId, body.Factor);
         var revision = await SeenAsync(db, id, request, ct);
 
         var outcome = await matching.MatchLinesAsync(revision, body.LineIds, body.Sections,
-            new RateChoice(workType, body.UnitId, body.Factor), body.SourceUnit, body.Remember ?? true, ct);
+            choices, body.SourceUnit, body.Remember ?? true, ct);
         return Results.Ok(new SectionMatchDto(
             outcome.Matched, outcome.Skipped, db.VersionOf(revision), outcome.Units, outcome.Memory));
     }
@@ -115,16 +111,31 @@ public static class MatchEndpoints
         EstimateEndpoints.EnsureSeen(request, db.VersionOf(revision), "Редакцию", "редакцию");
         return revision;
     }
+
+    private static IReadOnlyList<WorkAssignmentChoice> Choices(IReadOnlyList<WorkAssignmentChoice>? assignments,
+        Guid? workType, Guid? unit, decimal? factor)
+    {
+        if (assignments is not null)
+        {
+            if (workType.HasValue || unit.HasValue || factor.HasValue || assignments.Any(x => x is null))
+                throw new InvalidRequestException("Передайте один полный набор назначений («assignments»).");
+            return assignments;
+        }
+        return WorkAssignmentSet.Single(new RateChoice(workType ?? throw new InvalidRequestException(
+            "Вид работы не назван («workTypeId»). Чтобы снять сопоставление строки, пришлите «clear»: true."), unit, factor));
+    }
 }
 
 /// <param name="Clear"><c>true</c> — снять сопоставление строки; остальные поля тогда не читаются.</param>
 /// <param name="Remember">Запомнить выбор по шифру; не названо — запомнить.</param>
-public sealed record RowMatchRequest(Guid? WorkTypeId, Guid? UnitId, decimal? Factor, bool? Remember, bool? Clear);
+public sealed record RowMatchRequest(Guid? WorkTypeId, Guid? UnitId, decimal? Factor, bool? Remember, bool? Clear,
+    IReadOnlyList<WorkAssignmentChoice>? Assignments = null);
 
 /// <param name="SourceUnit">Единица расценки, к которой назван коэффициент; не названа — единица первой
 /// несопоставленной строки раздела.</param>
 public sealed record SectionMatchRequest(
-    string? LsrSectionCode, Guid? WorkTypeId, Guid? UnitId, decimal? Factor, string? SourceUnit, bool? Remember);
+    string? LsrSectionCode, Guid? WorkTypeId, Guid? UnitId, decimal? Factor, string? SourceUnit, bool? Remember,
+    IReadOnlyList<WorkAssignmentChoice>? Assignments = null);
 
 /// <summary>Выбранные строки или разделы ЛСР одним видом работы (D9 <c>plan-31</c>): ровно одно из двух.</summary>
 /// <param name="SourceUnit">Единица расценки, к которой назван коэффициент; не названа — единица первой
@@ -132,7 +143,7 @@ public sealed record SectionMatchRequest(
 /// <param name="Remember">Запомнить выбор по шифрам; не названо — запомнить.</param>
 public sealed record LinesMatchRequest(
     IReadOnlyList<Guid>? LineIds, IReadOnlyList<string>? Sections, Guid? WorkTypeId, Guid? UnitId, decimal? Factor,
-    string? SourceUnit, bool? Remember);
+    string? SourceUnit, bool? Remember, IReadOnlyList<WorkAssignmentChoice>? Assignments = null);
 
 /// <param name="Factor">Сколько единиц классификатора в одной единице расценки; <c>null</c> — не выводится.</param>
 /// <param name="Reason">Почему коэффициента нет; <c>null</c> — он есть.</param>

@@ -74,7 +74,7 @@ public static partial class RateMatching
     {
         var all = chosen.ToList();
         var disputed = all.GroupBy(c => c.Key.Hash)
-            .Where(g => g.Select(c => (c.Value.WorkTypeId, c.Value.UnitId, c.Value.Factor, UnitText(c.Value.SourceUnit))).Distinct().Count() > 1)
+            .Where(g => g.Any(c => !Same(g.First().Value, c.Value)))
             .Select(g => g.Key)
             .ToHashSet();
         return [.. all.Where(c => !disputed.Contains(c.Key.Hash)).DistinctBy(c => c.Key.Hash)];
@@ -114,7 +114,8 @@ public static partial class RateMatching
         Remembering<RateMatch>.SafelyAsync(db, () => RememberAsync(db, chosen, user, ct), chosen.Count, log);
 
     public static bool Same(RateMatchValue a, RateMatchValue b) =>
-        a.WorkTypeId == b.WorkTypeId && a.UnitId == b.UnitId && a.Factor == b.Factor && SameUnit(a.SourceUnit, b.SourceUnit);
+        SameUnit(a.SourceUnit, b.SourceUnit) && a.EffectiveAssignments.OrderBy(x => x.WorkTypeId)
+            .SequenceEqual(b.EffectiveAssignments.OrderBy(x => x.WorkTypeId));
 
     private static string UnitText(string? text) =>
         text is null ? string.Empty : string.Concat(text.Where(c => !char.IsWhiteSpace(c))).ToLowerInvariant().Replace('ё', 'е');

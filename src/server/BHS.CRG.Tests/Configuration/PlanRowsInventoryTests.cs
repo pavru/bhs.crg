@@ -60,6 +60,8 @@ public class PlanRowsInventoryTests
             "строки редакции-источника при переносе распределения (plan-10) — не план стройки",
         [$"{Module}/Schedules/ScheduleSource.cs"] =
             "работы графика строятся по строкам выбранной редакции, включая прежнюю, без сумм плана стройки",
+        [$"{Module}/Data/EstimateAssignmentRestore.cs"] =
+            "сверяет назначение строки при восстановлении копии, без вычисления плана стройки",
     };
 
     private static readonly Regex Rows = new(

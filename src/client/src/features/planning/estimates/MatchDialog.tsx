@@ -4,7 +4,7 @@ import { useCan } from '@/shared/api/access';
 import {
   planRefusal, useWorkTypeNames, type EstimateRevision, type EstimateRow, type PlanRefusal, type RevisionSection,
 } from '@/shared/api/planningEstimates';
-import { useMatchLines, useMatchRow } from '@/shared/api/planningMatches';
+import { useMatchLines, useMatchRow, type LinesMatchResult } from '@/shared/api/planningMatches';
 import { Button } from '@/shared/ui/Button';
 import { Checkbox } from '@/shared/ui/Checkbox';
 import { Chip } from '@/shared/ui/Chip';
@@ -16,8 +16,8 @@ import { formatCount, formatQuantity } from '@/shared/format/format';
 import { ruPlural } from '@/shared/utils/pluralize';
 import { memoryText, nextWaitingSection, planVolume, sectionRows, waiting, waitingUnits } from './matchRows';
 import { NewWorkTypeStep } from './NewWorkTypeStep';
-import { RateChoiceFields } from './RateChoiceFields';
-import { useRateChoice, type RateChoiceState } from './useRateChoice';
+import { WorkAssignmentTable } from './WorkAssignmentTable';
+import { useWorkAssignmentTable, type AssignmentTableState } from './useWorkAssignmentTable';
 import { rowNumber } from './estimateRows';
 
 /** Что сопоставляют: раздел ЛСР целиком либо одну строку. */
@@ -55,24 +55,20 @@ export function MatchDialog({ revision, rows, sections, target, onClose }: {
   const row = at.kind === 'row' ? rows.find(r => r.id === at.rowId) ?? null : null;
   const title = at.kind === 'section'
     ? (at.code === null ? 'Сопоставить строки вне разделов' : `Сопоставить раздел ${at.code}`)
-    : `Строка ${row ? rowNumber(row) : ''}: вид работы`;
-  const common = { revision, seen, setVersion, busy, onClose };
+    : `Строка ${row ? rowNumber(row) : ''}: виды работ`;
+  const common = { title, revision, seen, setVersion, busy, onClose };
 
-  return (
-    <Modal open onOpenChange={o => { if (!o) onClose(); }} title={title} wide busy={busy}>
-      {at.kind === 'section' ? (
-        <SectionMatch key={at.code ?? ''} code={at.code} rows={rows} sections={sections} match={matchLines}
-          onNext={code => setAt({ kind: 'section', code })} {...common} />
-      ) : row ? (
-        <RowMatch key={row.id} row={row} match={matchRow} {...common} />
-      ) : (
-        <p role="alert" className="text-body-medium text-error">Строки больше нет в редакции — перечитайте смету.</p>
-      )}
-    </Modal>
-  );
+  if (at.kind === 'section')
+    return <SectionMatch key={at.code ?? ''} code={at.code} rows={rows} sections={sections} match={matchLines}
+      onNext={code => setAt({ kind: 'section', code })} {...common} />;
+  if (row) return <RowMatch key={row.id} row={row} match={matchRow} {...common} />;
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={title} wide busy={busy}>
+    <p role="alert" className="text-body-medium text-error">Строки больше нет в редакции — перечитайте смету.</p>
+  </Modal>;
 }
 
 interface Common {
+  title: string;
   revision: EstimateRevision;
   seen: string;
   setVersion: (v: string | null) => void;
@@ -82,7 +78,7 @@ interface Common {
 
 const rowsWord = (n: number) => `${formatCount(n)} ${ruPlural(n, 'строку', 'строки', 'строк')}`;
 
-function SectionMatch({ code, rows, sections, match, onNext, revision, seen, setVersion, busy, onClose }: Common & {
+function SectionMatch({ code, rows, sections, match, onNext, title, revision, seen, setVersion, busy, onClose }: Common & {
   code: string | null;
   rows: readonly EstimateRow[];
   sections: readonly RevisionSection[];
@@ -94,11 +90,12 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
   const units = waitingUnits(inSection);
   const [unit, setUnit] = useState<string | null | undefined>(undefined);
   const chosenUnit = unit === undefined ? units[0]?.unit ?? null : unit;
-  const state = useRateChoice(chosenUnit);
+  const state = useWorkAssignmentTable(chosenUnit, true);
   // Снятые флажки — исключения; по умолчанию отмечены все ждущие строки выбранной единицы.
   const [off, setOff] = useState<ReadonlySet<string>>(new Set());
   const [remember, setRemember] = useState(true);
   const [refusal, setRefusal] = useState<PlanRefusal | null>(null);
+  const [outcome, setOutcome] = useState<LinesMatchResult | null>(null);
   const [creating, setCreating] = useState(false);
   const canCreate = useCan().permission('core.worktypes.edit') && !state.types.data?.missing;
 
@@ -115,9 +112,11 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
     match.mutate({ lineIds: picked.map(r => r.id), version: seen, choice: state.choice, sourceUnit: chosenUnit, remember }, {
       onSuccess: done => {
         setVersion(done.version);
+        if (done.matched > 0) state.markSaved();
         const skipped = done.skipped.length ? ` · пропущено: ${formatCount(done.skipped.length)} — ${done.skipped[0].text}` : '';
-        toast.success(`Сопоставлено: ${rowsWord(done.matched)} — «${state.chosen?.name}»${memoryText(done.memory)}${skipped}`);
-        if (then === 'next' && next) onNext(next.code); else onClose();
+        toast.success(`Сопоставлено: ${rowsWord(done.matched)} — «${state.primary?.target?.name}»${memoryText(done.memory)}${skipped}`);
+        if (done.skipped.length) setOutcome(done);
+        else if (then === 'next' && next) onNext(next.code); else onClose();
       },
       onError: e => { setRefusal(planRefusal(e)); setVersion(null); },
     });
@@ -126,7 +125,7 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
   const ready = state.choice !== null && picked.length > 0;
   const hint = state.missing ?? (picked.length === 0 ? 'Отметьте строки, которые сопоставить.' : null);
 
-  return (
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={title} wide busy={busy} isDirty={state.dirty}>
     <div className="space-y-4">
       <p className="text-body-medium text-on-surface-variant">
         {section?.name ?? (code === null ? 'Строки вне разделов ЛСР' : '')} · ред. {revision.number} ·{' '}
@@ -140,7 +139,7 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
           {units.map(u => (
             <Chip key={u.unit ?? ''} selected={u.unit === chosenUnit} count={formatCount(u.rows)}
               // Набранный коэффициент — для прежней единицы: перенесённый на другую, он дал бы план во сто раз больше.
-              onClick={() => { if (u.unit !== chosenUnit) { setUnit(u.unit); state.type(''); } }}>
+              onClick={() => { if (u.unit !== chosenUnit) { setUnit(u.unit); state.resetFactors(); setOutcome(null); } }}>
               {u.unit ?? 'без единицы'}
             </Chip>
           ))}
@@ -148,8 +147,12 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
         </div>
       )}
 
-      <RateChoiceFields state={state}
-        sample={picked[0] ? { label: rowNumber(picked[0]), volume: picked[0].sourceVolume } : null} />
+      <WorkAssignmentTable state={state} sourceVolume={picked[0]?.sourceVolume ?? null}
+        sample={picked[0] ? rowNumber(picked[0]) : undefined} />
+
+      {state.hasExplicit && <p className="text-body-medium text-on-surface-variant">
+        Строки, которым нужен явный объём, будут пропущены. Заполните объём в каждой строке отдельно.
+      </p>}
 
       <SectionRows rows={inSection} unit={chosenUnit} off={off} state={state}
         onToggle={(id, on) => setOff(prev => { const n = new Set(prev); if (on) n.delete(id); else n.add(id); return n; })} />
@@ -157,10 +160,18 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
       <Checkbox checked={remember} onChange={setRemember}
         label="Запомнить для шифров раздела — следующий импорт подставит сам" />
       {refusal && <p role="alert" className="text-body-medium text-error">{refusal.text}</p>}
+      {outcome && <section aria-label="Результат массовой разноски" className="space-y-2">
+        <p role="status" className="text-body-medium">Сопоставлено: {outcome.matched} · Пропущено: {outcome.skipped.length}</p>
+        <ul className="text-body-small text-on-surface-variant">
+          {outcome.skipped.map(item => <li key={item.rowId}>
+            {rows.find(row => row.id === item.rowId)?.name ?? `Строка ${item.order}`} · {item.text}
+          </li>)}
+        </ul>
+      </section>}
 
       {creating && (
         <NewWorkTypeStep sourceUnit={chosenUnit} onBack={() => setCreating(false)}
-          onCreated={made => { state.created(made); setCreating(false); }} />
+          onCreated={made => { state.add(made); setCreating(false); }} />
       )}
 
       <Footer canCreate={canCreate} onNew={() => setCreating(true)} hint={hint}>
@@ -172,7 +183,7 @@ function SectionMatch({ code, rows, sections, match, onNext, revision, seen, set
         </ModalPrimary>
       </Footer>
     </div>
-  );
+  </Modal>;
 }
 
 /** Строки раздела в окне: ждущие выбранной единицы — с флажком, остальные — почему не в выборе. */
@@ -180,7 +191,7 @@ function SectionRows({ rows, unit, off, state, onToggle }: {
   rows: readonly EstimateRow[];
   unit: string | null;
   off: ReadonlySet<string>;
-  state: RateChoiceState;
+  state: AssignmentTableState;
   onToggle: (id: string, on: boolean) => void;
 }) {
   const names = useWorkTypeNames();
@@ -211,8 +222,11 @@ function SectionRows({ rows, unit, off, state, onToggle }: {
         if (!waiting(r)) return null;
         if (r.sourceUnit !== unit) return <span className="text-body-small text-warning">другая единица — останется ждать</span>;
         if (off.has(r.id)) return <span className="text-body-small text-on-surface-variant">не отмечена — останется ждать</span>;
-        const v = state.factor === null ? null : planVolume(r, state.factor);
-        return v === null ? null : <span className="tabular-nums text-body-medium">{formatQuantity(v)} {state.chosen?.unitName ?? ''}</span>;
+        if (state.hasExplicit) return <StatusText tone="warning">Нужен ввод по строке</StatusText>;
+        return <div className="tabular-nums text-body-medium">{state.rows.map(assignment => {
+          const v = assignment.value === null ? null : planVolume(r, assignment.value);
+          return v === null ? null : <div key={assignment.key}>{formatQuantity(v)} {assignment.unitName}</div>;
+        })}</div>;
       },
     },
   ];
@@ -220,13 +234,13 @@ function SectionRows({ rows, unit, off, state, onToggle }: {
     tone={r => (r.marks.some(m => m.code === 'unit-changed') ? 'warning' : null)} />;
 }
 
-function RowMatch({ row, match, revision, seen, setVersion, busy, onClose }: Common & {
+function RowMatch({ row, match, title, revision, seen, setVersion, busy, onClose }: Common & {
   row: EstimateRow;
   match: ReturnType<typeof useMatchRow>;
 }) {
   const toast = useSnackbar();
   const names = useWorkTypeNames();
-  const state = useRateChoice(row.sourceUnit, row.workTypeId ? { workTypeId: row.workTypeId, factor: row.factor } : undefined);
+  const state = useWorkAssignmentTable(row.sourceUnit, false, row);
   const [remember, setRemember] = useState(true);
   const [refusal, setRefusal] = useState<PlanRefusal | null>(null);
   const [creating, setCreating] = useState(false);
@@ -244,7 +258,7 @@ function RowMatch({ row, match, revision, seen, setVersion, busy, onClose }: Com
   const submit = () => {
     if (!state.choice) return;
     send(state.choice, () => {
-      toast.success(`Строка ${rowNumber(row)} — «${state.chosen?.name}»`);
+      toast.success(`Строка ${rowNumber(row)} — «${state.primary?.target?.name}»`);
       onClose();
     });
   };
@@ -255,7 +269,7 @@ function RowMatch({ row, match, revision, seen, setVersion, busy, onClose }: Com
     onClose();
   });
 
-  return (
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={title} wide busy={busy} isDirty={state.dirty}>
     <div className="space-y-4">
       <div className="rounded-md bg-surface-container px-3 py-2 space-y-0.5">
         <p className="font-mono text-body-small text-on-surface-variant">{row.rateCode}</p>
@@ -265,10 +279,9 @@ function RowMatch({ row, match, revision, seen, setVersion, busy, onClose }: Com
         </p>
       </div>
 
-      {current && (
+      {(current || remembered) && (
         <div className="flex flex-wrap items-center gap-2 text-body-medium">
-          <span className="text-on-surface-variant">Сейчас: <b className="font-medium text-on-surface">{current}</b>
-            {row.volume !== null && <span className="text-on-surface-variant tabular-nums"> · {formatQuantity(row.volume)}</span>}</span>
+          {current && <span className="text-on-surface-variant">Основной вид: <b className="font-medium text-on-surface">{current}</b></span>}
           {remembered && <StatusText tone="quiet" title={remembered.text}>запомнено</StatusText>}
           <Button variant="text" disabled={busy} onClick={clear}>
             {remembered ? 'Отменить подстановку' : 'Снять сопоставление'}
@@ -276,21 +289,22 @@ function RowMatch({ row, match, revision, seen, setVersion, busy, onClose }: Com
         </div>
       )}
 
-      <RateChoiceFields state={state} sample={{ label: rowNumber(row), volume: row.sourceVolume }} />
+      <WorkAssignmentTable state={state} sourceVolume={row.sourceVolume} sample={rowNumber(row)} />
       <Checkbox checked={remember} onChange={setRemember}
-        label={row.rateCode ? `Запомнить для шифра «${row.rateCode}» — следующий импорт подставит сам` : 'Запомнить для шифра'} />
+        label={state.hasExplicit ? 'Запомнить состав — явные объёмы вводятся при следующем импорте'
+          : row.rateCode ? `Запомнить для шифра «${row.rateCode}» — следующий импорт подставит сам` : 'Запомнить для шифра'} />
       {refusal && <p role="alert" className="text-body-medium text-error">{refusal.text}</p>}
 
       {creating && (
         <NewWorkTypeStep sourceUnit={row.sourceUnit} onBack={() => setCreating(false)}
-          onCreated={made => { state.created(made); setCreating(false); }} />
+          onCreated={made => { state.add(made); setCreating(false); }} />
       )}
 
       <Footer canCreate={canCreate} onNew={() => setCreating(true)} hint={state.missing}>
         <ModalPrimary disabled={state.choice === null} loading={busy} onClick={submit}>Сопоставить</ModalPrimary>
       </Footer>
     </div>
-  );
+  </Modal>;
 }
 
 /**

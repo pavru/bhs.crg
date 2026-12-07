@@ -297,6 +297,19 @@ export const liveMockups = [
     reference: 'openspec/changes/archive/2026-12-07-plan-estimate-mapping-01-work-groups/design.md · Макеты',
   },
   {
+    id: 'plan-estimate-mapping-02-work-assignments',
+    title: 'Разноска сметной позиции на виды работ',
+    kind: 'design',
+    entry: 'estimate-work-assignments.html',
+    pages: [
+      { path: 'a', title: 'А · Список и карточка' },
+      { path: 'b', title: 'Б · Таблица назначений' },
+      { path: 'c', title: 'В · Пошаговая разноска' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/plan-estimate-mapping-02-work-assignments/design.md · Макеты',
+  },
+  {
     id: 'mob-05-unlisted-site',
     title: 'Привязка отчёта без стройки · MOB-05',
     kind: 'design',

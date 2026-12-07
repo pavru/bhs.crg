@@ -60,7 +60,8 @@ internal sealed class ScheduleViews(PlanDbContext db, IModulePlanItems items, IM
             work.Volume, work.Start, work.End, employeeIds, work.SourceRowId is null, db.VersionOf(work),
             work.Start is { } start && work.End is { } end ? calendar?.WorkingDaysBetween(start, end).Value : null,
             labels.Units.GetValueOrDefault(item.UnitId),
-            employeeIds.Where(labels.Assignees.ContainsKey).Select(id => labels.Assignees[id]).ToArray(), warnings);
+            employeeIds.Where(labels.Assignees.ContainsKey).Select(id => labels.Assignees[id]).ToArray(), warnings,
+            SourceAssignmentId: work.SourceAssignmentId);
 
     private sealed record WorkLabels(
         Dictionary<Guid, string> Units, Dictionary<Guid, ScheduleAssigneeDto> Assignees);
