@@ -1,6 +1,6 @@
 ## Context
 
-В зонтике этапа этот change закрывает рабочее место оператора (§5.1–5.2). Снимок и локальные связи обслуживают [onec-02](../archive/2026-12-06-onec-02-nomenclature-snapshot/design.md) и [onec-03](../archive/2026-12-07-onec-03-nomenclature-matching/design.md). Вход размещается в системной номенклатуре. Клиент использует действующую тему Material 3 и компоненты `shared/ui`.
+В зонтике этапа этот change закрывает рабочее место оператора (§5.1–5.2). Снимок и локальные связи обслуживают [onec-02](../2026-12-06-onec-02-nomenclature-snapshot/design.md) и [onec-03](../2026-12-07-onec-03-nomenclature-matching/design.md). Вход размещается в системной номенклатуре. Клиент использует действующую тему Material 3 и компоненты `shared/ui`.
 
 ## Goals / Non-Goals
 
