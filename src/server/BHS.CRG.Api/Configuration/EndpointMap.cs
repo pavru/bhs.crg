@@ -64,6 +64,7 @@ internal static class EndpointMap
     app.MapDocumentTypeEndpoints();
     app.MapCommonDataEndpoints();
     app.MapNomenclatureIntakeEndpoints();
+    app.MapNomenclatureGroups();
     app.MapTemplateEndpoints();
     app.MapTemplateAssetEndpoints();
     app.MapTypstUserLibEndpoints();

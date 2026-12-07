@@ -243,6 +243,64 @@ namespace BHS.CRG.Infrastructure.Migrations
                     b.ToTable("enum_types", (string)null);
                 });
 
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroup", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("ParentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Version")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ParentId");
+
+                    b.ToTable("nomenclature_groups", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_nomenclature_groups_parent", "\"ParentId\" <> \"Id\"");
+                        });
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroupMembership", b =>
+                {
+                    b.Property<Guid>("PositionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("PositionId", "GroupId");
+
+                    b.HasIndex("GroupId", "PositionId");
+
+                    b.ToTable("nomenclature_group_memberships", (string)null);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroupSet", b =>
+                {
+                    b.Property<Guid>("PositionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Version")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("PositionId");
+
+                    b.ToTable("nomenclature_group_sets", (string)null);
+                });
+
             modelBuilder.Entity("BHS.CRG.Domain.Catalog.PrimitiveType", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2843,6 +2901,45 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroup", b =>
+                {
+                    b.HasOne("BHS.CRG.Domain.Catalog.NomenclatureGroup", null)
+                        .WithMany()
+                        .HasForeignKey("ParentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroupMembership", b =>
+                {
+                    b.HasOne("BHS.CRG.Domain.Catalog.NomenclatureGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BHS.CRG.Domain.Objects.DomainObject", null)
+                        .WithMany()
+                        .HasForeignKey("PositionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_nomenclature_group_memberships_domain_objects_PositionId");
+
+                    b.HasOne("BHS.CRG.Domain.Catalog.NomenclatureGroupSet", null)
+                        .WithMany()
+                        .HasForeignKey("PositionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroupSet", b =>
+                {
+                    b.HasOne("BHS.CRG.Domain.Objects.DomainObject", null)
+                        .WithMany()
+                        .HasForeignKey("PositionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroup", b =>

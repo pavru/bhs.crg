@@ -27,6 +27,8 @@ export const SUITE_SECONDS = {
   fields: 14,
   dialogs: 14,
   limited: 5,
+  // CORE-9: замер на собранном клиенте до первого прогона CI.
+  'nomenclature-groups': 10,
   invoices: 159,
   'invoice-lines': 109,
   'allocation-matrix': 40,

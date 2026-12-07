@@ -17,5 +17,13 @@ public partial class ArchiveReadInventoryTests
             Service("сохраняет назначения видов работ вместе с архивными карточками справочника"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.WorkTypeGroups.cs|var cards = await db.DomainObjects.Where(x => incomingSets.Contains(x.Id))"] =
             Service("проверяет цели восстанавливаемых назначений, включая архивные карточки"),
+        ["BHS.CRG.Api/Endpoints/Core/NomenclatureGroupEndpoints.cs|.Join(db.DomainObjects, m => m.PositionId, card => card.Id,"] =
+            Seen("при отказе архива группы показывает всех держателей, включая архивные позиции"),
+        ["BHS.CRG.Api/Endpoints/Core/NomenclatureGroupEndpoints.cs|await using var locked = await objects.ReadForUpdateAsync([id], ct);"] =
+            Service("чтение под блокировкой: новые назначения требуют действующей позиции, сохранённые можно снять"),
+        ["BHS.CRG.Api/Endpoints/Core/NomenclatureGroupEndpoints.cs|var query = db.DomainObjects.AsNoTracking().Where(x => x.ScopeLevel == CatalogScope.System && x.Facet == null);"] =
+            Service("база чтения системных карточек; выбор и показ различает обязательный RecordsFor"),
+        ["BHS.CRG.Infrastructure/Backup/BackupService.NomenclatureGroups.cs|var validPositions = await db.DomainObjects.CountAsync(card =>"] =
+            Service("проверяет существование сохраняемых карточек при восстановлении, включая архивные и вышедшие из семейства"),
     };
 }

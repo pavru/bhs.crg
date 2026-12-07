@@ -18,6 +18,10 @@ public partial class DomainObjectRepository(AppDbContext db) : Repository<Domain
         (await Db.OnecMatches.Where(match => match.LocalPositionId != null && ids.Contains(match.LocalPositionId.Value))
             .Select(match => match.LocalPositionId!.Value).Distinct().ToListAsync(ct)).ToHashSet();
 
+    public async Task<HashSet<Guid>> NomenclatureGroupTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
+        (await Db.NomenclatureGroupMemberships.Where(membership => ids.Contains(membership.PositionId))
+            .Select(membership => membership.PositionId).Distinct().ToListAsync(ct)).ToHashSet();
+
     public override Task<DomainObject?> GetByIdAsync(Guid id, CancellationToken ct = default)
         => Db.Set<DomainObject>()
             .Include(o => o.Facet)

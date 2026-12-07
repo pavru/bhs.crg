@@ -93,7 +93,9 @@ public record BackupManifest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     BackupOnecNomenclature? OnecNomenclature = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    BackupWorkTypeGroups? WorkTypeGroups = null);
+    BackupWorkTypeGroups? WorkTypeGroups = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    BackupNomenclatureGroups? NomenclatureGroups = null);
 
 /// <summary>
 /// Профиль печати (issue #1454). Перечни — именами, как в базе. Системный узнаётся по признаку и по

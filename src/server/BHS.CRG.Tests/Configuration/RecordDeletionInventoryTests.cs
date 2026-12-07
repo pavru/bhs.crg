@@ -46,6 +46,8 @@ public class RecordDeletionInventoryTests
             "удаляет строку связи «учётная запись → сотрудник» (отвязывание, work-01); карточку сотрудника только читает",
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs"] =
             "снимает лишь назначения групп; карточки видов работ читает для проверки и показа",
+        ["BHS.CRG.Api/Endpoints/Core/NomenclatureGroupEndpoints.cs"] =
+            "снимает только связи карточки с локальными группами; саму карточку блокирует и читает",
         ["BHS.CRG.Modules.Costs/Endpoints/PurchaseRequestEndpoints.cs"] =
             "удаляет только черновик заявки модуля без счетов; стройки и разделы для мастера только читает (plan-26)",
         ["BHS.CRG.Modules.Plan/Distribution/DistributionWriter.cs"] =

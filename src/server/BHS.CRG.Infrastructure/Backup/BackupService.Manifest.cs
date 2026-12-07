@@ -235,6 +235,7 @@ public partial class BackupService
                 p.Id, p.Name, p.Paper.ToString(), p.Orientation.ToString(), p.Fit.ToString(),
                 p.MarginTop, p.MarginBottom, p.MarginLeft, p.MarginRight, p.IsSystem, p.CreatedAt, p.UpdatedAt)).ToArray(),
             OnecNomenclature: full ? await ExportOnecNomenclatureAsync(ct) : null,
-            WorkTypeGroups: full ? await ExportWorkTypeGroupsAsync(ct) : null);
+            WorkTypeGroups: full ? await ExportWorkTypeGroupsAsync(ct) : null,
+            NomenclatureGroups: full ? await ExportNomenclatureGroupsAsync(ct) : null);
     }
 }

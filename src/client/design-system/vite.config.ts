@@ -70,6 +70,7 @@ export default defineConfig({
       work32: resolve(root, 'work32.html'),
       work62: resolve(root, 'work62.html'),
       onec04: resolve(root, 'onec04.html'),
+      nomenclatureGroups: resolve(root, 'nomenclature-groups.html'),
       duplicatePayment: resolve(root, 'duplicate-payment.html'),
       paymentRequisites: resolve(root, 'payment-requisites.html'),
       invoiceAllocationSummary: resolve(root, 'invoice-allocation-summary.html'),

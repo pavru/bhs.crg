@@ -122,7 +122,7 @@ public partial class ArchiveReadInventoryTests
             Seen("основы наследников — по идентификатору из _baseRef: значение архивной основы у живой роли не пропадает"),
         ["BHS.CRG.Application/Documents/CommonDataHandlers.cs|ownerId is { } id && await repo.GetByIdAsync(id, ct) is { } owner"] =
             Seen("вынос в общие данные: объект-источник читается ради стоявших в нём ссылок, архив ли он сам — не важно"),
-        ["BHS.CRG.Application/Documents/CommonDataHandlers.BatchPurge.cs|var entries = await repo.FindAsync(e => e.Facet == null && ids.Contains(e.Id), ct);"] =
+        ["BHS.CRG.Application/Documents/CommonDataHandlers.BatchPurge.cs|await using var locked = await objects.ReadForUpdateAsync(ids, ct);"] =
             Service("пакетная очистка (#1245): названные записи удаляются, архивные тоже — человек назвал их сам"),
         ["BHS.CRG.Application/Documents/CommonDataHandlers.BatchPurge.cs|var found = await objects.RefsAmongAsync(ids, ct);"] =
             Service("предпросмотр пакетной очистки: названные записи, архивные с признаком"),
@@ -141,7 +141,7 @@ public partial class ArchiveReadInventoryTests
             ByPurpose("список уровня: отбор по назначению запроса", nameof(ArchiveReadPurposeTests.Список_уровня_скрывает_архив_в_выборе_и_показывает_в_показе)),
         ["BHS.CRG.Application/Documents/CommonDataHandlers.cs|var entry = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();"] =
             Seen("правка записи по идентификатору: архивную править можно"),
-        ["BHS.CRG.Application/Documents/CommonDataHandlers.cs|var entry = await repo.GetByIdAsync(id, ct) ?? throw new NotFoundException();"] =
+        ["BHS.CRG.Application/Documents/CommonDataHandlers.cs|await using var locked = await objects.ReadForUpdateAsync([id], ct);"] =
             Seen("удаление записи по идентификатору, обычное и принудительное (issue #1187): архивную удалять можно"),
         ["BHS.CRG.Application/Documents/WorkPlanItemPurge.cs|var record = await records.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();"] =
             Seen("удаление позиций перечня (#1244): читаем исходную запись для проверки наличия и журнала, включая архивную"),

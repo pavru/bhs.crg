@@ -1,7 +1,9 @@
 using BHS.CRG.Application.Activity;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Objects;
+using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
 using Mediator;
 
 namespace BHS.CRG.Application.Documents;
@@ -34,8 +36,34 @@ public partial class CommonDataHandlers :
 
     public async ValueTask<PurgedBatch> Handle(PurgeHeldRecordsCommand cmd, CancellationToken ct)
     {
+        var (entries, now) = await DeleteBatchAsync(cmd, ct);
+
+        // Журнал — по записи на каждую удалённую: искать потерю потом будут по идентификатору
+        // записи, и «пакет из сорока» по нему не найти. После удаления и без токена отмены — по тем
+        // же причинам, что у одиночного (см. там).
+        var types = new Dictionary<Guid, DocumentType?>();
+        foreach (var entry in entries)
+        {
+            if (!types.TryGetValue(entry.CompositeTypeId, out var type))
+                types[entry.CompositeTypeId] = type = await typeRepo.GetByIdAsync(entry.CompositeTypeId, CancellationToken.None);
+            var release = now.Records.First(r => r.Id == entry.Id).Release;
+            await journal.RecordAsync(
+                ActivityActions.RecordPurged, entry.Id.ToString(), RecordArchiveHandlers.Label(entry, type),
+                before: string.Join("; ", release.Holders.Select(h =>
+                    $"{h.Owner}: {h.What} — {h.Rows}" + (h.Traceable ? "" : $" ({h.Address})"))),
+                after: $"потеряно ссылок: {release.References}; удалено пакетом, записей в нём: {entries.Count}",
+                ct: CancellationToken.None);
+        }
+
+        return new PurgedBatch(entries.Count, now.References, now.Untraceable);
+    }
+
+    private async Task<(IReadOnlyList<DomainObject> Entries, PurgeBatchPreview Preview)> DeleteBatchAsync(
+        PurgeHeldRecordsCommand cmd, CancellationToken ct)
+    {
         var ids = cmd.Seen.Keys.ToList();
-        var entries = await repo.FindAsync(e => e.Facet == null && ids.Contains(e.Id), ct);
+        await using var locked = await objects.ReadForUpdateAsync(ids, ct);
+        var entries = locked.Objects.Where(e => e.Facet == null).ToList();
         var now = await PreviewAsync(
             [.. entries.Select(e => new CommonDataRef(e.Id, e.CompositeTypeId, e.DisplayName, e.ArchivedAt != null))],
             ids.Count, ids.Count - entries.Count, named: true, describe: false, ct);
@@ -59,26 +87,8 @@ public partial class CommonDataHandlers :
 
         // Одно сохранение — одна транзакция: отказ базы на любой записи оставляет на месте все.
         foreach (var entry in entries) repo.Remove(entry);
-        await repo.SaveChangesAsync(ct);
-
-        // Журнал — по записи на каждую удалённую: искать потерю потом будут по идентификатору
-        // записи, и «пакет из сорока» по нему не найти. После удаления и без токена отмены — по тем
-        // же причинам, что у одиночного (см. там).
-        var types = new Dictionary<Guid, DocumentType?>();
-        foreach (var entry in entries)
-        {
-            if (!types.TryGetValue(entry.CompositeTypeId, out var type))
-                types[entry.CompositeTypeId] = type = await typeRepo.GetByIdAsync(entry.CompositeTypeId, CancellationToken.None);
-            var release = now.Records.First(r => r.Id == entry.Id).Release;
-            await journal.RecordAsync(
-                ActivityActions.RecordPurged, entry.Id.ToString(), RecordArchiveHandlers.Label(entry, type),
-                before: string.Join("; ", release.Holders.Select(h =>
-                    $"{h.Owner}: {h.What} — {h.Rows}" + (h.Traceable ? "" : $" ({h.Address})"))),
-                after: $"потеряно ссылок: {release.References}; удалено пакетом, записей в нём: {entries.Count}",
-                ct: CancellationToken.None);
-        }
-
-        return new PurgedBatch(entries.Count, now.References, now.Untraceable);
+        await locked.SaveAsync(ct);
+        return (entries, now);
     }
 
     /// <summary>
@@ -101,6 +111,7 @@ public partial class CommonDataHandlers :
         var ids = records.Select(r => r.Id).ToArray();
         var each = await holders.FindEachAsync(ids, documents: false, ct);
         var matched = await objects.OnecMatchTargetsAsync(ids, ct);
+        var classified = await objects.NomenclatureGroupTargetsAsync(ids, ct);
         // Не «никто не держит»: непрочитанные данные могли держать — пакета нет вовсе.
         if (each.Unverified is { } unverified) throw new ConflictException($"Пакет не собран. {unverified.Lines[0]}");
 
@@ -108,10 +119,12 @@ public partial class CommonDataHandlers :
         var releasable = new List<(CommonDataRef Record, DormantRelease Release)>();
         foreach (var record in records.OrderBy(r => r.DisplayName, StringComparer.CurrentCultureIgnoreCase))
         {
-            if (matched.Contains(record.Id))
+            var coreRefusal = matched.Contains(record.Id) ? OnecMatchTargetInUse
+                : classified.Contains(record.Id) ? NomenclatureGroupMembership.DeletionConflict : null;
+            if (coreRefusal is not null)
             {
                 if (named || each.ByRecord.GetValueOrDefault(record.Id)?.Release is not null)
-                    excluded.Add(new(record.Id, record.DisplayName ?? "", OnecMatchTargetInUse));
+                    excluded.Add(new(record.Id, record.DisplayName ?? "", coreRefusal));
                 continue;
             }
 

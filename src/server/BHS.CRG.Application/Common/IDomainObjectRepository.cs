@@ -11,6 +11,7 @@ namespace BHS.CRG.Application.Common;
 public interface IDomainObjectRepository : IRepository<DomainObject>
 {
     Task<HashSet<Guid>> OnecMatchTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct);
+    Task<HashSet<Guid>> NomenclatureGroupTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct);
 
     /// <summary>Документы комплекта — объекты на оси (Set, setId), у которых есть фасета.
     /// <paramref name="tracked"/>=true — с трекингом и фасетой (для массовых изменений порядка/т.п.).</summary>
