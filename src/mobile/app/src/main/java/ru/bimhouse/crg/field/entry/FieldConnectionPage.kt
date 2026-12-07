@@ -35,7 +35,8 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun FieldConnectionPage(model: EntryModel, profile: FieldSession, online: Boolean, connected: Boolean) {
+internal fun FieldConnectionPage(model: EntryModel, profile: FieldSession, online: Boolean, connected: Boolean,
+    update: FieldUpdateUi, compatibility: FieldCompatibilityStatus?, download: () -> Unit, retryUpdate: () -> Unit) {
     val pending = model.reports.filter { it.report.id in model.pendingIds }
     val photoCount = model.photoQueue.count(QueuedPhoto::awaitingUpload)
     val exchange = model.exchange
@@ -46,6 +47,7 @@ internal fun FieldConnectionPage(model: EntryModel, profile: FieldSession, onlin
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         EntryHeading("Связь")
+        if (connected) FieldUpdateCard(update, compatibility, online, details = true, download = download, retry = retryUpdate)
         Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -59,7 +61,7 @@ internal fun FieldConnectionPage(model: EntryModel, profile: FieldSession, onlin
                 }
             }
         }
-        reason?.let { EntryError(fieldExchangeMessage(it, pending.size)) }
+        reason?.takeUnless { it == "no-common-protocol" }?.let { EntryError(fieldExchangeMessage(it, pending.size)) }
         if (connected) OutlinedButton(onClick = model::requestExchange, enabled = online && reason != "server-identity") {
             Text("Синхронизировать")
         }

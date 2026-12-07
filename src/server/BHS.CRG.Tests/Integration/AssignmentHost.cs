@@ -16,6 +16,7 @@ using BHS.CRG.Infrastructure.Periods;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
+using BHS.CRG.Modules.Work.Devices;
 using BHS.CRG.Modules.Work.Endpoints;
 using BHS.CRG.Modules.Work.Photos;
 using BHS.CRG.Modules.Work.Review;
@@ -49,6 +50,7 @@ public class AssignmentHost : ModuleOnlyHost
     internal DateTimeOffset? ClosureTime { get; set; }
     internal DateTimeOffset? ReportTime { get; set; }
     internal DateTimeOffset? ModuleTime { get; set; }
+    internal int FieldSenderMinimum { get; set; } = WorkModule.MinimumFieldSenderVersionCode;
     internal ReportReplayProbe ReplayProbe { get; } = new();
     internal FieldReferenceQueryProbe ReferenceQueries { get; } = new();
 
@@ -61,6 +63,8 @@ public class AssignmentHost : ModuleOnlyHost
         base.ConfigureWebHost(builder);
         builder.ConfigureTestServices(services =>
         {
+            services.RemoveAll<FieldSenderCompatibility>();
+            services.AddScoped(_ => new FieldSenderCompatibility(FieldSenderMinimum));
             services.ConfigureDbContext<WorkDbContext>(options => options.AddInterceptors(ReplayProbe));
             services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(ReferenceQueries));
             services.RemoveAll<IModuleClock>();

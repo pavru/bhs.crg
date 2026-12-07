@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import javax.xml.parsers.DocumentBuilderFactory
 
 plugins {
@@ -17,15 +18,27 @@ val productVersion = providers.fileContents(
     require(versions.length == 1) { "Expected one Version in Directory.Build.props" }
     versions.item(0).textContent.trim()
 }.get()
-val versionParts = productVersion.split('.')
-require(versionParts.size == 3 && versionParts.all { it.matches(Regex("0|[1-9][0-9]{0,3}")) }) {
-    "Expected a numeric MAJOR.MINOR.PATCH version, got $productVersion"
+fun androidVersionCode(version: String): Int? {
+    val parts = version.split('.')
+    if (parts.size != 3 || parts.any { !it.matches(Regex("0|[1-9][0-9]{0,3}")) }) return null
+    val (major, minor, patch) = parts.map(String::toInt)
+    val code = major * 1_000_000L + minor * 1_000 + patch
+    return if (minor < 1_000 && patch < 1_000 && code in 1..2_100_000_000) code.toInt() else null
 }
-val (major, minor, patch) = versionParts.map(String::toInt)
-val productVersionCode = major.toLong() * 1_000_000 + minor * 1_000 + patch
-require(minor < 1_000 && patch < 1_000 && productVersionCode in 1..2_100_000_000) {
+val productVersionCode = requireNotNull(androidVersionCode(productVersion)) {
     "Version $productVersion cannot be encoded as an Android versionCode"
 }
+val versionCases = rootProject.file("../../docs/field/android-version-codes.json")
+val verifyAndroidVersionCodes = tasks.register("verifyAndroidVersionCodes") {
+    inputs.file(versionCases)
+    doLast {
+        val cases = JsonSlurper().parse(versionCases) as Map<*, *>
+        for ((version, code) in cases) {
+            check(androidVersionCode(version as String) == code) { "Unexpected Android code for $version" }
+        }
+    }
+}
+tasks.matching { it.name == "check" }.configureEach { dependsOn(verifyAndroidVersionCodes) }
 
 android {
     namespace = "ru.bimhouse.crg.field"
@@ -39,7 +52,7 @@ android {
         applicationId = "biz.bimhouse.crg.fieldapp"
         minSdk = 26
         targetSdk = 36
-        versionCode = productVersionCode.toInt()
+        versionCode = productVersionCode
         versionName = productVersion
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -55,6 +68,7 @@ room {
 }
 
 val submissionCases = rootProject.file("../server/BHS.CRG.Modules.Work/Submission/SubmissionCases.json")
+val publishedProtocols = project.file("src/main/assets/field-protocols.json")
 
 androidComponents {
     onVariants { variant ->
@@ -62,6 +76,8 @@ androidComponents {
             hostTest.configureTestTask { test ->
                 test.inputs.file(submissionCases)
                 test.systemProperty("submissionCasesFile", submissionCases.absolutePath)
+                test.inputs.file(publishedProtocols)
+                test.systemProperty("publishedFieldProtocolsFile", publishedProtocols.absolutePath)
             }
         }
     }
@@ -76,6 +92,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")
     implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("androidx.work:work-runtime-ktx:2.11.2")
     ksp("androidx.room:room-compiler:2.8.5")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")

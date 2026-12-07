@@ -27,6 +27,11 @@ EXPOSE 8080
 
 # Контекст mobile-apk существует только у выпуска. Передаём в образ готовые подписанные байты.
 FROM web AS release
-COPY --from=mobile-apk --chmod=0644 bhs-crg-field.apk bhs-crg-field.apk.sha256 /usr/share/nginx/html/m/
+USER root
+RUN apk add --no-cache curl jq
+USER nginx
+COPY --chmod=0755 deploy/verify-mobile.sh /usr/local/bin/verify-mobile
+COPY --from=mobile-apk --chmod=0644 bhs-crg-field.apk bhs-crg-field.apk.sha256 android-release.json /usr/share/nginx/html/m/
+COPY --from=mobile-apk apk/ /usr/share/nginx/html/m/apk/
 
 FROM web AS local

@@ -1,4 +1,6 @@
 using BHS.CRG.Application.Updates;
+using BHS.CRG.Tests.Support;
+using System.Text.Json;
 
 namespace BHS.CRG.Tests.Updates;
 
@@ -9,6 +11,16 @@ namespace BHS.CRG.Tests.Updates;
 /// </summary>
 public class AppVersionTests
 {
+    [Fact]
+    public void Android_version_codes_follow_the_shared_gradle_contract()
+    {
+        var cases = JsonSerializer.Deserialize<Dictionary<string, int?>>(
+            File.ReadAllText(RepoPaths.File("docs", "field", "android-version-codes.json")))!;
+        foreach (var (version, code) in cases)
+            Assert.Equal(code, AndroidReleaseVersion.VersionCode(version));
+        Assert.Null(AndroidReleaseVersion.VersionCode(null));
+    }
+
     [Theory]
     [InlineData("0.137.1", 0, 137, 1)]
     [InlineData("v0.137.1", 0, 137, 1)]                      // тег выпуска

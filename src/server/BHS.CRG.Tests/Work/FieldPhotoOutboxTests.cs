@@ -27,6 +27,38 @@ public sealed class FieldPhotoOutboxTests(AssignmentHost host)
     private HttpClient Phone() => FieldClient?.Invoke() ?? host.CreateClient();
 
     [Fact]
+    public async Task Outdated_upload_preserves_pending_photo_and_can_be_retried_by_a_supported_sender()
+    {
+        await _photos.SeedAsync();
+        var employee = await Reports.EmployeeAsync("Монтажник");
+        var (_, manager) = await Reports.ManagerAsync("Менеджер", Reports.SiteA,
+            WorkModule.DevicesManage, WorkModule.SitesAll);
+        using var office = manager;
+        using var phone = Phone();
+        await ConnectAsync(office, phone, employee);
+        var client = new FieldReportClient(phone);
+        var (report, line, photo) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var draft = await BodyAsync(client.CreateAsync(Input(report, line, Reports.SiteA, photo)), HttpStatusCode.Created);
+        var file = PhotoWorld.Shot();
+        host.FieldSenderMinimum = 2;
+        try
+        {
+            await RefusedAsync(UploadAsync(phone, report, line, photo, file, "1"), HttpStatusCode.Conflict, "client-outdated");
+            await RefusedAsync(UploadAsync(phone, report, line, photo, file, null), HttpStatusCode.BadRequest, "invalid-request");
+            await RefusedAsync(UploadAsync(phone, report, line, photo, file, "old"), HttpStatusCode.BadRequest, "invalid-request");
+            Assert.Empty(await _photos.BlobsAsync());
+            Assert.True(JsonElement.DeepEquals(draft, await BodyAsync(client.GetAsync(report))));
+            var sent = await BodyAsync(UploadAsync(phone, report, line, photo, file, "2"));
+            Assert.True(JsonElement.DeepEquals(sent, await BodyAsync(UploadAsync(phone, report, line, photo, file, "2"))));
+            Assert.Single(await _photos.PhotosAsync());
+        }
+        finally
+        {
+            host.FieldSenderMinimum = WorkModule.MinimumFieldSenderVersionCode;
+        }
+    }
+
+    [Fact]
     public async Task Office_accepts_text_and_only_the_declaring_scope_can_deliver_the_photo()
     {
         await _photos.SeedAsync();
@@ -234,13 +266,14 @@ public sealed class FieldPhotoOutboxTests(AssignmentHost host)
         Assert.Equal(size, await SizeAsync());
     }
 
-    internal static async Task<HttpResponseMessage> UploadAsync(HttpClient phone, Guid report, Guid line, Guid photo, byte[] file)
+    internal static async Task<HttpResponseMessage> UploadAsync(HttpClient phone, Guid report, Guid line, Guid photo,
+        byte[] file, string? versionCode = "1")
     {
         using var request = new HttpRequestMessage(HttpMethod.Put, $"{FieldReportClient.Path}/{report}/lines/{line}/photos/{photo}")
         {
             Content = new ByteArrayContent(file),
         };
-        request.Headers.Add("X-Field-Version-Code", "1");
+        if (versionCode is not null) request.Headers.Add("X-Field-Version-Code", versionCode);
         request.Content.Headers.ContentType = new("image/jpeg");
         return await phone.SendAsync(request);
     }

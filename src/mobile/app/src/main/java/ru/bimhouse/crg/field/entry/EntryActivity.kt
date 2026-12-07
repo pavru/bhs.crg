@@ -20,6 +20,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -31,6 +32,14 @@ import ru.bimhouse.crg.field.join.JoinScreen
 class EntryActivity : ComponentActivity() {
     private val model: EntryModel by viewModels()
     private val join: JoinModel by viewModels()
+    private val updates: FieldUpdateModel by viewModels()
+    private val installSource = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        updates.returnedFromPermission()
+    }
+    private val installer = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        updates.returnedFromInstaller()
+        model.requestExchange()
+    }
     private val scanner = registerForActivityResult(ScanContract()) { result ->
         result.contents?.let(join::invitationReceived)
     }
@@ -49,8 +58,32 @@ class EntryActivity : ComponentActivity() {
             val online by connection.collectAsState(initial = false)
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) nightColors else dayColors) {
                 val binding = join.binding
+                val pending = join.pending
                 val ready = binding?.takeIf { it.companyZoneId != null && it.reportOwner != null }
+                val gate = remember(ready?.compatibilityIdentity()) {
+                    ready?.let { FieldCompatibilityGate.forBinding(applicationContext, it, installedFieldVersion()) }
+                }
+                val compatibility = gate?.status?.collectAsState()?.value
+                val update = updates.ui(binding, pending)
                 val owner = model.session?.owner
+                val retry = { updates.refresh(join.binding, join.pending) }
+                LaunchedEffect(binding?.compatibilityIdentity(), pending, online, compatibility?.awaitingProof,
+                    compatibility?.state, compatibility?.androidReleaseVersionCode) {
+                    if (online || binding == null && pending == null) updates.refresh(binding, pending, compatibility)
+                }
+                LaunchedEffect(updates.launch) {
+                    val event = updates.launch ?: return@LaunchedEffect
+                    updates.consumeLaunch(event)
+                    if (!updates.isCurrent(join.binding, join.pending)) {
+                        updates.returnedFromInstaller()
+                        return@LaunchedEffect
+                    }
+                    try {
+                        if (event.permissions) installSource.launch(event.intent) else installer.launch(event.intent)
+                    } catch (_: RuntimeException) {
+                        updates.installerUnavailable()
+                    }
+                }
                 LaunchedEffect(ready) { model.applyBinding(ready) }
                 LaunchedEffect(ready?.reportOwner, online) {
                     if (ready != null && online) model.requestExchange()
@@ -62,9 +95,11 @@ class EntryActivity : ComponentActivity() {
                     }
                 }
                 when {
-                    ready != null && owner == ready.reportOwner -> FieldEntry(model, online, join, ready)
+                    ready != null && owner == ready.reportOwner -> FieldEntry(model, online, join, ready,
+                        update, compatibility, updates::download, retry)
                     join.requested || binding != null || (owner == null && !model.loading) ->
-                        JoinScreen(join, ::scanInvitation, model.message.takeIf { binding != null })
+                        JoinScreen(join, ::scanInvitation, model.message.takeIf { binding != null }, update,
+                            online, installedFieldVersion(), updates::download, retry, compatibility)
                     else -> FieldEntry(model, online, join, null)
                 }
             }
@@ -74,6 +109,12 @@ class EntryActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         receiveInvitation(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        model.requestExchange()
+        updates.refresh(join.binding, join.pending)
     }
 
     private fun receiveInvitation(intent: Intent) {

@@ -1,0 +1,69 @@
+.field-version-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  max-inline-size: 52rem;
+  margin-inline: auto;
+  padding: clamp(.5rem, 3vw, 1.5rem);
+  gap: 1rem;
+}
+
+.field-version-controls,
+.field-version-body,
+.field-version-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  gap: .75rem;
+}
+
+.field-version-controls > :first-child { max-inline-size: 100%; }
+.field-version-controls > :first-child button { min-block-size: 3rem; white-space: normal; }
+
+.field-version-row,
+.field-version-nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.field-version-row > button,
+.field-version-nav > button {
+  min-block-size: 3rem;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.field-version-preview > header,
+.field-version-appbar { justify-content: space-between; }
+
+.field-version-device {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(100%, 25rem);
+  block-size: clamp(28rem, 72vh, 43rem);
+  margin-inline: auto;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-extra-large);
+  overflow: hidden;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+}
+
+.field-version-device[data-size='tablet'] { width: min(100%, 46rem); }
+.field-version-device[data-font='large'] :is(p, button, strong, label, input, h3) { font-size: 1.2rem; }
+.field-version-appbar, .field-version-nav { padding: .5rem 1rem; background: var(--md-sys-color-surface-container); }
+.field-version-nav > button { flex: 1; }
+.field-version-scroll { overflow: auto; overscroll-behavior: contain; }
+.field-version-body { padding: 1rem; }
+.field-version-body h2 { font-size: var(--md-sys-typescale-headline-small-size); }
+.field-version-body h3 { font-weight: 500; }
+.field-version-card {
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-large);
+  padding: 1rem;
+}
+
+.field-version-card > button { justify-self: start; }

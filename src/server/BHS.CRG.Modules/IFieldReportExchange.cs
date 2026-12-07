@@ -6,7 +6,7 @@ namespace BHS.CRG.Modules;
 public interface IFieldReportExchange
 {
     /// <summary>Минимальный Android versionCode отправителя для общих сведений о подключении.</summary>
-    int MinimumSenderVersionCode { get; }
+    int GetMinimumSenderVersionCode(IServiceProvider services);
 
     /// <summary>Маршруты v1 с собственной политикой аутентификации устройства.</summary>
     void MapReports(IEndpointRouteBuilder fieldV1);

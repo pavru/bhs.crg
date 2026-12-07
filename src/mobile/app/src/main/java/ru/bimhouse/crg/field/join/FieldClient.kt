@@ -3,6 +3,8 @@ package ru.bimhouse.crg.field.join
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.Proxy
 import java.net.URI
 import java.security.MessageDigest
@@ -67,6 +69,30 @@ internal class FieldClient(
         return FieldLogo(reply.body, mimeType == "image/svg+xml")
     }
 
+    fun info(origin: FieldOrigin): ByteArray {
+        val reply = request(origin.endpoint(INFO_PATH), limit = JSON_LIMIT)
+        if (reply.status in redirects) throw FieldTransportRejected("Сервер перенаправил запрос сведений.")
+        if (reply.status != 200) throw failure(reply)
+        return reply.body
+    }
+
+    fun apkMetadata(origin: FieldOrigin): ByteArray? {
+        val reply = request(origin.endpoint("/m/android-release.json"), limit = JSON_LIMIT)
+        return reply.body.takeIf { reply.status == 200 && mimeType(reply.contentType) == "application/json" }
+    }
+
+    fun apkAvailable(origin: FieldOrigin, path: String): Boolean {
+        require(apkPath.matches(path))
+        val reply = request(origin.endpoint(path), limit = 0, method = "HEAD")
+        return reply.status == 200 && isApk(reply.contentType)
+    }
+
+    fun downloadApk(origin: FieldOrigin, path: String, destination: File) {
+        require(apkPath.matches(path))
+        val reply = request(origin.endpoint(path), limit = APK_LIMIT, download = destination)
+        if (reply.status != 200 || !isApk(reply.contentType)) throw IOException("APK недоступен для скачивания.")
+    }
+
     fun post(origin: FieldOrigin, path: String, body: ByteArray): ByteArray {
         require(path == JOIN_PATH || path == REFRESH_PATH)
         val reply = request(origin.endpoint(path), body, limit = JSON_LIMIT)
@@ -93,7 +119,7 @@ internal class FieldClient(
         file: File? = null,
     ): ByteArray {
         val destination = origin.endpoint(path).normalize()
-        require(destination.rawPath.startsWith("/api/field/v1/") && destination.rawFragment == null &&
+        require(destination.rawPath.startsWith("/api/field/v$FIELD_PROTOCOL/") && destination.rawFragment == null &&
             destination.resolve("/") == origin.uri.resolve("/"))
         require(method in setOf("GET", "POST", "PUT") && (method == "GET") == (body == null && file == null))
         require(file == null || body == null && method == "PUT")
@@ -112,12 +138,13 @@ internal class FieldClient(
         version: String? = null,
         versionCode: Int? = null,
         file: File? = null,
+        download: File? = null,
     ): FieldReply {
         require(version == null || version.matches(Regex("[A-Za-z0-9_-]{1,256}")))
         require(versionCode == null || versionCode > 0)
         if (endpoint.scheme == "http") {
             val client = cleartext ?: throw FieldTransportRejected("Открытое соединение не разрешено.")
-            return client.request(endpoint, body, limit, accessToken, method, version, versionCode, file)
+            return client.request(endpoint, body, limit, accessToken, method, version, versionCode, file, download)
         }
         require(endpoint.scheme == "https")
         val connection = endpoint.toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
@@ -128,6 +155,7 @@ internal class FieldClient(
             connection.connectTimeout = 10_000
             connection.readTimeout = 10_000
             connection.requestMethod = method
+            if (download != null) connection.setRequestProperty("Accept-Encoding", "identity")
             accessToken?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
             version?.let { connection.setRequestProperty("If-Match", it) }
             versionCode?.let { connection.setRequestProperty("X-Field-Version-Code", it.toString()) }
@@ -143,6 +171,13 @@ internal class FieldClient(
                 connection.outputStream.use { output -> file.inputStream().use { it.copyTo(output) } }
             }
             val status = connection.responseCode
+            if (method == "HEAD" || download != null) {
+                if (download != null && status == 200 && isApk(connection.contentType)) {
+                    if (connection.contentLengthLong > limit) throw IOException("Ответ сервера слишком большой.")
+                    download.outputStream().use { out -> connection.inputStream.use { it.copyLimited(out, limit) } }
+                }
+                return FieldReply(status, connection.getHeaderField("Location"), byteArrayOf(), connection.contentType)
+            }
             val stream = when {
                 status in 200..299 -> connection.inputStream
                 status >= 400 -> connection.errorStream
@@ -150,19 +185,31 @@ internal class FieldClient(
             }
             val bytes = stream?.use { input ->
                 val result = ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    if (count > limit - result.size()) throw IOException("Ответ сервера слишком большой.")
-                    result.write(buffer, 0, count)
-                }
+                input.copyLimited(result, limit)
                 result.toByteArray()
             } ?: byteArrayOf()
             return FieldReply(status, connection.getHeaderField("Location"), bytes, connection.contentType)
         } finally {
             connection.disconnect()
         }
+    }
+}
+
+internal const val APK_MIME = "application/vnd.android.package-archive"
+internal fun isApk(value: String?) = mimeType(value) == APK_MIME
+private fun mimeType(value: String?) = value?.substringBefore(';')?.trim()?.lowercase()
+private val apkPath = Regex("/m/apk/[a-f0-9]{64}/bhs-crg-field\\.apk")
+private const val APK_LIMIT = 300 * 1024 * 1024
+
+internal fun InputStream.copyLimited(out: OutputStream, limit: Int) {
+    var remaining = limit
+    val buffer = ByteArray(8192)
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) break
+        if (count > remaining) throw IOException("Ответ сервера слишком большой.")
+        out.write(buffer, 0, count)
+        remaining -= count
     }
 }
 
