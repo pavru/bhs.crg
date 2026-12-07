@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Modules.Access;
 using BHS.CRG.Modules.Exchange;
 using BHS.CRG.Modules.Work;
@@ -99,6 +100,45 @@ public sealed class EstimateActualWorksTests(AssignmentHost host) : IAsyncLifeti
         var corrected = Assert.Single((await ReadAsync()).Items);
         Assert.Equal((decimal)correctedVolume, corrected.Work.Volume);
         Assert.NotEqual(before.Fingerprint, corrected.Fingerprint);
+    }
+
+    [Fact]
+    public async Task Correcting_one_line_preserves_the_fingerprint_of_another_fact_in_the_same_report()
+    {
+        var section = (await new WorkTypeSeed(host).SendAsync(new CreateSectionCommand(crew.Site, "Корпус"))).Id;
+        var (_, installer) = await crew.Reports.InstallerAsync("Монтажник");
+        var (_, manager) = await crew.Reports.ManagerAsync("Менеджер", crew.Site);
+        var report = Guid.NewGuid();
+        var changed = Guid.NewGuid();
+        var unchanged = Guid.NewGuid();
+        object Body(decimal volume) => new
+        {
+            id = report, reason = "Исправление по акту", constructionId = crew.Site,
+            date = WorkPeriodWorld.OctoberEnd, shift = "day", hours = 8,
+            lines = new[]
+            {
+                new { id = changed, workTypeId = crew.Reports.WorkType, unitId = crew.Reports.Unit, sectionId = (Guid?)null, volume },
+                new { id = unchanged, workTypeId = crew.Reports.WorkType, unitId = crew.Reports.Unit, sectionId = (Guid?)section, volume = 12m },
+            },
+        };
+        var draft = await CrewWorld.CreateAsync(installer, Body(21m));
+        var submitted = await CrewWorld.JsonAsync(await SubmissionTests.SubmitAsync(installer, $"/api/work/reports/{report}",
+            ReviewWorld.Version(draft), new DateTimeOffset(2026, 11, 1, 7, 0, 0, TimeSpan.FromHours(3))));
+        var accepted = await AcceptAsync(manager, report, submitted);
+        var before = (await ReadAsync()).Items.ToDictionary(fact => fact.Work.PlanItemId);
+        Assert.Equal(2, before.Count);
+
+        host.ClosureTime = AssignmentHost.Now.AddDays(5);
+        await WorkPeriodWorld.CloseAsync(await new WorkPeriodWorld(host).CloserAsync());
+        await CrewWorld.JsonAsync(await ReportCorrectionTests.PostAsync(manager, report, ReviewWorld.Version(accepted), Body(15m)));
+
+        var after = (await ReadAsync()).Items;
+        Assert.Equal(2, after.Count);
+        var changedFact = Assert.Single(after, fact => fact.Work.SectionId is null);
+        Assert.Equal(15m, changedFact.Work.Volume);
+        Assert.NotEqual(before[changedFact.Work.PlanItemId].Fingerprint, changedFact.Fingerprint);
+        var unchangedFact = Assert.Single(after, fact => fact.Work.SectionId == section);
+        Assert.Equal(before[unchangedFact.Work.PlanItemId], unchangedFact);
     }
 
     private async Task<(Guid Report, Guid Line, JsonElement Submitted)> SubmitAsync(

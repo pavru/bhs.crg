@@ -139,6 +139,7 @@ internal sealed class PositionProgressDesk(PlanDbContext db, IModuleConstruction
         }
         foreach (var allocation in saved.Values)
         {
+            if (allocation.Parts().Length == 0) continue;
             var previous = new EstimateActualWork(new(allocation.PlanItemId, allocation.Date, allocation.Shift,
                 allocation.SectionId, 0), allocation.ScheduleWorkId, "missing", false);
             result.Add(new(sources, allocation.Key, previous, allocation, false));

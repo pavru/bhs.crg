@@ -16,8 +16,8 @@ internal sealed class ActualWorksProvider(WorkDbContext db, ReportReads reads, I
 {
     public IReadOnlyList<string> AnswerPermissions { get; } = Array.AsReadOnly(new[] { WorkModule.FactsRead });
 
-    private sealed record Contribution(ActualWork Work, Guid SourceId, string Revision,
-        Guid? ScheduleWorkId, bool NeedsReview, string? CrewLinks = null);
+    private sealed record Contribution(ActualWork Work, Guid SourceId, Guid? ScheduleWorkId, bool NeedsReview,
+        string? CrewRevision = null, string? CrewLinks = null);
 
     public async Task<ContractAnswer<ActualWorksAnswer>> ReadAsync(
         ModuleReader reader, ActualWorksQuery query, CancellationToken ct = default)
@@ -75,8 +75,7 @@ internal sealed class ActualWorksProvider(WorkDbContext db, ReportReads reads, I
             {
                 var source = inputs.Sources?.GetValueOrDefault(line.Id);
                 items.Add(new(new(line.PlanItemId, line.Date, Report.ShiftCode(line.Shift), line.SectionId, line.Volume),
-                    line.Id, FormattableString.Invariant($"{line.UpdatedAt.UtcTicks}"), source?.WorkId,
-                    source?.RejectedLink == true));
+                    line.Id, source?.WorkId, source?.RejectedLink == true));
             }
         }
 
@@ -114,17 +113,17 @@ internal sealed class ActualWorksProvider(WorkDbContext db, ReportReads reads, I
         IReadOnlyDictionary<Guid, AssignmentFactInput>? sources)
     {
         var revision = FormattableString.Invariant($"{group.InputRevision:N}:{group.Version}");
-        if (sources is null) return new(work, group.Id, revision, null, false);
+        if (sources is null) return new(work, group.Id, null, false, revision);
 
         var links = lines.Select(line => (line.Id, Source: sources.GetValueOrDefault(line.Id))).ToArray();
         var targets = links.Select(link => link.Source?.WorkId).Distinct().ToArray();
         var needsReview = targets.Length != 1 || links.Any(link => link.Source?.RejectedLink == true);
         var evidence = string.Join(';', links.OrderBy(link => link.Id)
             .Select(link => $"{link.Id:N}:{link.Source?.WorkId:N}:{link.Source?.RejectedLink}"));
-        return new(work, group.Id, revision, needsReview ? null : targets[0], needsReview, evidence);
+        return new(work, group.Id, needsReview ? null : targets[0], needsReview, revision, evidence);
     }
 
     private static string Fingerprint(IEnumerable<Contribution> items) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(string.Join('\n', items.OrderBy(i => i.SourceId).Select(i => FormattableString.Invariant(
-            $"{i.SourceId:N}:{i.Revision}:{i.Work.Volume:G29}:{i.ScheduleWorkId:N}:{i.NeedsReview}:{i.CrewLinks}"))))));
+            $"{i.SourceId:N}:{i.CrewRevision}:{i.Work.Volume:G29}:{i.ScheduleWorkId:N}:{i.NeedsReview}:{i.CrewLinks}"))))));
 }

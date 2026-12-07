@@ -16,7 +16,7 @@ vi.mock('./useEstimateEdit', () => ({ useEstimateEdit: () => true }));
 vi.mock('@/shared/api/planningEstimates', async importOriginal => ({
   ...(await importOriginal<typeof import('@/shared/api/planningEstimates')>()),
   useWorkTypeNames: () => ({ data: { names: new Map([['w1', 'Монтаж профиля']]) } }),
-  useUnitNames: () => new Map([['metre', 'м']]),
+  useUnitNames: () => new Map([['metre', 'м'], ['piece', 'шт.']]),
 }));
 
 const revision: EstimateRevision = {
@@ -43,15 +43,17 @@ const rows: EstimateRow[] = targets.map((target, index) => ({
 let view: PositionFactView;
 let state: 'ok' | 'hidden';
 let canAllocate: boolean;
+let firstUnit: string;
+let factGone: boolean;
 
 function progressRow(row: typeof targets[number]): PositionProgressRow {
   const actual = state === 'hidden' || view.fact.state === 'stale' ? null
     : view.previous.find(part => part.rowId === row.rowId)?.volume ?? (view.fact.remaining === 0 ? 0 : null);
   return {
-    rowId: row.rowId, unitId: 'metre', plan: row.plan, actual,
+    rowId: row.rowId, unitId: row.rowId === 'a' ? firstUnit : 'metre', plan: row.plan, actual,
     percent: actual === null ? null : actual / row.plan * 100,
     state: state === 'hidden' ? state : view.fact.state === 'distributed' ? 'ok' : 'review',
-    facts: state === 'hidden' ? [] : [view.fact],
+    facts: state === 'hidden' || factGone ? [] : [view.fact],
   };
 }
 
@@ -97,14 +99,19 @@ beforeEach(() => {
   } };
   state = 'ok';
   canAllocate = true;
+  firstUnit = 'metre';
+  factGone = false;
   vi.mocked(apiClient.get).mockImplementation(async url => {
-    if (url === path) return { data: view } as never;
+    if (url === path) {
+      if (factGone) throw { isAxiosError: true, response: { status: 404 } };
+      return { data: view } as never;
+    }
     if (url.endsWith('/position-progress')) return { data: {
       constructionId: 'site', state, canAllocate,
       permission: state === 'hidden' ? 'work.facts.read' : null,
       diagnostics: null, next: null, items: targets.map(progressRow),
     } } as never;
-    if (url.endsWith('/rows')) return { data: { items: rows, next: null } } as never;
+    if (url.endsWith('/rows')) return { data: { items: [{ ...rows[0], unitId: firstUnit }, rows[1]], next: null } } as never;
     if (url.endsWith('/sections')) return { data: { items: [
       { code: null, name: null, rows: 2, unmatched: 0, materialsUnmatched: 0, units: [] },
     ] } } as never;
@@ -183,6 +190,36 @@ it('при 409 сохраняет ввод и требует перечитат�
   expect(await within(panel).findByText('Зачтено 12 м')).toBeTruthy();
   expect(apiClient.put).toHaveBeenLastCalledWith(path, { unitId: 'metre', parts: [{ assignmentId: 'aa', volume: 12 }] },
     { headers: { 'If-Match': '2' } });
+});
+
+it('после смены единицы строки старая разноска открывается и сохраняется в единице принятого факта', async () => {
+  firstUnit = 'piece';
+  view = { ...view, targets: [targets[1]], fact: { ...view.fact, state: 'stale' },
+    previous: [{ assignmentId: 'aa', revisionId: revision.id, rowId: 'a', volume: 12 }] };
+  mockSave();
+  mount();
+  const panel = await openAllocation();
+  expect(screen.getByText('План 42 шт.')).toBeTruthy();
+  expect(await within(panel).findByText('Принято 21 м')).toBeTruthy();
+  expect(within(panel).getByText('Прежняя строка недоступна · 12 м')).toBeTruthy();
+  fireEvent.change(within(panel).getByRole('textbox', { name: 'Факт строки 24, м' }), { target: { value: '5' } });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Сохранить разноску' }));
+  expect(await within(panel).findByText('Зачтено 5 м')).toBeTruthy();
+  expect(apiClient.put).toHaveBeenLastCalledWith(path, { unitId: 'metre', parts: [{ assignmentId: 'bb', volume: 5 }] },
+    { headers: { 'If-Match': '1' } });
+});
+
+it('после снятия последней части исчезнувшего факта закрывается без ошибки чтения', async () => {
+  view = { ...view, fact: { ...view.fact, accepted: 0, remaining: 0, state: 'stale' },
+    previous: [{ assignmentId: 'aa', revisionId: revision.id, rowId: 'a', volume: 12 }] };
+  vi.mocked(apiClient.put).mockImplementation(async () => { factGone = true; return { status: 204 } as never; });
+  mount();
+  const panel = await openAllocation();
+  fireEvent.change(await within(panel).findByRole('textbox', { name: 'Факт строки 18, м' }), { target: { value: '' } });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Сохранить разноску' }));
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Разноска факта · Рамы' })).toBeNull());
+  expect(screen.queryByRole('button', { name: 'Разнести факт' })).toBeNull();
+  expect(apiClient.put).toHaveBeenLastCalledWith(path, { unitId: 'metre', parts: [] }, { headers: { 'If-Match': '1' } });
 });
 
 it('дробные части проверяет с точностью четырёх знаков без ложного превышения', async () => {

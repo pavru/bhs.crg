@@ -63,6 +63,7 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
     if (arrived) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
   }, [arrived, navigate, location.pathname, location.search, location.hash]);
   const [importing, setImporting] = useState<{ importId?: string; attach?: boolean } | null>(null);
+  const openImport = (options: NonNullable<typeof importing>) => leave(() => setImporting(options));
   const [mode, setMode] = useState<Mode>(opening?.mode ?? 'match');
   const [materialsOf, setMaterialsOf] = useState<string | null>(null);
   const [jump, setJump] = useState<{ revisionId: string; row: MaterialOccurrence; visit: number } | null>(null);
@@ -105,11 +106,11 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
         <h2 className="text-title-medium text-on-surface min-w-0 truncate">{data.name}</h2>
         <StatusText tone="neutral">{KIND_LABEL[data.kind]}</StatusText>
         {editable && (
-          <Button variant="outlined" className="ml-auto" icon={<Icon icon={Upload} size={18} aria-hidden />} onClick={() => setImporting({})}>Новая редакция</Button>
+          <Button variant="outlined" className="ml-auto" icon={<Icon icon={Upload} size={18} aria-hidden />} onClick={() => openImport({})}>Новая редакция</Button>
         )}
       </div>
       <PendingImports constructionId={data.constructionId} enabled={editable} only={i => i.target.estimateId === data.id}
-        onOpen={id => setImporting({ importId: id })} />
+        onOpen={id => openImport({ importId: id })} />
       <ImportDialog open={importing !== null} onClose={() => setImporting(null)} constructionId={data.constructionId}
         estimateId={data.id} importId={importing?.importId} attach={importing?.attach}
         onCreated={created => {
@@ -126,7 +127,7 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
       <TabPanel id={viewId} value={view} className="space-y-3">
         {view === 'attachments' ? (
           <EstimateAttachments estimateId={data.id} selected={params.get('attachment')} onSelect={pick}
-            attach={() => setImporting({ attach: true })} />
+            attach={() => openImport({ attach: true })} />
         ) : shown === null ? (
           <p className="text-body-medium text-on-surface-variant">Редакций у сметы нет — их создаёт загрузка файла ЛСР.</p>
         ) : (
@@ -149,11 +150,11 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
               <EstimateDerivatives estimateId={data.id} revisionId={shown.id} />
               {materialsOf === shown.id && (
                 <RevisionMaterialWorkspace revision={shown} onClose={() => setMaterialsOf(null)}
-                  onRow={row => {
+                  onRow={row => leave(() => {
                     setMaterialsOf(null);
                     setMode('match');
                     setJump(previous => ({ row, revisionId: shown.id, visit: (previous?.visit ?? 0) + 1 }));
-                  }} />
+                  })} />
               )}
             </TabPanel>
           </>
@@ -175,8 +176,9 @@ function Count({ n }: { n: number }) {
 }
 
 function BackLink({ back }: { back: { to: string; label: string } }) {
+  const guardedClick = useGuardedNavClick();
   return (
-    <Link to={back.to} className="inline-flex items-center gap-1 text-body-medium text-primary hover:underline">
+    <Link to={back.to} onClick={guardedClick(back.to)} className="inline-flex items-center gap-1 text-body-medium text-primary hover:underline">
       <Icon icon={ChevronLeft} size={18} aria-hidden /> {back.label}
     </Link>
   );

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
+import { useUnitNames } from '@/shared/api/planningEstimates';
 import {
   type PositionFactSummary, type PositionFactView, type PositionProgressRow,
   usePositionAllocation, useSavePositionAllocation,
@@ -21,7 +23,6 @@ interface SectionProps {
   site: string;
   row: PositionProgressRow;
   originalFacts: PositionFactSummary[];
-  unit?: string;
   editable: boolean;
   onClose: () => void;
 }
@@ -32,13 +33,14 @@ const factLabel = (fact: PositionFactSummary) =>
   `${formatDate(fact.date)} · ${fact.shift === 'night' ? 'ночная смена' : 'дневная смена'} · ${sectionName(fact)}`;
 const initialFact = (facts: PositionFactSummary[]) => facts.find(fact => fact.state !== 'distributed') ?? facts[0];
 
-export function PositionAllocationSection({ panelId, sourceName, site, row, originalFacts, unit, editable, onClose }: SectionProps) {
+export function PositionAllocationSection({ panelId, sourceName, site, row, originalFacts, editable, onClose }: SectionProps) {
   const [picked, setPicked] = useState(() => initialFact(row.facts.length > 0 ? row.facts : originalFacts));
   const [busy, setBusy] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const leave = useGuardedLeave();
   // Смена факта может убрать текущую запись из строки. Форма остаётся доступна для чтения набранного.
   const facts = row.facts.some(fact => picked.key === fact.key) ? row.facts : [picked, ...row.facts];
+  const units = useUnitNames(facts.flatMap(fact => fact.unitId ? [fact.unitId] : []));
   useEffect(() => {
     title.current?.focus({ preventScroll: true });
     title.current?.scrollIntoView?.({ block: 'nearest' });
@@ -57,12 +59,12 @@ export function PositionAllocationSection({ panelId, sourceName, site, row, orig
         if (next && key !== picked.key) leave(() => setPicked(next));
       }}>
       {facts.map(fact => <SelectItem key={fact.key} value={fact.key}>
-        {factLabel(fact)} · {formatQuantityUnit(fact.accepted, unit, 4)}
+        {factLabel(fact)} · {formatQuantityUnit(fact.accepted, fact.unitId ? units.get(fact.unitId) : undefined, 4)}
         {fact.state === 'missing-source' ? ' · адресный факт' : ''}
       </SelectItem>)}
     </Select>}
-    <AllocationEditor key={picked.key} site={site} factKey={picked.key} unit={unit} editable={editable}
-      buttonsBusy={setBusy} />
+    <AllocationEditor key={picked.key} site={site} factKey={picked.key} editable={editable}
+      buttonsBusy={setBusy} onCleared={onClose} />
   </section>;
 }
 
@@ -91,12 +93,12 @@ function draftValues(view: PositionFactView, edits: Draft['edits'], locale: stri
   return { values, total, previous };
 }
 
-function AllocationEditor({ site, factKey, unit, editable, buttonsBusy }: {
+function AllocationEditor({ site, factKey, editable, buttonsBusy, onCleared }: {
   site: string;
   factKey: string;
-  unit?: string;
   editable: boolean;
   buttonsBusy: (busy: boolean) => void;
+  onCleared: () => void;
 }) {
   const query = usePositionAllocation(site, factKey);
   const write = useSavePositionAllocation(site, factKey);
@@ -107,6 +109,8 @@ function AllocationEditor({ site, factKey, unit, editable, buttonsBusy }: {
   const [saved, setSaved] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const view = query.data;
+  const unitId = view?.fact.unitId;
+  const unit = useUnitNames(unitId ? [unitId] : []).get(unitId ?? '');
   const busy = write.isPending || refreshing;
   const quantity = (amount: number) => formatQuantityUnit(amount, unit, 4);
   const changes = draft?.edits ?? {};
@@ -114,6 +118,8 @@ function AllocationEditor({ site, factKey, unit, editable, buttonsBusy }: {
   const blocked = conflict || versionChanged || query.isError;
   const guard = <LeaveGuard active={draft !== null || write.isPending} saving={write.isPending}
     message="В разноске факта есть несохранённые изменения." />;
+  const cleared = saved && isAxiosError(query.error) && query.error.response?.status === 404;
+  useEffect(() => { if (cleared) onCleared(); }, [cleared, onCleared]);
 
   async function refresh() {
     setRefreshing(true);
@@ -131,6 +137,7 @@ function AllocationEditor({ site, factKey, unit, editable, buttonsBusy }: {
     }
   }
 
+  if (cleared) return <StatusText tone="success">Разноска сохранена</StatusText>;
   if (!view) return <>
     {guard}
     {query.isError

@@ -148,7 +148,7 @@ export function RevisionLines({ revision, initialQueue = 'all', initialRow }: {
             })} />;
         }} detail={line => line.kind === 'row' && line.key === allocation?.row.id && active && progress.data
           ? <PositionAllocationSection panelId={allocationPanel(line.key)} sourceName={line.row.name}
-            site={progress.data.constructionId} row={active} originalFacts={allocation.value.facts} unit={units.get(active.unitId)}
+            site={progress.data.constructionId} row={active} originalFacts={allocation.value.facts}
             editable={canAllocate} onClose={closeAllocation} /> : null} />
 
       {matching && (

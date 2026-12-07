@@ -77,6 +77,39 @@ public sealed class PositionProgressTests(PositionProgressProbeHost host) : ICla
     }
 
     [Fact]
+    public async Task Исчезнувший_факт_виден_до_снятия_устаревших_частей()
+    {
+        var example = await SeedAsync();
+        using var editor = await EditorAsync();
+        var work = new EstimateActualWork(new(example.PlanItem, Day, "day", null, 21m), null, "21", false);
+        Publish(example, work);
+        var path = AllocationUrl(example.Site, Key((await PageAsync(editor, example.Revision))[0]));
+        var initial = await ReadAsync(editor.GetAsync(path));
+        var target = initial.GetProperty("targets")[0].GetProperty("assignmentId").GetGuid();
+        Assert.Equal(HttpStatusCode.NoContent, await PutAsync(editor, path, Version(initial),
+            new { unitId = example.Unit, parts = new[] { new { assignmentId = target, volume = 12m } } }));
+
+        Publish(example);
+        var stale = await ReadAsync(editor.GetAsync(path));
+        Assert.Equal("stale", stale.GetProperty("fact").GetProperty("state").GetString());
+        Assert.Single(stale.GetProperty("previous").EnumerateArray());
+        Assert.Equal(HttpStatusCode.NoContent, await PutAsync(editor, path, Version(stale),
+            new { unitId = example.Unit, parts = Array.Empty<object>() }));
+        Assert.Equal(HttpStatusCode.NotFound, (await editor.GetAsync(path)).StatusCode);
+        Assert.All(await PageAsync(editor, example.Revision), row =>
+        {
+            Assert.Empty(row.GetProperty("facts").EnumerateArray());
+            Assert.Equal(0m, row.GetProperty("actual").GetDecimal());
+        });
+
+        Publish(example, work);
+        var returned = await ReadAsync(editor.GetAsync(path));
+        Assert.Equal(21m, returned.GetProperty("fact").GetProperty("remaining").GetDecimal());
+        Assert.Empty(returned.GetProperty("previous").EnumerateArray());
+        Assert.NotEqual(Version(initial), Version(returned));
+    }
+
+    [Fact]
     public async Task Удалённая_работа_и_резервная_копия_сохраняют_источник_а_старую_связь_можно_разобрать()
     {
         var example = await SeedAsync();
