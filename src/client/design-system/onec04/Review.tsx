@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '@/shared/ui/Icon';
+import { ListDetailShell } from '@/shared/ui/ListDetailShell';
+import { useListDetailView } from '@/shared/ui/listDetailView';
 import { ArrowBack, ChevronRight, LinkIcon, Refresh } from '@/shared/ui/icons';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
@@ -90,6 +92,7 @@ function Desk({ cacheKey, variant, scenario, role, toolbar }: {
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string>();
+  const layout = useListDetailView();
   const [conflict, setConflict] = useState(scenario === 'conflict');
   const [notice, setNotice] = useState('');
   const detailAnchor = useRef<HTMLDivElement>(null);
@@ -123,12 +126,18 @@ function Desk({ cacheKey, variant, scenario, role, toolbar }: {
 
   function show(code: string) {
     setSelected(code);
+    layout.showDetail();
     requestAnimationFrame(() => detailAnchor.current?.focus());
+  }
+
+  function clearSelection() {
+    setSelected(undefined);
+    layout.showList();
   }
 
   function backToList() {
     const code = selected;
-    setSelected(undefined);
+    clearSelection();
     requestAnimationFrame(() => { if (code) document.getElementById(code)?.focus(); });
   }
 
@@ -170,16 +179,16 @@ function Desk({ cacheKey, variant, scenario, role, toolbar }: {
   const filtered = <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(12rem,1fr)_auto_auto]">
     <TextField label="Поиск по названию или коду 1С" placeholder="Поиск по названию или коду 1С" density="dense" value={query} onChange={event => {
       setQuery(event.target.value);
-      setSelected(undefined);
+      clearSelection();
     }} />
     <Choice label="Показать" value={filter} options={filters} onChange={value => {
       setFilter(value);
-      setSelected(undefined);
+      clearSelection();
     }} />
     {variant !== 'b' && filter !== 'missing' && <Choice label="Ветка 1С" value={branch}
       options={[['all', 'Все ветки'], ...branches.map(path => [path, path] as const)]} onChange={value => {
         setBranch(value);
-        setSelected(undefined);
+        clearSelection();
       }} />}
   </div>;
 
@@ -190,7 +199,7 @@ function Desk({ cacheKey, variant, scenario, role, toolbar }: {
     })}
     branch={branch === 'all' ? '' : branch} onPick={value => {
       setBranch(value || 'all');
-      setSelected(undefined);
+      clearSelection();
     }} />;
 
   const blank = <p className={muted + ' p-5'}>{!hasSnapshot ? 'Запустите обмен, чтобы получить первый полный снимок.'
@@ -226,15 +235,13 @@ function Desk({ cacheKey, variant, scenario, role, toolbar }: {
       {sourceStatus}
       {filtered}
       {branchFilter}
-      {variant === 'b' ? <div className="grid items-start gap-4 lg:grid-cols-2">
-        <div className={card + (current ? ' hidden lg:block' : '')}><h2 className="border-b border-outline-variant px-4 py-3 text-title-small">
+      {variant === 'b' ? <ListDetailShell title="Позиции УНФ" view={{ ...layout, showList: backToList }} embedded
+        nav={<div className={card}><h2 className="border-b border-outline-variant px-4 py-3 text-title-small">
           {filter === 'missing' ? 'Сохранённые связи отсутствующих позиций' : 'Позиции УНФ'} · {visible.length}
-        </h2>{list}</div>
-        <div className={card + ' p-4 ' + (current ? '' : 'hidden lg:block')}>
-          <Button className="mb-3 lg:hidden" icon={<Icon icon={ArrowBack} size={18} />} onClick={backToList}>К списку</Button>
+        </h2>{list}</div>}
+        detail={<div className="w-full @2xl/ld:pl-4"><div className={card + ' p-4'}>
           {details ?? <p className={muted}>Выберите позицию, чтобы увидеть путь и связь.</p>}
-        </div>
-      </div> : <>
+        </div></div>} /> : <>
         {visible.length ? <div className={dtCard + ' ' + dtDensity}>
           <table className={dtTable}>
             <thead><tr>{['Позиция УНФ', 'Карточка BHS.CRG', 'Состояние', 'Действие'].map(col =>
@@ -253,7 +260,7 @@ function Desk({ cacheKey, variant, scenario, role, toolbar }: {
             })}</tbody>
           </table>
         </div> : <div className={card}>{blank}</div>}
-        <SideSheet variant="modal" open={!!current} onClose={() => setSelected(undefined)} title="Позиция УНФ">
+        <SideSheet variant="modal" open={!!current} onClose={clearSelection} title="Позиция УНФ">
           {details}
         </SideSheet>
       </>}

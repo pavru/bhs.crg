@@ -6,6 +6,8 @@ import {
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
+import { ListDetailShell } from '@/shared/ui/ListDetailShell';
+import { useListDetailView } from '@/shared/ui/listDetailView';
 import { LIST_CONTAINER, ListItem } from '@/shared/ui/ListItem';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
@@ -29,6 +31,7 @@ export function OnecSnapshotDesk({ context, catalog, canMatch, report }: {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState('');
   const [page, setPage] = useState(0);
+  const layout = useListDetailView();
   const listHeading = useRef<HTMLHeadingElement>(null);
   const detailHeading = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -76,19 +79,21 @@ export function OnecSnapshotDesk({ context, catalog, canMatch, report }: {
   const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / pageSize) - 1));
   const incomplete = active.isPending || active.hasNextPage;
 
-  function resetList() {
-    setPage(0);
+  function showList(pageNumber: number) {
+    setPage(pageNumber);
     setSelected('');
+    layout.showList();
   }
 
   function show(id: string) {
     opener.current = document.activeElement as HTMLElement | null;
     setSelected(id);
+    layout.showDetail();
     requestAnimationFrame(() => detailHeading.current?.focus());
   }
 
   function backToList() {
-    setSelected('');
+    showList(currentPage);
     requestAnimationFrame(() => {
       if (opener.current?.isConnected) opener.current.focus();
       else listHeading.current?.focus();
@@ -103,16 +108,16 @@ export function OnecSnapshotDesk({ context, catalog, canMatch, report }: {
     <div className="flex flex-wrap items-center gap-3">
       <div className="min-w-0 flex-1 basis-65">
         <TextField label={view === 'missing' ? 'Поиск по ключу 1С' : 'Поиск по названию, коду или артикулу 1С'}
-          density="dense" value={query} onChange={event => { setQuery(event.target.value); resetList(); }} />
+          density="dense" value={query} onChange={event => { setQuery(event.target.value); showList(0); }} />
       </div>
       <Select label="Показать" density="dense" value={view} onValueChange={value => {
         if (value === 'missing' || view === 'missing') setQuery('');
-        setView(value as View); resetList();
+        setView(value as View); showList(0);
       }}>
         {views.map(([key, title]) => <SelectItem key={key} value={key}>{title}</SelectItem>)}
       </Select>
       {view !== 'missing' && <OnecBranchFilter branches={index.branches} branch={branch}
-        onPick={value => { setBranch(value); resetList(); }} />}
+        onPick={value => { setBranch(value); showList(0); }} />}
     </div>
     {active.isError
       ? <Banner tone="error" actions={[{ label: 'Повторить чтение', onClick: () => {
@@ -123,8 +128,8 @@ export function OnecSnapshotDesk({ context, catalog, canMatch, report }: {
       : incomplete && <p role="status" className="text-body-medium text-on-surface-variant">
         Загружаем страницы. Результаты пока неполные.
       </p>}
-    <div className="grid items-start gap-4 lg:grid-cols-2">
-      <Card variant="outlined" className={selected ? 'hidden min-w-0 lg:block' : 'min-w-0'}>
+    <ListDetailShell title="Позиции 1С" view={{ ...layout, showList: backToList }} embedded
+      nav={<Card variant="outlined">
         <h2 ref={listHeading} tabIndex={-1} className="text-title-medium">
           {view === 'missing' ? 'Связи отсутствующих позиций' : 'Позиции 1С'} · {rows.length}
         </h2>
@@ -135,23 +140,22 @@ export function OnecSnapshotDesk({ context, catalog, canMatch, report }: {
         </div>
         {!rows.length && !incomplete && !active.isError && <p className="text-body-medium">{empty}</p>}
         {(currentPage > 0 || (currentPage + 1) * pageSize < rows.length) && <div className="flex flex-wrap items-center gap-2">
-          <Button disabled={!currentPage} onClick={() => { setPage(currentPage - 1); setSelected(''); }}>Предыдущая страница</Button>
+          <Button disabled={!currentPage} onClick={() => showList(currentPage - 1)}>Предыдущая страница</Button>
           <span className="text-body-small">Страница {currentPage + 1} из {Math.ceil(rows.length / pageSize)}</span>
           <Button disabled={(currentPage + 1) * pageSize >= rows.length}
-            onClick={() => { setPage(currentPage + 1); setSelected(''); }}>Следующая страница</Button>
+            onClick={() => showList(currentPage + 1)}>Следующая страница</Button>
         </div>}
-      </Card>
-      <Card variant="outlined" className={selected ? 'min-w-0' : 'hidden min-w-0 lg:block'}>
-        <div ref={detailHeading} tabIndex={-1}>
-          {selected ? <>
-            <Button className="lg:hidden" onClick={backToList}>К списку</Button>
-            <OnecPositionDetail key={context.generationId + ':' + selected} context={context} refKey={selected}
+      </Card>}
+      detail={<div className="w-full @2xl/ld:pl-4">
+        <Card variant="outlined">
+          <div ref={detailHeading} tabIndex={-1}>
+            {selected ? <OnecPositionDetail key={context.generationId + ':' + selected} context={context} refKey={selected}
               node={selectedNode} ancestry={selectedNode && index.path(selectedNode)}
               unit={selectedNode?.unitKey ? (index.units.get(selectedNode.unitKey)?.description ?? undefined) : undefined}
               catalog={catalog} canMatch={canMatch} report={report} onRemovedMissing={backToList} />
-          </> : <p className="text-body-medium text-on-surface-variant">Выберите позицию, чтобы увидеть путь и связь.</p>}
-        </div>
-      </Card>
-    </div>
+              : <p className="text-body-medium text-on-surface-variant">Выберите позицию, чтобы увидеть путь и связь.</p>}
+          </div>
+        </Card>
+      </div>} />
   </section>;
 }

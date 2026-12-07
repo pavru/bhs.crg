@@ -36,17 +36,21 @@ export function OnecPositionDetail({ context, refKey, node, ancestry, unit, cata
       const updated = await write.mutateAsync({ seen, id });
       await client.cancelQueries({ queryKey: detailKey(context, refKey, catalog) });
       client.setQueryData(detailKey(context, refKey, catalog), updated);
-      await client.cancelQueries({ queryKey: snapshotKey(context, catalog) });
-      client.setQueryData<InfiniteData<{ items: OnecNode[] }>>(snapshotKey(context, catalog), data => data && ({
-        ...data, pages: data.pages.map(page => ({
-          ...page, items: page.items.map(item => item.kind === 'Nomenclature' && item.refKey === refKey
-            ? { ...item, hasMatch: updated.hasMatch, match: updated.target } : item),
-        })),
-      }));
       if (updated.externalStatus === 'missing') {
-        // Удалённая строка сдвигает серверные offset. Начинаем выборку исчезнувших ключей с первой страницы.
+        // Удалённая строка сдвигает offset исчезнувших ключей. Чтение основного снимка продолжается.
         await client.resetQueries({ queryKey: missingKey(context, catalog), exact: true });
         onRemovedMissing();
+      } else {
+        const queryKey = snapshotKey(context, catalog);
+        await client.cancelQueries({ queryKey, exact: true });
+        const snapshot = client.setQueryData<InfiniteData<{ items: OnecNode[] }>>(queryKey, data => data && ({
+          ...data, pages: data.pages.map(page => ({
+            ...page, items: page.items.map(item => item.kind === 'Nomenclature' && item.refKey === refKey
+              ? { ...item, hasMatch: updated.hasMatch, match: updated.target } : item),
+          })),
+        }));
+        // При смене поколения деталь может быть доступна до первой страницы списка.
+        if (!snapshot) void client.refetchQueries({ queryKey, exact: true, type: 'active' });
       }
       report(id ? 'Связь сохранена.' : 'Связь снята.', 'success');
     } catch (error) {

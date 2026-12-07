@@ -3,7 +3,7 @@ import { useDebouncedValue } from '@/shared/hooks/useDebouncedValue';
 import { useOnecTargets } from '@/shared/api/onecNomenclature';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
-import { Modal } from '@/shared/ui/Modal';
+import { Modal, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { RadioGroup } from '@/shared/ui/RadioGroup';
 import { TextField } from '@/shared/ui/TextField';
 import { onecError } from './onecErrors';
@@ -34,9 +34,9 @@ export function OnecTargetPicker({ currentId, initialQuery, busy, onClose, onSav
   return <Modal open onOpenChange={open => { if (!open) onClose(); }}
     title={currentId ? 'Изменить связь' : 'Назначить связь'} busy={busy} nothingToLose
     footer={<>
-      <Button onClick={onClose} disabled={busy}>Отмена</Button>
-      <Button variant="filled" loading={busy} disabled={loading || result.isError || !selectedIsVisible}
-        onClick={() => void save()}>Сохранить связь</Button>
+      <ModalExit />
+      <ModalPrimary loading={busy} disabled={loading || result.isError || !selectedIsVisible}
+        onClick={() => void save()}>Сохранить связь</ModalPrimary>
     </>}>
     <div className="space-y-3">
       <TextField label="Поиск карточки BHS.CRG" value={query} disabled={busy}
