@@ -2,7 +2,7 @@
 
 ## Context
 
-Основа — решения D1–D3 [эпика](../../work-00-daily-assignments/design.md) и контракт
+Основа — решения D1–D3 [эпика](../2026-12-07-work-00-daily-assignments/design.md) и контракт
 [серверного change](../2026-12-06-work-60-daily-assignment-core/design.md). В Work уже есть
 чтение задания стройки и собственных заданий, запись источника и решений по строкам.
 `DailyAssignmentReader` возвращает сотрудников, строки, источник и общие остатки. В строке
