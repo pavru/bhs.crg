@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx Version="1.0" xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+  <edmx:DataServices m:DataServiceVersion="3.0">
+    <Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+      <EntityType Name="Catalog_Номенклатура">
+        <Key>
+          <PropertyRef Name="Ref_Key" />
+        </Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false" />
+        <Property Name="DataVersion" Type="Edm.String" Nullable="true" />
+        <Property Name="Description" Type="Edm.String" Nullable="true" />
+        <Property Name="Code" Type="Edm.String" Nullable="true" />
+        <Property Name="IsFolder" Type="Edm.Boolean" Nullable="true" />
+        <Property Name="DeletionMark" Type="Edm.Boolean" Nullable="true" />
+        <Property Name="Parent_Key" Type="Edm.Guid" Nullable="true" />
+        <Property Name="ЕдиницаИзмерения_Key" Type="Edm.Guid" Nullable="true" />
+        <Property Name="Артикул" Type="Edm.String" Nullable="true" />
+        <Property Name="КатегорияНоменклатуры_Key" Type="Edm.Guid" Nullable="true" />
+        <NavigationProperty Name="ЕдиницаИзмерения" Relationship="StandardODATA.Catalog_Номенклатура_ЕдиницаИзмерения" FromRole="Begin" ToRole="End" />
+        <NavigationProperty Name="КатегорияНоменклатуры" Relationship="StandardODATA.Catalog_Номенклатура_КатегорияНоменклатуры" FromRole="Begin" ToRole="End" />
+      </EntityType>
+      <EntityType Name="Catalog_КатегорииНоменклатуры">
+        <Key>
+          <PropertyRef Name="Ref_Key" />
+        </Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false" />
+        <Property Name="DataVersion" Type="Edm.String" Nullable="true" />
+        <Property Name="Description" Type="Edm.String" Nullable="true" />
+        <Property Name="Code" Type="Edm.String" Nullable="true" />
+        <Property Name="IsFolder" Type="Edm.Boolean" Nullable="true" />
+        <Property Name="DeletionMark" Type="Edm.Boolean" Nullable="true" />
+        <Property Name="Parent_Key" Type="Edm.Guid" Nullable="true" />
+        <Property Name="ЕдиницаИзмерения_Key" Type="Edm.Guid" Nullable="true" />
+        <NavigationProperty Name="ЕдиницаИзмерения" Relationship="StandardODATA.Catalog_КатегорииНоменклатуры_ЕдиницаИзмерения" FromRole="Begin" ToRole="End" />
+      </EntityType>
+      <EntityType Name="Catalog_КлассификаторЕдиницИзмерения">
+        <Key>
+          <PropertyRef Name="Ref_Key" />
+        </Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false" />
+        <Property Name="Description" Type="Edm.String" Nullable="true" />
+        <Property Name="Code" Type="Edm.String" Nullable="true" />
+        <Property Name="DeletionMark" Type="Edm.Boolean" Nullable="true" />
+      </EntityType>
+      <Association Name="Catalog_Номенклатура_ЕдиницаИзмерения">
+        <End Role="Begin" Type="StandardODATA.Catalog_Номенклатура" Multiplicity="*" />
+        <End Role="End" Type="StandardODATA.Catalog_КлассификаторЕдиницИзмерения" Multiplicity="0..1" />
+      </Association>
+      <Association Name="Catalog_Номенклатура_КатегорияНоменклатуры">
+        <End Role="Begin" Type="StandardODATA.Catalog_Номенклатура" Multiplicity="*" />
+        <End Role="End" Type="StandardODATA.Catalog_КатегорииНоменклатуры" Multiplicity="0..1" />
+      </Association>
+      <Association Name="Catalog_КатегорииНоменклатуры_ЕдиницаИзмерения">
+        <End Role="Begin" Type="StandardODATA.Catalog_КатегорииНоменклатуры" Multiplicity="*" />
+        <End Role="End" Type="StandardODATA.Catalog_КлассификаторЕдиницИзмерения" Multiplicity="0..1" />
+      </Association>
+      <EntityContainer Name="EnterpriseV8" m:IsDefaultEntityContainer="true">
+        <EntitySet Name="Catalog_Номенклатура" EntityType="StandardODATA.Catalog_Номенклатура" />
+        <EntitySet Name="Catalog_КатегорииНоменклатуры" EntityType="StandardODATA.Catalog_КатегорииНоменклатуры" />
+        <EntitySet Name="Catalog_КлассификаторЕдиницИзмерения" EntityType="StandardODATA.Catalog_КлассификаторЕдиницИзмерения" />
+      </EntityContainer>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>
