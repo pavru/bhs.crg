@@ -60,4 +60,7 @@ public static class AdvisoryLockKeys
 
     /// <summary>Проверка дерева и членства выполняется до записи под одним замком классификатора.</summary>
     public const long WorkTypeGroups = 38_314_2026;
+
+    /// <summary>Структура локального дерева номенклатуры и наборы назначений проверяются и меняются под этим замком.</summary>
+    public const long NomenclatureGroups = 38_315_2026;
 }

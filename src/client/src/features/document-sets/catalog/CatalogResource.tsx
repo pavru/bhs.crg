@@ -15,7 +15,7 @@ import { WorkPlanItemPurgeDialog } from './WorkPlanItemPurgeDialog';
 import { PickRow } from './PickRow';
 import { usePurgeBatchControls } from './usePurgeBatchControls';
 import {
-  useListCommonData, useDeleteCommonDataEntry, useCommonDataForScope, useCommonDataEntry, archiveOffered,
+  useListCommonData, useDeleteCommonDataEntry, useCommonDataForScope, archiveOffered,
   ownDoorCode, recordWritePermission, WORK_TYPE_CODE,
 } from '@/shared/api/commonData';
 import { useCan } from '@/shared/api/access';
@@ -24,10 +24,9 @@ import type { CommonDataEntry, CatalogScope, DocumentType } from '@/shared/api/t
 import { SCOPE_LABELS } from '@/shared/api/types';
 import { FUNCTIONAL_TAG } from '@/shared/api/tags';
 import { CatalogEntryForm } from './index';
-import { ArchivedRefsProvider } from '../fields';
 import { ObjectRow } from './ObjectsByTypeList';
 import { ArchivedRows } from '@/shared/ui/ArchivedRows';
-import { ArchivedBanner } from './ArchiveParts';
+import { EditEntryForm } from './EditEntryForm';
 import { useRecordArchive } from './useRecordArchive';
 import { groupObjectsByType, entryMatchesQuery } from './objectsByType';
 import { Tooltip } from '@/shared/ui/Tooltip';
@@ -42,6 +41,10 @@ import { useWorkTypeBranch } from '@/shared/api/workTypeGroups';
 import { WorkTypeGroupFilter } from './WorkTypeGroupFilter';
 import { WorkTypeMemberships } from './WorkTypeGroupForms';
 import { WorkTypeGroupTable } from './WorkTypeGroupTable';
+import { NOMENCLATURE_DIRECTORY, useNomenclatureBranch, useNomenclatureContext } from '@/shared/api/nomenclatureGroups';
+import { NomenclatureGroupSheet } from '../../common-data/NomenclatureGroupSheet';
+
+export { EditEntryForm } from './EditEntryForm';
 
 const NO_TYPE = '__no_type__';
 const PROFILE = '__profile__';
@@ -79,6 +82,13 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   // Выбранный тип — в URL (?type=id), deep-link/back-forward. Пустой = «Все записи».
   const [searchParams, setSearchParams] = useSearchParams();
   const filterTypeId = searchParams.get('type') ?? '';
+  const [nomenclatureBranch, setNomenclatureBranch] = useState('');
+  const nomenclature = useNomenclatureContext(scope === 'System');
+  const nomenclatureTypes = new Map(nomenclature.data?.types.map(type => [type.id, type.name]));
+  const isNomenclature = scope === 'System'
+    && (filterTypeId === NOMENCLATURE_DIRECTORY || nomenclatureTypes.has(filterTypeId));
+  const activeNomenclatureBranch = isNomenclature && nomenclature.data?.status === 'ready' ? nomenclatureBranch : '';
+  const nomenclatureRows = useNomenclatureBranch(activeNomenclatureBranch);
   const [workBranch, setWorkBranch] = useState('');
   const [inspectedId, setInspectedId] = useState('');
   const setFilterTypeId = (id: string) => setSearchParams(prev => {
@@ -116,6 +126,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   // Архив (issue #1185): действие — тем, кто ведёт записи этого типа, и только записям ядра. Право — по
   // типу записи: виды работ ведут правом на классификатор, а не правкой общих данных (WORK-59).
   const can = useCan();
+  const mayAdd = !isNomenclature || can.permission('core.catalog.edit');
   const doorOf = (e: CommonDataEntry) => ownDoorCode(e.compositeTypeId, allDocTypes);
   const canEdit = (e: CommonDataEntry) => can.permission(recordWritePermission(doorOf(e)));
   // Типы — ВСЕ, а не только выбираемые: у записи абстрактного или чужого типа владелец тот же вопрос.
@@ -155,13 +166,15 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   // Записи справа: фильтр по тексту + выбранному типу.
   const matchType = (e: CommonDataEntry) =>
     !filterTypeId ? true
+      : filterTypeId === NOMENCLATURE_DIRECTORY ? nomenclatureTypes.has(e.compositeTypeId)
       : filterTypeId === NO_TYPE ? !allSelectableTypes.some(t => t.id === e.compositeTypeId)
         : workTypeRoot?.id === filterTypeId && !batch.picked ? doorOf(e) === WORK_TYPE_CODE : e.compositeTypeId === filterTypeId;
   // Текстовый матч комплексный (issue #249): имя записи + имя типа + значения скалярных полей — см.
   // entryMatchesQuery. Раньше искали только по displayName (искали «орга» → тип «Организация» не находился).
   const matchText = (e: CommonDataEntry) =>
-    entryMatchesQuery(e, allSelectableTypes.find(t => t.id === e.compositeTypeId)?.name, search);
-  const filtered = normalEntries.filter(e => matchText(e) && matchType(e) && (!branch || branchRows.data?.has(e.id)))
+    entryMatchesQuery(e, allSelectableTypes.find(t => t.id === e.compositeTypeId)?.name ?? nomenclatureTypes.get(e.compositeTypeId), search);
+  const filtered = normalEntries.filter(e => matchText(e) && matchType(e) && (!branch || branchRows.data?.has(e.id))
+    && (!isNomenclature || !nomenclatureBranch || nomenclatureRows.data?.has(e.id)))
     .sort((a, b) => {
       const typeCmp = (allSelectableTypes.find(t => t.id === a.compositeTypeId)?.name ?? '').localeCompare(
         allSelectableTypes.find(t => t.id === b.compositeTypeId)?.name ?? '');
@@ -243,9 +256,9 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   };
 
   return (
-    <div className="flex gap-5 items-start">
+    <div className={scope === 'System' ? 'flex flex-col items-stretch gap-5 md:flex-row md:items-start' : 'flex gap-5 items-start'}>
       {/* Рейл типов */}
-      <aside className="w-48 shrink-0 sticky top-0 self-start">
+      <aside className={scope === 'System' ? 'w-full shrink-0 md:sticky md:top-0 md:w-48 md:self-start' : 'w-48 shrink-0 sticky top-0 self-start'}>
         {rail.groups.length > TYPE_SEARCH_THRESHOLD && (
           <div className="mb-1 px-1">
             {/* Плотное поле, а не search bar: рейл в 192 px, и поле 56 в нём было бы выше пунктов. */}
@@ -261,9 +274,12 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
         )}
         <TypeNavItem icon={Layers} label="Все записи" count={normalEntries.filter(isLive).length}
           active={!filterTypeId} onClick={() => setFilterTypeId('')} />
+        {scope === 'System' && <TypeNavItem icon={Database} label="Номенклатура"
+          count={normalEntries.filter(e => isLive(e) && nomenclatureTypes.has(e.compositeTypeId)).length}
+          active={filterTypeId === NOMENCLATURE_DIRECTORY} onClick={() => setFilterTypeId(NOMENCLATURE_DIRECTORY)} />}
         {showEmptyWorkTypes && <TypeNavItem icon={Database} label={workTypeRoot.name} count={liveWorkTypeCount}
           active={filterTypeId === workTypeRoot.id} onClick={() => setFilterTypeId(workTypeRoot.id)} />}
-        {railGroups.map(({ type: t, items }) => (
+        {railGroups.filter(({ type }) => scope !== 'System' || type.id !== nomenclature.data?.rootTypeId).map(({ type: t, items }) => (
           <TypeNavItem key={t.id}
             icon={isDocType(t.id) ? Description : Database}
             label={t.name} count={t.id === workTypeRoot?.id ? liveWorkTypeCount : items.filter(isLive).length} doc={isDocType(t.id)}
@@ -282,7 +298,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
             onEdit={() => profileObject && setEditEntry(profileObject)} />
         ) : (
         <>
-        <div className="flex items-center gap-3 mb-4">
+        <div className="flex flex-wrap items-center gap-3 mb-4">
           <div className="flex-1 max-w-sm">
             <SearchInput value={search} onChange={setSearch}
               placeholder={selectedType ? `Поиск: ${selectedType.name}…` : 'Поиск по каталогу…'} />
@@ -292,10 +308,15 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
               <span className="flex-1" />
               {workTypeDirectory && <WorkTypeGroupFilter branch={branch} onPick={setWorkBranch}
                 canEdit={scope === 'System' && can.permission(recordWritePermission(WORK_TYPE_CODE))} />}
-              <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setAddOpen(true)}>Добавить запись</Button>
+              {isNomenclature && <NomenclatureGroupSheet branch={nomenclatureBranch} onPick={setNomenclatureBranch}
+                canEdit={can.permission('core.nomenclature.edit')} />}
+              {mayAdd &&
+                <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setAddOpen(true)}>Добавить запись</Button>}
             </>
           )}
         </div>
+        {isNomenclature && nomenclature.data?.status === 'role-unavailable' &&
+          <p role="status" className="mb-3 text-body-medium text-on-surface-variant">Роль справочника номенклатуры не обеспечена.</p>}
 
         {/* Ссылка вела на запись, которой здесь нет, — сказать, а не молча показать список. */}
         {linkedId && !isLoading && !linked && (
@@ -307,21 +328,35 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
 
         {isLoading ? (
           <div className="text-center py-12 text-on-surface-variant text-body-medium">Загрузка...</div>
+        ) : isNomenclature && nomenclature.isPending ? (
+          <p role="status" className="text-body-medium">Загрузка номенклатуры…</p>
+        ) : isNomenclature && nomenclature.isError ? (
+          <p role="alert" className="text-body-medium text-error">{apiError(nomenclature.error, 'Не удалось прочитать номенклатуру')}</p>
+        ) : activeNomenclatureBranch && nomenclatureRows.isPending ? (
+          <p role="status" className="text-body-medium">Загрузка ветки…</p>
+        ) : activeNomenclatureBranch && nomenclatureRows.isError ? (
+          <div className="space-y-2">
+            <p role="alert" className="text-body-medium text-error">{apiError(nomenclatureRows.error, 'Ветка не прочиталась')}</p>
+            <Button variant="outlined" loading={nomenclatureRows.isFetching}
+              onClick={() => void nomenclatureRows.refetch()}>Повторить чтение ветки</Button>
+          </div>
         ) : branch && branchRows.isError ? (
           <p role="alert" className="text-body-medium text-error">{apiError(branchRows.error, 'Ветка не прочиталась')}</p>
         ) : branch && branchRows.isPending ? (
           <p role="status" className="text-body-medium">Читаем ветку…</p>
         ) : entries.length === 0 ? (
           <EmptyState icon={<Icon icon={Database} size={40} />} title="Каталог пуст"
-            description="Добавьте справочные данные (организации, лица, объекты) этого уровня."
-            action={<Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setAddOpen(true)}>Добавить запись</Button>} />
+            description={mayAdd ? 'Добавьте справочные данные этого уровня.' : 'В справочнике пока нет позиций.'}
+            action={mayAdd && <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setAddOpen(true)}>Добавить запись</Button>} />
         ) : filtered.length === 0 ? (
           <div className="text-center py-10 text-on-surface-variant text-body-medium">Ничего не найдено</div>
         ) : filterTypeId ? (
           // Выбран один тип — плоский список без аккордеона (тип уже виден в рейле).
           <div className="border border-outline-variant rounded-lg overflow-hidden">
             <div className="flex items-center gap-2 px-4 py-3 bg-surface border-b border-outline-variant">
-              <span className="flex-1 text-body-medium font-medium text-on-surface-variant">{selectedType?.name ?? 'Без типа'}</span>
+              <span className="flex-1 text-body-medium font-medium text-on-surface-variant">
+                {filterTypeId === NOMENCLATURE_DIRECTORY ? 'Номенклатура' : selectedType?.name ?? 'Без типа'}
+              </span>
               {selectedType && isDocType(selectedType.id) && (
                 <StatusText>внеш. документ</StatusText>
               )}
@@ -390,7 +425,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
             allDocTypes={allDocTypes} scope={scope} scopeId={scopeId} onClose={() => setAddOpen(false)} />
         )}
       </Modal>
-      <Modal open={!!shownEntry} onOpenChange={o => { if (!o) { setEditEntry(null); unlink(); } }} title="Редактировать запись" wide flushBody>
+      <Modal open={!!shownEntry} onOpenChange={o => { if (!o) { setEditEntry(null); unlink(); } }}
+        title={shownEntry && canEdit(shownEntry) ? 'Редактировать запись' : 'Карточка записи'} wide flushBody>
         {shownEntry && (
           <EditEntryForm id={shownEntry.id} compositeTypes={compositeTypes} documentTypes={documentTypes}
             allDocTypes={allDocTypes} scope={scope} scopeId={scopeId} onClose={() => { setEditEntry(null); unlink(); }}
@@ -438,49 +474,6 @@ function TypeNavItem({ icon, label, count, active = false, doc, muted, profile, 
 
 /** Detail профиля уровня (issue #258): бейдж «уровень», объяснитель «данные во всех документах»,
  *  ключ доступа в шаблоне со «Скопировать», превью полей + «Редактировать» (открывает форму записи). */
-/**
- * Редактирование записи — по ПОЛНОЙ записи из `/{id}`, а не по той, что пришла со списком
- * (issue #520). Списочный ответ отдаётся без тяжёлой полезной нагрузки картинок, а форма засевает
- * свои значения из `entry.data` и отправляет их обратно при сохранении: открой мы её на списочной
- * копии — сохранение стёрло бы печати и факсимиле.
- */
-export function EditEntryForm({ id, onClose, employee, archiveBusy, onUnarchive, readBase, ...rest }: {
-  id: string;
-  /** Адрес чтения записи — у экрана своей двери свой (см. {@link useCommonDataEntry}). */
-  readBase?: string;
-  employee: boolean;
-  archiveBusy: boolean;
-  onUnarchive?: (e: CommonDataEntry) => void;
-  compositeTypes: DocumentType[];
-  documentTypes: DocumentType[];
-  allDocTypes: DocumentType[];
-  scope: CatalogScope;
-  scopeId: string | null;
-  onClose: () => void;
-}) {
-  // Форма собирается только по ответу, пришедшему ПОСЛЕ открытия (ревью PR #1231): копия из кэша
-  // живёт минуту и отдаётся сразу, а форма засевает из неё и значения, и версию. Собранная по
-  // устаревшей копии, она показывала бы прежнее содержимое и на первое же сохранение получала
-  // отказ «запись изменили» — хотя одновременной правки не было.
-  const { data: entry, isLoading, isFetchedAfterMount } = useCommonDataEntry(id, true, readBase);
-  if (isLoading || !entry || !isFetchedAfterMount) {
-    return <div className="p-8 text-center text-body-medium text-on-surface-variant">Загрузка записи…</div>;
-  }
-  // Архивную запись править можно; плашка объясняет состояние и даёт вернуть (issue #1185).
-  return (
-    <>
-      {entry.archived && (
-        <ArchivedBanner employee={employee} busy={archiveBusy}
-          onReturn={onUnarchive && (() => onUnarchive(entry))} />
-      )}
-      {/* Пометки «в архиве» у плиток ссылок — по сохранённым данным записи (issue #1185). */}
-      <ArchivedRefsProvider data={entry.data} ownerId={entry.id}>
-        <CatalogEntryForm entry={entry} onClose={onClose} {...rest} />
-      </ArchivedRefsProvider>
-    </>
-  );
-}
-
 function ProfileDetail({ scope, type, object, templateKey, onEdit }: {
   scope: CatalogScope; type: DocumentType; object?: CommonDataEntry; templateKey: string; onEdit: () => void;
 }) {

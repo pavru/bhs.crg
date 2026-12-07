@@ -213,6 +213,7 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
         "employee_accounts",
         "domain_objects",
         "work_type_groups", "work_type_group_sets", "work_type_group_memberships",
+        "nomenclature_groups", "nomenclature_group_sets", "nomenclature_group_memberships",
         "document_set_plans",
         "work_plan_items",
         "document_sets",

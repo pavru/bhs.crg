@@ -178,6 +178,19 @@ export const liveMockups = [
     reference: 'openspec/changes/mob-41-daily-assignment-entry/design.md · D4',
   },
   {
+    id: 'core-nomenclature-groups',
+    title: 'Локальные группы номенклатуры',
+    kind: 'design',
+    entry: 'nomenclature-groups.html',
+    pages: [
+      { path: 'a', title: 'А · Дерево в правом листе', width: 1440, height: 900 },
+      { path: 'b', title: 'Б · Постоянное дерево рядом с каталогом', width: 1440, height: 900 },
+      { path: 'c', title: 'В · Отдельный режим управления деревом', width: 1440, height: 900 },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/core-nomenclature-groups/design.md · D4',
+  },
+  {
     id: 'onec-04-nomenclature-desk',
     title: 'Сопоставление с 1С · Onec-04',
     kind: 'design',

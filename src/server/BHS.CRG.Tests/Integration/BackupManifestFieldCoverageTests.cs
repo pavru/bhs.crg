@@ -30,6 +30,8 @@ public class BackupManifestFieldCoverageTests(IntegrationTestFixture fixture)
     {
         ["WorkTypeGroup.Version"] = "при восстановлении группа получает новую версию",
         ["WorkTypeGroupSet.Version"] = "при восстановлении набор назначений получает новую версию",
+        ["NomenclatureGroup.Version"] = "при восстановлении новая или изменённая группа получает новую версию",
+        ["NomenclatureGroupSet.Version"] = "при восстановлении новый или изменённый набор получает новую версию",
         ["GeneratedFile.ObjectId"] = "владельца называет вложенность: файл лежит внутри записи своего документа",
         ["TypstUserLib.Id"] = "запись одна на систему, идентификатор постоянный (TypstUserLib.SingletonId)",
         // Признак «заводской профиль с тех пор обновился» сидер выставляет сам, сравнивая BuiltInHash

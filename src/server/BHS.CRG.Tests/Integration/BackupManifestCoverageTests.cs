@@ -198,6 +198,9 @@ public class BackupManifestCoverageTests(IntegrationTestFixture fixture)
         ["WorkTypeGroup"] = nameof(BackupManifest.WorkTypeGroups),
         ["WorkTypeGroupSet"] = nameof(BackupManifest.WorkTypeGroups),
         ["WorkTypeGroupMembership"] = nameof(BackupManifest.WorkTypeGroups),
+        ["NomenclatureGroup"] = nameof(BackupManifest.NomenclatureGroups),
+        ["NomenclatureGroupSet"] = nameof(BackupManifest.NomenclatureGroups),
+        ["NomenclatureGroupMembership"] = nameof(BackupManifest.NomenclatureGroups),
         // Представления таблиц (ТЗ CORE-33, issue #1095): в копию идут ОБЩИЕ — настройка компании.
         // Личные не идут по той же причине, что настройки пользователя: адресуют учётную запись.
         ["SavedTableView"] = nameof(BackupManifest.TableViews),

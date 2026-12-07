@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { EMPLOYEES_KEY } from './employees';
+import { invalidateUngroupedNomenclature } from './nomenclatureGroups';
 import type { CatalogScope, CommonDataEntry, CommonDataEntryWithScope, DocumentType, RecordsPurpose } from './types';
 
 const QK = 'common-data';
@@ -222,7 +223,10 @@ export function useCreateCommonDataEntry() {
       // Тело у двери то же, с типом: запись подтипа дверь заводит подтипом, а не корнем семьи.
       return apiClient.post<CommonDataEntry>(recordWriteBase(doorCode), body).then(r => r.data);
     },
-    onSuccess: (_, { doorCode }) => invalidateRecords(qc, doorCode),
+    onSuccess: (_, { doorCode, scope }) => Promise.all([
+      invalidateRecords(qc, doorCode),
+      scope === 'System' ? invalidateUngroupedNomenclature(qc) : undefined,
+    ]),
   });
 }
 

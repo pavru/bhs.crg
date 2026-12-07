@@ -23,6 +23,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroup> WorkTypeGroups => Set<BHS.CRG.Domain.Catalog.WorkTypeGroup>();
     public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroupSet> WorkTypeGroupSets => Set<BHS.CRG.Domain.Catalog.WorkTypeGroupSet>();
     public DbSet<BHS.CRG.Domain.Catalog.WorkTypeGroupMembership> WorkTypeGroupMemberships => Set<BHS.CRG.Domain.Catalog.WorkTypeGroupMembership>();
+    public DbSet<BHS.CRG.Domain.Catalog.NomenclatureGroup> NomenclatureGroups => Set<BHS.CRG.Domain.Catalog.NomenclatureGroup>();
+    public DbSet<BHS.CRG.Domain.Catalog.NomenclatureGroupSet> NomenclatureGroupSets => Set<BHS.CRG.Domain.Catalog.NomenclatureGroupSet>();
+    public DbSet<BHS.CRG.Domain.Catalog.NomenclatureGroupMembership> NomenclatureGroupMemberships => Set<BHS.CRG.Domain.Catalog.NomenclatureGroupMembership>();
     public DbSet<BHS.CRG.Domain.Objects.DocumentFacet> DocumentFacets => Set<BHS.CRG.Domain.Objects.DocumentFacet>();
     public DbSet<PrimitiveType> PrimitiveTypes => Set<PrimitiveType>();
     public DbSet<EnumType> EnumTypes => Set<EnumType>();
@@ -149,6 +152,14 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
         {
             throw new BHS.CRG.Domain.Common.ConflictException(
                 "Нельзя удалить запись — на неё ссылаются сопоставления номенклатуры 1С.");
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException
+            { SqlState: Npgsql.PostgresErrorCodes.ForeignKeyViolation or Npgsql.PostgresErrorCodes.RestrictViolation,
+              ConstraintName: BHS.CRG.Domain.Catalog.NomenclatureGroupMembership.PositionForeignKey
+                or BHS.CRG.Domain.Catalog.NomenclatureGroupMembership.SetForeignKey }
+            && ChangeTracker.Entries<DomainObject>().Any(entry => entry.State == EntityState.Deleted))
+        {
+            throw new BHS.CRG.Domain.Common.ConflictException(BHS.CRG.Domain.Catalog.NomenclatureGroupMembership.DeletionConflict);
         }
     }
 

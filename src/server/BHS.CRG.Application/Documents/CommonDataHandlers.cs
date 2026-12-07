@@ -172,7 +172,8 @@ public partial class CommonDataHandlers(
     private async Task<(DomainObject Entry, DormantRelease? Release)> DeleteAsync(
         Guid id, Func<RecordHoldings, DormantRelease?> moduleGate, CancellationToken ct, bool offerPlanItemPurge = false)
     {
-        var entry = await repo.GetByIdAsync(id, ct) ?? throw new NotFoundException();
+        await using var locked = await objects.ReadForUpdateAsync([id], ct);
+        var entry = locked.Objects.SingleOrDefault() ?? throw new NotFoundException();
         await EnsureCoreFreeAsync(id, ct, offerPlanItemPurge);
         // issue #1094: и данные модулей. Индекс ссылок ядра видит только таблицы ядра — позиция
         // номенклатуры, стоящая в строке счёта, для него свободна (issue #1168).
@@ -180,7 +181,7 @@ public partial class CommonDataHandlers(
         // его записи, которую держит ещё и ядро, нельзя.
         var release = moduleGate(await holders.FindAsync([id], ct));
         repo.Remove(entry);
-        await repo.SaveChangesAsync(ct);
+        await locked.SaveAsync(ct);
         return (entry, release);
     }
 
@@ -203,6 +204,8 @@ public partial class CommonDataHandlers(
         // читается как «система сломалась», а не «так нельзя».
         if ((await objects.OnecMatchTargetsAsync([id], ct)).Contains(id))
             throw new ConflictException(OnecMatchTargetInUse);
+        if ((await objects.NomenclatureGroupTargetsAsync([id], ct)).Contains(id))
+            throw new ConflictException(NomenclatureGroupMembership.DeletionConflict);
 
         var inPlan = await WorkPlanItemPurge.FindAsync(planRepo, id, ct);
         if (inPlan.Count > 0)
