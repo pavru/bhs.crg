@@ -323,6 +323,19 @@ export const liveMockups = [
     reference: 'openspec/changes/plan-estimate-mapping-02-work-assignments/design.md · Макеты',
   },
   {
+    id: 'plan-estimate-mapping-05-position-progress',
+    title: 'Выполнение сметы · Разноска факта',
+    kind: 'design',
+    entry: 'estimate-position-progress.html',
+    pages: [
+      { path: 'a', title: 'А · Диалог из строки' },
+      { path: 'b', title: 'Б · Секция в карточке' },
+      { path: 'c', title: 'В · Очередь и детали' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/plan-estimate-mapping-05-position-progress/design.md · Макеты',
+  },
+  {
     id: 'mob-05-unlisted-site',
     title: 'Привязка отчёта без стройки · MOB-05',
     kind: 'design',

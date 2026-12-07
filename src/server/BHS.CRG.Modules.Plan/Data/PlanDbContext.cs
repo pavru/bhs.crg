@@ -3,6 +3,7 @@ using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Data;
 using BHS.CRG.Modules.Plan.Calendars;
 using BHS.CRG.Modules.Plan.Distribution;
+using BHS.CRG.Modules.Plan.PositionProgress;
 using BHS.CRG.Modules.Plan.Schedules;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -73,6 +74,8 @@ public sealed class PlanDbContext(DbContextOptions<PlanDbContext> options) : Mod
     internal DbSet<ScheduleWork> ScheduleWorks => Set<ScheduleWork>();
     internal DbSet<ScheduleWorkAssignee> ScheduleWorkAssignees => Set<ScheduleWorkAssignee>();
     internal DbSet<ScheduleLink> ScheduleLinks => Set<ScheduleLink>();
+    internal DbSet<ScheduleWorkHistory> DeletedScheduleWorks => Set<ScheduleWorkHistory>();
+    internal DbSet<PositionFactAllocation> PositionFactAllocations => Set<PositionFactAllocation>();
     internal string VersionOf(Schedule schedule) => Version(schedule);
     internal string VersionOf(ScheduleWork work) => Version(work);
     internal string VersionOf(ScheduleLink link) => Version(link);
@@ -311,5 +314,7 @@ public sealed class PlanDbContext(DbContextOptions<PlanDbContext> options) : Mod
         CalendarModel.Configure(builder);
         ScheduleModel.Configure(builder);
         ScheduleModel.ConfigureLinks(builder);
+        ScheduleWorkHistory.Map(builder);
+        PositionFactAllocation.Map(builder);
     }
 }

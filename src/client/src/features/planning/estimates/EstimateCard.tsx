@@ -8,7 +8,7 @@ import type { MaterialOccurrence } from '@/shared/api/planningMatches';
 import { Button } from '@/shared/ui/Button';
 import { Chip } from '@/shared/ui/Chip';
 import { CountText } from '@/shared/ui/CountText';
-import { useGuardedNavClick } from '@/shared/ui/NavigationGuard';
+import { useGuardedLeave, useGuardedNavClick } from '@/shared/ui/NavigationGuard';
 import { SegmentedButton } from '@/shared/ui/SegmentedButton';
 import { StatusText } from '@/shared/ui/StatusText';
 import { TabPanel, Tabs } from '@/shared/ui/Tabs';
@@ -57,11 +57,13 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
   const [opening, setOpening] = useState<RevisionOpening | null>((location.state as RevisionOpening | null) ?? null);
   const [chosen, setChosen] = useState<string | null>(opening?.revisionId ?? null);
   const editable = useEstimateEdit();
+  const leave = useGuardedLeave();
   const arrived = location.state !== null && location.state !== undefined;
   useEffect(() => {
     if (arrived) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
   }, [arrived, navigate, location.pathname, location.search, location.hash]);
   const [importing, setImporting] = useState<{ importId?: string; attach?: boolean } | null>(null);
+  const openImport = (options: NonNullable<typeof importing>) => leave(() => setImporting(options));
   const [mode, setMode] = useState<Mode>(opening?.mode ?? 'match');
   const [materialsOf, setMaterialsOf] = useState<string | null>(null);
   const [jump, setJump] = useState<{ revisionId: string; row: MaterialOccurrence; visit: number } | null>(null);
@@ -104,11 +106,11 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
         <h2 className="text-title-medium text-on-surface min-w-0 truncate">{data.name}</h2>
         <StatusText tone="neutral">{KIND_LABEL[data.kind]}</StatusText>
         {editable && (
-          <Button variant="outlined" className="ml-auto" icon={<Icon icon={Upload} size={18} aria-hidden />} onClick={() => setImporting({})}>Новая редакция</Button>
+          <Button variant="outlined" className="ml-auto" icon={<Icon icon={Upload} size={18} aria-hidden />} onClick={() => openImport({})}>Новая редакция</Button>
         )}
       </div>
       <PendingImports constructionId={data.constructionId} enabled={editable} only={i => i.target.estimateId === data.id}
-        onOpen={id => setImporting({ importId: id })} />
+        onOpen={id => openImport({ importId: id })} />
       <ImportDialog open={importing !== null} onClose={() => setImporting(null)} constructionId={data.constructionId}
         estimateId={data.id} importId={importing?.importId} attach={importing?.attach}
         onCreated={created => {
@@ -117,7 +119,7 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
         }}
         onAttached={a => showView('attachments', attachmentKey(a))} />
 
-      <Tabs id={viewId} variant="primary" aria-label="Разделы сметы" value={view} onChange={next => showView(next)}
+      <Tabs id={viewId} variant="primary" aria-label="Разделы сметы" value={view} onChange={next => leave(() => showView(next))}
         items={[
           { value: 'revisions', label: 'Редакции', badge: <Count n={data.revisions.length} /> },
           { value: 'attachments', label: 'Приложения', badge: attachments.count !== null ? <Count n={attachments.count} /> : undefined },
@@ -125,16 +127,16 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
       <TabPanel id={viewId} value={view} className="space-y-3">
         {view === 'attachments' ? (
           <EstimateAttachments estimateId={data.id} selected={params.get('attachment')} onSelect={pick}
-            attach={() => setImporting({ attach: true })} />
+            attach={() => openImport({ attach: true })} />
         ) : shown === null ? (
           <p className="text-body-medium text-on-surface-variant">Редакций у сметы нет — их создаёт загрузка файла ЛСР.</p>
         ) : (
           <>
-            <RevisionTabs id={revisionsId} estimate={data} selected={shown.id} onSelect={setChosen} />
+            <RevisionTabs id={revisionsId} estimate={data} selected={shown.id} onSelect={id => leave(() => setChosen(id))} />
             <TabPanel id={revisionsId} value={shown.id} className="space-y-3">
               <RevisionBand estimate={data} revision={shown} onMaterials={() => setMaterialsOf(shown.id)} />
               {data.sectionId === null && (
-                <SegmentedButton aria-label="Режим строк редакции" value={mode} onChange={setMode}
+                <SegmentedButton aria-label="Режим строк редакции" value={mode} onChange={next => leave(() => setMode(next))}
                   items={[{ value: 'match', label: 'Сопоставление' }, { value: 'distribution', label: 'Распределение' }]} />
               )}
               {mode === 'distribution' && data.sectionId === null ? (
@@ -148,11 +150,11 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
               <EstimateDerivatives estimateId={data.id} revisionId={shown.id} />
               {materialsOf === shown.id && (
                 <RevisionMaterialWorkspace revision={shown} onClose={() => setMaterialsOf(null)}
-                  onRow={row => {
+                  onRow={row => leave(() => {
                     setMaterialsOf(null);
                     setMode('match');
                     setJump(previous => ({ row, revisionId: shown.id, visit: (previous?.visit ?? 0) + 1 }));
-                  }} />
+                  })} />
               )}
             </TabPanel>
           </>
@@ -174,8 +176,9 @@ function Count({ n }: { n: number }) {
 }
 
 function BackLink({ back }: { back: { to: string; label: string } }) {
+  const guardedClick = useGuardedNavClick();
   return (
-    <Link to={back.to} className="inline-flex items-center gap-1 text-body-medium text-primary hover:underline">
+    <Link to={back.to} onClick={guardedClick(back.to)} className="inline-flex items-center gap-1 text-body-medium text-primary hover:underline">
       <Icon icon={ChevronLeft} size={18} aria-hidden /> {back.label}
     </Link>
   );

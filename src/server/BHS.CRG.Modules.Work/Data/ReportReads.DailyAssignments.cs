@@ -33,6 +33,23 @@ public sealed partial class ReportReads
         var viewer = ReportViewer.Of(reach);
         var reports = Visible(viewer).AsNoTracking()
             .Where(r => r.Status == ReportStatus.Accepted || r.Status == ReportStatus.Submitted);
+        var inputs = await ReadAssignmentFactInputsAsync(reports, workIds, assignmentIds, ct);
+        var facts = new DailyAssignmentFacts();
+        foreach (var line in inputs.Where(l => !l.IsCrew))
+            facts.Add(line.AssignmentId, line.WorkId, line.Volume, line.Status == ReportStatus.Accepted);
+
+        await AddCrewAssignmentFactsAsync(facts, inputs.Where(l => l.IsCrew).ToArray(), viewer, planItems, ct);
+        if (tx is not null)
+            await tx.CommitAsync(ct);
+        return facts;
+    }
+
+    private Task<List<AssignmentFactInput>> ReadAssignmentFactInputsAsync(
+        IQueryable<Report> reports, Guid[]? workIds, Guid[]? assignmentIds, CancellationToken ct)
+    {
+        var all = workIds is null && assignmentIds is null;
+        var wantedWorks = workIds ?? [];
+        var wantedAssignments = assignmentIds ?? [];
         var forVolume = from report in reports
                         from line in report.Lines
                         join decision in db.DailyAssignmentDecisions.AsNoTracking()
@@ -51,20 +68,13 @@ public sealed partial class ReportReads
                         let assignmentId = compatibleDecision ? line.DailyAssignmentId : null
                         let workId = compatibleDecision ? decision!.ScheduleWorkId
                             : compatibleCredit ? (Guid?)credit!.ScheduleWorkId : null
-                        where (assignmentId != null && assignmentIds.Contains(assignmentId.Value))
-                            || (workId != null && workIds.Contains(workId.Value))
+                        let rejectedLink = (decision != null && decision.ScheduleWorkId != null && !compatibleDecision)
+                            || (credit != null && line.DailyAssignmentId == null && !compatibleCredit)
+                        where all || (assignmentId != null && wantedAssignments.Contains(assignmentId.Value))
+                            || (workId != null && wantedWorks.Contains(workId.Value))
                         select new AssignmentFactInput(line.Id, assignmentId, workId, report.Date,
-                            line.WorkTypeId, line.Volume, line.IsCrew, report.Status);
-
-        var inputs = await forVolume.ToListAsync(ct);
-        var facts = new DailyAssignmentFacts();
-        foreach (var line in inputs.Where(l => !l.IsCrew))
-            facts.Add(line.AssignmentId, line.WorkId, line.Volume, line.Status == ReportStatus.Accepted);
-
-        await AddCrewAssignmentFactsAsync(facts, inputs.Where(l => l.IsCrew).ToArray(), viewer, planItems, ct);
-        if (tx is not null)
-            await tx.CommitAsync(ct);
-        return facts;
+                            line.WorkTypeId, line.Volume, line.IsCrew, report.Status, rejectedLink);
+        return forVolume.ToListAsync(ct);
     }
 
     private async Task AddCrewAssignmentFactsAsync(DailyAssignmentFacts facts, AssignmentFactInput[] linked,
@@ -110,4 +120,4 @@ public sealed partial class ReportReads
 }
 
 internal sealed record AssignmentFactInput(Guid Id, Guid? AssignmentId, Guid? WorkId, DateOnly Date,
-    Guid WorkTypeId, decimal Volume, bool IsCrew, ReportStatus Status);
+    Guid WorkTypeId, decimal Volume, bool IsCrew, ReportStatus Status, bool RejectedLink);

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Icon } from './Icon';
 import { ArrowDownward, ArrowOutward, ArrowUpward, Close, LinkOff, VisibilityOff } from './icons';
@@ -133,7 +133,7 @@ export function DataGridValue<Row>({ row, column, renderValue }: {
 export function DataGrid<Row extends object>({
   columns, rows, state, renderValue, rowKey, framed = true, className = '', density = 'regular',
   sort, onSort, sortable, footer, pinned = 0, onRowOpen, rowOpen, rowLink, onRemoveColumn, emphasized, tone, fixed = false,
-  section, drag,
+  section, detail, drag,
 }: {
   columns: DataGridColumn<Row>[];
   rows: Row[];
@@ -195,6 +195,8 @@ export function DataGrid<Row extends object>({
    * (`<th scope="rowgroup">`), клетки колонок у неё не рисуются. null — обычная строка.
    */
   section?: (row: Row, index: number) => ReactNode | null;
+  /** Содержимое раскрытой строки. Отдельная клетка во всю ширину сразу под строкой данных. */
+  detail?: (row: Row, index: number) => ReactNode | null;
   /**
    * Строки переставляют перетаскиванием. Номера здесь, как и во всех свойствах по строке, — места в
    * `rows`, заголовки групп (`section`) тоже в счёт: у них свои места в том же массиве.
@@ -339,8 +341,9 @@ export function DataGrid<Row extends object>({
               : '';
             // Строка — именованная группа `group/row`: действия строки, видимые по наведению,
             // проявляются классом `group-hover/row:` и не путаются с группами внутри клетки.
-            return (
-              <tr key={key}
+            const expanded = detail?.(row, i) ?? null;
+            const rowElement = (
+              <tr
                 className={`group/row ${dtRow} ${open ? dtRowTone.open : marked ? dtRowTone.warning : dtRowTone.plain} ${onRowOpen ? 'cursor-pointer focus-ring-inset' : ''} ${strong ? 'font-medium' : ''} ${dropMark}`}
                 data-dragging={drag?.dragging === i || undefined}
                 {...(drag ? {
@@ -393,6 +396,13 @@ export function DataGrid<Row extends object>({
                   );
                 })}
               </tr>
+            );
+            return (
+              <Fragment key={key}>
+                {rowElement}
+                {expanded !== null && <tr><td colSpan={Math.max(columns.length, 1)}
+                  className="bg-surface-container-low px-3 py-2">{expanded}</td></tr>}
+              </Fragment>
             );
           })}
         </tbody>

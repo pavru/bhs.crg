@@ -307,6 +307,7 @@ public sealed class PlanModule : IAppModule
         services.AddScoped<DistributionWriter>();
         services.AddScoped<CalendarStore>();
         services.AddScoped<Schedules.ScheduleBuilder>();
+        services.AddScoped<PositionProgress.PositionProgressDesk>();
         services.AddScoped<Schedules.ScheduleFacts>();
         services.AddScoped<Schedules.ScheduleProductivity>();
         services.AddScoped<Schedules.ScheduleViews>();
@@ -334,6 +335,7 @@ public sealed class PlanModule : IAppModule
     {
         EstimateEndpoints.Map(endpoints);
         EstimateRowsEndpoints.Map(endpoints);
+        PositionProgressEndpoints.Map(endpoints);
         EstimateImportEndpoints.Map(endpoints);
         MatchEndpoints.Map(endpoints);
         RateMatchListEndpoints.Map(endpoints);
