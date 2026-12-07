@@ -19,7 +19,7 @@ using static BHS.CRG.Tests.Plan.ScheduleScenario;
 
 namespace BHS.CRG.Tests.Plan;
 
-public sealed class PositionProgressTests(ScheduleFactProbeHost host) : IClassFixture<ScheduleFactProbeHost>
+public sealed class PositionProgressTests(PositionProgressProbeHost host) : IClassFixture<PositionProgressProbeHost>
 {
     private static readonly DateOnly Day = new(2080, 12, 7);
     private ActualWorksProbeData Probe => host.Services.GetRequiredService<ActualWorksProbeData>();
@@ -238,4 +238,9 @@ public sealed class PositionProgressTests(ScheduleFactProbeHost host) : IClassFi
     {
         public Guid Site => Area.Construction;
     }
+}
+
+public sealed class PositionProgressProbeHost : ScheduleFactProbeHost
+{
+    protected override string DatabaseSuffix => "position_progress";
 }
