@@ -84,6 +84,12 @@ public static class PlanReferences
             "строки смет с этой единицей измерения"),
         ModuleReference.Holding("estimate_rows", "plan_item_id", ReferenceTarget.WorkPlanItem,
             "строки смет, сопоставленные с этой позицией перечня работ"),
+        ModuleReference.Holding("estimate_work_assignments", "work_type_id", ReferenceTarget.Record,
+            "назначения с этим видом работы в строках смет"),
+        ModuleReference.Holding("estimate_work_assignments", "unit_id", ReferenceTarget.Record,
+            "назначения в строках смет с этой единицей измерения"),
+        ModuleReference.Holding("estimate_work_assignments", "plan_item_id", ReferenceTarget.WorkPlanItem,
+            "назначения в строках смет, сопоставленные с этой позицией перечня работ"),
         // Поля заказчика: тип «Позиция сметы» открыт, и поле-ссылку в него дописать можно (ТЗ TYPE-16).
         // Целью может оказаться что угодно, поэтому вид не назван.
         ModuleReference.Holding("estimate_rows", "data", target: null,
@@ -98,6 +104,8 @@ public static class PlanReferences
             "запомненные сопоставления шифров расценок с этим видом работы"),
         ModuleReference.Holding("rate_matches", "unit_id", ReferenceTarget.Record,
             "запомненные сопоставления шифров расценок с этой единицей измерения"),
+        ModuleReference.Holding("rate_matches", "assignment_template", target: null,
+            "запомненные наборы работ и единиц для шифров расценок"),
         ModuleReference.Remembering("rate_matches", "updated_by", ReferenceTarget.User,
             "кто запомнил сопоставление шифра — справочное поле; удаление учётной записи его не касается"),
 

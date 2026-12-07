@@ -56,7 +56,7 @@ public sealed partial class ModuleSchemaBackup(ModuleRegistry registry, IService
             try
             {
                 var tables = new List<BackupModuleTable>();
-                foreach (var table in TablesInOrder(db, schema.Name))
+                foreach (var table in TablesInOrder(db, schema))
                     tables.Add(new BackupModuleTable(table.Name, await ReadRowsAsync(transaction, table, ct)));
 
                 sections.Add(new BackupModuleSchema(module.Code, schema.Name, [.. tables],
@@ -131,7 +131,7 @@ public sealed partial class ModuleSchemaBackup(ModuleRegistry registry, IService
             var (db, ours) = ModuleSchemaMigrator.Resolve(scoped, module.Code, schema);
             try
             {
-                var tables = TablesInOrder(db, schema.Name);
+                var tables = TablesInOrder(db, schema);
                 var known = tables.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
 
                 var gone = section.Tables.Where(t => !known.Contains(t.Table) && t.Rows.Length > 0)
@@ -147,6 +147,7 @@ public sealed partial class ModuleSchemaBackup(ModuleRegistry registry, IService
                     .ToDictionary(group => group.Key, group => group.First().Rows, StringComparer.Ordinal);
                 if (schema.PrepareRestoreAsync is { } prepare)
                     await prepare(transaction, rowsByTable, ct);
+                await SetRestoreConstraintsAsync(transaction, schema, deferred: true, ct);
 
                 // Порядок вставки берётся у НЫНЕШНЕЙ модели, а не из копии: в копии он был таким,
                 // каким был состав модуля тогда, а внешние ключи проверяет сегодняшняя база.
@@ -161,6 +162,7 @@ public sealed partial class ModuleSchemaBackup(ModuleRegistry registry, IService
                         $"Модуль «{module.Code}»: {table.Name}", counts.Created, counts.Updated));
                     placed.Add(new BackupModuleTable(table.Name, rows));
                 }
+                await SetRestoreConstraintsAsync(transaction, schema, deferred: false, ct);
 
                 restored.Add(section with { Tables = [.. placed] });
 
@@ -265,16 +267,17 @@ public sealed partial class ModuleSchemaBackup(ModuleRegistry registry, IService
     /// двух таблиц сортировке не поддаётся вовсе; такие таблицы дописываются в конец по имени, и
     /// восстановление честно упадёт на внешнем ключе, а не сделает вид, что порядок нашёлся.</para>
     /// </summary>
-    private static List<ITable> TablesInOrder(ModuleDbContext db, string schema)
+    private static List<ITable> TablesInOrder(ModuleDbContext db, ModuleSchema schema)
     {
         var tables = db.Model.GetRelationalModel().Tables
-            .Where(t => string.Equals(t.Schema, schema, StringComparison.Ordinal))
+            .Where(t => string.Equals(t.Schema, schema.Name, StringComparison.Ordinal))
             .ToList();
 
         var byName = tables.ToDictionary(t => t.Name, StringComparer.Ordinal);
         var waitingFor = tables.ToDictionary(
             t => t.Name,
             t => t.ForeignKeyConstraints
+                .Where(fk => !schema.DeferredRestoreForeignKeys.Contains(fk.Name, StringComparer.Ordinal))
                 .Select(fk => fk.PrincipalTable.Name)
                 .Where(n => n != t.Name && byName.ContainsKey(n))
                 .ToHashSet(StringComparer.Ordinal),
@@ -305,6 +308,15 @@ public sealed partial class ModuleSchemaBackup(ModuleRegistry registry, IService
             .OrderBy(t => t.Name, StringComparer.Ordinal));
 
         return ordered;
+    }
+
+    private static async Task SetRestoreConstraintsAsync(DbTransaction tx, ModuleSchema schema, bool deferred, CancellationToken ct)
+    {
+        if (schema.DeferredRestoreForeignKeys.Count == 0) return;
+        var names = string.Join(", ", schema.DeferredRestoreForeignKeys.Select(name => $"{Quote(schema.Name)}.{Quote(name)}"));
+        var mode = deferred ? "DEFERRED" : "IMMEDIATE";
+        await using var cmd = Command(tx, $"SET CONSTRAINTS {names} {mode}");
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task<JsonElement[]> ReadRowsAsync(

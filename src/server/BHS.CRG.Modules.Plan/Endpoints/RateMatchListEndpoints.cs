@@ -65,17 +65,9 @@ public static class RateMatchListEndpoints
         Guid id, RateMatchPointRequest body, HttpRequest request, PlanDbContext db, RowMatching matching,
         IModuleWorkTypes workTypes, IModuleUnits units, IModuleUser user, IModuleActivityLog log, CancellationToken ct)
     {
-        if (body.WorkTypeId is not { } workTypeId)
-            throw new InvalidRequestException("Вид работы не назван («workTypeId»): перенацелить запомненное некуда.");
         var match = await SeenAsync(db, id, request, ct);
         var before = await NamesAsync(workTypes, units, [match], ct);
-
-        // Новый вид работы и единица — новые ссылки (ТЗ CORE-34.4): архивные отвергаются, как при сопоставлении.
-        var (workType, unit) = await matching.ResolveAsync(new RateChoice(workTypeId, body.UnitId, body.Factor), ct);
-        var factor = body.Factor is null && unit.Id == match.UnitId
-            ? match.Factor
-            : RateMatching.FactorOf(body.Factor, match.SourceUnit, unit);
-        var value = new RateMatchValue(workType.Id, unit.Id, factor, match.SourceUnit);
+        var value = await PointedValueAsync(body, match, matching, ct);
 
         if (!RateMatching.Same(match.Value, value))
         {
@@ -83,10 +75,32 @@ public static class RateMatchListEndpoints
             match.Point(match.RateCode, value, user.Id, user.Name);
             await db.SaveChangesAsync(ct);
             await log.RecordAsync(EstimateActions.RateMatchPointed, match.Id.ToString(), $"Шифр «{match.RateCode}»",
-                before: was, after: $"{workType.DisplayName}, {unit.Name} × {factor}", ct: ct);
+                before: was, after: Label(match, await NamesAsync(workTypes, units, [match], ct)), ct: ct);
         }
 
         return Results.Ok(View(db, match, await NamesAsync(workTypes, units, [match], ct)));
+    }
+
+    private static async Task<RateMatchValue> PointedValueAsync(RateMatchPointRequest body, RateMatch match,
+        RowMatching matching, CancellationToken ct)
+    {
+        if (body.Assignments is { } assignments)
+        {
+            if (assignments.Any(x => x is null || x.Volume is not null) ||
+                body.WorkTypeId is not null || body.UnitId is not null || body.Factor is not null)
+                throw new InvalidRequestException("Передайте один набор назначений. Явные объёмы в шаблоне не сохраняются.");
+            return RowMatching.Template(await matching.ResolveAssignmentsAsync(assignments, match.SourceUnit,
+                calculateFactor: true, ct), match.SourceUnit);
+        }
+
+        if (match.AssignmentTemplate is not null)
+            throw new InvalidRequestException("Передайте весь запомненный набор работ («assignments»).");
+        var workTypeId = body.WorkTypeId
+            ?? throw new InvalidRequestException("Вид работы не назван («workTypeId»): перенацелить запомненное некуда.");
+        var (workType, unit) = await matching.ResolveAsync(new RateChoice(workTypeId, body.UnitId, body.Factor), ct);
+        var factor = body.Factor is null && unit.Id == match.UnitId ? match.Factor
+            : RateMatching.FactorOf(body.Factor, match.SourceUnit, unit);
+        return new(workType.Id, unit.Id, factor, match.SourceUnit);
     }
 
     private static async Task<IResult> ForgetAsync(
@@ -119,9 +133,10 @@ public static class RateMatchListEndpoints
         IModuleWorkTypes workTypes, IModuleUnits units, IReadOnlyList<RateMatch> matches, CancellationToken ct)
     {
         if (matches.Count == 0) return new([], []);
-        var types = await workTypes.GetAsync([.. matches.Select(m => m.WorkTypeId).Distinct()], ct)
+        var assignments = matches.SelectMany(m => m.Value.EffectiveAssignments).ToArray();
+        var types = await workTypes.GetAsync([.. assignments.Select(m => m.WorkTypeId).Distinct()], ct)
             ?? throw new ConflictException(IModuleWorkTypes.NotSetUp);
-        var found = await units.GetAsync([.. matches.Select(m => m.UnitId).Distinct()], ct)
+        var found = await units.GetAsync([.. assignments.Select(m => m.UnitId).Distinct()], ct)
             ?? throw new ConflictException(IModuleUnits.NotSetUp);
         return new(types.ToDictionary(t => t.Id), found.ToDictionary(u => u.Id));
     }
@@ -134,12 +149,17 @@ public static class RateMatchListEndpoints
     {
         var workType = names.WorkTypes.GetValueOrDefault(match.WorkTypeId);
         var unit = names.Units.GetValueOrDefault(match.UnitId);
-        var issue = workType is null || unit is null ? IssueLost
-            : workType.Archived || unit.Archived ? IssueArchived
+        var assignments = match.Value.EffectiveAssignments;
+        var issue = assignments.Any(a => !names.WorkTypes.ContainsKey(a.WorkTypeId) || !names.Units.ContainsKey(a.UnitId)) ? IssueLost
+            : assignments.Any(a => names.WorkTypes[a.WorkTypeId].Archived || names.Units[a.UnitId].Archived) ? IssueArchived
             : null;
         return new(match.Id, db.VersionOf(match), match.RateCode, match.NormativeBase, match.WorkTypeId,
             workType?.DisplayName, match.UnitId, unit?.Name, match.Factor, match.SourceUnit, issue, match.UpdatedAt,
-            match.UpdatedByName);
+            match.UpdatedByName,
+            match.AssignmentTemplate is null ? null : [.. assignments.Select(a => new RateMatchAssignmentDto(
+                a.WorkTypeId, names.WorkTypes.GetValueOrDefault(a.WorkTypeId)?.DisplayName,
+                a.UnitId, names.Units.GetValueOrDefault(a.UnitId)?.Name, a.IsPrimary,
+                a.Factor is null ? "explicit" : "factor", a.Factor))]);
     }
 
     private sealed record Names(Dictionary<Guid, ModuleWorkType> WorkTypes, Dictionary<Guid, ModuleUnit> Units);
@@ -147,7 +167,11 @@ public static class RateMatchListEndpoints
 
 /// <summary>Куда перенацелить: вид работы, единица (не названа — единица вида работы) и коэффициент (не назван —
 /// прежний при той же единице, иначе предложенный единицами).</summary>
-public sealed record RateMatchPointRequest(Guid? WorkTypeId, Guid? UnitId, decimal? Factor);
+public sealed record RateMatchPointRequest(Guid? WorkTypeId, Guid? UnitId, decimal? Factor,
+    IReadOnlyList<WorkAssignmentChoice>? Assignments = null);
+
+public sealed record RateMatchAssignmentDto(Guid WorkTypeId, string? WorkTypeName, Guid UnitId, string? UnitName,
+    bool IsPrimary, string Mode, decimal? Factor);
 
 /// <param name="Version">Версия записи — её называет правка заголовком <c>If-Match</c>.</param>
 /// <param name="Issue">Почему запомненное НЕ подставится: <c>lost</c> — вида работы или единицы нет,
@@ -155,7 +179,7 @@ public sealed record RateMatchPointRequest(Guid? WorkTypeId, Guid? UnitId, decim
 public sealed record RateMatchDto(
     Guid Id, string Version, string RateCode, string? NormativeBase, Guid WorkTypeId, string? WorkTypeName,
     Guid UnitId, string? UnitName, decimal Factor, string? SourceUnit, string? Issue, DateTimeOffset UpdatedAt,
-    string? UpdatedBy);
+    string? UpdatedBy, IReadOnlyList<RateMatchAssignmentDto>? Assignments = null);
 
 /// <param name="Total">Сколько запомненного под отбором всего: без числа порция читалась бы как весь список.</param>
 public sealed record RateMatchListDto(IReadOnlyList<RateMatchDto> Items, int Total);

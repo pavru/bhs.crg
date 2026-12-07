@@ -28,8 +28,12 @@ internal static class EstimateRowReferences
         IModulePlanItems planItems, IModuleCatalog catalog, CancellationToken ct)
     {
         var numbered = rows.Select((r, i) => (Number: i + 1, Row: r)).ToList();
-        var workTypeRefs = numbered.Select(x => (x.Number, x.Row.WorkTypeId)).ToList();
-        var unitRefs = numbered.Select(x => (x.Number, x.Row.UnitId)).ToList();
+        var assignmentRefs = numbered.SelectMany(x => (x.Row.Assignments ?? [])
+            .Select(a => (x.Number, WorkTypeId: (Guid?)a.WorkTypeId, UnitId: (Guid?)a.UnitId, a.PlanItemId))).ToList();
+        var workTypeRefs = numbered.Select(x => (x.Number, x.Row.WorkTypeId))
+            .Concat(assignmentRefs.Select(x => (x.Number, x.WorkTypeId))).Distinct().ToList();
+        var unitRefs = numbered.Select(x => (x.Number, x.Row.UnitId))
+            .Concat(assignmentRefs.Select(x => (x.Number, x.UnitId))).Distinct().ToList();
         var materialRefs = numbered.SelectMany(x => (x.Row.Materials ?? []).Select(m => (x.Number, m.NomenclatureId))).ToList();
 
         var problems = new List<string>();
@@ -44,7 +48,9 @@ internal static class EstimateRowReferences
                 (await catalog.RefsAsync(FunctionalTag.RoleNomenclature, nomenclatureIds, ct))?.ToDictionary(r => r.Id, r => r.Archived)
                 ?? throw new InvalidRequestException(NoNomenclature),
                 "позиция номенклатуры материала"));
-        problems.AddRange(await PlanItemProblemsAsync(estimate, numbered, planItems, ct));
+        var itemRefs = numbered.Select(x => (x.Number, x.Row.WorkTypeId, x.Row.UnitId, x.Row.PlanItemId))
+            .Concat(assignmentRefs).Distinct().ToList();
+        problems.AddRange(await PlanItemProblemsAsync(estimate, itemRefs, planItems, ct));
 
         if (problems.Count > 0)
             throw new InvalidRequestException(string.Join("\n", problems.Distinct()));
@@ -57,16 +63,17 @@ internal static class EstimateRowReferences
         "администратор: «Настройка системы» → «Сопоставление полей».";
 
     private static async Task<IEnumerable<string>> PlanItemProblemsAsync(
-        Estimate estimate, List<(int Number, EstimateRowDraft Row)> rows, IModulePlanItems planItems, CancellationToken ct)
+        Estimate estimate, List<(int Number, Guid? WorkTypeId, Guid? UnitId, Guid? PlanItemId)> rows,
+        IModulePlanItems planItems, CancellationToken ct)
     {
-        var refs = rows.Select(x => (x.Number, x.Row.PlanItemId)).ToList();
+        var refs = rows.Select(x => (x.Number, x.PlanItemId));
         if (Ids(refs) is not { Count: > 0 } ids) return [];
 
         var found = (await planItems.GetAsync(ids, ct)).ToDictionary(p => p.Id, p => p.Key);
         var problems = new List<string>();
-        foreach (var (number, row) in rows)
+        foreach (var (number, work, unitId, item) in rows)
         {
-            if (row.PlanItemId is not { } id) continue;
+            if (item is not { } id) continue;
             var where = $"Строка {number}, позиция перечня работ";
             if (!found.TryGetValue(id, out var key))
                 problems.Add($"{where}: записи нет — её удалили либо это запись другого вида.");
@@ -74,9 +81,9 @@ internal static class EstimateRowReferences
                 problems.Add($"{where}: позиция другой стройки — объём строки ушёл бы в чужой план.");
             else if (estimate.SectionId is { } section && key.SectionId != section)
                 problems.Add($"{where}: позиция другого раздела, а смета составлена на раздел.");
-            else if (row.WorkTypeId is { } workType && key.WorkTypeId != workType)
+            else if (work is { } workType && key.WorkTypeId != workType)
                 problems.Add($"{where}: у позиции другой вид работы, чем у строки.");
-            else if (row.UnitId is { } unit && key.UnitId != unit)
+            else if (unitId is { } unit && key.UnitId != unit)
                 problems.Add($"{where}: позиция ведётся в другой единице, чем объём строки.");
         }
         return problems;

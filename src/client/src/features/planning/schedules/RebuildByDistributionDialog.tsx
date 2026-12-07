@@ -11,7 +11,7 @@ type Change = { key: string; name: string; sectionId: string | null; volume: str
 
 function changesOf(preview: ScheduleRebuildPreview): Change[] {
   return [
-    ...preview.added.map(row => ({ ...row, key: `add/${row.rowId}/${row.sectionId}`,
+    ...preview.added.map(row => ({ ...row, key: `add/${row.assignmentId ?? row.rowId}/${row.sectionId}`,
       action: 'Добавится', volume: volumeText(row.volume) })),
     ...preview.removed.map(row => ({ ...row, key: `remove/${row.workId}`, action: 'Будет снята', volume: volumeText(row.volume) })),
     ...preview.changed.map(row => ({ ...row, key: `change/${row.workId}`, action: 'Изменится объём',

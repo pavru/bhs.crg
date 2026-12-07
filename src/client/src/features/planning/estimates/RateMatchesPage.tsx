@@ -76,14 +76,21 @@ function RateList() {
       key: 'workType', label: 'Вид работы', wrap: true,
       cell: m => (
         <div className="flex flex-col items-start gap-0.5">
-          <span className="text-body-medium">{m.workTypeName ?? 'вид работы удалён'}</span>
+          {m.assignments?.length ? m.assignments.map(a => <span className="text-body-medium" key={a.workTypeId}>
+            {a.workTypeName ?? 'вид работы удалён'}{a.isPrimary ? ' · основной' : ''}
+          </span>) : <span className="text-body-medium">{m.workTypeName ?? 'вид работы удалён'}</span>}
           <Issue issue={m.issue} />
         </div>
       ),
     },
     {
       key: 'factor', label: 'Пересчёт', width: 'w-40',
-      cell: m => <span className="text-body-small text-on-surface-variant tabular-nums">{m.sourceUnit ?? 'без единицы'} → {m.unitName ?? '?'} × {formatQuantity(m.factor)}</span>,
+      cell: m => m.assignments?.length
+        ? <div className="space-y-0.5 text-body-small text-on-surface-variant">{m.assignments.map(a => <p key={a.workTypeId}>
+          {a.mode === 'explicit' ? `Явный объём, ${a.unitName ?? '?'}`
+            : `${m.sourceUnit ?? 'без единицы'} → ${a.unitName ?? '?'} × ${formatQuantity(a.factor ?? 0)}`}
+        </p>)}</div>
+        : <span className="text-body-small text-on-surface-variant tabular-nums">{m.sourceUnit ?? 'без единицы'} → {m.unitName ?? '?'} × {formatQuantity(m.factor)}</span>,
     },
     { key: 'updated', label: 'Изменено', width: 'w-36', cell: m => <Updated at={m.updatedAt} by={m.updatedBy} /> },
     ...(editable ? [actionsColumn<RateMatch>(m => setPointing(m.id), m => setForgetting(m.id))] : []),

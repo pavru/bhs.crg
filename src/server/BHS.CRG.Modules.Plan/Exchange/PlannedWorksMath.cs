@@ -9,7 +9,7 @@ namespace BHS.CRG.Modules.Plan.Exchange;
 /// <param name="SourceVolume">Объём как в файле — в нём хранятся части распределения.</param>
 internal sealed record PlannedRow(
     Guid Id, Guid RevisionId, Guid? PlanItemId, Guid? UnitId, decimal? Volume, decimal? SourceVolume,
-    string? LsrSectionCode, decimal? Total);
+    string? LsrSectionCode, decimal? Total, bool Explicit = false);
 
 /// <summary>Материал строки: позиция номенклатуры (или пусто, пока не сопоставлен), количество и стоимость.</summary>
 internal sealed record PlannedRowMaterial(Guid RowId, Guid? NomenclatureId, decimal Quantity, string? Unit, decimal? Amount,
@@ -22,7 +22,8 @@ internal sealed record PlannedRowLabor(Guid RowId, decimal ManHours);
 /// Доли строки по разделам стройки (ТЗ PLAN-5.1): какая часть её объёма лежит на каком разделе. Остаток —
 /// «стройка в целом» (<see cref="Whole" />); <see cref="Undistributed" /> — решения о строке ещё не было.
 /// </summary>
-internal sealed record RowShare(IReadOnlyDictionary<Guid, decimal> Sections, bool Undistributed)
+internal sealed record RowShare(IReadOnlyDictionary<Guid, decimal> Sections, bool Undistributed,
+    IReadOnlyList<StoredPart>? SourceParts = null, decimal? SourceVolume = null, decimal? SourceRest = null)
 {
     public decimal Whole => 1m - Sections.Values.Sum();
 
@@ -52,7 +53,8 @@ internal sealed record RowShare(IReadOnlyDictionary<Guid, decimal> Sections, boo
             var whole = Math.Max(sourceVolume ?? 0m, line.Parts.Sum(p => p.Quantity));
             if (whole > 0m)
                 return new RowShare(line.Parts.GroupBy(p => p.SectionId)
-                    .ToDictionary(g => g.Key, g => g.Sum(p => p.Quantity) / whole), false);
+                    .ToDictionary(g => g.Key, g => g.Sum(p => p.Quantity) / whole), false,
+                    line.Parts, sourceVolume, line.Rest);
             return NotDecided;
         }
         if (line.Source == LineSource.Rule)
@@ -83,7 +85,7 @@ internal static class PlannedWorksMath
     private static PlannedItem OnSection(Guid item, IEnumerable<PlannedRow> rows, IReadOnlyDictionary<Guid, RowShare> shares, Guid section)
     {
         var list = rows.ToList();
-        var volume = list.Sum(r => Round(Volume(r) * shares[r.Id].Weight(section), Quantities));
+        var volume = list.Sum(r => Parts(r, shares[r.Id]).GetValueOrDefault(section));
         var missing = WithoutVolume(list);
         return new PlannedItem(item, list[0].UnitId!.Value, volume, [new PlannedShare(section, volume)], 0m, missing)
         {
@@ -101,9 +103,8 @@ internal static class PlannedWorksMath
             var volume = Volume(row);
             var share = shares[row.Id];
             var onSections = 0m;
-            foreach (var (s, fraction) in share.Sections)
+            foreach (var (s, part) in Parts(row, share))
             {
-                var part = Round(volume * fraction, Quantities);
                 bySection[s] = bySection.GetValueOrDefault(s) + part;
                 onSections += part;
             }
@@ -120,6 +121,18 @@ internal static class PlannedWorksMath
         {
             HasVolume = missing < list.Count,
         };
+    }
+
+    private static IReadOnlyDictionary<Guid, decimal> Parts(PlannedRow row, RowShare share)
+    {
+        if (!row.Explicit || row.Volume is not { } volume || share.SourceParts is not { } source)
+            return share.Sections.ToDictionary(x => x.Key, x => Round(Volume(row) * x.Value, Quantities));
+
+        var parts = source.OrderBy(x => x.SectionId).ToArray();
+        var quantities = parts.Select(x => x.Quantity).ToList();
+        if (share.SourceRest is > 0m) quantities.Add(share.SourceRest.Value);
+        var split = AssignmentDistribution.Explicit(volume, share.SourceVolume, [.. quantities]);
+        return parts.Select((p, i) => (p.SectionId, Value: split[i])).ToDictionary(x => x.SectionId, x => x.Value);
     }
 
     public static IReadOnlyList<PlannedCost> Cost(

@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 namespace BHS.CRG.Modules.Plan.Schedules;
 
 internal sealed class ScheduleBuilder(
-    PlanDbContext db, IModuleConstructions constructions, IModulePlanItems items, ScheduleViews views)
+    PlanDbContext db, IModuleConstructions constructions, IModulePlanItems items, IModuleWorkTypes workTypes, ScheduleViews views)
 {
     internal async Task<(ScheduleDto View, bool Created)> CreateAsync(ScheduleCreate request, CancellationToken ct)
     {
@@ -103,7 +103,7 @@ internal sealed class ScheduleBuilder(
             select new { e.ConstructionId, e.SectionId }).SingleAsync(ct);
         if (estimate.ConstructionId != schedule.ConstructionId)
             throw new InvalidRequestException("Редакция сметы относится к другой стройке.");
-        return await ScheduleSource.ReadAsync(db, revision, estimate.ConstructionId, estimate.SectionId, ct);
+        return await ScheduleSource.ReadAsync(db, workTypes, revision, estimate.ConstructionId, estimate.SectionId, ct);
     }
 
     private async Task AddPartsAsync(Guid id, IReadOnlyList<SchedulePart> parts, CancellationToken ct)
@@ -114,7 +114,7 @@ internal sealed class ScheduleBuilder(
         if (batch.Refusals.Count > 0)
             throw new InvalidRequestException(string.Join("\n", batch.Refusals.Select(r => r.Reason).Distinct()));
         db.ScheduleWorks.AddRange(parts.Select(p =>
-            ScheduleWork.Create(id, batch.Items[p.Item].Id, p.RowId, p.Item.SectionId, p.Name, p.Volume)));
+            ScheduleWork.Create(id, batch.Items[p.Item].Id, p.RowId, p.Item.SectionId, p.Name, p.Volume, p.SourceAssignmentId)));
     }
 
     private sealed record Prepared(ScheduleSource Source, SchedulePreview Preview, List<SchedulePart> Added,
@@ -125,7 +125,8 @@ internal sealed class ScheduleBuilder(
         var source = await SourceAsync(schedule, ct)
             ?? throw new InvalidRequestException("Для ручного графика нет исходной редакции и распределения.");
         var works = await views.WorksAsync(schedule.Id, ct);
-        var existing = works.Where(w => w.SourceRowId.HasValue).ToDictionary(w => (w.SourceRowId!.Value, w.SectionId));
+        var existing = works.Where(w => w.SourceRowId.HasValue)
+            .ToDictionary(w => (w.SourceAssignmentId ?? w.SourceRowId!.Value, w.SectionId));
         var added = new List<SchedulePart>();
         var changed = new List<(ScheduleWork Work, SchedulePart Part)>();
         foreach (var part in source.Parts)
@@ -142,10 +143,10 @@ internal sealed class ScheduleBuilder(
             FormattableString.Invariant($":{l.Id:N}:{l.Predecessor.Id:N}:{l.Successor.Id:N}:{l.Kind}:{l.Lag}")));
         var fingerprint = ScheduleSource.Hash($"{schedule.Id:N}:{version}:{source.Fingerprint}{linkStamp}");
         var preview = new SchedulePreview(version, fingerprint,
-            added.Select(p => new ScheduleDifference(null, p.RowId, p.Item.SectionId, p.Name, p.Volume)).ToList(),
-            removed.Select(w => new ScheduleDifference(w.Id, w.SourceRowId!.Value, w.SectionId, w.Name, w.Volume)).ToList(),
+            added.Select(p => new ScheduleDifference(null, p.RowId, p.Item.SectionId, p.Name, p.Volume, p.SourceAssignmentId)).ToList(),
+            removed.Select(w => new ScheduleDifference(w.Id, w.SourceRowId!.Value, w.SectionId, w.Name, w.Volume, w.SourceAssignmentId)).ToList(),
             changed.Select(c => new ScheduleVolumeChange(c.Work.Id, c.Part.RowId, c.Part.Item.SectionId,
-                c.Part.Name, c.Work.Volume, c.Part.Volume)).ToList(),
+                c.Part.Name, c.Work.Volume, c.Part.Volume, c.Part.SourceAssignmentId)).ToList(),
             new ScheduleSkipped(source.Unmapped), removedLinks);
         return new Prepared(source, preview, added, removed, changed);
     }

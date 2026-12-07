@@ -46,6 +46,7 @@ internal static class ScheduleModel
         work.Property(w => w.ScheduleId).HasColumnName("schedule_id");
         work.Property(w => w.PlanItemId).HasColumnName("plan_item_id");
         work.Property(w => w.SourceRowId).HasColumnName("source_row_id");
+        work.Property(w => w.SourceAssignmentId).HasColumnName("source_assignment_id");
         work.Property(w => w.SectionId).HasColumnName("section_id");
         work.Property(w => w.Name).HasColumnName("name");
         work.Property(w => w.Volume).HasColumnName("volume").HasPrecision(18, 6);
@@ -55,10 +56,13 @@ internal static class ScheduleModel
         work.Property<uint>(PlanDbContext.RowVersion).IsRowVersion();
         work.HasOne<Schedule>().WithMany().HasForeignKey(w => w.ScheduleId).OnDelete(DeleteBehavior.Cascade);
         work.HasOne<EstimateRow>().WithMany().HasForeignKey(w => w.SourceRowId).OnDelete(DeleteBehavior.Restrict);
+        work.HasOne<EstimateWorkAssignment>().WithMany().HasForeignKey(w => w.SourceAssignmentId).OnDelete(DeleteBehavior.Restrict);
         work.HasIndex(w => w.PlanItemId);
         work.HasIndex(w => w.SectionId);
         work.HasIndex(w => new { w.ScheduleId, w.SourceRowId, w.SectionId }).IsUnique()
-            .HasFilter("source_row_id IS NOT NULL").AreNullsDistinct(false);
+            .HasFilter("source_row_id IS NOT NULL AND source_assignment_id IS NULL").AreNullsDistinct(false);
+        work.HasIndex(w => new { w.ScheduleId, w.SourceAssignmentId, w.SectionId }).IsUnique()
+            .HasFilter("source_assignment_id IS NOT NULL").AreNullsDistinct(false);
 
         var assignee = builder.Entity<ScheduleWorkAssignee>();
         assignee.ToTable("schedule_work_assignees");

@@ -94,6 +94,8 @@ public sealed class PlanDbContext(DbContextOptions<PlanDbContext> options) : Mod
     /// </summary>
     public DbSet<EstimateRow> EstimateRows => Set<EstimateRow>();
 
+    internal DbSet<EstimateWorkAssignment> EstimateWorkAssignments => Set<EstimateWorkAssignment>();
+
     public DbSet<EstimateRowMaterial> EstimateRowMaterials => Set<EstimateRowMaterial>();
 
     public DbSet<EstimateRowLabor> EstimateRowLabor => Set<EstimateRowLabor>();
@@ -300,6 +302,7 @@ public sealed class PlanDbContext(DbContextOptions<PlanDbContext> options) : Mod
     {
         base.OnModelCreating(builder);
         EstimateModel.Configure(builder);
+        EstimateWorkAssignment.Map(builder);
         DistributionModel.Configure(builder);
         AttachmentModel.Configure(builder);
         OfferModel.Configure(builder);

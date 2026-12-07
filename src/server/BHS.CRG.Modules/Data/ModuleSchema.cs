@@ -33,6 +33,9 @@ public sealed record ModuleSchema(string Name, Type ContextType)
     /// <summary>Подготовить строки копии в транзакции импорта, до записи любой таблицы этой схемы.</summary>
     public Func<DbTransaction, IDictionary<string, JsonElement[]>, CancellationToken, Task>? PrepareRestoreAsync { get; init; }
 
+    /// <summary>Отложимые внешние ключи, которые замыкают порядок записи таблиц при восстановлении.</summary>
+    public IReadOnlyList<string> DeferredRestoreForeignKeys { get; init; } = [];
+
     /// <summary>Идемпотентное приведение данных схемы после фиксации восстановления.</summary>
     public Func<IServiceProvider, CancellationToken, Task>? AfterRestoreAsync { get; init; }
 

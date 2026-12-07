@@ -75,6 +75,11 @@ public class ResourceCostMigrationTests
         }
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.Equal(before, await SnapshotAsync(db));
+        var source = await db.Database.SqlQuery<ScheduleWorkSource>($"""
+            SELECT source_row_id AS "RowId", source_assignment_id AS "AssignmentId"
+            FROM plan.schedule_works WHERE source_row_id IS NOT NULL
+            """).SingleAsync();
+        Assert.Equal(source.RowId, source.AssignmentId);
         Assert.False(db.Database.HasPendingModelChanges());
         await using var reread = new PlanDbContext(options.Options);
         var materials = await reread.EstimateRowMaterials.AsNoTracking().Where(m => m.RowId == rowId).OrderBy(m => m.Order).ToListAsync();
@@ -98,15 +103,17 @@ public class ResourceCostMigrationTests
         var result = new List<string>();
         foreach (var table in tables)
         {
-            // Имена — закрытый список выше; данные сортируются целиком, включая идентификаторы и связи.
+            // Сверяем исторические колонки. Новую ссылку графика проверяем отдельно после обновления.
             var json = await db.Database.SqlQueryRaw<string>($"""
                 SELECT coalesce(jsonb_agg(x ORDER BY x::text), '[]'::jsonb)::text AS "Value"
-                FROM (SELECT to_jsonb(t) - 'unit_price_basis' - 'amount_basis' AS x FROM plan.{table} t) q
+                FROM (SELECT to_jsonb(t) - 'unit_price_basis' - 'amount_basis' - 'source_assignment_id' AS x FROM plan.{table} t) q
                 """).SingleAsync();
             result.Add(table + ":" + json);
         }
         return result.ToArray();
     }
+
+    public sealed record ScheduleWorkSource(Guid RowId, Guid? AssignmentId);
 }
 
 internal sealed class ResourceCostMigrationHost : ModuleOnlyHost
