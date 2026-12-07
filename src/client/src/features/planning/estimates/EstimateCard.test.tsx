@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { apiClient } from '@/shared/api/client';
 import type { EstimateAttachment } from '@/shared/api/planningConjuncture';
 import type { Estimate, EstimateRow, HiddenPart } from '@/shared/api/planningEstimates';
+import { NavigationGuardProvider } from '@/shared/ui/NavigationGuardProvider';
 import { EstimateCard } from './EstimateCard';
 
 vi.mock('@/shared/api/client', () => ({ apiClient: { post: vi.fn(), get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
@@ -88,7 +89,7 @@ function mount(state?: unknown, search = '') {
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[{ pathname: '/estimates/e1', search, state }]}>
-        <EstimateCard estimateId="e1" back={{ to: '/estimates', label: 'Сметы' }} />
+        <NavigationGuardProvider><EstimateCard estimateId="e1" back={{ to: '/estimates', label: 'Сметы' }} /></NavigationGuardProvider>
         <HistoryState />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -142,16 +143,29 @@ it('ссылка из предупреждения открывает несоп
   expect(screen.getByTestId('search').textContent).toBe('?revision=r1&queue=unmatched');
 });
 
-it('открывает материалы старой редакции и переходит к строке со следующей страницы ЛСР', async () => {
+it.each([false, true])('переходит из материалов к строке старой редакции с сохранением охраны черновика (%s)', async dirty => {
+  if (dirty) permissions.push('plan.estimate.edit');
   serve(false);
   const original = vi.mocked(apiClient.get).getMockImplementation()!;
   const current = estimate(false);
   const old = { ...current.revisions[0], current: false };
   const newer = { ...old, id: 'r2', number: 2, current: true };
   const lateRow = line(false, { id: 'late-row', order: 1200, number: '1200', name: 'Прокладка кабеля за пределами первой страницы', marks: [] });
+  const fact = { key: 'shift', accepted: 21, remaining: 21, date: '2026-12-07', shift: 'day', sectionId: null,
+    sectionName: null, unitId: 'metre', state: 'unallocated' };
   vi.mocked(apiClient.get).mockImplementation(async (url, config) => {
     if (url === '/plan/estimates/e1') return { data: { ...current, currentRevisionId: newer.id,
       currentRevisionNumber: newer.number, revisions: [newer, old] } } as never;
+    if (url === '/plan/imports') return { data: [] } as never;
+    if (url === '/common-data/metre') return { data: { displayName: 'м' } } as never;
+    if (url === '/plan/revisions/r1/position-progress') return { data: { constructionId: 'c1', state: 'ok',
+      canAllocate: true, diagnostics: null, next: null, items: [{ rowId: 'l1', unitId: 'metre', plan: 30,
+        actual: null, percent: null, state: 'review', facts: [fact] }],
+    } } as never;
+    if (url === '/plan/constructions/c1/position-progress/allocations/shift') return { data: { fact, version: '1',
+      previous: [], targets: [{ revisionId: 'r1', revision: 1, estimateName: current.name, assignmentId: 'a1',
+        rowId: 'l1', rowNumber: '9.4', rowName: 'Розетка штепсельная', plan: 30, editable: true }],
+    } } as never;
     if (url === '/plan/revisions/r1/rows') return { data: config?.params?.cursor
       ? { items: [lateRow], next: null, hidden: HIDDEN }
       : { items: [line(false)], next: '1000', hidden: HIDDEN } } as never;
@@ -168,10 +182,27 @@ it('открывает материалы старой редакции и пе�
     return original(url, config);
   });
   mount(undefined, '?revision=r1&queue=unmatched');
+  if (dirty) {
+    fireEvent.click(await screen.findByRole('button', { name: 'Разнести факт' }));
+    const input = await screen.findByRole<HTMLInputElement>('textbox', { name: /Факт строки 9.4/ });
+    fireEvent.change(input, { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Новая редакция' }));
+    const guard = await screen.findByRole('dialog', { name: 'Несохранённые изменения' });
+    expect(screen.queryByRole('dialog', { name: 'Загрузка сметы' })).toBeNull();
+    fireEvent.click(within(guard).getByRole('button', { name: 'Отмена' }));
+    expect(input.value).toBe('12');
+  }
   fireEvent.click(await screen.findByRole('button', { name: 'Материалы' }));
   await screen.findByRole('dialog', { name: 'Материалы редакции № 1' });
   fireEvent.click(await screen.findByRole('button', { name: /Кабель/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'Перейти к строке ЛСР № 1200' }));
+  if (dirty) {
+    const guard = await screen.findByRole('dialog', { name: 'Несохранённые изменения' });
+    fireEvent.click(within(guard).getByRole('button', { name: 'Отмена' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Перейти к строке ЛСР № 1200' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Несохранённые изменения' }))
+      .getByRole('button', { name: 'Не сохранять' }));
+  }
   await waitFor(() => expect(document.activeElement?.id).toBe('estimate-lsr-row-late-row'));
   expect(screen.queryByRole('dialog', { name: 'Материалы редакции № 1' })).toBeNull();
   expect(apiClient.get).toHaveBeenCalledWith('/plan/revisions/r1/rows', expect.objectContaining({ params: { cursor: '1000', limit: 1000 } }));

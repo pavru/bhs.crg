@@ -275,6 +275,7 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         services.AddScoped<FieldReportFeed>();
         services.AddScoped<IOwnReportReader, OwnReportReader>();
         services.AddModuleContract<IActualWorks, ActualWorksProvider>(ModuleCode);
+        services.AddModuleContract<IEstimateActualWorks, ActualWorksProvider>(ModuleCode);
         services.AddModuleContract<IWorkProductivity, WorkProductivityProvider>(ModuleCode);
         services.AddModuleContract<IProgressContribution, WorkProgressContribution>(ModuleCode);
         services.AddScoped<Labor.LaborSnapshots>();

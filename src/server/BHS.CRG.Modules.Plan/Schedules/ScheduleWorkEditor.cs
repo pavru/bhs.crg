@@ -1,6 +1,7 @@
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Modules.Plan.Endpoints;
+using BHS.CRG.Modules.Plan.PositionProgress;
 using BHS.CRG.Modules.Ports;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
@@ -62,7 +63,9 @@ internal sealed class ScheduleWorkEditor(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var schedule = await schedules.LockAsync(id, ct);
-        db.ScheduleWorks.Remove(await LoadAsync(id, workId, request, ct));
+        var work = await LoadAsync(id, workId, request, ct);
+        await ScheduleWorkHistory.RememberAsync(db, items, schedule, [work], ct);
+        db.ScheduleWorks.Remove(work);
         schedule.Touch();
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);

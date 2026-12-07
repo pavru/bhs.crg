@@ -157,7 +157,7 @@ public class ScheduleFactRealWorkTests(ScheduleFactWorkHost host) : IClassFixtur
     }
 }
 
-public sealed class ScheduleFactProbeHost : ModuleOnlyHost
+public class ScheduleFactProbeHost : ModuleOnlyHost
 {
     protected override string ModuleCode => "plan";
     protected override string DatabaseSuffix => "schedule_fact_probe";

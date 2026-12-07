@@ -54,6 +54,7 @@ public class PlanMoneyViolationStorageTests
         ["offer_section_markups.markup"] = "ставка наценки раздела в процентах",
         ["offers.markup"] = "ставка наценки КП в процентах",
         ["offers.vat_rate"] = "ставка НДС в процентах",
+        ["position_fact_allocations.parts"] = "рабочие объёмы разноски и ссылки на назначения в строках сметы",
         ["rate_matches.assignment_template"] = "виды работ, единицы, роли и коэффициенты шаблона",
         ["rate_matches.factor"] = "коэффициент пересчёта объёма",
         ["schedule_works.volume"] = "объём работы графика",

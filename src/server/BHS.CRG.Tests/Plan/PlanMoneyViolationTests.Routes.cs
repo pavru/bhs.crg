@@ -40,6 +40,7 @@ public partial class PlanMoneyViolationTests
             "/api/plan/calendars/company/{year:int}",
             "/api/plan/calendars/constructions/{id:guid}",
             "/api/plan/calendars/constructions/{id:guid}/non-working-days",
+            "/api/plan/constructions/{constructionId:guid}/position-progress/allocations/{key}",
             "/api/plan/estimates/{id:guid}/conjuncture",
             "/api/plan/estimates/{id:guid}/derivatives",
             "/api/plan/estimates/{id:guid}/volume-statements",
@@ -48,6 +49,7 @@ public partial class PlanMoneyViolationTests
             "/api/plan/rate-matches",
             "/api/plan/resource-matches",
             "/api/plan/revisions/{id:guid}/distribution",
+            "/api/plan/revisions/{id:guid}/position-progress",
             "/api/plan/revisions/{id:guid}/resources/{resourceId:guid}/candidates",
             "/api/plan/revisions/{id:guid}/sections",
             "/api/plan/schedules",
@@ -110,6 +112,10 @@ public partial class PlanMoneyViolationTests
         await readPlan("/api/plan/nomenclature", editsEstimates, false, false);
         await readPlan($"/api/plan/unit-factor?sourceUnit=м&unitId={data.Unit}", readsEstimates, false, false);
         await readPlan($"/api/plan/revisions/{data.Revision}/resources/{data.Material}/candidates", readsEstimates, false, false);
+        var estimateProgress = await readPlan($"/api/plan/revisions/{data.Revision}/position-progress", readsEstimates, false, false);
+        if (readsEstimates) Assert.Equal("not-connected", estimateProgress.GetProperty("state").GetString());
+        await readPlan($"/api/plan/constructions/{data.Construction}/position-progress/allocations/{new string('A', 64)}",
+            false, false, false);
         await readPlan(
             $"/api/plan/calendars/constructions/{data.Construction}/non-working-days?from=2026-11-29&to=2026-11-30",
             readsSchedule, false, false);
