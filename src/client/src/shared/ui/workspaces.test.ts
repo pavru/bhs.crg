@@ -1,6 +1,7 @@
 import { isHomeItem } from './entryPage';
 import { describe, it, expect } from 'vitest';
 import type { AccessInfo } from '@/shared/api/access';
+import { visibleNav } from './navAccess';
 import { workNav } from './navConfig';
 import {
   ALL, DEFAULT_KEY, LAST_KEY, OWN_MAX, compositionLabel, coreSectionsWith, newWorkspaceId, outsideItem, ownProblem,
@@ -143,11 +144,13 @@ describe('рабочие пространства', () => {
   });
 
   it('«Вместе с ними» называет разделы ядра отмеченных модулей, видные человеку', () => {
-    expect(coreSectionsWith(['costs'], workNav, BOTH)).toEqual(['Стройки', 'Общие данные', 'Учётный период']);
+    expect(coreSectionsWith(['costs'], workNav, BOTH))
+      .toEqual(['Стройки', 'Общие данные', 'Сопоставление с 1С', 'Учётный период']);
     expect(coreSectionsWith([], workNav, BOTH)).toEqual([]);
-    // Раздел, закрытый правом, не обещается: в меню его не будет.
-    expect(coreSectionsWith(['costs'], workNav.filter(i => i.label !== 'Учётный период'), BOTH))
-      .toEqual(['Стройки', 'Общие данные']);
+    const catalog = visibleNav(workNav, { ...BOTH, permissions: ['core.constructions.read', 'core.catalog.read'] });
+    expect(coreSectionsWith(['costs'], catalog, BOTH)).toEqual(['Стройки', 'Общие данные']);
+    const onec = visibleNav(workNav, { ...BOTH, permissions: ['core.onec-nomenclature.read'] });
+    expect(coreSectionsWith(['costs'], onec, BOTH)).toEqual(['Сопоставление с 1С']);
   });
 
   it('сохранение заперто с причиной: имя, повтор имени, модули', () => {

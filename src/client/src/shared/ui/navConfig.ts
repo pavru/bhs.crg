@@ -144,6 +144,8 @@ export const workNav: NavItem[] = [
   { to: '/home',            label: 'Главная',             icon: Home,       rail: 'home', entry: HOME_ENTRY_RANK },
   { to: '/document-sets',   label: 'Стройки',            icon: Apartment,  permission: 'core.constructions.read', section: 'constructions', rail: 'constructions' },
   { to: '/common-data',     label: 'Общие данные',        icon: Database,    permission: 'core.catalog.read', section: 'catalog', rail: 'data' },
+  { to: '/common-data/onec-nomenclature', label: 'Сопоставление с 1С', icon: LinkIcon,
+    permission: 'core.onec-nomenclature.read', section: 'catalog', rail: 'data' },
   // Справочник сотрудников и связь с учётными записями (ТЗ WORK-27, WORK-47; work-01) — после «Общих данных»,
   // без группы (B15). Закрыт своим правом чтения: право на общие данные его не открывает, и наоборот.
   { to: '/employees',       label: 'Сотрудники',          icon: Person,      permission: 'core.employees.read', section: 'employees', rail: 'data' },

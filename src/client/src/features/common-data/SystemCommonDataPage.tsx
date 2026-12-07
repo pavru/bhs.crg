@@ -1,3 +1,6 @@
+import { useNavigate } from 'react-router';
+import { useCan } from '@/shared/api/access';
+import { Button } from '@/shared/ui/Button';
 import { useListDocumentTypes } from '@/shared/api/documentTypes';
 import { CatalogResource } from '../document-sets/catalog/CatalogResource';
 import { PageHeader } from '@/shared/ui/PageHeader';
@@ -7,11 +10,14 @@ import { PageHeader } from '@/shared/ui/PageHeader';
  * `CatalogResource` (issue #210, ось видимости — единый браузер каталога на всех уровнях scope).
  */
 export function SystemCommonDataPage() {
+  const navigate = useNavigate();
+  const can = useCan();
   const { data: allDocTypes = [] } = useListDocumentTypes();
   return (
     <div className="px-6 py-4">
       <PageHeader title="Системный каталог" subtitle="Общие данные, доступные во всех проектах (приоритет 5)"
-        className="mb-4" />
+        className="mb-4" actions={can.permission('core.onec-nomenclature.read') &&
+          <Button variant="tonal" onClick={() => void navigate('/common-data/onec-nomenclature')}>Сопоставление с 1С</Button>} />
       <CatalogResource scope="System" scopeId={null} allDocTypes={allDocTypes} />
     </div>
   );
