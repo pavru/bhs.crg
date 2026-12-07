@@ -2,11 +2,11 @@
 
 ## Context
 
-В [назначениях 02](https://github.com/pavru/bhs.crg/pull/2272) Plan хранит основную работу, рабочую единицу и объём каждой строки. [ScheduleSource](../../../src/server/BHS.CRG.Modules.Plan/Schedules/ScheduleSource.cs) раскладывает назначения по разделам. [ScheduleWork](../../../src/server/BHS.CRG.Modules.Plan/Schedules/ScheduleWork.cs) связывает работу графика с исходной строкой и назначением.
+В [назначениях 02](https://github.com/pavru/bhs.crg/pull/2272) Plan хранит основную работу, рабочую единицу и объём каждой строки. [ScheduleSource](../../../../src/server/BHS.CRG.Modules.Plan/Schedules/ScheduleSource.cs) раскладывает назначения по разделам. [ScheduleWork](../../../../src/server/BHS.CRG.Modules.Plan/Schedules/ScheduleWork.cs) связывает работу графика с исходной строкой и назначением.
 
-[IActualWorks](../../../src/server/BHS.CRG.Modules/Exchange/ActualWorks.cs) агрегирует факт по позиции перечня, дате, смене и разделу. [ScheduleFacts](../../../src/server/BHS.CRG.Modules.Plan/Schedules/ScheduleFacts.cs) использует для выдачи по работе графика позицию перечня и раздел. Если ключ совпал у двух работ, тот же факт виден у обеих. Для выполнения строки сметы нужна отдельная атрибуция.
+[IActualWorks](../../../../src/server/BHS.CRG.Modules/Exchange/ActualWorks.cs) агрегирует факт по позиции перечня, дате, смене и разделу. [ScheduleFacts](../../../../src/server/BHS.CRG.Modules.Plan/Schedules/ScheduleFacts.cs) использует для выдачи по работе графика позицию перечня и раздел. Если ключ совпал у двух работ, тот же факт виден у обеих. Для выполнения строки сметы нужна отдельная атрибуция.
 
-Work уже вычисляет связь с конкретной работой для дневных заданий через решение или сохранённый зачёт. [ReportReads.DailyAssignments](../../../src/server/BHS.CRG.Modules.Work/Data/ReportReads.DailyAssignments.cs) проверяет совместимость таких связей и согласованность бригадной группы. [ReportReads.ActualWorks](../../../src/server/BHS.CRG.Modules.Work/Data/ReportReads.ActualWorks.cs) сейчас этих связей в обмен не включает.
+Work уже вычисляет связь с конкретной работой для дневных заданий через решение или сохранённый зачёт. [ReportReads.DailyAssignments](../../../../src/server/BHS.CRG.Modules.Work/Data/ReportReads.DailyAssignments.cs) проверяет совместимость таких связей и согласованность бригадной группы. [ReportReads.ActualWorks](../../../../src/server/BHS.CRG.Modules.Work/Data/ReportReads.ActualWorks.cs) сейчас этих связей в обмен не включает.
 
 ## Goals / Non-Goals
 
