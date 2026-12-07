@@ -1,6 +1,6 @@
 # Верификация разноски смет
 
-Проверен `master` на коммите `04dfaf8c452f9f8d6a8710bc6be48827faba8e0c`. Приёмка использует синтетическую ЛСР и отдельный контейнер PostgreSQL 18.7. Миграции проверены на данных, созданных на предыдущих версиях схем.
+Проверен `master` на коммите `04dfaf8c452f9f8d6a8710bc6be48827faba8e0c`. Приёмка использует синтетическую ЛСР и отдельный контейнер PostgreSQL 18.7. Для проверки миграций тесты создают синтетические данные на актуальной схеме, откатывают её к состоянию до проверяемой миграции и проверяют обновление. Восстановление проверено на резервных копиях, подготовленных тестами.
 
 ## Артефакты и требования
 
@@ -29,8 +29,9 @@
 
 ## Регрессии
 
-- 97 профильных xUnit-тестов прошли на PostgreSQL. `EstimateAssignmentsMigrationTests` проверяет перенос связей, объёмов и работ старого графика. `MaterialIdentityMigrationTests` проверяет обновление старой схемы, конфликты правил и восстановление запомненной цели.
-- `MaterialWorkspaceEndpointsTests`, `MaterialIdentityTests` и `ResourceMatchingTests` проверяют привязку вхождения целиком, сохранение его количества при групповой правке, ключ материала и права на цены.
+- В регрессионном прогоне xUnit прошли 87 тестов по разноске и 10 модульных тестов QualityDocs. Интеграционные тесты использовали PostgreSQL. `EstimateAssignmentsMigrationTests` проверяет перенос связей, объёмов и работ старого графика. `MaterialIdentityMigrationTests` проверяет обновление старой схемы, перенос и восстановление запомненного правила.
+- `MaterialWorkspaceEndpointsTests`, `MaterialIdentityTests` и `ResourceMatchingTests` проверяют привязку вхождения целиком, сохранение его количества при групповой правке, ключ материала и права на цены. Сценарий конфликта прежних правил проверяет `MaterialIdentityTests`.
 - `EstimateWorkAssignmentTests`, `PlannedWorksContractTests`, `ScheduleBuildTests`, `OfferRebaseTests`, `EstimateRevisionTests`, `EstimateCostVisibilityTests`, `RevisionMaterialsResourceCostTests` и `EstimateImportResourceCostCompatibilityTests` покрывают расчёт объёмов, однократный учёт стоимости и норм, деньги, заморозку и конфликты версий.
-- `EstimateActualWorksTests` и `PositionProgressTests` проверяют принятый факт, защиту от двойного зачёта, повторную сверку после исправления и восстановление происхождения факта. `WorkTypeGroupEndpointsTests` проверяет права, дерево, отбор, несколько групп у одной карточки и восстановление.
-- 134 компонентных теста Vitest прошли. Проверки `tsc -b`, `ui:ratchet`, `FileSizeRatchet` и `openspec validate --all --strict --no-interactive` прошли. Клиент проверен на Node 26.13.1 из `.nvmrc`.
+- `EstimateActualWorksTests` и `PositionProgressTests` проверяют принятый факт, защиту от двойного зачёта, повторную сверку после исправления и восстановление происхождения факта. `WorkTypeGroupEndpointsTests` проверяет права, дерево, отбор, несколько групп у одной карточки и архивирование.
+- Отдельно на PostgreSQL прошли два теста `BackupManifest_WorkTypeGroups_Restores*` из `BackupServiceTests`. Они проверяют восстановление дерева и назначений с исходными идентификаторами и случай, когда подтип вышел из классификатора.
+- 134 теста Vitest прошли. Проверки `tsc -b`, `ui:ratchet`, `FileSizeRatchet` и `openspec validate --all --strict --no-interactive` прошли. Клиент проверен на Node 26.13.1 из `.nvmrc`.
