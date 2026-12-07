@@ -175,7 +175,7 @@ export const liveMockups = [
       { path: 'c', title: 'В · Таблица и боковой лист', width: 1440 },
     ],
     aliases: [],
-    reference: 'openspec/changes/onec-04-nomenclature-desk/design.md',
+    reference: 'openspec/changes/archive/2026-12-07-onec-04-nomenclature-desk/design.md',
   },
   {
     id: 'work-62-daily-assignment-web',
