@@ -6,7 +6,7 @@
 | [plan-estimate-mapping-02-work-assignments](../archive/2026-12-07-plan-estimate-mapping-02-work-assignments/proposal.md) | 1–2. Состав работ, основной вид, объёмы | Группы для фильтра по ветке. Модель назначений можно готовить параллельно | [#2272](https://github.com/pavru/bhs.crg/pull/2272) |
 | [plan-estimate-mapping-03-material-key](../archive/2026-12-06-plan-estimate-mapping-03-material-key/proposal.md) | 5. Ключ группы и памяти | Независим | [#2254](https://github.com/pavru/bhs.crg/pull/2254) |
 | [plan-estimate-mapping-04-material-workspace](../archive/2026-12-06-plan-estimate-mapping-04-material-workspace/proposal.md) | 4 и 6. Управление связями и просмотр встроенных ресурсов | Ключ материалов из 03 | [#2260](https://github.com/pavru/bhs.crg/pull/2260) |
-| [plan-estimate-mapping-05-position-progress](../plan-estimate-mapping-05-position-progress/proposal.md) | 1. Выполнение исходной позиции по основному виду и ручная разноска факта | 02 и принятый факт Work | — |
+| [plan-estimate-mapping-05-position-progress](../archive/2026-12-07-plan-estimate-mapping-05-position-progress/proposal.md) | 1. Выполнение исходной позиции по основному виду и ручная разноска факта | 02 и принятый факт Work | [#2280](https://github.com/pavru/bhs.crg/pull/2280) |
 
 ## 1. Согласование и реализация
 
