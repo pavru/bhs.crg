@@ -17,17 +17,20 @@ internal sealed class ActualWorksProbeModule : IAppModule
 {
     internal const string ModuleCode = "work";
     internal const string FactsRead = "work.facts.read";
+    internal const string WorkAccess = "work.probe.read";
 
     public string Code => ModuleCode;
     public string Title => "Учёт работ";
     public IReadOnlyList<string> RoutePrefixes => [];
     public IReadOnlyList<AppPermission> Permissions =>
-        [new(FactsRead, "читать факт", "принятые объёмы пробного модуля", ReadAll: ReadAllMark.Out("право контракта"), Contract: true)];
+        [new(FactsRead, "читать факт", "принятые объёмы пробного модуля", ReadAll: ReadAllMark.Out("право контракта"), Contract: true),
+        new(WorkAccess, "открыть модуль", "ворота пробного модуля", ReadAll: ReadAllMark.Out("право пробы"))];
 
     public void RegisterServices(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<ActualWorksProbeData>();
         services.AddModuleContract<IActualWorks, ActualWorksProbe>(Code);
+        services.AddModuleContract<IEstimateActualWorks, EstimateActualWorksProbe>(Code);
         services.AddModuleContract<IWorkProductivity, WorkProductivityProbe>(Code);
     }
 
@@ -69,6 +72,24 @@ internal sealed class WorkProductivityProbe : IWorkProductivity
 internal sealed class ActualWorksProbeData
 {
     internal ConcurrentDictionary<Guid, ActualWorksAnswer> Facts { get; } = new();
+    internal ConcurrentDictionary<Guid, EstimateActualWorksAnswer> EstimateFacts { get; } = new();
+    internal ConcurrentDictionary<Guid, Action> AfterEstimateRead { get; } = new();
+}
+
+internal sealed class EstimateActualWorksProbe(ActualWorksProbeData data) : IEstimateActualWorks
+{
+    public IReadOnlyList<string> AnswerPermissions => [ActualWorksProbeModule.FactsRead];
+
+    public Task<ContractAnswer<EstimateActualWorksAnswer>> ReadForEstimateAsync(
+        ModuleReader reader, ActualWorksQuery query, CancellationToken ct = default)
+    {
+        if (ContractAnswer.Refusal<EstimateActualWorksAnswer>(reader, [.. AnswerPermissions]) is { } refusal)
+            return Task.FromResult(refusal);
+        var snapshot = data.EstimateFacts.GetValueOrDefault(query.ConstructionId)
+            ?? new EstimateActualWorksAnswer([], new(new(query.ConstructionId, query.From, query.To), 0, 0, [], 0, 0));
+        if (data.AfterEstimateRead.TryRemove(query.ConstructionId, out var afterRead)) afterRead();
+        return Task.FromResult(ContractAnswer.Shown(snapshot));
+    }
 }
 
 internal sealed class ActualWorksProbe(ActualWorksProbeData data) : IActualWorks

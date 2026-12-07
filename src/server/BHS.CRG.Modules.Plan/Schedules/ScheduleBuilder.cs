@@ -2,6 +2,7 @@ using System.Data;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Modules.Plan.Endpoints;
+using BHS.CRG.Modules.Plan.PositionProgress;
 using BHS.CRG.Modules.Ports;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
@@ -77,6 +78,7 @@ internal sealed class ScheduleBuilder(
         if (prepared.Preview.Fingerprint != fingerprint) return (null, prepared.Preview);
 
         await AddPartsAsync(id, prepared.Added, ct);
+        await ScheduleWorkHistory.RememberAsync(db, items, schedule, prepared.Removed, ct);
         db.ScheduleWorks.RemoveRange(prepared.Removed);
         foreach (var (work, part) in prepared.Changed) work.Rebuild(part.Volume);
         schedule.Rebuilt(prepared.Source.Fingerprint, prepared.Source.Unmapped);
