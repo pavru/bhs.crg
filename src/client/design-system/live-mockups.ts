@@ -152,6 +152,19 @@ const workMaterialsMockup: LiveMockup = {
 
 export const liveMockups = [
   {
+    id: 'core-typed-classification-groups',
+    title: 'Пользовательские деревья групп',
+    kind: 'design',
+    entry: 'classification-trees.html',
+    pages: [
+      { path: 'a', title: 'А · Из строки перечисления', width: 1440, height: 900 },
+      { path: 'b', title: 'Б · Из общих данных', width: 1440, height: 900 },
+      { path: 'c', title: 'В · Дерево рядом со списком', width: 1440, height: 900 },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/core-typed-classification-groups/design.md · D4',
+  },
+  {
     id: 'mob-field-version-compatibility',
     title: 'Обновление полевого приложения',
     kind: 'design',

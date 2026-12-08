@@ -1,4 +1,5 @@
 import { useCommonDataEntry } from '@/shared/api/commonData';
+import { useNomenclatureContext } from '@/shared/api/nomenclatureGroups';
 import type { CommonDataEntry, CatalogScope, DocumentType } from '@/shared/api/types';
 import { ArchivedRefsProvider } from '../fields';
 import { NomenclatureMemberships } from '../../common-data/NomenclatureMemberships';
@@ -29,6 +30,7 @@ export function EditEntryForm({ id, onClose, employee, archiveBusy, onUnarchive,
   // устаревшей копии, она показывала бы прежнее содержимое и на первое же сохранение получала
   // отказ «запись изменили» — хотя одновременной правки не было.
   const { data: entry, isLoading, isFetchedAfterMount } = useCommonDataEntry(id, true, readBase);
+  const { data: directory } = useNomenclatureContext(rest.scope === 'System' && !readBase);
   if (isLoading || !entry || !isFetchedAfterMount) {
     return <div className="p-8 text-center text-body-medium text-on-surface-variant">Загрузка записи…</div>;
   }
@@ -39,7 +41,8 @@ export function EditEntryForm({ id, onClose, employee, archiveBusy, onUnarchive,
   return (
     <>
       {archived}
-      {systemGroups && <NomenclatureMemberships id={entry.id} name={entry.displayName} />}
+      {systemGroups && <NomenclatureMemberships id={entry.id} name={entry.displayName}
+        declared={directory?.types.some(type => type.id === entry.compositeTypeId) ?? false} />}
       {/* Пометки «в архиве» у плиток ссылок — по сохранённым данным записи (issue #1185). */}
       <ArchivedRefsProvider data={entry.data} ownerId={entry.id}>
         <CatalogEntryForm entry={entry} onClose={onClose} {...rest} />

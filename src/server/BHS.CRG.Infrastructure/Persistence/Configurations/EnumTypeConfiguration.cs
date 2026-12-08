@@ -16,5 +16,6 @@ public class EnumTypeConfiguration : IEntityTypeConfiguration<EnumType>
         b.Property(e => e.Description).HasMaxLength(512);
         b.Property(e => e.Values).HasColumnType("jsonb").IsRequired();
         b.Property(e => e.Group).HasMaxLength(256);
+        b.Property(e => e.RowVersion).HasColumnName("xmin").HasColumnType("xid").ValueGeneratedOnAddOrUpdate();
     }
 }

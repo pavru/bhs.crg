@@ -195,10 +195,8 @@ public class BackupManifestCoverageTests(IntegrationTestFixture fixture)
         ["OnecNode"] = nameof(BackupManifest.OnecNomenclature),
         ["OnecMatch"] = nameof(BackupManifest.OnecNomenclature),
         ["OnecAttempt"] = nameof(BackupManifest.OnecNomenclature),
-        ["WorkTypeGroup"] = nameof(BackupManifest.WorkTypeGroups),
         ["WorkTypeGroupSet"] = nameof(BackupManifest.WorkTypeGroups),
         ["WorkTypeGroupMembership"] = nameof(BackupManifest.WorkTypeGroups),
-        ["NomenclatureGroup"] = nameof(BackupManifest.NomenclatureGroups),
         ["NomenclatureGroupSet"] = nameof(BackupManifest.NomenclatureGroups),
         ["NomenclatureGroupMembership"] = nameof(BackupManifest.NomenclatureGroups),
         // Представления таблиц (ТЗ CORE-33, issue #1095): в копию идут ОБЩИЕ — настройка компании.

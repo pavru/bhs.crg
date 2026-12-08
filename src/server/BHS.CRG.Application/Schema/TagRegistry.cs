@@ -210,6 +210,9 @@ public static class TagRegistry
             TagScope.Type, ["Composite"], Multiple: false),
 
         // ── Type: профиль уровня (issue #258) — ровно один тип на уровень (MaxBearers=1) ──
+        new(FunctionalTag.TypeClassificationGroup, "Группа классификации",
+            "Системный тип узлов деревьев классификации.", TagScope.Type, ["Composite"], Multiple: false,
+            Restriction: new(MaxBearers: 1)),
         new(FunctionalTag.ProfileConstruction, "Профиль стройки",
             "Составной тип — профиль уровня «Стройка». Его поля доступны во всех документах стройки в шаблоне: data.уровень.стройка.*. Может быть только один такой тип.",
             TagScope.Type, ["Composite"], Multiple: false, Restriction: new(MaxBearers: 1)),

@@ -132,6 +132,9 @@ public static class FunctionalTag
     /// подполем; выбранный вариант определяется по заполненному ключу.</summary>
     public const string TypeUnion = "type.union";
 
+    /// <summary>Системный узел дерева классификации.</summary>
+    public const string TypeClassificationGroup = "type.classificationGroup";
+
     // ── Тэги типа: профиль уровня (issue #258) ──────────────────────────────────
     // Составной тип, помеченный тэгом, — «профиль» соответствующего уровня-контейнера: его поля
     // амбиентно попадают в шаблон всех документов уровня (data.уровень.стройка/раздел/комплект).

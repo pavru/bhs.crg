@@ -1,3 +1,5 @@
+import type { ClassificationMembershipField } from './schema';
+
 // ─── Common Data Catalog ──────────────────────────────────────────────────────
 
 export type CatalogScope = 'Set' | 'Section' | 'Construction' | 'System';
@@ -100,6 +102,7 @@ export interface DocumentType {
    */
   editLevel: 'Open' | 'Extendable' | 'Closed';
   acceptanceFields?: boolean;
+  systemFields?: ClassificationMembershipField[];
   /**
    * Видно ли объекты типа за пределами модуля-владельца. ⚠️ Признак заведён заранее и СЕГОДНЯ НЕ
    * ДЕЙСТВУЕТ ни на один путь чтения — включается работой STG-11. В интерфейсе его поэтому нет:
@@ -265,22 +268,7 @@ export interface PrimitiveTypeDef {
 
 // ─── Enum Types (issue #59) ────────────────────────────────────────────────────
 
-/** Один вариант перечисления: код (хранится в реквизитах) + отображаемое имя. */
-export interface EnumOptionDef {
-  code: string;
-  label: string;
-}
-
-export interface EnumTypeDef {
-  id: string;
-  name: string;
-  code: string;
-  description?: string;
-  values: EnumOptionDef[];
-  group: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+export type { EnumOptionDef, EnumTypeDef } from './enumTypes';
 
 // ─── Backup / Restore ─────────────────────────────────────────────────────────
 

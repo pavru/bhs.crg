@@ -16,13 +16,20 @@ const reasons = {
   'role-unavailable': 'Роль справочника не обеспечена. Сохранённые назначения можно снять.',
 };
 
-export function NomenclatureMemberships({ id, name }: { id: string; name: string }) {
+export function NomenclatureMemberships({ id, name, declared = true }: { id: string; name: string; declared?: boolean }) {
   const canEdit = useCan().permission('core.nomenclature.edit');
   const assignments = useNomenclatureAssignments(id);
   const current = assignments.data;
   const visible = !!current && (current.groupIds.length > 0 || !current.ineligibility || current.ineligibility === 'archived');
   const groups = useNomenclatureGroups(visible);
   const [editing, setEditing] = useState(false);
+  if (declared && (assignments.isPending || assignments.isError)) return <section aria-label="Группы BHS.CRG"
+    className="space-y-3 border-b border-outline-variant px-6 py-4">
+    <h3 className="text-title-small">Группы BHS.CRG</h3>
+    {assignments.isError
+      ? <p role="alert" className="text-body-medium text-error">{apiError(assignments.error, 'Назначения не загрузились')}</p>
+      : <p role="status" className="text-body-medium">Читаем назначения…</p>}
+  </section>;
   if (!visible || !current) return null;
 
   return <section aria-label="Группы BHS.CRG" className="space-y-3 border-b border-outline-variant px-6 py-4">

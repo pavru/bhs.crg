@@ -1,0 +1,170 @@
+using System.Text.Json;
+using System.Net.Http.Json;
+using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Backup;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
+using BHS.CRG.Infrastructure.Onec;
+using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Tests.Onec;
+using BHS.CRG.Tests.Support;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+public partial class BackupServiceTests
+{
+    [Fact]
+    public async Task BackupManifest_TypedClassification_MergesTreeCodesWithoutChangingLocalSpelling()
+    {
+        var parent = ClassificationGroupRows.Create("Equipment", "Оборудование", null);
+        var child = ClassificationGroupRows.Create("Equipment", "Приборы", parent.Id);
+        await SeedTreeAsync("Equipment", "Название в копии", parent, child);
+        var full = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
+
+        await fixture.ResetDatabaseAsync();
+        var local = ClassificationGroupRows.Create("equipment", "Местная группа", null);
+        await SeedTreeAsync("equipment", "Местное название", local);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var report = await ImportManifestZipAsync(full);
+            Assert.True(report.Success, string.Join("\n", report.Warnings));
+        }
+
+        using var target = fixture.Services.CreateScope();
+        var restored = target.ServiceProvider.GetRequiredService<AppDbContext>();
+        var rows = await ClassificationGroupRows.ActiveAsync(restored, "equipment", default);
+        Assert.Equal(3, rows.Count);
+        Assert.Contains(local.Id, rows.Keys);
+        Assert.Equal(["Оборудование", "Приборы"], ClassificationGroupRows.Path(rows[child.Id], rows));
+        Assert.Empty(await ClassificationGroupRows.ActiveAsync(restored, "Equipment", default));
+        var enumeration = await restored.EnumTypes.SingleAsync(row => row.Id == ClassificationTrees.EnumId);
+        Assert.Equal(new ClassificationTrees.Option("equipment", "Местное название"),
+            Assert.Single(ClassificationTreeEnum.ReadValidatedOptions(enumeration), option => !ClassificationTrees.IsSystem(option.Code)));
+
+        async Task SeedTreeAsync(string code, string label, params DomainObject[] groups)
+        {
+            await ClassificationSeed.ProjectAsync(fixture);
+            using var scope = fixture.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var definition = await db.EnumTypes.SingleAsync(row => row.Id == ClassificationTrees.EnumId);
+            definition.Update(definition.Name, definition.Code, definition.Description,
+                ClassificationTrees.OptionsJson([.. ClassificationTrees.SystemOptions, new(code, label)]));
+            db.DomainObjects.AddRange(groups);
+            await db.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
+    public async Task BackupManifest_TypedClassification_RoundTripPreservesAllTreesAndWorkingLinks()
+    {
+        await ClassificationSeed.ProjectAsync(fixture);
+        var seed = new WorkTypeSeed(fixture);
+        var (unitType, workType) = await seed.ClassifierAsync();
+        var unit = await seed.RecordAsync(unitType.Id, "м");
+        var work = await seed.RecordAsync(workType.Id, "Монтаж", WorkTypeSeed.WorkTypeData("01", "Монтаж", unit));
+        var nomenclature = ClassificationGroupRows.Create(ClassificationTrees.Nomenclature, "Кабели", null);
+        var workGroup = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Монтаж", null);
+        var custom = ClassificationGroupRows.Create("equipment", "Оборудование", null);
+        var customChild = ClassificationGroupRows.Create("equipment", "Приборы", custom.Id);
+        var construction = Construction.Create("Стройка", Guid.NewGuid());
+        var item = WorkPlanItem.Create(work.Id, construction.Id, null, unit.Id);
+        Guid positionId;
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var position = await OnecNomenclatureApiTests.SeedMatchCardAsync(db, "Кабель");
+            positionId = position.Id;
+            var enumeration = await db.EnumTypes.SingleAsync(row => row.Id == ClassificationTrees.EnumId);
+            enumeration.Update(enumeration.Name, enumeration.Code, enumeration.Description,
+                ClassificationTrees.OptionsJson([.. ClassificationTrees.SystemOptions, new("equipment", "Техника")]));
+
+            db.DomainObjects.AddRange(nomenclature, workGroup, custom, customChild);
+            db.NomenclatureGroupSets.Add(NomenclatureGroupSet.Create(position.Id));
+            db.NomenclatureGroupMemberships.Add(NomenclatureGroupMembership.Create(position.Id, nomenclature.Id));
+            db.WorkTypeGroupSets.Add(WorkTypeGroupSet.Create(work.Id));
+            db.WorkTypeGroupMemberships.Add(WorkTypeGroupMembership.Create(work.Id, workGroup.Id));
+            db.Constructions.Add(construction);
+            db.WorkPlanItems.Add(item);
+            var source = Guid.NewGuid();
+            var generation = Guid.NewGuid();
+            var node = Guid.NewGuid();
+            db.OnecSources.Add(new OnecSource { Id = source, Profile = "unf", CurrentGenerationId = generation });
+            db.OnecGenerations.Add(new OnecGeneration { Id = generation, SourceId = source, PublishedAt = DateTimeOffset.UtcNow });
+            db.OnecNodes.Add(new OnecNode { GenerationId = generation, RefKey = node });
+            db.OnecMatches.Add(new OnecMatch
+            {
+                SourceId = source, RefKey = node, LocalPositionId = position.Id, Revision = Guid.NewGuid(),
+                ChangedBy = Guid.NewGuid(), ChangedAt = DateTimeOffset.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var full = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
+        await fixture.ResetDatabaseAsync();
+        var report = await ImportManifestZipAsync(full);
+        Assert.True(report.Success, string.Join("\n", report.Warnings));
+        using var target = fixture.Services.CreateScope();
+        var restored = target.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal("Кабель", (await restored.DomainObjects.FindAsync(positionId))!.DisplayName);
+        Assert.Equal("Монтаж", (await restored.DomainObjects.FindAsync(work.Id))!.DisplayName);
+        Assert.Equal(positionId, await restored.OnecMatches.Select(match => match.LocalPositionId).SingleAsync());
+        Assert.Equal(work.Id, (await restored.WorkPlanItems.FindAsync(item.Id))!.WorkTypeId);
+        Assert.Equal(nomenclature.Id, (await restored.NomenclatureGroupMemberships.SingleAsync()).GroupId);
+        Assert.Equal(workGroup.Id, (await restored.WorkTypeGroupMemberships.SingleAsync()).GroupId);
+        var rows = await ClassificationGroupRows.ActiveAsync(restored, "equipment", default);
+        Assert.Equal(["Оборудование", "Приборы"], ClassificationGroupRows.Path(rows[customChild.Id], rows));
+
+        var oldGroup = Guid.NewGuid();
+        var legacy = full with
+        {
+            DocumentTypes = [.. full.DocumentTypes.Where(type => type.Id != ClassificationTrees.GroupTypeId)],
+            EnumTypes = [.. full.EnumTypes!.Where(type => type.Id != ClassificationTrees.EnumId)],
+            CommonDataEntries = [.. full.CommonDataEntries.Where(entry => entry.CompositeTypeId != ClassificationTrees.GroupTypeId)],
+            NomenclatureGroups = new([new(oldGroup, "Прежняя группа", null, false)], [new(positionId)], [new(positionId, oldGroup)]),
+            WorkTypeGroups = new([], [], []),
+        };
+        var legacyReport = await ImportManifestZipAsync(legacy);
+        Assert.True(legacyReport.Success, string.Join("\n", legacyReport.Warnings));
+        Assert.Contains(legacyReport.Warnings, warning => warning.Contains("пропущены группы и назначения прежнего формата"));
+        Assert.Equal(nomenclature.Id, (await restored.NomenclatureGroupMemberships.AsNoTracking().SingleAsync()).GroupId);
+        Assert.Equal(2, await restored.InTree("equipment").CountAsync());
+
+        var idCollision = full with { CommonDataEntries = [.. full.CommonDataEntries.Select(entry => entry.Id == custom.Id
+            ? entry with { Id = positionId } : entry)] };
+        Assert.False((await ImportManifestZipAsync(idCollision)).Success);
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead, "core.nomenclature.edit");
+        var address = $"/api/nomenclature/{positionId}/groups";
+        var assignment = await editor.GetFromJsonAsync<JsonElement>(address);
+        using var wrongTree = new HttpRequestMessage(HttpMethod.Put, address)
+        {
+            Content = JsonContent.Create(new { groupIds = new[] { workGroup.Id, custom.Id } }),
+        };
+        wrongTree.Headers.TryAddWithoutValidation("If-Match", assignment.GetProperty("version").GetString());
+        using var refused = await editor.SendAsync(wrongTree);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, refused.StatusCode);
+
+        await restored.NomenclatureGroupMemberships.ExecuteDeleteAsync();
+        var archiving = full with
+        {
+            CommonDataEntries = [.. full.CommonDataEntries.Select(entry => entry.Id == nomenclature.Id
+                ? entry with { ArchivedAt = DateTimeOffset.UtcNow } : entry)],
+            NomenclatureGroups = full.NomenclatureGroups! with { Memberships = [] },
+        };
+        using var assign = new HttpRequestMessage(HttpMethod.Put, address)
+        {
+            Content = JsonContent.Create(new { groupIds = new[] { nomenclature.Id } }),
+        };
+        assign.Headers.TryAddWithoutValidation("If-Match", assignment.GetProperty("version").GetString());
+        var import = ImportManifestZipAsync(archiving);
+        var write = editor.SendAsync(assign);
+        await Task.WhenAll(import, write);
+        using var assignmentResponse = await write;
+        Assert.NotEqual((await import).Success, assignmentResponse.IsSuccessStatusCode);
+        var group = await restored.DomainObjects.AsNoTracking().SingleAsync(row => row.Id == nomenclature.Id);
+        Assert.NotEqual(group.IsArchived, await restored.NomenclatureGroupMemberships.AnyAsync());
+    }
+}

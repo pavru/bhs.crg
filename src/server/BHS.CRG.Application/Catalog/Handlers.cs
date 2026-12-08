@@ -126,11 +126,14 @@ public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentTy
     IRequestHandler<SetEnumTypeGroupCommand, EnumType>,
     IRequestHandler<DeleteEnumTypeCommand>
 {
+    private const string Reserved = "Перечисление «Дерево групп» принадлежит ядру. Пользовательские значения изменяются отдельно.";
+
     public ValueTask<IReadOnlyList<EnumType>> Handle(ListEnumTypesQuery _, CancellationToken ct)
         => new ValueTask<IReadOnlyList<EnumType>>(repo.GetAllAsync(ct));
 
     public async ValueTask<EnumType> Handle(CreateEnumTypeCommand cmd, CancellationToken ct)
     {
+        if (ClassificationTrees.IsReservedEnumCode(cmd.Code)) throw new InvalidRequestException(Reserved);
         await EnsureCodeUniqueAsync(cmd.Code, excludeId: null, ct);
         var et = EnumType.Create(cmd.Name, cmd.Code.Trim(), cmd.Description, cmd.Values);
         await repo.AddAsync(et, ct);
@@ -142,6 +145,8 @@ public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentTy
     {
         var et = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"EnumType {cmd.Id} not found");
+        if (ClassificationTrees.IsReservedEnum(et) || ClassificationTrees.IsReservedEnumCode(cmd.Code))
+            throw new InvalidRequestException(Reserved);
         await EnsureCodeUniqueAsync(cmd.Code, excludeId: cmd.Id, ct);
         et.Update(cmd.Name, cmd.Code.Trim(), cmd.Description, cmd.Values);
         repo.Update(et);
@@ -162,6 +167,7 @@ public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentTy
     {
         var et = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"EnumType {cmd.Id} not found");
+        if (ClassificationTrees.IsReservedEnum(et)) throw new InvalidRequestException(Reserved);
         et.SetGroup(cmd.Group);
         repo.Update(et);
         await repo.SaveChangesAsync(ct);
@@ -175,6 +181,7 @@ public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentTy
     {
         var et = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"EnumType {cmd.Id} not found");
+        if (ClassificationTrees.IsReservedEnum(et)) throw new ConflictException(Reserved);
         var allDocTypes = await docTypeRepo.GetAllAsync(ct);
         var usedIn = allDocTypes.Where(t => DocumentTypeSchemaReader.ReferencesEnumType(t.Schema, cmd.Id)).ToList();
         if (usedIn.Count > 0)

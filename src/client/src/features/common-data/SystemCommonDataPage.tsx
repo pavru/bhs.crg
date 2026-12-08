@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router';
 import { useCan } from '@/shared/api/access';
+import { CLASSIFICATION_TREES_PATH } from '@/shared/api/classificationTrees';
 import { Button } from '@/shared/ui/Button';
 import { useListDocumentTypes } from '@/shared/api/documentTypes';
 import { CatalogResource } from '../document-sets/catalog/CatalogResource';
@@ -16,8 +17,11 @@ export function SystemCommonDataPage() {
   return (
     <div className="px-6 py-4">
       <PageHeader title="Системный каталог" subtitle="Общие данные, доступные во всех проектах (приоритет 5)"
-        className="mb-4" actions={can.permission('core.onec-nomenclature.read') &&
-          <Button variant="tonal" onClick={() => void navigate('/common-data/onec-nomenclature')}>Сопоставление с 1С</Button>} />
+        className="mb-4" actions={<>
+          <Button variant="outlined" onClick={() => void navigate(CLASSIFICATION_TREES_PATH)}>Деревья групп</Button>
+          {can.permission('core.onec-nomenclature.read') &&
+            <Button variant="tonal" onClick={() => void navigate('/common-data/onec-nomenclature')}>Сопоставление с 1С</Button>}
+        </>} />
       <CatalogResource scope="System" scopeId={null} allDocTypes={allDocTypes} />
     </div>
   );

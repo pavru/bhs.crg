@@ -12,6 +12,7 @@ public static class EnumTypeEndpoints
     {
         var g = app.MapGroup("/api/enum-types").RequireAuthorization(AppPolicies.Permission(CorePermissions.TypesRead));
         var admin = app.MapGroup("/api/enum-types").RequireAuthorization(AppPolicies.Permission(CorePermissions.TypesEdit));
+        admin.MapClassificationTreeOptions();
 
         g.MapGet("/", async (IMediator m) =>
             Results.Ok(await m.Send(new ListEnumTypesQuery())));

@@ -63,4 +63,7 @@ public static class AdvisoryLockKeys
 
     /// <summary>Структура локального дерева номенклатуры и наборы назначений проверяются и меняются под этим замком.</summary>
     public const long NomenclatureGroups = 38_315_2026;
+
+    /// <summary>Значения перечисления и узлы пользовательских деревьев меняются под одним замком.</summary>
+    public const long CustomClassificationTrees = 38_316_2026;
 }

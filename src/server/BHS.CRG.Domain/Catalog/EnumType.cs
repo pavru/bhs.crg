@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BHS.CRG.Domain.Common;
 
 namespace BHS.CRG.Domain.Catalog;
@@ -23,6 +24,13 @@ public class EnumType : Entity
 
     /// <summary>Произвольная группа для отображения на странице типов (null — без группы).</summary>
     public string? Group { get; private set; }
+
+    [JsonIgnore]
+    public uint RowVersion { get; private set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Version => Id == ClassificationTrees.EnumId
+        ? RowVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
 
     private EnumType() { }
 

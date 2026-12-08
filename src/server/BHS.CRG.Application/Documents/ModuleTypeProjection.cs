@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
 using Mediator;
@@ -33,7 +34,7 @@ namespace BHS.CRG.Application.Documents;
 public sealed record ModuleFieldSpec(
     string Key, string Title, string Type,
     IReadOnlyList<string>? Tags = null, bool Required = false, bool Locked = true,
-    string? Target = null, string? TargetRole = null)
+    string? Target = null, string? TargetRole = null, Guid? EnumTargetId = null, bool ReferenceOnly = false)
 {
     public IReadOnlyList<string> Tags { get; init; } = Tags ?? [];
 }
@@ -81,7 +82,7 @@ public sealed record ModuleTypeSpec(
     string Module, string Code, string Name, SchemaEditLevel Level,
     IReadOnlyList<ModuleFieldSpec> Fields, string? Group = null, DocumentTypeKind Kind = DocumentTypeKind.Document,
     string? Parent = null, bool SkipWhenBlocked = false,
-    TypeStorage Storage = TypeStorage.SharedObject);
+    TypeStorage Storage = TypeStorage.SharedObject, Guid? CanonicalId = null, IReadOnlyList<string>? TypeTags = null);
 
 /// <summary>
 /// Проекция объявленного модулем типа в схему (ТЗ CORE-20.1, CORE-20.2, issue #958).
@@ -153,6 +154,10 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
             throw ForeignCodeRefusal(foreign, spec);
         }
 
+        if (spec.CanonicalId is { } id && (type is not null && type.Id != id
+            || all.Any(existing => existing.Id == id && existing != type)))
+            throw new ConflictException($"Код или идентификатор системного типа «{spec.Code}» занят чужим определением.");
+
         var parentId = ResolveParent(spec, all, typeExists: type is not null);
         // Родителя нет, наследника тоже — заводить нечего (см. SkipWhenBlocked).
         if (parentId is null && spec.Parent is { Length: > 0 } && type is null) return null;
@@ -169,9 +174,13 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
                 throw NameTakenRefusal(spec, taken);
             }
 
-            type = DocumentType.Create(spec.Name, spec.Code, spec.Kind, parentId,
-                JsonDocument.Parse(Schema(spec, existing: null, targets).ToJsonString()),
-                spec.Module, TypeVisibility.Shared, storage: spec.Storage, editLevel: spec.Level);
+            var schema = JsonDocument.Parse(Schema(spec, existing: null, targets).ToJsonString());
+            type = spec.CanonicalId is { } canonicalId
+                ? DocumentType.Restore(canonicalId, spec.Name, spec.Code, spec.Kind, parentId, schema,
+                    JsonDocument.Parse("[]"), false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
+                    module: spec.Module, storage: spec.Storage, editLevel: spec.Level)
+                : DocumentType.Create(spec.Name, spec.Code, spec.Kind, parentId, schema,
+                    spec.Module, TypeVisibility.Shared, storage: spec.Storage, editLevel: spec.Level);
             type.SetGroup(spec.Group);
             EnsureCardinalityHolds(type, all, spec);
             await repo.AddAsync(type, ct);
@@ -304,8 +313,16 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         foreach (var c in customer) fields.Add(c);
 
         root["fields"] = fields;
+        if (spec.TypeTags is { } tags) root["tags"] = new JsonArray([.. tags.Select(tag => (JsonNode?)tag)]);
         return root;
     }
+
+    public static JsonDocument ClassificationSchema() => JsonDocument.Parse(Schema(
+        CoreRecordTypes.ClassificationGroup, null, new Dictionary<string, Guid>
+        {
+            [ClassificationTrees.TreeKey] = ClassificationTrees.EnumId,
+            [ClassificationTrees.ParentKey] = ClassificationTrees.GroupTypeId,
+        }).ToJsonString());
 
     /// <summary>
     /// Поле модуля = то, что лежит, ПОВЕРХ которого положено объявленное.
@@ -334,6 +351,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
 
         node[SchemaFieldOrigin.Property] = SchemaFieldOrigin.Module;
         node[SchemaFieldLock.Property] = f.Locked;
+        if (f.ReferenceOnly) node["referenceOnly"] = true;
         node["title"] = MergedTitle(f, node);
         node[SchemaFieldModuleTitle.Property] = f.Title;
 
@@ -461,6 +479,16 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
 
         foreach (var f in spec.Fields)
         {
+            if (f.EnumTargetId is { } enumId)
+            {
+                resolved[f.Key] = enumId;
+                continue;
+            }
+            if (spec.CanonicalId is { } ownId && f.ReferenceOnly && f.Target == spec.Code)
+            {
+                resolved[f.Key] = ownId;
+                continue;
+            }
             if (f.Target is not { Length: > 0 } && f.TargetRole is not { Length: > 0 }) continue;
 
             var target = TargetOf(f, all);
@@ -578,6 +606,12 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         foreach (var f in spec.Fields)
         {
             var targeted = f.Target is { Length: > 0 } || f.TargetRole is { Length: > 0 };
+            if (f.EnumTargetId is not null)
+            {
+                if (f.Type != "enum" || targeted)
+                    throw new ConflictException($"Поле «{f.Key}» должно ссылаться только на перечисление.");
+                continue;
+            }
 
             if (f.Target is { Length: > 0 } && f.TargetRole is { Length: > 0 })
                 throw new ConflictException(
