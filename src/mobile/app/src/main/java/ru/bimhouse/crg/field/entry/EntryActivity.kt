@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.channels.awaitClose
@@ -95,11 +96,13 @@ class EntryActivity : ComponentActivity() {
                     current?.let { notifications.cancelInstalledUpdate(it.compatibilityIdentity(), installedFieldVersion()) }
                     model.applyBinding(ready)
                 }
-                LaunchedEffect(notificationToken, ready?.compatibilityIdentity(), owner, model.notificationNavigationBusy, model.loading) {
+                val splitReports = LocalConfiguration.current.usesSplitFieldReports()
+                val navigationBusy = model.notificationNavigationBusy(splitReports)
+                LaunchedEffect(notificationToken, ready?.compatibilityIdentity(), owner, navigationBusy, model.loading, splitReports) {
                     val token = notificationToken ?: return@LaunchedEffect
-                    if (model.loading || model.notificationNavigationBusy || ready == null || owner != ready.reportOwner)
+                    if (model.loading || navigationBusy || ready == null || owner != ready.reportOwner)
                         return@LaunchedEffect
-                    val navigation = model.openNotification(ready, token)
+                    val navigation = model.openNotification(ready, token, splitReports)
                     if (navigation == FieldNoticeNavigation.DEFERRED) return@LaunchedEffect
                     notificationToken = null
                     if (navigation == FieldNoticeNavigation.CHECK_UPDATE) retry()

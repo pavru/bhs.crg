@@ -264,9 +264,9 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         night(Instant.now())?.let { open(it.report.id) }
     }
 
-    suspend fun openNotification(binding: FieldBinding, token: String): FieldNoticeNavigation = writes.withLock {
+    suspend fun openNotification(binding: FieldBinding, token: String, splitReports: Boolean): FieldNoticeNavigation = writes.withLock {
         val opened = store ?: return@withLock FieldNoticeNavigation.HANDLED
-        navigateFieldNotification(opened, binding, token)
+        navigateFieldNotification(opened, binding, token, splitReports)
     }
 
     fun navigate(destination: EntryPage) {
