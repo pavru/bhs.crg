@@ -78,12 +78,14 @@ internal class FieldClient(
 
     fun apkMetadata(origin: FieldOrigin): ByteArray? {
         val reply = request(origin.endpoint("/m/android-release.json"), limit = JSON_LIMIT)
+        if (reply.status == 429 || reply.status >= 500) throw failure(reply)
         return reply.body.takeIf { reply.status == 200 && mimeType(reply.contentType) == "application/json" }
     }
 
     fun apkAvailable(origin: FieldOrigin, path: String): Boolean {
         require(apkPath.matches(path))
         val reply = request(origin.endpoint(path), limit = 0, method = "HEAD")
+        if (reply.status == 429 || reply.status >= 500) throw failure(reply)
         return reply.status == 200 && isApk(reply.contentType)
     }
 

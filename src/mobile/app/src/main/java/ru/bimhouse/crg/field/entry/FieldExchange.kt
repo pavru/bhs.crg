@@ -124,7 +124,14 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
             val delivery = FieldDeliveryStore(db)
             val versionCode = applicationContext.installedFieldVersion()
             val server = FieldExchangeServer(connection, binding, versionCode)
-            val reader = FieldReferenceSync(FieldSyncStore(db), server::get)
+            val notifications = FieldNotifications(applicationContext)
+            val notices = FieldNoticeStore(db, binding.compatibilityIdentity())
+            if (!notices.activate(server::isActive)) return@withContext Result.success()
+            notifications.cancelInstalledUpdate(notices.binding, versionCode)
+            notices.change { state ->
+                if (state.updateVersion?.let { it <= versionCode } == true) state.update(null) else state
+            }
+            val reader = FieldReferenceSync(FieldSyncStore(db, notices, server::isActive), server::get)
             val now = Instant.now()
             val network = applicationContext.getSystemService(ConnectivityManager::class.java)
             if (network.activeNetwork == null) {
@@ -132,11 +139,13 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 return@withContext Result.retry()
             }
             try {
-                server.verifyInstance()
+                val info = server.verifyInstance()
                 val assignments = FieldAssignmentStore(db)
                 assignments.capability(server.dailyAssignmentEntry)
-                assignments.receive(binding.credentials.deviceId, server::get)
-                try {
+                if (assignments.receiveTodayAndSelection(binding.credentials.deviceId, server::get, notices, server::isActive))
+                    notices.publish(notifications, setOf(FieldNoticeKind.ASSIGNMENTS), server::isActive)
+                else notices.publish(notifications, emptySet(), server::isActive)
+                val readReports = try {
                     try {
                         FieldOutbox(delivery, server::get, server.dailyAssignmentEntry, server::sendReport).deliver()
                     } catch (_: FieldIncompatible) {
@@ -144,10 +153,14 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                     } catch (error: FieldHttpFailure) {
                         if (error.status != 409 || error.reason != "client-outdated") throw error
                     }
-                    reader.receiveReports(binding.credentials.deviceId)
+                    reader.receiveReports(binding.credentials.deviceId, server::isActive)
                 } finally {
                     if (db.photoDao().hasPending())
                         FieldExchangeSchedule(applicationContext, binding.usesOfficeNetwork).requestPhotos(owner)
+                }
+                if (readReports) {
+                    notices.publish(notifications, setOf(FieldNoticeKind.RETURN), server::isActive)
+                    checkFieldUpdate(applicationContext, binding, info, notices, notifications, server::isActive)
                 }
                 val limits = try {
                     server.get("$FIELD_REPORTS/photo-limits")
@@ -169,6 +182,16 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 reader.completeDirectory()
                 if (server.needsRecoveryRetry) Result.retry() else Result.success()
             } catch (error: IOException) {
+                if (error is FieldIncompatible) {
+                    notices.change { it.update(null) }
+                    notices.publish(notifications, emptySet(), server::isActive)
+                }
+                if (error is FieldHttpFailure && error.status in setOf(401, 403, 501)) {
+                    notifications.cancel(notices.binding)
+                    notices.change { it.copy(returns = it.returns.mapValues { (_, entry) ->
+                        entry.copy(notice = null, pending = false)
+                    }, assignmentNotice = null, assignmentPending = false, activeAssignments = emptySet()).update(null) }
+                }
                 if (error is FieldHttpFailure && error.status == 429) return@withContext Result.retry()
                 val reason = when {
                     error is FieldIncompatible -> "no-common-protocol"
@@ -206,7 +229,7 @@ internal class FieldExchangeServer(
     var dailyAssignmentEntry = false
         private set
 
-    suspend fun verifyInstance() {
+    suspend fun verifyInstance(): FieldInfo {
         val info = compatibility.check {
             val checked = fieldSyncJson.decodeFromString<FieldInfo>(client.info(origin).decodeToString())
             if (!checked.instanceId.equals(binding.credentials.instanceId, ignoreCase = true)) {
@@ -221,6 +244,7 @@ internal class FieldExchangeServer(
         officeNetworkOnly = info.officeNetworkOnly
         dailyAssignmentEntry = info.dailyAssignmentEntry
         connection.recordOfficeNetwork(binding, officeNetworkOnly)
+        return info
     }
 
     suspend fun get(path: String): ByteArray = exchange(path, "GET", null)
@@ -251,6 +275,8 @@ internal class FieldExchangeServer(
             request()
         }
     }
+
+    suspend fun isActive(): Boolean = connection.load()?.compatibilityIdentity() == identity
 
     private suspend fun requireActive(): FieldBinding = connection.load()?.takeIf {
         it.compatibilityIdentity() == identity

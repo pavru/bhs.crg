@@ -276,6 +276,11 @@ public class FieldContractWorkOffTests(PlanOnlyHost host)
             Assert.False(actual.TryGetProperty("androidReleaseVersionCode", out _));
         }
 
+        using var fieldReports = await client.GetAsync(FieldReportClient.Path);
+        var fieldRefusal = await FirstFieldClient.ReadAsync(fieldReports, FirstFieldClient.WorkDisabled);
+        Assert.False(fieldRefusal.TryGetProperty("supportsReturnEventSeq", out _));
+        Assert.False(fieldRefusal.TryGetProperty("items", out _));
+
         foreach (var path in new[] { "/api/work/assignments", $"/api/work/devices/employees/{Guid.NewGuid():D}/desk" })
         {
             using var office = await client.GetAsync(path);

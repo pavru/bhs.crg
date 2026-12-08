@@ -1,6 +1,9 @@
 package ru.bimhouse.crg.field.entry
 
 import android.content.Context
+import android.os.SystemClock
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
@@ -76,9 +79,13 @@ internal class FieldApkUpdate(private val context: Context) {
     val installed = context.installedFieldVersion()
     val directory: File get() = File(context.cacheDir, "field-updates")
 
-    suspend fun inspect(target: FieldApkTarget): FieldApkCheck {
+    suspend fun inspect(
+        target: FieldApkTarget,
+        verifiedInfo: FieldInfo? = null,
+        fresh: Boolean = false,
+    ): FieldApkCheck {
         checkContext(target)
-        val info = fieldSyncJson.decodeFromString<FieldInfo>(target.client.info(target.origin).decodeToString())
+        val info = verifiedInfo ?: fieldSyncJson.decodeFromString<FieldInfo>(target.client.info(target.origin).decodeToString())
         if (!info.instanceId.equals(target.instance, ignoreCase = true) || target.instance == null) {
             throw FieldTransportRejected("Сервер не подтвердил идентификатор экземпляра.")
         }
@@ -86,15 +93,12 @@ internal class FieldApkUpdate(private val context: Context) {
         val apk = if (info.androidReleaseVersionCode != null && info.androidReleaseVersionCode > installed) {
             // Сбой раздачи не меняет известную совместимость API.
             try {
-                val metadata = target.client.apkMetadata(target.origin)
-                    ?.let { fieldSyncJson.decodeFromString<FieldApk>(it.decodeToString()) }
+                val queued = queuedProtocols(target.binding)
                 val signer = packages.getPackageInfo(context.packageName, signingFlag()).signer()
-                metadata?.takeIf {
-                    signer != null && it.fits(info, installed, context.packageName, signer,
-                        Build.VERSION.SDK_INT, queuedProtocols(target.binding)) &&
-                        target.client.apkAvailable(target.origin, it.apkPath)
-                }
-            } catch (_: IOException) {
+                if (signer == null) null else candidate(target, info, queued, signer, fresh)
+            } catch (error: IOException) {
+                // In the worker an uncertain probe must not invalidate an already posted release.
+                if (verifiedInfo != null) throw error
                 null
             } catch (_: IllegalArgumentException) {
                 null
@@ -104,8 +108,46 @@ internal class FieldApkUpdate(private val context: Context) {
         return FieldApkCheck(info, apk)
     }
 
+    private suspend fun candidate(
+        target: FieldApkTarget,
+        info: FieldInfo,
+        queued: Set<Int>,
+        signer: String,
+        fresh: Boolean,
+    ): FieldApk? {
+        val key = ApkInspection(target.key, info, queued, installed, signer)
+        val slot = synchronized(inspections) {
+            inspections.getOrPut(key, ::ApkInspectionSlot).also {
+                if (inspections.size > 16) inspections.remove(inspections.keys.first())
+            }
+        }
+        return slot.lock.withLock {
+            val now = SystemClock.elapsedRealtime()
+            slot.latest?.takeIf { !fresh && now - it.checkedAt < 2_000 }?.let { return@withLock it.apk }
+            val metadata = target.client.apkMetadata(target.origin)
+                ?.let { fieldSyncJson.decodeFromString<FieldApk>(it.decodeToString()) }
+            val apk = metadata?.takeIf {
+                it.fits(info, installed, context.packageName, signer, Build.VERSION.SDK_INT, queued) &&
+                    target.client.apkAvailable(target.origin, it.apkPath)
+            }
+            slot.latest = ApkInspectionResult(SystemClock.elapsedRealtime(), apk)
+            apk
+        }
+    }
+
+    private data class ApkInspection(val target: Any, val info: FieldInfo, val queued: Set<Int>, val installed: Int, val signer: String)
+    private data class ApkInspectionResult(val checkedAt: Long, val apk: FieldApk?)
+    private class ApkInspectionSlot {
+        val lock = Mutex()
+        var latest: ApkInspectionResult? = null
+    }
+
+    private companion object {
+        val inspections = LinkedHashMap<ApkInspection, ApkInspectionSlot>(16, 0.75f, true)
+    }
+
     suspend fun download(target: FieldApkTarget, apk: FieldApk): File {
-        if (inspect(target).apk != apk) throw IOException("Подходящий APK изменился. Проверьте обновление снова.")
+        if (inspect(target, fresh = true).apk != apk) throw IOException("Подходящий APK изменился. Проверьте обновление снова.")
         check(directory.isDirectory || directory.mkdirs())
         val file = File.createTempFile("update-", ".apk", directory)
         try {
@@ -119,7 +161,7 @@ internal class FieldApkUpdate(private val context: Context) {
     }
 
     suspend fun verifyForInstaller(target: FieldApkTarget, apk: FieldApk, file: File) {
-        if (inspect(target).apk != apk) throw IOException("APK больше не подтверждён для этого экземпляра.")
+        if (inspect(target, fresh = true).apk != apk) throw IOException("APK больше не подтверждён для этого экземпляра.")
         validateFile(apk, file)
         checkContext(target)
     }

@@ -24,20 +24,6 @@ import java.time.ZoneId
 import java.util.UUID
 
 internal enum class EntryPage { REPORTS, ASSIGNMENTS, CONNECTION, PROFILE }
-internal enum class WorkStep { PICK, DETAILS, EXTRAS }
-internal enum class WorkSource { RECENT, SITE, ALL }
-
-internal data class LineEditor(
-    val line: WorkLine,
-    val existing: Boolean = false,
-    val step: WorkStep = WorkStep.PICK,
-    val query: String = "",
-    val source: WorkSource = WorkSource.RECENT,
-    val errors: List<String> = emptyList(),
-    val assignmentOrigin: WorkLine? = null,
-    val assignmentDraft: Boolean = false,
-)
-
 internal class EntryModel(application: Application) : AndroidViewModel(application) {
     var session by mutableStateOf<FieldSession?>(null)
         private set
@@ -268,8 +254,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
                     session = updatedProfile
                     currentStore.reconcileReports(updatedProfile)
                     exchange = currentStore.exchangeState()
-                    deliveries = currentStore.deliveryStates().associateBy { it.reportId }
-                    refresh(currentStore)
+                    refreshDeliveryState(currentStore)
                 }
             }
         }
@@ -277,6 +262,11 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
 
     fun openNight() {
         night(Instant.now())?.let { open(it.report.id) }
+    }
+
+    suspend fun openNotification(binding: FieldBinding, token: String, splitReports: Boolean): FieldNoticeNavigation = writes.withLock {
+        val opened = store ?: return@withLock FieldNoticeNavigation.HANDLED
+        navigateFieldNotification(opened, binding, token, splitReports)
     }
 
     fun navigate(destination: EntryPage) {
@@ -521,6 +511,11 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val old = current.input()
         val next = transform(old)
         return if (old == next) current else editWithPhotos(uuid, record.revision, next, action(), addedPhoto, removedPhoto)
+    }
+
+    internal suspend fun refreshDeliveryState(currentStore: OfflineReportStore) {
+        deliveries = currentStore.deliveryStates().associateBy { it.reportId }
+        refresh(currentStore)
     }
 
     internal suspend fun refresh(currentStore: OfflineReportStore) {

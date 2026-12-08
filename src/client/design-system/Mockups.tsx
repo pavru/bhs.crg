@@ -6,8 +6,8 @@ import { Icon } from '@/shared/ui/Icon';
 import { OpenInNew } from '@/shared/ui/icons';
 import { useTheme } from '@/shared/ui/themeContext';
 import manifest from './mockups/manifest.json';
-import { mockupUrl, type RestoredMockup } from './mockup-model';
-import { liveMockups, type LiveMockup } from './live-mockups';
+import { mockupUrl, type LiveMockup, type RestoredMockup } from './mockup-model';
+import { liveMockups } from './live-mockups';
 import './mockups.css';
 
 const projects: (RestoredMockup | LiveMockup)[] = [...liveMockups, ...manifest.projects];

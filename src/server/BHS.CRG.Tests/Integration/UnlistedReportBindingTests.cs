@@ -251,6 +251,7 @@ public sealed class UnlistedReportBindingTests(AssignmentHost host)
             HttpStatusCode.OK);
         var target = await SendAsync(client.GetAsync(targetId), HttpStatusCode.OK);
         Assert.Equal(returnComment, target.GetProperty("lastReturn").GetProperty("comment").GetString());
+        Assert.True(target.GetProperty("lastReturn").GetProperty("eventSeq").GetInt64() > 0);
         var sourceMap = await SendAsync(client.GetAsync(sourceId), HttpStatusCode.OK);
         Assert.False(sourceMap.TryGetProperty("lastReturn", out _));
         Assert.Equal(Version(target), Version(sourceMap.GetProperty("binding")));
