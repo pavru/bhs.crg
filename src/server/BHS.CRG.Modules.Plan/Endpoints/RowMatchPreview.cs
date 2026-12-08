@@ -72,7 +72,8 @@ internal sealed record RowMatchPreview(string Version, string PreviewFingerprint
     }
 }
 
-internal sealed class AssignmentInputException(Guid workTypeId, string message, bool catalogChanged = false) : InvalidRequestException(message)
+internal sealed class AssignmentInputException(Guid workTypeId, string message, bool catalogChanged = false,
+    Exception? inner = null) : InvalidRequestException(message, inner)
 {
     internal Guid WorkTypeId { get; } = workTypeId;
     internal bool CatalogChanged { get; } = catalogChanged;

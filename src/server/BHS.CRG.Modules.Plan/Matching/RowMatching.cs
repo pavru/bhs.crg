@@ -173,7 +173,11 @@ public sealed class RowMatching(
         foreach (var choice in resolved)
         {
             try { choice.Quantity(row.SourceVolume); }
-            catch (InvalidRequestException error) { throw new AssignmentInputException(choice.WorkType.Id, error.Message); }
+            catch (InvalidRequestException error)
+            {
+                throw new AssignmentInputException(choice.WorkType.Id,
+                    Refusals.TextOr(error, "Не удалось рассчитать объём назначения."), inner: error);
+            }
         }
         return (resolved, changed);
     }
@@ -374,7 +378,8 @@ public sealed class RowMatching(
             }
             catch (InvalidRequestException error) when (error is not AssignmentInputException)
             {
-                throw new AssignmentInputException(choice.WorkTypeId, error.Message);
+                throw new AssignmentInputException(choice.WorkTypeId,
+                    Refusals.TextOr(error, "Проверьте параметры расчёта назначения."), inner: error);
             }
         })];
     }
