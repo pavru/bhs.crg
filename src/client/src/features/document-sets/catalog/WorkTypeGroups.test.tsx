@@ -109,7 +109,7 @@ it('на уровне стройки показывает группы всех 
   ] as CommonDataEntry[];
   const inspect = vi.fn();
   mount(<WorkTypeGroupTable entries={entries} scope="Construction" scopeId="site" inspectedId="w1" onInspect={inspect}
-    forceArchiveOpen={false} resolvePool={[]} onOpenProxy={vi.fn()} canEdit={() => false} onDelete={vi.fn()}
+    forceArchiveOpen={false} resolvePool={[]} onOpenProxy={vi.fn()} canDelete={() => false} onDelete={vi.fn()}
     deleteDisabled={false} archiveAction={() => undefined} archiveDisabled={false} />);
   expect(screen.getByRole('columnheader', { name: 'Группы' })).toBeTruthy();
   const opened = (await screen.findByText('Наружные сети / Кабели · Внутренние сети / Кабели')).closest('tr');

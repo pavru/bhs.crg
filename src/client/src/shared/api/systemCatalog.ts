@@ -3,7 +3,13 @@ import { apiClient } from './client';
 import type { CommonDataEntry, DocumentType } from './types';
 
 export type CatalogType = Pick<DocumentType, 'id' | 'code' | 'name' | 'kind'>;
-export type SystemCatalogType = CatalogType & { managed: boolean; editEditor: string | null };
+export type SystemCatalogType = CatalogType & {
+  managed: boolean;
+  editEditor: string | null;
+  deleteEditor: string | null;
+  archiveEditor: string | null;
+  unarchiveEditor: string | null;
+};
 export type CatalogTree = { code: string; label: string; createEditor: string | null };
 export type CatalogGroup = {
   id: string;
@@ -18,6 +24,7 @@ export type CatalogGroup = {
 export interface SystemCatalog {
   entries: CommonDataEntry[];
   createTypeIds: string[];
+  workTypeTypeIds: string[];
   types: SystemCatalogType[];
   groups: CatalogGroup[];
   trees: CatalogTree[];

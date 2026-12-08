@@ -2,6 +2,7 @@
 // Ответы API синтетические: роли, ошибки и гонка воспроизводятся без записи на стенд.
 import assert from 'node:assert/strict';
 import { BASE, createChecks, focusLandsOn, launchBrowser, placedBox } from './harness.mjs';
+import { assertCatalogRefreshFailure } from './nomenclature-catalog-refresh.mjs';
 
 const catalog = '/common-data';
 const groupsUrl = '/api/nomenclature/groups';
@@ -60,6 +61,11 @@ async function fixture(browser, { width = 1440, readOnly = false, empty = false,
       ['outside', makeAssignment('outside', ['fast', 'low'], 'outside-family')],
     ]),
   };
+  const editor = readOnly ? null : 'default';
+  const catalogType = (id, name) => ({
+    id, code: id, name, kind: 'Composite', managed: false,
+    editEditor: editor, deleteEditor: editor, archiveEditor: editor, unarchiveEditor: editor,
+  });
   await page.addInitScript(value => localStorage.setItem('access_token', value), token);
   await page.route(url => url.origin === new URL(BASE).origin && url.pathname.startsWith('/api/'), async route => {
     const request = route.request();
@@ -111,10 +117,11 @@ async function fixture(browser, { width = 1440, readOnly = false, empty = false,
       case '/api/common-data/system-catalog': return respond({
         entries: state.cards,
         types: [
-          { id: 'type', code: 'type', name: 'Материалы', kind: 'Composite', managed: false, editEditor: readOnly ? null : 'default' },
-          { id: 'other', code: 'other', name: 'Дополнительные позиции', kind: 'Composite', managed: false, editEditor: readOnly ? null : 'default' },
+          catalogType('type', 'Материалы'),
+          catalogType('other', 'Дополнительные позиции'),
         ],
         createTypeIds: readOnly ? [] : ['type', 'other'],
+        workTypeTypeIds: [],
         groups: [],
         trees: [],
       });
@@ -332,6 +339,14 @@ async function checkBranchError(browser) {
   } finally { await context.close(); }
 }
 
+async function checkCatalogRefreshError(browser) {
+  const { context, page, state } = await fixture(browser);
+  try {
+    await directory(page);
+    await assertCatalogRefreshFailure(page, state, { cardName, parentName: north });
+  } finally { await context.close(); }
+}
+
 async function checkReader(browser) {
   const { context, page, state } = await fixture(browser, { readOnly: true, width: 390 });
   try {
@@ -497,6 +512,7 @@ try {
     ['Недоступная роль и возврат фокуса', checkUnavailable],
     ['Загрузка и отказ чтения дерева', checkLoadingAndErrors],
     ['Загрузка и повторное чтение состава ветки после отказа', checkBranchError],
+    ['Отказ повторного чтения скрывает устаревшие строки и действия', checkCatalogRefreshError],
     ['Поиск и фильтрация, переименование активной ветки', checkFilterAndRename],
     ['Просмотр без схем типов и без права записи', checkReader],
     ['Два назначения, отмена, конфликт версии и независимое снятие', checkAssignmentAndConflict],

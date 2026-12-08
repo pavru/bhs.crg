@@ -15,8 +15,7 @@ import { WorkPlanItemPurgeDialog } from './WorkPlanItemPurgeDialog';
 import { PickRow } from './PickRow';
 import { usePurgeBatchControls } from './usePurgeBatchControls';
 import {
-  useListCommonData, useDeleteCommonDataEntry, useCommonDataForScope, archiveOffered,
-  ownDoorCode, recordWritePermission, WORK_TYPE_CODE,
+  useListCommonData, useCommonDataForScope, archiveOffered, recordWritePermission, WORK_TYPE_CODE,
 } from '@/shared/api/commonData';
 import { useCan } from '@/shared/api/access';
 import { CLASSIFICATION_GROUP_TYPE_ID } from '@/shared/api/classificationTrees';
@@ -28,7 +27,7 @@ import { CatalogEntryForm } from './index';
 import { ObjectRow } from './ObjectsByTypeList';
 import { ArchivedRows } from '@/shared/ui/ArchivedRows';
 import { EditEntryForm } from './EditEntryForm';
-import { useRecordArchive } from './useRecordArchive';
+import { useCatalogRecordActions } from './useCatalogRecordActions';
 import { groupObjectsByType, entryMatchesQuery } from './objectsByType';
 import { ProfileDetail } from './ProfileDetail';
 import { ListItem } from '@/shared/ui/ListItem';
@@ -53,6 +52,7 @@ import { catalogEditor } from './catalogInstanceEditors';
 export { EditEntryForm } from './EditEntryForm';
 
 const NO_TYPE = '__no_type__';
+const WORK_TYPE_DIRECTORY = '__work-type__';
 const PROFILE = '__profile__';
 /** Тэг профиль-типа и ключ в шаблоне (data.уровень.<key>) по уровню (issue #258). System — нет профиля. */
 const PROFILE_TAG: Partial<Record<CatalogScope, string>> = {
@@ -140,7 +140,6 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
   // Пул для резолва прокси-цели: вся scope-цепочка (текущий уровень + предки) — кросс-scope прокси (#89).
   // Показ: цель уже стоящей ссылки обязана найтись и тогда, когда она в архиве.
   const { data: scopeChain = [] } = useCommonDataForScope({ scope, scopeId, purpose: 'display' });
-  const deleteMutation = useDeleteCommonDataEntry();
   const linked = linkedId ? entries.find(e => e.id === linkedId) ?? null : null;
   const groupLinked = linked?.compositeTypeId === CLASSIFICATION_GROUP_TYPE_ID ? linked : null;
   const shownEntry = editEntry ?? (groupLinked ? null : linked);
@@ -150,8 +149,6 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
   const documentTypes = allDocTypes.filter(dt => dt.kind === 'Document' && !dt.isAbstract);
   const visibleTypes: CatalogType[] = system?.types ?? [...compositeTypes, ...documentTypes];
   const isDocType = (id: string) => visibleTypes.some(dt => dt.id === id && dt.kind === 'Document');
-  // Архив (issue #1185): действие — тем, кто ведёт записи этого типа, и только записям ядра. Право — по
-  // типу записи: виды работ ведут правом на классификатор, а не правкой общих данных (WORK-59).
   const can = useCan();
   const mayAdd = system ? can.permission('core.types.read') && system.createTypeIds.length > 0
     : !isNomenclature || can.permission('core.catalog.edit');
@@ -159,16 +156,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
     && treeChoices.some(tree => !groupTree || groupTree === tree.code);
   const addControl = <GroupCatalogAdd ordinary={mayAdd && !groupDirectory} group={canCreateGroup}
     onAdd={() => setAddOpen(true)} onAddGroup={() => setGroupEditorEntry(null)} />;
-  const doorOf = (e: CommonDataEntry) => ownDoorCode(e.compositeTypeId, allDocTypes);
-  const canEdit = (e: CommonDataEntry) => system
-    ? catalogEditor(typesById.get(e.compositeTypeId)?.editEditor) === 'ordinary'
-      && typesById.get(e.compositeTypeId)?.editEditor === (doorOf(e) ?? 'default')
-      && allDocTypes.some(type => type.id === e.compositeTypeId)
-    : can.permission(recordWritePermission(doorOf(e)));
-  // Типы — ВСЕ, а не только выбираемые: у записи абстрактного или чужого типа владелец тот же вопрос.
-  const archive = useRecordArchive(allDocTypes);
-  const archiveAction = (e: CommonDataEntry) =>
-    canEdit(e) && archive.allowed(e) ? (target: CommonDataEntry) => void archive.act(target, !target.archived) : undefined;
+  const { doorOf, canEdit, canDelete, canArchive, archive, archiveAction, deletePending, removeEntry } =
+    useCatalogRecordActions(allDocTypes, system ? typesById : undefined);
 
   // Профиль уровня (issue #258): составной тип, помеченный тэгом profile-* для этого scope, — его
   // единственный объект здесь несёт «данные уровня», амбиентно попадающие в шаблон (data.уровень.<key>).
@@ -191,11 +180,14 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
   const selectedType = filterTypeId && filterTypeId !== NO_TYPE
     ? visibleTypes.find(t => t.id === filterTypeId) : undefined;
   const workTypeRoot = visibleTypes.find(t => t.code === WORK_TYPE_CODE) ?? compositeTypes.find(t => t.code === WORK_TYPE_CODE);
-  const liveWorkTypeCount = workTypeRoot ? normalEntries.filter(e => isLive(e) && (e.compositeTypeId === workTypeRoot.id || doorOf(e) === WORK_TYPE_CODE)).length : 0;
+  const workTypeIds = new Set(system?.workTypeTypeIds);
+  const inWorkTypeFamily = (e: { compositeTypeId: string }) =>
+    system ? workTypeIds.has(e.compositeTypeId) : doorOf(e) === WORK_TYPE_CODE;
+  const liveWorkTypeCount = normalEntries.filter(e => isLive(e) && inWorkTypeFamily(e)).length;
   const showEmptyWorkTypes = workTypeRoot && !rail.groups.some(g => g.type.id === workTypeRoot.id)
     && (scope === 'System' || liveWorkTypeCount > 0) && workTypeRoot.name.toLowerCase().includes(tq);
-  const workTypeDirectory = filterTypeId === '__work-type__'
-    || (!!workTypeRoot && (filterTypeId === workTypeRoot.id || ownDoorCode(selectedType?.id, allDocTypes) === WORK_TYPE_CODE));
+  const wholeWorkTypeFamily = filterTypeId === WORK_TYPE_DIRECTORY || filterTypeId === workTypeRoot?.id;
+  const workTypeDirectory = wholeWorkTypeFamily || (!!selectedType && inWorkTypeFamily({ compositeTypeId: selectedType.id }));
   const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
   const branchRows = useWorkTypeBranch(branch);
   const batch = usePurgeBatchControls({ scope, scopeId, type: groupDirectory ? undefined : selectedType });
@@ -205,8 +197,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
     !filterTypeId ? true
       : filterTypeId === NOMENCLATURE_DIRECTORY ? nomenclatureTypes.has(e.compositeTypeId)
       : filterTypeId === NO_TYPE ? !system && !visibleTypes.some(t => t.id === e.compositeTypeId)
-        : workTypeRoot?.id === filterTypeId && !batch.picked
-          ? e.compositeTypeId === filterTypeId || doorOf(e) === WORK_TYPE_CODE : e.compositeTypeId === filterTypeId;
+        : wholeWorkTypeFamily && !batch.picked ? inWorkTypeFamily(e) : e.compositeTypeId === filterTypeId;
   // Текстовый матч комплексный (issue #249): имя записи + имя типа + значения скалярных полей — см.
   // entryMatchesQuery. Раньше искали только по displayName (искали «орга» → тип «Организация» не находился).
   const matchText = (e: CommonDataEntry) =>
@@ -236,7 +227,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
   ) : (
     <ObjectRow key={entry.id} entry={entry} siblings={siblings} resolvePool={scopeChain}
       onEdit={setEditEntry} readOnly={!!system && !canEdit(entry)}
-      onDelete={canEdit(entry) ? setDeleteTarget : undefined} deleteDisabled={deleteMutation.isPending}
+      onDelete={canDelete(entry) ? setDeleteTarget : undefined} deleteDisabled={deletePending}
       onArchive={archiveAction(entry)} archiveDisabled={archive.pending}
       showPreview className={border ? 'border-t border-surface-container' : ''} />
   );
@@ -262,7 +253,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
     const secondary = purgeExit(e, target);
     if (target.archived)
       return { note: 'Запись уже в архиве: в списках выбора её нет. Больше ничего делать не нужно.', secondary };
-    if (!canEdit(target) || !archiveOffered(e)) return secondary ? { note: null, secondary } : null;
+    if (!canArchive(target) || !archiveOffered(e)) return secondary ? { note: null, secondary } : null;
     return {
       note: 'Запись можно отправить в архив: из списков выбора она пропадёт, а в уже сохранённых документах и счетах останется.',
       action: {
@@ -298,9 +289,11 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
   };
 
   return (
-    <div className={scope === 'System' ? 'flex flex-col items-stretch gap-5 md:flex-row md:items-start' : 'flex gap-5 items-start'}>
+    <div className={scope === 'System'
+      ? 'grid gap-5 @2xl/catalog:grid-cols-[auto_minmax(0,1fr)] @2xl/catalog:items-start'
+      : 'flex gap-5 items-start'}>
       {/* Рейл типов */}
-      <aside className={scope === 'System' ? 'w-full shrink-0 md:sticky md:top-0 md:w-48 md:self-start' : 'w-48 shrink-0 sticky top-0 self-start'}>
+      <aside className={scope === 'System' ? 'w-full shrink-0 @2xl/catalog:sticky @2xl/catalog:top-0 @2xl/catalog:w-48 @2xl/catalog:self-start' : 'w-48 shrink-0 sticky top-0 self-start'}>
         {rail.groups.length > TYPE_SEARCH_THRESHOLD && (
           <div className="mb-1 px-1">
             {/* Плотное поле, а не search bar: рейл в 192 px, и поле 56 в нём было бы выше пунктов. */}
@@ -413,7 +406,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
             {workTypeDirectory && !batch.picked ? (
               <WorkTypeGroupTable entries={filtered} scope={scope} scopeId={scopeId} inspectedId={inspected?.id}
                 onInspect={entry => setInspectedId(entry.id)} forceArchiveOpen={searching} resolvePool={scopeChain}
-                onOpenProxy={setEditEntry} canEdit={canEdit} onDelete={setDeleteTarget} deleteDisabled={deleteMutation.isPending}
+                onOpenProxy={setEditEntry} canDelete={canDelete} onDelete={setDeleteTarget} deleteDisabled={deletePending}
                 archiveAction={archiveAction} archiveDisabled={archive.pending} />
             ) : <div>{groupDirectory ? groupRows(filtered) : rows(filtered)}</div>}
           </div>
@@ -460,13 +453,13 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
             <Button variant="outlined" onClick={() => setEditEntry(inspected)}>Открыть запись</Button>
           </div>
           <WorkTypeMemberships key={inspected.id} id={inspected.id} name={inspected.displayName}
-            canEdit={canEdit(inspected) && !inspected.archived} />
+            canEdit={!inspected.archived && (system ? can.permission(recordWritePermission(WORK_TYPE_CODE)) : canEdit(inspected))} />
         </Card>}
         </>
         )}
       </div>
 
-      {groupLinked && <div className="min-w-0 md:w-72 md:shrink-0">
+      {groupLinked && <div className="min-w-0 @2xl/catalog:col-start-2 @4xl/catalog:col-start-3 @4xl/catalog:row-start-1 @4xl/catalog:w-72">
         <CatalogGroupCard entry={groupLinked} group={groupsById.get(groupLinked.id)} workTypeId={workTypeRoot?.id}
           onEdit={() => setGroupEditorEntry(groupLinked)} onClose={unlink} />
       </div>}
@@ -492,7 +485,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
       <Modal open={!!shownEntry} onOpenChange={o => { if (!o) { setEditEntry(null); unlink(); } }}
         title={shownEntry && canEdit(shownEntry) ? 'Редактировать запись' : 'Карточка записи'} wide flushBody>
         {shownEntry && system && !canEdit(shownEntry)
-          ? <CatalogRecordReadView id={shownEntry.id} typeName={typesById.get(shownEntry.compositeTypeId)?.name} />
+          ? <CatalogRecordReadView id={shownEntry.id} typeName={typesById.get(shownEntry.compositeTypeId)?.name}
+            allDocTypes={allDocTypes} archiveBusy={archive.pending} onUnarchive={archiveAction(shownEntry)} />
           : shownEntry && (
           <EditEntryForm id={shownEntry.id} compositeTypes={compositeTypes} documentTypes={documentTypes}
             allDocTypes={allDocTypes} scope={scope} scopeId={scopeId} onClose={() => { setEditEntry(null); unlink(); }}
@@ -500,12 +494,9 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
             onUnarchive={archiveAction(shownEntry)} />
         )}
       </Modal>
-      <ConfirmDialog open={!!deleteTarget} onOpenChange={o => { if (!o) setDeleteTarget(null); }}
+      <ConfirmDialog open={!!deleteTarget && canDelete(deleteTarget)} onOpenChange={o => { if (!o) setDeleteTarget(null); }}
         title={`Удалить «${deleteTarget?.displayName ?? ''}»?`} confirmLabel="Удалить"
-        onConfirm={() => {
-          if (deleteTarget)
-            return deleteMutation.mutateAsync({ id: deleteTarget.id, doorCode: doorOf(deleteTarget), version: deleteTarget.version });
-        }}
+        onConfirm={() => deleteTarget ? removeEntry(deleteTarget) : undefined}
         onRefused={e => (deleteTarget ? refusalExit(e, deleteTarget) : null)} />
       {batch.dialog}
       {purging && (

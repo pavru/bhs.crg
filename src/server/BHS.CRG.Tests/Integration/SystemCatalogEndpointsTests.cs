@@ -8,6 +8,7 @@ using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
+using BHS.CRG.Modules.Costs;
 using BHS.CRG.Tests.Support;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
@@ -91,7 +92,15 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         Assert.Equal("default", Assert.Single(general.Types, type => type.Id == ordinary.Id).EditEditor);
         Assert.Contains(ordinary.Id, general.CreateTypeIds);
         Assert.DoesNotContain(ClassificationTrees.GroupTypeId, general.CreateTypeIds);
-        Assert.Null(Assert.Single(general.Types, type => type.Id == variant.Id).EditEditor);
+        var variantSummary = Assert.Single(general.Types, type => type.Id == variant.Id);
+        Assert.Null(variantSummary.EditEditor);
+        Assert.Null(variantSummary.DeleteEditor);
+        Assert.Null(variantSummary.ArchiveEditor);
+        Assert.Equal("default", variantSummary.UnarchiveEditor);
+        var groupSummary = Assert.Single(general.Types, type => type.Id == ClassificationTrees.GroupTypeId);
+        Assert.Null(groupSummary.DeleteEditor);
+        Assert.Null(groupSummary.ArchiveEditor);
+        Assert.Null(groupSummary.UnarchiveEditor);
         Assert.Null(Assert.Single(general.Groups, node => node.Id == group.Id).EditEditor);
 
         using var worker = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead,
@@ -100,6 +109,70 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         Assert.Equal(CoreRecordTypes.WorkVariantCode, Assert.Single(specialized.Types, type => type.Id == variant.Id).EditEditor);
         Assert.Equal("classification-group", Assert.Single(specialized.Groups, node => node.Id == group.Id).EditEditor);
         Assert.Equal(ClassificationTrees.WorkType, Assert.Single(specialized.Trees, tree => tree.CreateEditor is not null).Code);
+    }
+
+    [Fact]
+    public async Task UnregisteredSharedModuleTypeUsesGeneralEditorWithoutModulePermission()
+    {
+        var type = DocumentType.Create("Статья вне строек", CostsRecordTypes.ArticleCode, DocumentTypeKind.Composite, null,
+            JsonDocument.Parse("""{"fields":[]}"""), "costs", TypeVisibility.Shared);
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DocumentTypes.Add(type);
+            await db.SaveChangesAsync();
+        }
+        await new WorkTypeSeed(fixture).RecordAsync(type.Id, "Склад");
+
+        using var writer = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead,
+            CorePermissions.CatalogEdit, CorePermissions.TypesRead);
+        var view = (await writer.GetFromJsonAsync<CatalogView>(Catalog))!;
+        var summary = Assert.Single(view.Types, item => item.Id == type.Id);
+        Assert.False(summary.Managed);
+        Assert.Equal("default", summary.EditEditor);
+        Assert.Equal("default", summary.DeleteEditor);
+        Assert.Null(summary.ArchiveEditor);
+        Assert.Equal("default", summary.UnarchiveEditor);
+        Assert.Contains(type.Id, view.CreateTypeIds);
+    }
+
+    [Fact]
+    public async Task DirectoryFamilyAndRecordActionsDoNotRequireSchemaPermission()
+    {
+        var seed = new WorkTypeSeed(fixture);
+        var (_, workType) = await seed.ClassifierAsync();
+        var childType = await seed.TypeAsync("ВидРаботыПодтип", "Подтип вида работ", parentId: workType.Id);
+        await seed.RecordAsync(childType.Id, "Подготовка");
+        var ordinary = await seed.TypeAsync("TestRegular", "Обычная запись");
+        var regular = await seed.RecordAsync(ordinary.Id, "Запись");
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead,
+            CorePermissions.CatalogEdit);
+        var view = (await editor.GetFromJsonAsync<CatalogView>(Catalog))!;
+        Assert.Contains(workType.Id, view.WorkTypeTypeIds);
+        Assert.Contains(childType.Id, view.WorkTypeTypeIds);
+        Assert.DoesNotContain(view.Entries, x => x.CompositeTypeId == workType.Id);
+        var ordinarySummary = Assert.Single(view.Types, item => item.Id == ordinary.Id);
+        Assert.Null(ordinarySummary.EditEditor);
+        Assert.Equal("default", ordinarySummary.DeleteEditor);
+        Assert.Equal("default", ordinarySummary.ArchiveEditor);
+        Assert.Equal("default", ordinarySummary.UnarchiveEditor);
+        var path = $"/api/common-data/{regular.Id}";
+        using var archive = await editor.PostAsync(path + "/archive", null);
+        archive.EnsureSuccessStatusCode();
+        using var restore = await editor.PostAsync(path + "/unarchive", null);
+        restore.EnsureSuccessStatusCode();
+        using var delete = await editor.DeleteAsync(path);
+        Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
+
+        using var workEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead,
+            CorePermissions.WorkTypesEdit);
+        var workView = (await workEditor.GetFromJsonAsync<CatalogView>(Catalog))!;
+        var workSummary = Assert.Single(workView.Types, item => item.Id == childType.Id);
+        Assert.Null(workSummary.EditEditor);
+        Assert.Equal(CoreRecordTypes.WorkTypeCode, workSummary.DeleteEditor);
+        Assert.Equal(CoreRecordTypes.WorkTypeCode, workSummary.ArchiveEditor);
+        Assert.Equal(CoreRecordTypes.WorkTypeCode, workSummary.UnarchiveEditor);
     }
 
     [Fact]
@@ -127,6 +200,9 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         var summary = Assert.Single(view.Types, item => item.Id == type.Id);
         Assert.True(summary.Managed);
         Assert.Null(summary.EditEditor);
+        Assert.Null(summary.DeleteEditor);
+        Assert.Null(summary.ArchiveEditor);
+        Assert.Null(summary.UnarchiveEditor);
         Assert.DoesNotContain(type.Id, view.CreateTypeIds);
         using var create = await editor.PostAsJsonAsync("/api/common-data", new
         {
@@ -142,9 +218,11 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
     }
 
-    private sealed record CatalogView(Entry[] Entries, Guid[] CreateTypeIds, TypeView[] Types, Group[] Groups, Tree[] Trees);
-    private sealed record Entry(Guid Id, bool Archived);
-    private sealed record TypeView(Guid Id, string Name, bool Managed, string? EditEditor);
+    private sealed record CatalogView(Entry[] Entries, Guid[] CreateTypeIds, TypeView[] Types, Group[] Groups, Tree[] Trees,
+        Guid[] WorkTypeTypeIds);
+    private sealed record Entry(Guid Id, bool Archived, Guid CompositeTypeId);
+    private sealed record TypeView(Guid Id, string Name, bool Managed, string? EditEditor,
+        string? DeleteEditor, string? ArchiveEditor, string? UnarchiveEditor);
     private sealed record Group(Guid Id, Guid? ParentId, string[] Path, string? EditEditor);
     private sealed record Tree(string Code, string? CreateEditor);
 

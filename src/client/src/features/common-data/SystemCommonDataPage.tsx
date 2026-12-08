@@ -18,7 +18,7 @@ export function SystemCommonDataPage() {
   const { data: allDocTypes = [] } = useListDocumentTypes(undefined, can.permission('core.types.read'));
   const catalog = useSystemCatalog(true);
   return (
-    <div className="px-6 py-4">
+    <div className="@container/catalog px-6 py-4">
       <PageHeader title="Системный каталог" subtitle="Общие данные, доступные во всех проектах (приоритет 5)"
         className="mb-4" actions={<>
           <Button variant="outlined" onClick={() => void navigate(CLASSIFICATION_TREES_PATH)}>Деревья групп</Button>
@@ -30,7 +30,7 @@ export function SystemCommonDataPage() {
         <p role="alert" className="text-error">{apiError(catalog.error, 'Не удалось прочитать системный каталог')}</p>
         <Button variant="outlined" loading={catalog.isFetching} onClick={() => void catalog.refetch()}>Повторить чтение</Button>
       </div>}
-      {catalog.data && <CatalogResource scope="System" scopeId={null} allDocTypes={allDocTypes} system={catalog.data} />}
+      {catalog.isSuccess && <CatalogResource scope="System" scopeId={null} allDocTypes={allDocTypes} system={catalog.data} />}
     </div>
   );
 }

@@ -56,8 +56,14 @@ internal static class SystemCatalogEndpoints
         var summaries = visible.Select(r => r.CompositeTypeId).Distinct().Select(id =>
         {
             var type = displayTypes[id];
-            return new TypeSummary(id, type.Code, type.Name, type.Kind,
-                type.Id == ClassificationTrees.GroupTypeId || moduleEditors.ContainsKey(id), editors[id]);
+            var managed = type.Id == ClassificationTrees.GroupTypeId || moduleEditors.ContainsKey(id);
+            var recordEditor = managed ? null : CommonEditor(access, permissions.GetValueOrDefault(id));
+            var archiveEditor = TypeOwner.IsCore(type.Module) ? recordEditor : null;
+            // Общий возврат работает и для записей со своей дверью, даже если доступен только core.catalog.edit.
+            var unarchiveEditor = !managed && access.Allows(CorePermissions.CatalogEdit)
+                ? recordEditor ?? DefaultEditor : recordEditor;
+            return new TypeSummary(id, type.Code, type.Name, type.Kind, managed, editors[id],
+                recordEditor, archiveEditor, unarchiveEditor);
         });
         var createTypeIds = access.Allows(CorePermissions.TypesRead)
             ? editors.Where(row => row.Value is not null && !moduleEditors.ContainsKey(row.Key)).Select(row => row.Key).ToArray()
@@ -67,6 +73,7 @@ internal static class SystemCatalogEndpoints
             entries = visible.Select(CommonDataEntryDto.From).Select(RecordRequests.Elide),
             createTypeIds,
             types = summaries,
+            workTypeTypeIds = CoreDirectories.Family(allTypes, CoreRecordTypes.WorkTypeCode)?.Keys.ToArray() ?? [],
             groups,
             trees,
         });
@@ -75,11 +82,15 @@ internal static class SystemCatalogEndpoints
     private static string? Editor(DocumentType type, DataAccess access, OwnDoorTypes.OwnDoor? ownDoor, ModuleCatalogEditor? moduleEditor)
     {
         if (type.Id == ClassificationTrees.GroupTypeId) return null;
-        if (type.Module != TypeOwner.Core && (!access.EnabledModules.Contains(type.Module) || !access.Allows(type.Module))) return null;
-        if (moduleEditor is not null) return access.Allows(moduleEditor.Permission) ? moduleEditor.Key : null;
+        if (moduleEditor is not null)
+            return access.EnabledModules.Contains(type.Module) && access.Allows(type.Module)
+                && access.Allows(moduleEditor.Permission) ? moduleEditor.Key : null;
         if (!access.Allows(CorePermissions.TypesRead) || !TypeStorageRules.KeptInCommonTable(type)) return null;
-        return access.Allows(ownDoor?.Permission ?? CorePermissions.CatalogEdit) ? ownDoor?.TypeCode ?? DefaultEditor : null;
+        return CommonEditor(access, ownDoor);
     }
+
+    private static string? CommonEditor(DataAccess access, OwnDoorTypes.OwnDoor? ownDoor) =>
+        access.Allows(ownDoor?.Permission ?? CorePermissions.CatalogEdit) ? ownDoor?.TypeCode ?? DefaultEditor : null;
 
     private static Dictionary<Guid, OwnDoorTypes.OwnDoor> WritePermissions(IReadOnlyList<DocumentType> types)
     {
@@ -99,7 +110,8 @@ internal static class SystemCatalogEndpoints
     };
 
     private sealed record TypeSummary(
-        Guid Id, string Code, string Name, DocumentTypeKind Kind, bool Managed, string? EditEditor);
+        Guid Id, string Code, string Name, DocumentTypeKind Kind, bool Managed, string? EditEditor,
+        string? DeleteEditor, string? ArchiveEditor, string? UnarchiveEditor);
 
     private sealed record Tree(string Code, string Label, string? CreateEditor);
 
