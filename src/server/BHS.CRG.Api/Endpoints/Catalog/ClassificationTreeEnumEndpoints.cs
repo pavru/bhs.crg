@@ -35,7 +35,8 @@ internal static class ClassificationTreeEnumEndpoints
         HttpRequest http, AppDbContext db, CancellationToken ct)
     {
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
-        return new DoorLock(db, AdvisoryLockKeys.CustomClassificationTrees).RunAsync(async () =>
+        var lockKey = id == ClassificationTrees.EnumId ? AdvisoryLockKeys.CustomClassificationTrees : AdvisoryLockKeys.ManagedEnumValues;
+        return new DoorLock(db, lockKey).RunAsync(async () =>
         {
             var definition = await db.EnumTypes.SingleOrDefaultAsync(item => item.Id == id, ct);
             if (definition is null) return (Results.NotFound(), false);

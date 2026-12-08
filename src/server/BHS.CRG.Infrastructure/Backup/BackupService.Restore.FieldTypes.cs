@@ -10,6 +10,10 @@ namespace BHS.CRG.Infrastructure.Backup;
 
 public partial class BackupService
 {
+    private bool ImportsManagedEnums(BackupManifest manifest) =>
+        manifest.EnumTypes?.Any(item => _fieldTypes.Enumerations.Any(spec =>
+            spec.Id != ClassificationTrees.EnumId && spec.MatchesIdentity(item.Id, item.Code))) == true;
+
     private async Task ValidateManifestFieldTypesAsync(BackupManifest manifest, CancellationToken ct)
     {
         if (manifest.PrimitiveTypes is { Length: > 0 } primitives)
@@ -54,10 +58,23 @@ public partial class BackupService
                     item.Module, item.EditLevel, item.IsSystemManaged);
                 if (item.Values.ValueKind != JsonValueKind.Array) throw FieldTypePolicy.Collision(spec);
                 using var values = JsonDocument.Parse(item.Values.GetRawText());
-                FieldTypePolicy.Validate(EnumType.Restore(item.Id, item.Name, item.Code, item.Description,
+                var incoming = FieldTypePolicy.Validate(EnumType.Restore(item.Id, item.Name, item.Code, item.Description,
                     values, item.CreatedAt, item.UpdatedAt, item.Group), spec);
+                if (spec.Id != ClassificationTrees.EnumId && local.SingleOrDefault(type => type.Id == item.Id) is { } existing)
+                    CompatibleEnumAdditions(existing, incoming, spec);
             }
         }
+    }
+
+    private static (EnumValue[] Saved, EnumValue[] Added) CompatibleEnumAdditions(
+        EnumType existing, EnumValue[] incoming, EnumTypeDeclaration spec)
+    {
+        FieldTypeProjector.EnsureManaged(existing, spec);
+        var saved = FieldTypePolicy.Validate(existing, spec);
+        var known = saved.ToDictionary(value => value.Code, StringComparer.OrdinalIgnoreCase);
+        if (incoming.Any(value => known.TryGetValue(value.Code, out var savedValue) && value.Code != savedValue.Code))
+            throw FieldTypePolicy.Collision(spec);
+        return (saved, incoming.Where(value => !known.ContainsKey(value.Code)).ToArray());
     }
 
     private static void ValidateImportedDeclaration(FieldTypeDeclaration spec, HashSet<Guid> declared,

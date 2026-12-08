@@ -53,7 +53,8 @@ public partial class BackupService
 
         var onec = manifest.IncludesProjectData == true ? manifest.OnecNomenclature : null;
         var legacyOnec = onec is { Matches: null } ? onec : null;
-        await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null
+        var lockManagedEnums = ImportsManagedEnums(manifest);
+        await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null || lockManagedEnums
             ? await db.Database.BeginTransactionAsync(ct) : null;
         var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
         var source = plan?.Source;
@@ -81,6 +82,14 @@ public partial class BackupService
         // В транзакции ниже политика повторно проверяется вместе с локальными данными.
         try
         {
+            if (lockManagedEnums)
+            {
+                // Сохраняем порядок OneC → перечисления → классификаторы. Отсюда до commit
+                // правка перечня не может изменить результат проверки перед записью файлов.
+                if (onec is not null && legacyOnec is null)
+                    await OnecRefreshState.LockSettingsAsync(db, ct);
+                await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.ManagedEnumValues})", ct);
+            }
             await ValidateManifestFieldTypesAsync(manifest, ct);
         }
         catch (ConflictException ex)
@@ -137,7 +146,7 @@ public partial class BackupService
         var tx = earlyTransaction ?? ordinaryImport!;
         try
         {
-            if (onec is not null && legacyOnec is null)
+            if (onec is not null && legacyOnec is null && !lockManagedEnums)
                 await OnecRefreshState.LockSettingsAsync(db, ct);
             var workTypeGroups = manifest.IncludesProjectData == true ? manifest.WorkTypeGroups : null;
             await LockWorkTypeGroupsAsync(ct);

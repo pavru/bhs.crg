@@ -155,7 +155,7 @@ export function FieldCard({
   const keyAutoNew = isNew && !!field.title.trim() && field.key === toCamelKey(field.title);
   const { data: access } = useAccess();
   const pickTypes = useMemo(() => buildFieldTypeOptions(reg, access),
-    [reg.compositeTypes, reg.primitiveTypes, reg.enumTypes, reg.allDocTypes, access]); // eslint-disable-line react-hooks/exhaustive-deps
+    [reg.owner, reg.compositeTypes, reg.primitiveTypes, reg.enumTypes, reg.allDocTypes, access]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Тэг снимаем по КОДУ: в схеме он мог быть записан с параметром («identity:2», issue #583), и
   // сравнение всей записи со строкой кода не сняло бы его вовсе.
@@ -430,6 +430,7 @@ export function FieldCard({
 // ─── Field builder (own fields, flat list) ─────────────────────────────────────
 
 interface FieldBuilderProps {
+  owner: string;
   fields: SchemaField[];
   onChange: (fields: SchemaField[]) => void;
   disabledKeys?: Set<string>;
@@ -442,10 +443,10 @@ interface FieldBuilderProps {
   allDocTypes: DocumentType[];
 }
 
-export function FieldBuilder({ fields, onChange, disabledKeys, persistedKeys, compositeTypes, primitiveTypes, enumTypes, allDocTypes }: FieldBuilderProps) {
+export function FieldBuilder({ owner, fields, onChange, disabledKeys, persistedKeys, compositeTypes, primitiveTypes, enumTypes, allDocTypes }: FieldBuilderProps) {
   const uid = useId();
   const { data: tagRegistry } = useTagRegistry();
-  const reg: FieldRegistries = { compositeTypes, primitiveTypes, enumTypes, allDocTypes, tagRegistry };
+  const reg: FieldRegistries = { owner, compositeTypes, primitiveTypes, enumTypes, allDocTypes, tagRegistry };
 
   const [justAdded, setJustAdded] = useState<string | null>(null);
   const add = () => {
@@ -579,5 +580,3 @@ export function DefaultValueCell({ field, override, enumTypes, onOverrideDefault
 }
 
 // ─── Inherited fields panel ────────────────────────────────────────────────────
-
-

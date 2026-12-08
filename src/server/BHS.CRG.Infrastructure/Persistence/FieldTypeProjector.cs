@@ -12,8 +12,12 @@ public static class FieldTypeProjector
     {
         await using var tx = db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct) : null;
-        await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CustomClassificationTrees})", ct);
-        foreach (var declaration in declarations)
+        var definitions = declarations.ToArray();
+        if (definitions.OfType<EnumTypeDeclaration>().Any(spec => spec.Id != ClassificationTrees.EnumId))
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.ManagedEnumValues})", ct);
+        if (definitions.Any(spec => spec is PrimitiveTypeDeclaration || spec.Id == ClassificationTrees.EnumId))
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CustomClassificationTrees})", ct);
+        foreach (var declaration in definitions)
         {
             switch (declaration)
             {

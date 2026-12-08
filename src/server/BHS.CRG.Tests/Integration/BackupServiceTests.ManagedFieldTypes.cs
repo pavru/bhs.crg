@@ -85,4 +85,56 @@ public partial class BackupServiceTests
         BackupService CreateBackup(IServiceProvider services) =>
             ActivatorUtilities.CreateInstance<BackupService>(services, declarations);
     }
+
+    [Fact]
+    public async Task ManagedFieldTypes_EnumCodeCaseConflictLeavesExistingFileAndValuesIntact()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var spec = ManagedFieldTypeTests.Enumeration(level: SchemaEditLevel.Extendable);
+        var declarations = new FieldTypeDeclarations([spec]);
+        await FieldTypeProjector.ProjectAsync(db, [spec], default);
+        var local = await db.EnumTypes.SingleAsync(type => type.Id == spec.Id);
+        local.Update(local.Name, local.Code, local.Description,
+            FieldTypePolicy.ValuesJson([.. spec.Values, new("custom", "Местная подпись")]));
+        await db.SaveChangesAsync();
+
+        var manifest = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
+        var saved = Assert.Single(manifest.EnumTypes!, type => type.Id == spec.Id);
+        var files = scope.ServiceProvider.GetRequiredService<FakeBlobStorage>();
+        const string path = "assets/managed-enum-code-case.txt";
+        await using var oldBytes = new MemoryStream([1, 2, 3]);
+        await files.PutAsync(path, oldBytes, "text/plain");
+
+        var refused = await RestoreAsync("CUSTOM");
+        Assert.False(refused.Success);
+        Assert.Contains(refused.Warnings, warning => warning.Contains(spec.Code));
+        var refusedBytes = await ReadFileAsync();
+        Assert.Equal<byte>([1, 2, 3], refusedBytes);
+        var unchanged = await db.EnumTypes.AsNoTracking().SingleAsync(type => type.Id == spec.Id);
+        Assert.Equal([.. spec.Values, new("custom", "Местная подпись")], FieldTypePolicy.Validate(unchanged, spec));
+
+        var accepted = await RestoreAsync("custom");
+        Assert.True(accepted.Success, string.Join("\n", accepted.Warnings));
+        var acceptedBytes = await ReadFileAsync();
+        Assert.Equal<byte>([4, 5], acceptedBytes);
+        var restored = await db.EnumTypes.AsNoTracking().SingleAsync(type => type.Id == spec.Id);
+        Assert.Equal([.. spec.Values, new("custom", "Местная подпись"), new("added", "Из копии")],
+            FieldTypePolicy.Validate(restored, spec));
+
+        Task<RestoreReport> RestoreAsync(string code)
+        {
+            using var values = FieldTypePolicy.ValuesJson([.. spec.Values, new(code, "Подпись из копии"), new("added", "Из копии")]);
+            return ImportManifestZipAsync(manifest with { EnumTypes = [saved with { Values = values.RootElement.Clone() }] },
+                services => ActivatorUtilities.CreateInstance<BackupService>(services, declarations), (path, [4, 5]));
+        }
+
+        async Task<byte[]> ReadFileAsync()
+        {
+            await using var stream = await files.DownloadAsync(path);
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes);
+            return bytes.ToArray();
+        }
+    }
 }

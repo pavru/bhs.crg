@@ -3,7 +3,7 @@ import type { SchemaField } from '@/shared/api/schema';
 import type { PickType } from '@/shared/ui/TypePicker';
 import type { TagDefinition } from '@/shared/api/tags';
 import type { AccessInfo } from '@/shared/api/access';
-import { offeredTypes } from '@/shared/api/typeOwners';
+import { CORE_OWNER, isOfferedType, offeredTypes } from '@/shared/api/typeOwners';
 import { TYPE_LABELS } from './schemaConstants';
 
 // Отдельным файлом от компонента (issue #858): модуль, экспортирующий и компонент, и
@@ -12,6 +12,7 @@ import { TYPE_LABELS } from './schemaConstants';
 /** Реестры типов/тэгов, общие для карточки поля — прокидываются и в плоский FieldBuilder,
  *  и в группированный GroupedFieldsEditor (issue #197 Фаза C). */
 export interface FieldRegistries {
+  owner: string;
   compositeTypes: DocumentType[];
   primitiveTypes: PrimitiveTypeDef[];
   enumTypes: EnumTypeDef[];
@@ -63,14 +64,34 @@ export function buildFieldTypeOptions(reg: FieldRegistries, access: AccessInfo |
   const opts: PickType[] = [];
   const composites = offeredTypes(reg.compositeTypes, access);
   for (const b of BUILTIN_TYPES) opts.push({ id: `builtin::${b.type}`, name: b.label, code: b.type, section: 'Базовые' });
-  for (const pt of offeredTypes(reg.primitiveTypes, access)) opts.push({ id: `primitive::${pt.id}`, name: pt.name, code: pt.code, section: 'Типы полей (реестр)' });
-  for (const et of offeredTypes(reg.enumTypes, access)) opts.push({ id: `enum::${et.id}`, name: `${et.name} · ${et.values.length}`, code: et.code, section: 'Перечисления' });
+  for (const pt of reg.primitiveTypes.filter(type => fieldTypeAllowed(type, reg.owner, access))) opts.push({ id: `primitive::${pt.id}`, name: pt.name, code: pt.code, section: 'Типы полей (реестр)' });
+  for (const et of reg.enumTypes.filter(type => fieldTypeAllowed(type, reg.owner, access))) opts.push({ id: `enum::${et.id}`, name: `${et.name} · ${et.values.length}`, code: et.code, section: 'Перечисления' });
   for (const ct of composites) opts.push({ id: `complex::${ct.id}`, name: ct.name, code: ct.code, section: 'Составные типы' });
   for (const ct of composites) opts.push({ id: `array::${ct.id}`, name: `${ct.name} — список`, code: ct.code, section: 'Списки (массивы)' });
   const docs = offeredTypes(reg.allDocTypes, access).filter(dt => dt.kind === 'Document');
   for (const dt of docs) opts.push({ id: `doc-ref::${dt.id}`, name: dt.name, code: dt.code, section: 'Ссылки на документы' });
   for (const dt of docs) opts.push({ id: `doc-array::${dt.id}`, name: `${dt.name} — список`, code: dt.code, section: 'Списки документов' });
   return opts;
+}
+
+/** В схеме доступны типы ядра и собственного включённого модуля (TypeOwnershipRules.Allows). */
+function fieldTypeAllowed(type: { module?: string }, owner: string, access: AccessInfo | undefined): boolean {
+  const targetOwner = (type.module ?? CORE_OWNER).toLowerCase();
+  return targetOwner === CORE_OWNER
+    || (targetOwner === owner.toLowerCase() && isOfferedType({ module: targetOwner }, access));
+}
+
+export function unavailableDraftFieldType(
+  fields: SchemaField[], registry: Pick<FieldRegistries, 'owner' | 'primitiveTypes' | 'enumTypes'>,
+  access: AccessInfo | undefined,
+): SchemaField | undefined {
+  return fields.find(field => {
+    const types = field.type === 'primitive' ? registry.primitiveTypes
+      : field.type === 'enum' ? registry.enumTypes : undefined;
+    if (!types || !field.typeId) return false;
+    const type = types.find(type => type.id === field.typeId);
+    return !type || !fieldTypeAllowed(type, registry.owner, access);
+  });
 }
 
 /** Декодирует id из buildFieldTypeOptions обратно в патч {type, typeId}. */

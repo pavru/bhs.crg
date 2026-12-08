@@ -43,12 +43,7 @@ public partial class BackupService
                 var incoming = FieldTypePolicy.Validate(entity, spec);
                 if (existing is not null)
                 {
-                    FieldTypeProjector.EnsureManaged(existing, spec);
-                    var saved = FieldTypePolicy.Validate(existing, spec);
-                    var known = saved.ToDictionary(value => value.Code, StringComparer.OrdinalIgnoreCase);
-                    if (incoming.Any(value => known.TryGetValue(value.Code, out var savedValue) && value.Code != savedValue.Code))
-                        throw FieldTypePolicy.Collision(spec);
-                    var added = incoming.Where(value => !known.ContainsKey(value.Code)).ToArray();
+                    var (saved, added) = CompatibleEnumAdditions(existing, incoming, spec);
                     if (added.Length == 0) continue;
                     existing.Update(existing.Name, existing.Code, existing.Description,
                         FieldTypePolicy.ValuesJson(saved.Concat(added)));
