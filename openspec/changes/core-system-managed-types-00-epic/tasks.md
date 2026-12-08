@@ -4,7 +4,7 @@
 
 | Change | Зависит от | Дельта и результат | PR реализации / архива |
 | --- | --- | --- | --- |
-| [`core-system-managed-types-01-field-types`](../archive/2026-12-08-core-system-managed-types-01-field-types/tasks.md) | Зонтик | `types-and-tags`: владелец, режим правки, объявление, миграция и защита простых типов и перечислений | [#2309](https://github.com/pavru/bhs.crg/pull/2309), выпущено в 3.6.0 |
+| [`core-system-managed-types-01-field-types`](../archive/2026-12-08-core-system-managed-types-01-field-types/tasks.md) | Зонтик | `types-and-tags`: владелец, режим правки, объявление, миграция и защита простых типов и перечислений | [#2309](https://github.com/pavru/bhs.crg/pull/2309), выпущено в 3.6.0. Архив [#2310](https://github.com/pavru/bhs.crg/pull/2310) |
 | `core-system-managed-types-02-instances` | 01 по порядку поставки | `core`: просмотр защищённых экземпляров, выбор редактора, предметная правка групп из «Общих данных» | — |
 | `core-system-managed-types-03-type-ui` | 01 и 02 | `types-and-tags` и при необходимости `sharedui`: серверная защита определений `DocumentType` и единые действия в формах настройки типов, включая «Сопоставление полей» | — |
 
