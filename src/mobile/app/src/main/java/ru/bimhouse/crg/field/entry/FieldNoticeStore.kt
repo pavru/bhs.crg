@@ -94,18 +94,20 @@ internal data class FieldNoticeState(
 
     fun assignments(snapshot: FieldAssignmentSnapshot): FieldNoticeState {
         val now = ru.bimhouse.crg.field.parseFieldInstant(snapshot.snapshotAt)
-        val seen = seenAssignments.filter { it.retain(now) }.toSet()
+        val seenKeys = seenAssignments.mapTo(hashSetOf()) { it.key }
+        val retained = seenAssignments.filter { it.retain(now) }.associateBy { it.key }
         val items = snapshot.items.flatMap { site ->
             site.items.map { row ->
                 AssignmentNoticeKey("${site.constructionId}/${site.date}/${row.identity}", site.date, site.timeZoneId) to row.canTransfer
             }
         }
-        val available = items.filter { it.second }.map { it.first }.toSet()
-        val added = if (assignmentBaseline) available - seen else emptySet()
-        val active = (activeAssignments intersect available) + added
+        val available = items.filter { it.second }.map { it.first }
+        val added = if (assignmentBaseline) available.filter { it.key !in seenKeys }.toSet() else emptySet()
+        val activeKeys = activeAssignments.mapTo(hashSetOf()) { it.key }
+        val active = available.filter { it.key in activeKeys || it in added }.toSet()
         return copy(
             assignmentBaseline = true,
-            seenAssignments = seen + items.map { it.first },
+            seenAssignments = (retained + items.associate { (item, _) -> item.key to item }).values.toSet(),
             activeAssignments = active,
             assignmentNotice = when {
                 added.isNotEmpty() -> FieldNotice(FieldNoticeKind.ASSIGNMENTS)

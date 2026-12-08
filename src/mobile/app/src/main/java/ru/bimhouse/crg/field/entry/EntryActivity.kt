@@ -99,9 +99,10 @@ class EntryActivity : ComponentActivity() {
                     val token = notificationToken ?: return@LaunchedEffect
                     if (model.loading || model.notificationNavigationBusy || ready == null || owner != ready.reportOwner)
                         return@LaunchedEffect
-                    val checkUpdate = model.openNotification(ready, token)
+                    val navigation = model.openNotification(ready, token)
+                    if (navigation == FieldNoticeNavigation.DEFERRED) return@LaunchedEffect
                     notificationToken = null
-                    if (checkUpdate) retry()
+                    if (navigation == FieldNoticeNavigation.CHECK_UPDATE) retry()
                 }
                 LaunchedEffect(ready?.reportOwner, online) {
                     if (ready != null && online) model.requestExchange()

@@ -50,6 +50,26 @@ class FieldNoticeStateTest {
     }
 
     @Test
+    fun changingSiteZoneOnTheSameDateKeepsHistoryAndRefreshesTheActiveExpiry() {
+        val now = "2026-12-07T10:00:00Z"
+        val firstSite = site("site", "Europe/Moscow", "2026-12-07", work("one"))
+        val baseline = FieldNoticeState().assignments(FieldAssignmentSnapshot(now, listOf(firstSite)))
+        val original = baseline.assignments(
+            FieldAssignmentSnapshot(now, listOf(firstSite.copy(items = firstSite.items + work("two")))))
+        val shown = original.copy(assignmentPending = false)
+        val newZone = firstSite.copy(timeZoneId = "Asia/Yekaterinburg", items = firstSite.items + work("two"))
+
+        val refreshed = shown.assignments(FieldAssignmentSnapshot(now, listOf(newZone)))
+        assertEquals(shown.assignmentNotice, refreshed.assignmentNotice)
+        assertFalse(refreshed.assignmentPending)
+        assertEquals(2, refreshed.seenAssignments.size)
+        assertEquals(newZone.timeZoneId, refreshed.activeAssignments.single().zone)
+        assertEquals(java.time.Instant.parse("2026-12-07T19:00:00Z"), refreshed.activeAssignments.single().expiresAt())
+        val baselineInNewZone = baseline.assignments(FieldAssignmentSnapshot(now, listOf(newZone.copy(items = firstSite.items))))
+        assertNull(baselineInNewZone.assignmentNotice)
+    }
+
+    @Test
     fun releaseIsUniqueAcrossPauseRollbackAndReappearance() {
         val first = FieldNoticeState().update(18)
         assertTrue(first.updatePending)

@@ -3,11 +3,14 @@ package ru.bimhouse.crg.field.entry
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -167,9 +170,20 @@ class FieldUpdateAvailabilityTest {
 
             retried.getValue("field-returns").notification.contentIntent.send()
             await("Уточнить объём")
+            val assignmentIntent = signals.getValue("field-assignments").notification.contentIntent
+            val hours = compose.onNodeWithTag("report-hours")
+            hours.performScrollTo().performTextReplacement(",")
+            assignmentIntent.send()
+            compose.waitForIdle()
+            hours.assertTextContains(",")
+            hours.performTextReplacement("6")
+            await("Мои задания")
+
+            retried.getValue("field-returns").notification.contentIntent.send()
+            await("Уточнить объём")
             compose.onNodeWithText("Выбрать работу").performScrollTo().performClick()
             await("Выберите работу")
-            signals.getValue("field-assignments").notification.contentIntent.send()
+            assignmentIntent.send()
             compose.onNodeWithText("Выберите работу").assertIsDisplayed()
             compose.onNodeWithText("К отчёту").performScrollTo().performClick()
             await("Мои задания")

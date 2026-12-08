@@ -24,20 +24,6 @@ import java.time.ZoneId
 import java.util.UUID
 
 internal enum class EntryPage { REPORTS, ASSIGNMENTS, CONNECTION, PROFILE }
-internal enum class WorkStep { PICK, DETAILS, EXTRAS }
-internal enum class WorkSource { RECENT, SITE, ALL }
-
-internal data class LineEditor(
-    val line: WorkLine,
-    val existing: Boolean = false,
-    val step: WorkStep = WorkStep.PICK,
-    val query: String = "",
-    val source: WorkSource = WorkSource.RECENT,
-    val errors: List<String> = emptyList(),
-    val assignmentOrigin: WorkLine? = null,
-    val assignmentDraft: Boolean = false,
-)
-
 internal class EntryModel(application: Application) : AndroidViewModel(application) {
     var session by mutableStateOf<FieldSession?>(null)
         private set
@@ -268,8 +254,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
                     session = updatedProfile
                     currentStore.reconcileReports(updatedProfile)
                     exchange = currentStore.exchangeState()
-                    deliveries = currentStore.deliveryStates().associateBy { it.reportId }
-                    refresh(currentStore)
+                    refreshDeliveryState(currentStore)
                 }
             }
         }
@@ -279,46 +264,9 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         night(Instant.now())?.let { open(it.report.id) }
     }
 
-    val notificationNavigationBusy: Boolean
-        get() = editor != null || creating || saving || assignments.choice != null || catalogMappingId != null || managerReport != null
-
-    suspend fun openNotification(binding: FieldBinding, token: String): Boolean = writes.withLock {
-        val currentStore = store ?: return@withLock false
-        val profile = session ?: return@withLock false
-        val identity = binding.compatibilityIdentity()
-        val connection = ru.bimhouse.crg.field.join.FieldConnection(getApplication())
-        if (binding.reportOwner != profile.owner || connection.load()?.compatibilityIdentity() != identity)
-            return@withLock false
-        val (notice, available) = currentStore.notification(identity, token, Instant.now()) ?: return@withLock false
-        if (connection.load()?.compatibilityIdentity() != identity || notificationNavigationBusy) return@withLock false
-        if (exchange?.connectionReason == "device-revoked") {
-            navigate(EntryPage.CONNECTION)
-            return@withLock false
-        }
-        when (notice.kind) {
-            FieldNoticeKind.RETURN -> {
-                navigate(EntryPage.REPORTS)
-                if (available) {
-                    currentStore.reconcileReports(profile)
-                    deliveries = currentStore.deliveryStates().associateBy { it.reportId }
-                    refresh(currentStore)
-                    val target = reports.firstOrNull {
-                        it.report.status == ReportStatus.RETURNED &&
-                            (it.report.id == notice.reportId || deliveries[it.report.id]?.remoteId == notice.reportId)
-                    }
-                    target?.let { open(it.report.id) }
-                }
-            }
-            FieldNoticeKind.ASSIGNMENTS -> {
-                navigate(EntryPage.ASSIGNMENTS)
-                refreshAssignments(ASSIGNMENT_TODAY)
-            }
-            FieldNoticeKind.UPDATE -> {
-                navigate(EntryPage.CONNECTION)
-                return@withLock true
-            }
-        }
-        false
+    suspend fun openNotification(binding: FieldBinding, token: String): FieldNoticeNavigation = writes.withLock {
+        val opened = store ?: return@withLock FieldNoticeNavigation.HANDLED
+        navigateFieldNotification(opened, binding, token)
     }
 
     fun navigate(destination: EntryPage) {
@@ -563,6 +511,11 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val old = current.input()
         val next = transform(old)
         return if (old == next) current else editWithPhotos(uuid, record.revision, next, action(), addedPhoto, removedPhoto)
+    }
+
+    internal suspend fun refreshDeliveryState(currentStore: OfflineReportStore) {
+        deliveries = currentStore.deliveryStates().associateBy { it.reportId }
+        refresh(currentStore)
     }
 
     internal suspend fun refresh(currentStore: OfflineReportStore) {
