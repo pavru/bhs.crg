@@ -1,4 +1,13 @@
 export interface MockupPage { path: string; title: string; width?: number; height?: number }
+export interface LiveMockup {
+  id: string;
+  title: string;
+  kind: 'design';
+  entry: string;
+  pages: MockupPage[];
+  aliases: string[];
+  reference: string;
+}
 export interface RestoredMockup {
   id: string; title: string; kind: string; pages: MockupPage[]; aliases: string[];
   references: { file: string; line: number; publicId: string }[];

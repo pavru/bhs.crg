@@ -43,6 +43,7 @@ internal sealed class FieldReportFeed(WorkDbContext db, ReportReads reads, Repor
             Cursor = page.Length == 0 ? since : page[^1].Seq,
             More = regular.More || entries.Length > take,
             SupportsReturnHistory = true,
+            SupportsReturnEventSeq = true,
         };
     }
 

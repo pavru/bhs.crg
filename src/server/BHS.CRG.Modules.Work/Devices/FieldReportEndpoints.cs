@@ -211,7 +211,7 @@ internal sealed class FieldReportBody(ReportDto report)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public JsonElement LastReturn => report.IncludesFieldReturnHistory
         ? JsonSerializer.SerializeToElement(report.LastReturn is { } last
-            ? new { comment = last.Comment, returnedAt = AtDatabasePrecision(last.ReturnedAt) }
+            ? new { comment = last.Comment, returnedAt = AtDatabasePrecision(last.ReturnedAt), eventSeq = last.EventSeq }
             : null)
         : default;
 

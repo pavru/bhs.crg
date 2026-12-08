@@ -58,14 +58,15 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
+internal fun Configuration.usesSplitFieldReports(): Boolean =
+    smallestScreenWidthDp >= 600 || orientation == Configuration.ORIENTATION_LANDSCAPE
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, binding: FieldBinding?,
     update: FieldUpdateUi = FieldUpdateUi(), compatibility: FieldCompatibilityStatus? = null,
     download: () -> Unit = {}, retryUpdate: () -> Unit = {}) {
-    val configuration = LocalConfiguration.current
-    val split = configuration.smallestScreenWidthDp >= 600 ||
-        configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val split = LocalConfiguration.current.usesSplitFieldReports()
     val profile = model.session
     BackHandler(enabled = model.editor != null || model.showReport || model.page != EntryPage.REPORTS) {
         when {
@@ -134,6 +135,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                         OutlinedButton(onClick = join::open) { Text("Подключиться к компании") }
                     } else {
                         FieldProfile(join, binding)
+                        FieldNotificationSettings()
                         ReminderAction(model)
                         join.message?.let { EntryError(it) }
                     }

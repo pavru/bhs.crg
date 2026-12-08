@@ -185,33 +185,62 @@ internal class FieldAssignmentStore(private val db: OfflineDatabase) {
     }
 
     suspend fun receive(deviceId: String, get: suspend (String) -> ByteArray) {
+        val scope = dao.state()?.scope ?: return
+        receiveScope(deviceId, scope, get)
+    }
+
+    suspend fun receiveTodayAndSelection(
+        deviceId: String,
+        get: suspend (String) -> ByteArray,
+        notices: FieldNoticeStore,
+        active: suspend () -> Boolean,
+    ): Boolean {
+        val today = receiveScope(deviceId, ASSIGNMENT_TODAY, get, notices, active)
+        dao.state()?.scope?.takeUnless { it == ASSIGNMENT_TODAY }
+            ?.let { receiveScope(deviceId, it, get, active = active) }
+        return today
+    }
+
+    private suspend fun receiveScope(
+        deviceId: String,
+        scope: String,
+        get: suspend (String) -> ByteArray,
+        notices: FieldNoticeStore? = null,
+        active: suspend () -> Boolean = { true },
+    ): Boolean {
         val requested = db.withTransaction {
-            val stored = dao.state()?.takeIf { it.capable && it.scope != null } ?: return@withTransaction null
+            if (!active()) return@withTransaction null
+            val stored = dao.state()?.takeIf { it.capable } ?: return@withTransaction null
             stored.copy(sequence = stored.sequence + 1).also { dao.saveState(it) }
-        } ?: return
-        val scope = requireNotNull(requested.scope)
+        } ?: return false
         val query = if (scope == ASSIGNMENT_TODAY) "" else "?date=$scope"
-        try {
+        return try {
             val raw = get(FIELD_ASSIGNMENTS + query).decodeToString()
             val snapshot = fieldSyncJson.decodeFromString<FieldAssignmentSnapshot>(raw)
             validate(snapshot, scope)
             db.withTransaction {
-                if ((dao.sequence(scope) ?: 0) < requested.sequence) {
-                    if (scope == ASSIGNMENT_TODAY) keepPreviousLocalDates(snapshot)
-                    dao.saveSnapshot(CachedAssignmentSnapshot(scope, requested.sequence, raw))
+                if (!active() || (dao.sequence(scope) ?: 0) >= requested.sequence) return@withTransaction false
+                if (scope == ASSIGNMENT_TODAY) {
+                    keepPreviousLocalDates(snapshot)
+                    notices?.state()?.let { notices.save(it.assignments(snapshot)) }
                 }
+                dao.saveSnapshot(CachedAssignmentSnapshot(scope, requested.sequence, raw))
                 val latest = dao.state()
                 if (latest?.sequence == requested.sequence && latest.scope == scope)
                     dao.saveState(latest.copy(failure = null, blockedDeviceId = null))
+                true
             }
         } catch (error: IOException) {
             val revoked = error is FieldHttpFailure && error.reason == "device-revoked"
             val unavailable = error is FieldHttpFailure && error.status == 404
-            failed(requested, deviceId.takeIf { revoked }, unavailable)
+            failed(requested, scope, deviceId.takeIf { revoked }, unavailable, active)
+            false
         } catch (_: IllegalArgumentException) {
-            failed(requested, null, false)
+            failed(requested, scope, null, false, active)
+            false
         } catch (_: java.time.DateTimeException) {
-            failed(requested, null, false)
+            failed(requested, scope, null, false, active)
+            false
         }
     }
 
@@ -235,10 +264,16 @@ internal class FieldAssignmentStore(private val db: OfflineDatabase) {
             dao.saveSnapshot(saved.copy(scope = "$ASSIGNMENT_TODAY/${saved.sequence}"))
     }
 
-    private suspend fun failed(requested: FieldAssignmentSyncState, revoked: String?, unavailable: Boolean) =
-        db.withTransaction {
-            val latest = dao.state() ?: return@withTransaction
-            if (latest.sequence == requested.sequence && latest.scope == requested.scope)
+    private suspend fun failed(
+        requested: FieldAssignmentSyncState,
+        scope: String,
+        revoked: String?,
+        unavailable: Boolean,
+        active: suspend () -> Boolean,
+    ) = db.withTransaction {
+        if (!active()) return@withTransaction
+        val latest = dao.state() ?: return@withTransaction
+        if (latest.sequence == requested.sequence && (latest.scope == scope || revoked != null))
                 dao.saveState(latest.copy(failure = "Не удалось обновить задания.", blockedDeviceId = revoked ?: latest.blockedDeviceId,
                     capable = latest.capable && !unavailable))
         }

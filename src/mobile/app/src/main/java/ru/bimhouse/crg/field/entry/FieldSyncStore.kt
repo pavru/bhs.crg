@@ -97,6 +97,7 @@ internal data class FieldReportPage(
     val cursor: Long,
     val more: Boolean,
     val supportsReturnHistory: Boolean = false,
+    val supportsReturnEventSeq: Boolean = false,
 )
 
 internal val fieldSyncJson = Json { ignoreUnknownKeys = true }
@@ -113,7 +114,11 @@ internal data class DirectoryTraversal(val deviceId: String, val anchorDay: Stri
 // Имена настоящих областей всегда содержат разделители из ReferenceScope.key.
 private const val DIRECTORY_TRAVERSAL = "directory-traversal"
 
-internal class FieldSyncStore(private val db: OfflineDatabase) {
+internal class FieldSyncStore(
+    private val db: OfflineDatabase,
+    private val notices: FieldNoticeStore? = null,
+    private val active: suspend () -> Boolean = { true },
+) {
     private val dao = db.syncDao()
 
     suspend fun referenceCursor(scope: String): String? = dao.referenceState(scope)?.cursor
@@ -176,6 +181,7 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
 
     suspend fun openReportFeed(deviceId: String): ReportFeedState = db.withTransaction {
         val state = dao.reportFeed()
+        if (!active()) return@withTransaction state ?: ReportFeedState(cursor = 0, deviceId = null)
         if (state?.deviceId == deviceId) return@withTransaction state
         // Новый допуск может видеть записи ниже прежнего курсора сотрудника.
         ReportFeedState(cursor = 0, deviceId = deviceId).also { dao.saveReportCursor(it) }
@@ -187,16 +193,21 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
         dao.fieldReport(id)?.body?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
 
     suspend fun applyReportPage(requested: ReportFeedState, page: FieldReportPage): Boolean = db.withTransaction {
-        if (dao.reportFeed() != requested) return@withTransaction false
+        if (dao.reportFeed() != requested || !active()) return@withTransaction false
+        var noticeState = notices?.state()
+        if (!page.supportsReturnEventSeq) noticeState = noticeState?.copy(reportSurvey = true)
         val cursor = requested.requestCursor
         check(page.cursor >= cursor && (!page.more || page.cursor > cursor))
         if (requested.historyCursor != null && !page.supportsReturnHistory) {
+            if (noticeState != null) notices?.save(noticeState)
             dao.saveReportCursor(requested.copy(historyCursor = null, historyComplete = false))
             return@withTransaction true
         }
         val cache = ReportFeedCache(dao)
         for (entry in page.items) {
             val saved = cache.save(entry) ?: continue
+            if (page.supportsReturnEventSeq) noticeState = noticeState?.report(saved)
+            else if (saved.fieldText("status") != "returned") noticeState = noticeState?.cancelReturn(saved.requiredFieldId())
             val binding = saved["binding"] as? JsonObject ?: continue
             val id = requireNotNull(binding.fieldText("sourceId"))
             if (db.dao().report(id) == null) continue
@@ -211,8 +222,21 @@ internal class FieldSyncStore(private val db: OfflineDatabase) {
                 ))
             }
         }
-        for (deletion in page.deleted) cache.delete(deletion)
-        dao.saveReportCursor(requested.after(page))
+        for (deletion in page.deleted) {
+            cache.delete(deletion)
+            if (fieldReport(deletion.id) == null) noticeState = noticeState?.cancelReturn(deletion.id)
+        }
+        var next = requested.after(page)
+        if (noticeState != null && page.supportsReturnEventSeq && noticeState.reportSurvey) {
+            // Complete the survey from zero without replacing the live cursor with a history cursor.
+            if (requested.historyCursor == null && cursor > 0) {
+                next = next.copy(historyCursor = 0, historyComplete = false)
+            } else if (!page.more && next.historyCursor == null) {
+                noticeState = noticeState.copy(reportBaseline = true, reportSurvey = false)
+            }
+        }
+        if (noticeState != null) notices?.save(noticeState)
+        dao.saveReportCursor(next)
         true
     }
 }
