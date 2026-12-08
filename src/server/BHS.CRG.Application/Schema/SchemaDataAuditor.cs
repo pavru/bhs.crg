@@ -72,6 +72,13 @@ public static class SchemaDataAuditor
         var vk = value.ValueKind;
         if (vk == JsonValueKind.Null) return; // пусто — не расхождение
 
+        if (f.ReferenceOnly)
+        {
+            if (BHS.CRG.Application.Objects.CatalogRefs.EntryId(value) is null)
+                issues.Add(new(TypeMismatch, AuditSeverity.Warning, path, $"Поле «{f.Key}» ожидает ссылку на запись."));
+            return;
+        }
+
         if (DocumentTypeSchemaReader.IsMultiValued(f.Type)) // array / doc-array
         {
             if (vk != JsonValueKind.Array)

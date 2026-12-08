@@ -128,18 +128,20 @@ public partial class BackupService
             if (onec is not null && legacyOnec is null)
                 await OnecRefreshState.LockSettingsAsync(db, ct);
             var workTypeGroups = manifest.IncludesProjectData == true ? manifest.WorkTypeGroups : null;
-            if (workTypeGroups is not null) await LockWorkTypeGroupsAsync(ct);
+            await LockWorkTypeGroupsAsync(ct);
             var nomenclatureGroups = manifest.IncludesProjectData == true ? manifest.NomenclatureGroups : null;
-            if (nomenclatureGroups is not null)
-                await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.NomenclatureGroups})", ct);
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.NomenclatureGroups})", ct);
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CustomClassificationTrees})", ct);
             await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, warnings, ct);
-            await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, warnings, ct);
+            await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, ct);
             // Тёзки профилей — до самих профилей (issue #1570): встроенный профиль новая система
             // завела под своим идентификатором, и вставка правленного из копии упала бы на коде.
             await ReplaceProfileNamesakesAsync(
                 manifest.RecognitionProfiles ?? [], manifest.DataSetFiles ?? [], warnings, ct);
             await RestoreRecognitionProfilesAsync(manifest.RecognitionProfiles ?? [], stats, warnings, ct);
+            await ValidateClassificationImportAsync(manifest, ct);
             // Тёзки — до типов (issue #1400): тип, который новая система завела сама, стоит под своим
             // идентификатором, и вставка одноимённого из копии упала бы на уникальности кода.
             await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, warnings, ct);
@@ -206,7 +208,8 @@ public partial class BackupService
             if (onec is not null)
                 await RestoreOnecNomenclatureAsync(onec, legacyMatches, stats, ct);
             if (workTypeGroups is not null) await RestoreWorkTypeGroupsAsync(workTypeGroups, stats, warnings, ct);
-            if (nomenclatureGroups is not null) await RestoreNomenclatureGroupsAsync(nomenclatureGroups, stats, ct);
+            if (nomenclatureGroups is not null) await RestoreNomenclatureGroupsAsync(nomenclatureGroups, stats, warnings, ct);
+            await ValidateClassificationGraphAsync(ct);
             if (plan is { ChangesInstance: true }) RequireRestoredProjects(manifest, stats);
             // Схемы модулей — ПОСЛЕДНИМИ и в ЭТОЙ ЖЕ транзакции (issue #1073). Последними потому,
             // что строка модуля адресует объект ядра идентификатором: до объектов ей ссылаться не на

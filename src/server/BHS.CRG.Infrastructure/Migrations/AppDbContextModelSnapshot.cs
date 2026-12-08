@@ -228,6 +228,11 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<uint>("RowVersion")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -241,36 +246,6 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("enum_types", (string)null);
-                });
-
-            modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroup", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<bool>("Archived")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
-                    b.Property<Guid?>("ParentId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("Version")
-                        .HasColumnType("uuid");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("ParentId");
-
-                    b.ToTable("nomenclature_groups", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_nomenclature_groups_parent", "\"ParentId\" <> \"Id\"");
-                        });
                 });
 
             modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroupMembership", b =>
@@ -352,36 +327,6 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("primitive_types", (string)null);
-                });
-
-            modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroup", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<bool>("Archived")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
-                    b.Property<Guid?>("ParentId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("Version")
-                        .HasColumnType("uuid");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("ParentId");
-
-                    b.ToTable("work_type_groups", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_work_type_groups_parent", "\"ParentId\" <> \"Id\"");
-                        });
                 });
 
             modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroupMembership", b =>
@@ -2903,17 +2848,9 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 
-            modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroup", b =>
-                {
-                    b.HasOne("BHS.CRG.Domain.Catalog.NomenclatureGroup", null)
-                        .WithMany()
-                        .HasForeignKey("ParentId")
-                        .OnDelete(DeleteBehavior.Restrict);
-                });
-
             modelBuilder.Entity("BHS.CRG.Domain.Catalog.NomenclatureGroupMembership", b =>
                 {
-                    b.HasOne("BHS.CRG.Domain.Catalog.NomenclatureGroup", null)
+                    b.HasOne("BHS.CRG.Domain.Objects.DomainObject", null)
                         .WithMany()
                         .HasForeignKey("GroupId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -2942,17 +2879,9 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .IsRequired();
                 });
 
-            modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroup", b =>
-                {
-                    b.HasOne("BHS.CRG.Domain.Catalog.WorkTypeGroup", null)
-                        .WithMany()
-                        .HasForeignKey("ParentId")
-                        .OnDelete(DeleteBehavior.Restrict);
-                });
-
             modelBuilder.Entity("BHS.CRG.Domain.Catalog.WorkTypeGroupMembership", b =>
                 {
-                    b.HasOne("BHS.CRG.Domain.Catalog.WorkTypeGroup", null)
+                    b.HasOne("BHS.CRG.Domain.Objects.DomainObject", null)
                         .WithMany()
                         .HasForeignKey("GroupId")
                         .OnDelete(DeleteBehavior.Restrict)

@@ -46,23 +46,6 @@ public partial class BackupService
         db.ChangeTracker.Clear();
     }
 
-    private async Task RestoreEnumTypesAsync(
-        BackupEnumType[] items, RestoreStats stats, List<string> warnings, CancellationToken ct)
-    {
-        var existingIds = await db.EnumTypes.Select(e => e.Id).ToHashSetAsync(ct);
-        foreach (var item in items)
-        {
-            var entity = EnumType.Restore(
-                item.Id, item.Name, item.Code, item.Description,
-                JsonDocument.Parse(item.Values.GetRawText()),
-                item.CreatedAt, item.UpdatedAt, item.Group);
-            db.Entry(entity).State = existingIds.Contains(item.Id) ? EntityState.Modified : EntityState.Added;
-            if (existingIds.Contains(item.Id)) stats.EnumTypesUpdated++; else stats.EnumTypesCreated++;
-        }
-        await db.SaveChangesAsync(ct);
-        db.ChangeTracker.Clear();
-    }
-
     private async Task RestoreRecognitionProfilesAsync(
         BackupRecognitionProfile[] items, RestoreStats stats, List<string> warnings, CancellationToken ct)
     {

@@ -7,6 +7,7 @@ using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Persistence;
 using Mediator;
 using Microsoft.EntityFrameworkCore;
@@ -30,16 +31,7 @@ internal static class WorkTypeGroupEndpoints
     private static async Task<IResult> ListAsync(AppDbContext db, CancellationToken ct)
     {
         var groups = await ActiveGroups(db, ct);
-        var children = groups.Values.OrderByDescending(g => g.Name, StringComparer.CurrentCultureIgnoreCase)
-            .ThenByDescending(g => g.Id).ToLookup(g => g.ParentId);
-        var stack = new Stack<WorkTypeGroup>(children[null]);
-        var ordered = new List<WorkTypeGroupView>(groups.Count);
-        while (stack.TryPop(out var group))
-        {
-            ordered.Add(View(group, groups));
-            foreach (var child in children[group.Id]) stack.Push(child);
-        }
-        return Results.Ok(ordered);
+        return Results.Ok(ClassificationGroupRows.InTreeOrder(groups).Select(group => View(group, groups)).ToArray());
     }
 
     private static async Task<IResult> ListMembershipsAsync(CatalogScope scope, Guid? scopeId,
@@ -62,7 +54,7 @@ internal static class WorkTypeGroupEndpoints
         {
             var groups = await ActiveGroups(db, ct);
             if (!groups.ContainsKey(id)) return null;
-            var children = groups.Values.ToLookup(x => x.ParentId);
+            var children = groups.Values.ToLookup(ClassificationTrees.ParentId);
             var branch = new HashSet<Guid> { id };
             var queue = new Queue<Guid>();
             queue.Enqueue(id);
@@ -78,12 +70,12 @@ internal static class WorkTypeGroupEndpoints
     private static Task<IResult> CreateAsync(GroupRequest request, AppDbContext db, CancellationToken ct) =>
         WriteAsync(db, async () =>
         {
-            if (WorkTypeGroup.NormalizedNameOrNull(request.Name) is not { } name)
-                return Results.BadRequest(new { error = WorkTypeGroup.InvalidName });
+            if (ClassificationTrees.NormalizedGroupName(request.Name) is not { } name)
+                return Results.BadRequest(new { error = ClassificationTrees.InvalidGroupName });
             var groups = await ActiveGroups(db, ct);
             if (MoveRefusal(groups, null, name, request.ParentId) is { } problem) return problem;
-            var created = WorkTypeGroup.Create(name, request.ParentId);
-            db.WorkTypeGroups.Add(created);
+            var created = ClassificationGroupRows.Create(ClassificationTrees.WorkType, name, request.ParentId);
+            db.DomainObjects.Add(created);
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/work-types/groups/{created.Id}", View(created, groups));
         }, ct);
@@ -93,14 +85,16 @@ internal static class WorkTypeGroupEndpoints
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
         {
-            var group = await db.WorkTypeGroups.SingleOrDefaultAsync(x => x.Id == id && !x.Archived, ct);
+            var group = await db.InTree(ClassificationTrees.WorkType).SingleOrDefaultAsync(x => x.Id == id && x.ArchivedAt == null, ct);
             if (group is null) return GroupNotFound();
-            if (VersionRefusal(seen, group.Version, "Группу видов работ") is { } version) return version;
-            if (WorkTypeGroup.NormalizedNameOrNull(request.Name) is not { } name)
-                return Results.BadRequest(new { error = WorkTypeGroup.InvalidName });
+            if (!RecordSeen.Matches(group.Version, seen))
+                return Results.Conflict(new { error = "Группу видов работ тем временем изменили. Перечитайте данные и повторите." });
+            if (ClassificationTrees.NormalizedGroupName(request.Name) is not { } name)
+                return Results.BadRequest(new { error = ClassificationTrees.InvalidGroupName });
             var groups = await ActiveGroups(db, ct);
             if (MoveRefusal(groups, id, name, request.ParentId) is { } problem) return problem;
-            group.RenameAndMove(name, request.ParentId);
+            if (group.DisplayName != name || ClassificationTrees.ParentId(group) != request.ParentId)
+                group.Update(name, ClassificationTrees.GroupData(ClassificationTrees.WorkType, request.ParentId));
             await db.SaveChangesAsync(ct);
             return Results.Ok(View(group, groups));
         }, ct);
@@ -111,11 +105,13 @@ internal static class WorkTypeGroupEndpoints
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
         {
-            var group = await db.WorkTypeGroups.SingleOrDefaultAsync(x => x.Id == id, ct);
+            var group = await db.InTree(ClassificationTrees.WorkType).SingleOrDefaultAsync(x => x.Id == id, ct);
             if (group is null) return GroupNotFound();
-            if (VersionRefusal(seen, group.Version, "Группу видов работ") is { } version) return version;
-            var children = await db.WorkTypeGroups.AsNoTracking().Where(x => x.ParentId == id && !x.Archived)
-                .Select(x => new { x.Id, x.Name }).OrderBy(x => x.Name).ToListAsync(ct);
+            if (!RecordSeen.Matches(group.Version, seen))
+                return Results.Conflict(new { error = "Группу видов работ тем временем изменили. Перечитайте данные и повторите." });
+            var active = await ActiveGroups(db, ct);
+            var children = active.Values.Where(child => ClassificationTrees.ParentId(child) == id)
+                .Select(child => new { child.Id, Name = child.DisplayName }).OrderBy(child => child.Name).ToList();
             var workTypes = await (from membership in db.WorkTypeGroupMemberships
                                   join workType in db.DomainObjects on membership.WorkTypeId equals workType.Id
                                   where membership.GroupId == id
@@ -128,9 +124,8 @@ internal static class WorkTypeGroupEndpoints
                     children, workTypes,
                 });
 
-            group.Archive();
-            await db.SaveChangesAsync(ct);
-            return Results.Ok(new { group.Id, group.Archived, Version = FormatVersion(group.Version) });
+            var version = await ClassificationGroupRows.ArchiveAsync(db, group, ct);
+            return Results.Ok(new { group.Id, Archived = true, Version = version });
         }, ct);
     }
 
@@ -152,12 +147,14 @@ internal static class WorkTypeGroupEndpoints
 
     private static Task<IResult> AssignAsync(
         Guid id, AssignmentRequest request, HttpRequest http, IMediator mediator,
-        IRepository<DocumentType> types, AppDbContext db, CancellationToken ct)
+        IRepository<DocumentType> types, IDomainObjectRepository objects, AppDbContext db, CancellationToken ct)
     {
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
         {
-            if (await WorkTypeEndpoints.WorkTypeAsync(id, mediator, types, ct) is not { } entry)
+            await using var locked = await objects.ReadForUpdateAsync([id], ct);
+            if (locked.Objects.SingleOrDefault() is not { } entry
+                || await WorkTypeEndpoints.WorkTypeAsync(id, mediator, types, ct) is null)
                 return Results.NotFound();
             if (entry.IsArchived)
                 return Results.Conflict(new { error = "Архивный вид работы сохраняет свои назначения. Верните его из архива для правки." });
@@ -166,7 +163,7 @@ internal static class WorkTypeGroupEndpoints
             if (request.GroupIds is null)
                 return Results.BadRequest(new { error = "Передайте список «groupIds». Пустой список снимает все назначения." });
             var wanted = request.GroupIds.ToHashSet();
-            var allowedCount = await db.WorkTypeGroups.CountAsync(x => !x.Archived && wanted.Contains(x.Id), ct);
+            var allowedCount = await db.InTree(ClassificationTrees.WorkType).CountAsync(x => x.ArchivedAt == null && wanted.Contains(x.Id), ct);
             if (allowedCount != wanted.Count)
                 return Results.BadRequest(new { error = "Список содержит неизвестную или архивную группу. Перечитайте классификатор." });
 
@@ -188,27 +185,19 @@ internal static class WorkTypeGroupEndpoints
         }, ct);
     }
 
-    private static Task<Dictionary<Guid, WorkTypeGroup>> ActiveGroups(AppDbContext db, CancellationToken ct) =>
-        db.WorkTypeGroups.AsNoTracking().Where(x => !x.Archived).ToDictionaryAsync(x => x.Id, ct);
+    private static Task<Dictionary<Guid, DomainObject>> ActiveGroups(AppDbContext db, CancellationToken ct) =>
+        ClassificationGroupRows.ActiveAsync(db, ClassificationTrees.WorkType, ct);
 
-    private static IResult? MoveRefusal(IReadOnlyDictionary<Guid, WorkTypeGroup> groups, Guid? id, string name, Guid? parentId)
-    {
-        if (parentId is { } parent && !groups.ContainsKey(parent))
-            return Results.BadRequest(new { error = "Родитель не найден или находится в архиве." });
-        for (var ancestor = parentId; ancestor is { } key; ancestor = groups[key].ParentId)
-            if (key == id) return Results.Conflict(new { error = "Группу нельзя перенести в себя или в её подгруппу." });
-        if (groups.Values.Any(x => x.Id != id && x.ParentId == parentId && x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            return Results.Conflict(new { error = "У выбранного родителя уже есть активная группа с таким названием." });
-        return null;
-    }
+    private static IResult? MoveRefusal(IReadOnlyDictionary<Guid, DomainObject> groups, Guid? id, string name, Guid? parentId) =>
+        parentId is { } parent && !groups.ContainsKey(parent)
+            ? Results.BadRequest(new { error = "Родитель не найден или находится в архиве." })
+            : ClassificationGroupRows.CheckMove(groups, id, name, parentId) is { } problem
+                ? Results.Conflict(new { error = problem })
+                : null;
 
-    private static WorkTypeGroupView View(WorkTypeGroup group, IReadOnlyDictionary<Guid, WorkTypeGroup> groups)
-    {
-        var path = new Stack<string>();
-        for (WorkTypeGroup? item = group; item is not null; item = item.ParentId is { } id ? groups[id] : null)
-            path.Push(item.Name);
-        return new(group.Id, group.Name, group.ParentId, FormatVersion(group.Version), [.. path]);
-    }
+    private static WorkTypeGroupView View(DomainObject group, IReadOnlyDictionary<Guid, DomainObject> groups) =>
+        new(group.Id, group.DisplayName ?? "", ClassificationTrees.ParentId(group), group.Version,
+            ClassificationGroupRows.Path(group, groups));
 
     internal static IResult GroupNotFound() => Results.NotFound(new { error = "Группа видов работ не найдена." });
 

@@ -1,6 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
-import type { EnumOptionDef, EnumTypeDef } from './types';
+import { classificationTreesKey } from './classificationTrees';
+/** Один вариант перечисления: хранимый код и отображаемое имя. */
+export interface EnumOptionDef {
+  code: string;
+  label: string;
+}
+
+export interface EnumTypeDef {
+  version?: string;
+  id: string;
+  name: string;
+  code: string;
+  description?: string;
+  values: EnumOptionDef[];
+  group: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
 const QK = 'enumTypes';
 
@@ -64,3 +81,24 @@ export function useDeleteEnumType() {
 }
 
 export { toDto as buildEnumTypeDto };
+
+export const CLASSIFICATION_TREE_ENUM = 'classification-tree';
+export const SYSTEM_CLASSIFICATION_TREES = ['nomenclature', 'work-type'] as const;
+
+export function useChangeClassificationTreeValue() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ method, code, label, version }: {
+      method: 'post' | 'put' | 'delete'; code: string; label?: string; version: string;
+    }) => apiClient.request<EnumTypeDef>({
+      method, url: '/enum-types/classification-tree/values',
+      headers: { 'If-Match': version },
+      ...(method === 'delete' ? { params: { code } } : { data: { code, label } }),
+    }).then(response => response.data),
+    onSuccess: saved => {
+      qc.setQueryData<EnumTypeDef[]>([QK], current => current?.map(type => type.id === saved.id ? saved : type));
+      void qc.invalidateQueries({ queryKey: classificationTreesKey });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: [QK] }),
+  });
+}

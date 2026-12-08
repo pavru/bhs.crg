@@ -1,0 +1,64 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { apiClient } from './client';
+
+export const CLASSIFICATION_TREES_PATH = '/common-data/classification-trees';
+export const classificationTreesKey = ['classificationTrees'] as const;
+const base = '/classification-trees';
+const groupsKey = (tree: string) => [...classificationTreesKey, 'groups', tree] as const;
+
+export interface ClassificationTree {
+  code: string;
+  label: string;
+}
+
+export interface ClassificationGroup {
+  id: string;
+  parentId: string | null;
+  name: string;
+  path: string[];
+  version: string;
+}
+
+export type ClassificationGroupWrite = { id?: string; version?: string; name: string; parentId: string | null };
+
+export const classificationGroupPath = (group: ClassificationGroup) => group.path.join(' / ');
+export const matchesClassificationPath = (group: ClassificationGroup, query: string) =>
+  classificationGroupPath(group).toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru').replace(/\s*\/\s*/g, ' / '));
+
+export function classificationTreeUrl(tree: string) {
+  return `${CLASSIFICATION_TREES_PATH}?${new URLSearchParams({ tree })}`;
+}
+
+export function useClassificationTrees() {
+  return useQuery({
+    queryKey: classificationTreesKey,
+    queryFn: ({ signal }) => apiClient.get<ClassificationTree[]>(base, { signal }).then(result => result.data),
+  });
+}
+
+export function useClassificationGroups(tree: string) {
+  return useQuery({
+    queryKey: groupsKey(tree),
+    queryFn: ({ signal }) => apiClient.get<ClassificationGroup[]>(`${base}/groups`, { params: { tree }, signal })
+      .then(result => result.data),
+  });
+}
+
+export function useSaveClassificationGroup(tree: string) {
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, version, ...body }: ClassificationGroupWrite) => id
+      ? apiClient.put(`${base}/groups/${id}`, body, { params: { tree }, headers: { 'If-Match': version } })
+      : apiClient.post(`${base}/groups`, body, { params: { tree } }),
+    onSuccess: () => cache.invalidateQueries({ queryKey: groupsKey(tree) }),
+  });
+}
+
+export function useArchiveClassificationGroup(tree: string) {
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, version }: ClassificationGroup) => apiClient.post(
+      `${base}/groups/${id}/archive`, undefined, { params: { tree }, headers: { 'If-Match': version } }),
+    onSuccess: () => cache.invalidateQueries({ queryKey: groupsKey(tree) }),
+  });
+}

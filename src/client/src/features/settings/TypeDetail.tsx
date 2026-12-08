@@ -201,6 +201,13 @@ export function TypeDetail({ docType, allDocTypes, allGroups, onDeleted, dirty, 
         <div className="mx-auto max-w-4xl">
           <PropertiesEditor docType={docType} allDocTypes={allDocTypes} />
           <SchemaEditor docType={docType} allDocTypes={allDocTypes} onSelectType={onSelectType} />
+          {!!docType.systemFields?.length && <section aria-label="Системные поля"
+            className="space-y-2 border-t border-outline-variant pt-3">
+            <h3 className="text-title-small">Системные поля</h3>
+            {docType.systemFields.map(field => <p key={field.key} className="text-body-medium">
+              {field.title} · Массив ссылок на «Группа» · {field.tree === 'nomenclature' ? 'Номенклатура' : 'Вид работ'}
+            </p>)}
+          </section>}
         </div>
       </div>
       {templatesOpen && (

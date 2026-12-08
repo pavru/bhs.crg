@@ -18,7 +18,11 @@ public sealed class NomenclatureGroupEndpointsTests(IntegrationTestFixture fixtu
 {
     private const string Base = "/api/nomenclature";
     private const string Groups = Base + "/groups";
-    public Task InitializeAsync() => fixture.ResetDatabaseAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetDatabaseAsync();
+        await ClassificationSeed.ProjectAsync(fixture);
+    }
     public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]

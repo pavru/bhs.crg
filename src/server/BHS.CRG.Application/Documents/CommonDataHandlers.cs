@@ -174,6 +174,7 @@ public partial class CommonDataHandlers(
     {
         await using var locked = await objects.ReadForUpdateAsync([id], ct);
         var entry = locked.Objects.SingleOrDefault() ?? throw new NotFoundException();
+        TypeStorageRules.EnsureClassificationPath(entry.CompositeTypeId);
         await EnsureCoreFreeAsync(id, ct, offerPlanItemPurge);
         // issue #1094: и данные модулей. Индекс ссылок ядра видит только таблицы ядра — позиция
         // номенклатуры, стоящая в строке счёта, для него свободна (issue #1168).

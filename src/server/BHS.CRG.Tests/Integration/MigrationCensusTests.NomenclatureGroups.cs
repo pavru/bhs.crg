@@ -31,7 +31,8 @@ public partial class MigrationCensusTests
         await db.SaveChangesAsync();
 
         await db.Database.MigrateAsync();
-        Assert.False(await db.NomenclatureGroups.AnyAsync());
+        Assert.False(await db.DomainObjects.AnyAsync(row => row.CompositeTypeId ==
+            BHS.CRG.Domain.Catalog.ClassificationTrees.GroupTypeId));
         Assert.False(await db.NomenclatureGroupSets.AnyAsync());
         Assert.False(await db.NomenclatureGroupMemberships.AnyAsync());
         var retained = await db.DomainObjects.AsNoTracking().SingleAsync(record => record.Id == card.Id);

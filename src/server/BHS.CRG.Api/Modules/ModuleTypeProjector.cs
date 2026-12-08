@@ -1,6 +1,7 @@
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using Mediator;
 
@@ -29,6 +30,7 @@ public static class ModuleTypeProjector
     {
         var registry = services.GetRequiredService<ModuleRegistry>();
         var mediator = services.GetRequiredService<IMediator>();
+        await ClassificationTreeEnum.ProjectAsync(services.GetRequiredService<AppDbContext>(), ct);
 
         // Типы ЯДРА — первыми (issue #962). Порядок обязателен: тип модуля вправе опереться на тип
         // ядра (ТЗ CORE-30), и опора должна существовать к моменту проекции наследника. Обратной

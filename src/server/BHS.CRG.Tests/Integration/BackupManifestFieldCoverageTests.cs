@@ -28,9 +28,7 @@ public class BackupManifestFieldCoverageTests(IntegrationTestFixture fixture)
     /// <summary>Поля, которых в копии нет СОЗНАТЕЛЬНО, и почему.</summary>
     private static readonly Dictionary<string, string> DeliberatelyOmitted = new()
     {
-        ["WorkTypeGroup.Version"] = "при восстановлении группа получает новую версию",
         ["WorkTypeGroupSet.Version"] = "при восстановлении набор назначений получает новую версию",
-        ["NomenclatureGroup.Version"] = "при восстановлении новая или изменённая группа получает новую версию",
         ["NomenclatureGroupSet.Version"] = "при восстановлении новый или изменённый набор получает новую версию",
         ["GeneratedFile.ObjectId"] = "владельца называет вложенность: файл лежит внутри записи своего документа",
         ["TypstUserLib.Id"] = "запись одна на систему, идентификатор постоянный (TypstUserLib.SingletonId)",
@@ -41,6 +39,7 @@ public class BackupManifestFieldCoverageTests(IntegrationTestFixture fixture)
         // Версия строки (issue #1214) — системная колонка базы: у восстановленной записи она своя,
         // и форма называет ту, что прочла после восстановления.
         ["DomainObject.RowVersion"] = "системная колонка xmin: её ведёт база, перенести нельзя и незачем",
+        ["EnumType.RowVersion"] = "системная колонка xmin: её ведёт база, перенести нельзя и незачем",
         ["DomainObject.SearchText"] = "генерируемая колонка поиска (issue #1247): её считает база из названия и имён",
         // Представления таблиц (issue #1095): в копию идут только ОБЩИЕ, поэтому признак «общее» у
         // каждой записи копии один и тот же; автор не едет — учётные записи копия не переносит.

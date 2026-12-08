@@ -40,6 +40,7 @@ internal static class NomenclatureGroupEndpoints
         {
             status = role.Root is null ? "role-unavailable" : "ready",
             rootTypeId = role.Root?.Id,
+            membershipField = role.Root is null ? null : ClassificationMembershipField.Nomenclature,
             types = types.OrderBy(x => x.Value, StringComparer.CurrentCultureIgnoreCase)
                 .Select(x => new { id = x.Key, name = x.Value }),
         });
@@ -48,16 +49,7 @@ internal static class NomenclatureGroupEndpoints
     private static async Task<IResult> ListAsync(AppDbContext db, CancellationToken ct)
     {
         var groups = await ActiveGroups(db, ct);
-        var children = groups.Values.OrderByDescending(g => g.Name, StringComparer.CurrentCultureIgnoreCase)
-            .ThenByDescending(g => g.Id).ToLookup(g => g.ParentId);
-        var stack = new Stack<NomenclatureGroup>(children[null]);
-        var result = new List<GroupView>(groups.Count);
-        while (stack.TryPop(out var group))
-        {
-            result.Add(View(group, groups));
-            foreach (var child in children[group.Id]) stack.Push(child);
-        }
-        return Results.Ok(result);
+        return Results.Ok(ClassificationGroupRows.InTreeOrder(groups).Select(group => View(group, groups)).ToArray());
     }
 
     private static async Task<IResult> FilterAsync(Guid? groupId, bool? ungrouped, string? purpose,
@@ -76,7 +68,7 @@ internal static class NomenclatureGroupEndpoints
         {
             var groups = await ActiveGroups(db, ct);
             if (!groups.ContainsKey(id)) return GroupNotFound();
-            var children = groups.Values.ToLookup(x => x.ParentId);
+            var children = groups.Values.ToLookup(ClassificationTrees.ParentId);
             var branch = new HashSet<Guid> { id };
             var queue = new Queue<Guid>();
             queue.Enqueue(id);
@@ -112,11 +104,11 @@ internal static class NomenclatureGroupEndpoints
     private static Task<IResult> CreateAsync(GroupRequest request, AppDbContext db, CancellationToken ct) =>
         WriteAsync(db, async () =>
         {
-            if (WorkTypeGroup.NormalizedNameOrNull(request.Name) is not { } name) return InvalidName();
+            if (ClassificationTrees.NormalizedGroupName(request.Name) is not { } name) return InvalidName();
             var groups = await ActiveGroups(db, ct);
             if (MoveRefusal(groups, null, name, request.ParentId) is { } refusal) return refusal;
-            var group = NomenclatureGroup.Create(name, request.ParentId);
-            db.NomenclatureGroups.Add(group);
+            var group = ClassificationGroupRows.Create(ClassificationTrees.Nomenclature, name, request.ParentId);
+            db.DomainObjects.Add(group);
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/nomenclature/groups/{group.Id}", View(group, groups));
         }, ct);
@@ -126,14 +118,15 @@ internal static class NomenclatureGroupEndpoints
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
         {
-            var group = await db.NomenclatureGroups.FindAsync([id], ct);
+            var group = await db.InTree(ClassificationTrees.Nomenclature).SingleOrDefaultAsync(row => row.Id == id, ct);
             if (group is null) return GroupNotFound();
-            if (!RecordSeen.Matches(Version(group.Version), seen)) return Problem("stale-group");
-            if (group.Archived) return GroupNotFound();
-            if (WorkTypeGroup.NormalizedNameOrNull(request.Name) is not { } name) return InvalidName();
+            if (!RecordSeen.Matches(group.Version, seen)) return Problem("stale-group");
+            if (group.IsArchived) return GroupNotFound();
+            if (ClassificationTrees.NormalizedGroupName(request.Name) is not { } name) return InvalidName();
             var groups = await ActiveGroups(db, ct);
             if (MoveRefusal(groups, id, name, request.ParentId) is { } invalid) return invalid;
-            group.RestoreState(name, request.ParentId, false);
+            if (group.DisplayName != name || ClassificationTrees.ParentId(group) != request.ParentId)
+                group.Update(name, ClassificationTrees.GroupData(ClassificationTrees.Nomenclature, request.ParentId));
             await db.SaveChangesAsync(ct);
             return Results.Ok(View(group, groups));
         }, ct);
@@ -144,11 +137,12 @@ internal static class NomenclatureGroupEndpoints
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
         {
-            var group = await db.NomenclatureGroups.FindAsync([id], ct);
+            var group = await db.InTree(ClassificationTrees.Nomenclature).SingleOrDefaultAsync(row => row.Id == id, ct);
             if (group is null) return GroupNotFound();
-            if (!RecordSeen.Matches(Version(group.Version), seen)) return Problem("stale-group");
-            var children = await db.NomenclatureGroups.Where(x => x.ParentId == id && !x.Archived)
-                .OrderBy(x => x.Name).Select(x => new { x.Id, x.Name }).ToArrayAsync(ct);
+            if (!RecordSeen.Matches(group.Version, seen)) return Problem("stale-group");
+            var active = await ActiveGroups(db, ct);
+            var children = active.Values.Where(child => ClassificationTrees.ParentId(child) == id)
+                .Select(child => new { child.Id, Name = child.DisplayName }).OrderBy(child => child.Name).ToArray();
             var positions = await db.NomenclatureGroupMemberships.Where(m => m.GroupId == id)
                 .Join(db.DomainObjects, m => m.PositionId, card => card.Id,
                     (m, card) => new { card.Id, Name = card.DisplayName, Archived = card.ArchivedAt != null })
@@ -156,9 +150,8 @@ internal static class NomenclatureGroupEndpoints
             if (children.Length > 0 || positions.Length > 0)
                 return Results.Conflict(new { code = "group-in-use",
                     error = "Перед архивированием перенесите подгруппы и снимите назначения.", children, positions });
-            group.Archive();
-            await db.SaveChangesAsync(ct);
-            return Results.Ok(new { group.Id, group.Archived, Version = Version(group.Version) });
+            var version = await ClassificationGroupRows.ArchiveAsync(db, group, ct);
+            return Results.Ok(new { group.Id, Archived = true, Version = version });
         }, ct);
     }
 
@@ -170,7 +163,8 @@ internal static class NomenclatureGroupEndpoints
         {
             await using var locked = await objects.ReadForUpdateAsync([id], ct);
             var card = locked.Objects.SingleOrDefault();
-            if (card is null || card.ScopeLevel != CatalogScope.System || card.Facet is not null)
+            if (card is null || card.ScopeLevel != CatalogScope.System || card.ScopeId is not null
+                || card.Facet is not null || card.CompositeTypeId == ClassificationTrees.GroupTypeId)
                 return Results.NotFound();
             var set = await db.NomenclatureGroupSets.FindAsync([id], ct);
             if (!RecordSeen.Matches(Version(set?.Version), seen)) return Problem("stale-assignments");
@@ -182,7 +176,7 @@ internal static class NomenclatureGroupEndpoints
             var removed = before.Where(m => !wanted.Contains(m.GroupId)).ToArray();
             var reason = Ineligibility(card.CompositeTypeId, card.IsArchived, await DirectoryAsync(db, ct));
             if (added.Length > 0 && reason is not null) return Problem(reason);
-            if (added.Length > 0 && await db.NomenclatureGroups.CountAsync(g => !g.Archived && added.Contains(g.Id), ct) != added.Length)
+            if (added.Length > 0 && await db.InTree(ClassificationTrees.Nomenclature).CountAsync(g => g.ArchivedAt == null && added.Contains(g.Id), ct) != added.Length)
                 return Results.BadRequest(new { error = "Список содержит неизвестную или архивную группу." });
             if (added.Length > 0 || removed.Length > 0)
             {
@@ -202,7 +196,8 @@ internal static class NomenclatureGroupEndpoints
 
     private static IQueryable<DomainObject> SystemCards(AppDbContext db, RecordsFor purpose)
     {
-        var query = db.DomainObjects.AsNoTracking().Where(x => x.ScopeLevel == CatalogScope.System && x.Facet == null);
+        var query = db.DomainObjects.AsNoTracking().Where(x => x.ScopeLevel == CatalogScope.System && x.ScopeId == null
+            && x.Facet == null && x.CompositeTypeId != ClassificationTrees.GroupTypeId);
         return purpose.HidesArchive() ? query.Where(x => x.ArchivedAt == null) : query;
     }
 
@@ -218,30 +213,22 @@ internal static class NomenclatureGroupEndpoints
         directory.Role.Root is null ? "role-unavailable" : !directory.Types.ContainsKey(typeId) ? "outside-family" :
         archived ? "archived" : null;
 
-    private static Task<Dictionary<Guid, NomenclatureGroup>> ActiveGroups(AppDbContext db, CancellationToken ct) =>
-        db.NomenclatureGroups.AsNoTracking().Where(x => !x.Archived).ToDictionaryAsync(x => x.Id, ct);
+    private static Task<Dictionary<Guid, DomainObject>> ActiveGroups(AppDbContext db, CancellationToken ct) =>
+        ClassificationGroupRows.ActiveAsync(db, ClassificationTrees.Nomenclature, ct);
 
-    private static IResult? MoveRefusal(Dictionary<Guid, NomenclatureGroup> groups, Guid? id, string name, Guid? parentId)
-    {
-        if (parentId is { } parent && !groups.ContainsKey(parent))
-            return Results.BadRequest(new { error = "Родитель не найден или находится в архиве." });
-        for (var ancestor = parentId; ancestor is { } key; ancestor = groups[key].ParentId)
-            if (key == id) return Results.Conflict(new { error = "Группу нельзя перенести в себя или в её подгруппу." });
-        if (groups.Values.Any(x => x.Id != id && x.ParentId == parentId && x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            return Results.Conflict(new { error = "У выбранного родителя уже есть активная группа с таким названием." });
-        return null;
-    }
+    private static IResult? MoveRefusal(IReadOnlyDictionary<Guid, DomainObject> groups, Guid? id, string name, Guid? parentId) =>
+        parentId is { } parent && !groups.ContainsKey(parent)
+            ? Results.BadRequest(new { error = "Родитель не найден или находится в архиве." })
+            : ClassificationGroupRows.CheckMove(groups, id, name, parentId) is { } problem
+                ? Results.Conflict(new { error = problem })
+                : null;
 
-    private static GroupView View(NomenclatureGroup group, Dictionary<Guid, NomenclatureGroup> groups)
-    {
-        var path = new Stack<string>();
-        for (NomenclatureGroup? node = group; node is not null; node = node.ParentId is { } id ? groups[id] : null)
-            path.Push(node.Name);
-        return new(group.Id, group.Name, group.ParentId, Version(group.Version), [.. path]);
-    }
+    private static GroupView View(DomainObject group, IReadOnlyDictionary<Guid, DomainObject> groups) =>
+        new(group.Id, group.DisplayName ?? "", ClassificationTrees.ParentId(group), group.Version,
+            ClassificationGroupRows.Path(group, groups));
 
     private static IResult GroupNotFound() => Results.NotFound(new { error = "Группа не найдена." });
-    private static IResult InvalidName() => Results.BadRequest(new { error = WorkTypeGroup.InvalidName });
+    private static IResult InvalidName() => Results.BadRequest(new { error = ClassificationTrees.InvalidGroupName });
     private static IResult Problem(string code) => Results.Conflict(new
     {
         code,

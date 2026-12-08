@@ -601,3 +601,12 @@ export function collectMaterialRows(
   walk(docType, requisites, 0);
   return rows;
 }
+export interface ClassificationMembershipField {
+  key: string;
+  title: string;
+  type: 'array';
+  typeId: string;
+  tree: 'nomenclature' | 'work-type';
+  referenceOnly: true;
+  locked: true;
+}

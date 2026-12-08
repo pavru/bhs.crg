@@ -41,7 +41,9 @@ public partial class BackupService
                 (orphanTemplates.Count > 5 ? ", ..." : "") + ").");
         }
         var catalogEntities = await db.CatalogEntities.AsNoTracking().ToListAsync(ct);
-        var commonDataEntries = await db.DomainObjects.AsNoTracking().Where(o => o.Facet == null).ToListAsync(ct);
+        var includeGroups = scope == BackupScope.Full;
+        var commonDataEntries = await db.DomainObjects.AsNoTracking().Where(o => o.Facet == null
+            && (includeGroups || o.CompositeTypeId != BHS.CRG.Domain.Catalog.ClassificationTrees.GroupTypeId)).ToListAsync(ct);
         var primitiveTypes = await db.PrimitiveTypes.AsNoTracking().ToListAsync(ct);
         var enumTypes = await db.EnumTypes.AsNoTracking().ToListAsync(ct);
         var templateAssets = await db.TemplateAssets.AsNoTracking().ToListAsync(ct);
