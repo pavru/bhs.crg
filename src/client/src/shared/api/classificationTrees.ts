@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { SYSTEM_CATALOG_KEY } from './systemCatalog';
 
 // Канонический тип ядра доступен по ID даже пользователям без чтения схем.
 export const CLASSIFICATION_GROUP_TYPE_ID = 'ef7f892e-efb8-4cf5-9a9e-c54fa420a2f9';
@@ -27,8 +28,10 @@ export const classificationGroupPath = (group: ClassificationGroup) => group.pat
 export const matchesClassificationPath = (group: ClassificationGroup, query: string) =>
   classificationGroupPath(group).toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru').replace(/\s*\/\s*/g, ' / '));
 
-export function classificationTreeUrl(tree: string) {
-  return `${CLASSIFICATION_TREES_PATH}?${new URLSearchParams({ tree })}`;
+export function classificationTreeUrl(tree: string, branch?: string) {
+  const params = new URLSearchParams({ tree });
+  if (branch) params.set('branch', branch);
+  return `${CLASSIFICATION_TREES_PATH}?${params}`;
 }
 
 export function useClassificationTrees() {
@@ -38,9 +41,10 @@ export function useClassificationTrees() {
   });
 }
 
-export function useClassificationGroups(tree: string) {
+export function useClassificationGroups(tree: string, enabled = true) {
   return useQuery({
     queryKey: groupsKey(tree),
+    enabled,
     queryFn: ({ signal }) => apiClient.get<ClassificationGroup[]>(`${base}/groups`, { params: { tree }, signal })
       .then(result => result.data),
   });
@@ -52,7 +56,10 @@ export function useSaveClassificationGroup(tree: string) {
     mutationFn: ({ id, version, ...body }: ClassificationGroupWrite) => id
       ? apiClient.put(`${base}/groups/${id}`, body, { params: { tree }, headers: { 'If-Match': version } })
       : apiClient.post(`${base}/groups`, body, { params: { tree } }),
-    onSuccess: () => cache.invalidateQueries({ queryKey: groupsKey(tree) }),
+    onSuccess: () => Promise.all([
+      cache.invalidateQueries({ queryKey: groupsKey(tree) }),
+      cache.invalidateQueries({ queryKey: SYSTEM_CATALOG_KEY }),
+    ]),
   });
 }
 
@@ -61,6 +68,9 @@ export function useArchiveClassificationGroup(tree: string) {
   return useMutation({
     mutationFn: ({ id, version }: ClassificationGroup) => apiClient.post(
       `${base}/groups/${id}/archive`, undefined, { params: { tree }, headers: { 'If-Match': version } }),
-    onSuccess: () => cache.invalidateQueries({ queryKey: groupsKey(tree) }),
+    onSuccess: () => Promise.all([
+      cache.invalidateQueries({ queryKey: groupsKey(tree) }),
+      cache.invalidateQueries({ queryKey: SYSTEM_CATALOG_KEY }),
+    ]),
   });
 }

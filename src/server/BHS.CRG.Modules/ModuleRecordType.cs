@@ -155,7 +155,14 @@ public sealed record ModuleRecordType(
     ModuleStorage Storage = ModuleStorage.SharedObject,
     bool SkipWhenBlocked = false,
     ModuleTypeKind Kind = ModuleTypeKind.Document,
-    bool AcceptanceFields = false);
+    bool AcceptanceFields = false)
+{
+    /// <summary>Предметный способ записи экземпляра из каталога, с ключом редактора модуля и его правом.</summary>
+    public ModuleCatalogEditor? CatalogEditor { get; init; }
+}
+
+/// <summary>Ключ предметного редактора и право, которым охраняется его адрес записи.</summary>
+public sealed record ModuleCatalogEditor(string Key, string Permission);
 
 /// <summary>
 /// Род типа модуля (ТЗ TYPE-7). ⚠️ ЗЕРКАЛО доменного <c>DocumentTypeKind</c> — по той же причине и с тем

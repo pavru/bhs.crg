@@ -13,10 +13,10 @@ import { focusFromLayer } from '@/shared/ui/layerFocus';
 import { ClassificationGroupEditor } from './ClassificationGroupEditor';
 import { apiError } from '@/shared/utils/apiError';
 
-export function NomenclatureGroupSheet({ branch, onPick, canEdit }: {
-  branch: string; onPick: (id: string) => void; canEdit: boolean;
+export function NomenclatureGroupSheet({ branch, onPick, canEdit, initialOpen = false }: {
+  branch: string; onPick: (id: string) => void; canEdit: boolean; initialOpen?: boolean;
 }) {
-  const [mode, setMode] = useState<'filter' | 'manage'>();
+  const [mode, setMode] = useState<'filter' | 'manage' | undefined>(initialOpen ? 'filter' : undefined);
   const [edit, setEdit] = useState<NomenclatureGroup | null>();
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());

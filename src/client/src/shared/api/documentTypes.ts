@@ -25,9 +25,10 @@ export function useValidateTypstBlocks() {
   });
 }
 
-export function useListDocumentTypes(kind?: DocumentTypeKind) {
+export function useListDocumentTypes(kind?: DocumentTypeKind, enabled = true) {
   return useQuery({
     queryKey: ['document-types', kind ?? 'all'],
+    enabled,
     queryFn: () =>
       apiClient
         .get<DocumentType[]>('/document-types', { params: kind ? { kind } : undefined })

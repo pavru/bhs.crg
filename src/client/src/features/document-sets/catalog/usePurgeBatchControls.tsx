@@ -18,7 +18,7 @@ import { PurgeBatchDialog } from './PurgeBatchDialog';
  * спрятать их значило бы выдать сбой за «чистить нечего».
  */
 export function usePurgeBatchControls({ scope, scopeId, type }: {
-  scope: CatalogScope; scopeId: string | null; type: DocumentType | undefined;
+  scope: CatalogScope; scopeId: string | null; type: Pick<DocumentType, 'id' | 'name'> | undefined;
 }) {
   const allowed = useCan().permission('core.catalog.purge');
   const dormant = usePurgeBatchAvailable(allowed);

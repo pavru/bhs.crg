@@ -108,6 +108,16 @@ async function fixture(browser, { width = 1440, readOnly = false, empty = false,
       case '/api/document-types': return readOnly
         ? respond({ error: 'Доступ к схемам закрыт.' }, 403)
         : respond([makeType('type', 'Материалы'), makeType('other', 'Дополнительные позиции')]);
+      case '/api/common-data/system-catalog': return respond({
+        entries: state.cards,
+        types: [
+          { id: 'type', code: 'type', name: 'Материалы', kind: 'Composite', managed: false, editEditor: readOnly ? null : 'default' },
+          { id: 'other', code: 'other', name: 'Дополнительные позиции', kind: 'Composite', managed: false, editEditor: readOnly ? null : 'default' },
+        ],
+        createTypeIds: readOnly ? [] : ['type', 'other'],
+        groups: [],
+        trees: [],
+      });
       case '/api/common-data':
       case '/api/common-data/for-scope': return respond(state.cards);
       case groupsUrl + '/context': return respond(missingRole
@@ -138,7 +148,8 @@ async function fixture(browser, { width = 1440, readOnly = false, empty = false,
 
 const button = (where, name) => where.getByRole('button', { name, exact: true });
 const words = (where, name) => where.getByText(name, { exact: true });
-const row = (page, name) => button(page, 'Редактировать «' + name + '»');
+const row = (page, name) => button(page, 'Редактировать «' + name + '»')
+  .or(button(page, 'Просмотреть «' + name + '»'));
 const dialog = (page, name) => page.getByRole('dialog', { name, exact: true });
 const branchButton = (page, branch) => button(page, 'Ветка: ' + branch);
 const assignmentSection = page => page.getByRole('region', { name: 'Группы BHS.CRG' });
@@ -332,7 +343,8 @@ async function checkReader(browser) {
     await visible(words(section, northPath));
     await visible(words(section, southPath));
     assert.equal(await button(section, 'Изменить группы').count(), 0);
-    assert.ok(state.reads.includes('/api/document-types'));
+    assert.ok(state.reads.includes('/api/common-data/system-catalog'));
+    assert.ok(!state.reads.includes('/api/document-types'));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Горизонтальная прокрутка');
     assert.deepEqual(state.writes, []);
   } finally { await context.close(); }

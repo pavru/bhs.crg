@@ -40,7 +40,7 @@ export function ClassificationTreesPage() {
   }
 
   const panel = current && <ClassificationTreePanel key={current.code}
-    code={current.code} canEdit={can.permission('core.catalog.edit')} />;
+    code={current.code} initialBranch={params.get('branch') ?? ''} canEdit={can.permission('core.catalog.edit')} />;
 
   return <div className="space-y-4 px-6 py-4">
     <PageHeader title="Деревья групп" subtitle="Общие данные" icon={

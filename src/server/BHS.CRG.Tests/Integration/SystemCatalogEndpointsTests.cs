@@ -1,0 +1,170 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
+using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Modules;
+using BHS.CRG.Tests.Support;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+[Collection("Integration")]
+public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) : IAsyncLifetime
+{
+    private const string Catalog = "/api/common-data/system-catalog";
+
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetDatabaseAsync();
+        await ClassificationSeed.ProjectAsync(fixture);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task CatalogReadIncludesTypeNamesAndArchivedGroupsWithoutSchemaPermission()
+    {
+        var seed = new WorkTypeSeed(fixture);
+        var ordinary = await seed.TypeAsync("ГруппаТестов", "Группа тестов");
+        var regular = await seed.RecordAsync(ordinary.Id, "Обычная группа");
+        var root = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Корень", null);
+        var archivedId = Guid.NewGuid();
+        var unknown = DomainObject.Create(Guid.NewGuid(), "Без типа", JsonDocument.Parse("{}"), CatalogScope.System, null);
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            db.DomainObjects.AddRange(root, unknown, DomainObject.Restore(archivedId, ClassificationTrees.GroupTypeId, "Ветвь",
+                ClassificationTrees.GroupData(ClassificationTrees.WorkType, root.Id), CatalogScope.System, null,
+                now, now, [], now));
+            await db.SaveChangesAsync();
+        }
+
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead);
+        var read = (await reader.GetFromJsonAsync<CatalogView>(Catalog))!;
+        Assert.Contains(read.Entries, x => x.Id == regular.Id);
+        Assert.Contains(read.Entries, x => x.Id == archivedId && x.Archived);
+        Assert.DoesNotContain(read.Entries, x => x.Id == unknown.Id);
+        Assert.Contains(read.Types, x => x.Id == ordinary.Id && x.Name == "Группа тестов" && !x.Managed);
+        Assert.Contains(read.Types, x => x.Id == ClassificationTrees.GroupTypeId && x.Name == "Группа" && x.Managed);
+        Assert.All(read.Types, type => Assert.Null(type.EditEditor));
+        Assert.Empty(read.CreateTypeIds);
+        var child = Assert.Single(read.Groups, group => group.Id == archivedId);
+        Assert.Equal(root.Id, child.ParentId);
+        Assert.Equal(new[] { "Корень", "Ветвь" }, child.Path);
+        Assert.All(read.Groups, group => Assert.Null(group.EditEditor));
+        Assert.All(read.Trees, tree => Assert.Null(tree.CreateEditor));
+        using var fullTypes = await reader.GetAsync("/api/document-types");
+        Assert.Equal(HttpStatusCode.Forbidden, fullTypes.StatusCode);
+        using var withoutRead = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead);
+        using var forbidden = await withoutRead.GetAsync(Catalog);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+    }
+
+    [Fact]
+    public async Task GeneralWriterAndWorkEditorGetDifferentEditorCapabilities()
+    {
+        var seed = new WorkVariantSeed(fixture);
+        var (variant, workType, _) = await seed.SetUpAsync();
+        await seed.VariantAsync(variant, workType, "Вариант");
+        var ordinary = await seed.Types.TypeAsync("CustomGroup", "Группа тестов");
+        await seed.Types.RecordAsync(ordinary.Id, "Карточка");
+        var group = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Работы", null);
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DomainObjects.Add(group);
+            await db.SaveChangesAsync();
+        }
+
+        using var writer = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead,
+            CorePermissions.CatalogEdit, CorePermissions.TypesRead);
+        var general = (await writer.GetFromJsonAsync<CatalogView>(Catalog))!;
+        Assert.Equal("default", Assert.Single(general.Types, type => type.Id == ordinary.Id).EditEditor);
+        Assert.Contains(ordinary.Id, general.CreateTypeIds);
+        Assert.DoesNotContain(ClassificationTrees.GroupTypeId, general.CreateTypeIds);
+        Assert.Null(Assert.Single(general.Types, type => type.Id == variant.Id).EditEditor);
+        Assert.Null(Assert.Single(general.Groups, node => node.Id == group.Id).EditEditor);
+
+        using var worker = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead,
+            CorePermissions.WorkTypesEdit, CorePermissions.TypesRead);
+        var specialized = (await worker.GetFromJsonAsync<CatalogView>(Catalog))!;
+        Assert.Equal(CoreRecordTypes.WorkVariantCode, Assert.Single(specialized.Types, type => type.Id == variant.Id).EditEditor);
+        Assert.Equal("classification-group", Assert.Single(specialized.Groups, node => node.Id == group.Id).EditEditor);
+        Assert.Equal(ClassificationTrees.WorkType, Assert.Single(specialized.Trees, tree => tree.CreateEditor is not null).Code);
+    }
+
+    [Fact]
+    public async Task DisabledModuleRecordStaysVisibleAndCannotUseGeneralCreateOrUpdate()
+    {
+        var probe = new CatalogEditorProbe();
+        var registry = fixture.Services.GetRequiredService<ModuleRegistry>();
+        using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddSingleton(new ModuleRegistry(registry.Enabled, [.. registry.Disabled, probe]))));
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogRead,
+            CorePermissions.CatalogEdit, CorePermissions.TypesRead);
+        var type = DocumentType.Create("Запись модуля", probe.RecordTypes[0].Code, DocumentTypeKind.Composite, null,
+            JsonDocument.Parse("""{"fields":[]}"""), probe.Code, TypeVisibility.Shared);
+        var record = DomainObject.Create(type.Id, "Карточка модуля", JsonDocument.Parse("{}"), CatalogScope.System, null);
+        using (var scope = host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DocumentTypes.Add(type);
+            db.DomainObjects.Add(record);
+            await db.SaveChangesAsync();
+        }
+
+        var view = (await editor.GetFromJsonAsync<CatalogView>(Catalog))!;
+        Assert.Contains(view.Entries, row => row.Id == record.Id);
+        var summary = Assert.Single(view.Types, item => item.Id == type.Id);
+        Assert.True(summary.Managed);
+        Assert.Null(summary.EditEditor);
+        Assert.DoesNotContain(type.Id, view.CreateTypeIds);
+        using var create = await editor.PostAsJsonAsync("/api/common-data", new
+        {
+            compositeTypeId = type.Id, displayName = "Общий путь", data = "{}", scope = "System"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, create.StatusCode);
+        using var update = new HttpRequestMessage(HttpMethod.Put, $"/api/common-data/{record.Id}")
+        {
+            Content = JsonContent.Create(new { displayName = "Подмена", data = "{}" }),
+        };
+        update.Headers.TryAddWithoutValidation("If-Match", record.Version);
+        using var response = await editor.SendAsync(update);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    private sealed record CatalogView(Entry[] Entries, Guid[] CreateTypeIds, TypeView[] Types, Group[] Groups, Tree[] Trees);
+    private sealed record Entry(Guid Id, bool Archived);
+    private sealed record TypeView(Guid Id, string Name, bool Managed, string? EditEditor);
+    private sealed record Group(Guid Id, Guid? ParentId, string[] Path, string? EditEditor);
+    private sealed record Tree(string Code, string? CreateEditor);
+
+    private sealed class CatalogEditorProbe : IAppModule
+    {
+        private const string Edit = "probe.catalog.edit";
+        public string Code => "probe";
+        public string Title => "Пробный модуль";
+        public IReadOnlyList<AppPermission> Permissions => [new(Edit, "Правка записи", "Записи пробного модуля")];
+        public IReadOnlyList<string> RoutePrefixes => [];
+        public IReadOnlyList<ModuleRecordType> RecordTypes =>
+        [
+            new("ProbeCatalogRecord", "Запись модуля", ModuleSchemaLevel.Closed, [], Kind: ModuleTypeKind.Composite)
+            {
+                CatalogEditor = new("probe/custom-form", Edit),
+            },
+        ];
+
+        public void RegisterServices(IServiceCollection services, IConfiguration configuration) { }
+        public void MapEndpoints(IEndpointRouteBuilder endpoints) { }
+        public Task InitializeAsync(IServiceProvider services, CancellationToken ct) => Task.CompletedTask;
+    }
+}

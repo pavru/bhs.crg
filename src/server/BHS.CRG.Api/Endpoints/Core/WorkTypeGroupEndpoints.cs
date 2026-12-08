@@ -88,7 +88,7 @@ internal static class WorkTypeGroupEndpoints
             var group = await db.InTree(ClassificationTrees.WorkType).SingleOrDefaultAsync(x => x.Id == id && x.ArchivedAt == null, ct);
             if (group is null) return GroupNotFound();
             if (!RecordSeen.Matches(group.Version, seen))
-                return Results.Conflict(new { error = "Группу видов работ тем временем изменили. Перечитайте данные и повторите." });
+                return Results.Conflict(new { code = "stale-group", error = "Группу видов работ тем временем изменили. Перечитайте данные и повторите." });
             if (ClassificationTrees.NormalizedGroupName(request.Name) is not { } name)
                 return Results.BadRequest(new { error = ClassificationTrees.InvalidGroupName });
             var groups = await ActiveGroups(db, ct);
@@ -108,7 +108,7 @@ internal static class WorkTypeGroupEndpoints
             var group = await db.InTree(ClassificationTrees.WorkType).SingleOrDefaultAsync(x => x.Id == id, ct);
             if (group is null) return GroupNotFound();
             if (!RecordSeen.Matches(group.Version, seen))
-                return Results.Conflict(new { error = "Группу видов работ тем временем изменили. Перечитайте данные и повторите." });
+                return Results.Conflict(new { code = "stale-group", error = "Группу видов работ тем временем изменили. Перечитайте данные и повторите." });
             var active = await ActiveGroups(db, ct);
             var children = active.Values.Where(child => ClassificationTrees.ParentId(child) == id)
                 .Select(child => new { child.Id, Name = child.DisplayName }).OrderBy(child => child.Name).ToList();
