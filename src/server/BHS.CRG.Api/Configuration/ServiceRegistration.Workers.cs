@@ -196,6 +196,8 @@ internal static class WorkerRegistration
     // Состав поставки назван в DeliveredModules — единственном месте, где ядро знает модули по именам.
     builder.Services.AddAppModules(
         builder.Configuration, CorePermissions.All, DeliveredModules.All());
+    builder.Services.AddSingleton(sp =>
+        ModuleFieldTypeDeclarations.Create(sp.GetRequiredService<ModuleRegistry>()));
     builder.Services.AddSingleton(typeof(IDbContextOptionsConfiguration<>), typeof(StartupDatabaseOptions<>));
     // Порты ядра — то, через что модуль работает с данными, не ссылаясь на слои приложения (задача M2
     // этапа 2, issue #1069). Сразу за регистрацией модулей: службы модулей их спрашивают, а сами

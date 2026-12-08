@@ -66,4 +66,7 @@ public static class AdvisoryLockKeys
 
     /// <summary>Значения перечисления и узлы пользовательских деревьев меняются под одним замком.</summary>
     public const long CustomClassificationTrees = 38_316_2026;
+
+    /// <summary>Обычные управляемые перечисления, включая проверку перед записью файлов при импорте.</summary>
+    public const long ManagedEnumValues = 38_317_2026;
 }

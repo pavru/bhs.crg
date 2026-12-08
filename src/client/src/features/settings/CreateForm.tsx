@@ -22,6 +22,7 @@ import { resolveEffectiveFields, type SchemaField } from '@/shared/api/schema';
 import { schemaToJson, validateFields, TYPE_LABELS, nextAutoKey } from './schemaConstants';
 import { JsonPreview, FieldBuilder } from './FieldBuilder';
 import { toParentPickTypes } from './documentTypeHelpers';
+import { unavailableDraftFieldType } from './fieldTypeOptions';
 
 // ─── Create form ───────────────────────────────────────────────────────────────
 
@@ -67,6 +68,11 @@ export function CreateForm({
     setError('');
     const fieldError = validateFields(fields);
     if (fieldError) { setError(fieldError); return; }
+    const unavailable = unavailableDraftFieldType(fields, { owner: module, primitiveTypes, enumTypes }, access);
+    if (unavailable) {
+      setError(`Выберите другой тип для поля «${unavailable.title}». Текущий тип недоступен выбранному владельцу.`);
+      return;
+    }
     const conflict = fields.find(f => inheritedKeys.has(f.key.trim()));
     if (conflict) { setError(`Ключ "${conflict.key}" уже есть в родительском типе`); return; }
     try {
@@ -101,8 +107,8 @@ export function CreateForm({
         {owners.map(o => <SelectItem key={o.code} value={o.code}>{o.title}</SelectItem>)}
       </Select>
       <p className="-mt-3 text-body-small text-on-surface-variant">
-        Типы выключенного модуля не предлагаются в редакторе. Тип, заведённый здесь, принадлежит
-        ядру: его не объявлял ни один модуль.
+        По умолчанию владелец — ядро. Простые типы и перечисления можно выбрать из ядра или выбранного
+        включённого модуля.
       </p>
 
       {sameKindTypes.length > 0 && (
@@ -156,7 +162,7 @@ export function CreateForm({
         </div>
         {showJson
           ? <JsonPreview fields={fields} groups={[]} excludedFields={[]} fieldOverrides={{}} />
-          : <FieldBuilder fields={fields} onChange={setFields} disabledKeys={inheritedKeys} compositeTypes={compositeTypes} primitiveTypes={primitiveTypes} enumTypes={enumTypes} allDocTypes={allDocTypes} />}
+          : <FieldBuilder owner={module} fields={fields} onChange={setFields} disabledKeys={inheritedKeys} compositeTypes={compositeTypes} primitiveTypes={primitiveTypes} enumTypes={enumTypes} allDocTypes={allDocTypes} />}
       </div>
 
       {error && <p className="text-body-medium text-error">{error}</p>}

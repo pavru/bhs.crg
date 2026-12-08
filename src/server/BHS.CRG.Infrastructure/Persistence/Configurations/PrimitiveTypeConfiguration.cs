@@ -1,4 +1,5 @@
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -10,6 +11,8 @@ public class PrimitiveTypeConfiguration : IEntityTypeConfiguration<PrimitiveType
     {
         b.ToTable("primitive_types");
         b.HasKey(e => e.Id);
+        b.Property(e => e.Module).HasMaxLength(64).HasDefaultValue(TypeOwner.Core);
+        b.Property(e => e.EditLevel).HasConversion<string>().HasMaxLength(16).HasDefaultValue(SchemaEditLevel.Open);
         b.Property(e => e.Name).HasMaxLength(256).IsRequired();
         b.Property(e => e.Code).HasMaxLength(64).IsRequired();
         b.HasIndex(e => e.Code).IsUnique();

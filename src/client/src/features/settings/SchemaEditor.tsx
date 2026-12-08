@@ -121,7 +121,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     hasTag(docTypeTags, code) || (!!parentType && typeHasTag(parentType, code, allDocTypes)));
   // Части составного поля справочника (issue #1473): «Сокращённое» в «Наименовании» организации.
   const partTags = partTagCodes(docType, allDocTypes, tagRegistry);
-  const reg: FieldRegistries = { compositeTypes, primitiveTypes, enumTypes, allDocTypes, tagRegistry, roles, partTags };
+  const reg: FieldRegistries = { owner: docType.module, compositeTypes, primitiveTypes, enumTypes, allDocTypes, tagRegistry, roles, partTags };
   // Унаследованные поля для группировки — активные (исключённые не показываем в раскладке).
   const activeInheritedFields = parentEffectiveFields.filter(f => !excludedFields.includes(f.key));
 

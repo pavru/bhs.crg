@@ -21,7 +21,7 @@ it('показывает колонку только при поддержке �
   const onFieldsChange = vi.fn();
   const props = {
     fields, onFieldsChange, groups: [], onGroupsChange: vi.fn(), parentEffectiveFields: [],
-    reg: { compositeTypes: [], enumTypes: [], primitiveTypes: [], allDocTypes: [], tagRegistry: undefined },
+    reg: { owner: 'core', compositeTypes: [], enumTypes: [], primitiveTypes: [], allDocTypes: [], tagRegistry: undefined },
   };
   const view = render(<GroupedFieldsEditor {...props} />);
   expect(screen.queryByText('Нужно к приёмке')).toBeNull();

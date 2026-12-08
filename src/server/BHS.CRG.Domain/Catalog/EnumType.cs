@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BHS.CRG.Domain.Common;
+using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Domain.Catalog;
 
@@ -10,8 +11,15 @@ namespace BHS.CRG.Domain.Catalog;
 /// Значения — пары код+имя: код хранится в реквизитах, имя резолвится при отображении/генерации,
 /// чтобы переименование варианта в реестре не портило уже сохранённые документы.
 /// </summary>
-public class EnumType : Entity
+public class EnumType : Entity, IFieldType
 {
+    public string Module { get; private set; } = TypeOwner.Core;
+    public SchemaEditLevel EditLevel { get; private set; }
+    public bool IsSystemManaged { get; private set; }
+    public bool DefinitionEditable => !IsSystemManaged && EditLevel == SchemaEditLevel.Open;
+    public bool SupportsValueExtensions => IsSystemManaged && EditLevel is SchemaEditLevel.Open or SchemaEditLevel.Extendable;
+    public string[] ProtectedValueCodes { get; private set; } = [];
+
     public string Name { get; private set; } = default!;
 
     /// <summary>Уникальный код: status, unit, …</summary>
@@ -29,8 +37,16 @@ public class EnumType : Entity
     public uint RowVersion { get; private set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Version => Id == ClassificationTrees.EnumId
+    public string? Version => IsSystemManaged
         ? RowVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+
+    public void ConfirmDeclaration(string module, SchemaEditLevel level, string[] protectedValueCodes)
+    {
+        Module = module;
+        EditLevel = level;
+        IsSystemManaged = true;
+        ProtectedValueCodes = protectedValueCodes;
+    }
 
     private EnumType() { }
 

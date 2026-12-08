@@ -1,5 +1,4 @@
 import type { AccessInfo } from './access';
-import type { DocumentType } from './types';
 
 /** Владелец-«не модуль»: тип принадлежит ядру и не исчезает ни при каком наборе модулей. */
 export const CORE_OWNER = 'core';
@@ -40,9 +39,9 @@ export function ownerTitle(module: string, access: AccessInfo): string {
  * оставался без единого типа модуля, страница выбирала «первый в списке» из того, что осталось, и
  * открывался не тот тип. Пустой ответ и неполученный ответ выглядят одинаково только в коде.
  */
-export function isOfferedType(type: Pick<DocumentType, 'module'>, access: AccessInfo | undefined): boolean {
+export function isOfferedType(type: { module?: string }, access: AccessInfo | undefined): boolean {
   if (!access) return true;
-  return type.module === CORE_OWNER || access.modules.some(m => m.code === type.module);
+  return !type.module || type.module === CORE_OWNER || access.modules.some(m => m.code === type.module);
 }
 
 /**
@@ -62,7 +61,7 @@ export function keepingCurrent<T extends { id: string }>(
 }
 
 /** Те же правила для списка: удобнее в месте выбора, чем фильтр вручную. */
-export function offeredTypes<T extends Pick<DocumentType, 'module'>>(
+export function offeredTypes<T extends { module?: string }>(
   types: T[], access: AccessInfo | undefined,
 ): T[] {
   return access ? types.filter(t => isOfferedType(t, access)) : types;

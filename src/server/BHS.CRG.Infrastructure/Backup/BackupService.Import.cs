@@ -53,7 +53,8 @@ public partial class BackupService
 
         var onec = manifest.IncludesProjectData == true ? manifest.OnecNomenclature : null;
         var legacyOnec = onec is { Matches: null } ? onec : null;
-        await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null
+        var lockManagedEnums = ImportsManagedEnums(manifest);
+        await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null || lockManagedEnums
             ? await db.Database.BeginTransactionAsync(ct) : null;
         var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
         var source = plan?.Source;
@@ -75,6 +76,26 @@ public partial class BackupService
                 warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
                 return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
             }
+        }
+
+        // Подмена защищённого определения должна остановить импорт до записи файлов.
+        // В транзакции ниже политика повторно проверяется вместе с локальными данными.
+        try
+        {
+            if (lockManagedEnums)
+            {
+                // Сохраняем порядок OneC → перечисления → классификаторы. Отсюда до commit
+                // правка перечня не может изменить результат проверки перед записью файлов.
+                if (onec is not null && legacyOnec is null)
+                    await OnecRefreshState.LockSettingsAsync(db, ct);
+                await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.ManagedEnumValues})", ct);
+            }
+            await ValidateManifestFieldTypesAsync(manifest, ct);
+        }
+        catch (ConflictException ex)
+        {
+            warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+            return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
         }
 
         // Файлы должны существовать к моменту появления ссылок на них в БД.
@@ -125,7 +146,7 @@ public partial class BackupService
         var tx = earlyTransaction ?? ordinaryImport!;
         try
         {
-            if (onec is not null && legacyOnec is null)
+            if (onec is not null && legacyOnec is null && !lockManagedEnums)
                 await OnecRefreshState.LockSettingsAsync(db, ct);
             var workTypeGroups = manifest.IncludesProjectData == true ? manifest.WorkTypeGroups : null;
             await LockWorkTypeGroupsAsync(ct);
@@ -134,7 +155,7 @@ public partial class BackupService
                 $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.NomenclatureGroups})", ct);
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CustomClassificationTrees})", ct);
-            await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, warnings, ct);
+            await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, ct);
             var treeCodes = await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, ct);
             manifest = UseLocalClassificationCodes(manifest, treeCodes);
             // Тёзки профилей — до самих профилей (issue #1570): встроенный профиль новая система

@@ -22,30 +22,6 @@ namespace BHS.CRG.Infrastructure.Backup;
 /// </summary>
 public partial class BackupService
 {
-    private async Task RestorePrimitiveTypesAsync(
-        BackupPrimitiveType[] items, RestoreStats stats, List<string> warnings, CancellationToken ct)
-    {
-        // Тэги существующих типов — на случай копии, которая о них не знает (снята до issue #1185):
-        // сущность пишется целиком, и без этого такая копия очищала бы тэги молча. Читаются только
-        // идентификатор и тэги, одним запросом — он же отвечает, какие типы уже есть.
-        var existingTags = (await db.PrimitiveTypes.AsNoTracking()
-            .Select(e => new { e.Id, e.AllowedTags }).ToListAsync(ct))
-            .ToDictionary(e => e.Id, e => e.AllowedTags);
-        foreach (var item in items)
-        {
-            var entity = PrimitiveType.Restore(
-                item.Id, item.Name, item.Code, item.BaseType, item.Description,
-                JsonDocument.Parse(item.Constraints.GetRawText()),
-                item.CreatedAt, item.UpdatedAt,
-                allowedTags: (IEnumerable<string>?)item.AllowedTags ?? existingTags.GetValueOrDefault(item.Id),
-                group: item.Group);
-            db.Entry(entity).State = existingTags.ContainsKey(item.Id) ? EntityState.Modified : EntityState.Added;
-            if (existingTags.ContainsKey(item.Id)) stats.PrimitiveTypesUpdated++; else stats.PrimitiveTypesCreated++;
-        }
-        await db.SaveChangesAsync(ct);
-        db.ChangeTracker.Clear();
-    }
-
     private async Task RestoreRecognitionProfilesAsync(
         BackupRecognitionProfile[] items, RestoreStats stats, List<string> warnings, CancellationToken ct)
     {
