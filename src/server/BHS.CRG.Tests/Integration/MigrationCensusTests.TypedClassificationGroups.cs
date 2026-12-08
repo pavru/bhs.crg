@@ -68,7 +68,8 @@ public partial class MigrationCensusTests
             null, JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Shared);
         var sameCode = DocumentType.Create("Старая классификация", "ГруппаКлассификации", DocumentTypeKind.Composite,
             null, JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Shared);
-        var legacyEnum = EnumType.Create("Старое перечисление", "CLASSIFICATION-TREE", null, JsonDocument.Parse("[]"));
+        var legacyEnumId = Guid.NewGuid();
+        const string legacyEnumCode = "CLASSIFICATION-TREE";
         db.DocumentTypes.Add(namesake);
         await db.SaveChangesAsync();
         await AssertBlockedAsync(namesake.Code);
@@ -77,11 +78,13 @@ public partial class MigrationCensusTests
         await db.SaveChangesAsync();
         await AssertBlockedAsync(sameCode.Code);
         db.DocumentTypes.Remove(sameCode);
-        db.EnumTypes.Add(legacyEnum);
         await db.SaveChangesAsync();
-        await AssertBlockedAsync(legacyEnum.Code);
-        db.EnumTypes.Remove(legacyEnum);
-        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO enum_types ("Id", "Name", "Code", "Values", "CreatedAt", "UpdatedAt")
+            VALUES ({legacyEnumId}, 'Старое перечисление', {legacyEnumCode}, '[]'::jsonb, now(), now())
+            """);
+        await AssertBlockedAsync(legacyEnumCode);
+        await db.Database.ExecuteSqlAsync($"""DELETE FROM enum_types WHERE "Id" = {legacyEnumId}""");
 
         async Task AssertBlockedAsync(string code)
         {

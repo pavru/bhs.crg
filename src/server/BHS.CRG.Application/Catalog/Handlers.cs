@@ -53,19 +53,24 @@ public class CatalogHandlers(IRepository<CatalogEntity> repo) :
     }
 }
 
-public class PrimitiveTypeHandlers(IRepository<PrimitiveType> repo, IRepository<DocumentType> docTypeRepo) :
+public class PrimitiveTypeHandlers(IRepository<PrimitiveType> repo, IRepository<DocumentType> docTypeRepo,
+    FieldTypeDeclarations? declarations = null) :
     IRequestHandler<ListPrimitiveTypesQuery, IReadOnlyList<PrimitiveType>>,
     IRequestHandler<CreatePrimitiveTypeCommand, PrimitiveType>,
     IRequestHandler<UpdatePrimitiveTypeCommand, PrimitiveType>,
     IRequestHandler<SetPrimitiveTypeGroupCommand, PrimitiveType>,
     IRequestHandler<DeletePrimitiveTypeCommand>
 {
+    private readonly IReadOnlyList<FieldTypeDeclaration> _declarations =
+        (declarations ?? FieldTypeDeclarations.Core).Primitives;
+
     public ValueTask<IReadOnlyList<PrimitiveType>> Handle(ListPrimitiveTypesQuery _, CancellationToken ct)
         => new ValueTask<IReadOnlyList<PrimitiveType>>(repo.GetAllAsync(ct));
 
     public async ValueTask<PrimitiveType> Handle(CreatePrimitiveTypeCommand cmd, CancellationToken ct)
     {
         await EnsureCodeUniqueAsync(cmd.Code, excludeId: null, ct);
+        FieldTypePolicy.EnsureCodeAvailable(cmd.Code, _declarations);
         var pt = PrimitiveType.Create(cmd.Name, cmd.Code.Trim(), cmd.BaseType, cmd.Description, cmd.Constraints, cmd.AllowedTags);
         await repo.AddAsync(pt, ct);
         await repo.SaveChangesAsync(ct);
@@ -77,6 +82,8 @@ public class PrimitiveTypeHandlers(IRepository<PrimitiveType> repo, IRepository<
         var pt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"PrimitiveType {cmd.Id} not found");
         await EnsureCodeUniqueAsync(cmd.Code, excludeId: cmd.Id, ct);
+        FieldTypePolicy.EnsureDefinitionEditable(pt, _declarations);
+        FieldTypePolicy.EnsureCodeAvailable(cmd.Code, _declarations);
         pt.Update(cmd.Name, cmd.Code.Trim(), cmd.Description, cmd.Constraints, cmd.AllowedTags);
         repo.Update(pt);
         await repo.SaveChangesAsync(ct);
@@ -96,6 +103,7 @@ public class PrimitiveTypeHandlers(IRepository<PrimitiveType> repo, IRepository<
     {
         var pt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"PrimitiveType {cmd.Id} not found");
+        FieldTypePolicy.EnsureDefinitionEditable(pt, _declarations);
         pt.SetGroup(cmd.Group);
         repo.Update(pt);
         await repo.SaveChangesAsync(ct);
@@ -109,6 +117,7 @@ public class PrimitiveTypeHandlers(IRepository<PrimitiveType> repo, IRepository<
         var pt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"PrimitiveType {cmd.Id} not found");
         var allDocTypes = await docTypeRepo.GetAllAsync(ct);
+        FieldTypePolicy.EnsureDefinitionEditable(pt, _declarations, deleting: true);
         var usedIn = allDocTypes.Where(t => DocumentTypeSchemaReader.ReferencesPrimitiveType(t.Schema, cmd.Id)).ToList();
         if (usedIn.Count > 0)
             throw new ConflictException(
@@ -119,21 +128,23 @@ public class PrimitiveTypeHandlers(IRepository<PrimitiveType> repo, IRepository<
     }
 }
 
-public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentType> docTypeRepo) :
+public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentType> docTypeRepo,
+    FieldTypeDeclarations? declarations = null) :
     IRequestHandler<ListEnumTypesQuery, IReadOnlyList<EnumType>>,
     IRequestHandler<CreateEnumTypeCommand, EnumType>,
     IRequestHandler<UpdateEnumTypeCommand, EnumType>,
     IRequestHandler<SetEnumTypeGroupCommand, EnumType>,
     IRequestHandler<DeleteEnumTypeCommand>
 {
-    private const string Reserved = "Перечисление «Дерево групп» принадлежит ядру. Пользовательские значения изменяются отдельно.";
+    private readonly IReadOnlyList<FieldTypeDeclaration> _declarations =
+        (declarations ?? FieldTypeDeclarations.Core).Enumerations;
 
     public ValueTask<IReadOnlyList<EnumType>> Handle(ListEnumTypesQuery _, CancellationToken ct)
         => new ValueTask<IReadOnlyList<EnumType>>(repo.GetAllAsync(ct));
 
     public async ValueTask<EnumType> Handle(CreateEnumTypeCommand cmd, CancellationToken ct)
     {
-        if (ClassificationTrees.IsReservedEnumCode(cmd.Code)) throw new InvalidRequestException(Reserved);
+        FieldTypePolicy.EnsureCodeAvailable(cmd.Code, _declarations);
         await EnsureCodeUniqueAsync(cmd.Code, excludeId: null, ct);
         var et = EnumType.Create(cmd.Name, cmd.Code.Trim(), cmd.Description, cmd.Values);
         await repo.AddAsync(et, ct);
@@ -145,8 +156,8 @@ public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentTy
     {
         var et = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"EnumType {cmd.Id} not found");
-        if (ClassificationTrees.IsReservedEnum(et) || ClassificationTrees.IsReservedEnumCode(cmd.Code))
-            throw new InvalidRequestException(Reserved);
+        FieldTypePolicy.EnsureDefinitionEditable(et, _declarations);
+        FieldTypePolicy.EnsureCodeAvailable(cmd.Code, _declarations);
         await EnsureCodeUniqueAsync(cmd.Code, excludeId: cmd.Id, ct);
         et.Update(cmd.Name, cmd.Code.Trim(), cmd.Description, cmd.Values);
         repo.Update(et);
@@ -167,7 +178,7 @@ public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentTy
     {
         var et = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"EnumType {cmd.Id} not found");
-        if (ClassificationTrees.IsReservedEnum(et)) throw new InvalidRequestException(Reserved);
+        FieldTypePolicy.EnsureDefinitionEditable(et, _declarations);
         et.SetGroup(cmd.Group);
         repo.Update(et);
         await repo.SaveChangesAsync(ct);
@@ -181,7 +192,7 @@ public class EnumTypeHandlers(IRepository<EnumType> repo, IRepository<DocumentTy
     {
         var et = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"EnumType {cmd.Id} not found");
-        if (ClassificationTrees.IsReservedEnum(et)) throw new ConflictException(Reserved);
+        FieldTypePolicy.EnsureDefinitionEditable(et, _declarations, deleting: true);
         var allDocTypes = await docTypeRepo.GetAllAsync(ct);
         var usedIn = allDocTypes.Where(t => DocumentTypeSchemaReader.ReferencesEnumType(t.Schema, cmd.Id)).ToList();
         if (usedIn.Count > 0)

@@ -77,6 +77,18 @@ public partial class BackupService
             }
         }
 
+        // Подмена защищённого определения должна остановить импорт до записи файлов.
+        // В транзакции ниже политика повторно проверяется вместе с локальными данными.
+        try
+        {
+            await ValidateManifestFieldTypesAsync(manifest, ct);
+        }
+        catch (ConflictException ex)
+        {
+            warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+            return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+
         // Файлы должны существовать к моменту появления ссылок на них в БД.
         var blobEntries = zip.Entries.Where(e => e.FullName.StartsWith("blobs/", StringComparison.OrdinalIgnoreCase)).ToList();
         // Всё, что лежит в архиве, — положенное и то, что положить не удалось: о втором отчёт говорит
@@ -134,7 +146,7 @@ public partial class BackupService
                 $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.NomenclatureGroups})", ct);
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CustomClassificationTrees})", ct);
-            await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, warnings, ct);
+            await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, ct);
             var treeCodes = await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, ct);
             manifest = UseLocalClassificationCodes(manifest, treeCodes);
             // Тёзки профилей — до самих профилей (issue #1570): встроенный профиль новая система

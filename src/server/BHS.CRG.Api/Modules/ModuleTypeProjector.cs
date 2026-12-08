@@ -1,3 +1,4 @@
+using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Documents;
@@ -30,7 +31,10 @@ public static class ModuleTypeProjector
     {
         var registry = services.GetRequiredService<ModuleRegistry>();
         var mediator = services.GetRequiredService<IMediator>();
-        await ClassificationTreeEnum.ProjectAsync(services.GetRequiredService<AppDbContext>(), ct);
+        var fieldTypes = services.GetService<FieldTypeDeclarations>() ?? ModuleFieldTypeDeclarations.Create(registry);
+        var declarations = fieldTypes.Primitives.Cast<FieldTypeDeclaration>().Concat(fieldTypes.Enumerations)
+            .Where(type => TypeOwner.IsCore(type.Module) || registry.IsEnabled(type.Module));
+        await FieldTypeProjector.ProjectAsync(services.GetRequiredService<AppDbContext>(), declarations, ct);
 
         // Типы ЯДРА — первыми (issue #962). Порядок обязателен: тип модуля вправе опереться на тип
         // ядра (ТЗ CORE-30), и опора должна существовать к моменту проекции наследника. Обратной

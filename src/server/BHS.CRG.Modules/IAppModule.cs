@@ -79,6 +79,9 @@ public interface IAppModule
     /// </summary>
     IReadOnlyList<ModuleRecordType> RecordTypes => [];
 
+    /// <summary>Простые типы и перечисления, объявленные этим модулем.</summary>
+    IReadOnlyList<ModuleFieldType> FieldTypes => [];
+
     /// <summary>Печатные формы собственных типов и права чтения записей (CORE-21).</summary>
     IReadOnlyList<Printing.ModulePrintForm> PrintForms => [];
 

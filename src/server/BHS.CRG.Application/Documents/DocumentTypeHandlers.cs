@@ -18,6 +18,7 @@ public class DocumentTypeHandlers(
     IRepository<Template> templateRepo,
     IRepository<QualityDocument> qualityDocRepo,
     IRepository<PrimitiveType> primitiveRepo,
+    IRepository<EnumType> enumRepo,
     IRepository<DocumentSetPlanItem> planRepo,
     IDataSetService dataSetService,
     IRecordHolders holders,
@@ -264,6 +265,7 @@ public class DocumentTypeHandlers(
             cmd.Module, TypeVisibility.Shared, cmd.IsAbstract);
         // Открытый тип, созданный в редакторе, не объявлен модулем и не поддерживает приёмку.
         EnsureSchemaEdit(dt, cmd.Schema, cmd.Schema);
+        await FieldTypeDependencies.ValidateNewAsync(dt.Module, cmd.Schema, null, primitiveRepo, enumRepo, ct);
         // Ограничения тэгов — ПОСЛЕ построения типа (issue #258, #959): новый тип может сразу нести
         // и ограниченный тэг, и второе поле с одиночным, а кратность считается по цепочке
         // наследования — то есть по типу, а не по одной схеме.
@@ -288,6 +290,8 @@ public class DocumentTypeHandlers(
         var all = await repo.GetAllAsync(ct);
         var was = dt.Module;
 
+        if (!string.Equals(was, cmd.Module, StringComparison.OrdinalIgnoreCase))
+            await FieldTypeDependencies.ValidateNewAsync(cmd.Module, dt.Schema, null, primitiveRepo, enumRepo, ct);
         dt.SetOwner(cmd.Module);
         EnsureOwnershipHolds(dt, all);
         repo.Update(dt);
@@ -422,6 +426,7 @@ public class DocumentTypeHandlers(
         // Уровень правки (ТЗ CORE-19.1): что администратору можно сделать со схемой ЭТОГО типа.
         // Проверка идёт ДО записи и сравнивает старую схему с новой по полям модуля.
         EnsureSchemaEdit(dt, dt.Schema, cmd.Schema);
+        await FieldTypeDependencies.ValidateNewAsync(dt.Module, cmd.Schema, dt.Schema, primitiveRepo, enumRepo, ct);
 
         // Прежнее состояние — ДО правки: после UpdateSchema сравнивать уже не с чем.
         var wasFields = SchemaChangeSummary.Describe(dt.Schema);

@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using BHS.CRG.Domain.Common;
 
 namespace BHS.CRG.Application.Backup;
@@ -372,7 +372,7 @@ public record BackupPrimitiveType(
     Guid Id, string Name, string Code, string BaseType, string? Description,
     JsonElement Constraints,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? Group = null,
-    string[]? AllowedTags = null);
+    string[]? AllowedTags = null, string? Module = null, string? EditLevel = null, bool? IsSystemManaged = null);
 
 /// <param name="Module">Владелец типа (ТЗ CORE-18). Пусто — копия снята ДО появления владельца:
 /// восстановление применяет то же правило, что и миграция, а не подставляет умолчание.</param>
@@ -409,7 +409,8 @@ public record BackupCommonDataEntry(
 // генерация не резолвит код→имя enum-полей.
 public record BackupEnumType(
     Guid Id, string Name, string Code, string? Description, JsonElement Values,
-    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? Group = null);
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? Group = null,
+    string? Module = null, string? EditLevel = null, bool? IsSystemManaged = null);
 
 // Ассет Typst-шаблона (issue #62) — графика/шрифт; сам файл лежит в blob-хранилище (BlobPath собирается
 // в архив как остальные блобы).

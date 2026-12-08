@@ -140,10 +140,11 @@ public partial class BackupService
             PrimitiveTypes: primitiveTypes.Select(p => new BackupPrimitiveType(
                 p.Id, p.Name, p.Code, p.BaseType, p.Description,
                 p.Constraints.RootElement.Clone(),
-                p.CreatedAt, p.UpdatedAt, p.Group, p.AllowedTags.ToArray())).ToArray(),
+                p.CreatedAt, p.UpdatedAt, p.Group, p.AllowedTags.ToArray(),
+                p.Module, p.EditLevel.ToString(), p.IsSystemManaged)).ToArray(),
             EnumTypes: enumTypes.Select(e => new BackupEnumType(
                 e.Id, e.Name, e.Code, e.Description, e.Values.RootElement.Clone(),
-                e.CreatedAt, e.UpdatedAt, e.Group)).ToArray(),
+                e.CreatedAt, e.UpdatedAt, e.Group, e.Module, e.EditLevel.ToString(), e.IsSystemManaged)).ToArray(),
             TemplateAssets: templateAssets.Select(a => new BackupTemplateAsset(
                 a.Id, a.Scope.ToString(), a.ScopeId, a.Kind.ToString(),
                 a.Name, a.FileName, a.MimeType, a.BlobPath, a.FontFamilyName,

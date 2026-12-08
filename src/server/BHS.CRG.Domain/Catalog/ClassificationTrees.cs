@@ -26,11 +26,6 @@ public static class ClassificationTrees
 
     public static bool IsSystem(string code) => code is Nomenclature or WorkType;
 
-    public static bool IsReservedEnumCode(string code) =>
-        string.Equals(code.Trim(), EnumCode, StringComparison.OrdinalIgnoreCase);
-
-    public static bool IsReservedEnum(EnumType type) => type.Id == EnumId || IsReservedEnumCode(type.Code);
-
     public static bool IsGroupCode(string code) =>
         string.Equals(code.Trim(), GroupTypeCode, StringComparison.OrdinalIgnoreCase);
 

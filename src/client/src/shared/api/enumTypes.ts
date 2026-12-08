@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import type { FieldTypePolicy } from './fieldTypePolicy';
 import { classificationTreesKey } from './classificationTrees';
 /** Один вариант перечисления: хранимый код и отображаемое имя. */
 export interface EnumOptionDef {
@@ -7,7 +8,9 @@ export interface EnumOptionDef {
   label: string;
 }
 
-export interface EnumTypeDef {
+export interface EnumTypeDef extends FieldTypePolicy {
+  supportsValueExtensions?: boolean;
+  protectedValueCodes?: string[];
   version?: string;
   id: string;
   name: string;

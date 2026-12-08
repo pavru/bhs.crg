@@ -1,3 +1,4 @@
+import type { FieldTypePolicy } from './fieldTypePolicy';
 import type { ClassificationMembershipField } from './schema';
 
 // ─── Common Data Catalog ──────────────────────────────────────────────────────
@@ -252,7 +253,7 @@ export interface FieldConstraints {
   datePrecision?: DatePrecision;
 }
 
-export interface PrimitiveTypeDef {
+export interface PrimitiveTypeDef extends FieldTypePolicy {
   id: string;
   name: string;
   code: string;

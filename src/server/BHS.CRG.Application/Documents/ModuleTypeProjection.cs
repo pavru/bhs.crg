@@ -20,10 +20,8 @@ namespace BHS.CRG.Application.Documents;
 /// объявить её кодом было нечем — и она осталась бы ручной работой администратора, без единого
 /// сторожа.</para>
 ///
-/// <para>⚠️ Принимает его пока ОДИН вид поля — <c>complex</c> (составной тип). Массив, ссылка на
-/// документ и перечисление ждут первого потребителя: <c>enum</c> и <c>primitive</c> вообще целятся
-/// в другие справочники (<c>EnumType</c>, <c>PrimitiveType</c>), то есть требуют не строчки, а
-/// своего разрешения цели.</para>
+/// <para><c>complex</c> разрешается в реестре составных типов, <c>enum</c> и <c>primitive</c>
+/// в соответствующих реестрах типов полей.</para>
 /// </param>
 /// <param name="TargetRole">
 /// Цель РОЛЬЮ (ТЗ CORE-20.4, issue #1101) — тэг типа, который несёт справочник: поле целится в
@@ -114,7 +112,8 @@ public sealed record ModuleTypeSpec(
 /// </summary>
 public sealed record ProjectModuleTypeCommand(ModuleTypeSpec Spec) : IRequest<DocumentType?>;
 
-public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, TagCatalog tags)
+public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, TagCatalog tags,
+    IRepository<PrimitiveType> primitiveTypes, IRepository<EnumType> enumTypes)
     : IRequestHandler<ProjectModuleTypeCommand, DocumentType?>
 {
     /// <summary>
@@ -130,7 +129,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// Список отдельный и короткий нарочно: каждый вид тут требует своей проверки цели (род, чей
     /// он, тот ли справочник), и вид без потребителя означал бы непроверенную проверку.
     /// </summary>
-    private static readonly HashSet<string> TargetedKinds = new(StringComparer.Ordinal) { "complex" };
+    private static readonly HashSet<string> TargetedKinds = new(StringComparer.Ordinal) { "complex", "primitive", "enum" };
 
     public async ValueTask<DocumentType?> Handle(ProjectModuleTypeCommand cmd, CancellationToken ct)
     {
@@ -164,7 +163,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
 
         // Цели полей — тем же порядком и с тем же послаблением: нет типа единицы измерения, нет и
         // классификатора, который её требует.
-        if (ResolveTargets(spec, all, typeExists: type is not null) is not { } targets) return null;
+        if (await ResolveTargetsAsync(spec, all, ct) is not { } targets) return null;
 
         if (type is null)
         {
@@ -472,16 +471,16 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// один и удаляет прежний тип. Теперь справочник остаётся как есть, а причина уходит в журнал
     /// запуска предупреждением — приложение живо, и цель можно вернуть.</para>
     /// </summary>
-    private static Dictionary<string, Guid>? ResolveTargets(
-        ModuleTypeSpec spec, IReadOnlyList<DocumentType> all, bool typeExists)
+    private async Task<Dictionary<string, Guid>?> ResolveTargetsAsync(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all, CancellationToken ct)
     {
         var resolved = new Dictionary<string, Guid>(StringComparer.Ordinal);
 
         foreach (var f in spec.Fields)
         {
-            if (f.EnumTargetId is { } enumId)
+            if (f.Type is "primitive" or "enum")
             {
-                resolved[f.Key] = enumId;
+                var fieldType = await ResolveFieldTypeAsync(f, ct);
+                resolved[f.Key] = FieldTypeDependencies.RequireAllowed(spec.Module, f.Key, fieldType).Id;
                 continue;
             }
             if (spec.CanonicalId is { } ownId && f.ReferenceOnly && f.Target == spec.Code)
@@ -527,6 +526,16 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         return resolved;
     }
 
+    private async Task<IFieldType?> ResolveFieldTypeAsync(ModuleFieldSpec field, CancellationToken ct)
+    {
+        if (field.EnumTargetId is { } id) return await enumTypes.GetByIdAsync(id, ct);
+
+        var code = field.Target!.ToLowerInvariant();
+        if (field.Type == "enum")
+            return (await enumTypes.FindAsync(type => type.Code.ToLower() == code, ct)).SingleOrDefault();
+        return (await primitiveTypes.FindAsync(type => type.Code.ToLower() == code, ct)).SingleOrDefault();
+    }
+
     /// <summary>
     /// Код цели, которой в системе нет, — для журнала запуска (см. <c>ModuleTypeProjector</c>).
     /// Спрашивается ЗАНОВО по базе: причину пропуска называют фактами, а не памятью о том, почему
@@ -536,6 +545,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// «справочника с ролью «role.organization»…». Журнал подставляет их в готовую фразу.</returns>
     public static string? MissingTargetOf(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
         spec.Fields
+            .Where(f => f.Type is not ("enum" or "primitive"))
             .Where(f => f.Target is { Length: > 0 } || f.TargetRole is { Length: > 0 })
             .Where(f => TargetOf(f, all) is null)
             .Select(f => f.TargetRole is { Length: > 0 } role
@@ -619,6 +629,9 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
                     $"кодом «{f.Target}» и ролью «{f.TargetRole}». Цель у поля одна: какая из двух " +
                     "победит, решал бы порядок проверок.");
 
+            if (f.TargetRole is { Length: > 0 } && f.Type is "enum" or "primitive")
+                throw new ConflictException($"Тип поля «{f.Key}» задаётся кодом, роль справочника здесь неприменима.");
+
             if (f.TargetRole is { Length: > 0 } role && !tags.IsRole(role))
                 throw new ConflictException(
                     $"{WhoCapitalized(spec)} объявляет полю «{f.Key}» типа «{spec.Code}» цель ролью " +
@@ -637,8 +650,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
                     $"{WhoCapitalized(spec)} объявляет полю «{f.Key}» типа «{spec.Code}» вид " +
                     $"«{f.Type}» без цели. Так нельзя: этот вид адресует цель — составной тип, " +
                     "перечисление, примитив или документ, — а без неё поле не нарисуется и не " +
-                    "заполнится. Составной тип называется КОДОМ в «Target»; перечисление и примитив " +
-                    "кодом не объявляются вовсе — они целятся в другие справочники. " +
+                    "заполнится. Назовите код типа в «Target». " +
                     $"Хранят значение сами: {string.Join(", ", SelfContainedKinds.Order(StringComparer.Ordinal))}.");
         }
 

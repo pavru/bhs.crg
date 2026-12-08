@@ -1,9 +1,10 @@
-﻿using System.Data;
+using System.Data;
 using System.Data.Common;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Domain.Storage;
 using BHS.CRG.Infrastructure.Persistence;
@@ -21,8 +22,10 @@ public partial class BackupService(AppDbContext db, IBlobStorage blob, ILogger<B
     BHS.CRG.Application.Settings.IAccountingCurrencyLock currencyLock,
     BHS.CRG.Application.Settings.IModuleSettingRestoreGuard settingGuard,
     IRestoreAftercare aftercare,
-    BHS.CRG.Application.Objects.IRecordHolders holders)
+    BHS.CRG.Application.Objects.IRecordHolders holders,
+    FieldTypeDeclarations? fieldTypeDeclarations = null)
 {
+    private readonly FieldTypeDeclarations _fieldTypes = fieldTypeDeclarations ?? FieldTypeDeclarations.Core;
     private readonly InstanceIdentityStore _identity = new(db, journal);
 
     /// <summary>

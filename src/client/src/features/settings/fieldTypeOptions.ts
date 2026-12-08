@@ -63,8 +63,8 @@ export function buildFieldTypeOptions(reg: FieldRegistries, access: AccessInfo |
   const opts: PickType[] = [];
   const composites = offeredTypes(reg.compositeTypes, access);
   for (const b of BUILTIN_TYPES) opts.push({ id: `builtin::${b.type}`, name: b.label, code: b.type, section: 'Базовые' });
-  for (const pt of reg.primitiveTypes) opts.push({ id: `primitive::${pt.id}`, name: pt.name, code: pt.code, section: 'Типы полей (реестр)' });
-  for (const et of reg.enumTypes) opts.push({ id: `enum::${et.id}`, name: `${et.name} · ${et.values.length}`, code: et.code, section: 'Перечисления' });
+  for (const pt of offeredTypes(reg.primitiveTypes, access)) opts.push({ id: `primitive::${pt.id}`, name: pt.name, code: pt.code, section: 'Типы полей (реестр)' });
+  for (const et of offeredTypes(reg.enumTypes, access)) opts.push({ id: `enum::${et.id}`, name: `${et.name} · ${et.values.length}`, code: et.code, section: 'Перечисления' });
   for (const ct of composites) opts.push({ id: `complex::${ct.id}`, name: ct.name, code: ct.code, section: 'Составные типы' });
   for (const ct of composites) opts.push({ id: `array::${ct.id}`, name: `${ct.name} — список`, code: ct.code, section: 'Списки (массивы)' });
   const docs = offeredTypes(reg.allDocTypes, access).filter(dt => dt.kind === 'Document');

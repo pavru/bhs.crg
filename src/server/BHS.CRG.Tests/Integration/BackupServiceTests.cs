@@ -66,7 +66,11 @@ public partial class BackupServiceTests(IntegrationTestFixture fixture) : IAsync
     /// данными (связки, скан, дубль имени) — очистка снесла бы то самое, ради чего тест написан.
     /// </summary>
     private async Task<RestoreReport> ImportManifestZipAsync(BackupManifest manifest,
-        params (string Path, byte[] Bytes)[] files)
+        params (string Path, byte[] Bytes)[] files) =>
+        await ImportManifestZipAsync(manifest, services => services.GetRequiredService<BackupService>(), files);
+
+    private async Task<RestoreReport> ImportManifestZipAsync(BackupManifest manifest,
+        Func<IServiceProvider, BackupService> createBackup, params (string Path, byte[] Bytes)[] files)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
@@ -84,6 +88,6 @@ public partial class BackupServiceTests(IntegrationTestFixture fixture) : IAsync
         ms.Position = 0;
 
         using var scope = fixture.Services.CreateScope();
-        return await Backup(scope).ImportAsync(ms);
+        return await createBackup(scope.ServiceProvider).ImportAsync(ms);
     }
 }

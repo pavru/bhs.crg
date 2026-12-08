@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Domain.Common;
+using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Domain.Catalog;
 
@@ -8,8 +9,13 @@ namespace BHS.CRG.Domain.Catalog;
 /// с набором ограничений (паттерн, мин/макс, целое число и т.д.).
 /// Используется в схемах DocumentType через type="primitive" + typeId.
 /// </summary>
-public class PrimitiveType : Entity
+public class PrimitiveType : Entity, IFieldType
 {
+    public string Module { get; private set; } = TypeOwner.Core;
+    public SchemaEditLevel EditLevel { get; private set; }
+    public bool IsSystemManaged { get; private set; }
+    public bool DefinitionEditable => !IsSystemManaged && EditLevel == SchemaEditLevel.Open;
+
     public string Name { get; private set; } = default!;
 
     /// <summary>Уникальный код: email, phone, inn, …</summary>
@@ -36,6 +42,13 @@ public class PrimitiveType : Entity
 
     /// <summary>Произвольная группа для отображения на странице типов (null — без группы).</summary>
     public string? Group { get; private set; }
+
+    public void ConfirmDeclaration(string module, SchemaEditLevel level)
+    {
+        Module = module;
+        EditLevel = level;
+        IsSystemManaged = true;
+    }
 
     private PrimitiveType() { }
 

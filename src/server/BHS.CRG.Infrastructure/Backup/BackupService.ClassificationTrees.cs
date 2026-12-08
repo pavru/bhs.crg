@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
@@ -21,21 +22,60 @@ public partial class BackupService
     private async Task<IReadOnlyDictionary<string, string>> RestoreEnumTypesAsync(
         BackupEnumType[] items, RestoreStats stats, CancellationToken ct)
     {
-        var classification = items.Where(item => item.Id == ClassificationTrees.EnumId
-            || ClassificationTrees.IsReservedEnumCode(item.Code)).ToArray();
+        var classification = items.Where(item => FieldTypeDeclarations.ClassificationTree.MatchesIdentity(item.Id, item.Code)).ToArray();
         if (classification.Length > 1)
             throw new ConflictException("Копия содержит повторное объявление перечисления «Дерево групп».");
         var treeCodes = classification.Length == 1
             ? await RestoreClassificationEnumAsync(classification[0], stats, ct)
             : new Dictionary<string, string>(StringComparer.Ordinal);
 
-        var existingIds = await db.EnumTypes.Select(e => e.Id).ToHashSetAsync(ct);
+        var local = await db.EnumTypes.ToListAsync(ct);
         foreach (var item in items.Except(classification))
         {
+            var existing = local.SingleOrDefault(type => type.Id == item.Id);
+            var spec = FindDeclaration(_fieldTypes.Enumerations, item.Id, item.Code);
             var entity = EnumType.Restore(item.Id, item.Name, item.Code, item.Description,
                 JsonDocument.Parse(item.Values.GetRawText()), item.CreatedAt, item.UpdatedAt, item.Group);
-            db.Entry(entity).State = existingIds.Contains(item.Id) ? EntityState.Modified : EntityState.Added;
-            if (existingIds.Contains(item.Id)) stats.EnumTypesUpdated++; else stats.EnumTypesCreated++;
+            if (spec is not null)
+            {
+                EnsureNoOtherOwnerOfCode(local, item.Id, item.Code);
+                FieldTypePolicy.ValidateMetadata(spec, item.Module, item.EditLevel, item.IsSystemManaged);
+                var incoming = FieldTypePolicy.Validate(entity, spec);
+                if (existing is not null)
+                {
+                    FieldTypeProjector.EnsureManaged(existing, spec);
+                    var saved = FieldTypePolicy.Validate(existing, spec);
+                    var known = saved.ToDictionary(value => value.Code, StringComparer.OrdinalIgnoreCase);
+                    if (incoming.Any(value => known.TryGetValue(value.Code, out var savedValue) && value.Code != savedValue.Code))
+                        throw FieldTypePolicy.Collision(spec);
+                    var added = incoming.Where(value => !known.ContainsKey(value.Code)).ToArray();
+                    if (added.Length == 0) continue;
+                    existing.Update(existing.Name, existing.Code, existing.Description,
+                        FieldTypePolicy.ValuesJson(saved.Concat(added)));
+                    stats.EnumTypesUpdated++;
+                    continue;
+                }
+                entity.ConfirmDeclaration(spec.Module, spec.EditLevel, spec.Values.Select(value => value.Code).ToArray());
+            }
+            else
+            {
+                FieldTypePolicy.ValidateUserMetadata(item.Module, item.EditLevel, item.IsSystemManaged);
+                EnsureNoManagedCollision(local, item.Id, item.Code);
+            }
+
+            if (existing is not null)
+            {
+                var tracked = db.Entry(existing);
+                var version = existing.RowVersion;
+                tracked.CurrentValues.SetValues(entity);
+                tracked.Property(type => type.RowVersion).CurrentValue = version;
+                stats.EnumTypesUpdated++;
+            }
+            else
+            {
+                db.EnumTypes.Add(entity);
+                stats.EnumTypesCreated++;
+            }
         }
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
@@ -53,6 +93,7 @@ public partial class BackupService
     private async Task<Dictionary<string, string>> RestoreClassificationEnumAsync(
         BackupEnumType item, RestoreStats stats, CancellationToken ct)
     {
+        FieldTypePolicy.ValidateMetadata(FieldTypeDeclarations.ClassificationTree, item.Module, item.EditLevel, item.IsSystemManaged);
         using var values = JsonDocument.Parse(item.Values.GetRawText());
         var incoming = EnumType.Restore(item.Id, item.Name, item.Code, item.Description, values,
             item.CreatedAt, item.UpdatedAt, item.Group);
