@@ -85,6 +85,7 @@ export default defineConfig({
       materialWorkspace: resolve(root, 'material-workspace.html'),
       workTypeGroups: resolve(root, 'work-type-groups.html'),
       estimateWorkAssignments: resolve(root, 'estimate-work-assignments.html'),
+      estimateRowAssignmentDialog: resolve(root, 'estimate-row-assignment-dialog.html'),
       estimatePositionProgress: resolve(root, 'estimate-position-progress.html'),
       mob05: resolve(root, 'mob05.html'),
       mob06: resolve(root, 'mob06.html'),

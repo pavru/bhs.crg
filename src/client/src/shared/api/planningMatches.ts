@@ -71,6 +71,28 @@ export interface WorkAssignmentChoice extends RateChoice {
 
 export type WorkMatchChoice = RateChoice | { assignments: WorkAssignmentChoice[] };
 
+type ExactRateChoice = Omit<RateChoice, 'factor'> & { factor?: string };
+type ExactWorkAssignment = Omit<WorkAssignmentChoice, 'factor' | 'volume'> & { factor?: string; volume?: string };
+export type ExactWorkMatchChoice = ExactRateChoice | { assignments: ExactWorkAssignment[] };
+
+export interface RowAssignmentPreview {
+  workTypeId: string;
+  workTypeName: string;
+  unitId: string;
+  unit: string;
+  isPrimary: boolean;
+  mode: WorkAssignmentChoice['mode'];
+  factor: string | null;
+  volume: string | null;
+  reason: string | null;
+}
+
+export interface RowMatchPreview {
+  version: string;
+  previewFingerprint: string;
+  assignments: RowAssignmentPreview[];
+}
+
 /** Вид работы на выбор: код, наименование и единица классификатора — из данных записи. */
 export interface WorkTypeChoice {
   id: string;
@@ -132,6 +154,7 @@ export function useWorkTypeChoices(enabled = true, branch = '') {
 
 export interface UnitFactor {
   factor: number | null;
+  factorExact?: string | null;
   sourceUnit: string | null;
   unitId: string;
   unit: string;
@@ -207,25 +230,53 @@ export function useCreateWorkType() {
  * После сопоставления перечитываются строки и разделы редакции и сметы (счётчики «не сопоставлено» у редакции).
  * Версию для следующей правки окно берёт из ответа — см. описание файла.
  */
-function useRevisionChanged() {
+function useRevisionChanged(throwOnError = false) {
   const qc = useQueryClient();
   return () => Promise.all([
-    qc.invalidateQueries({ queryKey: ['planning', 'revisions'] }),
-    qc.invalidateQueries({ queryKey: ['planning', 'estimates'] }),
+    qc.invalidateQueries({ queryKey: ['planning', 'revisions'] }, { throwOnError }),
+    qc.invalidateQueries({ queryKey: ['planning', 'estimates'] }, { throwOnError }),
     invalidateConstructionProgress(qc),
   ]);
 }
 
 const ifMatch = (version: string) => ({ headers: { 'If-Match': version } });
 
+const rowMatchUrl = (revision: string, line: string) => `/plan/revisions/${revision}/lines/${line}`;
+
+export function useMatchRowPreview(revision: string, line: string, version: string, body: string | null, cycle: number) {
+  return useQuery({
+    queryKey: ['planning', 'row-match-preview', revision, line, version, body, cycle],
+    enabled: body !== null,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    retry: false,
+    queryFn: ({ signal }) => apiClient.post<RowMatchPreview>(`${rowMatchUrl(revision, line)}/match-preview`, body, {
+      ...ifMatch(version), signal, headers: { ...ifMatch(version).headers, 'Content-Type': 'application/json' },
+    }).then(r => r.data),
+  });
+}
+
+export function useRefreshMatchRow() {
+  const qc = useQueryClient();
+  const changed = useRevisionChanged(true);
+  return () => Promise.all([
+    changed(),
+    qc.invalidateQueries({ queryKey: WORK_TYPE_CHOICES }, { throwOnError: true }),
+    qc.invalidateQueries({ queryKey: ['planning', 'unit-factor'] }, { throwOnError: true }),
+    qc.invalidateQueries({ queryKey: ['planning', 'work-type-names'] }, { throwOnError: true }),
+    qc.invalidateQueries({ queryKey: ['planning', 'unit-name'] }, { throwOnError: true }),
+  ]);
+}
+
 /** Строка одна: выбор вида работы либо `clear` — снять сопоставление (так отменяют и подстановку запомненного). */
 export function useMatchRow(revisionId: string) {
   const changed = useRevisionChanged();
   return useMutation({
-    mutationFn: ({ lineId, version, choice, remember }: {
-      lineId: string; version: string; choice: WorkMatchChoice | null; remember: boolean;
-    }) => apiClient.put<RowMatchResult>(`/plan/revisions/${revisionId}/lines/${lineId}/match`,
-      choice ? { ...choice, remember } : { clear: true }, ifMatch(version)).then(r => r.data),
+    mutationFn: ({ lineId, version, choice, remember, previewFingerprint }: {
+      lineId: string; version: string; choice: ExactWorkMatchChoice | null; remember: boolean; previewFingerprint?: string;
+    }) => apiClient.put<RowMatchResult>(`${rowMatchUrl(revisionId, lineId)}/match`,
+      choice ? { ...choice, remember, previewFingerprint } : { clear: true }, ifMatch(version)).then(r => r.data),
     onSettled: changed,
   });
 }

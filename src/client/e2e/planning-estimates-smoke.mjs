@@ -32,7 +32,7 @@
 // Запуск (Git Bash):  MSYS_NO_PATHCONV=1 node e2e/planning-estimates-smoke.mjs
 // Код возврата: 0 — все проверки прошли, 1 — есть провал.
 
-import { BASE, launchBrowser, login, createChecks, settled, callApi, clearSession, pickOption, railSection } from './harness.mjs';
+import { BASE, launchBrowser, login, createChecks, settled, callApi, clearSession, pickOption, railSection, underRoute } from './harness.mjs';
 import { ESTIMATE_NAME, ESTIMATOR_NAME, estimateXml, seedMatchKeys } from './seed-estimates.mjs';
 
 const PASSWORD = process.env.SMOKE_USER_PASSWORD || 'Demo12345!';
@@ -174,6 +174,103 @@ try {
     if ((await heading.getAttribute('aria-expanded', { timeout: 5_000 })) === 'false') await heading.click();
     if ((await page.getByRole('button', { name: WORK_TYPE }).count()) < 2)
       throw new Error(`вид работы «${WORK_TYPE}» не встал в сопоставленные строки`);
+  });
+
+  await check('estimator-previews-and-matches-one-line-exactly', async () => {
+    const row = page.getByRole('row').filter({ hasText: 'Розетка штепсельная утопленного типа' });
+    const opener = row.getByRole('button', { name: WORK_TYPE, exact: true });
+    const summary = dialog().getByRole('region', { name: 'Итог сопоставления' });
+    const exact = '999999999999,999999';
+    async function showExact(stage) {
+      await summary.getByText(/999[\s\u00a0]999[\s\u00a0]999[\s\u00a0]999,999999 шт/).waitFor({ timeout: 8000 })
+        .catch(async () => { throw new Error(`Точный итог ${stage}: ${await dialog().innerText({ timeout: 1500 }).catch(() => '(форма закрыта)')}`); });
+    }
+    try {
+      for (const width of [390, 1024, 1440]) {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await opener.press('Enter');
+        await page.setViewportSize({ width, height: 900 });
+        await summary.getByText('216 шт', { exact: true }).waitFor();
+        if (width < 900) await dialog().getByRole('button', { name: new RegExp(escape(WORK_TYPE)) }).press('Enter');
+        const mode = dialog().getByRole('button', { name: 'Способ расчёта: Коэффициент' });
+        await mode.press('Enter');
+        await page.getByRole('menuitemradio', { name: 'Ввести количество' }).press('Enter');
+        const input = dialog().getByRole('textbox', { name: 'Количество' });
+        const previewed = page.waitForResponse(reply => reply.request().method() === 'POST'
+          && reply.url().endsWith('/match-preview') && reply.request().postData()?.includes(exact.replace(',', '.')));
+        await input.fill(exact);
+        const previewReply = await previewed.catch(() => { throw new Error(`При ${width} px браузер не получил предпросмотр точного количества`); });
+        if (!previewReply.ok()) throw new Error(`Предпросмотр получил ${previewReply.status()}`);
+        const overflowing = await dialog().evaluate(node => [node, ...node.querySelectorAll('section, [role=group]')]
+          .some(element => element.clientWidth > 0 && element.scrollWidth > element.clientWidth + 2));
+        if (overflowing) throw new Error(`Диалог прокручивается по горизонтали при ${width} px`);
+        if (width < 900) await page.keyboard.press('Escape');
+        await showExact(`при ${width} px`);
+        if (width === 1440) {
+          const snapshot = await previewReply.json();
+          const saveUrl = new URL(previewReply.url()).pathname.replace(/match-preview$/, 'match');
+          const second = await browser.newPage();
+          try {
+            await login(second, ESTIMATOR, PASSWORD);
+            const changed = await second.evaluate(async ({ path, version, workTypeId }) => {
+              const token = localStorage.getItem('access_token') ?? sessionStorage.getItem('access_token');
+              const answer = await fetch(path, {
+                method: 'PUT',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'If-Match': version },
+                body: JSON.stringify({ workTypeId, factor: 2, remember: false }),
+              });
+              return answer.status;
+            }, { path: saveUrl, version: snapshot.version, workTypeId: snapshot.assignments[0].workTypeId });
+            if (changed !== 200) throw new Error(`Правка из другой вкладки получила ${changed}`);
+          } finally { await second.close(); }
+          const save = dialog().getByRole('button', { name: 'Сопоставить', exact: true });
+          const waitForSave = () => page.waitForResponse(reply => reply.request().method() === 'PUT' && reply.url().endsWith('/match'));
+          await dialog().getByRole('checkbox', { name: /^Запомнить/ }).uncheck();
+          const conflict = waitForSave();
+          await save.click();
+          const rejected = await conflict.catch(() => { throw new Error('Первая вкладка не отправила запись после изменения из второй'); });
+          if (rejected.status() !== 409) throw new Error(`Устаревшая запись получила ${rejected.status()}, ожидали 409`);
+          if (await input.inputValue() !== exact) throw new Error('Конфликт потерял набранное количество');
+          const refresh = dialog().getByRole('button', { name: 'Перечитать и проверить' });
+          const rowsPath = saveUrl.replace(/\/lines\/[^/]+\/match$/, '/rows');
+          const isRows = url => url.pathname === rowsPath;
+          const refusedRead = route => route.fulfill({ status: 503,
+            json: { error: 'Тестовый сбой перечитывания строк.' } });
+          await underRoute(page, isRows, refusedRead, async () => {
+            await refresh.click();
+            await dialog().getByRole('alert').filter({ hasText: 'Тестовый сбой перечитывания строк.' }).waitFor();
+            if (await input.inputValue() !== exact || await save.isEnabled())
+              throw new Error('Сбой перечитывания потерял черновик или разблокировал запись');
+          });
+          await refresh.click();
+          await showExact('после перечитывания');
+          await dialog().getByRole('region', { name: 'Сохранённое сопоставление' })
+            .getByText('4,32 шт', { exact: true }).waitFor();
+          const response = waitForSave();
+          await save.click();
+          const reply = await response.catch(() => { throw new Error('После перечитывания форма не отправила повторную запись'); });
+          if (!reply.ok()) throw new Error(`Построчная запись получила ${reply.status()}: ${await reply.text()}`);
+          const saved = await reply.json();
+          if (saved.row.assignments[0].volumeExact !== exact.replace(',', '.')) throw new Error('Потеря цифр при записи');
+        } else {
+          const exit = width < 768 ? dialog().getByRole('button', { name: 'Закрыть', exact: true })
+            : dialog().getByRole('button', { name: 'Отмена', exact: true });
+          await exit.click();
+          await page.getByRole('alertdialog', { name: 'Закрыть без сохранения?' }).getByRole('button', { name: 'Закрыть', exact: true }).click();
+        }
+        await dialog().waitFor({ state: 'detached' });
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await opener.waitFor();
+      }
+      await opener.click();
+      if (await dialog().getByRole('textbox', { name: 'Количество' }).inputValue() !== exact)
+        throw new Error('Повторное открытие потеряло точное количество');
+      await dialog().getByRole('button', { name: 'Отмена', exact: true }).click();
+      await dialog().waitFor({ state: 'detached' });
+    } finally {
+      await page.setViewportSize({ width: 1500, height: 1000 });
+      if (await dialog().count()) await card(estimate.id);
+    }
   });
 
   // ── 3. Материал — одним решением на все строки ────────────────────────────────────────────────

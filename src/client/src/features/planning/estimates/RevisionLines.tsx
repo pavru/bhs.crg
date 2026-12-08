@@ -79,7 +79,7 @@ export function RevisionLines({ revision, initialQueue = 'all', initialRow }: {
     return () => cancelAnimationFrame(frame);
   }, [initialRow, jumped, rows.data, sections.data]);
 
-  if (rows.isError || sections.isError)
+  if ((!rows.data || !sections.data) && (rows.isError || sections.isError))
     return <p role="alert" className="text-body-medium text-error">{apiError(rows.error ?? sections.error, 'Строки редакции не прочитались')}</p>;
   if (!rows.data || !sections.data) return <p className="text-body-medium text-on-surface-variant">Читаем строки редакции…</p>;
 
@@ -129,6 +129,9 @@ export function RevisionLines({ revision, initialQueue = 'all', initialRow }: {
         )}
       </div>
 
+      {(rows.isRefetchError || sections.isRefetchError) && <Banner tone="error">
+        {apiError(rows.error ?? sections.error, 'Не удалось обновить строки редакции')}
+      </Banner>}
       {progress.isError ? <Banner tone="error" actions={[{ label: 'Перечитать', onClick: () => void progress.refetch() }]}>
         {apiError(progress.error, 'Не удалось прочитать выполнение сметы')}
       </Banner> : progress.data && <ScheduleFactNotice diagnostics={progress.data.diagnostics} fact={

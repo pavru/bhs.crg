@@ -195,6 +195,18 @@ export function numberParts(locale: string, sample: number): Intl.NumberFormatPa
   return new Intl.NumberFormat(locale).formatToParts(sample);
 }
 
+/** Точный десятичный текст API: локаль меняет оформление, все цифры сохраняются. */
+export function formatExactDecimal(value: string): string {
+  const [whole, fraction] = value.split('.');
+  const integer = BigInt(whole);
+  const grouping = numberFormat('count', COUNT);
+  const formatted = grouping.format(integer === 0n && whole.startsWith('-') ? -0 : integer);
+  if (!fraction) return formatted;
+  const separator = numberFormat('exact-separator', QUANTITY).formatToParts(1.1)
+    .find(part => part.type === 'decimal')?.value ?? '.';
+  const digits = numberFormat('exact-digit', { useGrouping: false, maximumFractionDigits: 0 });
+  return formatted + separator + fraction.replace(/[0-9]/g, digit => digits.format(BigInt(digit)));
+}
 /** Счётчик — целое с разрядами: «12 480». */
 export function formatCount(value: number): string {
   return numberFormat('count', COUNT).format(value);
