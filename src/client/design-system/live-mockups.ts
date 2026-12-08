@@ -349,6 +349,19 @@ export const liveMockups = [
     reference: 'openspec/changes/plan-estimate-mapping-02-work-assignments/design.md · Макеты',
   },
   {
+    id: 'plan-estimate-row-assignment-dialog',
+    title: 'Сопоставление строки сметы',
+    kind: 'design',
+    entry: 'estimate-row-assignment-dialog.html',
+    pages: [
+      { path: 'a', title: 'А · Раскрытые назначения' },
+      { path: 'b', title: 'Б · Список и редактор' },
+      { path: 'c', title: 'В · Состав, объёмы, проверка' },
+    ],
+    aliases: [],
+    reference: 'openspec/changes/plan-estimate-row-assignment-dialog/design.md · Макеты',
+  },
+  {
     id: 'plan-estimate-mapping-05-position-progress',
     title: 'Выполнение сметы · Разноска факта',
     kind: 'design',

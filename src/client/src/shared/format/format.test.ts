@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   formatAmount, formatBytes, formatCount, formatDate, formatDatePrecise, formatDateTime, formatDay, formatDayTime,
-  formatInput, formatInputAmount, formatLocale, formatMoney, formatNumber, formatQuantity, formatTime,
+  formatExactDecimal, formatInput, formatInputAmount, formatLocale, formatMoney, formatNumber, formatQuantity, formatTime,
   CURRENCY_KEY, currencyKnown, currencySign, formatCurrency, setFormatCurrency, setFormatLocale,
 } from './format';
 
@@ -206,4 +206,16 @@ describe('язык форматирования', () => {
     setFormatLocale('ru-RU');
     expect(formatQuantity(1250.5)).toBe(`1${NB}250,5`);
   });
+});
+
+it('отображает все цифры десятичного значения в выбранной локали', () => {
+  setFormatLocale('ru-RU');
+  expect(formatExactDecimal('999999999999.999999')).toBe('999 999 999 999,999999');
+  expect(formatExactDecimal('-0.000001')).toBe('-0,000001');
+  setFormatLocale('en-US');
+  expect(formatExactDecimal('999999999999.123456')).toBe('999,999,999,999.123456');
+  expect(formatExactDecimal('0')).toBe('0');
+  setFormatLocale('ar-EG');
+  expect(formatExactDecimal('1234.25')).toBe('١٬٢٣٤٫٢٥');
+  expect(formatExactDecimal('0.000001')).toBe('٠٫٠٠٠٠٠١');
 });

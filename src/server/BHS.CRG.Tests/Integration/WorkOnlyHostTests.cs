@@ -83,6 +83,10 @@ public class WorkOnlyHostTests(WorkOnlyHost host)
             var body = await response.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal(module, body.GetProperty("module").GetString());
         }
+
+        using var preview = await client.PostAsJsonAsync(
+            $"/api/plan/revisions/{Guid.NewGuid()}/lines/{Guid.NewGuid()}/match-preview", new { });
+        Assert.Equal(HttpStatusCode.NotImplemented, preview.StatusCode);
     }
 
     /// <summary>

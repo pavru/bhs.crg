@@ -92,10 +92,19 @@ public sealed record EstimateRowDto(
     Guid? PlanItemId, IReadOnlyList<PlanMark> Marks, IReadOnlyList<EstimateMaterialDto> Materials,
     IReadOnlyList<EstimateLaborDto> Labor,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EstimateRowCostDto? Cost,
-    IReadOnlyList<EstimateWorkAssignmentDto>? Assignments = null);
+    IReadOnlyList<EstimateWorkAssignmentDto>? Assignments = null)
+{
+    public string? SourceVolumeExact => RowMatchPreview.Exact(SourceVolume);
+    public string? FactorExact => RowMatchPreview.Exact(Factor);
+    public string? VolumeExact => RowMatchPreview.Exact(Volume);
+}
 
 public sealed record EstimateWorkAssignmentDto(Guid Id, Guid WorkTypeId, Guid UnitId, bool IsPrimary,
-    string Mode, decimal? Factor, decimal? Volume, Guid? PlanItemId);
+    string Mode, decimal? Factor, decimal? Volume, Guid? PlanItemId)
+{
+    public string? FactorExact => RowMatchPreview.Exact(Factor);
+    public string? VolumeExact => RowMatchPreview.Exact(Volume);
+}
 
 /// <param name="Next">Курсор следующей страницы; <c>null</c> — строк больше нет.</param>
 public sealed record EstimateRowsPageDto(

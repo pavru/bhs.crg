@@ -32,6 +32,8 @@ public static class MatchEndpoints
         var edit = AppPolicies.Permission(PlanModule.EstimateEdit);
         endpoints.MapPut("/api/plan/revisions/{id:guid}/lines/{lineId:guid}/match", MatchRowAsync)
             .WithTags("Сметы").RequireAuthorization(edit);
+        endpoints.MapPost("/api/plan/revisions/{id:guid}/lines/{lineId:guid}/match-preview", MatchPreviewAsync)
+            .WithTags("Сметы").RequireAuthorization(edit);
         endpoints.MapPost("/api/plan/revisions/{id:guid}/sections/match", MatchSectionAsync)
             .WithTags("Сметы").RequireAuthorization(edit);
         endpoints.MapPost("/api/plan/revisions/{id:guid}/lines/match", MatchLinesAsync)
@@ -45,18 +47,33 @@ public static class MatchEndpoints
         IModuleUser user, CancellationToken ct)
     {
         var revision = await SeenAsync(db, id, request, ct);
-        var row = await db.EstimateRows.FirstOrDefaultAsync(r => r.Id == lineId && r.RevisionId == id, ct)
-            ?? throw new NotFoundException("Строки нет в этой редакции — перечитайте строки редакции.");
-
-        var choices = body.Clear == true
-            ? null
-            : Choices(body.Assignments, body.WorkTypeId, body.UnitId, body.Factor);
-        var outcome = await matching.MatchRowAsync(revision, row, choices, body.Remember ?? true, ct);
+        var row = await ReadRowAsync(db, id, lineId, ct);
+        var choices = body.Clear == true ? null : body.Choices();
+        var outcome = await matching.MatchRowAsync(revision, row, choices, body.Remember ?? true, body.PreviewFingerprint, ct);
 
         var hidden = await EstimateViews.HiddenAsync(user, ct);
         var view = (await EstimateRowsEndpoints.ViewsAsync(db, revision, [row], hidden is null, ct))[0];
         return Results.Ok(new RowMatchDto(view, db.VersionOf(revision), outcome.Units, outcome.Memory, hidden));
     }
+
+    private static async Task<IResult> MatchPreviewAsync(Guid id, Guid lineId, RowMatchChoiceRequest body,
+        HttpRequest request, PlanDbContext db, RowMatching matching, CancellationToken ct)
+    {
+        var revision = await SeenAsync(db, id, request, ct);
+        var row = await ReadRowAsync(db, id, lineId, ct);
+        try
+        {
+            return Results.Ok(await matching.PreviewRowAsync(revision, row, body.Choices(), ct));
+        }
+        catch (AssignmentInputException e)
+        {
+            return Results.BadRequest(new { error = e.Message, workTypeId = e.WorkTypeId, catalogChanged = e.CatalogChanged });
+        }
+    }
+
+    private static async Task<EstimateRow> ReadRowAsync(PlanDbContext db, Guid id, Guid lineId, CancellationToken ct) =>
+        await db.EstimateRows.FirstOrDefaultAsync(r => r.Id == lineId && r.RevisionId == id, ct)
+        ?? throw new NotFoundException("Строки нет в этой редакции — перечитайте строки редакции.");
 
     private static async Task<IResult> MatchSectionAsync(
         Guid id, SectionMatchRequest body, HttpRequest request, PlanDbContext db, RowMatching matching, CancellationToken ct)
@@ -112,7 +129,7 @@ public static class MatchEndpoints
         return revision;
     }
 
-    private static IReadOnlyList<WorkAssignmentChoice> Choices(IReadOnlyList<WorkAssignmentChoice>? assignments,
+    internal static IReadOnlyList<WorkAssignmentChoice> Choices(IReadOnlyList<WorkAssignmentChoice>? assignments,
         Guid? workType, Guid? unit, decimal? factor)
     {
         if (assignments is not null)
@@ -128,8 +145,9 @@ public static class MatchEndpoints
 
 /// <param name="Clear"><c>true</c> — снять сопоставление строки; остальные поля тогда не читаются.</param>
 /// <param name="Remember">Запомнить выбор по шифру; не названо — запомнить.</param>
-public sealed record RowMatchRequest(Guid? WorkTypeId, Guid? UnitId, decimal? Factor, bool? Remember, bool? Clear,
-    IReadOnlyList<WorkAssignmentChoice>? Assignments = null);
+public sealed record RowMatchRequest(Guid? WorkTypeId, Guid? UnitId, decimal? Factor,
+    IReadOnlyList<RowMatchAssignmentRequest>? Assignments, bool? Remember, bool? Clear, string? PreviewFingerprint)
+    : RowMatchChoiceRequest(WorkTypeId, UnitId, Factor, Assignments);
 
 /// <param name="SourceUnit">Единица расценки, к которой назван коэффициент; не названа — единица первой
 /// несопоставленной строки раздела.</param>
@@ -147,7 +165,10 @@ public sealed record LinesMatchRequest(
 
 /// <param name="Factor">Сколько единиц классификатора в одной единице расценки; <c>null</c> — не выводится.</param>
 /// <param name="Reason">Почему коэффициента нет; <c>null</c> — он есть.</param>
-public sealed record UnitFactorDto(decimal? Factor, string? SourceUnit, Guid UnitId, string Unit, string? Reason);
+public sealed record UnitFactorDto(decimal? Factor, string? SourceUnit, Guid UnitId, string Unit, string? Reason)
+{
+    public string? FactorExact => RowMatchPreview.Exact(Factor);
+}
 
 /// <param name="Version">Новая версия редакции — её называет следующая правка.</param>
 public sealed record RowMatchDto(

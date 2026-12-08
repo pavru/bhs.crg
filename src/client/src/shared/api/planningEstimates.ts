@@ -114,7 +114,9 @@ export interface EstimateWorkAssignment {
   isPrimary: boolean;
   mode: 'factor' | 'explicit';
   factor: number | null;
+  factorExact?: string | null;
   volume: number | null;
+  volumeExact?: string | null;
 }
 
 export interface EstimateRow {
@@ -130,11 +132,14 @@ export interface EstimateRow {
   rateCode: string | null;
   name: string;
   sourceVolume: number | null;
+  sourceVolumeExact?: string | null;
   sourceUnit: string | null;
   workTypeId: string | null;
   unitId: string | null;
   factor: number | null;
+  factorExact?: string | null;
   volume: number | null;
+  volumeExact?: string | null;
   planItemId: string | null;
   assignments?: EstimateWorkAssignment[];
   marks: PlanMark[];
