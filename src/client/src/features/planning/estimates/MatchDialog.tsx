@@ -5,7 +5,6 @@ import {
   planRefusal, useWorkTypeNames, type EstimateRevision, type EstimateRow, type PlanRefusal, type RevisionSection,
 } from '@/shared/api/planningEstimates';
 import { useMatchLines, useMatchRow, type LinesMatchResult } from '@/shared/api/planningMatches';
-import { Button } from '@/shared/ui/Button';
 import { Checkbox } from '@/shared/ui/Checkbox';
 import { Chip } from '@/shared/ui/Chip';
 import { DataGrid, type DataGridColumn } from '@/shared/ui/DataGrid';
@@ -19,6 +18,7 @@ import { NewWorkTypeStep } from './NewWorkTypeStep';
 import { WorkAssignmentTable } from './WorkAssignmentTable';
 import { useWorkAssignmentTable, type AssignmentTableState } from './useWorkAssignmentTable';
 import { rowNumber } from './estimateRows';
+import { RowMatch } from './RowMatch';
 
 /** Что сопоставляют: раздел ЛСР целиком либо одну строку. */
 export type MatchTarget = { kind: 'section'; code: string | null } | { kind: 'row'; rowId: string };
@@ -232,79 +232,6 @@ function SectionRows({ rows, unit, off, state, onToggle }: {
   ];
   return <DataGrid columns={columns} rows={works} rowKey={r => r.id} fixed density="compact"
     tone={r => (r.marks.some(m => m.code === 'unit-changed') ? 'warning' : null)} />;
-}
-
-function RowMatch({ row, match, title, revision, seen, setVersion, busy, onClose }: Common & {
-  row: EstimateRow;
-  match: ReturnType<typeof useMatchRow>;
-}) {
-  const toast = useSnackbar();
-  const names = useWorkTypeNames();
-  const state = useWorkAssignmentTable(row.sourceUnit, false, row);
-  const [remember, setRemember] = useState(true);
-  const [refusal, setRefusal] = useState<PlanRefusal | null>(null);
-  const [creating, setCreating] = useState(false);
-  const canCreate = useCan().permission('core.worktypes.edit') && !state.types.data?.missing;
-  const remembered = row.marks.find(m => m.code === 'remembered');
-  const current = row.workTypeId ? names.data?.names.get(row.workTypeId) ?? '…' : null;
-
-  const send = (choice: typeof state.choice, done: (version: string) => void) => {
-    setRefusal(null);
-    match.mutate({ lineId: row.id, version: seen, choice, remember }, {
-      onSuccess: result => { setVersion(result.version); done(result.version); },
-      onError: e => { setRefusal(planRefusal(e)); setVersion(null); },
-    });
-  };
-  const submit = () => {
-    if (!state.choice) return;
-    send(state.choice, () => {
-      toast.success(`Строка ${rowNumber(row)} — «${state.primary?.target?.name}»`);
-      onClose();
-    });
-  };
-  // Отмена подстановки и снятие — одним действием сервера (`clear`): строка возвращается в «не сопоставлена».
-  // Запомненное при этом остаётся — его меняют и забывают в списке запомненного.
-  const clear = () => send(null, () => {
-    toast.success(`Строка ${rowNumber(row)} снова ждёт сопоставления`);
-    onClose();
-  });
-
-  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={title} wide busy={busy} isDirty={state.dirty}>
-    <div className="space-y-4">
-      <div className="rounded-md bg-surface-container px-3 py-2 space-y-0.5">
-        <p className="font-mono text-body-small text-on-surface-variant">{row.rateCode}</p>
-        <p className="text-body-medium text-on-surface">{row.name}</p>
-        <p className="text-body-small text-on-surface-variant tabular-nums">
-          {row.sourceVolume !== null ? formatQuantity(row.sourceVolume) : '—'} {row.sourceUnit} · ред. {revision.number}
-        </p>
-      </div>
-
-      {(current || remembered) && (
-        <div className="flex flex-wrap items-center gap-2 text-body-medium">
-          {current && <span className="text-on-surface-variant">Основной вид: <b className="font-medium text-on-surface">{current}</b></span>}
-          {remembered && <StatusText tone="quiet" title={remembered.text}>запомнено</StatusText>}
-          <Button variant="text" disabled={busy} onClick={clear}>
-            {remembered ? 'Отменить подстановку' : 'Снять сопоставление'}
-          </Button>
-        </div>
-      )}
-
-      <WorkAssignmentTable state={state} sourceVolume={row.sourceVolume} sample={rowNumber(row)} />
-      <Checkbox checked={remember} onChange={setRemember}
-        label={state.hasExplicit ? 'Запомнить состав — явные объёмы вводятся при следующем импорте'
-          : row.rateCode ? `Запомнить для шифра «${row.rateCode}» — следующий импорт подставит сам` : 'Запомнить для шифра'} />
-      {refusal && <p role="alert" className="text-body-medium text-error">{refusal.text}</p>}
-
-      {creating && (
-        <NewWorkTypeStep sourceUnit={row.sourceUnit} onBack={() => setCreating(false)}
-          onCreated={made => { state.add(made); setCreating(false); }} />
-      )}
-
-      <Footer canCreate={canCreate} onNew={() => setCreating(true)} hint={state.missing}>
-        <ModalPrimary disabled={state.choice === null} loading={busy} onClick={submit}>Сопоставить</ModalPrimary>
-      </Footer>
-    </div>
-  </Modal>;
 }
 
 /**

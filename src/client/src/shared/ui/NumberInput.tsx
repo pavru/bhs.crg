@@ -22,13 +22,15 @@ import { fieldBox, useFieldDensity } from './fieldBox';
  * 40 с рамкой: шапка колонки с вводом (процент объекта в матрице разноски, В5), строка формы. Рамку и черту
  * рисует общая оболочка `OutlinedField`, текст — `body-medium`, единица — суффиксом.</p>
  */
-export function NumberInput({ value, onChange, label, unit, placeholder, disabled, density: own, className = 'w-full' }: {
+export function NumberInput({ value, onChange, label, unit, describeUnit = false, placeholder, disabled, density: own, className = 'w-full' }: {
   value: string;
   onChange: (value: string) => void;
   /** Имя поля для читалки экрана: в строке таблицы подписи над полем нет. */
   label: string;
   /** Единица измерения рядом с числом: «м», «шт», «%». */
   unit?: string | null;
+  /** Сообщать единицу через доступное описание, когда она не названа другим элементом формы. */
+  describeUnit?: boolean;
   placeholder?: string;
   disabled?: boolean;
   /** Плотное поле с рамкой или клетка; не задан — размер места (в теле `EditGrid` — клетка), иначе плотное. */
@@ -38,6 +40,7 @@ export function NumberInput({ value, onChange, label, unit, placeholder, disable
   const density = useFieldDensity(own, 'dense');
   const [focused, setFocused] = useState(false);
   const labelId = useId();
+  const unitId = describeUnit && unit ? `${labelId}-unit` : undefined;
   // Обёртка — `label`: щелчок по единице ставит курсор в поле, как и щелчок по самому полю. В клетке имя —
   // `aria-label` поля, а подписи оболочки нет: текстом она вошла бы в текст строки. Вне сетки — подпись
   // оболочки для диктора, и поле ссылается на неё.
@@ -47,10 +50,10 @@ export function NumberInput({ value, onChange, label, unit, placeholder, disable
       containerClassName={className}>
       <label className={`flex items-center gap-1 cursor-text has-[:disabled]:cursor-default ${fieldBox(density)}`}>
         <input value={value} aria-label={cell ? label : undefined} aria-labelledby={cell ? undefined : labelId}
-          placeholder={placeholder} disabled={disabled}
+          aria-describedby={unitId} placeholder={placeholder} disabled={disabled}
           inputMode="decimal" onChange={e => onChange(e.target.value)} className={INPUT}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} />
-        {unit && <span className="shrink-0 text-body-medium text-on-surface-variant" aria-hidden="true">{unit}</span>}
+        {unit && <span id={unitId} aria-hidden={!describeUnit || undefined} className="shrink-0 text-body-medium text-on-surface-variant">{unit}</span>}
       </label>
     </OutlinedField>
   );

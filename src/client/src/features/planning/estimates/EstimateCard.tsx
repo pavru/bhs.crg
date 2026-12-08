@@ -84,7 +84,7 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
     return p;
   }, { replace: true });
 
-  if (estimate.isError) return (
+  if (estimate.isError && !estimate.data) return (
     <div className="space-y-3">
       <BackLink back={back} />
       <p role="alert" className="text-body-medium text-error">{apiError(estimate.error, 'Смета не прочиталась')}</p>
@@ -102,6 +102,9 @@ export function EstimateCard({ estimateId, back }: { estimateId: string; back: {
   return (
     <div className="space-y-3">
       <BackLink back={back} />
+      {estimate.isRefetchError && <p role="alert" className="text-body-medium text-error">
+        {apiError(estimate.error, 'Не удалось обновить смету')}
+      </p>}
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-title-medium text-on-surface min-w-0 truncate">{data.name}</h2>
         <StatusText tone="neutral">{KIND_LABEL[data.kind]}</StatusText>

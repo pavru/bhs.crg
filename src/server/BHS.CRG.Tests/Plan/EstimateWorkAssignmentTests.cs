@@ -9,6 +9,7 @@ using BHS.CRG.Application.Objects;
 using BHS.CRG.Modules.Exchange;
 using BHS.CRG.Modules.Plan;
 using BHS.CRG.Modules.Plan.Data;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Tests.Integration;
 using BHS.CRG.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
@@ -53,7 +54,11 @@ public sealed class EstimateWorkAssignmentTests(PlanOnlyHost host)
             [choices[0] with { unitId = classifier.Nomenclature }, choices[1]],
             [choices[0] with { unitId = classifier.Piece }, choices[1]],
         })
+        {
             Assert.Equal(HttpStatusCode.BadRequest, await MatchStatusAsync(new { assignments = invalid }, version));
+            using var refused = await scene.Editor.SendAsync(Preview(revision, rowId, version, new { assignments = invalid }));
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        }
 
         var skipped = await ReadAsync(scene.Editor.SendAsync(RateMatchFlow.MatchSection(revision, version,
             new { lsrSectionCode = "1", assignments = choices, sourceUnit = "т" })));
@@ -92,6 +97,8 @@ public sealed class EstimateWorkAssignmentTests(PlanOnlyHost host)
 
         var afterFreeze = await RateMatchFlow.VersionAsync(scene.Editor, scene.Estimate, revision);
         Assert.Equal(HttpStatusCode.Conflict, await MatchStatusAsync(new { assignments = swapped }, afterFreeze));
+        using (var refused = await scene.Editor.SendAsync(Preview(revision, rowId, afterFreeze, new { assignments = swapped })))
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
 
         using var offerEditor = await GrantedSignIn.WithPermissionsAsync(host, PlanModule.OfferRead, PlanModule.OfferEdit);
         var offer = await new OfferDerivativeScenario(host, scene.Site, scene.Estimate, offerEditor).CreateAsync(revision);
@@ -165,6 +172,7 @@ public sealed class EstimateWorkAssignmentTests(PlanOnlyHost host)
             new { lineIds = new[] { Id(proposed) }, workTypeId = classifier.WorkType, factor = 1m })))
             Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
 
+        await ReadAsync(editor.SendAsync(Preview(second, Id(proposed), frozenVersion, new { assignments = choices })));
         var completed = await ReadAsync(editor.SendAsync(RateMatchFlow.MatchRow(second, Id(proposed), frozenVersion,
             new { assignments = choices, remember = false })));
         Assert.Equal(42m, completed.GetProperty("row").GetProperty("volume").GetDecimal());
@@ -205,6 +213,154 @@ public sealed class EstimateWorkAssignmentTests(PlanOnlyHost host)
         var plan = await PlanAsync(new(scene.Site.Construction, SectionId: scene.Site.Section, PlanItemIds: [item]));
         Assert.Equal(part, Assert.Single(Shown(plan.Volumes).Items).Volume);
     }
+
+    [Fact]
+    public async Task Предпросмотр_сверяет_точный_результат_до_записи()
+    {
+        var scene = await CreateAsync(host);
+        var classifier = await EstimateSeed.ClassifierAsync(host);
+        var revision = await scene.RevisionAsync(new EstimateRowDraft("Пробная работа",
+            RateCode: RateMatchFlow.UniqueCode(), SourceVolume: 1m, SourceUnit: "м"));
+        var rowId = Id(Assert.Single(await RateMatchFlow.RowsAsync(scene.Editor, revision)));
+        var version = await RateMatchFlow.VersionAsync(scene.Editor, scene.Estimate, revision);
+        var choice = new { workTypeId = classifier.WorkType, factor = "999999999999.123456" };
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host, PlanModule.EstimateRead);
+        using var forbidden = await reader.SendAsync(Preview(revision, rowId, version, choice));
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        await ReadAsync(scene.Editor.SendAsync(Preview(revision, rowId, null, choice)), HttpStatusCode.BadRequest);
+        await ReadAsync(scene.Editor.SendAsync(Preview(revision, Guid.NewGuid(), version, choice)), HttpStatusCode.NotFound);
+        var draft = await ReadAsync(scene.Editor.SendAsync(Preview(revision, rowId, version, choice)));
+        var fingerprint = draft.GetProperty("previewFingerprint").GetString();
+        Assert.Equal(version, Version(draft));
+        var calculated = Assert.Single(draft.GetProperty("assignments").EnumerateArray());
+        Assert.Equal(choice.factor, calculated.GetProperty("volume").GetString());
+        Assert.Equal(choice.factor, calculated.GetProperty("factor").GetString());
+        using (var scope = host.Services.CreateScope())
+            Assert.Empty(await scope.ServiceProvider.GetRequiredService<IModulePlanItems>().ForSitesAsync([scene.Site.Construction]));
+        Assert.Equal(version, await RateMatchFlow.VersionAsync(scene.Editor, scene.Estimate, revision));
+        Assert.Null(RateMatchFlow.Stored(host, rowId).PlanItemId);
+
+        await ReadAsync(scene.Editor.SendAsync(RateMatchFlow.MatchRow(revision, rowId, version,
+            new { choice.workTypeId, factor = "1", previewFingerprint = fingerprint })), HttpStatusCode.Conflict);
+        var saved = await ReadAsync(scene.Editor.SendAsync(RateMatchFlow.MatchRow(revision, rowId, version,
+            new { choice.workTypeId, choice.factor, previewFingerprint = fingerprint, remember = false })));
+        Assert.Equal(choice.factor, saved.GetProperty("row").GetProperty("volumeExact").GetString());
+        Assert.Equal(choice.factor, Assert.Single(await RateMatchFlow.RowsAsync(scene.Editor, revision))
+            .GetProperty("factorExact").GetString());
+        await ReadAsync(scene.Editor.SendAsync(Preview(revision, rowId, version, choice)), HttpStatusCode.Conflict);
+
+        var unchanged = await ReadAsync(scene.Editor.SendAsync(Preview(revision, rowId, Version(saved), choice)));
+        var remembered = await ReadAsync(scene.Editor.SendAsync(RateMatchFlow.MatchRow(revision, rowId, Version(saved),
+            new { choice.workTypeId, choice.factor, previewFingerprint = unchanged.GetProperty("previewFingerprint").GetString(), remember = true })));
+        Assert.Equal(Version(saved), Version(remembered));
+        Assert.Equal(1, remembered.GetProperty("memory").GetProperty("remembered").GetInt32());
+
+        var explicitChoice = new[] { new { choice.workTypeId, isPrimary = true, mode = "explicit", volume = "999999999999.999999" } };
+        var explicitPreview = await ReadAsync(scene.Editor.SendAsync(Preview(revision, rowId, Version(saved),
+            new { assignments = explicitChoice })));
+        var explicitSaved = await ReadAsync(scene.Editor.SendAsync(RateMatchFlow.MatchRow(revision, rowId, Version(saved),
+            new { assignments = explicitChoice, previewFingerprint = explicitPreview.GetProperty("previewFingerprint").GetString(), remember = false })));
+        Assert.Equal(explicitChoice[0].volume, Assert.Single(explicitSaved.GetProperty("row").GetProperty("assignments").EnumerateArray())
+            .GetProperty("volumeExact").GetString());
+    }
+
+    [Fact]
+    public async Task Смена_единицы_в_справочнике_после_проверки_отменяет_запись()
+    {
+        var scene = await CreateAsync(host);
+        var classifier = await EstimateSeed.ClassifierAsync(host);
+        using var scope = host.Services.CreateScope();
+        var records = scope.ServiceProvider.GetRequiredService<IDomainObjectRepository>();
+        var sourceUnit = (await records.GetByIdAsync(classifier.Piece))!;
+        var seed = new WorkTypeSeed(host);
+        var unit = await seed.RecordAsync(sourceUnit.CompositeTypeId, "анк.");
+        var work = await seed.RecordAsync(classifier.WorkTypeClass, "Проверка смены единицы",
+            WorkTypeSeed.WorkTypeData($"АНК-{Guid.NewGuid():N}", "Проверка смены единицы", unit));
+        var revision = await scene.RevisionAsync(new EstimateRowDraft("Анкеры",
+            RateCode: RateMatchFlow.UniqueCode(), SourceVolume: 0.1m, SourceUnit: "100 анк."));
+        var row = Id(Assert.Single(await RateMatchFlow.RowsAsync(scene.Editor, revision)));
+        var version = await RateMatchFlow.VersionAsync(scene.Editor, scene.Estimate, revision);
+        var choice = new { workTypeId = work.Id, unitId = unit.Id };
+        var before = await ReadAsync(scene.Editor.SendAsync(Preview(revision, row, version, choice)));
+        Assert.Equal("10", Assert.Single(before.GetProperty("assignments").EnumerateArray()).GetProperty("volume").GetString());
+
+        var storedUnit = (await records.GetByIdAsync(unit.Id))!;
+        storedUnit.Update("100 анк.", storedUnit.Data);
+        records.Update(storedUnit);
+        await records.SaveChangesAsync();
+
+        using var conflict = await scene.Editor.SendAsync(RateMatchFlow.MatchRow(revision, row, version,
+            new { choice.workTypeId, choice.unitId, previewFingerprint = before.GetProperty("previewFingerprint").GetString() }));
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        Assert.Equal(version, await RateMatchFlow.VersionAsync(scene.Editor, scene.Estimate, revision));
+        Assert.Null(RateMatchFlow.Stored(host, row).PlanItemId);
+        var after = await ReadAsync(scene.Editor.SendAsync(Preview(revision, row, version, choice)));
+        Assert.Equal("0.1", Assert.Single(after.GetProperty("assignments").EnumerateArray()).GetProperty("volume").GetString());
+        Assert.NotEqual(before.GetProperty("previewFingerprint").GetString(), after.GetProperty("previewFingerprint").GetString());
+        await scope.ServiceProvider.GetRequiredService<IRecordArchive>().SetAsync(unit.Id, archived: true);
+        using var archived = await scene.Editor.SendAsync(RateMatchFlow.MatchRow(revision, row, version,
+            new { choice.workTypeId, choice.unitId, previewFingerprint = after.GetProperty("previewFingerprint").GetString() }));
+        Assert.Equal(HttpStatusCode.Conflict, archived.StatusCode);
+        var catalogError = await ReadAsync(scene.Editor.SendAsync(Preview(revision, row, version, choice)), HttpStatusCode.BadRequest);
+        Assert.Equal(choice.workTypeId, catalogError.GetProperty("workTypeId").GetGuid());
+        Assert.True(catalogError.GetProperty("catalogChanged").GetBoolean());
+        Assert.Empty(await scope.ServiceProvider.GetRequiredService<IModulePlanItems>().ForSitesAsync([scene.Site.Construction]));
+    }
+
+    [Fact]
+    public async Task Предпросмотр_различает_неизвестный_объём_явный_ноль_и_отказ()
+    {
+        var scene = await CreateAsync(host);
+        var classifier = await EstimateSeed.ClassifierAsync(host);
+        var revision = await scene.RevisionAsync(
+            new EstimateRowDraft("Нет объёма", SourceUnit: "м"),
+            new EstimateRowDraft("Округление", SourceUnit: "м", SourceVolume: 0.000001m),
+            new EstimateRowDraft("Переполнение", SourceUnit: "м", SourceVolume: 2m),
+            new EstimateRowDraft("Ручной выбор", SourceUnit: "шт", SourceVolume: 1m));
+        var rows = await RateMatchFlow.RowsAsync(scene.Editor, revision);
+        var version = await RateMatchFlow.VersionAsync(scene.Editor, scene.Estimate, revision);
+        var type = classifier.WorkType;
+
+        async Task<JsonElement> PreviewOne(int index, object body) =>
+            Assert.Single((await ReadAsync(scene.Editor.SendAsync(Preview(revision, Id(rows[index]), version, body))))
+                .GetProperty("assignments").EnumerateArray());
+
+        var unknown = await PreviewOne(0, new { workTypeId = type });
+        Assert.Equal("1", unknown.GetProperty("factor").GetString());
+        Assert.Equal(JsonValueKind.Null, unknown.GetProperty("volume").ValueKind);
+        Assert.NotEmpty(unknown.GetProperty("reason").GetString()!);
+        var zero = await PreviewOne(0, new { assignments = new[] { new { workTypeId = type, isPrimary = true,
+            mode = "explicit", volume = "0" } } });
+        Assert.Equal("0", zero.GetProperty("volume").GetString());
+        var rounded = await PreviewOne(1, new { workTypeId = type, factor = "0.5" });
+        Assert.Equal("0.000001", rounded.GetProperty("volume").GetString());
+
+        using var tooLarge = await scene.Editor.SendAsync(Preview(revision, Id(rows[2]), version,
+            new { workTypeId = type, factor = "999999999999" }));
+        Assert.Equal(HttpStatusCode.BadRequest, tooLarge.StatusCode);
+        using var noFactor = await scene.Editor.SendAsync(Preview(revision, Id(rows[3]), version, new { workTypeId = type }));
+        Assert.Equal(HttpStatusCode.BadRequest, noFactor.StatusCode);
+        Assert.Equal("5", (await PreviewOne(3, new { workTypeId = type, factor = "5" })).GetProperty("volume").GetString());
+
+        var previouslyMatched = Id(rows[2]);
+        await ReadAsync(scene.Editor.SendAsync(RateMatchFlow.MatchRow(revision, previouslyMatched, version,
+            new { workTypeId = type, factor = 1m, remember = false })));
+        await DistributionFlow.FreezeAsync(host, revision);
+        var frozenVersion = await RateMatchFlow.VersionAsync(scene.Editor, scene.Estimate, revision);
+        var overflowingEdit = new { workTypeId = type, factor = 999999999999m };
+        foreach (var request in new[] {
+            Preview(revision, previouslyMatched, frozenVersion, overflowingEdit),
+            RateMatchFlow.MatchRow(revision, previouslyMatched, frozenVersion, overflowingEdit),
+        })
+        {
+            using var refused = await scene.Editor.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+            Assert.Contains("новая редакция", (await refused.Content.ReadAsStringAsync()).ToLowerInvariant());
+        }
+    }
+
+    private static HttpRequestMessage Preview(Guid revision, Guid row, string? seen, object body) =>
+        RateMatchFlow.With(HttpMethod.Post, $"/api/plan/revisions/{revision}/lines/{row}/match-preview", seen, body);
 
     private async Task<Guid> BoltsAsync(EstimateSeed.Classifier classifier)
     {
