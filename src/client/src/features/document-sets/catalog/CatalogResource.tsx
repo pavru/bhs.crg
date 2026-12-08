@@ -333,7 +333,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
         )}
       </aside>}
 
-      {/* Панель хранит состояние редакторов групп, чьи диалоги открываются через портал. */}
+      {/* Панель хранит состояние редакторов групп и назначений, чьи диалоги открываются через портал. */}
       <div hidden={projectionUnavailable} className="flex-1 min-w-0">
         {filterTypeId === PROFILE && profileType ? (
           <ProfileDetail scope={scope} type={profileType} object={profileObject} templateKey={profileKey!}
@@ -457,6 +457,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
             })()}
           </div>
         )}
+        </>}
         {inspected && <Card className="mt-3 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-title-medium">{inspected.displayName}</h2>
@@ -465,7 +466,6 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
           <WorkTypeMemberships key={inspected.id} id={inspected.id} name={inspected.displayName}
             canEdit={!inspected.archived && (system ? can.permission(recordWritePermission(WORK_TYPE_CODE)) : canEdit(inspected))} />
         </Card>}
-        </>}
         </>
         )}
       </div>

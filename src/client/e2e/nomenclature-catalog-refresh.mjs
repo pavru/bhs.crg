@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 const projection = '/api/common-data/system-catalog';
 const failure = 'Тестовый отказ повторного чтения каталога.';
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
+const workTypeName = 'Подготовка трассы';
+const preparationGroup = 'Подготовка';
+const installationGroup = 'Монтаж';
 
 async function assertCatalogRefreshFailure(page, state, { cardName, parentName }) {
   const row = button(page, 'Редактировать «' + cardName + '»');
@@ -40,19 +43,17 @@ async function assertCatalogDraftSurvives(page, state, { parentName }) {
   target.search = new URLSearchParams({ type: groupTypeId, entry: group.id }).toString();
   await page.goto(target.toString());
   await button(page, 'Изменить').click();
-  await checkDraftAfterRefresh(page, state, 'Изменить группу', parentName);
+  await checkGroupDraftAfterRefresh(page, state, 'Изменить группу', parentName);
 }
 
 async function assertNomenclatureGroupDraftSurvives(page, state, { cardName, parentName }) {
   await button(page, 'Управление группами').click();
   const sheet = page.getByRole('dialog', { name: 'Управление группами', exact: true });
   await button(sheet, 'Изменить ' + parentName).click();
-  await checkDraftAfterRefresh(page, state, 'Изменить группу', cardName);
+  await checkGroupDraftAfterRefresh(page, state, 'Изменить группу', cardName);
 }
 
-async function assertWorkTypeGroupDraftSurvives(page, state) {
-  const groupName = 'Подготовка';
-  const workTypeName = 'Подготовка трассы';
+async function openWorkTypeCatalog(page, state) {
   const typeId = 'c0d04192-eee2-47b3-8434-631de735b669';
   state.catalogProjection = {
     entries: [{
@@ -62,40 +63,67 @@ async function assertWorkTypeGroupDraftSurvives(page, state) {
     workTypeTypeIds: [typeId],
     workTypeRootId: typeId,
   };
-  await page.route('**/api/work-types/groups', route => route.fulfill({
-    json: [{ id: 'preparation', name: groupName, version: '4', path: [groupName], parentId: null }],
+  await page.route('**/api/work-types/groups', route => route.request().method() !== 'GET' ? route.fallback() : route.fulfill({
+    json: [
+      { id: 'preparation', name: preparationGroup, version: '4', path: [preparationGroup], parentId: null },
+      { id: 'installation', name: installationGroup, version: '4', path: [installationGroup], parentId: null },
+    ],
   }));
-  await page.route('**/api/work-types/card/groups', route => route.fulfill({
-    json: { workTypeId: 'card', version: '0', groupIds: [] },
+  await page.route('**/api/work-types/card/groups', route => route.request().method() !== 'GET' ? route.fallback() : route.fulfill({
+    json: { workTypeId: 'card', version: '7', groupIds: ['installation'] },
   }));
   const target = new URL('/common-data', page.url());
   target.searchParams.set('type', typeId);
   await page.goto(target.toString());
-  await button(page, 'Группы видов работ').click();
-  const sheet = page.getByRole('dialog', { name: 'Группы видов работ', exact: true });
-  await button(sheet, 'Изменить группу ' + groupName).click();
-  await checkDraftAfterRefresh(page, state, 'Редактировать группу', workTypeName);
 }
 
-async function checkDraftAfterRefresh(page, state, title, catalogName) {
+async function assertWorkTypeGroupDraftSurvives(page, state) {
+  await openWorkTypeCatalog(page, state);
+  await button(page, 'Группы видов работ').click();
+  const sheet = page.getByRole('dialog', { name: 'Группы видов работ', exact: true });
+  await button(sheet, 'Изменить группу ' + preparationGroup).click();
+  await checkGroupDraftAfterRefresh(page, state, 'Редактировать группу', workTypeName);
+}
+
+async function assertWorkTypeAssignmentsDraftSurvives(page, state) {
+  await openWorkTypeCatalog(page, state);
+  await button(page, 'Изменить назначения').click();
+  const form = page.getByRole('dialog', { name: 'Группы · ' + workTypeName, exact: true });
+  const previous = form.getByRole('checkbox', { name: installationGroup, exact: true });
+  const next = form.getByRole('checkbox', { name: preparationGroup, exact: true });
+  await previous.uncheck();
+  await next.check();
+  await checkDraftAfterRefresh(page, state, form, workTypeName, async () => {
+    assert.equal(await previous.isChecked(), false);
+    assert.equal(await next.isChecked(), true);
+  });
+}
+
+async function checkGroupDraftAfterRefresh(page, state, title, catalogName) {
   const form = page.getByRole('dialog', { name: title, exact: true });
   const name = form.getByLabel('Название группы');
   const draft = 'Черновик названия';
   await name.fill(draft);
+  await checkDraftAfterRefresh(page, state, form, catalogName, async () => {
+    assert.equal(await name.inputValue(), draft);
+  });
+}
 
+async function checkDraftAfterRefresh(page, state, form, catalogName, assertDraft) {
   const refocus = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
   state.faults.set(projection, failure);
   const staleDate = await page.evaluate(() => Date.now() + 60_000);
   await page.clock.setFixedTime(staleDate);
   await refocus();
   await page.getByText(failure, { exact: true }).waitFor();
-  assert.equal(await name.inputValue({ timeout: 2500 }), draft);
+  await form.waitFor({ timeout: 2500 });
+  await assertDraft();
   await page.getByText(catalogName, { exact: true }).waitFor({ state: 'hidden' });
 
   state.faults.delete(projection);
   await refocus();
   await page.getByText(failure, { exact: true }).waitFor({ state: 'hidden' });
-  assert.equal(await name.inputValue(), draft);
+  await assertDraft();
   await button(form, 'Отмена').click();
   const confirm = page.getByRole('alertdialog', { name: 'Закрыть без сохранения?' });
   await confirm.waitFor();
@@ -108,4 +136,5 @@ export const catalogRefreshChecks = [
   ['Отказ фонового чтения сохраняет черновик в карточке группы', assertCatalogDraftSurvives],
   ['Отказ фонового чтения сохраняет черновик в управлении группами номенклатуры', assertNomenclatureGroupDraftSurvives],
   ['Отказ фонового чтения сохраняет черновик в группах видов работ', assertWorkTypeGroupDraftSurvives],
+  ['Отказ фонового чтения сохраняет черновик назначений вида работ', assertWorkTypeAssignmentsDraftSurvives],
 ];
