@@ -64,7 +64,7 @@ public partial class MigrationCensusTests
             INSERT INTO nomenclature_group_memberships ("PositionId", "GroupId") VALUES ({card.Id}, {child});
             INSERT INTO work_type_group_memberships ("WorkTypeId", "GroupId") VALUES ({work.Id}, {workGroup});
             """);
-        var namesake = DocumentType.Create("ГРУППА", "CustomGroup", DocumentTypeKind.Composite,
+        var namesake = DocumentType.Create("\tГРУППА\u00a0", "CustomGroup", DocumentTypeKind.Composite,
             null, JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Shared);
         var sameCode = DocumentType.Create("Старая классификация", "ГруппаКлассификации", DocumentTypeKind.Composite,
             null, JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Shared);

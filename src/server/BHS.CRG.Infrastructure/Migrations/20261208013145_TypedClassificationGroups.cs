@@ -19,7 +19,7 @@ namespace BHS.CRG.Infrastructure.Migrations
                 BEGIN
                     SELECT "Code" INTO conflicting_code FROM document_types
                     WHERE ("Id" <> 'ef7f892e-efb8-4cf5-9a9e-c54fa420a2f9'
-                        AND (lower(btrim("Name") COLLATE pg_catalog.pg_unicode_fast) = 'группа'
+                        AND (lower(regexp_replace("Name" COLLATE pg_catalog.pg_unicode_fast, '^[[:space:]]+|[[:space:]]+$', '', 'g')) = 'группа'
                             OR lower(btrim("Code") COLLATE pg_catalog.pg_unicode_fast) = 'группаклассификации'))
                         OR ("Id" = 'ef7f892e-efb8-4cf5-9a9e-c54fa420a2f9'
                             AND ("Code" <> 'ГруппаКлассификации' OR "Name" <> 'Группа' OR "Module" <> 'core'))
