@@ -11,5 +11,5 @@ export const fieldNotificationsMockup: LiveMockup = {
     { path: 'c', title: 'В · При событии', width: 900, height: 900 },
   ],
   aliases: [],
-  reference: 'openspec/changes/mob-field-notifications/design.md · D5',
+  reference: 'openspec/changes/archive/2026-12-08-mob-field-notifications/design.md · D5',
 };
