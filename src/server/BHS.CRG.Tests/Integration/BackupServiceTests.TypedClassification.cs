@@ -42,7 +42,7 @@ public partial class BackupServiceTests
         Assert.Empty(await ClassificationGroupRows.ActiveAsync(restored, "Equipment", default));
         var enumeration = await restored.EnumTypes.SingleAsync(row => row.Id == ClassificationTrees.EnumId);
         Assert.Equal(new ClassificationTrees.Option("equipment", "Местное название"),
-            Assert.Single(ClassificationTreeEnum.ReadValidatedOptions(enumeration).Where(option => !ClassificationTrees.IsSystem(option.Code))));
+            Assert.Single(ClassificationTreeEnum.ReadValidatedOptions(enumeration), option => !ClassificationTrees.IsSystem(option.Code)));
 
         async Task SeedTreeAsync(string code, string label, params DomainObject[] groups)
         {
