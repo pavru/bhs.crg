@@ -19,6 +19,7 @@ import {
   ownDoorCode, recordWritePermission, WORK_TYPE_CODE,
 } from '@/shared/api/commonData';
 import { useCan } from '@/shared/api/access';
+import { CLASSIFICATION_GROUP_TYPE_ID } from '@/shared/api/classificationTrees';
 import { apiError, isConflict } from '@/shared/utils/apiError';
 import type { CommonDataEntry, CatalogScope, DocumentType } from '@/shared/api/types';
 import { SCOPE_LABELS } from '@/shared/api/types';
@@ -111,7 +112,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   }
 
   // Страница справочника — показ: архивные записи на месте (issue #1185).
-  const { data: entries = [], isLoading } = useListCommonData({ purpose: 'display', scope, scopeId: scopeId ?? undefined });
+  const { data: records = [], isLoading } = useListCommonData({ purpose: 'display', scope, scopeId: scopeId ?? undefined });
+  const entries = records.filter(entry => entry.compositeTypeId !== CLASSIFICATION_GROUP_TYPE_ID);
   // Пул для резолва прокси-цели: вся scope-цепочка (текущий уровень + предки) — кросс-scope прокси (#89).
   // Показ: цель уже стоящей ссылки обязана найтись и тогда, когда она в архиве.
   const { data: scopeChain = [] } = useCommonDataForScope({ scope, scopeId, purpose: 'display' });
@@ -119,7 +121,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   const linked = linkedId ? entries.find(e => e.id === linkedId) ?? null : null;
   const shownEntry = editEntry ?? linked;
 
-  const compositeTypes = allDocTypes.filter(dt => dt.kind === 'Composite');
+  const compositeTypes = allDocTypes.filter(dt => dt.kind === 'Composite' && dt.id !== CLASSIFICATION_GROUP_TYPE_ID);
   const documentTypes = allDocTypes.filter(dt => dt.kind === 'Document' && !dt.isAbstract);
   const allSelectableTypes = [...compositeTypes, ...documentTypes];
   const isDocType = (id: string) => documentTypes.some(dt => dt.id === id);

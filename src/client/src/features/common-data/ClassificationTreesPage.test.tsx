@@ -17,8 +17,8 @@ const groups = [
   { id: 'destination', name: 'Склад', parentId: null, path: ['Склад'], version: '3' },
 ];
 
-function mount() {
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+function mount(query = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+  render(<QueryClientProvider client={query}>
     <MemoryRouter initialEntries={['/common-data/classification-trees']}>
       <ClassificationTreesPage />
     </MemoryRouter>
@@ -49,6 +49,17 @@ it('читает деревья без прав на типы, показыва�
   expect(screen.queryByRole('button', { name: 'Новая группа' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Настроить перечисление' })).toBeNull();
   expect(vi.mocked(apiClient.get).mock.calls.some(([path]) => path === '/enum-types')).toBe(false);
+});
+
+it.each([false, true])('показывает переход к настройке только с правом типы изменять: %s', async canEdit => {
+  access.permissions = ['core.catalog.read', 'core.types.read', ...(canEdit ? ['core.types.edit'] : [])];
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  query.setQueryData(['enumTypes'], [{ id: 'classification-enum', code: 'classification-tree' }]);
+  vi.mocked(apiClient.get).mockResolvedValue({ data: trees });
+  mount(query);
+  await screen.findByRole('button', { name: /Оборудование/ });
+  const control = screen.queryByRole('button', { name: 'Настроить перечисление' });
+  expect(!!control).toBe(canEdit);
 });
 
 it('находит группу по полному пути, сохраняет правку с версией и возвращает фокус', async () => {

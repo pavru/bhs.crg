@@ -20,8 +20,9 @@ export function ClassificationTreesPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const trees = useClassificationTrees();
-  const { data: enums } = useListEnumTypes(can.permission('core.types.read'));
-  const enumeration = enums?.find(type => type.code === CLASSIFICATION_TREE_ENUM);
+  const canConfigure = can.permission('core.types.edit') && can.permission('core.types.read');
+  const { data: enums } = useListEnumTypes(canConfigure);
+  const enumeration = canConfigure ? enums?.find(type => type.code === CLASSIFICATION_TREE_ENUM) : undefined;
   const code = params.get('tree');
   const current = trees.data?.find(tree => tree.code === code);
   const list = useRef<HTMLElement>(null);

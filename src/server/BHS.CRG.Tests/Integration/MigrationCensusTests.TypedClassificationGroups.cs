@@ -64,6 +64,39 @@ public partial class MigrationCensusTests
             INSERT INTO nomenclature_group_memberships ("PositionId", "GroupId") VALUES ({card.Id}, {child});
             INSERT INTO work_type_group_memberships ("WorkTypeId", "GroupId") VALUES ({work.Id}, {workGroup});
             """);
+        var namesake = DocumentType.Create("ГРУППА", "CustomGroup", DocumentTypeKind.Composite,
+            null, JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Shared);
+        var sameCode = DocumentType.Create("Старая классификация", "ГруппаКлассификации", DocumentTypeKind.Composite,
+            null, JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Shared);
+        var legacyEnum = EnumType.Create("Старое перечисление", "CLASSIFICATION-TREE", null, JsonDocument.Parse("[]"));
+        db.DocumentTypes.Add(namesake);
+        await db.SaveChangesAsync();
+        await AssertBlockedAsync(namesake.Code);
+        db.DocumentTypes.Remove(namesake);
+        db.DocumentTypes.Add(sameCode);
+        await db.SaveChangesAsync();
+        await AssertBlockedAsync(sameCode.Code);
+        db.DocumentTypes.Remove(sameCode);
+        db.EnumTypes.Add(legacyEnum);
+        await db.SaveChangesAsync();
+        await AssertBlockedAsync(legacyEnum.Code);
+        db.EnumTypes.Remove(legacyEnum);
+        await db.SaveChangesAsync();
+
+        async Task AssertBlockedAsync(string code)
+        {
+            var failure = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(all[index]));
+            Assert.Contains($"«{code}»", failure.MessageText);
+            Assert.Contains("прежней версии приложения", failure.Hint);
+            Assert.DoesNotContain(all[index], await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(2, await db.Database.SqlQueryRaw<int>(
+                """SELECT count(*)::int AS "Value" FROM nomenclature_groups""").SingleAsync());
+            Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
+                """SELECT count(*)::int AS "Value" FROM work_type_groups""").SingleAsync());
+            Assert.True(await db.WorkTypeGroupMemberships.AnyAsync());
+            Assert.True(await db.NomenclatureGroupMemberships.AnyAsync());
+        }
+
         await db.Database.MigrateAsync();
         Assert.False(await db.NomenclatureGroupSets.AnyAsync());
         Assert.False(await db.NomenclatureGroupMemberships.AnyAsync());

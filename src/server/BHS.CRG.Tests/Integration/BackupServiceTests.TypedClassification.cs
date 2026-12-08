@@ -4,6 +4,7 @@ using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Tests.Onec;
@@ -15,6 +16,47 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class BackupServiceTests
 {
+    [Fact]
+    public async Task BackupManifest_TypedClassification_MergesTreeCodesWithoutChangingLocalSpelling()
+    {
+        var parent = ClassificationGroupRows.Create("Equipment", "Оборудование", null);
+        var child = ClassificationGroupRows.Create("Equipment", "Приборы", parent.Id);
+        await SeedTreeAsync("Equipment", "Название в копии", parent, child);
+        var full = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
+
+        await fixture.ResetDatabaseAsync();
+        var local = ClassificationGroupRows.Create("equipment", "Местная группа", null);
+        await SeedTreeAsync("equipment", "Местное название", local);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var report = await ImportManifestZipAsync(full);
+            Assert.True(report.Success, string.Join("\n", report.Warnings));
+        }
+
+        using var target = fixture.Services.CreateScope();
+        var restored = target.ServiceProvider.GetRequiredService<AppDbContext>();
+        var rows = await ClassificationGroupRows.ActiveAsync(restored, "equipment", default);
+        Assert.Equal(3, rows.Count);
+        Assert.Contains(local.Id, rows.Keys);
+        Assert.Equal(["Оборудование", "Приборы"], ClassificationGroupRows.Path(rows[child.Id], rows));
+        Assert.Empty(await ClassificationGroupRows.ActiveAsync(restored, "Equipment", default));
+        var enumeration = await restored.EnumTypes.SingleAsync(row => row.Id == ClassificationTrees.EnumId);
+        Assert.Equal(new ClassificationTrees.Option("equipment", "Местное название"),
+            Assert.Single(ClassificationTreeEnum.ReadValidatedOptions(enumeration).Where(option => !ClassificationTrees.IsSystem(option.Code))));
+
+        async Task SeedTreeAsync(string code, string label, params DomainObject[] groups)
+        {
+            await ClassificationSeed.ProjectAsync(fixture);
+            using var scope = fixture.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var definition = await db.EnumTypes.SingleAsync(row => row.Id == ClassificationTrees.EnumId);
+            definition.Update(definition.Name, definition.Code, definition.Description,
+                ClassificationTrees.OptionsJson([.. ClassificationTrees.SystemOptions, new(code, label)]));
+            db.DomainObjects.AddRange(groups);
+            await db.SaveChangesAsync();
+        }
+    }
+
     [Fact]
     public async Task BackupManifest_TypedClassification_RoundTripPreservesAllTreesAndWorkingLinks()
     {

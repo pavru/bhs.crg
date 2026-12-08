@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Objects;
@@ -17,14 +18,16 @@ public partial class BackupService
 {
     private const int TypedGroupsFormat = 2;
 
-    private async Task RestoreEnumTypesAsync(BackupEnumType[] items, RestoreStats stats, CancellationToken ct)
+    private async Task<IReadOnlyDictionary<string, string>> RestoreEnumTypesAsync(
+        BackupEnumType[] items, RestoreStats stats, CancellationToken ct)
     {
         var classification = items.Where(item => item.Id == ClassificationTrees.EnumId
             || ClassificationTrees.IsReservedEnumCode(item.Code)).ToArray();
         if (classification.Length > 1)
             throw new ConflictException("Копия содержит повторное объявление перечисления «Дерево групп».");
-        if (classification.Length == 1)
-            await RestoreClassificationEnumAsync(classification[0], stats, ct);
+        var treeCodes = classification.Length == 1
+            ? await RestoreClassificationEnumAsync(classification[0], stats, ct)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
 
         var existingIds = await db.EnumTypes.Select(e => e.Id).ToHashSetAsync(ct);
         foreach (var item in items.Except(classification))
@@ -36,6 +39,7 @@ public partial class BackupService
         }
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
+        return treeCodes;
     }
 
     private static bool IsTypedClassificationSection(int? format, string section, List<string> warnings)
@@ -46,7 +50,8 @@ public partial class BackupService
         return false;
     }
 
-    private async Task RestoreClassificationEnumAsync(BackupEnumType item, RestoreStats stats, CancellationToken ct)
+    private async Task<Dictionary<string, string>> RestoreClassificationEnumAsync(
+        BackupEnumType item, RestoreStats stats, CancellationToken ct)
     {
         using var values = JsonDocument.Parse(item.Values.GetRawText());
         var incoming = EnumType.Restore(item.Id, item.Name, item.Code, item.Description, values,
@@ -55,12 +60,41 @@ public partial class BackupService
         await ClassificationTreeEnum.ProjectAsync(db, ct);
         var local = await db.EnumTypes.SingleAsync(row => row.Id == ClassificationTrees.EnumId, ct);
         var existing = ClassificationTreeEnum.ReadValidatedOptions(local);
-        var known = existing.Select(option => option.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var added = options.Where(option => !known.Contains(option.Code)).ToArray();
-        if (added.Length == 0) return;
-        local.Update(local.Name, local.Code, local.Description, ClassificationTrees.OptionsJson(existing.Concat(added)));
-        await db.SaveChangesAsync(ct);
-        stats.EnumTypesUpdated++;
+        var known = existing.ToDictionary(option => option.Code, StringComparer.OrdinalIgnoreCase);
+        var added = new List<ClassificationTrees.Option>();
+        var treeCodes = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var option in options)
+        {
+            if (!known.TryGetValue(option.Code, out var saved))
+                added.Add(option);
+            else if (option.Code != saved.Code)
+                treeCodes.Add(option.Code, saved.Code);
+        }
+        if (added.Count > 0)
+        {
+            local.Update(local.Name, local.Code, local.Description, ClassificationTrees.OptionsJson(existing.Concat(added)));
+            await db.SaveChangesAsync(ct);
+            stats.EnumTypesUpdated++;
+        }
+        return treeCodes;
+    }
+
+    private static BackupManifest UseLocalClassificationCodes(
+        BackupManifest manifest, IReadOnlyDictionary<string, string> treeCodes)
+    {
+        if (treeCodes.Count == 0) return manifest;
+
+        return manifest with { CommonDataEntries = [.. manifest.CommonDataEntries.Select(RemapTree)] };
+
+        BackupCommonDataEntry RemapTree(BackupCommonDataEntry entry)
+        {
+            if (entry.CompositeTypeId != ClassificationTrees.GroupTypeId) return entry;
+            var code = ValidateGroupData(entry.Data);
+            if (!treeCodes.TryGetValue(code, out var localCode)) return entry;
+            var data = JsonNode.Parse(entry.Data.GetRawText())!.AsObject();
+            data[ClassificationTrees.TreeKey] = localCode;
+            return entry with { Data = JsonSerializer.SerializeToElement(data) };
+        }
     }
 
     private async Task ValidateClassificationImportAsync(BackupManifest manifest, CancellationToken ct)

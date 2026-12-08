@@ -135,7 +135,8 @@ public partial class BackupService
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CustomClassificationTrees})", ct);
             await RestorePrimitiveTypesAsync(manifest.PrimitiveTypes ?? [], stats, warnings, ct);
-            await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, ct);
+            var treeCodes = await RestoreEnumTypesAsync(manifest.EnumTypes ?? [], stats, ct);
+            manifest = UseLocalClassificationCodes(manifest, treeCodes);
             // Тёзки профилей — до самих профилей (issue #1570): встроенный профиль новая система
             // завела под своим идентификатором, и вставка правленного из копии упала бы на коде.
             await ReplaceProfileNamesakesAsync(

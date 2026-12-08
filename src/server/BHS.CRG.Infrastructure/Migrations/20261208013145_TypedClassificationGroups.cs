@@ -11,6 +11,39 @@ namespace BHS.CRG.Infrastructure.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            // Коллизии определения обнаруживаются до изменения данных и схемы прежних деревьев.
+            migrationBuilder.Sql("""
+                DO $preflight$
+                DECLARE
+                    conflicting_code text;
+                BEGIN
+                    SELECT "Code" INTO conflicting_code FROM document_types
+                    WHERE ("Id" <> 'ef7f892e-efb8-4cf5-9a9e-c54fa420a2f9'
+                        AND (lower(btrim("Name") COLLATE pg_catalog.pg_unicode_fast) = 'группа'
+                            OR lower(btrim("Code") COLLATE pg_catalog.pg_unicode_fast) = 'группаклассификации'))
+                        OR ("Id" = 'ef7f892e-efb8-4cf5-9a9e-c54fa420a2f9'
+                            AND ("Code" <> 'ГруппаКлассификации' OR "Name" <> 'Группа' OR "Module" <> 'core'))
+                    LIMIT 1;
+                    IF FOUND THEN
+                        RAISE EXCEPTION 'Переход на типизированные группы: тип с кодом «%» конфликтует с системным типом «Группа» (ГруппаКлассификации).', conflicting_code
+                            USING HINT = 'Устраните коллизию в прежней версии приложения перед обновлением.';
+                    END IF;
+
+                    SELECT "Code" INTO conflicting_code FROM enum_types
+                    WHERE ("Id" <> '86e53bd7-d606-41f0-bf95-c7cd41d80b0e'
+                        AND lower(btrim("Code") COLLATE pg_catalog.pg_unicode_fast) = 'classification-tree')
+                        OR ("Id" = '86e53bd7-d606-41f0-bf95-c7cd41d80b0e'
+                            AND ("Code" <> 'classification-tree' OR "Name" <> 'Дерево групп'
+                                OR "Description" IS NOT NULL OR "Group" IS NOT NULL))
+                    LIMIT 1;
+                    IF FOUND THEN
+                        RAISE EXCEPTION 'Переход на типизированные группы: перечисление с кодом «%» конфликтует с системным перечислением «Дерево групп» (classification-tree).', conflicting_code
+                            USING HINT = 'Устраните коллизию в прежней версии приложения перед обновлением.';
+                    END IF;
+                END
+                $preflight$;
+                """);
+
             // Сбрасывается только прежняя тестовая классификация. Таблицы карточек и их связей не трогаем.
             migrationBuilder.Sql("""
                 DELETE FROM nomenclature_group_memberships;

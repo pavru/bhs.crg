@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 
+// Канонический тип ядра доступен по ID даже пользователям без чтения схем.
+export const CLASSIFICATION_GROUP_TYPE_ID = 'ef7f892e-efb8-4cf5-9a9e-c54fa420a2f9';
 export const CLASSIFICATION_TREES_PATH = '/common-data/classification-trees';
 export const classificationTreesKey = ['classificationTrees'] as const;
 const base = '/classification-trees';

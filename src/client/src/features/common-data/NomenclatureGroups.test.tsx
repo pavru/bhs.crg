@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { apiClient } from '@/shared/api/client';
 import { useCreateCommonDataEntry } from '@/shared/api/commonData';
+import { CLASSIFICATION_GROUP_TYPE_ID } from '@/shared/api/classificationTrees';
 import { NO_NOMENCLATURE_GROUP, useNomenclatureBranch } from '@/shared/api/nomenclatureGroups';
 import type { CommonDataEntry, DocumentType } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
@@ -147,6 +148,33 @@ it('оставляет корневой тип в навигации строй�
   fireEvent.click(await within(typesRail).findByText('Материал'));
   expect(await screen.findByRole('button', { name: /Скоба монтажная/ })).toBeTruthy();
   expect(apiClient.get).not.toHaveBeenCalledWith('/nomenclature/groups/context', expect.anything());
+});
+
+it('в общем каталоге предлагает обычные записи, а узлы классификации оставляет в деревьях', async () => {
+  const material: DocumentType = { id: 'type', name: 'Материал', code: 'Материал', kind: 'Composite', isAbstract: false,
+    allowsProxy: false, parentId: null, module: 'core', storage: 'SharedObject', editLevel: 'Open',
+    visibility: 'Shared', readChannels: [], schema: {}, pluginBindings: {}, group: null, createdAt: '', updatedAt: '' };
+  const group: DocumentType = { ...material, id: CLASSIFICATION_GROUP_TYPE_ID, name: 'Группа',
+    code: 'ГруппаКлассификации', editLevel: 'Closed' };
+  const node = { ...systemCard, id: 'group', compositeTypeId: group.id, displayName: 'Кабели из дерева' };
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path === '/nomenclature/groups/context') return { data: { status: 'role-unavailable', types: [] } };
+    if (path === '/common-data' || path === '/common-data/for-scope') return { data: [systemCard, node] };
+    return { data: [] };
+  });
+  mount(<CatalogResource scope="System" scopeId={null} allDocTypes={[material, group]} />, '/common-data?entry=group');
+  const rail = screen.getByRole('complementary');
+  expect(await within(rail).findByText('Материал')).toBeTruthy();
+  expect(within(rail).queryByText('Группа', { exact: true })).toBeNull();
+  expect(screen.queryByText(node.displayName)).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить запись' }));
+  const editor = await screen.findByRole('dialog', { name: 'Новая запись' });
+  fireEvent.click(within(editor).getByRole('button', { name: 'Тип' }));
+  const picker = await screen.findByRole('dialog', { name: 'Выберите тип' });
+  expect(within(picker).getByText('Материал')).toBeTruthy();
+  expect(within(picker).queryByText('Группа', { exact: true })).toBeNull();
 });
 
 it('перечитывает активный отбор «Без группы» после создания системной позиции', async () => {
