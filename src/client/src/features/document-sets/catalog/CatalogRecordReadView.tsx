@@ -12,6 +12,7 @@ import { NomenclatureMemberships } from '../../common-data/NomenclatureMembershi
 import { FileField } from '../fields/FileField';
 import { ImageField } from '../fields/ImageField';
 import { ArchivedBanner } from './ArchiveParts';
+import { useCatalogProxyData } from './useCatalogProxyData';
 
 export function CatalogRecordReadView({ id, typeName, allDocTypes = [], onUnarchive, archiveBusy = false }: {
   id: string;
@@ -25,6 +26,7 @@ export function CatalogRecordReadView({ id, typeName, allDocTypes = [], onUnarch
   const type = allDocTypes.find(item => item.id === record.data?.compositeTypeId);
   const { data: primitiveTypes } = useListPrimitiveTypes(!!type);
   const { data: enumTypes } = useListEnumTypes(!!type);
+  const basis = useCatalogProxyData(record.data, !!type?.allowsProxy);
   if (record.isPending) return <p role="status" className="p-6">Загрузка записи…</p>;
   if (record.isError) return <div className="space-y-3 p-6">
     <p role="alert" className="text-error">{apiError(record.error, 'Не удалось прочитать запись')}</p>
@@ -38,7 +40,9 @@ export function CatalogRecordReadView({ id, typeName, allDocTypes = [], onUnarch
     {typeName && <p className="text-body-medium text-on-surface-variant">{typeName}</p>}
     <NomenclatureMemberships id={data.id} name={data.displayName}
       declared={directory?.types.some(type => type.id === data.compositeTypeId) ?? false} />
-    <ReadFields data={data.data} type={type} types={allDocTypes} defs={{ primitiveTypes, enumTypes }} />
+    {basis.isLoading && <p role="status">Загрузка основы…</p>}
+    {basis.isError && <p role="alert" className="text-error">{apiError(basis.error, 'Не удалось прочитать основу записи')}</p>}
+    <ReadFields data={{ ...basis.data, ...data.data }} type={type} types={allDocTypes} defs={{ primitiveTypes, enumTypes }} />
   </div>;
 }
 

@@ -73,8 +73,9 @@ const isLive = (e: CommonDataEntry) => !e.archived;
  * компонента, один на всех 4 уровнях), справа — поиск + записи (все группами / выбранный тип плоско).
  * Выбранный тип — в URL (`?type=id`, deep-link). Область выражается положением, заголовок даёт вызывающий.
  */
-export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
+export function CatalogResource({ scope, scopeId, allDocTypes, system, projectionUnavailable = false }: {
   scope: CatalogScope; scopeId: string | null; allDocTypes: DocumentType[]; system?: SystemCatalog;
+  projectionUnavailable?: boolean;
 }) {
   const [addOpen, setAddOpen] = useState(false);
   const [editEntry, setEditEntry] = useState<CommonDataEntry | null>(null);
@@ -84,6 +85,11 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
   const [deleteTarget, setDeleteTarget] = useState<CommonDataEntry | null>(null);
   const [purging, setPurging] = useState<{ target: CommonDataEntry; offer: PurgeOffer } | null>(null);
   const [purgingPlanItems, setPurgingPlanItems] = useState<{ target: CommonDataEntry; offer: WorkPlanItemPurgeOffer } | null>(null);
+  if (projectionUnavailable) {
+    if (deleteTarget) setDeleteTarget(null);
+    if (purging) setPurging(null);
+    if (purgingPlanItems) setPurgingPlanItems(null);
+  }
 
   // Выбранный тип — в URL (?type=id), deep-link/back-forward. Пустой = «Все записи».
   const [searchParams, setSearchParams] = useSearchParams();
@@ -180,17 +186,18 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
   const selectedType = filterTypeId && filterTypeId !== NO_TYPE
     ? visibleTypes.find(t => t.id === filterTypeId) : undefined;
   const workTypeRoot = visibleTypes.find(t => t.code === WORK_TYPE_CODE) ?? compositeTypes.find(t => t.code === WORK_TYPE_CODE);
+  const workTypeRootId = system?.workTypeRootId ?? workTypeRoot?.id;
   const workTypeIds = new Set(system?.workTypeTypeIds);
   const inWorkTypeFamily = (e: { compositeTypeId: string }) =>
     system ? workTypeIds.has(e.compositeTypeId) : doorOf(e) === WORK_TYPE_CODE;
   const liveWorkTypeCount = normalEntries.filter(e => isLive(e) && inWorkTypeFamily(e)).length;
   const showEmptyWorkTypes = workTypeRoot && !rail.groups.some(g => g.type.id === workTypeRoot.id)
     && (scope === 'System' || liveWorkTypeCount > 0) && workTypeRoot.name.toLowerCase().includes(tq);
-  const wholeWorkTypeFamily = filterTypeId === WORK_TYPE_DIRECTORY || filterTypeId === workTypeRoot?.id;
+  const wholeWorkTypeFamily = filterTypeId === WORK_TYPE_DIRECTORY || filterTypeId === workTypeRootId;
   const workTypeDirectory = wholeWorkTypeFamily || (!!selectedType && inWorkTypeFamily({ compositeTypeId: selectedType.id }));
   const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
   const branchRows = useWorkTypeBranch(branch);
-  const batch = usePurgeBatchControls({ scope, scopeId, type: groupDirectory ? undefined : selectedType });
+  const batch = usePurgeBatchControls({ scope, scopeId, type: groupDirectory ? undefined : selectedType, enabled: !projectionUnavailable });
 
   // Записи справа: фильтр по тексту + выбранному типу.
   const matchType = (e: CommonDataEntry) =>
@@ -292,6 +299,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
     <div className={scope === 'System'
       ? 'grid gap-5 @2xl/catalog:grid-cols-[auto_minmax(0,1fr)] @2xl/catalog:items-start'
       : 'flex gap-5 items-start'}>
+      {!projectionUnavailable && <>
       {/* Рейл типов */}
       <aside className={scope === 'System' ? 'w-full shrink-0 @2xl/catalog:sticky @2xl/catalog:top-0 @2xl/catalog:w-48 @2xl/catalog:self-start' : 'w-48 shrink-0 sticky top-0 self-start'}>
         {rail.groups.length > TYPE_SEARCH_THRESHOLD && (
@@ -460,9 +468,11 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
       </div>
 
       {groupLinked && <div className="min-w-0 @2xl/catalog:col-start-2 @4xl/catalog:col-start-3 @4xl/catalog:row-start-1 @4xl/catalog:w-72">
-        <CatalogGroupCard entry={groupLinked} group={groupsById.get(groupLinked.id)} workTypeId={workTypeRoot?.id}
+        <CatalogGroupCard entry={groupLinked} group={groupsById.get(groupLinked.id)} workTypeId={workTypeRootId}
           onEdit={() => setGroupEditorEntry(groupLinked)} onClose={unlink} />
       </div>}
+      </>}
+      {/* Отказ чтения списка не закрывает открытый редактор и не сбрасывает черновик. */}
       {groupEditorEntry !== undefined && system && (() => {
         const node = groupEditorEntry && groupsById.get(groupEditorEntry.id);
         const initial = node?.tree ?? (treeChoices.some(tree => tree.code === groupTree) ? groupTree : treeChoices[0]?.code);
@@ -494,15 +504,15 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system }: {
             onUnarchive={archiveAction(shownEntry)} />
         )}
       </Modal>
-      <ConfirmDialog open={!!deleteTarget && canDelete(deleteTarget)} onOpenChange={o => { if (!o) setDeleteTarget(null); }}
+      <ConfirmDialog open={!projectionUnavailable && !!deleteTarget && canDelete(deleteTarget)} onOpenChange={o => { if (!o) setDeleteTarget(null); }}
         title={`Удалить «${deleteTarget?.displayName ?? ''}»?`} confirmLabel="Удалить"
         onConfirm={() => deleteTarget ? removeEntry(deleteTarget) : undefined}
         onRefused={e => (deleteTarget ? refusalExit(e, deleteTarget) : null)} />
-      {batch.dialog}
-      {purging && (
+      {!projectionUnavailable && batch.dialog}
+      {!projectionUnavailable && purging && (
         <PurgeRecordDialog target={purging.target} offer={purging.offer} onClose={() => setPurging(null)} />
       )}
-      {purgingPlanItems && (
+      {!projectionUnavailable && purgingPlanItems && (
         <WorkPlanItemPurgeDialog id={purgingPlanItems.target.id} name={purgingPlanItems.target.displayName}
           initial={purgingPlanItems.offer} onClose={() => setPurgingPlanItems(null)} />
       )}

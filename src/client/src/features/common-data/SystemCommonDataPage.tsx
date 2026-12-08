@@ -30,7 +30,8 @@ export function SystemCommonDataPage() {
         <p role="alert" className="text-error">{apiError(catalog.error, 'Не удалось прочитать системный каталог')}</p>
         <Button variant="outlined" loading={catalog.isFetching} onClick={() => void catalog.refetch()}>Повторить чтение</Button>
       </div>}
-      {catalog.isSuccess && <CatalogResource scope="System" scopeId={null} allDocTypes={allDocTypes} system={catalog.data} />}
+      {catalog.data && <CatalogResource scope="System" scopeId={null} allDocTypes={allDocTypes}
+        system={catalog.data} projectionUnavailable={catalog.isError} />}
     </div>
   );
 }

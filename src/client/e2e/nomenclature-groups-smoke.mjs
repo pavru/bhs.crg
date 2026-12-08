@@ -2,7 +2,7 @@
 // Ответы API синтетические: роли, ошибки и гонка воспроизводятся без записи на стенд.
 import assert from 'node:assert/strict';
 import { BASE, createChecks, focusLandsOn, launchBrowser, placedBox } from './harness.mjs';
-import { assertCatalogRefreshFailure } from './nomenclature-catalog-refresh.mjs';
+import { assertCatalogDraftSurvives, assertCatalogRefreshFailure } from './nomenclature-catalog-refresh.mjs';
 
 const catalog = '/common-data';
 const groupsUrl = '/api/nomenclature/groups';
@@ -121,9 +121,10 @@ async function fixture(browser, { width = 1440, readOnly = false, empty = false,
           catalogType('other', 'Дополнительные позиции'),
         ],
         createTypeIds: readOnly ? [] : ['type', 'other'],
-        workTypeTypeIds: [],
+        workTypeTypeIds: [], workTypeRootId: null,
         groups: [],
         trees: [],
+        ...state.catalogProjection,
       });
       case '/api/common-data':
       case '/api/common-data/for-scope': return respond(state.cards);
@@ -290,9 +291,9 @@ async function checkFilterAndRename(browser) {
     await visible(row(page, cardName));
     await visible(row(page, freshName));
     await choose(page, all, north);
+    await hidden(row(page, freshName));
     await visible(row(page, cardName));
     assert.equal(await row(page, cardName).count(), 1);
-    await hidden(row(page, freshName));
     assert.deepEqual(state.writes, []);
 
     await button(page, 'Управление группами').click();
@@ -339,11 +340,11 @@ async function checkBranchError(browser) {
   } finally { await context.close(); }
 }
 
-async function checkCatalogRefreshError(browser) {
+async function checkCatalogRefreshError(browser, scenario = assertCatalogRefreshFailure) {
   const { context, page, state } = await fixture(browser);
   try {
     await directory(page);
-    await assertCatalogRefreshFailure(page, state, { cardName, parentName: north });
+    await scenario(page, state, { cardName, parentName: north });
   } finally { await context.close(); }
 }
 
@@ -371,7 +372,8 @@ async function checkAssignmentAndConflict(browser) {
     await directory(page);
     await choose(page, all, north);
     await visible(row(page, cardName));
-    await choose(page, north, south);
+    await Promise.all([page.waitForResponse(response => response.url().includes('/memberships?groupId=south')),
+      choose(page, north, south)]);
     await row(page, cardName).press('Enter');
     const form = dialog(page, 'Редактировать запись');
     const section = assignmentSection(page);
@@ -513,6 +515,7 @@ try {
     ['Загрузка и отказ чтения дерева', checkLoadingAndErrors],
     ['Загрузка и повторное чтение состава ветки после отказа', checkBranchError],
     ['Отказ повторного чтения скрывает устаревшие строки и действия', checkCatalogRefreshError],
+    ['Отказ фонового чтения сохраняет черновик группы', activeBrowser => checkCatalogRefreshError(activeBrowser, assertCatalogDraftSurvives)],
     ['Поиск и фильтрация, переименование активной ветки', checkFilterAndRename],
     ['Просмотр без схем типов и без права записи', checkReader],
     ['Два назначения, отмена, конфликт версии и независимое снятие', checkAssignmentAndConflict],

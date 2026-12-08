@@ -68,12 +68,14 @@ internal static class SystemCatalogEndpoints
         var createTypeIds = access.Allows(CorePermissions.TypesRead)
             ? editors.Where(row => row.Value is not null && !moduleEditors.ContainsKey(row.Key)).Select(row => row.Key).ToArray()
             : [];
+        var workTypeFamily = CoreDirectories.Family(allTypes, CoreRecordTypes.WorkTypeCode);
         return Results.Ok(new
         {
             entries = visible.Select(CommonDataEntryDto.From).Select(RecordRequests.Elide),
             createTypeIds,
             types = summaries,
-            workTypeTypeIds = CoreDirectories.Family(allTypes, CoreRecordTypes.WorkTypeCode)?.Keys.ToArray() ?? [],
+            workTypeRootId = workTypeFamily?.Values.FirstOrDefault(type => type.Code == CoreRecordTypes.WorkTypeCode)?.Id,
+            workTypeTypeIds = workTypeFamily?.Keys.ToArray() ?? [],
             groups,
             trees,
         });

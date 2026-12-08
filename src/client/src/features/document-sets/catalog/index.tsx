@@ -48,6 +48,7 @@ import { ValueIssueHint, ValueIssueCount } from '@/shared/ui/ValueIssue';
 import { BindingCheckReport } from './BindingCheckReport';
 import { ArchivedTwinNote } from './ArchivedTwinNote';
 import { BoundValueField } from './BoundRefValue';
+import { catalogBaseId, mergeCatalogBaseData } from './catalogBaseData';
 import { Tooltip } from '@/shared/ui/Tooltip';
 
 // Базовый экземпляр каталога использует общий BaseCandidatePicker (issue #73, шаг 2) —
@@ -194,21 +195,16 @@ export function CatalogEntryForm({
   const realData: Record<string, unknown> = (() => {
     if (!isProxy || !baseRefId) return {};
     const seen = new Set<string>();
-    const chain: CommonDataEntry[] = [];
+    const layers: Record<string, unknown>[] = [];
     let curId: string | undefined = baseRefId;
     while (curId && !seen.has(curId)) {
       seen.add(curId);
       const e = proxyEntries.find(x => x.id === curId);
       if (!e) break;
-      chain.push(e);
-      const br = (e.data as Record<string, unknown>)?._baseRef;
-      curId = typeof br === 'string' ? br : (br && typeof br === 'object' && 'id' in br ? (br as { id?: string }).id : undefined);
+      layers.push(e.data);
+      curId = catalogBaseId(e.data);
     }
-    const merged: Record<string, unknown> = {};
-    for (const e of chain.reverse())
-      for (const [k, v] of Object.entries(e.data as Record<string, unknown>))
-        if (k !== '_baseRef') merged[k] = v;
-    return merged;
+    return mergeCatalogBaseData(layers);
   })();
 
   // Поля формы: у прокси нет деления свои/родительские — все наследуются. Показываем «дельту»

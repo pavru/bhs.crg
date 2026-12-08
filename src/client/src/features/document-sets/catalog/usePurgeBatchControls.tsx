@@ -17,12 +17,13 @@ import { PurgeBatchDialog } from './PurgeBatchDialog';
  * невыполнимое действие на экране не стоит. ⚠️ Не удалось узнать (запрос упал) — действия ПОКАЗАНЫ:
  * спрятать их значило бы выдать сбой за «чистить нечего».
  */
-export function usePurgeBatchControls({ scope, scopeId, type }: {
+export function usePurgeBatchControls({ scope, scopeId, type, enabled = true }: {
   scope: CatalogScope; scopeId: string | null; type: Pick<DocumentType, 'id' | 'name'> | undefined;
+  enabled?: boolean;
 }) {
   const allowed = useCan().permission('core.catalog.purge');
   const dormant = usePurgeBatchAvailable(allowed);
-  const offered = allowed && !!type && (dormant.data?.available ?? dormant.isError);
+  const offered = enabled && allowed && !!type && (dormant.data?.available ?? dormant.isError);
   // Предел пакета — серверный. Не узнали — панель не ограничивает: откажет сам сервер, словами.
   const limit = dormant.data?.limit ?? Infinity;
 
@@ -33,6 +34,7 @@ export function usePurgeBatchControls({ scope, scopeId, type }: {
   const [picking, setPicking] = useState<{ where: string; ids: Set<string> } | null>(null);
   const [dialog, setDialog] = useState<PurgeBatchSource | null>(null);
   if (picking && (picking.where !== where || !offered)) setPicking(null);
+  if (!enabled && dialog) setDialog(null);
   const picked = picking?.where === where && offered ? picking.ids : null;
 
   const toggle = (id: string) => setPicking(p => p && { ...p, ids: toggleInSet(p.ids, id) });

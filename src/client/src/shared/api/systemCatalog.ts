@@ -24,6 +24,7 @@ export type CatalogGroup = {
 export interface SystemCatalog {
   entries: CommonDataEntry[];
   createTypeIds: string[];
+  workTypeRootId: string | null;
   workTypeTypeIds: string[];
   types: SystemCatalogType[];
   groups: CatalogGroup[];

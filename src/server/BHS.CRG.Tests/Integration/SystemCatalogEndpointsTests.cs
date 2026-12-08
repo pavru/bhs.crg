@@ -149,9 +149,11 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead,
             CorePermissions.CatalogEdit);
         var view = (await editor.GetFromJsonAsync<CatalogView>(Catalog))!;
+        Assert.Equal(workType.Id, view.WorkTypeRootId);
         Assert.Contains(workType.Id, view.WorkTypeTypeIds);
         Assert.Contains(childType.Id, view.WorkTypeTypeIds);
         Assert.DoesNotContain(view.Entries, x => x.CompositeTypeId == workType.Id);
+        Assert.DoesNotContain(view.Types, type => type.Id == workType.Id);
         var ordinarySummary = Assert.Single(view.Types, item => item.Id == ordinary.Id);
         Assert.Null(ordinarySummary.EditEditor);
         Assert.Equal("default", ordinarySummary.DeleteEditor);
@@ -219,7 +221,7 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
     }
 
     private sealed record CatalogView(Entry[] Entries, Guid[] CreateTypeIds, TypeView[] Types, Group[] Groups, Tree[] Trees,
-        Guid[] WorkTypeTypeIds);
+        Guid? WorkTypeRootId, Guid[] WorkTypeTypeIds);
     private sealed record Entry(Guid Id, bool Archived, Guid CompositeTypeId);
     private sealed record TypeView(Guid Id, string Name, bool Managed, string? EditEditor,
         string? DeleteEditor, string? ArchiveEditor, string? UnarchiveEditor);
