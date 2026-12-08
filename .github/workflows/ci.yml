@@ -16,15 +16,14 @@
 # ⚠️ Отсюда следует то, что легко забыть: ИМЕНА ЭТИХ ТРЁХ РАБОТ МЕНЯТЬ НЕЛЬЗЯ — правило ждёт
 # проверку по имени, и переименование блокирует слияние навсегда (см. комментарий у самой работы).
 #
-# Выпуск прикрыт отдельно: release.yml спрашивает у API итог прогона CI на своём коммите.
+# Release проверяет итог CI на выпускаемом SHA и выполненные работы на SHA кода и повышения.
 #
 # PR, тронувший ТОЛЬКО `docs/tz/**` и `openspec/**` (планирование: ТЗ и спецификации), тяжёлых
 # работ не гоняет — их пропускает `if:` по ответу первой работы «Что затронуто». Именно `if:`, а не
 # `paths-ignore` у workflow: пропущенная по условию работа отдаёт статус Skipped, и обязательная
 # проверка его засчитывает, а workflow, не запущенный фильтром путей, не отдаёт НИЧЕГО — проверка
 # висит в «Expected — waiting», и слияние заперто навсегда (документация GitHub, «Handling skipped
-# but required checks»). Прогон с пропущенными работами завершается как success — release.yml
-# выпускает с такого коммита так же, как с любого другого.
+# but required checks»). На master чистое повышение проходит сборку .NET и проверку Android.
 name: CI
 
 on:
@@ -40,61 +39,63 @@ concurrency:
 
 jobs:
   changes:
-    # Не обязательная проверка и не должна ею стать: при отказе этой работы тяжёлые всё равно идут
-    # (см. их `if:`), а красный прогон говорит, что ответа не было.
     name: Что затронуто
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      planning_only: ${{ steps.diff.outputs.planning_only }}
+      mode: ${{ steps.diff.outputs.mode }}
+      version: ${{ steps.diff.outputs.version }}
     steps:
-      # Глубина 2: на PR checkout берёт пробное слияние, и его первый родитель — master, в который
-      # PR вливается. Диф с ним — ровно то, что принесёт слияние.
+      # Обычно для PR и push достаточно первого родителя. Для пакетного push дочитываем историю.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
-      # Решает тот же скрипт, что и «Повышение версии» (через unbumped-merges.sh): разойдись они,
-      # Release отказывал бы на коммите, который бот законно не повысил.
-      #
-      # ⚠️ Скрипт берём из БАЗЫ, а не из проверяемого изменения: иначе PR, сломавший скрипт (скажем,
-      # `exit 0` в начале), сам решил бы, что он «только планирование», — и все обязательные проверки
-      # отдали бы Skipped. Правка скрипта лежит в scripts/, то есть по базовой версии это обычный
-      # PR с полным прогоном. Нет скрипта в базе (первый PR, который его заводит) — тоже полный.
-      - name: Только планирование (docs/tz, openspec)?
+      - name: Классификация изменений
         id: diff
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
         run: |
-          full() { echo "$1 — полный прогон."; echo "planning_only=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          full() { echo "$1 — полный прогон."; echo "mode=full" >> "$GITHUB_OUTPUT"; exit 0; }
           if [ "$EVENT" = pull_request ]; then
-            base=HEAD^1
+            base=$(git rev-parse HEAD^1)
           else
-            # push в master: всё, что принёс этот push, — от прежней головы ветки. Её может не быть
-            # на сервере (master пересоздан, история переписана) — тогда отвечать не по чему, и
-            # ответ «гонять всё»: красная «Что затронуто» сделала бы красным весь прогон, и Release
-            # отказал бы при зелёных тестах.
-            #
-            # Диф всего push, а не последнего коммита: push из нескольких коммитов с кодом в любом
-            # из них идёт полностью. Повышение и Release смотрят на каждое слияние отдельно (диф с
-            # первым родителем); для них такой push — коммиты без своего прогона, и Release на
-            # них отказывает («прогона CI нет»), а не выпускает молча. Слияния в master — по
-            # одному коммиту (squash), так что на деле ответы совпадают.
             base=$BEFORE
-            git fetch -q --depth=1 origin "$base" || full "Прежняя голова master ($base) недоступна"
+            if [ "$base" != "$(git rev-parse HEAD^1 2>/dev/null)" ] &&
+               [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              git fetch --quiet --unshallow origin || full "История пакетного push недоступна"
+            fi
+            git cat-file -e "$base^{commit}" 2>/dev/null || full "Прежняя голова master недоступна"
           fi
-          git show "$base:scripts/planning-only.sh" > "$RUNNER_TEMP/planning-only.sh" 2>/dev/null \
-            || full "В базе нет scripts/planning-only.sh"
-          rc=0; bash "$RUNNER_TEMP/planning-only.sh" "$base" HEAD || rc=$?
-          case $rc in
-            0) echo "Тронуты только docs/tz и openspec — сборка, тесты и живые прогоны пропущены."
-               echo "planning_only=true" >> "$GITHUB_OUTPUT" ;;
-            1) echo "Тронуто не только планирование — полный прогон."
-               echo "planning_only=false" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::Не удалось понять, что тронуто (причина строкой выше). Тяжёлые работы идут полностью."
-               exit 1 ;;
-          esac
+          # Правки классификатора проходят проверку по правилам из базы.
+          classifier="$RUNNER_TEMP/ci-changes"
+          mkdir -p "$classifier"
+          for file in ci_changes.py android_version.py planning-only.sh; do
+            git show "$base:scripts/$file" > "$classifier/$file" 2>/dev/null \
+              || full "В базе нет scripts/$file"
+          done
+          result=$(python3 -B "$classifier/ci_changes.py" "$EVENT" "$base" HEAD)
+          printf '%s\n' "$result" | tee -a "$GITHUB_OUTPUT"
+
+  version-metadata:
+    name: Метаданные версии Android
+    needs: changes
+    if: ${{ needs.changes.outputs.version != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Проверка версии и versionCode в Gradle
+        working-directory: src/mobile
+        env:
+          VERSION: ${{ needs.changes.outputs.version }}
+        run: |
+          test "$(bash ../../scripts/get-version.sh)" = "$VERSION"
+          export JAVA_HOME="${JAVA_HOME_17_X64:?JDK 17 missing on runner}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0'
+          bash gradlew --no-daemon :app:verifyAndroidVersionCodes
 
   openspec:
     # Строгая проверка спецификаций и change (решение владельца 10.11.2026). До неё
@@ -151,18 +152,29 @@ jobs:
   # `always()`, а не `!cancelled()`, как у тяжёлых работ: пропущенную работу обязательная проверка
   # засчитывает. Отменили прогон посреди тестов — с `!cancelled()` эта работа была бы пропущена, и
   # слияние открылось бы без единого теста. С `always()` она идёт и краснеет: доли не прошли. Пропуск
-  # остаётся только у «только планирование» — там пропущены и доли, как задумано.
+  # действует для планирования и чистого повышения в master. На PR изменения версии проходят полную проверку.
   backend:
     name: Backend (сборка + тесты)
-    needs: [changes, backend-build, backend-tests]
-    if: ${{ always() && needs.changes.outputs.planning_only != 'true' }}
+    needs: [changes, backend-build, backend-tests, version-metadata]
+    if: ${{ always() && needs.changes.outputs.mode != 'planning' && needs.changes.outputs.mode != 'version' }}
     runs-on: ubuntu-latest
     steps:
       - name: Сборка и доли тестов прошли
         env:
+          CHANGES: ${{ needs.changes.result }}
+          VERSION: ${{ needs.changes.outputs.version }}
+          METADATA: ${{ needs.version-metadata.result }}
           BUILD: ${{ needs.backend-build.result }}
           RESULT: ${{ needs.backend-tests.result }}
         run: |
+          if [ "$CHANGES" != success ]; then
+            echo "::error::Классификация CI: $CHANGES — причина в работе «Что затронуто»"
+            exit 1
+          fi
+          if [ -n "$VERSION" ] && [ "$METADATA" != success ]; then
+            echo "::error::Проверка версии $VERSION: $METADATA — причина в работе «Метаданные версии Android»"
+            exit 1
+          fi
           if [ "$BUILD" != success ]; then
             echo "::error::Сборка backend: $BUILD — причина в работе «Backend — сборка Debug»"
             exit 1
@@ -176,7 +188,7 @@ jobs:
   backend-build:
     name: Backend — сборка Debug
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.mode != 'planning' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -300,6 +312,7 @@ jobs:
       # Тестовый хост берёт файлы приложения из bin тестов, а статические ресурсы ASP.NET Core
       # ссылаются на obj API. Архив восстанавливает оба каталога в checkout того же SHA.
       - name: Упаковка сборки тестов
+        if: ${{ needs.changes.outputs.mode != 'version' }}
         run: |
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/backend-debug.sha"
           tar -cf "$RUNNER_TEMP/backend-debug.tar" \
@@ -307,6 +320,7 @@ jobs:
           du -h "$RUNNER_TEMP/backend-debug.tar"
 
       - name: Выгрузка сборки тестов
+        if: ${{ needs.changes.outputs.mode != 'version' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-debug-${{ github.sha }}
@@ -323,7 +337,7 @@ jobs:
     name: Backend — доля
     # Отказ общей сборки отражает сводная проверка. Тесты требуют её успешный артефакт.
     needs: [changes, backend-build]
-    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' && needs.backend-build.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.mode != 'planning' && needs.changes.outputs.mode != 'version' && needs.backend-build.result == 'success' }}
     runs-on: ubuntu-latest
     # Три раннера по два потока тестов. У всех долей одна сборка, у каждой свой PostgreSQL.
     # Раскладка потоков и сверка матрицы — scripts/backend-tests.sh и backend-tests.tests.sh.
@@ -427,7 +441,7 @@ jobs:
   frontend:
     name: Frontend (типы + тесты + линт)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.mode != 'planning' && needs.changes.outputs.mode != 'version' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -510,7 +524,7 @@ jobs:
     # потом workflow. То же верно для «Backend (сборка + тесты)» и «Frontend (типы + тесты + линт)».
     name: Скрипт обновления (логика)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.mode != 'planning' && needs.changes.outputs.mode != 'version' }}
     runs-on: ubuntu-latest
 
     # Секунды, но закрывают класс поломок, который никто не заметит: эти скрипты запускают на
@@ -533,6 +547,9 @@ jobs:
       # результат сразу уходит коммитом в master — ошибку там глазами никто не увидит (issue #1153).
       - name: Проверка логики bump-version.sh
         run: bash scripts/bump-version.tests.sh
+
+      - name: Классификация CI и допуск к выпуску
+        run: python3 -B scripts/ci_release.tests.py
 
       # Скрипт стоит между тестами backend и обязательной проверкой: ошибка в сведении двух кодов
       # возврата в один дала бы зелёный шаг при красных тестах (issue #1164). Проверяется с
@@ -602,7 +619,7 @@ jobs:
   e2e:
     name: Живые прогоны (браузер)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.planning_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.mode != 'planning' && needs.changes.outputs.mode != 'version' }}
     runs-on: ubuntu-latest
 
     # ТРИ ДОЛИ — три работы, у каждой свой раннер и свой стенд целиком: база, хранилище, сервер,
