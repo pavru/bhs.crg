@@ -30,12 +30,14 @@ import {
   useDeleteEnumType,
   useSetEnumTypeGroup,
   buildEnumTypeDto,
+  CLASSIFICATION_TREE_ENUM,
 } from '@/shared/api/enumTypes';
 import type { FieldConstraints, PrimitiveTypeDef, EnumTypeDef, EnumOptionDef, DatePrecision } from '@/shared/api/types';
 import { dateMaskText, formatDatePrecise } from '@/shared/format/format';
 import { useTagRegistry, fieldTags, unknownTagCodes } from '@/shared/api/tags';
 import { GroupPicker } from './TypeGroupAccordion';
 import { ValuesEditor, EnumForm } from './EnumTypesSection';
+import { ClassificationTreeEnumDetail } from './ClassificationTreeEnumDetail';
 import { humanEnumPreview } from './enumPreview';
 import { uniqueCode } from './uniqueCode';
 import { findReferencingTypeNames } from './fieldTypeUsage';
@@ -599,6 +601,8 @@ export function PrimitiveTypesPage() {
       usedByNames={findReferencingTypeNames(selectedPrim.id, 'primitive', allDocTypes)}
       dirty={anyDirty} saving={saving} onSaveAll={saveAll} onRevert={resetAll}
       onDuplicate={() => duplicatePrim(selectedPrim)} onDeleted={() => setSelection('primitive', null)} />
+  ) : selectedEnum?.code === CLASSIFICATION_TREE_ENUM ? (
+    <ClassificationTreeEnumDetail key={selectedEnum.id} type={selectedEnum} />
   ) : mode === 'enum' && selectedEnum ? (
     <EnumTypeDetail key={selectedEnum.id} type={selectedEnum} allGroups={allGroups}
       usedByNames={findReferencingTypeNames(selectedEnum.id, 'enum', allDocTypes)}

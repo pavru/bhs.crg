@@ -32,7 +32,8 @@ public partial class MigrationCensusTests
         Assert.Equal(type.Id, after.CompositeTypeId);
         Assert.Equal("Монтаж", after.DisplayName);
         Assert.Equal(version, after.Version);
-        Assert.False(await db.WorkTypeGroups.AnyAsync());
+        Assert.False(await db.DomainObjects.AnyAsync(row => row.CompositeTypeId ==
+            BHS.CRG.Domain.Catalog.ClassificationTrees.GroupTypeId));
         Assert.False(await db.WorkTypeGroupSets.AnyAsync());
         Assert.False(await db.WorkTypeGroupMemberships.AnyAsync());
     }

@@ -1,4 +1,5 @@
 using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
@@ -27,6 +28,7 @@ public static class MaterializeConfigValidator
         IReadOnlyDictionary<Guid, DocumentType> typesById,
         string? byIdColumn = null)
     {
+        TypeStorageRules.EnsureClassificationPath(type.Id);
         var isUnion = SchemaTags.TypeHasTag(type, [.. typesById.Values], FunctionalTag.TypeUnion);
 
         // Режим «существующий документ по Ид» (issue #725): вся строка — ссылка на документ.

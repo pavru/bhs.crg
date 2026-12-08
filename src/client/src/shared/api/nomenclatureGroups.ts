@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { classificationGroupPath, matchesClassificationPath, type ClassificationGroup, type ClassificationGroupWrite } from './classificationTrees';
 
 export const NOMENCLATURE_DIRECTORY = '__nomenclature__';
 export const NO_NOMENCLATURE_GROUP = '__ungrouped__';
@@ -12,13 +13,7 @@ export function invalidateUngroupedNomenclature(cache: QueryClient) {
   return cache.invalidateQueries({ queryKey: [...branchKey, NO_NOMENCLATURE_GROUP] });
 }
 
-export interface NomenclatureGroup {
-  id: string;
-  parentId: string | null;
-  name: string;
-  path: string[];
-  version: string;
-}
+export type NomenclatureGroup = ClassificationGroup;
 
 interface DirectoryContext {
   status: 'ready' | 'role-unavailable';
@@ -33,9 +28,8 @@ export interface NomenclatureAssignments {
   ineligibility: 'archived' | 'outside-family' | 'role-unavailable' | null;
 }
 
-export const nomenclaturePath = (group: NomenclatureGroup) => group.path.join(' / ');
-export const matchesNomenclaturePath = (group: NomenclatureGroup, query: string) =>
-  nomenclaturePath(group).toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru').replace(/\s*\/\s*/g, ' / '));
+export const nomenclaturePath = classificationGroupPath;
+export const matchesNomenclaturePath = matchesClassificationPath;
 
 export function useNomenclatureContext(enabled: boolean) {
   return useQuery({
@@ -68,12 +62,10 @@ export function useNomenclatureAssignments(id: string) {
   });
 }
 
-type GroupWrite = { id?: string; version?: string; name: string; parentId: string | null };
-
 export function useSaveNomenclatureGroup() {
   const cache = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, version, ...body }: GroupWrite) => id
+    mutationFn: ({ id, version, ...body }: ClassificationGroupWrite) => id
       ? apiClient.put(`${base}/groups/${id}`, body, { headers: { 'If-Match': version } })
       : apiClient.post(`${base}/groups`, body),
     onSuccess: () => cache.invalidateQueries({ queryKey: key }),

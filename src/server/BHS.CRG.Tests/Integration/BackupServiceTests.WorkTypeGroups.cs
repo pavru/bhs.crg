@@ -13,41 +13,43 @@ public partial class BackupServiceTests
     [Fact]
     public async Task BackupManifest_WorkTypeGroups_RestoresPathsAndAssignmentsWithOriginalIds()
     {
+        await ClassificationSeed.ProjectAsync(fixture);
         var seed = new WorkTypeSeed(fixture);
         var (unitType, workType) = await seed.ClassifierAsync();
         var unit = await seed.RecordAsync(unitType.Id, "м");
         var card = await seed.RecordAsync(workType.Id, "Монтаж", WorkTypeSeed.WorkTypeData("01", "Монтаж", unit));
-        var root = WorkTypeGroup.Create("Стройка", null);
-        var first = WorkTypeGroup.Create("Монтаж", root.Id);
-        var second = WorkTypeGroup.Create("Другие работы", null);
-        var archived = WorkTypeGroup.Create("Старое", root.Id);
-        archived.Archive();
+        var root = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Стройка", null);
+        var first = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Монтаж", root.Id);
+        var second = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Другие работы", null);
+        var archived = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Старое", root.Id);
         var assignments = WorkTypeGroupSet.Create(card.Id);
         using (var scope = fixture.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            db.WorkTypeGroups.AddRange(root, first, second, archived);
+            db.DomainObjects.AddRange(root, first, second, archived);
             db.WorkTypeGroupSets.Add(assignments);
             db.WorkTypeGroupMemberships.AddRange(
                 WorkTypeGroupMembership.Create(card.Id, first.Id), WorkTypeGroupMembership.Create(card.Id, second.Id));
             await db.SaveChangesAsync();
+            await ClassificationGroupRows.ArchiveAsync(db, archived, default);
         }
 
         var config = await ExportTestManifestAsync(BackupScope.Configuration);
         Assert.False(config.TryGetProperty(nameof(BackupManifest.WorkTypeGroups), out _));
         var full = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
         var saved = Assert.IsType<BackupWorkTypeGroups>(full.WorkTypeGroups);
-        Assert.Equal(4, saved.Groups.Length);
+        Assert.Empty(saved.Groups);
+        Assert.Equal(4, full.CommonDataEntries.Count(entry => entry.CompositeTypeId == ClassificationTrees.GroupTypeId));
         Assert.Equal(2, saved.Memberships.Length);
 
         // Старая полная копия и конфигурационная оставляют уже заведённую классификацию.
-        Assert.True((await ImportManifestZipAsync(full with { WorkTypeGroups = null })).Success);
+        Assert.False((await ImportManifestZipAsync(full with { WorkTypeGroups = null })).Success);
         Assert.True((await ImportManifestZipAsync(config.Deserialize<BackupManifest>()!)).Success);
         using (var scope = fixture.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             Assert.Equal(2, await db.WorkTypeGroupMemberships.CountAsync());
-            Assert.Equal(root.Version, (await db.WorkTypeGroups.FindAsync(root.Id))!.Version);
+            Assert.Equal(root.Version, (await db.DomainObjects.FindAsync(root.Id))!.Version);
         }
 
         await fixture.ResetDatabaseAsync();
@@ -56,28 +58,29 @@ public partial class BackupServiceTests
         using var target = fixture.Services.CreateScope();
         var restored = target.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.NotNull(await restored.DomainObjects.FindAsync(card.Id));
-        Assert.Equal(root.Id, (await restored.WorkTypeGroups.FindAsync(first.Id))!.ParentId);
-        Assert.True((await restored.WorkTypeGroups.FindAsync(archived.Id))!.Archived);
-        Assert.NotEqual(root.Version, (await restored.WorkTypeGroups.FindAsync(root.Id))!.Version);
+        Assert.Equal(root.Id, ClassificationTrees.ParentId((await restored.DomainObjects.FindAsync(first.Id))!));
+        Assert.True((await restored.DomainObjects.FindAsync(archived.Id))!.IsArchived);
+        Assert.NotEqual(root.Version, (await restored.DomainObjects.FindAsync(root.Id))!.Version);
         Assert.NotEqual(assignments.Version, (await restored.WorkTypeGroupSets.FindAsync(card.Id))!.Version);
         Assert.Equal(new[] { first.Id, second.Id }.Order(), (await restored.WorkTypeGroupMemberships
             .Where(item => item.WorkTypeId == card.Id).Select(item => item.GroupId).ToArrayAsync()).Order());
 
-        var invalid = saved with { Groups = [new(root.Id, root.Name, first.Id, false), new(first.Id, first.Name, root.Id, false)] };
-        Assert.False((await ImportManifestZipAsync(full with { WorkTypeGroups = invalid })).Success);
-        Assert.Equal(4, await restored.WorkTypeGroups.CountAsync());
-        var later = WorkTypeGroup.Create("Поздняя группа", root.Id);
-        restored.WorkTypeGroups.Add(later);
+        var invalid = full with { CommonDataEntries = [.. full.CommonDataEntries.Select(entry => entry.Id == root.Id
+            ? entry with { Data = ClassificationTrees.GroupData(ClassificationTrees.WorkType, first.Id).RootElement.Clone() } : entry)] };
+        Assert.False((await ImportManifestZipAsync(invalid)).Success);
+        Assert.Equal(4, await restored.InTree(ClassificationTrees.WorkType).CountAsync());
+        var later = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Поздняя группа", root.Id);
+        restored.DomainObjects.Add(later);
         restored.WorkTypeGroupMemberships.Add(WorkTypeGroupMembership.Create(card.Id, later.Id));
         await restored.SaveChangesAsync();
         await restored.WorkTypeGroupMemberships
             .Where(item => item.WorkTypeId == card.Id && item.GroupId == first.Id).ExecuteDeleteAsync();
 
-        Assert.True((await ImportManifestZipAsync(full with { WorkTypeGroups = new([], [], []) })).Success);
-        Assert.Equal(5, await restored.WorkTypeGroups.CountAsync());
+        Assert.True((await ImportManifestZipAsync(full with { WorkTypeGroups = new([], [], [], Format: saved.Format) })).Success);
+        Assert.Equal(5, await restored.InTree(ClassificationTrees.WorkType).CountAsync());
         Assert.Equal(2, await restored.WorkTypeGroupMemberships.CountAsync());
         Assert.True((await ImportManifestZipAsync(full)).Success);
-        Assert.Equal(5, await restored.WorkTypeGroups.CountAsync());
+        Assert.Equal(5, await restored.InTree(ClassificationTrees.WorkType).CountAsync());
         Assert.Equal(new[] { first.Id, second.Id, later.Id }.Order(), (await restored.WorkTypeGroupMemberships
             .Where(item => item.WorkTypeId == card.Id).Select(item => item.GroupId).ToArrayAsync()).Order());
         Assert.True(await restored.DomainObjects.AnyAsync(entry => entry.Id == card.Id));
@@ -86,16 +89,17 @@ public partial class BackupServiceTests
     [Fact]
     public async Task BackupManifest_WorkTypeGroups_RestoresAfterSubtypeLeavesClassifier()
     {
+        await ClassificationSeed.ProjectAsync(fixture);
         var seed = new WorkTypeSeed(fixture);
         var (unitType, workType) = await seed.ClassifierAsync();
         var unit = await seed.RecordAsync(unitType.Id, "м");
         var subtype = await seed.TypeAsync("ВидРаботыОсобый", "Особый вид работы", parentId: workType.Id);
         var card = await seed.RecordAsync(subtype.Id, "Монтаж", WorkTypeSeed.WorkTypeData("01", "Монтаж", unit));
-        var group = WorkTypeGroup.Create("Монтаж", null);
+        var group = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Монтаж", null);
         using (var scope = fixture.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            db.WorkTypeGroups.Add(group);
+            db.DomainObjects.Add(group);
             db.WorkTypeGroupSets.Add(WorkTypeGroupSet.Create(card.Id));
             await db.SaveChangesAsync();
         }
@@ -120,7 +124,7 @@ public partial class BackupServiceTests
         using var target = fixture.Services.CreateScope();
         var restored = target.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.True(await restored.DomainObjects.AnyAsync(entry => entry.Id == card.Id));
-        Assert.True(await restored.WorkTypeGroups.AnyAsync(entry => entry.Id == group.Id));
+        Assert.True(await restored.DomainObjects.AnyAsync(entry => entry.Id == group.Id));
         Assert.Empty(await restored.WorkTypeGroupSets.ToArrayAsync());
         Assert.Empty(await restored.WorkTypeGroupMemberships.ToArrayAsync());
     }

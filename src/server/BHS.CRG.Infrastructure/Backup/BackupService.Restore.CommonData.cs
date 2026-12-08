@@ -48,6 +48,7 @@ public partial class BackupService
         // Признак архива существующих записей (issue #1185): обычное сохранение колонку не пишет,
         // поэтому их состояния собираются сюда и ставятся службой архива после записи.
         var archiveStates = new Dictionary<Guid, DateTimeOffset?>();
+        var classified = new Dictionary<string, (int Created, int Updated)>();
         var existingIds = await db.DomainObjects.Select(e => e.Id).ToHashSetAsync(ct);
         var validDocTypeIds = await db.DocumentTypes.Select(e => e.Id).ToHashSetAsync(ct);
 
@@ -109,7 +110,20 @@ public partial class BackupService
             // в словаре ему не место — вызов службы без оглядки на признак снял бы архив со всех.
             if (exists && knowsArchive) archiveStates[item.Id] = item.ArchivedAt;
             if (exists) stats.CommonDataEntriesUpdated++; else stats.CommonDataEntriesCreated++;
+            if (item.CompositeTypeId == ClassificationTrees.GroupTypeId)
+            {
+                var label = ClassificationTrees.GroupTree(entity) switch
+                {
+                    ClassificationTrees.Nomenclature => "Локальные группы номенклатуры",
+                    ClassificationTrees.WorkType => "Группы видов работ",
+                    _ => "Группы пользовательских деревьев",
+                };
+                var (created, updated) = classified.GetValueOrDefault(label);
+                classified[label] = exists ? (created, updated + 1) : (created + 1, updated);
+            }
         }
+
+        foreach (var (label, count) in classified) stats.Count(label, count.Created, count.Updated);
 
         if (orphanedByScope > 0)
         {

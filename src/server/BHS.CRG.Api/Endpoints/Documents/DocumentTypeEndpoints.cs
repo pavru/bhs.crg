@@ -24,14 +24,19 @@ public static class DocumentTypeEndpoints
                 "Composite" => DocumentTypeKind.Composite,
                 _           => null,
             };
-            var types = await m.Send(new ListDocumentTypesQuery(filter));
-            return Results.Ok(types.Select(dt => TypeView(dt, capabilities)));
+            var types = await m.Send(new ListDocumentTypesQuery());
+            var fields = ClassificationMembershipField.ForTypes(types);
+            return Results.Ok(types.Where(dt => filter is null || dt.Kind == filter)
+                .Select(dt => TypeView(dt, capabilities, fields.GetValueOrDefault(dt.Id) ?? [])));
         });
 
         g.MapGet("/{id:guid}", async (Guid id, IMediator m, IDocumentTypeCapabilities capabilities) =>
         {
             var dt = await m.Send(new GetDocumentTypeQuery(id));
-            return dt is null ? Results.NotFound() : Results.Ok(TypeView(dt, capabilities));
+            if (dt is null) return Results.NotFound();
+            var types = await m.Send(new ListDocumentTypesQuery());
+            var fields = ClassificationMembershipField.ForTypes(types);
+            return Results.Ok(TypeView(dt, capabilities, fields.GetValueOrDefault(dt.Id) ?? []));
         });
 
         admin.MapPost("/", async (CreateTypeRequest req, ModuleRegistry modules, IMediator m) =>
@@ -143,11 +148,13 @@ public static class DocumentTypeEndpoints
     /// Отказ называет, что можно: список допустимых кодов короткий, и человеку он полезнее, чем
     /// слово «недопустимо».
     /// </summary>
-    private static object TypeView(DocumentType dt, IDocumentTypeCapabilities capabilities) => new
+    private static object TypeView(DocumentType dt, IDocumentTypeCapabilities capabilities,
+        IReadOnlyList<ClassificationMembershipField> systemFields) => new
     {
         dt.Id, dt.Name, dt.Code, dt.Kind, dt.ParentId, dt.IsAbstract, dt.AllowsProxy, dt.Group,
         dt.Module, dt.Storage, dt.EditLevel, dt.Visibility, dt.ReadChannels, dt.Schema, dt.PluginBindings,
         dt.CreatedAt, dt.UpdatedAt, AcceptanceFields = capabilities.SupportsAcceptance(dt),
+        SystemFields = systemFields,
     };
 
     private static bool TryOwner(string? module, ModuleRegistry modules,

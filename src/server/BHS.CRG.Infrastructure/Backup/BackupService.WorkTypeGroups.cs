@@ -13,13 +13,13 @@ public partial class BackupService
     {
         var typeIds = await WorkTypeFamilyIdsAsync(ct);
         var validRecords = db.DomainObjects.Where(x => x.Facet == null && typeIds.Contains(x.CompositeTypeId)).Select(x => x.Id);
-        return new(await db.WorkTypeGroups.OrderBy(x => x.Id)
-                .Select(x => new BackupWorkTypeGroup(x.Id, x.Name, x.ParentId, x.Archived)).ToArrayAsync(ct),
+        return new([],
             await db.WorkTypeGroupSets.Where(x => validRecords.Contains(x.WorkTypeId)).OrderBy(x => x.WorkTypeId)
                 .Select(x => new BackupWorkTypeGroupSet(x.WorkTypeId)).ToArrayAsync(ct),
             await db.WorkTypeGroupMemberships.Where(x => validRecords.Contains(x.WorkTypeId))
                 .OrderBy(x => x.WorkTypeId).ThenBy(x => x.GroupId)
-                .Select(x => new BackupWorkTypeGroupMembership(x.WorkTypeId, x.GroupId)).ToArrayAsync(ct));
+                .Select(x => new BackupWorkTypeGroupMembership(x.WorkTypeId, x.GroupId)).ToArrayAsync(ct),
+            Format: TypedGroupsFormat);
     }
 
     private async Task<Guid[]> WorkTypeFamilyIdsAsync(CancellationToken ct)
@@ -34,13 +34,14 @@ public partial class BackupService
     private async Task RestoreWorkTypeGroupsAsync(BackupWorkTypeGroups section, RestoreStats stats, List<string> warnings,
         CancellationToken ct)
     {
-        var groups = ValidateGroupTree(section.Groups);
+        if (!IsTypedClassificationSection(section.Format, "Группы видов работ", warnings)) return;
+        if (section.Groups.Length > 0) throw new ConflictException("Типизированные группы должны лежать в общих данных.");
         var incomingSets = section.Sets.Select(x => x.WorkTypeId).ToHashSet();
         if (incomingSets.Count != section.Sets.Length || incomingSets.Contains(Guid.Empty)
             || section.Memberships.Distinct().Count() != section.Memberships.Length
             || section.Memberships.Any(x => !incomingSets.Contains(x.WorkTypeId)))
             throw new ConflictException("Копия содержит несогласованные назначения групп видов работ.");
-        EnsureActiveGroups(groups, section.Memberships);
+        await EnsureActiveGroupsAsync(ClassificationTrees.WorkType, section.Memberships.Select(pair => pair.GroupId), ct);
 
         if (incomingSets.Count > 0)
         {
@@ -57,12 +58,8 @@ public partial class BackupService
             }
         }
 
-        var current = await db.WorkTypeGroups.ToDictionaryAsync(x => x.Id, ct);
-        var merged = ValidateGroupTree(groups.Values.Concat(current.Values.Where(x => !groups.ContainsKey(x.Id))
-            .Select(x => new BackupWorkTypeGroup(x.Id, x.Name, x.ParentId, x.Archived))));
         var existingPairs = await db.WorkTypeGroupMemberships
             .Select(x => new BackupWorkTypeGroupMembership(x.WorkTypeId, x.GroupId)).ToHashSetAsync(ct);
-        EnsureActiveGroups(merged, existingPairs);
 
         var added = section.Memberships.Where(x => incomingSets.Contains(x.WorkTypeId) && !existingPairs.Contains(x)).ToArray();
         var changedSets = added.Select(x => x.WorkTypeId).ToHashSet();
@@ -75,58 +72,8 @@ public partial class BackupService
             else if (changedSets.Contains(id)) set.Advance();
         }
 
-        foreach (var group in groups.Values)
-        {
-            if (current.TryGetValue(group.Id, out var existing))
-                existing.RestoreState(group.Name, group.ParentId, group.Archived);
-            else
-                db.WorkTypeGroups.Add(WorkTypeGroup.Restore(group.Id, group.Name, group.ParentId, group.Archived));
-        }
         db.WorkTypeGroupMemberships.AddRange(added.Select(x => WorkTypeGroupMembership.Create(x.WorkTypeId, x.GroupId)));
         await db.SaveChangesAsync(ct);
-        var updated = groups.Keys.Count(current.ContainsKey);
-        stats.Count("Группы видов работ", groups.Count - updated, updated);
         stats.Count("Назначения групп видов работ", added.Length, 0);
-    }
-
-    private static void EnsureActiveGroups(IReadOnlyDictionary<Guid, BackupWorkTypeGroup> groups,
-        IEnumerable<BackupWorkTypeGroupMembership> memberships)
-    {
-        if (memberships.Any(x => !groups.TryGetValue(x.GroupId, out var group) || group.Archived))
-            throw new ConflictException("После восстановления действующее назначение указывало бы на отсутствующую или архивную группу.");
-    }
-
-    private static Dictionary<Guid, BackupWorkTypeGroup> ValidateGroupTree(IEnumerable<BackupWorkTypeGroup> input)
-    {
-        var groups = new Dictionary<Guid, BackupWorkTypeGroup>();
-        var siblingNames = new Dictionary<Guid, HashSet<string>>();
-        foreach (var group in input)
-        {
-            if (group.Id == Guid.Empty || !groups.TryAdd(group.Id, group))
-                throw new ConflictException("Копия содержит повторный или пустой идентификатор группы видов работ.");
-            var name = WorkTypeGroup.NormalizeName(group.Name);
-            if (group.Archived) continue;
-            var parent = group.ParentId ?? Guid.Empty;
-            if (!siblingNames.TryGetValue(parent, out var names))
-                siblingNames[parent] = names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!names.Add(name))
-                throw new ConflictException("Копия содержит одноимённые группы видов работ в одной ветке.");
-        }
-        var validated = new HashSet<Guid>();
-        foreach (var group in groups.Values)
-        {
-            var trail = new HashSet<Guid>();
-            for (var current = group; !validated.Contains(current.Id);)
-            {
-                if (!trail.Add(current.Id))
-                    throw new ConflictException("В дереве групп видов работ из копии есть цикл.");
-                if (current.ParentId is not { } parentId) break;
-                if (!groups.TryGetValue(parentId, out var parent) || !current.Archived && parent.Archived)
-                    throw new ConflictException("В дереве групп видов работ из копии отсутствует подходящая родительская группа.");
-                current = parent;
-            }
-            validated.UnionWith(trail);
-        }
-        return groups;
     }
 }

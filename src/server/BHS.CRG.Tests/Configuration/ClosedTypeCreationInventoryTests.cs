@@ -40,6 +40,8 @@ public class ClosedTypeCreationInventoryTests
         ["BHS.CRG.Application/Documents/DocumentSetHandlers.cs|var clone = DomainObject.CloneAsDocument(source, setId, data, $\"Копия {baseName}\");"] = Asks,
         ["BHS.CRG.Application/Documents/DocumentSetHandlers.cs|var clone = DomainObject.CloneAsDocument(source, targetSet.Id, data, baseName);"] = Asks,
         ["BHS.CRG.Infrastructure/Generation/LevelProfileService.cs|profile = DomainObject.Create(typeId.Value, null, JsonDocument.Parse(\"{}\"), level, containerId);"] = Asks,
+        ["BHS.CRG.Infrastructure/Persistence/ClassificationGroupRows.cs|DomainObject.Create(ClassificationTrees.GroupTypeId, name, ClassificationTrees.GroupData(tree, parentId),"] =
+            "специальный путь создаёт экземпляр одного системного типа с постоянным ID и носителем SharedObject",
 
         ["BHS.CRG.Infrastructure/Backup/BackupService.Restore.CommonData.cs|var entity = DomainObject.Restore("] = Asks,
         ["BHS.CRG.Infrastructure/Backup/BackupService.Restore.cs|var obj = DomainObject.RestoreDocument("] = Asks,

@@ -14,7 +14,11 @@ public class WorkTypeGroupEndpointsTests(IntegrationTestFixture fixture) : IAsyn
     private const string Groups = Types + "/groups";
     private readonly WorkTypeSeed seed = new(fixture);
 
-    public Task InitializeAsync() => fixture.ResetDatabaseAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetDatabaseAsync();
+        await ClassificationSeed.ProjectAsync(fixture);
+    }
     public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]

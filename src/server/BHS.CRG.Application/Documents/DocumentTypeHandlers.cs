@@ -52,6 +52,7 @@ public class DocumentTypeHandlers(
     /// </summary>
     public async ValueTask<MigrateFieldKeyResult> Handle(MigrateFieldKeyCommand cmd, CancellationToken ct)
     {
+        TypeStorageRules.EnsureClassificationPath(cmd.TypeId);
         if (string.IsNullOrWhiteSpace(cmd.OldKey) || string.IsNullOrWhiteSpace(cmd.NewKey) || cmd.OldKey == cmd.NewKey)
             return new MigrateFieldKeyResult(0, 0, 0);
         var all = await repo.GetAllAsync(ct);
@@ -131,6 +132,7 @@ public class DocumentTypeHandlers(
         await using var rows = await objectRepo.ReadForUpdateAsync(
             cmd.Fixes.Select(f => f.InstanceId).Distinct().ToList(), ct);
         var locked = rows.Objects.ToDictionary(o => o.Id);
+        foreach (var row in rows.Objects) TypeStorageRules.EnsureClassificationPath(row.CompositeTypeId);
         // Группируем по инстансу — одну мутацию Data на инстанс. Осиротевшие пути — ключи
         // объектов (не индексы массива), поэтому порядок применения внутри инстанса не сдвигает пути.
         foreach (var grp in cmd.Fixes.GroupBy(f => f.InstanceId))
@@ -247,6 +249,7 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(CreateDocumentTypeCommand cmd, CancellationToken ct)
     {
+        RefuseClassificationCode(cmd.Code);
         var all = await repo.GetAllAsync(ct);
         EnsureUnique(all, cmd.Name, cmd.Code, excludeId: null);
         EnsureParentAllowsDerived(cmd.ParentId, all);
@@ -279,6 +282,7 @@ public class DocumentTypeHandlers(
     /// </summary>
     public async ValueTask<DocumentType> Handle(SetDocumentTypeOwnerCommand cmd, CancellationToken ct)
     {
+        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         var all = await repo.GetAllAsync(ct);
@@ -341,6 +345,8 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(UpdateDocumentTypeCommand cmd, CancellationToken ct)
     {
+        RefuseClassificationDefinition(cmd.Id);
+        RefuseClassificationCode(cmd.Code);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         var all = await repo.GetAllAsync(ct);
@@ -402,6 +408,7 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(UpdateDocumentTypeSchemaCommand cmd, CancellationToken ct)
     {
+        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         // Ограничения тэгов (issue #258, #959): носителей считаем среди прочих типов + входящей
@@ -457,6 +464,9 @@ public class DocumentTypeHandlers(
     /// <param name="saving">Сохраняемый тип, уже несущий входящую схему.</param>
     private void ValidateTagRestrictions(DocumentType saving, IReadOnlyList<DocumentType> all)
     {
+        if (saving.Id != ClassificationTrees.GroupTypeId
+            && SchemaTags.SchemaHasTypeTag(saving.Schema, FunctionalTag.TypeClassificationGroup))
+            ThrowProtectedClassification();
         var messages = TagRestrictionValidator
             .Validate(tags, saving.Schema, saving.Id, saving.Name, all)
             .Select(v => v.Describe())
@@ -473,6 +483,7 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(SetDocumentTypeAbstractCommand cmd, CancellationToken ct)
     {
+        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         dt.SetAbstract(cmd.IsAbstract);
@@ -483,6 +494,7 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(SetDocumentTypeAllowsProxyCommand cmd, CancellationToken ct)
     {
+        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         dt.SetAllowsProxy(cmd.AllowsProxy);
@@ -505,6 +517,7 @@ public class DocumentTypeHandlers(
     // общий источник для guard'а удаления И проактивного показа (issue #275), чтобы не разъехались.
     public async ValueTask<Unit> Handle(DeleteDocumentTypeCommand cmd, CancellationToken ct)
     {
+        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();
         var all = await repo.GetAllAsync(ct);
         var usage = await ComputeUsageAsync(dt, all, ct);
@@ -516,6 +529,19 @@ public class DocumentTypeHandlers(
         await repo.SaveChangesAsync(ct);
         return Unit.Value;
     }
+
+    private static void RefuseClassificationDefinition(Guid id)
+    {
+        if (id == ClassificationTrees.GroupTypeId) ThrowProtectedClassification();
+    }
+
+    private static void RefuseClassificationCode(string code)
+    {
+        if (ClassificationTrees.IsGroupCode(code)) ThrowProtectedClassification();
+    }
+
+    private static void ThrowProtectedClassification() =>
+        throw new ConflictException("Код и схема типа «Группа» принадлежат ядру.");
 
     public async ValueTask<DocumentTypeUsage> Handle(GetDocumentTypeUsageQuery q, CancellationToken ct)
     {

@@ -230,7 +230,7 @@ public partial class ArchiveReadInventoryTests
             Service("наличие проектных записей, включая архивные, запрещает смену UUID при восстановлении"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.Manifest.cs|? await db.DomainObjects.AsNoTracking().Include(o => o.Facet)"] =
             Documents("копия: документы"),
-        ["BHS.CRG.Infrastructure/Backup/BackupService.Manifest.cs|var commonDataEntries = await db.DomainObjects.AsNoTracking().Where(o => o.Facet == null).ToListAsync(ct);"] =
+        ["BHS.CRG.Infrastructure/Backup/BackupService.Manifest.cs|var commonDataEntries = await db.DomainObjects.AsNoTracking().Where(o => o.Facet == null"] =
             Shown("копия: все записи, признак — в записи манифеста"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.Restore.CommonData.cs|var existingIds = await db.DomainObjects.Select(e => e.Id).ToHashSetAsync(ct);"] =
             Service("восстановление копии: сверка идентификаторов"),

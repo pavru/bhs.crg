@@ -1,4 +1,5 @@
 ﻿using BHS.CRG.Application.Common;
+using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Documents;
@@ -35,6 +36,7 @@ namespace BHS.CRG.Application.Documents;
 /// </summary>
 public static class TypeStorageRules
 {
+    public const string ClassificationPathRequired = "Группы классификации изменяются в своём дереве.";
     /// <summary>
     /// Объекты типа лежат в общей таблице. Один ответ на вопрос «чей носитель» — и для запрета
     /// ниже, и для порта модуля к его справочникам: два условия, написанные порознь («не таблица
@@ -45,6 +47,7 @@ public static class TypeStorageRules
     /// <summary>Бросает <see cref="ConflictException" /> (409), если объект типа общим путём не ведётся.</summary>
     public static void EnsureCommonPathAllowed(DocumentType type, CommonPathAction action = CommonPathAction.Create)
     {
+        EnsureClassificationPath(type.Id);
         if (KeptInCommonTable(type)) return;
         // Причина у каждого действия своя: заведённую здесь запись не заполнить, а правка
         // лежащей здесь строки настоящей записи не касается.
@@ -59,6 +62,11 @@ public static class TypeStorageRules
         throw new ConflictException(
             $"Объекты типа «{type.Name}» хранит модуль «{type.Module}» в собственной таблице — " +
             $"общим путём такой объект не {verb}. {why}");
+    }
+    public static void EnsureClassificationPath(Guid typeId)
+    {
+        if (typeId == ClassificationTrees.GroupTypeId)
+            throw new ConflictException(ClassificationPathRequired);
     }
 }
 

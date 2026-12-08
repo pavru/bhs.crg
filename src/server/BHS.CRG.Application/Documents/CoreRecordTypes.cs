@@ -1,3 +1,4 @@
+using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
 
@@ -198,5 +199,17 @@ public static class CoreRecordTypes
     /// моменту проекции (вариант — после вида работы), и типы ядра объявляются раньше типов модулей
     /// по той же причине.
     /// </summary>
-    public static IReadOnlyList<ModuleTypeSpec> All { get; } = [Employee, WorkType, WorkVariant];
+    public static ModuleTypeSpec ClassificationGroup { get; } = new(
+        TypeOwner.Core, ClassificationTrees.GroupTypeCode, "Группа", SchemaEditLevel.Closed,
+        [
+            new(ClassificationTrees.TreeKey, "Дерево", "enum", Required: true, EnumTargetId: ClassificationTrees.EnumId),
+            new(ClassificationTrees.ParentKey, "Родитель", "complex", Target: ClassificationTrees.GroupTypeCode,
+                ReferenceOnly: true),
+        ],
+        Kind: DocumentTypeKind.Composite, CanonicalId: ClassificationTrees.GroupTypeId,
+        TypeTags: [FunctionalTag.TypeClassificationGroup]);
+
+    public static ClassificationMembershipField WorkTypeMembership { get; } = new(ClassificationTrees.WorkType);
+
+    public static IReadOnlyList<ModuleTypeSpec> All { get; } = [Employee, ClassificationGroup, WorkType, WorkVariant];
 }

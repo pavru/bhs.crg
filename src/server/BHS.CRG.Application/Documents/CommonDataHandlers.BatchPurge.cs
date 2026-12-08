@@ -119,7 +119,9 @@ public partial class CommonDataHandlers :
         var releasable = new List<(CommonDataRef Record, DormantRelease Release)>();
         foreach (var record in records.OrderBy(r => r.DisplayName, StringComparer.CurrentCultureIgnoreCase))
         {
-            var coreRefusal = matched.Contains(record.Id) ? OnecMatchTargetInUse
+            var coreRefusal = record.CompositeTypeId == ClassificationTrees.GroupTypeId
+                ? TypeStorageRules.ClassificationPathRequired
+                : matched.Contains(record.Id) ? OnecMatchTargetInUse
                 : classified.Contains(record.Id) ? NomenclatureGroupMembership.DeletionConflict : null;
             if (coreRefusal is not null)
             {

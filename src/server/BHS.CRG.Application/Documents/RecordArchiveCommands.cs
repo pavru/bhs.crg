@@ -43,6 +43,7 @@ public class RecordArchiveHandlers(
         // «уже в архиве», «документ» и «профиль» решает условное обновление в службе, иначе между
         // проверкой и записью осталась бы щель.
         var entry = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();
+        TypeStorageRules.EnsureClassificationPath(entry.CompositeTypeId);
         var type = await types.GetByIdAsync(entry.CompositeTypeId, ct);
         // Владельца спрашиваем только на пути В архив. Вернуть можно любую запись (ревью PR #1226):
         // тип мог перейти к модулю уже после архива, признак мог приехать копией — и запись, которую
@@ -83,7 +84,7 @@ public class RecordArchiveHandlers(
     public async ValueTask<bool> Handle(CanArchiveRecordQuery q, CancellationToken ct)
     {
         var entry = await repo.GetByIdAsync(q.Id, ct);
-        if (entry is null) return false;
+        if (entry is null || entry.CompositeTypeId == BHS.CRG.Domain.Catalog.ClassificationTrees.GroupTypeId) return false;
         var type = await types.GetByIdAsync(entry.CompositeTypeId, ct);
         if (!IsCoreType(type) || !await archive.AllowsAsync(q.Id, ct)) return false;
         // Запись держит перечень работ — архив рядом с отказом не предлагаем (ревью PR #1226): тот

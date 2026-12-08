@@ -25,6 +25,7 @@ import { TemplatesPage } from '@/features/templates/TemplatesPage';
 import { DocumentSetsPage } from '@/features/document-sets/DocumentSetsPage';
 import { OnecNomenclaturePage } from '@/features/common-data/onec/OnecNomenclaturePage';
 import { SystemCommonDataPage } from '@/features/common-data/SystemCommonDataPage';
+import { ClassificationTreesPage } from '@/features/common-data/ClassificationTreesPage';
 import { EmployeesPage } from '@/features/employees/EmployeesPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
 import { PrimitiveTypesPage } from '@/features/settings/PrimitiveTypesPage';
@@ -147,6 +148,7 @@ function AppRoutes() {
           <Route path="profile" element={<ProfilePage />} />
           <Route element={<RequireAccess />}>
             <Route path="common-data" element={<SystemCommonDataPage />} />
+            <Route path="common-data/classification-trees" element={<ClassificationTreesPage />} />
             <Route path="common-data/onec-nomenclature" element={<OnecNomenclaturePage />} />
             <Route path="employees" element={<EmployeesPage />} />
             <Route path="datasets" element={<DataSetsPage />} />
