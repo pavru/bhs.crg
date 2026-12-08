@@ -1,6 +1,6 @@
 ## Context
 
-Этап реализует [D1 зонтика](../core-system-managed-types-00-epic/design.md#d1-владелец-и-политика-типов-полей-type-2-type-5-core-19-auth-8-auth-9). Реестры уже содержат пользовательские определения. Тип `classification-tree` имеет канонический ID и действующий маршрут правки строк.
+Этап реализует [D1 зонтика](../../core-system-managed-types-00-epic/design.md#d1-владелец-и-политика-типов-полей-type-2-type-5-core-19-auth-8-auth-9). Реестры уже содержат пользовательские определения. Тип `classification-tree` имеет канонический ID и действующий маршрут правки строк.
 
 ## Goals / Non-Goals
 
