@@ -40,6 +40,9 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
 
     internal suspend fun assignmentSnapshots() = assignments.snapshots()
 
+    internal suspend fun notification(binding: String, token: String, now: Instant) =
+        FieldNoticeStore(db, binding).notice(token, now)
+
     internal suspend fun assignmentDrafts() = db.withTransaction {
         val editable = dao.reports(includeBoundSources = true).filter { it.status.keyEditable }.associateBy { it.id }
         assignments.drafts().mapNotNull { draft ->

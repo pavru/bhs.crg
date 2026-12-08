@@ -65,7 +65,7 @@ public sealed record ReportFeed(
 /// <summary>Удалённый черновик в выдаче курсора: идентификатор и номер удаления.</summary>
 public sealed record ReportGone(Guid Id, long Seq);
 
-internal sealed record ReportReturn(string? Comment, DateTimeOffset ReturnedAt);
+internal sealed record ReportReturn(string? Comment, DateTimeOffset ReturnedAt, long EventSeq);
 
 /// <summary>
 /// Файл чтения отчёта монтажника (<c>IIsolatedRecord</c>, <c>work-07</c>; change <c>work-13-report-model</c>): здесь и
@@ -102,7 +102,7 @@ public sealed partial class ReportReads(WorkDbContext db)
         if (throughSeq is { } seq) entries = entries.Where(e => e.Seq <= seq);
         return await entries.Select(e => new { e.ReportId, e.Seq, e.Comment, e.ServerTime }).GroupBy(e => e.ReportId)
             .Select(g => g.OrderByDescending(e => e.Seq).First())
-            .ToDictionaryAsync(e => e.ReportId, e => new ReportReturn(e.Comment, e.ServerTime), ct);
+            .ToDictionaryAsync(e => e.ReportId, e => new ReportReturn(e.Comment, e.ServerTime, e.Seq), ct);
     }
 
     internal Task<Report?> ReviewHeaderAsync(ReportViewer viewer, Guid id, CancellationToken ct) =>

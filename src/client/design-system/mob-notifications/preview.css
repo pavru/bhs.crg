@@ -1,0 +1,138 @@
+.notification-review {
+  max-inline-size: 65rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+
+.notification-review-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-block-end: 1.5rem;
+}
+
+.notification-review-top > :last-child { inline-size: min(45%, 10rem); }
+
+.notification-review-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 25.5rem);
+  grid-template-areas: 'intro phone' 'controls phone';
+  grid-template-rows: auto 1fr;
+  gap: 1.5rem clamp(1.5rem, 5vw, 4rem);
+  align-items: start;
+}
+
+.notification-review-intro,
+.notification-review-controls {
+  display: grid;
+  gap: .875rem;
+  min-inline-size: 0;
+}
+
+.notification-review-intro { grid-area: intro; }
+.notification-review-intro > h1 { line-height: 1.14; }
+.notification-review-intro [role="radiogroup"] { flex-wrap: wrap; max-inline-size: 100%; }
+.notification-review-controls {
+  grid-area: controls;
+  padding-block-start: 1.125rem;
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.notification-control-buttons,
+.notification-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.notification-inline-actions { margin-block-start: .75rem; }
+.notification-control-buttons > button,
+.notification-inline-actions > button { min-block-size: 3rem; }
+
+.notification-phone {
+  grid-area: phone;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-inline-size: 0;
+  block-size: clamp(35rem, 82dvh, 45rem);
+  overflow: hidden;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-extra-large);
+  box-shadow: var(--md-sys-elevation-level2);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+}
+
+.notification-appbar {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-block-size: 4rem;
+  padding-inline: .75rem;
+  border-block-end: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+}
+.notification-appbar > strong { flex: 1; }
+.notification-appbar > button { min-inline-size: 3rem; min-block-size: 3rem; }
+
+.notification-phone-content {
+  display: grid;
+  gap: .875rem;
+  align-content: start;
+  min-inline-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1rem;
+}
+.notification-heading { display: grid; gap: .25rem; }
+.notification-profile-settings { display: grid; gap: .375rem; }
+.notification-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .625rem;
+  min-block-size: 3rem;
+}
+.notification-system-screen { display: grid; gap: 1rem; }
+.notification-lock {
+  display: grid;
+  place-items: center;
+  gap: .375rem;
+  padding: 1.5rem .5rem;
+  border-radius: var(--md-sys-shape-corner-large);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.notification-empty { text-align: center; padding: 1rem; }
+.notification-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .25rem;
+  padding: .5rem .5rem max(.5rem, env(safe-area-inset-bottom));
+  background: var(--md-sys-color-surface-container);
+}
+.notification-nav > button {
+  min-inline-size: 0;
+  min-block-size: 3.5rem;
+  flex-direction: column;
+  gap: .125rem;
+  padding-inline: .125rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 46rem) {
+  .notification-review-layout {
+    grid-template-columns: minmax(0, 28rem);
+    grid-template-areas: 'intro' 'controls' 'phone';
+    justify-content: center;
+    gap: 1rem;
+  }
+  .notification-review-intro > h1 { font-size: var(--md-sys-typescale-headline-small-size); }
+}
+
+@media (max-width: 26rem) {
+  .notification-review { padding-inline: .625rem; }
+
+}

@@ -20,6 +20,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import com.journeyapps.barcodescanner.ScanContract
@@ -33,6 +35,7 @@ class EntryActivity : ComponentActivity() {
     private val model: EntryModel by viewModels()
     private val join: JoinModel by viewModels()
     private val updates: FieldUpdateModel by viewModels()
+    private var notificationToken by mutableStateOf<String?>(null)
     private val installSource = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         updates.returnedFromPermission()
     }
@@ -53,7 +56,8 @@ class EntryActivity : ComponentActivity() {
         enableEdgeToEdge()
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val connection = observeConnection(connectivity)
-        if (savedInstanceState == null) receiveInvitation(intent)
+        notificationToken = savedInstanceState?.getString("notificationToken")
+        if (savedInstanceState == null) receiveEntryIntent(intent)
         setContent {
             val online by connection.collectAsState(initial = false)
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) nightColors else dayColors) {
@@ -84,7 +88,21 @@ class EntryActivity : ComponentActivity() {
                         updates.installerUnavailable()
                     }
                 }
-                LaunchedEffect(ready) { model.applyBinding(ready) }
+                LaunchedEffect(ready) {
+                    val current = ru.bimhouse.crg.field.join.FieldConnection(applicationContext).load()
+                    val notifications = FieldNotifications(applicationContext)
+                    notifications.cancelOtherScopes(current?.compatibilityIdentity())
+                    current?.let { notifications.cancelInstalledUpdate(it.compatibilityIdentity(), installedFieldVersion()) }
+                    model.applyBinding(ready)
+                }
+                LaunchedEffect(notificationToken, ready?.compatibilityIdentity(), owner, model.notificationNavigationBusy, model.loading) {
+                    val token = notificationToken ?: return@LaunchedEffect
+                    if (model.loading || model.notificationNavigationBusy || ready == null || owner != ready.reportOwner)
+                        return@LaunchedEffect
+                    val checkUpdate = model.openNotification(ready, token)
+                    notificationToken = null
+                    if (checkUpdate) retry()
+                }
                 LaunchedEffect(ready?.reportOwner, online) {
                     if (ready != null && online) model.requestExchange()
                 }
@@ -108,7 +126,22 @@ class EntryActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        receiveInvitation(intent)
+        receiveEntryIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        FieldNotifications.foreground = true
+    }
+
+    override fun onStop() {
+        FieldNotifications.foreground = false
+        super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("notificationToken", notificationToken)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -117,8 +150,9 @@ class EntryActivity : ComponentActivity() {
         updates.refresh(join.binding, join.pending)
     }
 
-    private fun receiveInvitation(intent: Intent) {
+    private fun receiveEntryIntent(intent: Intent) {
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let(join::invitationReceived)
+        else FieldNotifications.token(intent)?.let { notificationToken = it }
     }
 
     private fun scanInvitation() {

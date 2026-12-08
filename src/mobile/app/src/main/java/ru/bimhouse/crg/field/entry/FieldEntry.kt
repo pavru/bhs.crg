@@ -134,6 +134,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                         OutlinedButton(onClick = join::open) { Text("Подключиться к компании") }
                     } else {
                         FieldProfile(join, binding)
+                        FieldNotificationSettings()
                         ReminderAction(model)
                         join.message?.let { EntryError(it) }
                     }
