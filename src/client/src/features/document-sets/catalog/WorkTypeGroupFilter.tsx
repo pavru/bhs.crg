@@ -6,11 +6,12 @@ import { SideSheet } from '@/shared/ui/SideSheet';
 import { apiError } from '@/shared/utils/apiError';
 import { EditWorkTypeGroup } from './WorkTypeGroupForms';
 
-export function WorkTypeGroupFilter({ branch, onPick, canEdit }: {
-  branch: string; onPick: (branch: string) => void; canEdit: boolean;
+export function WorkTypeGroupFilter({ branch, onPick, canEdit, initialOpen = false, sheetAvailable = true }: {
+  branch: string; onPick: (branch: string) => void; canEdit: boolean; initialOpen?: boolean; sheetAvailable?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen);
   const [editing, setEditing] = useState<WorkTypeGroup | null>();
+  if (!sheetAvailable && open) setOpen(false);
   const groups = useWorkTypeGroups();
   const selected = groups.data?.find(group => group.id === branch);
 

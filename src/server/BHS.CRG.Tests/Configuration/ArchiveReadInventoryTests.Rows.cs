@@ -47,6 +47,10 @@ public partial class ArchiveReadInventoryTests
             Seen("вид работы варианта, который возвращают из архива: архивный вид даёт отказ с полем (CORE-34.4)"),
         ["BHS.CRG.Api/Endpoints/Core/WorkVariantEndpoints.cs|same.AddRange((await m.Send(new ListCommonDataEntriesQuery(RecordsFor.Display, CompositeTypeId: typeId), ct))"] =
             Shown("тёзки варианта в виде: живой — дубль, архивный — «есть в архиве», поэтому показом"),
+        ["BHS.CRG.Api/Endpoints/Documents/SystemCatalogEndpoints.cs|var records = await mediator.Send(new ListCommonDataEntriesQuery("] =
+            Shown("системный каталог сохраняет архивные записи для поиска и прямого открытия"),
+        ["BHS.CRG.Api/Endpoints/Documents/ModuleCatalogEditors.cs|var id = typeId ?? (recordId is { } record ? (await mediator.Send(new GetCommonDataEntryQuery(record), ct))?.CompositeTypeId : null);"] =
+            Seen("при выборе предметного пути проверяется тип архивной записи, как у действующей"),
         ["BHS.CRG.Api/Endpoints/Documents/CommonDataEndpoints.cs|return Results.Ok((await m.Send(new ListCommonDataEntriesQuery(records, parsedScope, scopeId, typeId)))"] =
             ByPurpose("назначение называет клиент параметром purpose; без него — отказ", nameof(ArchiveReadPurposeTests.Адрес_списка_требует_назначение_и_отвечает_по_нему)),
         ["BHS.CRG.Api/Endpoints/Documents/CommonDataEndpoints.cs|return Results.Ok((await m.Send(new ResolveCommonDataForScopeQuery(parsed.Value, scopeId, records, typeId, archivedOnly)))"] =

@@ -20,7 +20,7 @@ export function entryMatchesQuery(entry: CommonDataEntry, typeName: string | und
 }
 
 /** Группировка записей по составному типу (+ «без типа»). Порядок внутри группы — как во входе. */
-export function groupObjectsByType(entries: CommonDataEntry[], types: DocumentType[]) {
+export function groupObjectsByType<T extends Pick<DocumentType, 'id'>>(entries: CommonDataEntry[], types: T[]) {
   const groups = types
     .map(type => ({ type, items: entries.filter(e => e.compositeTypeId === type.id) }))
     .filter(g => g.items.length > 0);

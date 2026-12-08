@@ -72,6 +72,7 @@ export default defineConfig({
       onec04: resolve(root, 'onec04.html'),
       nomenclatureGroups: resolve(root, 'nomenclature-groups.html'),
       classificationTrees: resolve(root, 'classification-trees.html'),
+      systemManagedInstances: resolve(root, 'system-managed-instances.html'),
       duplicatePayment: resolve(root, 'duplicate-payment.html'),
       paymentRequisites: resolve(root, 'payment-requisites.html'),
       invoiceAllocationSummary: resolve(root, 'invoice-allocation-summary.html'),

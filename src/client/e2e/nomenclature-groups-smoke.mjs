@@ -2,6 +2,7 @@
 // Ответы API синтетические: роли, ошибки и гонка воспроизводятся без записи на стенд.
 import assert from 'node:assert/strict';
 import { BASE, createChecks, focusLandsOn, launchBrowser, placedBox } from './harness.mjs';
+import { catalogRefreshChecks } from './nomenclature-catalog-refresh.mjs';
 
 const catalog = '/common-data';
 const groupsUrl = '/api/nomenclature/groups';
@@ -15,7 +16,7 @@ const north = 'Электромонтаж';
 const south = 'Слаботочные системы';
 const northPath = north + ' / Крепёж';
 const southPath = south + ' / Крепёж';
-const permissions = ['core.catalog.read', 'core.nomenclature.edit', 'core.catalog.edit', 'core.types.read'];
+const permissions = ['core.catalog.read', 'core.nomenclature.edit', 'core.catalog.edit', 'core.types.read', 'core.worktypes.edit'];
 const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'smoke', email: 'smoke@test.local', displayName: 'Проверка' }))
   .toString('base64url') + '.fixture';
 
@@ -60,6 +61,11 @@ async function fixture(browser, { width = 1440, readOnly = false, empty = false,
       ['outside', makeAssignment('outside', ['fast', 'low'], 'outside-family')],
     ]),
   };
+  const editor = readOnly ? null : 'default';
+  const catalogType = (id, name) => ({
+    id, code: id, name, kind: 'Composite', managed: false,
+    editEditor: editor, deleteEditor: editor, archiveEditor: editor, unarchiveEditor: editor,
+  });
   await page.addInitScript(value => localStorage.setItem('access_token', value), token);
   await page.route(url => url.origin === new URL(BASE).origin && url.pathname.startsWith('/api/'), async route => {
     const request = route.request();
@@ -108,6 +114,18 @@ async function fixture(browser, { width = 1440, readOnly = false, empty = false,
       case '/api/document-types': return readOnly
         ? respond({ error: 'Доступ к схемам закрыт.' }, 403)
         : respond([makeType('type', 'Материалы'), makeType('other', 'Дополнительные позиции')]);
+      case '/api/common-data/system-catalog': return respond({
+        entries: state.cards,
+        types: [
+          catalogType('type', 'Материалы'),
+          catalogType('other', 'Дополнительные позиции'),
+        ],
+        createTypeIds: readOnly ? [] : ['type', 'other'],
+        workTypeTypeIds: [], workTypeRootId: null,
+        groups: [],
+        trees: [],
+        ...state.catalogProjection,
+      });
       case '/api/common-data':
       case '/api/common-data/for-scope': return respond(state.cards);
       case groupsUrl + '/context': return respond(missingRole
@@ -138,7 +156,8 @@ async function fixture(browser, { width = 1440, readOnly = false, empty = false,
 
 const button = (where, name) => where.getByRole('button', { name, exact: true });
 const words = (where, name) => where.getByText(name, { exact: true });
-const row = (page, name) => button(page, 'Редактировать «' + name + '»');
+const row = (page, name) => button(page, 'Редактировать «' + name + '»')
+  .or(button(page, 'Просмотреть «' + name + '»'));
 const dialog = (page, name) => page.getByRole('dialog', { name, exact: true });
 const branchButton = (page, branch) => button(page, 'Ветка: ' + branch);
 const assignmentSection = page => page.getByRole('region', { name: 'Группы BHS.CRG' });
@@ -272,9 +291,9 @@ async function checkFilterAndRename(browser) {
     await visible(row(page, cardName));
     await visible(row(page, freshName));
     await choose(page, all, north);
+    await hidden(row(page, freshName));
     await visible(row(page, cardName));
     assert.equal(await row(page, cardName).count(), 1);
-    await hidden(row(page, freshName));
     assert.deepEqual(state.writes, []);
 
     await button(page, 'Управление группами').click();
@@ -321,6 +340,14 @@ async function checkBranchError(browser) {
   } finally { await context.close(); }
 }
 
+async function checkCatalogRefreshError(browser, scenario) {
+  const { context, page, state } = await fixture(browser);
+  try {
+    await directory(page);
+    await scenario(page, state, { cardName, parentName: north });
+  } finally { await context.close(); }
+}
+
 async function checkReader(browser) {
   const { context, page, state } = await fixture(browser, { readOnly: true, width: 390 });
   try {
@@ -332,7 +359,8 @@ async function checkReader(browser) {
     await visible(words(section, northPath));
     await visible(words(section, southPath));
     assert.equal(await button(section, 'Изменить группы').count(), 0);
-    assert.ok(state.reads.includes('/api/document-types'));
+    assert.ok(state.reads.includes('/api/common-data/system-catalog'));
+    assert.ok(!state.reads.includes('/api/document-types'));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Горизонтальная прокрутка');
     assert.deepEqual(state.writes, []);
   } finally { await context.close(); }
@@ -344,7 +372,8 @@ async function checkAssignmentAndConflict(browser) {
     await directory(page);
     await choose(page, all, north);
     await visible(row(page, cardName));
-    await choose(page, north, south);
+    await Promise.all([page.waitForResponse(response => response.url().includes('/memberships?groupId=south')),
+      choose(page, north, south)]);
     await row(page, cardName).press('Enter');
     const form = dialog(page, 'Редактировать запись');
     const section = assignmentSection(page);
@@ -485,6 +514,7 @@ try {
     ['Недоступная роль и возврат фокуса', checkUnavailable],
     ['Загрузка и отказ чтения дерева', checkLoadingAndErrors],
     ['Загрузка и повторное чтение состава ветки после отказа', checkBranchError],
+    ...catalogRefreshChecks.map(([label, scenario]) => [label, activeBrowser => checkCatalogRefreshError(activeBrowser, scenario)]),
     ['Поиск и фильтрация, переименование активной ветки', checkFilterAndRename],
     ['Просмотр без схем типов и без права записи', checkReader],
     ['Два назначения, отмена, конфликт версии и независимое снятие', checkAssignmentAndConflict],

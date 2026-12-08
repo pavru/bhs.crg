@@ -27,7 +27,18 @@ public sealed class ModuleRegistry : IEnabledModules
         // Разделы ядра проверяются здесь, при сборке реестра: опечатка в коде раздела тихо убрала бы
         // его из рабочего пространства (issue #1001). Объявления у выключенных — тоже: включат модуль
         // обратно, и негодное объявление всплыло бы у заказчика, а не при сборке поставки.
-        foreach (var module in enabled.Concat(disabled)) CoreSections.Validate(module);
+        foreach (var module in enabled.Concat(disabled))
+        {
+            CoreSections.Validate(module);
+            foreach (var type in module.RecordTypes)
+            {
+                if (type.CatalogEditor is not { } editor) continue;
+                if (!editor.Key.StartsWith(module.Code + "/", StringComparison.Ordinal)
+                    || editor.Key.Length <= module.Code.Length + 1
+                    || !module.Permissions.Any(permission => permission.Code == editor.Permission))
+                    throw new InvalidOperationException($"Некорректный редактор каталога модуля «{module.Code}» у типа «{type.Code}».");
+            }
+        }
     }
 
     /// <summary>Включённые модули в том порядке, в каком их перечислил оператор.</summary>

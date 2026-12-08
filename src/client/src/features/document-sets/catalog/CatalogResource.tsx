@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Icon } from '@/shared/ui/Icon';
-import { Add, Apartment, Check, Close, ContentCopy, Database, Description, Edit, KeyboardArrowDown, KeyboardArrowUp, Layers } from '@/shared/ui/icons';
+import { Apartment, Close, Database, Description, KeyboardArrowDown, KeyboardArrowUp, Layers } from '@/shared/ui/icons';
 import { toggleInSet } from '@/shared/utils/toggleInSet';
 import { Modal } from '@/shared/ui/Modal';
 import { Button, IconButton } from '@/shared/ui/Button';
@@ -15,8 +15,7 @@ import { WorkPlanItemPurgeDialog } from './WorkPlanItemPurgeDialog';
 import { PickRow } from './PickRow';
 import { usePurgeBatchControls } from './usePurgeBatchControls';
 import {
-  useListCommonData, useDeleteCommonDataEntry, useCommonDataForScope, archiveOffered,
-  ownDoorCode, recordWritePermission, WORK_TYPE_CODE,
+  useListCommonData, useCommonDataForScope, archiveOffered, recordWritePermission, WORK_TYPE_CODE,
 } from '@/shared/api/commonData';
 import { useCan } from '@/shared/api/access';
 import { CLASSIFICATION_GROUP_TYPE_ID } from '@/shared/api/classificationTrees';
@@ -28,9 +27,9 @@ import { CatalogEntryForm } from './index';
 import { ObjectRow } from './ObjectsByTypeList';
 import { ArchivedRows } from '@/shared/ui/ArchivedRows';
 import { EditEntryForm } from './EditEntryForm';
-import { useRecordArchive } from './useRecordArchive';
+import { useCatalogRecordActions } from './useCatalogRecordActions';
 import { groupObjectsByType, entryMatchesQuery } from './objectsByType';
-import { Tooltip } from '@/shared/ui/Tooltip';
+import { ProfileDetail } from './ProfileDetail';
 import { ListItem } from '@/shared/ui/ListItem';
 import { CountText } from '@/shared/ui/CountText';
 import type { IconDef } from '@/shared/ui/icons/types';
@@ -44,10 +43,16 @@ import { WorkTypeMemberships } from './WorkTypeGroupForms';
 import { WorkTypeGroupTable } from './WorkTypeGroupTable';
 import { NOMENCLATURE_DIRECTORY, useNomenclatureBranch, useNomenclatureContext } from '@/shared/api/nomenclatureGroups';
 import { NomenclatureGroupSheet } from '../../common-data/NomenclatureGroupSheet';
+import { CatalogClassificationGroupEditor } from '../../common-data/CatalogClassificationGroupEditor';
+import type { CatalogType, SystemCatalog } from '@/shared/api/systemCatalog';
+import { CatalogGroupCard, CatalogGroupRows, CatalogGroupTreeFilter, GroupCatalogAdd } from './CatalogGroupView';
+import { CatalogRecordReadView } from './CatalogRecordReadView';
+import { catalogEditor } from './catalogInstanceEditors';
 
 export { EditEntryForm } from './EditEntryForm';
 
 const NO_TYPE = '__no_type__';
+const WORK_TYPE_DIRECTORY = '__work-type__';
 const PROFILE = '__profile__';
 /** Тэг профиль-типа и ключ в шаблоне (data.уровень.<key>) по уровню (issue #258). System — нет профиля. */
 const PROFILE_TAG: Partial<Record<CatalogScope, string>> = {
@@ -68,8 +73,9 @@ const isLive = (e: CommonDataEntry) => !e.archived;
  * компонента, один на всех 4 уровнях), справа — поиск + записи (все группами / выбранный тип плоско).
  * Выбранный тип — в URL (`?type=id`, deep-link). Область выражается положением, заголовок даёт вызывающий.
  */
-export function CatalogResource({ scope, scopeId, allDocTypes }: {
-  scope: CatalogScope; scopeId: string | null; allDocTypes: DocumentType[];
+export function CatalogResource({ scope, scopeId, allDocTypes, system, projectionUnavailable = false }: {
+  scope: CatalogScope; scopeId: string | null; allDocTypes: DocumentType[]; system?: SystemCatalog;
+  projectionUnavailable?: boolean;
 }) {
   const [addOpen, setAddOpen] = useState(false);
   const [editEntry, setEditEntry] = useState<CommonDataEntry | null>(null);
@@ -79,11 +85,28 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   const [deleteTarget, setDeleteTarget] = useState<CommonDataEntry | null>(null);
   const [purging, setPurging] = useState<{ target: CommonDataEntry; offer: PurgeOffer } | null>(null);
   const [purgingPlanItems, setPurgingPlanItems] = useState<{ target: CommonDataEntry; offer: WorkPlanItemPurgeOffer } | null>(null);
+  if (projectionUnavailable) {
+    if (deleteTarget) setDeleteTarget(null);
+    if (purging) setPurging(null);
+    if (purgingPlanItems) setPurgingPlanItems(null);
+  }
 
   // Выбранный тип — в URL (?type=id), deep-link/back-forward. Пустой = «Все записи».
   const [searchParams, setSearchParams] = useSearchParams();
   const filterTypeId = searchParams.get('type') ?? '';
-  const [nomenclatureBranch, setNomenclatureBranch] = useState('');
+  const groupDirectory = !!system && filterTypeId === CLASSIFICATION_GROUP_TYPE_ID;
+  const [groupEditorEntry, setGroupEditorEntry] = useState<CommonDataEntry | null>();
+  const groupTree = groupDirectory ? searchParams.get('tree') ?? '' : '';
+  const groupsById = new Map(system?.groups.map(group => [group.id, group]));
+  const typesById = new Map(system?.types.map(type => [type.id, type]));
+  const treeChoices = system?.trees.filter(tree => catalogEditor(tree.createEditor) === 'group') ?? [];
+  const setParameter = (name: string, value: string) => setSearchParams(prev => {
+    const next = new URLSearchParams(prev);
+    if (value) next.set(name, value); else next.delete(name);
+    return next;
+  }, { replace: true });
+  const nomenclatureBranch = searchParams.get('branch') ?? '';
+  const setNomenclatureBranch = (id: string) => setParameter('branch', id);
   const nomenclature = useNomenclatureContext(scope === 'System');
   const nomenclatureTypes = new Map(nomenclature.data?.types.map(type => [type.id, type.name]));
   const isNomenclature = scope === 'System'
@@ -95,6 +118,10 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   const setFilterTypeId = (id: string) => setSearchParams(prev => {
     const next = new URLSearchParams(prev);
     if (id) next.set('type', id); else next.delete('type');
+    next.delete('branch');
+    next.delete('tree');
+    next.delete('treePanel');
+    next.delete(CATALOG_RECORD.param);
     return next;
   }, { replace: true });
 
@@ -112,29 +139,31 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   }
 
   // Страница справочника — показ: архивные записи на месте (issue #1185).
-  const { data: records = [], isLoading } = useListCommonData({ purpose: 'display', scope, scopeId: scopeId ?? undefined });
-  const entries = records.filter(entry => entry.compositeTypeId !== CLASSIFICATION_GROUP_TYPE_ID);
+  const { data: records = [], isLoading } = useListCommonData({
+    purpose: 'display', scope, scopeId: scopeId ?? undefined, enabled: !system,
+  });
+  const entries = system?.entries ?? records.filter(entry => entry.compositeTypeId !== CLASSIFICATION_GROUP_TYPE_ID);
   // Пул для резолва прокси-цели: вся scope-цепочка (текущий уровень + предки) — кросс-scope прокси (#89).
   // Показ: цель уже стоящей ссылки обязана найтись и тогда, когда она в архиве.
   const { data: scopeChain = [] } = useCommonDataForScope({ scope, scopeId, purpose: 'display' });
-  const deleteMutation = useDeleteCommonDataEntry();
   const linked = linkedId ? entries.find(e => e.id === linkedId) ?? null : null;
-  const shownEntry = editEntry ?? linked;
+  const groupLinked = linked?.compositeTypeId === CLASSIFICATION_GROUP_TYPE_ID ? linked : null;
+  const shownEntry = editEntry ?? (groupLinked ? null : linked);
+  const inspectGroup = (entry: CommonDataEntry) => setParameter(CATALOG_RECORD.param, entry.id);
 
   const compositeTypes = allDocTypes.filter(dt => dt.kind === 'Composite' && dt.id !== CLASSIFICATION_GROUP_TYPE_ID);
   const documentTypes = allDocTypes.filter(dt => dt.kind === 'Document' && !dt.isAbstract);
-  const allSelectableTypes = [...compositeTypes, ...documentTypes];
-  const isDocType = (id: string) => documentTypes.some(dt => dt.id === id);
-  // Архив (issue #1185): действие — тем, кто ведёт записи этого типа, и только записям ядра. Право — по
-  // типу записи: виды работ ведут правом на классификатор, а не правкой общих данных (WORK-59).
+  const visibleTypes: CatalogType[] = system?.types ?? [...compositeTypes, ...documentTypes];
+  const isDocType = (id: string) => visibleTypes.some(dt => dt.id === id && dt.kind === 'Document');
   const can = useCan();
-  const mayAdd = !isNomenclature || can.permission('core.catalog.edit');
-  const doorOf = (e: CommonDataEntry) => ownDoorCode(e.compositeTypeId, allDocTypes);
-  const canEdit = (e: CommonDataEntry) => can.permission(recordWritePermission(doorOf(e)));
-  // Типы — ВСЕ, а не только выбираемые: у записи абстрактного или чужого типа владелец тот же вопрос.
-  const archive = useRecordArchive(allDocTypes);
-  const archiveAction = (e: CommonDataEntry) =>
-    canEdit(e) && archive.allowed(e) ? (target: CommonDataEntry) => void archive.act(target, !target.archived) : undefined;
+  const mayAdd = system ? can.permission('core.types.read') && system.createTypeIds.length > 0
+    : !isNomenclature || can.permission('core.catalog.edit');
+  const canCreateGroup = !!system && (!filterTypeId || groupDirectory)
+    && treeChoices.some(tree => !groupTree || groupTree === tree.code);
+  const addControl = <GroupCatalogAdd ordinary={mayAdd && !groupDirectory} group={canCreateGroup}
+    onAdd={() => setAddOpen(true)} onAddGroup={() => setGroupEditorEntry(null)} />;
+  const { doorOf, canEdit, canDelete, canArchive, archive, archiveAction, deletePending, removeEntry } =
+    useCatalogRecordActions(allDocTypes, system ? typesById : undefined);
 
   // Профиль уровня (issue #258): составной тип, помеченный тэгом profile-* для этого scope, — его
   // единственный объект здесь несёт «данные уровня», амбиентно попадающие в шаблон (data.уровень.<key>).
@@ -150,39 +179,46 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   const normalEntries = profileObject ? entries.filter(e => e.id !== profileObject.id) : entries;
 
   // Рейл типов: счётчики по всем записям уровня (независимо от текстового поиска и выбранного типа).
-  const rail = groupObjectsByType(normalEntries, allSelectableTypes);
+  const rail = groupObjectsByType(normalEntries, visibleTypes);
   const tq = typeSearch.trim().toLowerCase();
   const railGroups = tq ? rail.groups.filter(g => g.type.name.toLowerCase().includes(tq)) : rail.groups;
 
   const selectedType = filterTypeId && filterTypeId !== NO_TYPE
-    ? allSelectableTypes.find(t => t.id === filterTypeId) : undefined;
-  const workTypeRoot = compositeTypes.find(t => t.code === WORK_TYPE_CODE);
-  const liveWorkTypeCount = workTypeRoot ? normalEntries.filter(e => isLive(e) && doorOf(e) === WORK_TYPE_CODE).length : 0;
+    ? visibleTypes.find(t => t.id === filterTypeId) : undefined;
+  const workTypeRoot = visibleTypes.find(t => t.code === WORK_TYPE_CODE) ?? compositeTypes.find(t => t.code === WORK_TYPE_CODE);
+  const workTypeRootId = system?.workTypeRootId ?? workTypeRoot?.id;
+  const workTypeIds = new Set(system?.workTypeTypeIds);
+  const inWorkTypeFamily = (e: { compositeTypeId: string }) =>
+    system ? workTypeIds.has(e.compositeTypeId) : doorOf(e) === WORK_TYPE_CODE;
+  const liveWorkTypeCount = normalEntries.filter(e => isLive(e) && inWorkTypeFamily(e)).length;
   const showEmptyWorkTypes = workTypeRoot && !rail.groups.some(g => g.type.id === workTypeRoot.id)
     && (scope === 'System' || liveWorkTypeCount > 0) && workTypeRoot.name.toLowerCase().includes(tq);
-  const workTypeDirectory = !!workTypeRoot && ownDoorCode(selectedType?.id, allDocTypes) === WORK_TYPE_CODE;
-  const branch = workTypeDirectory ? workBranch : '';
+  const wholeWorkTypeFamily = filterTypeId === WORK_TYPE_DIRECTORY || filterTypeId === workTypeRootId;
+  const workTypeDirectory = wholeWorkTypeFamily || (!!selectedType && inWorkTypeFamily({ compositeTypeId: selectedType.id }));
+  const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
   const branchRows = useWorkTypeBranch(branch);
-  const batch = usePurgeBatchControls({ scope, scopeId, type: selectedType });
+  const batch = usePurgeBatchControls({ scope, scopeId, type: groupDirectory ? undefined : selectedType, enabled: !projectionUnavailable });
 
   // Записи справа: фильтр по тексту + выбранному типу.
   const matchType = (e: CommonDataEntry) =>
     !filterTypeId ? true
       : filterTypeId === NOMENCLATURE_DIRECTORY ? nomenclatureTypes.has(e.compositeTypeId)
-      : filterTypeId === NO_TYPE ? !allSelectableTypes.some(t => t.id === e.compositeTypeId)
-        : workTypeRoot?.id === filterTypeId && !batch.picked ? doorOf(e) === WORK_TYPE_CODE : e.compositeTypeId === filterTypeId;
+      : filterTypeId === NO_TYPE ? !system && !visibleTypes.some(t => t.id === e.compositeTypeId)
+        : wholeWorkTypeFamily && !batch.picked ? inWorkTypeFamily(e) : e.compositeTypeId === filterTypeId;
   // Текстовый матч комплексный (issue #249): имя записи + имя типа + значения скалярных полей — см.
   // entryMatchesQuery. Раньше искали только по displayName (искали «орга» → тип «Организация» не находился).
   const matchText = (e: CommonDataEntry) =>
-    entryMatchesQuery(e, allSelectableTypes.find(t => t.id === e.compositeTypeId)?.name ?? nomenclatureTypes.get(e.compositeTypeId), search);
+    entryMatchesQuery(e, visibleTypes.find(t => t.id === e.compositeTypeId)?.name ?? nomenclatureTypes.get(e.compositeTypeId), search)
+      || (groupsById.get(e.id)?.path.join(' / ').toLowerCase().includes(search.trim().toLowerCase()) ?? false);
   const filtered = normalEntries.filter(e => matchText(e) && matchType(e) && (!branch || branchRows.data?.has(e.id))
-    && (!isNomenclature || !nomenclatureBranch || nomenclatureRows.data?.has(e.id)))
+    && (!isNomenclature || !nomenclatureBranch || nomenclatureRows.data?.has(e.id))
+    && (!groupTree || groupsById.get(e.id)?.tree === groupTree))
     .sort((a, b) => {
-      const typeCmp = (allSelectableTypes.find(t => t.id === a.compositeTypeId)?.name ?? '').localeCompare(
-        allSelectableTypes.find(t => t.id === b.compositeTypeId)?.name ?? '');
+      const typeCmp = (visibleTypes.find(t => t.id === a.compositeTypeId)?.name ?? '').localeCompare(
+        visibleTypes.find(t => t.id === b.compositeTypeId)?.name ?? '');
       return typeCmp !== 0 ? typeCmp : a.displayName.localeCompare(b.displayName);
     });
-  const { groups, noType } = groupObjectsByType(filtered, allSelectableTypes);
+  const { groups, noType } = groupObjectsByType(filtered, visibleTypes);
 
   const inspected = workTypeDirectory && !batch.picked
     ? filtered.find(entry => entry.id === inspectedId) ?? filtered.find(isLive) : undefined;
@@ -190,13 +226,15 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   // При поиске группы раскрыты все (ревью PR #1226): совпадение в свёрнутой группе — тем более
   // архивное, которого нет и в её счётчике, — читалось бы как «такой записи нет».
   const searching = !!search.trim();
+  const groupRows = (items: CommonDataEntry[]) => <CatalogGroupRows entries={items} groups={groupsById}
+    selectedId={groupLinked?.id} onSelect={inspectGroup} searching={searching} table={groupDirectory} />;
   const row = (entry: CommonDataEntry, siblings: CommonDataEntry[], border: boolean) => batch.picked ? (
     <PickRow key={entry.id} entry={entry} checked={batch.picked.has(entry.id)}
       onToggle={() => batch.toggle(entry.id)} className={border ? 'border-t border-surface-container' : ''} />
   ) : (
     <ObjectRow key={entry.id} entry={entry} siblings={siblings} resolvePool={scopeChain}
-      onEdit={setEditEntry}
-      onDelete={canEdit(entry) ? setDeleteTarget : undefined} deleteDisabled={deleteMutation.isPending}
+      onEdit={setEditEntry} readOnly={!!system && !canEdit(entry)}
+      onDelete={canDelete(entry) ? setDeleteTarget : undefined} deleteDisabled={deletePending}
       onArchive={archiveAction(entry)} archiveDisabled={archive.pending}
       showPreview className={border ? 'border-t border-surface-container' : ''} />
   );
@@ -222,7 +260,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
     const secondary = purgeExit(e, target);
     if (target.archived)
       return { note: 'Запись уже в архиве: в списках выбора её нет. Больше ничего делать не нужно.', secondary };
-    if (!canEdit(target) || !archiveOffered(e)) return secondary ? { note: null, secondary } : null;
+    if (!canArchive(target) || !archiveOffered(e)) return secondary ? { note: null, secondary } : null;
     return {
       note: 'Запись можно отправить в архив: из списков выбора она пропадёт, а в уже сохранённых документах и счетах останется.',
       action: {
@@ -258,9 +296,11 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
   };
 
   return (
-    <div className={scope === 'System' ? 'flex flex-col items-stretch gap-5 md:flex-row md:items-start' : 'flex gap-5 items-start'}>
+    <div className={scope === 'System'
+      ? 'grid gap-5 @2xl/catalog:grid-cols-[auto_minmax(0,1fr)] @2xl/catalog:items-start'
+      : 'flex gap-5 items-start'}>
       {/* Рейл типов */}
-      <aside className={scope === 'System' ? 'w-full shrink-0 md:sticky md:top-0 md:w-48 md:self-start' : 'w-48 shrink-0 sticky top-0 self-start'}>
+      {!projectionUnavailable && <aside className={scope === 'System' ? 'w-full shrink-0 @2xl/catalog:sticky @2xl/catalog:top-0 @2xl/catalog:w-48 @2xl/catalog:self-start' : 'w-48 shrink-0 sticky top-0 self-start'}>
         {rail.groups.length > TYPE_SEARCH_THRESHOLD && (
           <div className="mb-1 px-1">
             {/* Плотное поле, а не search bar: рейл в 192 px, и поле 56 в нём было бы выше пунктов. */}
@@ -287,36 +327,43 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
             label={t.name} count={t.id === workTypeRoot?.id ? liveWorkTypeCount : items.filter(isLive).length} doc={isDocType(t.id)}
             active={filterTypeId === t.id} onClick={() => setFilterTypeId(t.id)} />
         ))}
-        {rail.noType.length > 0 && !tq && (
+        {!system && rail.noType.length > 0 && !tq && (
           <TypeNavItem label="Без типа" count={rail.noType.filter(isLive).length} muted
             active={filterTypeId === NO_TYPE} onClick={() => setFilterTypeId(NO_TYPE)} />
         )}
-      </aside>
+      </aside>}
 
-      {/* Записи / профиль уровня */}
-      <div className="flex-1 min-w-0">
+      {/* Панель хранит состояние редакторов групп и назначений, чьи диалоги открываются через портал. */}
+      <div hidden={projectionUnavailable} className="flex-1 min-w-0">
         {filterTypeId === PROFILE && profileType ? (
           <ProfileDetail scope={scope} type={profileType} object={profileObject} templateKey={profileKey!}
             onEdit={() => profileObject && setEditEntry(profileObject)} />
         ) : (
         <>
         <div className="flex flex-wrap items-center gap-3 mb-4">
-          <div className="flex-1 max-w-sm">
+          <div className="min-w-40 flex-1 max-w-sm">
             <SearchInput value={search} onChange={setSearch}
-              placeholder={selectedType ? `Поиск: ${selectedType.name}…` : 'Поиск по каталогу…'} />
+              placeholder={groupDirectory ? 'Поиск групп' : selectedType ? `Поиск: ${selectedType.name}…` : 'Поиск по каталогу…'} />
           </div>
           {batch.picked ? batch.bar(filtered.map(e => e.id)) : (
             <>
-              <span className="flex-1" />
-              {workTypeDirectory && <WorkTypeGroupFilter branch={branch} onPick={setWorkBranch}
+              <span className="ml-auto" />
+              {groupDirectory && !!system?.trees.length && <CatalogGroupTreeFilter trees={system.trees}
+                tree={groupTree} onChange={value => setParameter('tree', value)} />}
+              {workTypeDirectory && <WorkTypeGroupFilter branch={branch}
+                initialOpen={searchParams.has('treePanel')}
+                sheetAvailable={!projectionUnavailable}
+                onPick={system ? value => setParameter('branch', value) : setWorkBranch}
                 canEdit={scope === 'System' && can.permission(recordWritePermission(WORK_TYPE_CODE))} />}
               {isNomenclature && <NomenclatureGroupSheet branch={nomenclatureBranch} onPick={setNomenclatureBranch}
+                initialOpen={searchParams.has('treePanel')}
+                sheetAvailable={!projectionUnavailable}
                 canEdit={can.permission('core.nomenclature.edit')} />}
-              {mayAdd &&
-                <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setAddOpen(true)}>Добавить запись</Button>}
+              {addControl}
             </>
           )}
         </div>
+        {!projectionUnavailable && <>
         {isNomenclature && nomenclature.data?.status === 'role-unavailable' &&
           <p role="status" className="mb-3 text-body-medium text-on-surface-variant">Роль справочника номенклатуры не обеспечена.</p>}
 
@@ -348,8 +395,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
           <p role="status" className="text-body-medium">Читаем ветку…</p>
         ) : entries.length === 0 ? (
           <EmptyState icon={<Icon icon={Database} size={40} />} title="Каталог пуст"
-            description={mayAdd ? 'Добавьте справочные данные этого уровня.' : 'В справочнике пока нет позиций.'}
-            action={mayAdd && <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setAddOpen(true)}>Добавить запись</Button>} />
+            description={mayAdd || canCreateGroup ? 'Добавьте справочные данные этого уровня.' : 'В справочнике пока нет позиций.'}
+            action={addControl} />
         ) : filtered.length === 0 ? (
           <div className="text-center py-10 text-on-surface-variant text-body-medium">Ничего не найдено</div>
         ) : filterTypeId ? (
@@ -357,7 +404,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
           <div className="border border-outline-variant rounded-lg overflow-hidden">
             <div className="flex items-center gap-2 px-4 py-3 bg-surface border-b border-outline-variant">
               <span className="flex-1 text-body-medium font-medium text-on-surface-variant">
-                {filterTypeId === NOMENCLATURE_DIRECTORY ? 'Номенклатура' : selectedType?.name ?? 'Без типа'}
+                {filterTypeId === NOMENCLATURE_DIRECTORY ? 'Номенклатура'
+                  : selectedType?.name ?? (workTypeDirectory ? 'Вид работ' : 'Без типа')}
               </span>
               {selectedType && isDocType(selectedType.id) && (
                 <StatusText>внеш. документ</StatusText>
@@ -368,9 +416,9 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
             {workTypeDirectory && !batch.picked ? (
               <WorkTypeGroupTable entries={filtered} scope={scope} scopeId={scopeId} inspectedId={inspected?.id}
                 onInspect={entry => setInspectedId(entry.id)} forceArchiveOpen={searching} resolvePool={scopeChain}
-                onOpenProxy={setEditEntry} canEdit={canEdit} onDelete={setDeleteTarget} deleteDisabled={deleteMutation.isPending}
+                onOpenProxy={setEditEntry} canDelete={canDelete} onDelete={setDeleteTarget} deleteDisabled={deletePending}
                 archiveAction={archiveAction} archiveDisabled={archive.pending} />
-            ) : <div>{rows(filtered)}</div>}
+            ) : <div>{groupDirectory ? groupRows(filtered) : rows(filtered)}</div>}
           </div>
         ) : (
           // «Все записи» — группы-аккордеоны по типу.
@@ -389,7 +437,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
                     <span className="text-body-small text-on-surface-variant font-mono">{t.code}</span>
                     <span className="text-body-small text-on-surface-variant ml-1">{items.filter(isLive).length}</span>
                   </button>
-                  {isOpen && <div className="border-t border-outline-variant">{rows(items)}</div>}
+                  {isOpen && <div className="border-t border-outline-variant">{system && t.id === CLASSIFICATION_GROUP_TYPE_ID ? groupRows(items) : rows(items)}</div>}
                 </div>
               );
             })}
@@ -409,45 +457,64 @@ export function CatalogResource({ scope, scopeId, allDocTypes }: {
             })()}
           </div>
         )}
+        </>}
         {inspected && <Card className="mt-3 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-title-medium">{inspected.displayName}</h2>
             <Button variant="outlined" onClick={() => setEditEntry(inspected)}>Открыть запись</Button>
           </div>
           <WorkTypeMemberships key={inspected.id} id={inspected.id} name={inspected.displayName}
-            canEdit={canEdit(inspected) && !inspected.archived} />
+            canEdit={!inspected.archived && (system ? can.permission(recordWritePermission(WORK_TYPE_CODE)) : canEdit(inspected))} />
         </Card>}
         </>
         )}
       </div>
 
+      {!projectionUnavailable && groupLinked && <div className="min-w-0 @2xl/catalog:col-start-2 @4xl/catalog:col-start-3 @4xl/catalog:row-start-1 @4xl/catalog:w-72">
+        <CatalogGroupCard entry={groupLinked} group={groupsById.get(groupLinked.id)} workTypeId={workTypeRootId}
+          onEdit={() => setGroupEditorEntry(groupLinked)} onClose={unlink} />
+      </div>}
+      {/* Отказ чтения списка не закрывает открытый редактор и не сбрасывает черновик. */}
+      {groupEditorEntry !== undefined && system && (() => {
+        const node = groupEditorEntry && groupsById.get(groupEditorEntry.id);
+        const initial = node?.tree ?? (treeChoices.some(tree => tree.code === groupTree) ? groupTree : treeChoices[0]?.code);
+        if (!initial || (groupEditorEntry && catalogEditor(node?.editEditor) !== 'group')) return null;
+        const group = node && groupEditorEntry ? {
+          id: node.id, name: groupEditorEntry.displayName, parentId: node.parentId,
+          version: groupEditorEntry.version, path: node.path,
+        } : null;
+        return <CatalogClassificationGroupEditor key={group?.id ?? 'new'} group={group}
+          trees={group ? system.trees : treeChoices} initialTree={initial} onClose={() => setGroupEditorEntry(undefined)} />;
+      })()}
       <Modal open={addOpen} onOpenChange={setAddOpen} title="Новая запись" wide flushBody>
         {addOpen && (
-          <CatalogEntryForm entry={null} compositeTypes={compositeTypes} documentTypes={documentTypes}
+          <CatalogEntryForm entry={null}
+            compositeTypes={system ? compositeTypes.filter(type => system.createTypeIds.includes(type.id)) : compositeTypes}
+            documentTypes={system ? documentTypes.filter(type => system.createTypeIds.includes(type.id)) : documentTypes}
             allDocTypes={allDocTypes} scope={scope} scopeId={scopeId} onClose={() => setAddOpen(false)} />
         )}
       </Modal>
       <Modal open={!!shownEntry} onOpenChange={o => { if (!o) { setEditEntry(null); unlink(); } }}
         title={shownEntry && canEdit(shownEntry) ? 'Редактировать запись' : 'Карточка записи'} wide flushBody>
-        {shownEntry && (
+        {shownEntry && system && !canEdit(shownEntry)
+          ? <CatalogRecordReadView id={shownEntry.id} typeName={typesById.get(shownEntry.compositeTypeId)?.name}
+            allDocTypes={allDocTypes} archiveBusy={archive.pending} onUnarchive={archiveAction(shownEntry)} />
+          : shownEntry && (
           <EditEntryForm id={shownEntry.id} compositeTypes={compositeTypes} documentTypes={documentTypes}
             allDocTypes={allDocTypes} scope={scope} scopeId={scopeId} onClose={() => { setEditEntry(null); unlink(); }}
             employee={archive.isEmployee(shownEntry)} archiveBusy={archive.pending}
             onUnarchive={archiveAction(shownEntry)} />
         )}
       </Modal>
-      <ConfirmDialog open={!!deleteTarget} onOpenChange={o => { if (!o) setDeleteTarget(null); }}
+      <ConfirmDialog open={!projectionUnavailable && !!deleteTarget && canDelete(deleteTarget)} onOpenChange={o => { if (!o) setDeleteTarget(null); }}
         title={`Удалить «${deleteTarget?.displayName ?? ''}»?`} confirmLabel="Удалить"
-        onConfirm={() => {
-          if (deleteTarget)
-            return deleteMutation.mutateAsync({ id: deleteTarget.id, doorCode: doorOf(deleteTarget), version: deleteTarget.version });
-        }}
+        onConfirm={() => deleteTarget ? removeEntry(deleteTarget) : undefined}
         onRefused={e => (deleteTarget ? refusalExit(e, deleteTarget) : null)} />
-      {batch.dialog}
-      {purging && (
+      {!projectionUnavailable && batch.dialog}
+      {!projectionUnavailable && purging && (
         <PurgeRecordDialog target={purging.target} offer={purging.offer} onClose={() => setPurging(null)} />
       )}
-      {purgingPlanItems && (
+      {!projectionUnavailable && purgingPlanItems && (
         <WorkPlanItemPurgeDialog id={purgingPlanItems.target.id} name={purgingPlanItems.target.displayName}
           initial={purgingPlanItems.offer} onClose={() => setPurgingPlanItems(null)} />
       )}
@@ -471,70 +538,5 @@ function TypeNavItem({ icon, label, count, active = false, doc, muted, profile, 
       icon={icon} iconTone={profile ? 'text-primary' : doc ? 'text-warning' : undefined}
       headline={muted ? <span className="italic">{label}</span> : label}
       trailing={count != null ? <CountText onContainer={active && 'secondary'}>{count}</CountText> : undefined} />
-  );
-}
-
-/** Detail профиля уровня (issue #258): бейдж «уровень», объяснитель «данные во всех документах»,
- *  ключ доступа в шаблоне со «Скопировать», превью полей + «Редактировать» (открывает форму записи). */
-function ProfileDetail({ scope, type, object, templateKey, onEdit }: {
-  scope: CatalogScope; type: DocumentType; object?: CommonDataEntry; templateKey: string; onEdit: () => void;
-}) {
-  const [copied, setCopied] = useState(false);
-  const key = `уровень.${templateKey}`;
-  const copy = () => {
-    navigator.clipboard?.writeText(key);
-    setCopied(true); setTimeout(() => setCopied(false), 1500);
-  };
-  const preview = object ? Object.entries(object.data)
-    .filter(([k, v]) => !k.startsWith('_') && v != null && v !== '' && typeof v !== 'object')
-    .slice(0, 12) : [];
-  return (
-    <div className="max-w-2xl">
-      <div className="flex items-start gap-3 mb-4">
-        <span className="shrink-0 w-10 h-10 rounded-md bg-primary-container text-on-primary-container flex items-center justify-center">
-          <Icon icon={Apartment} size={18} />
-        </span>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <h2 className="text-title-medium text-on-surface">Данные: {SCOPE_LABELS[scope]}</h2>
-            <StatusText tone="primary">уровень</StatusText>
-          </div>
-          <p className="text-body-small text-on-surface-variant mt-0.5">Тип: {type.name} · единственная запись уровня.</p>
-        </div>
-        <Button variant="outlined" icon={<Icon icon={Edit} size={18} />} onClick={onEdit} disabled={!object}>
-          Редактировать
-        </Button>
-      </div>
-
-      <Card className="mb-3">
-        <p className="text-body-small text-on-surface-variant">
-          Эти данные доступны <span className="font-medium">во всех документах уровня</span> — в шаблоне через ключ:
-        </p>
-        <div className="flex items-center gap-2 mt-1.5">
-          <code className="text-body-small font-mono bg-surface-container text-on-surface px-2 py-1 rounded-xs">data.{key}.*</code>
-          <Tooltip content="Скопировать ключ" name>
-            <button type="button" onClick={copy}
-              className="text-on-surface-variant hover:text-primary transition-colors">
-              {copied ? <Icon icon={Check} size={18} className="text-success" /> : <Icon icon={ContentCopy} size={18} />}
-            </button>
-          </Tooltip>
-        </div>
-      </Card>
-
-      {preview.length > 0 ? (
-        <div className="rounded-md border border-outline-variant divide-y divide-surface-container">
-          {preview.map(([k, v]) => (
-            <div key={k} className="flex items-center gap-3 px-3 py-2 text-body-medium">
-              <span className="text-on-surface-variant min-w-[10rem] shrink-0">{k}</span>
-              <span className="text-on-surface truncate">{String(v)}</span>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p className="text-body-medium text-on-surface-variant px-1 py-4">
-          Профиль пуст. Нажмите «Редактировать», чтобы заполнить данные уровня.
-        </p>
-      )}
-    </div>
   );
 }

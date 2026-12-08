@@ -1,5 +1,6 @@
 import { fieldNotificationsMockup } from './mob-notifications/mockup';
 import type { LiveMockup } from './mockup-model';
+import { systemManagedInstancesMockup } from './system-managed-instances/mockup';
 
 export const duplicatePaymentMockup: LiveMockup = {
   id: 'costs-invoice-duplicate-payment-block',
@@ -142,6 +143,7 @@ const workMaterialsMockup: LiveMockup = {
 };
 
 export const liveMockups = [
+  systemManagedInstancesMockup,
   {
     id: 'core-typed-classification-groups',
     title: 'Пользовательские деревья групп',

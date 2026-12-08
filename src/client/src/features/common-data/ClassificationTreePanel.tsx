@@ -11,16 +11,24 @@ import { SearchInput } from '@/shared/ui/SearchInput';
 import { apiError } from '@/shared/utils/apiError';
 import { ClassificationGroupEditor } from './ClassificationGroupEditor';
 
-export function ClassificationTreePanel({ code, canEdit }: { code: string; canEdit: boolean }) {
+export function ClassificationTreePanel({ code, canEdit, initialBranch = '' }: {
+  code: string; canEdit: boolean; initialBranch?: string;
+}) {
   const groups = useClassificationGroups(code);
   const tree = groups.data ?? [];
   const [search, setSearch] = useState('');
-  const [selectedId, setSelectedId] = useState('');
+  const [selectedId, setSelectedId] = useState(initialBranch);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [edit, setEdit] = useState<ClassificationGroup | null>();
   const opener = useRef<HTMLElement | null>(null);
   const create = useRef<HTMLButtonElement>(null);
   const selected = tree.find(group => group.id === selectedId);
+  const initiallyExpanded = new Set<string>();
+  if (initialBranch) {
+    const parents = new Map(tree.map(group => [group.id, group.parentId]));
+    for (let parent = parents.get(initialBranch); parent && !initiallyExpanded.has(parent); parent = parents.get(parent))
+      initiallyExpanded.add(parent);
+  }
   const searching = !!search.trim();
   const byParent = new Map<string | null, ClassificationGroup[]>();
   for (const group of tree) {
@@ -45,7 +53,7 @@ export function ClassificationTreePanel({ code, canEdit }: { code: string; canEd
   function branch(group: ClassificationGroup, depth: number) {
     const children = searching ? [] : byParent.get(group.id) ?? [];
     const path = classificationGroupPath(group);
-    const open = expanded.has(group.id);
+    const open = expanded.has(group.id) !== initiallyExpanded.has(group.id);
     return <li key={group.id}>
       <ListItem depth={depth} headline={group.name} icon={open && children.length ? FolderOpen : Folder}
         supporting={depth > 0 || searching ? <span className="break-words">{path}</span> : undefined}

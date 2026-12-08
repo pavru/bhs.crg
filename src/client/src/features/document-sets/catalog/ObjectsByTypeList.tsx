@@ -40,7 +40,7 @@ export function ProxyRoleMarker({ entry, siblings, resolvePool, onOpen }: {
  *  через <paramref name="className"/> на стороне вызывающего. */
 export function ObjectRow({
   entry, siblings, resolvePool, onEdit, onDelete, deleteDisabled = false, onArchive, archiveDisabled = false,
-  dense = false, showPreview = false, docKind = false, className = '',
+  dense = false, showPreview = false, docKind = false, readOnly = false, className = '',
 }: {
   entry: CommonDataEntry;
   siblings: CommonDataEntry[];
@@ -56,6 +56,7 @@ export function ObjectRow({
    */
   onArchive?: (e: CommonDataEntry) => void;
   archiveDisabled?: boolean;
+  readOnly?: boolean;
   dense?: boolean;
   showPreview?: boolean;
   docKind?: boolean;   // тип-документ во внешнем каталоге — иконка + бейдж (в плотном виде панели)
@@ -80,7 +81,7 @@ export function ObjectRow({
           onEdit(entry);
         }
       }}
-      aria-label={`Редактировать «${entry.displayName}»`}
+      aria-label={`${readOnly ? 'Просмотреть' : 'Редактировать'} «${entry.displayName}»`}
       className={`state-layer group flex items-center cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset ${dense ? 'gap-3 px-3 py-2' : 'gap-4 px-4 py-3'} ${className}`}>
       {docKind && dense && <Icon icon={Description} size={18} className="text-warning shrink-0" />}
       {/* Архивная: имя приглушено, но не зачёркнуто — запись цела, её только нет в выборе. */}

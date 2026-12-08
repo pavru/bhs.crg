@@ -11,19 +11,25 @@ type Target = { id: string; displayName: string; compositeTypeId: string; archiv
  * Подтверждения нет: действие обратимо, а запись остаётся на той же странице — в «В архиве: N».
  * Отмена — кнопкой «Вернуть» в тосте.
  */
-export function useRecordArchive(types: DocumentType[]) {
+export function useRecordArchive(
+  types: DocumentType[],
+  resolveDoor?: (entry: Target, archived: boolean) => string | null,
+) {
   const mutation = useSetCommonDataArchive();
   const toast = useSnackbar();
 
   const typeOf = (entry: Target) => types.find(t => t.id === entry.compositeTypeId);
   // Сотрудник — вся семья справочника, с подтипами: их пишет та же дверь (ревью PR #1908).
-  const isEmployee = (entry: Target) => ownDoorCode(entry.compositeTypeId, types) === EMPLOYEE_CODE;
+  const isEmployee = (entry: Target) =>
+    resolveDoor?.(entry, true) === EMPLOYEE_CODE || ownDoorCode(entry.compositeTypeId, types) === EMPLOYEE_CODE;
 
   /**
    * Сменить состояние; отказ летит наружу — его показывает тот, кто звал (диалог удаления).
    */
   async function set(entry: Target, archived: boolean): Promise<void> {
-    const done = await mutation.mutateAsync({ id: entry.id, archived, doorCode: ownDoorCode(entry.compositeTypeId, types), version: entry.version });
+    const door = resolveDoor ? resolveDoor(entry, archived) : ownDoorCode(entry.compositeTypeId, types);
+    if (door === null) return;
+    const done = await mutation.mutateAsync({ id: entry.id, archived, doorCode: door === 'default' ? undefined : door, version: entry.version });
     // Архив сдвигает версию: «Вернуть» из тоста называет уже новую, иначе дверь откажет на своё же действие.
     const after = { ...entry, version: done.version ?? entry.version };
     if (!archived) {
@@ -37,7 +43,7 @@ export function useRecordArchive(types: DocumentType[]) {
       : 'В списках выбора её больше не будет.';
     toast.success(`Запись «${entry.displayName}» — в архиве. ${tail}`, {
       duration: SNACKBAR_UNDO_MS,
-      action: { label: 'Вернуть', onClick: () => void act(after, false) },
+      action: resolveDoor?.(after, false) === null ? undefined : { label: 'Вернуть', onClick: () => void act(after, false) },
     });
   }
 
@@ -58,6 +64,7 @@ export function useRecordArchive(types: DocumentType[]) {
      * найден — запись ядра» повторяют его нарочно, чтобы кнопка не обещала отказ.
      */
     allowed: (entry: Target) => {
+      if (resolveDoor) return resolveDoor(entry, !entry.archived) !== null;
       const t = typeOf(entry);
       return !!entry.archived || !t || t.module.toLowerCase() === 'core';
     },

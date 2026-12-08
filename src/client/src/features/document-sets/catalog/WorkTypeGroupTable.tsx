@@ -9,12 +9,12 @@ import { ObjectRowActions, ProxyRoleMarker } from './ObjectsByTypeList';
 
 export function WorkTypeGroupTable({
   entries, scope, scopeId, inspectedId, onInspect, forceArchiveOpen, resolvePool, onOpenProxy,
-  canEdit, onDelete, deleteDisabled, archiveAction, archiveDisabled,
+  canDelete, onDelete, deleteDisabled, archiveAction, archiveDisabled,
 }: {
   entries: CommonDataEntry[]; scope: CatalogScope; scopeId: string | null;
   inspectedId?: string; onInspect: (entry: CommonDataEntry) => void; forceArchiveOpen: boolean;
   resolvePool: CommonDataEntry[]; onOpenProxy: (entry: CommonDataEntry) => void;
-  canEdit: (entry: CommonDataEntry) => boolean; onDelete: (entry: CommonDataEntry) => void; deleteDisabled: boolean;
+  canDelete: (entry: CommonDataEntry) => boolean; onDelete: (entry: CommonDataEntry) => void; deleteDisabled: boolean;
   archiveAction: (entry: CommonDataEntry) => ((entry: CommonDataEntry) => void) | undefined; archiveDisabled: boolean;
 }) {
   const groups = useWorkTypeGroups();
@@ -50,10 +50,10 @@ export function WorkTypeGroupTable({
       },
     },
   ];
-  if (entries.some(canEdit)) columns.push({
+  if (entries.some(entry => canDelete(entry) || archiveAction(entry))) columns.push({
     key: 'actions', label: 'Действия', cell: entry => <div className="flex items-center gap-1">
       <ObjectRowActions entry={entry} onArchive={archiveAction(entry)} archiveDisabled={archiveDisabled}
-        onDelete={canEdit(entry) ? onDelete : undefined} deleteDisabled={deleteDisabled} />
+        onDelete={canDelete(entry) ? onDelete : undefined} deleteDisabled={deleteDisabled} />
     </div>,
   });
   const live = entries.filter(entry => !entry.archived);

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { SYSTEM_CATALOG_KEY } from './systemCatalog';
 import type { CatalogScope, CommonDataEntry } from './types';
 
 export interface WorkTypeGroup {
@@ -68,6 +69,7 @@ function useInvalidateGrouping() {
     qc.invalidateQueries({ queryKey: GROUPS, exact: true }),
     qc.invalidateQueries({ queryKey: MEMBERSHIPS }),
     qc.invalidateQueries({ queryKey: WORK_TYPE_CHOICES }),
+    qc.invalidateQueries({ queryKey: SYSTEM_CATALOG_KEY }),
     qc.invalidateQueries({ queryKey: ['common-data', 'work-type-branch'] }),
   ]);
 }

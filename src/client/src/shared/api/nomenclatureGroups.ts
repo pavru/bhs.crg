@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { SYSTEM_CATALOG_KEY } from './systemCatalog';
 import { classificationGroupPath, matchesClassificationPath, type ClassificationGroup, type ClassificationGroupWrite } from './classificationTrees';
 
 export const NOMENCLATURE_DIRECTORY = '__nomenclature__';
@@ -68,7 +69,10 @@ export function useSaveNomenclatureGroup() {
     mutationFn: ({ id, version, ...body }: ClassificationGroupWrite) => id
       ? apiClient.put(`${base}/groups/${id}`, body, { headers: { 'If-Match': version } })
       : apiClient.post(`${base}/groups`, body),
-    onSuccess: () => cache.invalidateQueries({ queryKey: key }),
+    onSuccess: () => Promise.all([
+      cache.invalidateQueries({ queryKey: key }),
+      cache.invalidateQueries({ queryKey: SYSTEM_CATALOG_KEY }),
+    ]),
   });
 }
 
@@ -77,7 +81,10 @@ export function useArchiveNomenclatureGroup() {
   return useMutation({
     mutationFn: ({ id, version }: NomenclatureGroup) =>
       apiClient.post(`${base}/groups/${id}/archive`, undefined, { headers: { 'If-Match': version } }),
-    onSuccess: () => cache.invalidateQueries({ queryKey: key }),
+    onSuccess: () => Promise.all([
+      cache.invalidateQueries({ queryKey: key }),
+      cache.invalidateQueries({ queryKey: SYSTEM_CATALOG_KEY }),
+    ]),
   });
 }
 

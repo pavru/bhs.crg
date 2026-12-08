@@ -21,6 +21,8 @@ public static class CommonDataEndpoints
         var edit = app.MapGroup("/api/common-data").RequireAuthorization(AppPolicies.Permission(CorePermissions.CatalogEdit));
         var purge = app.MapGroup("/api/common-data").RequireAuthorization(AppPolicies.Permission(CorePermissions.CatalogPurge));
 
+        g.MapGet("/system-catalog", SystemCatalogEndpoints.ListAsync);
+
         // List — optional filters: scope, scopeId, typeId
         g.MapGet("/", async (string? scope, Guid? scopeId, Guid? typeId, string? purpose, IMediator m) =>
         {
@@ -111,8 +113,10 @@ public static class CommonDataEndpoints
         });
 
         // Справочники со своей дверью (виды работ) этими адресами не пишутся (WORK-59, OwnDoorTypes).
-        edit.MapPost("/", async (CreateRequest req, IMediator m, IRepository<DocumentType> types, CancellationToken ct) =>
+        edit.MapPost("/", async (CreateRequest req, IMediator m, IRepository<DocumentType> types, ModuleRegistry modules, CancellationToken ct) =>
         {
+            if (await ModuleCatalogEditors.RefuseCommonPathAsync(null, req.CompositeTypeId, m, types, modules, ct) is { } registered)
+                return registered;
             if (await OwnDoorTypes.RefuseCommonPathAsync(null, req.CompositeTypeId, m, types, ct) is { } door)
                 return door;
             var scope = req.Scope switch
@@ -135,8 +139,10 @@ public static class CommonDataEndpoints
         // Правка называет версию записи, по которой собрана (issue #1214): заменяется запись целиком,
         // и без версии из двух открытых форм молча побеждала сохранённая последней.
         edit.MapPut("/{id:guid}", async (Guid id, UpdateRequest req, HttpRequest http, IMediator m,
-            ClaimsPrincipal user, DataAccessResolver access, IRepository<DocumentType> types, CancellationToken ct) =>
+            ClaimsPrincipal user, DataAccessResolver access, IRepository<DocumentType> types, ModuleRegistry modules, CancellationToken ct) =>
         {
+            if (await ModuleCatalogEditors.RefuseCommonPathAsync(id, null, m, types, modules, ct) is { } registered)
+                return registered;
             if (await OwnDoorTypes.RefuseCommonPathAsync(id, null, m, types, ct) is { } door) return door;
             if (RecordIfMatch.Refuse(http, out var seen) is { } refused) return refused;
             return Results.Ok(CommonDataEntryDto.From(await m.Send(new UpdateCommonDataEntryCommand(
@@ -146,8 +152,10 @@ public static class CommonDataEndpoints
 
         edit.MapDelete("/{id:guid}", async (
             Guid id, IMediator m, ClaimsPrincipal user, IUserPermissions permissions, IRepository<DocumentType> types,
-            CancellationToken ct) =>
+            ModuleRegistry modules, CancellationToken ct) =>
         {
+            if (await ModuleCatalogEditors.RefuseCommonPathAsync(id, null, m, types, modules, ct) is { } registered)
+                return registered;
             if (await OwnDoorTypes.RefuseCommonPathAsync(id, null, m, types, ct) is { } door) return door;
             try { await m.Send(new DeleteCommonDataEntryCommand(id)); return Results.NoContent(); }
             catch (NotFoundException) { return Results.NotFound(); }
@@ -187,11 +195,13 @@ public static class CommonDataEndpoints
         // Возврат из архива вида работы общим адресом не отвергается — см. OwnDoorTypes.RefuseCommonPathAsync.
         // Вариант вида работ возвращается по правилам своей двери (ревью PR #1966): архивный вид и живой
         // тёзка того же вида дают отказ, иначе общий адрес ставил бы два живых «в лотке» у одного вида.
-        edit.MapPost("/{id:guid}/archive", async (Guid id, IMediator m, IRepository<DocumentType> types, CancellationToken ct) =>
-            await OwnDoorTypes.RefuseCommonPathAsync(id, null, m, types, ct) ?? await SetArchiveAsync(id, true, m));
+        edit.MapPost("/{id:guid}/archive", async (Guid id, IMediator m, IRepository<DocumentType> types, ModuleRegistry modules, CancellationToken ct) =>
+            await ModuleCatalogEditors.RefuseCommonPathAsync(id, null, m, types, modules, ct)
+            ?? await OwnDoorTypes.RefuseCommonPathAsync(id, null, m, types, ct) ?? await SetArchiveAsync(id, true, m));
         edit.MapPost("/{id:guid}/unarchive", async (Guid id, IMediator m, IRepository<DocumentType> types,
-            IServiceScopeFactory scopes, AppDbContext db, CancellationToken ct) =>
-            await WorkVariantEndpoints.ReturnByCommonPathAsync(id, m, types, scopes, db, ct) ?? await SetArchiveAsync(id, false, m));
+            IServiceScopeFactory scopes, AppDbContext db, ModuleRegistry modules, CancellationToken ct) =>
+            await ModuleCatalogEditors.RefuseCommonPathAsync(id, null, m, types, modules, ct)
+            ?? await WorkVariantEndpoints.ReturnByCommonPathAsync(id, m, types, scopes, db, ct) ?? await SetArchiveAsync(id, false, m));
     }
 
     private static async Task<IResult> SetArchiveAsync(Guid id, bool archived, IMediator m)
