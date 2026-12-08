@@ -99,18 +99,19 @@ def classify_event(event, base, head):
     if base == first_parent(head):
         return mode, version
 
-    # Пакетный push может вернуть прежнюю версию дерева после промежуточного изменения.
-    # Для пропуска по планированию доказываем, что каждый переход тоже менял лишь планирование.
-    if mode == "planning":
-        commit = head
-        while commit != base:
-            parent = first_parent(commit)
-            if parent is None or not planning_only(parent, commit):
-                break
-            commit = parent
-        if commit == base:
-            return mode, version
-    return "full", version
+    # Итоговый diff может скрыть промежуточный откат версии или изменение кода.
+    commits = git("rev-list", "--first-parent", "--reverse", f"{base}..{head}").decode("ascii").split()
+    if not commits:
+        return "full", version
+
+    parent = first_parent(commits[0])
+    only_planning = mode == "planning" and parent == base
+    for commit in commits:
+        if parent is not None:
+            transition, _ = classify_diff(parent, commit)
+            only_planning = only_planning and transition == "planning"
+        parent = commit
+    return ("planning" if only_planning else "full"), version
 
 
 def main():

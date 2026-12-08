@@ -138,6 +138,7 @@ class ClassificationTests(GitFixture):
         overflow = self.bump("3.4.1000")
         with self.assertRaisesRegex(ValueError, "должна расти"):
             classify_event("pull_request", overflow, self.bump("3.4.999"))
+        git("checkout", "--quiet", "--detach", overflow)
         repaired = self.bump("3.5.0")
         self.assertEqual(classify_event("push", overflow, repaired), ("full", "3.5.0"))
 
@@ -153,6 +154,40 @@ class ClassificationTests(GitFixture):
     def test_whole_push_keeps_full_ci_for_code_and_version(self):
         self.commit(writes={"src/code": b"changed"})
         self.assertEqual(classify_event("push", self.base, self.bump()), ("full", "3.4.2"))
+
+    def test_whole_push_rejects_last_version_downgrade(self):
+        self.bump("3.4.3")
+        head = self.bump("3.4.2")
+        api = Actions()
+        with self.assertRaisesRegex(ValueError, "3.4.3 → 3.4.2"):
+            classify_event("push", self.base, head)
+        with self.assertRaisesRegex(ValueError, "3.4.3 → 3.4.2"):
+            verify_release_ci(api, head)
+        self.assertEqual(api.requests, [])
+
+    def test_whole_push_checks_earlier_version_transitions(self):
+        self.commit(writes={"src/code": b"changed"})
+        self.bump("3.4.3")
+        self.bump("3.4.2")
+        head = self.bump("3.4.4")
+        with self.assertRaisesRegex(ValueError, "3.4.3 → 3.4.2"):
+            classify_event("push", self.base, head)
+
+    def test_whole_push_rejects_intermediate_android_overflow(self):
+        self.bump("3.4.1000")
+        head = self.bump("3.5.0")
+        with self.assertRaisesRegex(ValueError, "3.4.1000"):
+            classify_event("push", self.base, head)
+
+    def test_whole_push_with_valid_bumps_stays_full_and_can_release(self):
+        self.bump("3.4.2")
+        head = self.bump("3.4.3")
+        self.assertEqual(classify_event("push", self.base, head), ("full", "3.4.3"))
+        api = Actions()
+        api.add_run(self.base, FULL_JOBS)
+        api.add_run(head, FULL_JOBS | VERSION_JOBS)
+        verify_release_ci(api, head)
+        self.assertEqual(api.queried_shas(), {self.base, head})
 
     def test_whole_push_keeps_full_ci_even_if_earlier_code_was_reverted(self):
         self.commit(writes={"src/code": b"changed"})
