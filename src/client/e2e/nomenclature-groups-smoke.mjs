@@ -2,7 +2,7 @@
 // Ответы API синтетические: роли, ошибки и гонка воспроизводятся без записи на стенд.
 import assert from 'node:assert/strict';
 import { BASE, createChecks, focusLandsOn, launchBrowser, placedBox } from './harness.mjs';
-import { assertCatalogDraftSurvives, assertCatalogRefreshFailure } from './nomenclature-catalog-refresh.mjs';
+import { catalogRefreshChecks } from './nomenclature-catalog-refresh.mjs';
 
 const catalog = '/common-data';
 const groupsUrl = '/api/nomenclature/groups';
@@ -16,7 +16,7 @@ const north = 'Электромонтаж';
 const south = 'Слаботочные системы';
 const northPath = north + ' / Крепёж';
 const southPath = south + ' / Крепёж';
-const permissions = ['core.catalog.read', 'core.nomenclature.edit', 'core.catalog.edit', 'core.types.read'];
+const permissions = ['core.catalog.read', 'core.nomenclature.edit', 'core.catalog.edit', 'core.types.read', 'core.worktypes.edit'];
 const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'smoke', email: 'smoke@test.local', displayName: 'Проверка' }))
   .toString('base64url') + '.fixture';
 
@@ -340,7 +340,7 @@ async function checkBranchError(browser) {
   } finally { await context.close(); }
 }
 
-async function checkCatalogRefreshError(browser, scenario = assertCatalogRefreshFailure) {
+async function checkCatalogRefreshError(browser, scenario) {
   const { context, page, state } = await fixture(browser);
   try {
     await directory(page);
@@ -514,8 +514,7 @@ try {
     ['Недоступная роль и возврат фокуса', checkUnavailable],
     ['Загрузка и отказ чтения дерева', checkLoadingAndErrors],
     ['Загрузка и повторное чтение состава ветки после отказа', checkBranchError],
-    ['Отказ повторного чтения скрывает устаревшие строки и действия', checkCatalogRefreshError],
-    ['Отказ фонового чтения сохраняет черновик группы', activeBrowser => checkCatalogRefreshError(activeBrowser, assertCatalogDraftSurvives)],
+    ...catalogRefreshChecks.map(([label, scenario]) => [label, activeBrowser => checkCatalogRefreshError(activeBrowser, scenario)]),
     ['Поиск и фильтрация, переименование активной ветки', checkFilterAndRename],
     ['Просмотр без схем типов и без права записи', checkReader],
     ['Два назначения, отмена, конфликт версии и независимое снятие', checkAssignmentAndConflict],

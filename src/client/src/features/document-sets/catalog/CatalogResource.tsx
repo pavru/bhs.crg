@@ -299,9 +299,8 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
     <div className={scope === 'System'
       ? 'grid gap-5 @2xl/catalog:grid-cols-[auto_minmax(0,1fr)] @2xl/catalog:items-start'
       : 'flex gap-5 items-start'}>
-      {!projectionUnavailable && <>
       {/* Рейл типов */}
-      <aside className={scope === 'System' ? 'w-full shrink-0 @2xl/catalog:sticky @2xl/catalog:top-0 @2xl/catalog:w-48 @2xl/catalog:self-start' : 'w-48 shrink-0 sticky top-0 self-start'}>
+      {!projectionUnavailable && <aside className={scope === 'System' ? 'w-full shrink-0 @2xl/catalog:sticky @2xl/catalog:top-0 @2xl/catalog:w-48 @2xl/catalog:self-start' : 'w-48 shrink-0 sticky top-0 self-start'}>
         {rail.groups.length > TYPE_SEARCH_THRESHOLD && (
           <div className="mb-1 px-1">
             {/* Плотное поле, а не search bar: рейл в 192 px, и поле 56 в нём было бы выше пунктов. */}
@@ -332,10 +331,10 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
           <TypeNavItem label="Без типа" count={rail.noType.filter(isLive).length} muted
             active={filterTypeId === NO_TYPE} onClick={() => setFilterTypeId(NO_TYPE)} />
         )}
-      </aside>
+      </aside>}
 
-      {/* Записи / профиль уровня */}
-      <div className="flex-1 min-w-0">
+      {/* Панель хранит состояние редакторов групп, чьи диалоги открываются через портал. */}
+      <div hidden={projectionUnavailable} className="flex-1 min-w-0">
         {filterTypeId === PROFILE && profileType ? (
           <ProfileDetail scope={scope} type={profileType} object={profileObject} templateKey={profileKey!}
             onEdit={() => profileObject && setEditEntry(profileObject)} />
@@ -353,15 +352,18 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
                 tree={groupTree} onChange={value => setParameter('tree', value)} />}
               {workTypeDirectory && <WorkTypeGroupFilter branch={branch}
                 initialOpen={searchParams.has('treePanel')}
+                sheetAvailable={!projectionUnavailable}
                 onPick={system ? value => setParameter('branch', value) : setWorkBranch}
                 canEdit={scope === 'System' && can.permission(recordWritePermission(WORK_TYPE_CODE))} />}
               {isNomenclature && <NomenclatureGroupSheet branch={nomenclatureBranch} onPick={setNomenclatureBranch}
                 initialOpen={searchParams.has('treePanel')}
+                sheetAvailable={!projectionUnavailable}
                 canEdit={can.permission('core.nomenclature.edit')} />}
               {addControl}
             </>
           )}
         </div>
+        {!projectionUnavailable && <>
         {isNomenclature && nomenclature.data?.status === 'role-unavailable' &&
           <p role="status" className="mb-3 text-body-medium text-on-surface-variant">Роль справочника номенклатуры не обеспечена.</p>}
 
@@ -463,15 +465,15 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
           <WorkTypeMemberships key={inspected.id} id={inspected.id} name={inspected.displayName}
             canEdit={!inspected.archived && (system ? can.permission(recordWritePermission(WORK_TYPE_CODE)) : canEdit(inspected))} />
         </Card>}
+        </>}
         </>
         )}
       </div>
 
-      {groupLinked && <div className="min-w-0 @2xl/catalog:col-start-2 @4xl/catalog:col-start-3 @4xl/catalog:row-start-1 @4xl/catalog:w-72">
+      {!projectionUnavailable && groupLinked && <div className="min-w-0 @2xl/catalog:col-start-2 @4xl/catalog:col-start-3 @4xl/catalog:row-start-1 @4xl/catalog:w-72">
         <CatalogGroupCard entry={groupLinked} group={groupsById.get(groupLinked.id)} workTypeId={workTypeRootId}
           onEdit={() => setGroupEditorEntry(groupLinked)} onClose={unlink} />
       </div>}
-      </>}
       {/* Отказ чтения списка не закрывает открытый редактор и не сбрасывает черновик. */}
       {groupEditorEntry !== undefined && system && (() => {
         const node = groupEditorEntry && groupsById.get(groupEditorEntry.id);
