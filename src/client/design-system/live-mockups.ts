@@ -1,14 +1,5 @@
-import type { MockupPage } from './mockup-model';
-
-export interface LiveMockup {
-  id: string;
-  title: string;
-  kind: 'design';
-  entry: string;
-  pages: MockupPage[];
-  aliases: string[];
-  reference: string;
-}
+import { fieldNotificationsMockup } from './mob-notifications/mockup';
+import type { LiveMockup } from './mockup-model';
 
 export const duplicatePaymentMockup: LiveMockup = {
   id: 'costs-invoice-duplicate-payment-block',
@@ -177,19 +168,7 @@ export const liveMockups = [
     aliases: [],
     reference: 'openspec/changes/mob-field-version-compatibility/design.md · D5',
   },
-  {
-    id: 'mob-field-notifications',
-    title: 'Уведомления полевого клиента',
-    kind: 'design',
-    entry: 'mob-notifications.html',
-    pages: [
-      { path: 'a', title: 'А · Профиль', width: 900, height: 900 },
-      { path: 'b', title: 'Б · После привязки', width: 900, height: 900 },
-      { path: 'c', title: 'В · При событии', width: 900, height: 900 },
-    ],
-    aliases: [],
-    reference: 'openspec/changes/mob-field-notifications/design.md · D5',
-  },
+  fieldNotificationsMockup,
   {
     id: 'mob-41-daily-assignment-entry',
     title: 'Дневные задания на телефоне · MOB-41',
