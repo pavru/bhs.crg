@@ -12,5 +12,5 @@ export const systemManagedDefinitionsMockup: LiveMockup = {
     { path: 'c', title: variantNames.c, width: 1440, height: 900 },
   ],
   aliases: [],
-  reference: 'openspec/changes/core-system-managed-types-00-epic/stage-03-mockups.md',
+  reference: 'openspec/changes/archive/2026-12-09-core-system-managed-types-00-epic/stage-03-mockups.md',
 };
