@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | [`core-system-managed-types-01-field-types`](../archive/2026-12-08-core-system-managed-types-01-field-types/tasks.md) | Зонтик | `types-and-tags`: владелец, режим правки, объявление, миграция и защита простых типов и перечислений | [#2309](https://github.com/pavru/bhs.crg/pull/2309), выпущено в 3.6.0. Архив [#2310](https://github.com/pavru/bhs.crg/pull/2310) |
 | [`core-system-managed-types-02-instances`](../archive/2026-12-09-core-system-managed-types-02-instances/tasks.md) | 01 по порядку поставки | `core`: просмотр защищённых экземпляров, выбор редактора, предметная правка групп из «Общих данных» | [#2311](https://github.com/pavru/bhs.crg/pull/2311), в `master` с 3.6.1. Архив [#2312](https://github.com/pavru/bhs.crg/pull/2312) |
-| [`core-system-managed-types-03-type-ui`](../archive/2026-12-09-core-system-managed-types-03-type-ui/tasks.md) | 01 и 02 | `types-and-tags`: серверная защита определений `DocumentType` и единые действия в формах настройки типов, включая «Сопоставление полей» | [#2313](https://github.com/pavru/bhs.crg/pull/2313), в `master` с 3.6.2. Архив готовится |
+| [`core-system-managed-types-03-type-ui`](../archive/2026-12-09-core-system-managed-types-03-type-ui/tasks.md) | 01 и 02 | `types-and-tags`: серверная защита определений `DocumentType` и единые действия в формах настройки типов, включая «Сопоставление полей» | [#2313](https://github.com/pavru/bhs.crg/pull/2313), в `master` с 3.6.2. Архив [#2314](https://github.com/pavru/bhs.crg/pull/2314) |
 
 ## 1. Простые типы и перечисления [TYPE-2] [TYPE-5] [CORE-19] [AUTH-8] [AUTH-9]
 
