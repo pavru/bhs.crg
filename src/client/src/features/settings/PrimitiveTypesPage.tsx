@@ -100,10 +100,11 @@ function humanConstraintPreview(baseType: string, c: FieldConstraints): string {
 
 // ─── Constraint editor (per base type) ──────────────────────────────────────────
 
-function ConstraintEditor({ baseType, constraints, onChange }: {
+function ConstraintEditor({ baseType, constraints, onChange, readOnly = false }: {
   baseType: 'string' | 'number' | 'date';
   constraints: FieldConstraints;
   onChange: (c: FieldConstraints) => void;
+  readOnly?: boolean;
 }) {
   function set<K extends keyof FieldConstraints>(key: K, val: FieldConstraints[K]) {
     onChange({ ...constraints, [key]: val });
@@ -124,16 +125,16 @@ function ConstraintEditor({ baseType, constraints, onChange }: {
   if (baseType === 'string') {
     return (
       <div className="space-y-3">
-        <TextField label="Шаблон (regex)" className="font-mono" hint="Например: ^[\w.]+@[\w]+\.\w+$"
+        <TextField label="Шаблон (regex)" readOnly={readOnly} className="font-mono" hint="Например: ^[\w.]+@[\w]+\.\w+$"
           value={constraints.pattern ?? ''}
           onChange={e => e.target.value ? set('pattern', e.target.value) : unset('pattern')} />
-        <TextField label="Сообщение об ошибке" hint="Например: Введите корректный email"
+        <TextField label="Сообщение об ошибке" readOnly={readOnly} hint="Например: Введите корректный email"
           value={constraints.patternMessage ?? ''}
           onChange={e => e.target.value ? set('patternMessage', e.target.value) : unset('patternMessage')} />
         <div className="grid grid-cols-2 gap-3">
-          <TextField label="Мин. длина" type="number" min={0} value={constraints.minLength ?? ''}
+          <TextField label="Мин. длина" readOnly={readOnly} type="number" min={0} value={constraints.minLength ?? ''}
             onChange={e => e.target.value ? set('minLength', Number(e.target.value)) : unset('minLength')} />
-          <TextField label="Макс. длина" type="number" min={0} value={constraints.maxLength ?? ''}
+          <TextField label="Макс. длина" readOnly={readOnly} type="number" min={0} value={constraints.maxLength ?? ''}
             onChange={e => e.target.value ? set('maxLength', Number(e.target.value)) : unset('maxLength')} />
         </div>
       </div>
@@ -143,30 +144,40 @@ function ConstraintEditor({ baseType, constraints, onChange }: {
     return (
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
-          <TextField label="Минимум" type="number" value={constraints.min ?? ''}
+          <TextField label="Минимум" readOnly={readOnly} type="number" value={constraints.min ?? ''}
             onChange={e => e.target.value ? set('min', Number(e.target.value)) : unset('min')} />
-          <TextField label="Максимум" type="number" value={constraints.max ?? ''}
+          <TextField label="Максимум" readOnly={readOnly} type="number" value={constraints.max ?? ''}
             onChange={e => e.target.value ? set('max', Number(e.target.value)) : unset('max')} />
         </div>
-        <Checkbox checked={constraints.integer ?? false} label="Только целые числа"
-          onChange={v => v ? set('integer', true) : unset('integer')} />
+        <Checkbox checked={constraints.integer ?? false} label="Только целые числа" aria-readonly={readOnly || undefined}
+          onClick={readOnly ? e => e.preventDefault() : undefined}
+          onChange={v => {
+            if (readOnly) return;
+            if (v) set('integer', true);
+            else unset('integer');
+          }} />
       </div>
     );
   }
   const precision = constraints.datePrecision ?? 'day';
+  const precisionItems = DATE_PRECISIONS.map(p => ({ value: p.value, label: `${p.label} (${dateMaskText(p.value)})` }));
   return (
     <div className="space-y-3">
       <div>
-        <label className="block text-body-medium font-medium text-on-surface mb-1">Точность</label>
-        {/* Выбор значения — радиогруппа; `RadioGroup` (sharedui-md3-11) ещё не слит, переведёт он. */}
-        <SegmentedButton aria-label="Точность" value={precision}
-          items={DATE_PRECISIONS.map(p => ({ value: p.value, label: `${p.label} (${dateMaskText(p.value)})` }))}
-          onChange={v => v === 'day' ? unset('datePrecision') : set('datePrecision', v)} />
+        {readOnly ? (
+          <TextField label="Точность" value={precisionItems.find(item => item.value === precision)?.label ?? precision} readOnly />
+        ) : (
+          <>
+            <label className="block text-body-medium font-medium text-on-surface mb-1">Точность</label>
+            <SegmentedButton aria-label="Точность" value={precision} items={precisionItems}
+              onChange={v => v === 'day' ? unset('datePrecision') : set('datePrecision', v)} />
+          </>
+        )}
         <p className="text-body-small text-on-surface-variant mt-1">Управляет форматом ввода/отображения. Значение хранится как полная дата.</p>
       </div>
       {/* Границы — одним периодом (#1464): «по» не раньше «с», и поправку делает поле, а не сохранение. */}
       <DateRange label="Допустимые даты" from={constraints.minDate ?? ''} to={constraints.maxDate ?? ''}
-        onChange={setDates} precision={precision} />
+        onChange={setDates} precision={precision} readOnly={readOnly} />
     </div>
   );
 }
@@ -315,9 +326,7 @@ function PrimitiveTypeDetail({ type, allGroups, usedByNames, dirty, saving, onSa
           </Card>
 
           <Card title="Ограничения">
-            <fieldset disabled={!editable}>
-              <ConstraintEditor baseType={type.baseType} constraints={constraints} onChange={setConstraints} />
-            </fieldset>
+            <ConstraintEditor baseType={type.baseType} constraints={constraints} onChange={setConstraints} readOnly={!editable} />
             <ConstraintTester def={{ ...type, constraints }} />
           </Card>
 
@@ -444,9 +453,9 @@ export function PrimitiveTypesPage() {
   const { values, remember, searchParams } = useRememberedSelection(FIELD_TYPES_LAST_KEY, SELECTION_KEYS);
   const can = useCan();
   const canEdit = can.permission('core.types.edit');
-  const mode: Mode = values.mode === 'enum' ? 'enum' : 'primitive';
+  const addressedId = searchParams.get('type');
+  const mode: Mode = (addressedId ? searchParams.get('mode') : values.mode) === 'enum' ? 'enum' : 'primitive';
   const selectedId = values.type || null;
-  const ld = useListDetailView(searchParams.get('type'));
   const setSelection = (m: Mode, id: string | null) => remember({ mode: m, type: id ?? '' });
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
@@ -457,6 +466,8 @@ export function PrimitiveTypesPage() {
 
   const sortedPrim = [...offeredTypes(primitives, can.access)].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   const sortedEnum = [...offeredTypes(enums, can.access)].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const missingAddress = !!addressedId && !(mode === 'enum' ? sortedEnum : sortedPrim).some(t => t.id === addressedId);
+  const ld = useListDetailView(missingAddress ? null : addressedId);
   const allGroups = [...new Set([...sortedPrim, ...sortedEnum].map(t => t.group).filter((g): g is string => !!g))]
     .sort((a, b) => a.localeCompare(b, 'ru'));
 
@@ -474,8 +485,8 @@ export function PrimitiveTypesPage() {
   const [routeLeave, setRouteLeave] = useState<(() => void) | null>(null);
   useLeaveGuard(anyDirty, (proceed) => setRouteLeave(() => proceed));
 
-  const selectedPrim = mode === 'primitive' ? (sortedPrim.find(t => t.id === selectedId) ?? sortedPrim[0]) : undefined;
-  const selectedEnum = mode === 'enum' ? (sortedEnum.find(t => t.id === selectedId) ?? sortedEnum[0]) : undefined;
+  const selectedPrim = mode === 'primitive' && !missingAddress ? sortedPrim.find(t => t.id === selectedId) ?? sortedPrim[0] : undefined;
+  const selectedEnum = mode === 'enum' && !missingAddress ? sortedEnum.find(t => t.id === selectedId) ?? sortedEnum[0] : undefined;
   const addLabel = mode === 'primitive' ? 'Добавить тип' : 'Добавить перечисление';
 
   // Дублирование типа (клиентский клон, issue #210 Этап 2): имя «Копия …», код с суффиксом.
@@ -498,14 +509,15 @@ export function PrimitiveTypesPage() {
       onDuplicate={() => duplicateEnum(selectedEnum)} onDeleted={() => setSelection('enum', null)} />
   ) : (
     <div className="flex-1 flex items-center justify-center text-on-surface-variant text-body-medium">
-      {mode === 'primitive' ? 'Типов полей ещё нет' : 'Перечислений ещё нет'} — создайте первый.
+      {missingAddress ? 'Тип по этой ссылке недоступен. Выберите тип из списка.'
+        : mode === 'primitive' ? 'Типов полей ещё нет — создайте первый.' : 'Перечислений ещё нет — создайте первое.'}
     </div>
   );
 
   return (
     <>
       <TypeEditorProvider value={registry}>
-        <ListDetailShell view={ld}
+        <ListDetailShell view={missingAddress ? { ...ld, view: 'list' } : ld}
           title="Типы полей"
           subtitle="Пользовательские типы реквизитов (строка/число/дата) и перечисления"
           actions={canEdit && <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setCreateOpen(true)}>{addLabel}</Button>}

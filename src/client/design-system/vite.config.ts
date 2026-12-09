@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { readSourceInventory } from './source-inventory';
 import { pdfjsAssets } from '../viteSupport';
 import { mockupAssets } from './mockup-assets';
+import { definitionPreviewPlugin } from './system-managed-definitions/preview-plugin';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const client = resolve(root, '..');
@@ -19,7 +20,7 @@ const list = (folder: string): string[] => readdirSync(folder, { withFileTypes: 
 
 export default defineConfig({
   root,
-  plugins: [react(), tailwindcss(), pdfjsAssets(), mockupAssets(root), {
+  plugins: [definitionPreviewPlugin(), react(), tailwindcss(), pdfjsAssets(), mockupAssets(root), {
     name: 'catalog-source-metadata',
     resolveId: id => id === 'virtual:catalog-metadata' ? '\0catalog-metadata' : undefined,
     load(id) {
@@ -49,7 +50,11 @@ export default defineConfig({
       });
     },
   }],
-  resolve: { alias: { '@': resolve(client, 'src') } },
+  resolve: { alias: {
+    '@': resolve(client, 'src'),
+    '@definition-preview': resolve(root, 'system-managed-definitions/protection.tsx'),
+    '@definition-preview-state': resolve(root, 'system-managed-definitions/preview.ts'),
+  } },
   worker: { format: 'es' },
   cacheDir: resolve(client, '../../.design-sync/ui-catalog-vite'),
   server: { host: '127.0.0.1', port: 5200, strictPort: true, fs: { allow: [client, realpathSync(resolve(client, 'node_modules'))] } },
@@ -73,6 +78,7 @@ export default defineConfig({
       nomenclatureGroups: resolve(root, 'nomenclature-groups.html'),
       classificationTrees: resolve(root, 'classification-trees.html'),
       systemManagedInstances: resolve(root, 'system-managed-instances.html'),
+      systemManagedDefinitions: resolve(root, 'system-managed-definitions.html'),
       duplicatePayment: resolve(root, 'duplicate-payment.html'),
       paymentRequisites: resolve(root, 'payment-requisites.html'),
       invoiceAllocationSummary: resolve(root, 'invoice-allocation-summary.html'),

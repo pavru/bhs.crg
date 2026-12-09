@@ -289,7 +289,7 @@ function GroupSection({ group, edit, saving, onEdit, onSave, onAssigned }: {
           </div>
           {group.rows.map(row => (
             <Row key={row.tag} row={row} typeName={group.type?.name ?? ''} draft={draft}
-              changed={changed.has(row)} disabled={saving || !canEdit}
+              changed={changed.has(row)} canEdit={canEdit} disabled={saving}
               onPick={key => onEdit({ draft: withPick(group, draft, row, key), refusal: null })} />
           ))}
         </div>
@@ -314,14 +314,15 @@ function GroupSection({ group, edit, saving, onEdit, onSave, onAssigned }: {
   );
 }
 
-function Row({ row, typeName, draft, changed, disabled, onPick }: {
-  row: CoverageRow; typeName: string; draft: MappingDraft; changed: boolean; disabled: boolean;
+function Row({ row, typeName, draft, changed, canEdit, disabled, onPick }: {
+  row: CoverageRow; typeName: string; draft: MappingDraft; changed: boolean; canEdit: boolean; disabled: boolean;
   onPick: (key: string | null) => void;
 }) {
   const listed = listedFields(row);
   // Тем же расчётом, которым логика решает, действителен ли выбор: список есть ровно тогда, когда
   // в нём есть что выбрать.
-  const selectable = offeredFields(row).length > 0;
+  const selectable = canEdit && offeredFields(row).length > 0;
+  const hasFittingField = row.fields.some(field => field.fits);
   const protectedAssignment = listed.find(field => field.tagged && field.tagEditable === false);
 
   return (
@@ -374,8 +375,11 @@ function Row({ row, typeName, draft, changed, disabled, onPick }: {
               </SelectItem>
             ))}
           </Select>
+        ) : hasFittingField ? (
+          <p className="text-body-medium text-on-surface-variant">
+            {canEdit ? 'Подходящие поля защищены от изменения сопоставления.' : 'Сопоставление доступно только для просмотра.'}
+          </p>
         ) : (
-          // Пустой список был бы правдоподобным пустым ответом — говорим, чего в типе нет.
           <p className="text-body-medium text-on-surface-variant">
             В типе «{typeName}» нет поля {row.kinds.length > 0 ? `вида ${kindsText(row)}` : 'подходящего вида'}.
           </p>
@@ -383,20 +387,20 @@ function Row({ row, typeName, draft, changed, disabled, onPick }: {
         {changed && <p className="text-body-small text-warning mt-1">не сохранено</p>}
       </div>
 
-      <RowState row={row} selectable={selectable} />
+      <RowState row={row} canSuggestField={canEdit && !hasFittingField} />
     </div>
   );
 }
 
 /** Состояние строки. У назначенной — пусто: норма не шумит, и «работает» экран не знает. */
-function RowState({ row, selectable }: { row: CoverageRow; selectable: boolean }) {
+function RowState({ row, canSuggestField }: { row: CoverageRow; canSuggestField: boolean }) {
   if (row.state === 'mapped') return <div />;
 
   if (row.state === 'absent')
     return (
       <p className={`text-body-medium ${row.required ? 'text-warning' : 'text-on-surface-variant'}`}>
         {row.required ? <b>Не назначено.</b> : 'Не назначено.'} {row.withoutIt}
-        {!selectable && ' Добавьте в тип поле подходящего вида — оно появится в этом списке.'}
+        {canSuggestField && ' Добавьте в тип поле подходящего вида — оно появится в этом списке.'}
       </p>
     );
 

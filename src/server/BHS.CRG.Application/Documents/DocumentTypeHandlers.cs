@@ -457,7 +457,8 @@ public class DocumentTypeHandlers(
                 capabilities.SupportsAcceptance(type)) is { Count: > 0 } refusals)
             throw new ConflictException(
                 $"Схему типа «{type.Name}» так править нельзя: " + string.Join("; ", refusals) + ".");
-        if (type.EditLevel == SchemaEditLevel.Closed && !ClosedDocumentTypeDefinitionEdit.Allows(before, after))
+        if (type.EditLevel == SchemaEditLevel.Closed
+            && !ClosedDocumentTypeDefinitionEdit.Allows(before.RootElement, after.RootElement))
             throw new ConflictException($"Схему типа «{type.Name}» задаёт система. Можно менять подписи полей и печать.");
     }
 

@@ -3,14 +3,14 @@ using System.Text.Json.Nodes;
 
 namespace BHS.CRG.Application.Documents;
 
-internal static class ClosedDocumentTypeDefinitionEdit
+public static class ClosedDocumentTypeDefinitionEdit
 {
-    internal static bool Allows(JsonDocument before, JsonDocument after) =>
+    public static bool Allows(JsonElement before, JsonElement after) =>
         JsonNode.DeepEquals(Definition(before), Definition(after));
 
-    private static JsonNode? Definition(JsonDocument schema)
+    private static JsonNode? Definition(JsonElement schema)
     {
-        var definition = JsonNode.Parse(schema.RootElement.GetRawText());
+        var definition = JsonNode.Parse(schema.GetRawText());
         if (definition is not JsonObject root) return definition;
 
         root.Remove("typstRenders");

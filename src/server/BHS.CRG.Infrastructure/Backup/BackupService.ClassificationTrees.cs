@@ -189,7 +189,7 @@ public partial class BackupService
                 || type.Module != TypeOwner.Core || type.AllowsProxy || type.IsAbstract
                 || type.Storage != nameof(TypeStorage.SharedObject) || type.Visibility != nameof(TypeVisibility.Shared)
                 || type.EditLevel != nameof(SchemaEditLevel.Closed) || type.ReadChannels is { Length: > 0 }
-                || !JsonElement.DeepEquals(type.Schema, expected.RootElement)))
+                || !ClosedDocumentTypeDefinitionEdit.Allows(expected.RootElement, type.Schema)))
             throw new ConflictException("Определение типа «Группа» в копии должно совпадать с объявлением ядра.");
     }
 

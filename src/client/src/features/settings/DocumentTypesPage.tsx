@@ -40,16 +40,24 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
   const [createOpen, setCreateOpen] = useState(false);
   const [query, setQuery] = useState('');
 
-  // Порядок разрешения при входе: `?type=` → localStorage → первый в списке (страхует `?? filtered[0]`
-  // ниже, поэтому удалённый или не проходящий kind-фильтр id просто игнорируется).
+  // При явной ссылке открываем только её цель. Без ссылки используем память и список.
   const navigate = useNavigate();
   const { values, remember, searchParams } = useRememberedSelection(lastTypeKey(kind), SELECTION_KEYS);
   const selectedId = values.type || null;
-  const ld = useListDetailView(searchParams.get('type'));
   const setSelectedId = (id: string | null) => remember({ type: id ?? '' });
   const { data: allDocTypes = [], isLoading } = useListDocumentTypes();
   const { data: access } = useAccess();
   const canEdit = access?.permissions.includes('core.types.edit') === true;
+
+  // Отбор действует для списка и перехода. В редактор передаём все типы, чтобы ссылки на
+  // типы выключенного модуля продолжали разрешаться при просмотре и сохранении схемы.
+  const filtered = offeredTypes(allDocTypes, access)
+    .filter(dt => dt.kind === kind)
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const addressedId = searchParams.get('type');
+  const requestedType = filtered.find(t => t.id === (addressedId || selectedId));
+  const missingAddress = !!addressedId && !requestedType;
+  const ld = useListDetailView(missingAddress ? null : addressedId);
 
   // Реестр незасохранённых форм текущего типа (явное сохранение, issue #197 / #210 — общий).
   const { registry, anyDirty, saving, saveAll, resetAll } = useTypeEditorRegistry();
@@ -84,14 +92,6 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
   const [routeLeave, setRouteLeave] = useState<(() => void) | null>(null);
   useLeaveGuard(anyDirty, (proceed) => setRouteLeave(() => proceed));
 
-  // ⚠️ Фильтруется СПИСОК ВЫБОРА, а не источник разрешения: `allDocTypes` ниже уходит в детали
-  // как есть. Убери мы типы выключенного модуля из общего массива — селектор поля, чей `typeId`
-  // указывает на такой тип, не нашёл бы своего значения, показался бы пустым, и следующее
-  // сохранение схемы записало бы `typeId: null`. На экране это неотличимо от «сохранилось как
-  // было», то есть потеря вышла бы тихой.
-  const filtered = offeredTypes(allDocTypes, access)
-    .filter(dt => dt.kind === kind)
-    .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   const allGroups = [...new Set(filtered.map(dt => dt.group).filter((g): g is string => !!g))]
     .sort((a, b) => a.localeCompare(b, 'ru'));
 
@@ -110,11 +110,8 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
   }
   groupOrder.sort((a, b) => a === '' ? -1 : b === '' ? 1 : a.localeCompare(b, 'ru'));
 
-  // Выбранный тип: из выбора (если ещё в отфильтрованных) иначе первый.
-  const selected = filtered.find(t => t.id === selectedId) ?? filtered[0];
+  const selected = requestedType ?? (missingAddress ? undefined : filtered[0]);
 
-  // Заголовок вкладки: показанный тип замещает раздел. Именно показанный, а не `selectedId`:
-  // тот приходит из URL/памяти и может называть удалённый тип или тип другого kind.
   useDocumentTitle(selected
     ? `${kind === 'Composite' ? 'Составной тип' : 'Тип'} «${selected.name}»`
     : null);
@@ -140,7 +137,7 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
   return (
     <>
       <TypeEditorProvider value={registry}>
-        <ListDetailShell view={ld}
+        <ListDetailShell view={missingAddress ? { ...ld, view: 'list' } : ld}
           title={title}
           subtitle={kind === 'Composite' ? 'Переиспользуемые структуры полей для использования внутри типов документов' : undefined}
           actions={canEdit && <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setCreateOpen(true)}>{addLabel}</Button>}
@@ -155,7 +152,9 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
               dirty={anyDirty} saving={saving} onSaveAll={saveAll} onRevert={resetAll}
               onDuplicate={() => duplicateType(selected)} onSelectType={jumpToType} />
           ) : (
-            <div className="flex-1 flex items-center justify-center text-on-surface-variant text-body-medium">Ничего не найдено</div>
+            <div className="flex-1 flex items-center justify-center text-on-surface-variant text-body-medium">
+              {missingAddress ? 'Тип по этой ссылке недоступен. Выберите тип из списка.' : 'Ничего не найдено'}
+            </div>
           )} />
       </TypeEditorProvider>
 

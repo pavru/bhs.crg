@@ -117,10 +117,13 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
   const danglingRefs = danglingKeyRefs(
     { groups, excludedFields, ungroupedOrder, fieldOverrideKeys: Object.keys(fieldOverrides) },
     [...chainKeys, ...fields.map(f => f.key)]);
+  const canDropExclusions = docType.editLevel === 'Open';
+  const removableRefs = danglingRefs.filter(r =>
+    r.groups.length > 0 || r.ordered || r.overridden || (canDropExclusions && r.excluded));
   const dropDanglingRefs = () => {
-    const dead = new Set(danglingRefs.map(r => r.key));
+    const dead = new Set(removableRefs.map(r => r.key));
     setGroups(gs => gs.map(g => ({ ...g, fieldKeys: g.fieldKeys.filter(k => !dead.has(k)) })));
-    setExcludedFields(ks => ks.filter(k => !dead.has(k)));
+    if (canDropExclusions) setExcludedFields(ks => ks.filter(k => !dead.has(k)));
     setUngroupedOrder(ks => ks.filter(k => !dead.has(k)));
     setFieldOverrides(o => Object.fromEntries(Object.entries(o).filter(([k]) => !dead.has(k))));
     setDirty(true);
@@ -289,7 +292,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
               ))}
             </ul>
           </div>
-          {canEditSchema && docType.editLevel === 'Open' && <button type="button" onClick={dropDanglingRefs}
+          {canEditSchema && removableRefs.length > 0 && <button type="button" onClick={dropDanglingRefs}
             className="text-body-small px-2 py-1 rounded-xs border border-warning/60 text-on-surface-variant hover:bg-warning/20 shrink-0">
             Убрать ссылки
           </button>}

@@ -186,6 +186,41 @@ await check('enum-preview-in-list', async () => {
   }
 });
 
+await check('narrow-type-links-open-only-the-requested-definition', async () => {
+  const narrow = await browser.newPage({ viewport: { width: 420, height: 900 } });
+  try {
+    await login(narrow);
+    const treeId = '86e53bd7-d606-41f0-bf95-c7cd41d80b0e';
+    const groupId = 'ef7f892e-efb8-4cf5-9a9e-c54fa420a2f9';
+    const missingId = '00000000-0000-0000-0000-000000000001';
+    const list = narrow.getByTestId('ld-nav');
+    const detail = narrow.getByTestId('ld-detail');
+    for (const [path, title] of [
+      ['/composite-types?type=' + groupId, 'Группа'],
+      ['/field-types?mode=enum&type=' + treeId, 'Дерево групп'],
+    ]) {
+      await narrow.goto(BASE + path);
+      await detail.getByText(title, { exact: true }).first().waitFor({ state: 'visible' });
+      if (await list.isVisible()) throw new Error('Ссылка на «' + title + '» оставила открытым список');
+    }
+
+    for (const [path, registry] of [
+      ['/composite-types?type=' + missingId, 'document-types'],
+      ['/document-types?type=' + groupId, 'document-types'],
+      ['/field-types?mode=primitive&type=' + treeId, 'primitive-types'],
+    ]) {
+      const loaded = narrow.waitForResponse(r => new URL(r.url()).pathname === '/api/' + registry);
+      await narrow.goto(BASE + path);
+      if (!(await loaded).ok()) throw new Error('Не загружен реестр ' + registry);
+      // Сообщение внутри скрытой правой области появляется только после разрешения адреса.
+      await detail.getByText('Тип по этой ссылке недоступен. Выберите тип из списка.').waitFor({ state: 'attached' });
+      if (!await list.isVisible() || await detail.isVisible()) throw new Error('Открылась чужая карточка по адресу ' + path);
+    }
+  } finally {
+    await narrow.close();
+  }
+});
+
 // ── Шаблоны: версии собраны в группы по имени ─────────────────────────────────
 await check('template-versions-grouped-by-name', async () => {
   await page.goto(`${BASE}/templates`, { waitUntil: 'networkidle' });
