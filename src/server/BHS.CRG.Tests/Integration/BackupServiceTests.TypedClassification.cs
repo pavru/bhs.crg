@@ -18,6 +18,32 @@ namespace BHS.CRG.Tests.Integration;
 public partial class BackupServiceTests
 {
     [Theory]
+    [InlineData(BackupScope.Full, """{"text":"Дерево"}""")]
+    [InlineData(BackupScope.Configuration, "42")]
+    public async Task BackupManifest_TypedClassification_RejectsMalformedCaptionBeforeCommit(BackupScope backupScope, string titleJson)
+    {
+        await ClassificationSeed.ProjectAsync(fixture);
+        var manifest = (await ExportTestManifestAsync(backupScope)).Deserialize<BackupManifest>()!;
+        var group = Assert.Single(manifest.DocumentTypes, type => type.Id == ClassificationTrees.GroupTypeId);
+        var schema = JsonNode.Parse(group.Schema.GetRawText())!.AsObject();
+        var field = schema["fields"]!.AsArray()
+            .Single(item => item!["key"]!.GetValue<string>() == ClassificationTrees.TreeKey)!;
+        field["title"] = JsonNode.Parse(titleJson);
+        var corrupt = manifest with { DocumentTypes = [.. manifest.DocumentTypes.Select(type =>
+            type.Id == group.Id ? type with { Schema = JsonSerializer.SerializeToElement(schema) } : type)] };
+
+        var report = await ImportManifestZipAsync(corrupt);
+
+        Assert.False(report.Success);
+        Assert.Contains(report.Warnings, warning => warning.Contains("должно совпадать с объявлением ядра"));
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var stored = await db.DocumentTypes.SingleAsync(type => type.Id == group.Id);
+        Assert.True(JsonElement.DeepEquals(group.Schema, stored.Schema.RootElement));
+        await ClassificationSeed.ProjectAsync(fixture);
+    }
+
+    [Theory]
     [InlineData(BackupScope.Full)]
     [InlineData(BackupScope.Configuration)]
     public async Task BackupManifest_TypedClassification_RestoresUserCaptionAndTypstButRejectsDefinitionChanges(BackupScope backupScope)

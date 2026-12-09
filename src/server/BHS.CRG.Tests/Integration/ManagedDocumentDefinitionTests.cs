@@ -76,6 +76,11 @@ public sealed class ManagedDocumentDefinitionTests(IntegrationTestFixture fixtur
         using var tampered = await editor.PutAsJsonAsync(GroupUrl + "/schema", new { schema = schema.ToJsonString() });
         Assert.Equal(HttpStatusCode.Conflict, tampered.StatusCode);
 
+        field["moduleTitle"] = declared;
+        field["title"] = new JsonArray("Классификатор");
+        using var invalidTitle = await editor.PutAsJsonAsync(GroupUrl + "/schema", new { schema = schema.ToJsonString() });
+        Assert.Equal(HttpStatusCode.Conflict, invalidTitle.StatusCode);
+
         await ClassificationSeed.ProjectAsync(fixture);
         var reread = (await editor.GetFromJsonAsync<JsonElement>(GroupUrl)).GetProperty("schema");
         var projected = reread.GetProperty("fields").EnumerateArray().Single(f => f.GetProperty("key").GetString() == ClassificationTrees.TreeKey);

@@ -6,7 +6,17 @@ namespace BHS.CRG.Application.Documents;
 public static class ClosedDocumentTypeDefinitionEdit
 {
     public static bool Allows(JsonElement before, JsonElement after) =>
-        JsonNode.DeepEquals(Definition(before), Definition(after));
+        HasValidTitles(after) && JsonNode.DeepEquals(Definition(before), Definition(after));
+
+    // У опущенной или пустой подписи при проекции есть запасное значение из объявления.
+    // Остальные виды JSON не могут быть прочитаны как строка.
+    private static bool HasValidTitles(JsonElement schema) =>
+        schema.ValueKind != JsonValueKind.Object
+        || !schema.TryGetProperty("fields", out var fields)
+        || fields.ValueKind != JsonValueKind.Array
+        || fields.EnumerateArray().All(field => field.ValueKind != JsonValueKind.Object
+            || !field.TryGetProperty("title", out var title)
+            || title.ValueKind is JsonValueKind.String or JsonValueKind.Null);
 
     private static JsonNode? Definition(JsonElement schema)
     {

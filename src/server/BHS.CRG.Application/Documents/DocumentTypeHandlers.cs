@@ -58,10 +58,10 @@ public class DocumentTypeHandlers(
             return new MigrateFieldKeyResult(0, 0, 0);
         var all = await repo.GetAllAsync(ct);
         var byId = all.ToDictionary(t => t.Id);
-        if (byId.TryGetValue(cmd.TypeId, out var type))
+        var affectedTypes = all.Where(t => Schema.DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, cmd.TypeId, byId)).ToArray();
+        foreach (var type in affectedTypes)
             SchemaEditPolicy.EnsureCanMigrateFieldKey(type, cmd.OldKey, cmd.NewKey);
-        var typeIds = all.Where(t => Schema.DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, cmd.TypeId, byId))
-            .Select(t => t.Id).ToList();
+        var typeIds = affectedTypes.Select(t => t.Id).ToList();
         var migrated = 0;
         List<Guid> instanceIds;
         // Под блокировкой строк (issue #1232): перенос читал все объекты типа и клал их одним
