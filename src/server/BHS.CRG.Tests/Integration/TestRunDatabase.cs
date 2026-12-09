@@ -70,6 +70,7 @@ internal static class TestRunDatabase
     internal static async Task ClaimAsync(string connectionString, TimeSpan patience)
     {
         EnsureTestName(connectionString);
+        TestDatabaseLifecycle.Registry.Track(connectionString);
         var key = KeyOf(connectionString);
         if (Claims.ContainsKey(key)) return;
 
@@ -83,6 +84,12 @@ internal static class TestRunDatabase
         EnsureTestName(connectionString);
         if (Claims.TryRemove(KeyOf(connectionString), out var connection))
             await connection.DisposeAsync();
+    }
+
+    internal static async Task ReleaseAllClaimsAsync()
+    {
+        foreach (var key in Claims.Keys)
+            if (Claims.TryRemove(key, out var connection)) await connection.DisposeAsync();
     }
 
     /// <summary>

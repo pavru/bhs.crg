@@ -42,7 +42,15 @@ internal static class TestDatabases
     internal const int MaxBaseBytes = MaxIdentifierBytes - SuffixBudgetBytes;
 
     /// <summary>Имя базы с этим суффиксом — рядом с базой прогона.</summary>
-    public static string Name(string suffix) => Compose(BaseName, suffix);
+    public static string Name(string suffix)
+    {
+        var name = Compose(BaseName, suffix);
+        TestDatabaseLifecycle.Registry.Track(new NpgsqlConnectionStringBuilder(IntegrationTestFixture.TestConnectionString)
+        {
+            Database = name,
+        }.ConnectionString);
+        return name;
+    }
 
     /// <summary>Строка подключения к базе с этим суффиксом — та же, что у прогона, с другим именем.</summary>
     public static string ConnectionString(string suffix) =>
