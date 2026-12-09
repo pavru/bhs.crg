@@ -15,7 +15,9 @@ namespace BHS.CRG.Application.Documents;
 public record CreateDocumentTypeCommand(string Name, string Code, DocumentTypeKind Kind, Guid? ParentId, JsonDocument Schema, string Module = TypeOwner.Core, bool IsAbstract = false) : IRequest<DocumentType>;
 public record SetDocumentTypeOwnerCommand(Guid Id, string Module) : IRequest<DocumentType>;
 public record UpdateDocumentTypeCommand(Guid Id, string Name, string Code, Guid? ParentId) : IRequest<DocumentType>;
-public record UpdateDocumentTypeSchemaCommand(Guid Id, JsonDocument Schema) : IRequest<DocumentType>;
+public record FieldKeyRename(string OldKey, string NewKey);
+public record UpdateDocumentTypeSchemaCommand(Guid Id, JsonDocument Schema,
+    IReadOnlyList<FieldKeyRename?>? FieldKeyRenames = null) : IRequest<DocumentType>;
 public record SetDocumentTypeAbstractCommand(Guid Id, bool IsAbstract) : IRequest<DocumentType>;
 public record SetDocumentTypeAllowsProxyCommand(Guid Id, bool AllowsProxy) : IRequest<DocumentType>;
 public record SetDocumentTypeGroupCommand(Guid Id, string? Group) : IRequest<DocumentType>;

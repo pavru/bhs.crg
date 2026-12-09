@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Documents;
@@ -245,6 +246,37 @@ public static class SchemaEditPolicy
     public static bool CanEditFieldTags(DocumentType type, string key) =>
         type.EditLevel == SchemaEditLevel.Open
         || type.EditLevel == SchemaEditLevel.Extendable && Snapshot(type.Schema).Fields.GetValueOrDefault(key)?.FromModule == false;
+
+    internal static void EnsureCanChangeFieldKeys(DocumentType type, JsonDocument schema,
+        IReadOnlyList<FieldKeyRename?>? renames, IReadOnlyList<DocumentType> all)
+    {
+        var oldFields = Snapshot(type.Schema).Fields;
+        var newFields = Snapshot(schema).Fields;
+        var added = newFields.Keys.Where(key => !oldFields.ContainsKey(key)).ToHashSet(StringComparer.Ordinal);
+        if (added.Count == 0 && renames is not { Count: > 0 }) return;
+
+        var proposed = new List<FieldKeyRename>();
+        foreach (var rename in renames ?? [])
+        {
+            if (rename is null || string.IsNullOrWhiteSpace(rename.OldKey) || string.IsNullOrWhiteSpace(rename.NewKey)
+                || !oldFields.ContainsKey(rename.OldKey) || !newFields.ContainsKey(rename.NewKey))
+                throw new ConflictException("Переименование поля не соответствует сохранённой схеме и черновику.");
+            if (rename.OldKey != rename.NewKey) proposed.Add(rename);
+        }
+
+        var byId = all.ToDictionary(item => item.Id);
+        foreach (var member in all.Where(item => item.EditLevel != SchemaEditLevel.Open
+            && DocumentTypeSchemaReader.IsSameOrDescendant(item.Id, type.Id, byId)))
+        {
+            foreach (var rename in proposed)
+                EnsureCanMigrateFieldKey(member, rename.OldKey, rename.NewKey);
+
+            if (member.Id != type.Id && added.Count > 0
+                && Snapshot(member.Schema).Fields.Values.FirstOrDefault(field =>
+                    added.Contains(field.Key) && (member.EditLevel == SchemaEditLevel.Closed || field.FromModule)) is { } conflict)
+                throw new ConflictException($"Ключ «{conflict.Key}» занят защищённым полем типа «{member.Name}».");
+        }
+    }
 
     public static void EnsureCanMigrateFieldKey(DocumentType type, string oldKey, string newKey)
     {

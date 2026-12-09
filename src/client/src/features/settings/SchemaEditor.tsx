@@ -12,7 +12,7 @@ import { Code, DataObject, Help, Memory, Refresh, Warning } from '@/shared/ui/ic
 import { Markdown } from '@/shared/ui/Markdown';
 import { Button } from '@/shared/ui/Button';
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
-import { useUpdateDocumentTypeSchema, useMigrateFieldKey, useIdentityImpact, type IdentityImpact } from '@/shared/api/documentTypes';
+import { useUpdateDocumentTypeSchema, useMigrateFieldKey, useIdentityImpact, type FieldKeyRename, type IdentityImpact } from '@/shared/api/documentTypes';
 import { ruCount, ruPlural } from '@/shared/utils/pluralize';
 import { useListPrimitiveTypes } from '@/shared/api/primitiveTypes';
 import { useListEnumTypes } from '@/shared/api/enumTypes';
@@ -98,7 +98,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
   const renamesRef = useRef<Map<string, string>>(new Map());
   const migrateKey = useMigrateFieldKey(docType.id);
   const schemaToast = useSnackbar();
-  const [pendingMigration, setPendingMigration] = useState<{ from: string; to: string }[] | null>(null);
+  const [pendingMigration, setPendingMigration] = useState<FieldKeyRename[] | null>(null);
   // Гейт правки полей-идентификаторов (issue #584): держим решение пользователя как промис, потому
   // что спрашивать надо ВНУТРИ save() — до записи схемы, а не после, когда связки уже осиротели.
   const identityImpact = useIdentityImpact();
@@ -186,6 +186,9 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
       : JSON.stringify(withProtectedSchemaEdits(
         docType.schema, canEditTitles ? titles : new Map(), canEditPrint && printChanged ? typstRenders : undefined,
       ));
+    const renames = [...renamesRef.current]
+      .filter(([from, to]) => from !== to && persistedKeys.has(from) && fields.some(field => field.key === to))
+      .map(([oldKey, newKey]) => ({ oldKey, newKey }));
 
     // Правка полей-идентификаторов осиротит связки «материал → документ качества» (issue #584):
     // ключ составной, и добавление поля, снятие тэга или перенумерация меняют ключи ВСЕХ материалов
@@ -206,16 +209,13 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     }
 
     try {
-      await mutation.mutateAsync({ id: docType.id, schema: schemaJson });
+      await mutation.mutateAsync({ id: docType.id, schema: schemaJson, fieldKeyRenames: renames.length ? renames : undefined });
       setTitles(new Map()); setPrintChanged(false); setDirty(false);
       // Проверка сборки блоков после сохранения (issue #309, фаза 2) — не блокирует save.
       if (typstRenders.length > 0) void blocksCheck.run(typstRenders);
-      // issue #357: у сохранённого поля сменился ключ (persistedKeys — старые ключи в этом замыкании) →
-      // предложить перенос данных документов старый→новый. Схема уже сохранена (ключ переехал в ней).
-      const renames = [...renamesRef.current]
-        .filter(([from, to]) => from !== to && persistedKeys.has(from) && fields.some(f => f.key.trim() === to));
+      // issue #357: после сохранения схемы предлагаем перенести значения переименованных полей.
       renamesRef.current.clear();
-      if (renames.length) setPendingMigration(renames.map(([from, to]) => ({ from, to })));
+      if (renames.length) setPendingMigration(renames);
     } catch (err: unknown) {
       // Текст сервера, а не «Request failed with status code 409». С уровнями правки схемы
       // (issue #956) это стало решающим: отказ называет ПОЛЕ и причину — «поле модуля „Табельный
@@ -226,6 +226,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     }
   }
   useRegisterEditor('schema', dirty, save, () => {
+    renamesRef.current.clear();
     setFields(parseSchemaFields(docType.schema));
     setGroups(normalizeGroupMembership(schemaDef.groups ?? []));
     setExcludedFields(schemaDef.excludedFields ?? []);
@@ -498,7 +499,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
           <div className="space-y-1">
             <p>Ключ(и) поля изменены. Перенести значения существующих документов этого типа со старого ключа на новый?</p>
             <ul className="text-body-small font-mono text-on-surface-variant">
-              {pendingMigration.map(r => <li key={r.from}>{r.from} → {r.to}</li>)}
+              {pendingMigration.map(r => <li key={r.oldKey}>{r.oldKey} → {r.newKey}</li>)}
             </ul>
             {/* issue #737: ключ держат не только реквизиты — привязки наборов ссылаются на него
                 своим целевым полем и ключами маппинга. Переносим вместе, иначе привязка осиротеет
@@ -513,14 +514,16 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
         onConfirm={async () => {
           const renames = pendingMigration ?? [];
           setPendingMigration(null);
-          let docs = 0, bindings = 0, templates = 0;
+          let done = 0, docs = 0, bindings = 0, templates = 0;
           for (const r of renames) {
             try {
-              const res = await migrateKey.mutateAsync({ oldKey: r.from, newKey: r.to });
+              const res = await migrateKey.mutateAsync(r);
+              done++;
               docs += res.migrated; bindings += res.bindings; templates += res.templates;
             }
-            catch { schemaToast.error(`Не удалось перенести «${r.from}»`); }
+            catch (e) { schemaToast.error(apiError(e, `Не удалось перенести «${r.oldKey}»`)); }
           }
+          if (!done) return;
           // Привязки называем только когда они были: в обычном переименовании их нет, и нулевой
           // счётчик в тосте — шум.
           const extra = [

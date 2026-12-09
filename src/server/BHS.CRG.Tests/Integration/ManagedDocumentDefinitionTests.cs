@@ -108,4 +108,25 @@ public sealed class ManagedDocumentDefinitionTests(IntegrationTestFixture fixtur
         using var deleted = await editor.DeleteAsync(url);
         Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
     }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("[42]")]
+    [InlineData("""[{"name":"Вариант","fnName":42,"block":"{ it }"}]""")]
+    [InlineData("""[{"name":"Вариант","fnName":"group","block":{}}]""")]
+    [InlineData("""[{"name":true,"fnName":"group","block":"{ it }"}]""")]
+    public async Task DeclaredGroupRejectsMalformedTypstBeforeSavingSchema(string rendersJson)
+    {
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var original = (await editor.GetFromJsonAsync<JsonElement>(GroupUrl)).GetProperty("schema");
+        var schema = JsonNode.Parse(original.GetRawText())!.AsObject();
+        schema["typstRenders"] = JsonNode.Parse(rendersJson);
+
+        using var refused = await editor.PutAsJsonAsync(GroupUrl + "/schema", new { schema = schema.ToJsonString() });
+
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains("Typst", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        var saved = (await editor.GetFromJsonAsync<JsonElement>(GroupUrl)).GetProperty("schema");
+        Assert.True(JsonElement.DeepEquals(original, saved));
+    }
 }

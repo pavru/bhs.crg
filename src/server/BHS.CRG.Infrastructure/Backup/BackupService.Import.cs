@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using BHS.CRG.Application.Activity;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Storage;
 using BHS.CRG.Infrastructure.Onec;
@@ -164,6 +165,8 @@ public partial class BackupService
                 manifest.RecognitionProfiles ?? [], manifest.DataSetFiles ?? [], warnings, ct);
             await RestoreRecognitionProfilesAsync(manifest.RecognitionProfiles ?? [], stats, warnings, ct);
             await ValidateClassificationImportAsync(manifest, ct);
+            foreach (var definition in manifest.DocumentTypes)
+                TypstRenderSchema.EnsureValid(definition.Schema, definition.Name);
             // Тёзки — до типов (issue #1400): тип, который новая система завела сама, стоит под своим
             // идентификатором, и вставка одноимённого из копии упала бы на уникальности кода.
             await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, warnings, ct);

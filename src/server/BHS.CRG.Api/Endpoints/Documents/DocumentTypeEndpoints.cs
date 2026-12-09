@@ -80,7 +80,11 @@ public static class DocumentTypeEndpoints
 
         admin.MapPut("/{id:guid}/schema", async (Guid id, UpdateSchemaRequest req, IMediator m, IDocumentTypeCapabilities capabilities) =>
         {
-            try { return Results.Ok(await WrittenTypeViewAsync(await m.Send(new UpdateDocumentTypeSchemaCommand(id, JsonDocument.Parse(req.Schema))), m, capabilities)); }
+            try
+            {
+                var saved = await m.Send(new UpdateDocumentTypeSchemaCommand(id, JsonDocument.Parse(req.Schema), req.FieldKeyRenames));
+                return Results.Ok(await WrittenTypeViewAsync(saved, m, capabilities));
+            }
             catch (ConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
         });
 
@@ -200,7 +204,7 @@ public static class DocumentTypeEndpoints
     record CreateTypeRequest(string Name, string Code, string Kind, Guid? ParentId, string Schema, string Module, bool IsAbstract = false);
     record SetModuleRequest(string Module);
     record UpdateTypeRequest(string Name, string Code, Guid? ParentId);
-    record UpdateSchemaRequest(string Schema);
+    record UpdateSchemaRequest(string Schema, IReadOnlyList<FieldKeyRename?>? FieldKeyRenames = null);
     record SetAbstractRequest(bool IsAbstract);
     record SetAllowsProxyRequest(bool AllowsProxy);
     record SetGroupRequest(string? Group);

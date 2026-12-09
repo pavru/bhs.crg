@@ -101,12 +101,22 @@ public static class JsonPathEditor
     /// отсутствует/пуста (не затираем данные). false + <paramref name="skipReason"/>, если нельзя.</summary>
     public static bool Rename(JsonNode root, string path, string targetKey, out string? oldValue, out string? skipReason)
     {
-        oldValue = null; skipReason = null;
         if (Navigate(root, path) is not var (parent, last) || last is not string key || parent is not JsonObject o)
         {
+            oldValue = null;
             skipReason = "Путь не разрешён или не является ключом объекта.";
             return false;
         }
+        return RenameProperty(o, key, targetKey, out oldValue, out skipReason);
+    }
+
+    /// <summary>Переименовывает буквальный ключ объекта при изменении схемы поля.</summary>
+    public static bool RenameProperty(JsonObject target, string key, string targetKey) =>
+        RenameProperty(target, key, targetKey, out _, out _);
+
+    private static bool RenameProperty(JsonObject o, string key, string targetKey, out string? oldValue, out string? skipReason)
+    {
+        oldValue = null; skipReason = null;
         if (!o.TryGetPropertyValue(key, out var value))
         {
             skipReason = "Исходный ключ отсутствует.";

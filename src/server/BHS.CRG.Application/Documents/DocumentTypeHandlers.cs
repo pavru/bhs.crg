@@ -74,7 +74,7 @@ public class DocumentTypeHandlers(
             {
                 var root = System.Text.Json.Nodes.JsonNode.Parse(inst.Data.RootElement.GetRawText()) as System.Text.Json.Nodes.JsonObject;
                 if (root is null) continue;
-                if (Schema.JsonPathEditor.Rename(root, cmd.OldKey, cmd.NewKey, out _, out _))
+                if (JsonPathEditor.RenameProperty(root, cmd.OldKey, cmd.NewKey))
                 {
                     inst.SetData(System.Text.Json.JsonDocument.Parse(root.ToJsonString()));
                     migrated++;
@@ -427,6 +427,7 @@ public class DocumentTypeHandlers(
         // Уровень правки (ТЗ CORE-19.1): что администратору можно сделать со схемой ЭТОГО типа.
         // Проверка идёт ДО записи и сравнивает старую схему с новой по полям модуля.
         EnsureSchemaEdit(dt, dt.Schema, cmd.Schema);
+        SchemaEditPolicy.EnsureCanChangeFieldKeys(dt, cmd.Schema, cmd.FieldKeyRenames, all);
         await FieldTypeDependencies.ValidateNewAsync(dt.Module, cmd.Schema, dt.Schema, primitiveRepo, enumRepo, ct);
 
         // Прежнее состояние — ДО правки: после UpdateSchema сравнивать уже не с чем.
@@ -453,6 +454,7 @@ public class DocumentTypeHandlers(
 
     private void EnsureSchemaEdit(DocumentType type, System.Text.Json.JsonDocument before, System.Text.Json.JsonDocument after)
     {
+        TypstRenderSchema.EnsureValid(after.RootElement, type.Name);
         if (SchemaEditPolicy.Refusals(before, after, type.EditLevel,
                 capabilities.SupportsAcceptance(type)) is { Count: > 0 } refusals)
             throw new ConflictException(
