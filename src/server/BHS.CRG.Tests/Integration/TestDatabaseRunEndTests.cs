@@ -156,12 +156,19 @@ public sealed class TestDatabaseRunEndTests
 [Collection("Database lifecycle")]
 public sealed class TestDatabaseLifecycleProbe
 {
+    private static NpgsqlDataSource? pooled;
     [Fact]
     public async Task Дочерний_прогон_создаёт_базы_и_предоставляет_уборку_assembly_runner()
     {
         var mode = Environment.GetEnvironmentVariable("BHS_DB_LIFECYCLE_PROBE");
         if (mode is null) return;
         await TestRunDatabase.ClaimAsync(IntegrationTestFixture.TestConnectionString, TimeSpan.Zero);
+        pooled = NpgsqlDataSource.Create(IntegrationTestFixture.TestConnectionString);
+        await using (var idle = await pooled.OpenConnectionAsync())
+        {
+            await using var ping = new NpgsqlCommand("SELECT 1", idle);
+            await ping.ExecuteScalarAsync();
+        }
         var leaf = TestDatabases.Name("leaf");
         var adminString = new NpgsqlConnectionStringBuilder(IntegrationTestFixture.TestConnectionString)
         { Database = "postgres", Pooling = false }.ConnectionString;

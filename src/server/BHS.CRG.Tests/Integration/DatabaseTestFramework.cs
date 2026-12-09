@@ -43,5 +43,6 @@ public sealed class DatabaseTestFramework(IMessageSink sink) : XunitTestFramewor
 
 internal static class TestDatabaseLifecycle
 {
+    internal static readonly string ApplicationName = $"BHS.CRG tests, pid {Environment.ProcessId} {Guid.NewGuid():N}";
     internal static readonly TestDatabaseRegistry Registry = TestDatabaseRegistry.CreateDefault();
 }

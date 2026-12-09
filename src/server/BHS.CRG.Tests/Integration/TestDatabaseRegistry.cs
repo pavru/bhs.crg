@@ -7,17 +7,17 @@ using Npgsql;
 namespace BHS.CRG.Tests.Integration;
 
 /// <summary>Точный список баз процесса; паролей в журнале нет. Общий каталог связывает worktree.</summary>
-internal sealed class TestDatabaseRegistry(string directory, int processId, long started, bool keep)
+internal sealed class TestDatabaseRegistry(string directory, int processId, long started, bool keep, string? applicationName = null)
 {
     private readonly string run = Guid.NewGuid().ToString("N");
     private readonly object sync = new();
     private readonly Dictionary<string, (string Connection, HashSet<string> Names)> endpoints = new();
-    internal sealed record Manifest(int ProcessId, long Started, bool Keep, string[] Names);
+    internal sealed record Manifest(int ProcessId, long Started, bool Keep, string[] Names, string? ApplicationName = null);
 
     internal static TestDatabaseRegistry CreateDefault() => new(
         Path.Combine(Path.GetTempPath(), "bhs-crg-test-databases"), Environment.ProcessId,
         Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks,
-        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("BHS_TEST_KEEP_DB")));
+        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("BHS_TEST_KEEP_DB")), TestDatabaseLifecycle.ApplicationName);
 
     internal void Track(string connectionString)
     {
@@ -36,7 +36,7 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
             {
                 var path = ManifestPath(endpoint);
                 var temp = path + ".tmp";
-                File.WriteAllText(temp, JsonSerializer.Serialize(new Manifest(processId, started, keep, names.ToArray())));
+                File.WriteAllText(temp, JsonSerializer.Serialize(new Manifest(processId, started, keep, names.ToArray(), applicationName)));
                 File.Move(temp, path, overwrite: true);
             }
             catch
@@ -57,6 +57,9 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
             using var gate = Lock(endpoint);
             var manifests = ReadManifests(endpoint);
             var ours = ManifestPath(endpoint);
+            // Своим точным списком располагаем и в памяти: удалённый извне журнал не отменяет уборку.
+            manifests.RemoveAll(m => m.Path == ours);
+            manifests.Add((ours, new Manifest(processId, started, keep, saved.Names.ToArray(), applicationName)));
             var liveNames = manifests.Where(m => m.Path != ours && OwnerAlive(m.Value))
                 .SelectMany(m => m.Value.Names).ToHashSet(StringComparer.Ordinal);
             var removable = manifests.Where(m => !m.Value.Keep && (m.Path == ours || !OwnerAlive(m.Value))).ToArray();
@@ -76,7 +79,7 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
                     foreach (var name in entry.Value.Names)
                     {
                         if (liveNames.Contains(name)) { complete = false; continue; }
-                        try { await DropIdleAsync(connection, name); }
+                        try { await DropIdleAsync(connection, name, entry.Value); }
                         catch (Exception error)
                         {
                             complete = false;
@@ -91,11 +94,24 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
         if (failures.Count != 0) throw new AggregateException("Не завершена очистка тестовых баз; журнал оставлен для повтора.", failures);
     }
 
-    private static async Task DropIdleAsync(NpgsqlConnection connection, string name)
+    private static async Task DropIdleAsync(NpgsqlConnection connection, string name, Manifest owner)
     {
         // Никакого LIKE и FORCE: даже испорченный журнал не даёт удалить рабочую/служебную базу
         // или оборвать подключение соседнего теста. Имена проверяются независимо при чтении журнала.
         TestRunDatabase.EnsureTestName(new NpgsqlConnectionStringBuilder { Database = name }.ConnectionString);
+        // EF Core создаёт отдельные NpgsqlDataSource: ClearAllPools их не охватывает.
+        // Закрываем только соединения завершённого владельца по случайной метке прогона.
+        var prefix = $"BHS.CRG tests, pid {owner.ProcessId} ";
+        if (owner.ApplicationName is { } tag && tag.StartsWith(prefix, StringComparison.Ordinal)
+            && Guid.TryParseExact(tag[prefix.Length..], "N", out _))
+        {
+            await using var close = new NpgsqlCommand(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = @name "
+                + "AND application_name = @owner AND pid <> pg_backend_pid() AND backend_type = 'client backend'", connection);
+            close.Parameters.AddWithValue("name", name);
+            close.Parameters.AddWithValue("owner", tag);
+            await close.ExecuteNonQueryAsync();
+        }
         await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {TestDatabases.Quote(name)}", connection);
         await drop.ExecuteNonQueryAsync();
     }

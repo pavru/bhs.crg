@@ -51,6 +51,17 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Удалённый_извне_журнал_не_теряет_свой_список_баз()
+    {
+        var name = await CreateAsync();
+        var registry = Registry();
+        registry.Track(Connection(name));
+        File.Delete(Assert.Single(Directory.GetFiles(directory, "*.json")));
+        await registry.CleanupAsync();
+        Assert.False(await ExistsAsync(name));
+    }
+
+    [Fact]
     public async Task Следующий_прогон_убирает_остаток_оборванного_процесса()
     {
         var orphan = await CreateAsync();

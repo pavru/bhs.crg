@@ -1,4 +1,4 @@
-﻿using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Settings;
 using BHS.CRG.Infrastructure.Jobs;
@@ -69,7 +69,8 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
         // Include Error Detail — чтобы отказ базы называл, что именно сцепилось: без него взаимная
         // блокировка из #928 пришла с «Detail redacted», и обе стороны пришлось вычислять по журналу.
         "Host=127.0.0.1;Port=" + (int.TryParse(Environment.GetEnvironmentVariable("BHS_TEST_PORT"), out var port) ? port : 5433)
-        + ";Username=postgres;Password=xxsystem;Include Error Detail=true;Database="
+        + ";Username=postgres;Password=xxsystem;Include Error Detail=true;Application Name="
+        + TestDatabaseLifecycle.ApplicationName + ";Database="
         + (Environment.GetEnvironmentVariable("BHS_TEST_DB") is { Length: > 0 } db ? db : "bhs_crg_test");
 
     /// <summary>

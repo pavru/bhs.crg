@@ -155,7 +155,7 @@ internal static class TestRunDatabase
         {
             Pooling = false,
             // Только ASCII: всё прочее сервер в application_name заменяет знаками вопроса.
-            ApplicationName = $"BHS.CRG tests, pid {Environment.ProcessId}",
+            ApplicationName = TestDatabaseLifecycle.ApplicationName,
         };
 
         try
