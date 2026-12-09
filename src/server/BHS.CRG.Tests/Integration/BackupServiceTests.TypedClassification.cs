@@ -1,7 +1,9 @@
-using System.Text.Json;
 using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
@@ -16,6 +18,122 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class BackupServiceTests
 {
+    [Theory]
+    [InlineData(BackupScope.Full, """{"text":"Дерево"}""")]
+    [InlineData(BackupScope.Configuration, "42")]
+    public async Task BackupManifest_TypedClassification_RejectsMalformedCaptionBeforeCommit(BackupScope backupScope, string titleJson)
+    {
+        await ClassificationSeed.ProjectAsync(fixture);
+        var manifest = (await ExportTestManifestAsync(backupScope)).Deserialize<BackupManifest>()!;
+        var group = Assert.Single(manifest.DocumentTypes, type => type.Id == ClassificationTrees.GroupTypeId);
+        var schema = JsonNode.Parse(group.Schema.GetRawText())!.AsObject();
+        var field = schema["fields"]!.AsArray()
+            .Single(item => item!["key"]!.GetValue<string>() == ClassificationTrees.TreeKey)!;
+        field["title"] = JsonNode.Parse(titleJson);
+        var corrupt = manifest with { DocumentTypes = [.. manifest.DocumentTypes.Select(type =>
+            type.Id == group.Id ? type with { Schema = JsonSerializer.SerializeToElement(schema) } : type)] };
+
+        var report = await ImportManifestZipAsync(corrupt);
+
+        Assert.False(report.Success);
+        Assert.Contains(report.Warnings, warning => warning.Contains("должно совпадать с объявлением ядра"));
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var stored = await db.DocumentTypes.SingleAsync(type => type.Id == group.Id);
+        Assert.True(JsonElement.DeepEquals(group.Schema, stored.Schema.RootElement));
+        await ClassificationSeed.ProjectAsync(fixture);
+    }
+
+    [Theory]
+    [InlineData(BackupScope.Full, """[{"name":"Вариант","fnName":42,"block":"{ it }"}]""")]
+    [InlineData(BackupScope.Configuration, """[{"name":"Вариант","fnName":"group","block":{}}]""")]
+    public async Task BackupManifest_TypedClassification_RejectsMalformedTypstBeforeWritingFiles(BackupScope backupScope, string rendersJson)
+    {
+        await ClassificationSeed.ProjectAsync(fixture);
+        var manifest = (await ExportTestManifestAsync(backupScope)).Deserialize<BackupManifest>()!;
+        var group = Assert.Single(manifest.DocumentTypes, type => type.Id == ClassificationTrees.GroupTypeId);
+        var schema = JsonNode.Parse(group.Schema.GetRawText())!.AsObject();
+        schema["typstRenders"] = JsonNode.Parse(rendersJson);
+        var existingPath = $"assets/{Guid.NewGuid():N}.png";
+        var newPath = $"assets/{Guid.NewGuid():N}.png";
+        var now = DateTimeOffset.UtcNow;
+        var corrupt = manifest with
+        {
+            DocumentTypes = [.. manifest.DocumentTypes.Select(type =>
+                type.Id == group.Id ? type with { Schema = JsonSerializer.SerializeToElement(schema) } : type)],
+            TemplateAssets = [.. new[] { existingPath, newPath }.Select(path =>
+                new BackupTemplateAsset(Guid.NewGuid(), nameof(CatalogScope.System), null, "Image",
+                    Path.GetFileName(path), Path.GetFileName(path), "image/png", path, null, now, now))],
+        };
+
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var blob = scope.ServiceProvider.GetRequiredService<IBlobStorage>();
+        var storage = fixture.Services.GetRequiredService<FakeBlobStorage>();
+        byte[] existingBytes = [1, 2, 3];
+        using var content = new MemoryStream(existingBytes);
+        await blob.PutAsync(existingPath, content, "image/png");
+        try
+        {
+            var report = await ImportManifestZipAsync(corrupt, (existingPath, [9]), (newPath, [8]));
+
+            Assert.False(report.Success);
+            Assert.Contains(report.Warnings, warning => warning.Contains("Вариант печати Typst") && warning.Contains("Группа"));
+            Assert.Equal(existingBytes, await ReadAsync(blob, existingPath));
+            Assert.Null(await storage.GetSizeAsync(newPath));
+            Assert.False(await db.BlobRegistry.AnyAsync(row => row.Path == newPath));
+            var stored = await db.DocumentTypes.SingleAsync(type => type.Id == group.Id);
+            Assert.True(JsonElement.DeepEquals(group.Schema, stored.Schema.RootElement));
+        }
+        finally
+        {
+            await blob.DeleteAsync(existingPath);
+            await storage.DeleteAsync(newPath);
+        }
+    }
+
+    [Theory]
+    [InlineData(BackupScope.Full)]
+    [InlineData(BackupScope.Configuration)]
+    public async Task BackupManifest_TypedClassification_RestoresUserCaptionAndTypstButRejectsDefinitionChanges(BackupScope backupScope)
+    {
+        await ClassificationSeed.ProjectAsync(fixture);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var typeUrl = $"/api/document-types/{ClassificationTrees.GroupTypeId}";
+        var current = await editor.GetFromJsonAsync<JsonElement>(typeUrl);
+        var schema = JsonNode.Parse(current.GetProperty("schema").GetRawText())!.AsObject();
+        var field = TreeField(schema);
+        field["title"] = "Классификатор";
+        schema["typstRenders"] = JsonNode.Parse("""[{"name":"Вариант","fnName":"group","block":"#let group = it => it"}]""");
+        using var saved = await editor.PutAsJsonAsync(typeUrl + "/schema", new { schema = schema.ToJsonString() });
+        saved.EnsureSuccessStatusCode();
+
+        var manifest = (await ExportTestManifestAsync(backupScope)).Deserialize<BackupManifest>()!;
+        await fixture.ResetDatabaseAsync();
+        await ClassificationSeed.ProjectAsync(fixture);
+        var restored = await ImportManifestZipAsync(manifest);
+        Assert.True(restored.Success, string.Join("\n", restored.Warnings));
+
+        field["moduleTitle"] = "Подмена защищённой подписи";
+        var tampered = manifest with { DocumentTypes = [.. manifest.DocumentTypes.Select(type =>
+            type.Id == ClassificationTrees.GroupTypeId
+                ? type with { Schema = JsonSerializer.SerializeToElement(schema) }
+                : type)] };
+        var refusal = await ImportManifestZipAsync(tampered);
+        Assert.False(refusal.Success);
+        Assert.Contains(refusal.Warnings, warning => warning.Contains("должно совпадать с объявлением ядра"));
+
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var type = await db.DocumentTypes.SingleAsync(type => type.Id == ClassificationTrees.GroupTypeId);
+        Assert.Equal("Классификатор", TreeField(JsonNode.Parse(type.Schema.RootElement.GetRawText())!)["title"]!.GetValue<string>());
+        Assert.Equal("group", Assert.Single(type.Schema.RootElement.GetProperty("typstRenders").EnumerateArray())
+            .GetProperty("fnName").GetString());
+
+        static JsonNode TreeField(JsonNode definition) => definition["fields"]!.AsArray()
+            .Single(item => item!["key"]!.GetValue<string>() == ClassificationTrees.TreeKey)!;
+    }
+
     [Fact]
     public async Task BackupManifest_TypedClassification_MergesTreeCodesWithoutChangingLocalSpelling()
     {

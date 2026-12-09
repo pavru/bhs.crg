@@ -21,6 +21,7 @@ import { useSnackbar } from '@/shared/ui/Snackbar';
 import { PropertiesEditor } from './PropertiesEditor';
 import { SchemaEditor } from './SchemaEditor';
 import { SchemaLevelBanner } from './SchemaLevelBanner';
+import { ManagedTypeStatus } from './ManagedTypeStatus';
 import { Tooltip } from '@/shared/ui/Tooltip';
 
 /** Типы, ссылающиеся на данный тип полем complex/array/doc-ref/doc-array (по собственной схеме). */
@@ -36,8 +37,10 @@ export function TypeDetail({ docType, allDocTypes, allGroups, onDeleted, dirty, 
   dirty: boolean; saving: boolean; onSaveAll: () => Promise<void>; onRevert: () => void; onDuplicate: () => void;
   onSelectType: (id: string) => void;
 }) {
+  const actions = docType.definitionActions;
+  const canEdit = actions?.editPrint === true;
   const deleteMutation = useDeleteDocumentType();
-  const { data: usage } = useDocumentTypeUsage(docType.id);
+  const { data: usage } = useDocumentTypeUsage(actions?.delete ? docType.id : undefined);
   const toast = useSnackbar();
   const groupMutation = useSetDocumentTypeGroup();
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -110,11 +113,12 @@ export function TypeDetail({ docType, allDocTypes, allGroups, onDeleted, dirty, 
   return (
     <div className="flex flex-col min-h-0 flex-1">
       {/* Шапка типа — доменные heading/actions поверх общего DetailHeader (issue #210 Этап 1b) */}
-      <DetailHeader dirty={dirty} saving={saving} onSaveAll={onSaveAll} onRevert={onRevert}
+      <DetailHeader dirty={dirty} saving={saving} onSaveAll={canEdit ? onSaveAll : undefined} onRevert={canEdit ? onRevert : undefined}
         heading={
           <>
             <div className="flex items-center gap-2 flex-wrap">
               <DetailTitle>{docType.name}</DetailTitle>
+              {docType.isSystemManaged && <ManagedTypeStatus />}
               <span className="text-body-small text-on-surface-variant font-mono">{docType.code}</span>
               {parentType && (
                 <Tooltip content="Перейти к родительскому типу">
@@ -180,18 +184,18 @@ export function TypeDetail({ docType, allDocTypes, allGroups, onDeleted, dirty, 
         }
         actions={
           <>
-            <GroupPicker groups={allGroups} value={docType.group}
+            {actions?.editMetadata && <GroupPicker groups={allGroups} value={docType.group}
               onChange={group => groupMutation.mutate({ id: docType.id, group },
-                { onError: e => toast.apiError(e, 'Не удалось изменить группу типа') })} />
-            <RowActionsMenu ariaLabel="Действия типа" actions={[
-              { key: 'dup', label: 'Дублировать', icon: ContentCopy, onSelect: onDuplicate },
+                { onError: e => toast.apiError(e, 'Не удалось изменить группу типа') })} />}
+            {canEdit && <RowActionsMenu ariaLabel="Действия типа" actions={[
+              ...(actions?.duplicate ? [{ key: 'dup', label: 'Дублировать', icon: ContentCopy, onSelect: onDuplicate }] : []),
               { key: 'audit', label: 'Аудит инстансов', icon: VerifiedUser, onSelect: () => setAuditOpen(true) },
               ...(docType.kind === 'Document'
                 ? [{ key: 'tpl', label: 'Шаблоны данных', icon: Database, onSelect: () => setTemplatesOpen(true) }]
                 : []),
-              { key: 'del', label: 'Удалить тип', danger: true, disabled: deleteMutation.isPending,
-                icon: Delete, onSelect: () => setDeleteConfirmOpen(true) },
-            ]} />
+              ...(actions?.delete ? [{ key: 'del', label: 'Удалить тип', danger: true, disabled: deleteMutation.isPending,
+                icon: Delete, onSelect: () => setDeleteConfirmOpen(true) }] : []),
+            ]} />}
           </>
         } />
       {/* Уровень правки схемы — сообщение всей области деталей, под её шапкой ([UI-73]). */}
@@ -217,7 +221,7 @@ export function TypeDetail({ docType, allDocTypes, allGroups, onDeleted, dirty, 
         schemaFieldKeys={effectiveFields.map(f => f.key)}
         open={auditOpen} onClose={() => setAuditOpen(false)} />
       <ConfirmDialog
-        open={deleteConfirmOpen}
+        open={!!actions?.delete && deleteConfirmOpen}
         onOpenChange={setDeleteConfirmOpen}
         title={`Удалить тип «${docType.name}»?`}
         description={<p>Это повлияет на все документы и шаблоны, использующие этот тип. Действие необратимо.</p>}

@@ -145,7 +145,7 @@ public static class ModuleTypeProjector
         SkipWhenBlocked: declared.SkipWhenBlocked);
 
     /// <summary>Зеркало родов — тем же переключателем и по той же причине, что уровни (plan-06).</summary>
-    private static DocumentTypeKind Kind(ModuleTypeKind kind) => kind switch
+    internal static DocumentTypeKind Kind(ModuleTypeKind kind) => kind switch
     {
         ModuleTypeKind.Document => DocumentTypeKind.Document,
         ModuleTypeKind.Composite => DocumentTypeKind.Composite,
@@ -158,7 +158,7 @@ public static class ModuleTypeProjector
     /// сверяет это сторож — но совпадение ПОРЯДКА никто не обещал, а приведение молча опиралось бы
     /// именно на него.
     /// </summary>
-    private static SchemaEditLevel Level(ModuleSchemaLevel level) => level switch
+    internal static SchemaEditLevel Level(ModuleSchemaLevel level) => level switch
     {
         ModuleSchemaLevel.Open => SchemaEditLevel.Open,
         ModuleSchemaLevel.Extendable => SchemaEditLevel.Extendable,
@@ -168,7 +168,7 @@ public static class ModuleTypeProjector
     };
 
     /// <summary>Зеркало носителей — тем же переключателем и по той же причине, что уровни (issue #1076).</summary>
-    private static TypeStorage Storage(ModuleStorage storage) => storage switch
+    internal static TypeStorage Storage(ModuleStorage storage) => storage switch
     {
         ModuleStorage.SharedObject => TypeStorage.SharedObject,
         ModuleStorage.ModuleTable => TypeStorage.ModuleTable,

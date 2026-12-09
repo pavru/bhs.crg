@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import type { EnumTypeDef } from '@/shared/api/enumTypes';
-import { ClassificationTreeEnumDetail } from './ClassificationTreeEnumDetail';
+import { ManagedEnumValues } from './ManagedEnumValues';
 
 vi.mock('@/shared/api/client', () => ({ apiClient: { request: vi.fn() } }));
 const access = vi.hoisted(() => ({ edit: true }));
@@ -13,17 +13,19 @@ vi.mock('@/shared/api/access', () => ({ useCan: () => ({ permission: () => acces
 
 const definition: EnumTypeDef = {
   id: 'classification', code: 'classification-tree', name: 'Дерево групп', group: null,
-  createdAt: '', updatedAt: '', version: '42',
+  createdAt: '', updatedAt: '', version: '42', supportsValueExtensions: true,
+  protectedValueCodes: ['nomenclature', 'work-type'], usedValueCodes: ['in-use'],
   values: [
     { code: 'nomenclature', label: 'Номенклатура' },
     { code: 'work-type', label: 'Вид работ' },
     { code: 'equipment', label: 'Оборудование' },
+    { code: 'in-use', label: 'Занятое дерево' },
   ],
 };
 
 function mount() {
   render(<QueryClientProvider client={new QueryClient()}>
-    <MemoryRouter><ClassificationTreeEnumDetail type={definition} /></MemoryRouter>
+    <MemoryRouter><ManagedEnumValues type={definition} /></MemoryRouter>
   </QueryClientProvider>);
 }
 
@@ -37,16 +39,17 @@ it('защищает системные строки и закрепляет к�
   mount();
   expect(screen.queryByRole('button', { name: 'Переименовать «Номенклатура»' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Удалить «Вид работ»' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Удалить «Занятое дерево»' })).toBeNull();
   vi.mocked(apiClient.request).mockResolvedValueOnce({ data: { ...definition, version: '43' } });
 
   fireEvent.click(screen.getByRole('button', { name: 'Переименовать «Оборудование»' }));
-  const dialog = await screen.findByRole('dialog', { name: 'Переименовать дерево' });
-  expect(within(dialog).getByRole('textbox', { name: 'Код дерева' }).hasAttribute('readonly')).toBe(true);
+  const dialog = await screen.findByRole('dialog', { name: 'Изменить подпись' });
+  expect(within(dialog).getByRole('textbox', { name: 'Код значения' }).hasAttribute('readonly')).toBe(true);
   fireEvent.change(within(dialog).getByRole('textbox', { name: 'Название' }), { target: { value: 'Приборы' } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
 
   await waitFor(() => expect(apiClient.request).toHaveBeenCalledWith({
-    method: 'put', url: '/enum-types/classification-tree/values',
+    method: 'put', url: '/enum-types/classification/values',
     headers: { 'If-Match': '42' }, data: { code: 'equipment', label: 'Приборы' },
   }));
 });
@@ -54,7 +57,7 @@ it('защищает системные строки и закрепляет к�
 it('показывает значения без команд правки в режиме чтения', () => {
   access.edit = false;
   mount();
-  expect(screen.getByText('Оборудование')).toBeTruthy();
+  expect(screen.getByDisplayValue('Оборудование')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Добавить значение' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Удалить «Оборудование»' })).toBeNull();
 });

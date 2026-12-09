@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Modules;
 using System.Text.Json;
@@ -16,7 +17,8 @@ public static class DocumentTypeEndpoints
         var g = app.MapGroup("/api/document-types").RequireAuthorization(AppPolicies.Permission(CorePermissions.TypesRead));
         var admin = app.MapGroup("/api/document-types").RequireAuthorization(AppPolicies.Permission(CorePermissions.TypesEdit));
 
-        g.MapGet("/", async (string? kind, IMediator m, IDocumentTypeCapabilities capabilities) =>
+        g.MapGet("/", async (string? kind, IMediator m, IDocumentTypeCapabilities capabilities,
+            ClaimsPrincipal user, IUserPermissions permissions, CancellationToken ct) =>
         {
             DocumentTypeKind? filter = kind switch
             {
@@ -26,20 +28,23 @@ public static class DocumentTypeEndpoints
             };
             var types = await m.Send(new ListDocumentTypesQuery());
             var fields = ClassificationMembershipField.ForTypes(types);
+            var canEdit = (await permissions.ForAsync(user, ct)).Contains(CorePermissions.TypesEdit);
             return Results.Ok(types.Where(dt => filter is null || dt.Kind == filter)
-                .Select(dt => TypeView(dt, capabilities, fields.GetValueOrDefault(dt.Id) ?? [])));
+                .Select(dt => TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? [])));
         });
 
-        g.MapGet("/{id:guid}", async (Guid id, IMediator m, IDocumentTypeCapabilities capabilities) =>
+        g.MapGet("/{id:guid}", async (Guid id, IMediator m, IDocumentTypeCapabilities capabilities,
+            ClaimsPrincipal user, IUserPermissions permissions, CancellationToken ct) =>
         {
             var dt = await m.Send(new GetDocumentTypeQuery(id));
             if (dt is null) return Results.NotFound();
             var types = await m.Send(new ListDocumentTypesQuery());
             var fields = ClassificationMembershipField.ForTypes(types);
-            return Results.Ok(TypeView(dt, capabilities, fields.GetValueOrDefault(dt.Id) ?? []));
+            var canEdit = (await permissions.ForAsync(user, ct)).Contains(CorePermissions.TypesEdit);
+            return Results.Ok(TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? []));
         });
 
-        admin.MapPost("/", async (CreateTypeRequest req, ModuleRegistry modules, IMediator m) =>
+        admin.MapPost("/", async (CreateTypeRequest req, ModuleRegistry modules, IMediator m, IDocumentTypeCapabilities capabilities) =>
         {
             var kind = req.Kind switch
             {
@@ -49,9 +54,9 @@ public static class DocumentTypeEndpoints
             if (!TryOwner(req.Module, modules, out var owner, out var refusal)) return refusal;
             try
             {
-                return Results.Ok(await m.Send(new CreateDocumentTypeCommand(
+                return Results.Ok(await WrittenTypeViewAsync(await m.Send(new CreateDocumentTypeCommand(
                     req.Name, req.Code, kind, req.ParentId, JsonDocument.Parse(req.Schema),
-                    owner, req.IsAbstract)));
+                    owner, req.IsAbstract)), m, capabilities));
             }
             catch (ConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
         });
@@ -59,23 +64,27 @@ public static class DocumentTypeEndpoints
         // Передача типа другому владельцу (ТЗ CORE-30). Владельца существующим типам расставила
         // миграция по явному списку, а список — по смыслу: справочник, заведённый человеком, мог
         // оказаться не у того владельца, и без этого адреса чинить это было бы нечем.
-        admin.MapPut("/{id:guid}/module", async (Guid id, SetModuleRequest req, ModuleRegistry modules, IMediator m) =>
+        admin.MapPut("/{id:guid}/module", async (Guid id, SetModuleRequest req, ModuleRegistry modules, IMediator m, IDocumentTypeCapabilities capabilities) =>
         {
             if (!TryOwner(req.Module, modules, out var owner, out var refusal)) return refusal;
-            try { return Results.Ok(await m.Send(new SetDocumentTypeOwnerCommand(id, owner))); }
+            try { return Results.Ok(await WrittenTypeViewAsync(await m.Send(new SetDocumentTypeOwnerCommand(id, owner)), m, capabilities)); }
             catch (ConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
             catch (NotFoundException) { return Results.NotFound(); }
         });
 
-        admin.MapPut("/{id:guid}", async (Guid id, UpdateTypeRequest req, IMediator m) =>
+        admin.MapPut("/{id:guid}", async (Guid id, UpdateTypeRequest req, IMediator m, IDocumentTypeCapabilities capabilities) =>
         {
-            try { return Results.Ok(await m.Send(new UpdateDocumentTypeCommand(id, req.Name, req.Code, req.ParentId))); }
+            try { return Results.Ok(await WrittenTypeViewAsync(await m.Send(new UpdateDocumentTypeCommand(id, req.Name, req.Code, req.ParentId)), m, capabilities)); }
             catch (ConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
         });
 
-        admin.MapPut("/{id:guid}/schema", async (Guid id, UpdateSchemaRequest req, IMediator m) =>
+        admin.MapPut("/{id:guid}/schema", async (Guid id, UpdateSchemaRequest req, IMediator m, IDocumentTypeCapabilities capabilities) =>
         {
-            try { return Results.Ok(await m.Send(new UpdateDocumentTypeSchemaCommand(id, JsonDocument.Parse(req.Schema)))); }
+            try
+            {
+                var saved = await m.Send(new UpdateDocumentTypeSchemaCommand(id, JsonDocument.Parse(req.Schema), req.FieldKeyRenames));
+                return Results.Ok(await WrittenTypeViewAsync(saved, m, capabilities));
+            }
             catch (ConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
         });
 
@@ -91,14 +100,14 @@ public static class DocumentTypeEndpoints
         admin.MapPost("/{id:guid}/validate-typst-blocks", async (Guid id, JsonElement? draftRenders, IMediator m)
             => Results.Ok(await m.Send(new ValidateTypstBlocksQuery(id, draftRenders))));
 
-        admin.MapPut("/{id:guid}/abstract", async (Guid id, SetAbstractRequest req, IMediator m)
-            => Results.Ok(await m.Send(new SetDocumentTypeAbstractCommand(id, req.IsAbstract))));
+        admin.MapPut("/{id:guid}/abstract", async (Guid id, SetAbstractRequest req, IMediator m, IDocumentTypeCapabilities capabilities)
+            => Results.Ok(await WrittenTypeViewAsync(await m.Send(new SetDocumentTypeAbstractCommand(id, req.IsAbstract)), m, capabilities)));
 
-        admin.MapPut("/{id:guid}/allows-proxy", async (Guid id, SetAllowsProxyRequest req, IMediator m)
-            => Results.Ok(await m.Send(new SetDocumentTypeAllowsProxyCommand(id, req.AllowsProxy))));
+        admin.MapPut("/{id:guid}/allows-proxy", async (Guid id, SetAllowsProxyRequest req, IMediator m, IDocumentTypeCapabilities capabilities)
+            => Results.Ok(await WrittenTypeViewAsync(await m.Send(new SetDocumentTypeAllowsProxyCommand(id, req.AllowsProxy)), m, capabilities)));
 
-        admin.MapPut("/{id:guid}/group", async (Guid id, SetGroupRequest req, IMediator m)
-            => Results.Ok(await m.Send(new SetDocumentTypeGroupCommand(id, req.Group))));
+        admin.MapPut("/{id:guid}/group", async (Guid id, SetGroupRequest req, IMediator m, IDocumentTypeCapabilities capabilities)
+            => Results.Ok(await WrittenTypeViewAsync(await m.Send(new SetDocumentTypeGroupCommand(id, req.Group)), m, capabilities)));
 
         // Аудит типа (issue #348): расхождения данных существующих инстансов с текущей схемой (read-only).
         admin.MapGet("/{id:guid}/audit", async (Guid id, IMediator m) =>
@@ -149,13 +158,27 @@ public static class DocumentTypeEndpoints
     /// слово «недопустимо».
     /// </summary>
     private static object TypeView(DocumentType dt, IDocumentTypeCapabilities capabilities,
-        IReadOnlyList<ClassificationMembershipField> systemFields) => new
+        bool canEdit, IReadOnlyList<ClassificationMembershipField> systemFields)
     {
-        dt.Id, dt.Name, dt.Code, dt.Kind, dt.ParentId, dt.IsAbstract, dt.AllowsProxy, dt.Group,
-        dt.Module, dt.Storage, dt.EditLevel, dt.Visibility, dt.ReadChannels, dt.Schema, dt.PluginBindings,
-        dt.CreatedAt, dt.UpdatedAt, AcceptanceFields = capabilities.SupportsAcceptance(dt),
-        SystemFields = systemFields,
-    };
+        var managed = capabilities.IsSystemManaged(dt);
+        return new
+        {
+            dt.Id, dt.Name, dt.Code, dt.Kind, dt.ParentId, dt.IsAbstract, dt.AllowsProxy, dt.Group,
+            dt.Module, dt.Storage, dt.EditLevel, dt.Visibility, dt.ReadChannels, dt.Schema, dt.PluginBindings,
+            dt.CreatedAt, dt.UpdatedAt, AcceptanceFields = capabilities.SupportsAcceptance(dt),
+            IsSystemManaged = managed,
+            DefinitionActions = DocumentTypeDefinitionActions.For(dt, managed, canEdit),
+            SystemFields = systemFields,
+        };
+    }
+
+    private static async Task<object> WrittenTypeViewAsync(
+        DocumentType type, IMediator mediator, IDocumentTypeCapabilities capabilities)
+    {
+        var types = await mediator.Send(new ListDocumentTypesQuery());
+        var fields = ClassificationMembershipField.ForTypes(types);
+        return TypeView(type, capabilities, true, fields.GetValueOrDefault(type.Id) ?? []);
+    }
 
     private static bool TryOwner(string? module, ModuleRegistry modules,
         out string owner, out IResult refusal)
@@ -181,7 +204,7 @@ public static class DocumentTypeEndpoints
     record CreateTypeRequest(string Name, string Code, string Kind, Guid? ParentId, string Schema, string Module, bool IsAbstract = false);
     record SetModuleRequest(string Module);
     record UpdateTypeRequest(string Name, string Code, Guid? ParentId);
-    record UpdateSchemaRequest(string Schema);
+    record UpdateSchemaRequest(string Schema, IReadOnlyList<FieldKeyRename?>? FieldKeyRenames = null);
     record SetAbstractRequest(bool IsAbstract);
     record SetAllowsProxyRequest(bool AllowsProxy);
     record SetGroupRequest(string? Group);

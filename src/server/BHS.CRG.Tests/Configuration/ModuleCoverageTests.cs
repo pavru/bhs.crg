@@ -38,6 +38,19 @@ public class ModuleCoverageTests
         Assert.Equal((CoverageState.Mapped, "ИНН", null), (row.State, row.Key, row.Reason));
     }
 
+    [Fact]
+    public void Существующий_защищённый_тэг_отображается_без_правки()
+    {
+        var organization = Organizations(TaxIdField, NameField);
+        organization.SetLevel(SchemaEditLevel.Closed);
+        var view = ModuleCoverage.Of(Costs, Tags, [organization, Nomenclature()]);
+        var row = Row(view, FunctionalTag.OrgTaxId);
+        Assert.Equal(CoverageState.Mapped, row.State);
+        var field = Assert.Single(row.Fields, field => field.Tagged);
+        Assert.Equal("ИНН", field.Key);
+        Assert.False(field.TagEditable);
+    }
+
     /// <summary>
     /// Сторож задачи: непокрытый обязательный тэг назван ВМЕСТЕ с тем, что из-за него не работает.
     /// Строка «не назначено» без следствия не говорит администратору, срочно ли это.
@@ -115,7 +128,9 @@ public class ModuleCoverageTests
         var nomenclature = Nomenclature();
         var position = Type("Позиция", """{"fields":[]}""", nomenclature.Id);
 
-        var view = ModuleCoverage.Of(Costs, Tags, [free, document, nomenclature, position]);
+        var protectedGroup = Type("Группа", """{"fields":[]}""");
+        protectedGroup.SetLevel(SchemaEditLevel.Closed);
+        var view = ModuleCoverage.Of(Costs, Tags, [free, document, nomenclature, position, protectedGroup]);
 
         var group = Assert.Single(view.Groups, g => g.Role == FunctionalTag.RoleOrganization);
         Assert.Equal(CoverageState.Absent, group.State);

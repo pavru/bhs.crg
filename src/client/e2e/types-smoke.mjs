@@ -186,6 +186,94 @@ await check('enum-preview-in-list', async () => {
   }
 });
 
+await check('narrow-type-links-open-only-the-requested-definition', async () => {
+  const narrow = await browser.newPage({ viewport: { width: 420, height: 900 } });
+  try {
+    await login(narrow);
+    const treeId = '86e53bd7-d606-41f0-bf95-c7cd41d80b0e';
+    const groupId = 'ef7f892e-efb8-4cf5-9a9e-c54fa420a2f9';
+    const missingId = '00000000-0000-0000-0000-000000000001';
+    const list = narrow.getByTestId('ld-nav');
+    const detail = narrow.getByTestId('ld-detail');
+    for (const [path, title] of [
+      ['/composite-types?type=' + groupId, 'Группа'],
+      ['/field-types?mode=enum&type=' + treeId, 'Дерево групп'],
+    ]) {
+      await narrow.goto(BASE + path);
+      await detail.getByText(title, { exact: true }).first().waitFor({ state: 'visible' });
+      if (await list.isVisible()) throw new Error('Ссылка на «' + title + '» оставила открытым список');
+    }
+
+    for (const [path, registry] of [
+      ['/composite-types?type=' + missingId, 'document-types'],
+      ['/document-types?type=' + groupId, 'document-types'],
+      ['/field-types?mode=primitive&type=' + treeId, 'primitive-types'],
+    ]) {
+      const loaded = narrow.waitForResponse(r => new URL(r.url()).pathname === '/api/' + registry);
+      await narrow.goto(BASE + path);
+      if (!(await loaded).ok()) throw new Error('Не загружен реестр ' + registry);
+      // Сообщение внутри скрытой правой области появляется только после разрешения адреса.
+      await detail.getByText('Тип по этой ссылке недоступен. Выберите тип из списка.').waitFor({ state: 'attached' });
+      if (!await list.isVisible() || await detail.isVisible()) throw new Error('Открылась чужая карточка по адресу ' + path);
+    }
+  } finally {
+    await narrow.close();
+  }
+});
+
+await check('protected-descendant-conflict-keeps-schema-rename-as-draft', async () => {
+  const editor = await browser.newPage({ viewport: { width: 1500, height: 1100 } });
+  try {
+    const token = await page.evaluate(() => localStorage.getItem('access_token') ?? sessionStorage.getItem('access_token'));
+    await editor.addInitScript(value => localStorage.setItem('access_token', value), token);
+    const id = '1c2a0000-76a2-42d2-8d38-033fc768f880';
+    const reason = 'Ключ «КлючНаследника» занят защищённым полем наследника.';
+    const type = {
+      id, name: 'Тип для проверки переноса', code: 'ПроверкаПереноса', kind: 'Composite', module: 'core',
+      isAbstract: false, allowsProxy: false, parentId: null, editLevel: 'Open', storage: 'SharedObject',
+      schema: { fields: [{ key: 'СтарыйКлюч', title: 'Проверяемое поле', type: 'string' }] },
+      definitionActions: { editMetadata: true, editSchema: true, editFieldTitles: true, editPrint: true },
+    };
+    let update;
+    let migrationCalls = 0;
+    await editor.route(/\/api\/document-types(?:\/|\?|$)/, async route => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === '/api/document-types') return route.fulfill({ json: [type] });
+      if (pathname === '/api/document-types/' + id + '/identity-impact') return route.fulfill({ json: { changed: false } });
+      if (pathname === '/api/document-types/' + id + '/schema') {
+        update = route.request().postDataJSON();
+        return route.fulfill({ status: 409, json: { error: reason } });
+      }
+      if (pathname === '/api/document-types/' + id + '/migrate-field-key') {
+        migrationCalls++;
+        return route.fulfill({ status: 409, json: { error: reason } });
+      }
+      return route.continue();
+    });
+
+    await editor.goto(`${BASE}/composite-types?type=${id}`);
+    const detail = editor.getByTestId('ld-detail');
+    await detail.getByRole('button', { name: /Проверяемое поле/ }).click();
+    await detail.getByRole('button', { name: /Изменить ключ.*осиротит/ }).click();
+    await editor.getByRole('dialog', { name: 'Изменить ключ поля?' }).getByRole('button', { name: 'Изменить ключ' }).click();
+    const key = detail.getByRole('textbox', { name: 'Ключ поля' });
+    await key.fill('КлючНаследника');
+    const save = detail.getByRole('button', { name: 'Сохранить', exact: true });
+    await save.click();
+    await detail.getByText(reason, { exact: true }).waitFor();
+    const rename = update?.fieldKeyRenames?.[0];
+    if (update?.fieldKeyRenames?.length !== 1 || rename.oldKey !== 'СтарыйКлюч' || rename.newKey !== 'КлючНаследника')
+      throw new Error('В запросе сохранения отсутствует пара ключей для проверки наследников');
+    await save.and(detail.locator('button:enabled')).waitFor();
+    if (await key.inputValue() !== 'КлючНаследника')
+      throw new Error('После отказа потерян черновик переименования');
+    if (migrationCalls !== 0 || await editor.getByRole('dialog', { name: 'Перенести данные документов на новый ключ?' }).isVisible())
+      throw new Error('Перенос предложен после отказа в сохранении схемы');
+  } finally {
+    await editor.close();
+  }
+});
+
 // ── Шаблоны: версии собраны в группы по имени ─────────────────────────────────
 await check('template-versions-grouped-by-name', async () => {
   await page.goto(`${BASE}/templates`, { waitUntil: 'networkidle' });

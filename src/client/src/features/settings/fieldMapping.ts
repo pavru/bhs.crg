@@ -42,7 +42,9 @@ export interface SchemaWrite {
  * назначенным (ревью PR #1898).
  */
 export function offeredFields(row: CoverageRow): CoverageField[] {
-  return row.fault === 'DiffersInSubtype' || row.part ? [] : row.fields.filter(f => f.fits);
+  if (row.fault === 'DiffersInSubtype' || row.part
+    || row.fields.some(field => field.tagged && field.tagEditable === false)) return [];
+  return row.fields.filter(field => field.fits && field.tagEditable !== false);
 }
 
 /**

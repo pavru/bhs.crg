@@ -1,10 +1,9 @@
 import { useState } from 'react';
 import { Icon } from '@/shared/ui/Icon';
-import { Add, CalendarMonth, CheckCircle, ContentCopy, Delete, List, MatchCase, Numbers, type IconDef } from '@/shared/ui/icons';
+import { Add, CalendarMonth, CheckCircle, List, MatchCase, Numbers, type IconDef } from '@/shared/ui/icons';
 import { Modal, ModalButtons, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { Button } from '@/shared/ui/Button';
-import { RowActionsMenu } from '@/shared/ui/RowActionsMenu';
-import { ListDetailShell, NavSearchInput, NavSection, DetailHeader, DetailTitle } from '@/shared/ui/ListDetailShell';
+import { ListDetailShell, NavSearchInput, NavSection } from '@/shared/ui/ListDetailShell';
 import { useListDetailView } from '@/shared/ui/listDetailView';
 import { useDirtyGuard } from '@/shared/ui/useDirtyGuard';
 import { useLeaveGuard } from '@/shared/ui/NavigationGuard';
@@ -26,22 +25,20 @@ import {
 import {
   useListEnumTypes,
   useCreateEnumType,
-  useUpdateEnumType,
-  useDeleteEnumType,
-  useSetEnumTypeGroup,
   buildEnumTypeDto,
-  CLASSIFICATION_TREE_ENUM,
 } from '@/shared/api/enumTypes';
-import type { FieldConstraints, PrimitiveTypeDef, EnumTypeDef, EnumOptionDef, DatePrecision } from '@/shared/api/types';
+import type { FieldConstraints, PrimitiveTypeDef, EnumTypeDef, DatePrecision } from '@/shared/api/types';
 import { dateMaskText, formatDatePrecise } from '@/shared/format/format';
 import { useTagRegistry, fieldTags, unknownTagCodes } from '@/shared/api/tags';
-import { GroupPicker } from './TypeGroupAccordion';
-import { ValuesEditor, EnumForm } from './EnumTypesSection';
-import { ClassificationTreeEnumDetail } from './ClassificationTreeEnumDetail';
+import { EnumForm } from './EnumTypesSection';
+import { EnumTypeDetail } from './EnumTypeDetail';
+import { FieldTypeDetailHeader } from './FieldTypeDetailHeader';
+import { FieldTypeUsage } from './FieldTypeUsageWarning';
+import { useCan } from '@/shared/api/access';
+import { offeredTypes } from '@/shared/api/typeOwners';
 import { humanEnumPreview } from './enumPreview';
 import { uniqueCode } from './uniqueCode';
 import { findReferencingTypeNames } from './fieldTypeUsage';
-import { withRowUids } from '@/shared/utils/rowIdentity';
 import { LeaveGuardDialog } from '@/shared/ui/LeaveGuardDialog';
 import { TypeEditorProvider, useRegisterEditor, useTypeEditorRegistry } from './typeEditorRegistry';
 import { Checkbox } from '@/shared/ui/Checkbox';
@@ -75,17 +72,6 @@ const baseTypeIcon = (bt: string) => bt === 'number' ? Numbers : bt === 'date' ?
 
 /** Проактивный контент «Удаление невозможно» (issue #275): типы документов, использующие тип поля.
  *  Пусто → undefined (диалог в обычном режиме подтверждения). */
-function usageBlockedNode(usedByNames: string[]): React.ReactNode | undefined {
-  if (usedByNames.length === 0) return undefined;
-  return (
-    <div>
-      <p className="mb-1.5 font-medium">Тип используется в схемах — сначала уберите поля этого типа:</p>
-      <ul className="list-disc pl-4 space-y-0.5">
-        {usedByNames.map(n => <li key={n}>{n}</li>)}
-      </ul>
-    </div>
-  );
-}
 
 /** Человекочитаемое превью ограничений для строки списка. Regex не «переводим» (нельзя надёжно) —
  *  fallback: показываем короткий паттерн (issue #210, рекомендация Дизайнера). */
@@ -114,10 +100,11 @@ function humanConstraintPreview(baseType: string, c: FieldConstraints): string {
 
 // ─── Constraint editor (per base type) ──────────────────────────────────────────
 
-function ConstraintEditor({ baseType, constraints, onChange }: {
+function ConstraintEditor({ baseType, constraints, onChange, readOnly = false }: {
   baseType: 'string' | 'number' | 'date';
   constraints: FieldConstraints;
   onChange: (c: FieldConstraints) => void;
+  readOnly?: boolean;
 }) {
   function set<K extends keyof FieldConstraints>(key: K, val: FieldConstraints[K]) {
     onChange({ ...constraints, [key]: val });
@@ -138,16 +125,16 @@ function ConstraintEditor({ baseType, constraints, onChange }: {
   if (baseType === 'string') {
     return (
       <div className="space-y-3">
-        <TextField label="Шаблон (regex)" className="font-mono" hint="Например: ^[\w.]+@[\w]+\.\w+$"
+        <TextField label="Шаблон (regex)" readOnly={readOnly} className="font-mono" hint="Например: ^[\w.]+@[\w]+\.\w+$"
           value={constraints.pattern ?? ''}
           onChange={e => e.target.value ? set('pattern', e.target.value) : unset('pattern')} />
-        <TextField label="Сообщение об ошибке" hint="Например: Введите корректный email"
+        <TextField label="Сообщение об ошибке" readOnly={readOnly} hint="Например: Введите корректный email"
           value={constraints.patternMessage ?? ''}
           onChange={e => e.target.value ? set('patternMessage', e.target.value) : unset('patternMessage')} />
         <div className="grid grid-cols-2 gap-3">
-          <TextField label="Мин. длина" type="number" min={0} value={constraints.minLength ?? ''}
+          <TextField label="Мин. длина" readOnly={readOnly} type="number" min={0} value={constraints.minLength ?? ''}
             onChange={e => e.target.value ? set('minLength', Number(e.target.value)) : unset('minLength')} />
-          <TextField label="Макс. длина" type="number" min={0} value={constraints.maxLength ?? ''}
+          <TextField label="Макс. длина" readOnly={readOnly} type="number" min={0} value={constraints.maxLength ?? ''}
             onChange={e => e.target.value ? set('maxLength', Number(e.target.value)) : unset('maxLength')} />
         </div>
       </div>
@@ -157,30 +144,40 @@ function ConstraintEditor({ baseType, constraints, onChange }: {
     return (
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
-          <TextField label="Минимум" type="number" value={constraints.min ?? ''}
+          <TextField label="Минимум" readOnly={readOnly} type="number" value={constraints.min ?? ''}
             onChange={e => e.target.value ? set('min', Number(e.target.value)) : unset('min')} />
-          <TextField label="Максимум" type="number" value={constraints.max ?? ''}
+          <TextField label="Максимум" readOnly={readOnly} type="number" value={constraints.max ?? ''}
             onChange={e => e.target.value ? set('max', Number(e.target.value)) : unset('max')} />
         </div>
-        <Checkbox checked={constraints.integer ?? false} label="Только целые числа"
-          onChange={v => v ? set('integer', true) : unset('integer')} />
+        <Checkbox checked={constraints.integer ?? false} label="Только целые числа" aria-readonly={readOnly || undefined}
+          onClick={readOnly ? e => e.preventDefault() : undefined}
+          onChange={v => {
+            if (readOnly) return;
+            if (v) set('integer', true);
+            else unset('integer');
+          }} />
       </div>
     );
   }
   const precision = constraints.datePrecision ?? 'day';
+  const precisionItems = DATE_PRECISIONS.map(p => ({ value: p.value, label: `${p.label} (${dateMaskText(p.value)})` }));
   return (
     <div className="space-y-3">
       <div>
-        <label className="block text-body-medium font-medium text-on-surface mb-1">Точность</label>
-        {/* Выбор значения — радиогруппа; `RadioGroup` (sharedui-md3-11) ещё не слит, переведёт он. */}
-        <SegmentedButton aria-label="Точность" value={precision}
-          items={DATE_PRECISIONS.map(p => ({ value: p.value, label: `${p.label} (${dateMaskText(p.value)})` }))}
-          onChange={v => v === 'day' ? unset('datePrecision') : set('datePrecision', v)} />
+        {readOnly ? (
+          <TextField label="Точность" value={precisionItems.find(item => item.value === precision)?.label ?? precision} readOnly />
+        ) : (
+          <>
+            <label className="block text-body-medium font-medium text-on-surface mb-1">Точность</label>
+            <SegmentedButton aria-label="Точность" value={precision} items={precisionItems}
+              onChange={v => v === 'day' ? unset('datePrecision') : set('datePrecision', v)} />
+          </>
+        )}
         <p className="text-body-small text-on-surface-variant mt-1">Управляет форматом ввода/отображения. Значение хранится как полная дата.</p>
       </div>
       {/* Границы — одним периодом (#1464): «по» не раньше «с», и поправку делает поле, а не сохранение. */}
       <DateRange label="Допустимые даты" from={constraints.minDate ?? ''} to={constraints.maxDate ?? ''}
-        onChange={setDates} precision={precision} />
+        onChange={setDates} precision={precision} readOnly={readOnly} />
     </div>
   );
 }
@@ -263,43 +260,14 @@ function PrimitiveCreateForm({ onSaved }: { onSaved: () => void }) {
 
 // ─── Detail header (доменные heading/actions поверх общего DetailHeader) ──────────
 
-function TypeDetailHeader({ name, code, chip, usedBy, dirty, saving, onSaveAll, onRevert, onDuplicate, allGroups, group, onGroup, onDelete }: {
-  name: string; code: string; chip: string; usedBy: number;
-  dirty: boolean; saving: boolean; onSaveAll: () => Promise<void>; onRevert: () => void; onDuplicate: () => void;
-  allGroups: string[]; group: string | null; onGroup: (g: string | null) => void;
-  onDelete: () => void;
-}) {
-  const badge = 'text-body-small px-2 py-0.5 rounded-full font-medium';
-  return (
-    <DetailHeader dirty={dirty} saving={saving} onSaveAll={onSaveAll} onRevert={onRevert}
-      heading={
-        <>
-          <div className="flex items-center gap-2 flex-wrap">
-            <DetailTitle>{name || '(без названия)'}</DetailTitle>
-            <span className={`${badge} bg-surface-container text-on-surface-variant`}>{chip}</span>
-            {usedBy > 0 && <span className={`${badge} bg-primary-container text-on-primary-container`}>используется: {usedBy}</span>}
-          </div>
-          <span className="text-body-small text-on-surface-variant font-mono">{code}</span>
-        </>
-      }
-      actions={
-        <>
-          <GroupPicker groups={allGroups} value={group} onChange={onGroup} />
-          <RowActionsMenu ariaLabel="Действия типа" actions={[
-            { key: 'dup', label: 'Дублировать', icon: ContentCopy, onSelect: onDuplicate },
-            { key: 'del', label: 'Удалить', danger: true, icon: Delete, onSelect: onDelete },
-          ]} />
-        </>
-      } />
-  );
-}
-
 // ─── Primitive detail ────────────────────────────────────────────────────────────
 
 function PrimitiveTypeDetail({ type, allGroups, usedByNames, dirty, saving, onSaveAll, onRevert, onDuplicate, onDeleted }: {
   type: PrimitiveTypeDef; allGroups: string[]; usedByNames: string[];
   dirty: boolean; saving: boolean; onSaveAll: () => Promise<void>; onRevert: () => void; onDuplicate: () => void; onDeleted: () => void;
 }) {
+  const canEdit = useCan().permission('core.types.edit');
+  const editable = canEdit && type.definitionEditable !== false && !type.isSystemManaged;
   const [name, setName] = useState(type.name);
   const [description, setDescription] = useState(type.description ?? '');
   const [constraints, setConstraints] = useState<FieldConstraints>(type.constraints ?? {});
@@ -317,12 +285,13 @@ function PrimitiveTypeDetail({ type, allGroups, usedByNames, dirty, saving, onSa
   // метка оживёт при включении модуля.
   const unknownAllowed = unknownTagCodes(allowedTags, tagRegistry);
 
-  const localDirty = name !== type.name
+  const localDirty = editable && (name !== type.name
     || description !== (type.description ?? '')
     || JSON.stringify(constraints) !== JSON.stringify(type.constraints ?? {})
-    || JSON.stringify([...allowedTags].sort()) !== JSON.stringify([...(type.allowedTags ?? [])].sort());
+    || JSON.stringify([...allowedTags].sort()) !== JSON.stringify([...(type.allowedTags ?? [])].sort()));
 
   async function save() {
+    if (!localDirty) return;
     if (!name.trim()) { setError('Укажите название'); throw new Error('validation'); }
     setError('');
     try {
@@ -336,15 +305,15 @@ function PrimitiveTypeDetail({ type, allGroups, usedByNames, dirty, saving, onSa
 
   return (
     <div className="flex flex-col min-h-0 flex-1">
-      <TypeDetailHeader name={name} code={type.code} chip={BASE_TYPE_LABEL[type.baseType] ?? type.baseType} usedBy={usedByNames.length}
-        dirty={dirty} saving={saving} onSaveAll={onSaveAll} onRevert={onRevert} onDuplicate={onDuplicate}
-        allGroups={allGroups} group={type.group} onGroup={g => groupMutation.mutate({ id: type.id, group: g })}
-        onDelete={() => setConfirmDelete(true)} />
+      <FieldTypeDetailHeader module={type.module} managed={type.isSystemManaged} name={name} code={type.code} chip={BASE_TYPE_LABEL[type.baseType] ?? type.baseType} usedBy={usedByNames.length}
+        dirty={dirty} saving={saving} onSaveAll={editable ? onSaveAll : undefined} onRevert={editable ? onRevert : undefined} onDuplicate={canEdit ? onDuplicate : undefined}
+        allGroups={allGroups} group={type.group} onGroup={editable ? group => groupMutation.mutate({ id: type.id, group }) : undefined}
+        onDelete={editable ? () => setConfirmDelete(true) : undefined} />
       <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
         <div className="mx-auto max-w-3xl space-y-4">
           <Card title="Параметры">
             <div className="grid grid-cols-2 gap-3">
-              <TextField label="Название" value={name} onChange={e => setName(e.target.value)} required />
+              <TextField label="Название" readOnly={!editable} value={name} onChange={e => setName(e.target.value)} required />
               <TextField label="Код" value={type.code} onChange={() => {}} disabled className="font-mono" />
             </div>
             <div>
@@ -353,11 +322,11 @@ function PrimitiveTypeDetail({ type, allGroups, usedByNames, dirty, saving, onSa
                 size={18} aria-hidden className="text-on-surface-variant" />{BASE_TYPE_LABEL[type.baseType]}</p>
               <p className="text-body-small text-on-surface-variant mt-1">Базовый тип нельзя изменить после создания.</p>
             </div>
-            <TextField label="Описание" value={description} onChange={e => setDescription(e.target.value)} />
+            <TextField label="Описание" readOnly={!editable} value={description} onChange={e => setDescription(e.target.value)} />
           </Card>
 
           <Card title="Ограничения">
-            <ConstraintEditor baseType={type.baseType} constraints={constraints} onChange={setConstraints} />
+            <ConstraintEditor baseType={type.baseType} constraints={constraints} onChange={setConstraints} readOnly={!editable} />
             <ConstraintTester def={{ ...type, constraints }} />
           </Card>
 
@@ -370,7 +339,7 @@ function PrimitiveTypeDetail({ type, allGroups, usedByNames, dirty, saving, onSa
                 {applicableTags.map(t => {
                   const on = allowedTags.includes(t.code);
                   return (
-                    <Chip key={t.code} selected={on} title={t.description}
+                    <Chip key={t.code} selected={on} title={t.description} disabled={!editable}
                       onClick={() => setAllowedTags(prev => on ? prev.filter(c => c !== t.code) : [...prev, t.code])}>
                       {t.label}
                     </Chip>
@@ -394,89 +363,17 @@ function PrimitiveTypeDetail({ type, allGroups, usedByNames, dirty, saving, onSa
           {error && <p className="text-body-medium text-error">{error}</p>}
         </div>
       </div>
-      <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete}
+      <ConfirmDialog open={editable && confirmDelete} onOpenChange={setConfirmDelete}
         title={`Удалить тип «${type.name}»?`}
         description={<p>Поля документов, использующие этот тип, перестанут валидироваться. Действие необратимо.</p>}
         confirmLabel={`Удалить «${type.name}»`}
-        blocked={usageBlockedNode(usedByNames)}
+        blocked={usedByNames.length ? <FieldTypeUsage usedByNames={usedByNames} /> : undefined}
         onConfirm={() => del.mutateAsync(type.id).then(onDeleted)} />
     </div>
   );
 }
 
 // ─── Enum detail ──────────────────────────────────────────────────────────────────
-
-function EnumTypeDetail({ type, allGroups, usedByNames, dirty, saving, onSaveAll, onRevert, onDuplicate, onDeleted }: {
-  type: EnumTypeDef; allGroups: string[]; usedByNames: string[];
-  dirty: boolean; saving: boolean; onSaveAll: () => Promise<void>; onRevert: () => void; onDuplicate: () => void; onDeleted: () => void;
-}) {
-  const [name, setName] = useState(type.name);
-  const [description, setDescription] = useState(type.description ?? '');
-  // Личности строк заводим здесь, у владельца состояния (issue #517) — иначе перестановка
-  // двигает не тот вариант.
-  const [values, setValues] = useState<EnumOptionDef[]>(() => withRowUids(type.values ?? []));
-  const [error, setError] = useState('');
-  const [confirmDelete, setConfirmDelete] = useState(false);
-
-  const update = useUpdateEnumType(type.id);
-  const del = useDeleteEnumType();
-  const groupMutation = useSetEnumTypeGroup();
-
-  const localDirty = name !== type.name
-    || description !== (type.description ?? '')
-    || JSON.stringify(values) !== JSON.stringify(type.values ?? []);
-
-  async function save() {
-    if (!name.trim()) { setError('Укажите название'); throw new Error('validation'); }
-    const cleaned = values.map(v => ({ code: v.code.trim(), label: v.label.trim() })).filter(v => v.code && v.label);
-    if (cleaned.length === 0) { setError('Добавьте хотя бы один вариант'); throw new Error('validation'); }
-    const codes = new Set<string>();
-    for (const v of cleaned) {
-      if (codes.has(v.code)) { setError(`Код «${v.code}» повторяется`); throw new Error('validation'); }
-      codes.add(v.code);
-    }
-    setError('');
-    try {
-      await update.mutateAsync(buildEnumTypeDto(name.trim(), type.code, description.trim() || undefined, cleaned));
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Ошибка сохранения'); throw e;
-    }
-  }
-  const reset = () => { setName(type.name); setDescription(type.description ?? ''); setValues(withRowUids(type.values ?? [])); setError(''); };
-  useRegisterEditor('enum', localDirty, save, reset);
-
-  return (
-    <div className="flex flex-col min-h-0 flex-1">
-      <TypeDetailHeader name={name} code={type.code} chip="Перечисление" usedBy={usedByNames.length}
-        dirty={dirty} saving={saving} onSaveAll={onSaveAll} onRevert={onRevert} onDuplicate={onDuplicate}
-        allGroups={allGroups} group={type.group} onGroup={g => groupMutation.mutate({ id: type.id, group: g })}
-        onDelete={() => setConfirmDelete(true)} />
-      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-3xl space-y-4">
-          <Card title="Параметры">
-            <div className="grid grid-cols-2 gap-3">
-              <TextField label="Название" value={name} onChange={e => setName(e.target.value)} required />
-              <TextField label="Код" value={type.code} onChange={() => {}} disabled className="font-mono" />
-            </div>
-            <TextField label="Описание" value={description} onChange={e => setDescription(e.target.value)} />
-          </Card>
-
-          <Card title={`Варианты · ${values.length}`}>
-            <ValuesEditor values={values} onChange={setValues} />
-          </Card>
-
-          {error && <p className="text-body-medium text-error">{error}</p>}
-        </div>
-      </div>
-      <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete}
-        title={`Удалить тип «${type.name}»?`}
-        description={<p>Поля документов, использующие это перечисление, перестанут резолвить варианты. Действие необратимо.</p>}
-        confirmLabel={`Удалить «${type.name}»`}
-        blocked={usageBlockedNode(usedByNames)}
-        onConfirm={() => del.mutateAsync(type.id).then(onDeleted)} />
-    </div>
-  );
-}
 
 // ─── Left panel (tabs + search + list) ───────────────────────────────────────────
 
@@ -553,10 +450,12 @@ const SELECTION_KEYS = ['mode', 'type'] as const;
 const FIELD_TYPES_LAST_KEY = 'field-types-last';
 
 export function PrimitiveTypesPage() {
-  const { values, remember } = useRememberedSelection(FIELD_TYPES_LAST_KEY, SELECTION_KEYS);
-  const mode: Mode = values.mode === 'enum' ? 'enum' : 'primitive';
+  const { values, remember, searchParams } = useRememberedSelection(FIELD_TYPES_LAST_KEY, SELECTION_KEYS);
+  const can = useCan();
+  const canEdit = can.permission('core.types.edit');
+  const addressedId = searchParams.get('type');
+  const mode: Mode = (addressedId ? searchParams.get('mode') : values.mode) === 'enum' ? 'enum' : 'primitive';
   const selectedId = values.type || null;
-  const ld = useListDetailView();
   const setSelection = (m: Mode, id: string | null) => remember({ mode: m, type: id ?? '' });
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
@@ -565,8 +464,10 @@ export function PrimitiveTypesPage() {
   const { data: enums = [] } = useListEnumTypes();
   const { data: allDocTypes = [] } = useListDocumentTypes();
 
-  const sortedPrim = [...primitives].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
-  const sortedEnum = [...enums].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const sortedPrim = [...offeredTypes(primitives, can.access)].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const sortedEnum = [...offeredTypes(enums, can.access)].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const missingAddress = !!addressedId && !(mode === 'enum' ? sortedEnum : sortedPrim).some(t => t.id === addressedId);
+  const ld = useListDetailView(missingAddress ? null : addressedId);
   const allGroups = [...new Set([...sortedPrim, ...sortedEnum].map(t => t.group).filter((g): g is string => !!g))]
     .sort((a, b) => a.localeCompare(b, 'ru'));
 
@@ -584,8 +485,8 @@ export function PrimitiveTypesPage() {
   const [routeLeave, setRouteLeave] = useState<(() => void) | null>(null);
   useLeaveGuard(anyDirty, (proceed) => setRouteLeave(() => proceed));
 
-  const selectedPrim = mode === 'primitive' ? (sortedPrim.find(t => t.id === selectedId) ?? sortedPrim[0]) : undefined;
-  const selectedEnum = mode === 'enum' ? (sortedEnum.find(t => t.id === selectedId) ?? sortedEnum[0]) : undefined;
+  const selectedPrim = mode === 'primitive' && !missingAddress ? sortedPrim.find(t => t.id === selectedId) ?? sortedPrim[0] : undefined;
+  const selectedEnum = mode === 'enum' && !missingAddress ? sortedEnum.find(t => t.id === selectedId) ?? sortedEnum[0] : undefined;
   const addLabel = mode === 'primitive' ? 'Добавить тип' : 'Добавить перечисление';
 
   // Дублирование типа (клиентский клон, issue #210 Этап 2): имя «Копия …», код с суффиксом.
@@ -601,8 +502,6 @@ export function PrimitiveTypesPage() {
       usedByNames={findReferencingTypeNames(selectedPrim.id, 'primitive', allDocTypes)}
       dirty={anyDirty} saving={saving} onSaveAll={saveAll} onRevert={resetAll}
       onDuplicate={() => duplicatePrim(selectedPrim)} onDeleted={() => setSelection('primitive', null)} />
-  ) : selectedEnum?.code === CLASSIFICATION_TREE_ENUM ? (
-    <ClassificationTreeEnumDetail key={selectedEnum.id} type={selectedEnum} />
   ) : mode === 'enum' && selectedEnum ? (
     <EnumTypeDetail key={selectedEnum.id} type={selectedEnum} allGroups={allGroups}
       usedByNames={findReferencingTypeNames(selectedEnum.id, 'enum', allDocTypes)}
@@ -610,17 +509,18 @@ export function PrimitiveTypesPage() {
       onDuplicate={() => duplicateEnum(selectedEnum)} onDeleted={() => setSelection('enum', null)} />
   ) : (
     <div className="flex-1 flex items-center justify-center text-on-surface-variant text-body-medium">
-      {mode === 'primitive' ? 'Типов полей ещё нет' : 'Перечислений ещё нет'} — создайте первый.
+      {missingAddress ? 'Тип по этой ссылке недоступен. Выберите тип из списка.'
+        : mode === 'primitive' ? 'Типов полей ещё нет — создайте первый.' : 'Перечислений ещё нет — создайте первое.'}
     </div>
   );
 
   return (
     <>
       <TypeEditorProvider value={registry}>
-        <ListDetailShell view={ld}
+        <ListDetailShell view={missingAddress ? { ...ld, view: 'list' } : ld}
           title="Типы полей"
           subtitle="Пользовательские типы реквизитов (строка/число/дата) и перечисления"
-          actions={<Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setCreateOpen(true)}>{addLabel}</Button>}
+          actions={canEdit && <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setCreateOpen(true)}>{addLabel}</Button>}
           nav={<FieldTypeListPanel mode={mode} onMode={requestMode}
             primitives={sortedPrim} enums={sortedEnum}
             selectedId={mode === 'primitive' ? (selectedPrim?.id ?? null) : (selectedEnum?.id ?? null)}
@@ -640,9 +540,9 @@ export function PrimitiveTypesPage() {
           catch { setRouteLeave(null); /* ошибка показана в форме */ }
         }} />
 
-      <Modal open={createOpen} onOpenChange={setCreateOpen}
+      <Modal open={canEdit && createOpen} onOpenChange={setCreateOpen}
         title={mode === 'primitive' ? 'Новый тип поля' : 'Новый тип перечисления'}>
-        {createOpen && (mode === 'primitive'
+        {canEdit && createOpen && (mode === 'primitive'
           ? <PrimitiveCreateForm onSaved={() => setCreateOpen(false)} />
           : <EnumForm onSaved={() => setCreateOpen(false)} />)}
       </Modal>

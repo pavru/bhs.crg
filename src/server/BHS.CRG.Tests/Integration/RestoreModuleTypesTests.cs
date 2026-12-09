@@ -1,5 +1,8 @@
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.Common;
@@ -7,6 +10,7 @@ using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Costs;
+using BHS.CRG.Tests.Support;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -94,6 +98,34 @@ public class RestoreModuleTypesTests(RestoreModuleTypesHost host) : IClassFixtur
         Assert.False(report.Success);
         Assert.Contains(report.Warnings, w => w.Contains("здешний уже занят") && w.Contains("document_types.ParentId"));
         Assert.Equal(startedId, await TypeIdAsync(CostsRecordTypes.ArticleCode));
+    }
+
+    [Fact]
+    public async Task SkippedInvoiceProjectionDoesNotLockAUserTypeWithThatCode()
+    {
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var list = await editor.GetFromJsonAsync<JsonElement[]>("/api/document-types");
+        Assert.DoesNotContain(list!, type => type.GetProperty("code").GetString() == CostsRecordTypes.InvoiceCode);
+        var article = Assert.Single(list!, type => type.GetProperty("code").GetString() == CostsRecordTypes.ArticleCode);
+        Assert.True(article.GetProperty("isSystemManaged").GetBoolean());
+        Assert.False(article.GetProperty("definitionActions").GetProperty("delete").GetBoolean());
+
+        using var create = await editor.PostAsJsonAsync("/api/document-types", new
+        {
+            name = "Пользовательская форма", code = CostsRecordTypes.InvoiceCode,
+            module = "costs", kind = "Document", schema = """{"fields":[]}""",
+        });
+        create.EnsureSuccessStatusCode();
+        var type = await create.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(type.GetProperty("isSystemManaged").GetBoolean());
+        var url = $"/api/document-types/{type.GetProperty("id").GetGuid()}";
+        var actions = (await editor.GetFromJsonAsync<JsonElement>(url)).GetProperty("definitionActions");
+        Assert.True(actions.GetProperty("editMetadata").GetBoolean());
+        Assert.True(actions.GetProperty("delete").GetBoolean());
+        using var renamed = await editor.PutAsJsonAsync(url, new { name = "Другая форма", code = CostsRecordTypes.InvoiceCode });
+        renamed.EnsureSuccessStatusCode();
+        using var deleted = await editor.DeleteAsync(url);
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
     }
 
     // ── Помощники ─────────────────────────────────────────────────────────────

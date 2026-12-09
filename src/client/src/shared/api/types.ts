@@ -83,6 +83,15 @@ export interface CatalogEntity {
 
 export type DocumentTypeKind = 'Document' | 'Composite';
 
+export interface DocumentTypeDefinitionActions {
+  editMetadata: boolean;
+  editSchema: boolean;
+  editFieldTitles: boolean;
+  editPrint: boolean;
+  duplicate: boolean;
+  delete: boolean;
+}
+
 export interface DocumentType {
   id: string;
   name: string;
@@ -102,6 +111,8 @@ export interface DocumentType {
    * следующей задачи: сегодня все типы открыты, и рисовать замок было бы не на чем.
    */
   editLevel: 'Open' | 'Extendable' | 'Closed';
+  isSystemManaged?: boolean;
+  definitionActions?: DocumentTypeDefinitionActions;
   acceptanceFields?: boolean;
   systemFields?: ClassificationMembershipField[];
   /**

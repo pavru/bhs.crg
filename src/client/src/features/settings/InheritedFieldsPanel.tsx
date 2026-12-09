@@ -18,6 +18,7 @@ import { Chip } from '@/shared/ui/Chip';
 
 export function InheritedFieldsPanel({
   parentEffectiveFields, excludedFields, fieldOverrides, compositeTypes, enumTypes,
+  allowInclusion = true, allowOverrides = true,
   onExclude, onInclude, onOverrideRequired, onOverrideDefaultValue, onResetOverride,
 }: {
   parentEffectiveFields: SchemaField[];
@@ -25,6 +26,8 @@ export function InheritedFieldsPanel({
   fieldOverrides: Record<string, { required?: boolean; defaultValue?: unknown }>;
   compositeTypes: DocumentType[];
   enumTypes: EnumTypeDef[];
+  allowInclusion?: boolean;
+  allowOverrides?: boolean;
   onExclude: (key: string) => void;
   onInclude: (key: string) => void;
   onOverrideRequired: (key: string, required: boolean) => void;
@@ -69,13 +72,17 @@ export function InheritedFieldsPanel({
             <span className="text-body-small text-on-surface-variant truncate">{fieldTypeLabel(field)}</span>
             {isExcluded
               ? <span className="text-body-small text-on-surface-variant">—</span>
-              : <RequiredChip field={field} override={override}
+              : !allowOverrides
+                ? <span className="text-body-small">{(override?.required ?? field.required) ? 'Обязательно' : 'Опционально'}</span>
+                : <RequiredChip field={field} override={override}
                   onOverride={r => onOverrideRequired(field.key, r)} onReset={() => onResetOverride(field.key)} />}
             {isExcluded
               ? <span />
-              : <DefaultValueCell field={field} override={override} enumTypes={enumTypes} onOverrideDefaultValue={onOverrideDefaultValue} />}
+              : !allowOverrides
+                ? <span className="text-body-small truncate">{String(override?.defaultValue ?? field.defaultValue ?? '—')}</span>
+                : <DefaultValueCell field={field} override={override} enumTypes={enumTypes} onOverrideDefaultValue={onOverrideDefaultValue} />}
             <div className="flex justify-center">
-              <Switch checked={!isExcluded}
+              <Switch checked={!isExcluded} disabled={!allowInclusion}
                 onChange={on => on ? onInclude(field.key) : onExclude(field.key)}
                 title={isExcluded ? 'Включить поле' : 'Исключить поле'} label={`Поле ${field.key}: включено`} />
             </div>

@@ -1,3 +1,8 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using BHS.CRG.Api.Auth;
+using BHS.CRG.Tests.Support;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Modules.Plan;
@@ -26,6 +31,31 @@ public class EstimateRowTypeTests(PlanOnlyHost host)
         Assert.Equal(PlanModule.ModuleCode, type.Module);
         Assert.Equal(SchemaEditLevel.Open, type.EditLevel);
         Assert.Equal(TypeStorage.ModuleTable, type.Storage);
+    }
+
+    [Fact]
+    public async Task Настройка_позиции_сметы_разрешает_правку_схемы_и_защищает_метаданные()
+    {
+        await EstimateSeed.ClassifierAsync(host);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var types = await editor.GetFromJsonAsync<JsonElement[]>("/api/document-types?kind=Composite");
+        var type = Assert.Single(types!, value => value.GetProperty("code").GetString() == PlanRecordTypes.EstimateRowCode);
+        var url = $"/api/document-types/{type.GetProperty("id").GetGuid()}";
+        Assert.True(type.GetProperty("isSystemManaged").GetBoolean());
+        var actions = type.GetProperty("definitionActions");
+        Assert.True(actions.GetProperty("editSchema").GetBoolean());
+        Assert.False(actions.GetProperty("editMetadata").GetBoolean());
+        Assert.False(actions.GetProperty("delete").GetBoolean());
+
+        using var refused = await editor.PutAsJsonAsync(url + "/group", new { group = "Произвольная группа" });
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        using var saved = await editor.PutAsJsonAsync(url + "/schema", new
+        {
+            schema = """{"fields":[{"key":"КомментарийСметчика","title":"Комментарий сметчика","type":"string"}]}""",
+        });
+        saved.EnsureSuccessStatusCode();
+        var result = await saved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("КомментарийСметчика", result.GetProperty("schema").GetRawText());
     }
 
     /// <summary>Тэгов <c>estimate.*</c> модуль не объявляет: деньги и расценка — колонки (ТЗ TYPE-16).</summary>

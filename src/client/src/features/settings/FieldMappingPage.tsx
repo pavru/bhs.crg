@@ -1,3 +1,4 @@
+import { useCan } from '@/shared/api/access';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/shared/api/client';
@@ -92,6 +93,7 @@ function groupId(module: ModuleCoverage, group: CoverageGroup): string {
  * бы молча, стоило сохранить или отменить вторую (ревью PR #1318).
  */
 function Mapping({ data, reread: failed }: { data: ModuleCoverage[]; reread: FailedReread | null }) {
+  const canEdit = useCan().permission('core.types.edit');
   const qc = useQueryClient();
   const update = useUpdateDocumentTypeSchema();
   const toast = useSnackbar();
@@ -143,6 +145,7 @@ function Mapping({ data, reread: failed }: { data: ModuleCoverage[]; reread: Fai
   const set = (id: string, edit: GroupEdit) => setEdits(all => ({ ...all, [id]: edit }));
 
   async function save(id: string, group: CoverageGroup): Promise<boolean> {
+    if (!canEdit) return false;
     setSaving(true);
     try {
       const outcome = await saveGroup(group, edits[id]?.draft ?? {}, {
@@ -243,6 +246,7 @@ function GroupSection({ group, edit, saving, onEdit, onSave, onAssigned }: {
   onEdit: (edit: GroupEdit) => void; onSave: () => void; onAssigned: () => Promise<unknown>;
 }) {
   const go = useGuardedNavigate();
+  const canEdit = useCan().permission('core.types.edit');
   const { draft, refusal } = edit;
   // Считаем раз на группу и раздаём строкам признаком: каждая строка пересчитывала бы всю группу.
   const changed = new Set(changedRows(group, draft));
@@ -264,7 +268,9 @@ function GroupSection({ group, edit, saving, onEdit, onSave, onAssigned }: {
       </div>
       <p className="text-body-small text-on-surface-variant">{group.purpose}.</p>
 
-      {group.state === 'absent' && <AssignRole group={group} onDone={onAssigned} />}
+      {group.state === 'absent' && (canEdit
+        ? <AssignRole group={group} onDone={onAssigned} />
+        : <p className="text-body-medium text-on-surface-variant">{group.label} не назначен. {group.withoutIt}</p>)}
 
       {group.state === 'violated' && (
         <div className="space-y-2">
@@ -283,7 +289,7 @@ function GroupSection({ group, edit, saving, onEdit, onSave, onAssigned }: {
           </div>
           {group.rows.map(row => (
             <Row key={row.tag} row={row} typeName={group.type?.name ?? ''} draft={draft}
-              changed={changed.has(row)} disabled={saving}
+              changed={changed.has(row)} canEdit={canEdit} disabled={saving}
               onPick={key => onEdit({ draft: withPick(group, draft, row, key), refusal: null })} />
           ))}
         </div>
@@ -298,7 +304,7 @@ function GroupSection({ group, edit, saving, onEdit, onSave, onAssigned }: {
       )}
 
       {/* Кнопки — только когда есть что сохранять: недоступное действие не показываем. */}
-      {dirty && (
+      {canEdit && dirty && (
         <div className="flex items-center gap-3 pt-1">
           <Button variant="filled" onClick={onSave} disabled={saving}>Сохранить</Button>
           <Button variant="text" onClick={() => onEdit(UNTOUCHED)} disabled={saving}>Отменить</Button>
@@ -308,14 +314,16 @@ function GroupSection({ group, edit, saving, onEdit, onSave, onAssigned }: {
   );
 }
 
-function Row({ row, typeName, draft, changed, disabled, onPick }: {
-  row: CoverageRow; typeName: string; draft: MappingDraft; changed: boolean; disabled: boolean;
+function Row({ row, typeName, draft, changed, canEdit, disabled, onPick }: {
+  row: CoverageRow; typeName: string; draft: MappingDraft; changed: boolean; canEdit: boolean; disabled: boolean;
   onPick: (key: string | null) => void;
 }) {
   const listed = listedFields(row);
   // Тем же расчётом, которым логика решает, действителен ли выбор: список есть ровно тогда, когда
   // в нём есть что выбрать.
-  const selectable = offeredFields(row).length > 0;
+  const selectable = canEdit && offeredFields(row).length > 0;
+  const hasFittingField = row.fields.some(field => field.fits);
+  const protectedAssignment = listed.find(field => field.tagged && field.tagEditable === false);
 
   return (
     <div className="grid grid-cols-[minmax(0,35fr)_minmax(0,30fr)_minmax(0,35fr)] gap-x-4 py-2.5 border-t border-outline-variant items-start"
@@ -343,6 +351,8 @@ function Row({ row, typeName, draft, changed, disabled, onPick }: {
           </>
         ) : row.fault === 'DiffersInSubtype' ? (
           <p className="text-body-medium text-on-surface-variant">{listed.find(f => f.tagged)?.title ?? '—'}</p>
+        ) : protectedAssignment ? (
+          <p className="text-body-medium text-on-surface-variant">{protectedAssignment.title} · Только просмотр</p>
         ) : selectable ? (
           // Рамка поля о состоянии не говорит ([UI-69]): «не назначено» — предупреждение, а у плотного поля
           // есть только ошибка. Тон держит колонка состояния справа (`RowState`): warning у обязательного без
@@ -359,14 +369,17 @@ function Row({ row, typeName, draft, changed, disabled, onPick }: {
                 одной прокруткой списка. Кому это правда нужно, снимет тэг в редакторе типа. */}
             {!row.required && <SelectItem value={NOT_ASSIGNED}>Не назначено</SelectItem>}
             {listed.map(field => (
-              <SelectItem key={field.key} value={field.key} disabled={!field.fits}>
+              <SelectItem key={field.key} value={field.key} disabled={!field.fits || field.tagEditable === false}>
                 {fieldLabel(field, row.fields)}
                 {!field.fits ? ' — не подходит' : field.tagged && row.fault === 'Several' ? ' · тэг стоит' : ''}
               </SelectItem>
             ))}
           </Select>
+        ) : hasFittingField ? (
+          <p className="text-body-medium text-on-surface-variant">
+            {canEdit ? 'Подходящие поля защищены от изменения сопоставления.' : 'Сопоставление доступно только для просмотра.'}
+          </p>
         ) : (
-          // Пустой список был бы правдоподобным пустым ответом — говорим, чего в типе нет.
           <p className="text-body-medium text-on-surface-variant">
             В типе «{typeName}» нет поля {row.kinds.length > 0 ? `вида ${kindsText(row)}` : 'подходящего вида'}.
           </p>
@@ -374,20 +387,20 @@ function Row({ row, typeName, draft, changed, disabled, onPick }: {
         {changed && <p className="text-body-small text-warning mt-1">не сохранено</p>}
       </div>
 
-      <RowState row={row} selectable={selectable} />
+      <RowState row={row} canSuggestField={canEdit && !hasFittingField} />
     </div>
   );
 }
 
 /** Состояние строки. У назначенной — пусто: норма не шумит, и «работает» экран не знает. */
-function RowState({ row, selectable }: { row: CoverageRow; selectable: boolean }) {
+function RowState({ row, canSuggestField }: { row: CoverageRow; canSuggestField: boolean }) {
   if (row.state === 'mapped') return <div />;
 
   if (row.state === 'absent')
     return (
       <p className={`text-body-medium ${row.required ? 'text-warning' : 'text-on-surface-variant'}`}>
         {row.required ? <b>Не назначено.</b> : 'Не назначено.'} {row.withoutIt}
-        {!selectable && ' Добавьте в тип поле подходящего вида — оно появится в этом списке.'}
+        {canSuggestField && ' Добавьте в тип поле подходящего вида — оно появится в этом списке.'}
       </p>
     );
 

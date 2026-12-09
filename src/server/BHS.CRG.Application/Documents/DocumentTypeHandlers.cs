@@ -58,8 +58,10 @@ public class DocumentTypeHandlers(
             return new MigrateFieldKeyResult(0, 0, 0);
         var all = await repo.GetAllAsync(ct);
         var byId = all.ToDictionary(t => t.Id);
-        var typeIds = all.Where(t => Schema.DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, cmd.TypeId, byId))
-            .Select(t => t.Id).ToList();
+        var affectedTypes = all.Where(t => Schema.DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, cmd.TypeId, byId)).ToArray();
+        foreach (var type in affectedTypes)
+            SchemaEditPolicy.EnsureCanMigrateFieldKey(type, cmd.OldKey, cmd.NewKey);
+        var typeIds = affectedTypes.Select(t => t.Id).ToList();
         var migrated = 0;
         List<Guid> instanceIds;
         // Под блокировкой строк (issue #1232): перенос читал все объекты типа и клал их одним
@@ -72,7 +74,7 @@ public class DocumentTypeHandlers(
             {
                 var root = System.Text.Json.Nodes.JsonNode.Parse(inst.Data.RootElement.GetRawText()) as System.Text.Json.Nodes.JsonObject;
                 if (root is null) continue;
-                if (Schema.JsonPathEditor.Rename(root, cmd.OldKey, cmd.NewKey, out _, out _))
+                if (JsonPathEditor.RenameProperty(root, cmd.OldKey, cmd.NewKey))
                 {
                     inst.SetData(System.Text.Json.JsonDocument.Parse(root.ToJsonString()));
                     migrated++;
@@ -284,10 +286,10 @@ public class DocumentTypeHandlers(
     /// </summary>
     public async ValueTask<DocumentType> Handle(SetDocumentTypeOwnerCommand cmd, CancellationToken ct)
     {
-        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         var all = await repo.GetAllAsync(ct);
+        EnsureMetadataEditable(dt);
         var was = dt.Module;
 
         if (!string.Equals(was, cmd.Module, StringComparison.OrdinalIgnoreCase))
@@ -349,11 +351,11 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(UpdateDocumentTypeCommand cmd, CancellationToken ct)
     {
-        RefuseClassificationDefinition(cmd.Id);
-        RefuseClassificationCode(cmd.Code);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         var all = await repo.GetAllAsync(ct);
+        EnsureMetadataEditable(dt);
+        RefuseClassificationCode(cmd.Code);
         EnsureUnique(all, cmd.Name, cmd.Code, excludeId: cmd.Id);
         // Prevent cycles: parentId must not be a descendant of this type
         if (cmd.ParentId.HasValue && IsDescendant(cmd.ParentId.Value, cmd.Id, all))
@@ -412,7 +414,6 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(UpdateDocumentTypeSchemaCommand cmd, CancellationToken ct)
     {
-        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         // Ограничения тэгов (issue #258, #959): носителей считаем среди прочих типов + входящей
@@ -426,6 +427,7 @@ public class DocumentTypeHandlers(
         // Уровень правки (ТЗ CORE-19.1): что администратору можно сделать со схемой ЭТОГО типа.
         // Проверка идёт ДО записи и сравнивает старую схему с новой по полям модуля.
         EnsureSchemaEdit(dt, dt.Schema, cmd.Schema);
+        SchemaEditPolicy.EnsureCanChangeFieldKeys(dt, cmd.Schema, cmd.FieldKeyRenames, all);
         await FieldTypeDependencies.ValidateNewAsync(dt.Module, cmd.Schema, dt.Schema, primitiveRepo, enumRepo, ct);
 
         // Прежнее состояние — ДО правки: после UpdateSchema сравнивать уже не с чем.
@@ -452,10 +454,14 @@ public class DocumentTypeHandlers(
 
     private void EnsureSchemaEdit(DocumentType type, System.Text.Json.JsonDocument before, System.Text.Json.JsonDocument after)
     {
+        TypstRenderSchema.EnsureValid(after.RootElement, type.Name);
         if (SchemaEditPolicy.Refusals(before, after, type.EditLevel,
                 capabilities.SupportsAcceptance(type)) is { Count: > 0 } refusals)
             throw new ConflictException(
                 $"Схему типа «{type.Name}» так править нельзя: " + string.Join("; ", refusals) + ".");
+        if (type.EditLevel == SchemaEditLevel.Closed
+            && !ClosedDocumentTypeDefinitionEdit.Allows(before.RootElement, after.RootElement))
+            throw new ConflictException($"Схему типа «{type.Name}» задаёт система. Можно менять подписи полей и печать.");
     }
 
     /// <summary>
@@ -488,9 +494,9 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(SetDocumentTypeAbstractCommand cmd, CancellationToken ct)
     {
-        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
+        EnsureMetadataEditable(dt);
         dt.SetAbstract(cmd.IsAbstract);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
@@ -499,9 +505,9 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(SetDocumentTypeAllowsProxyCommand cmd, CancellationToken ct)
     {
-        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
+        EnsureMetadataEditable(dt);
         dt.SetAllowsProxy(cmd.AllowsProxy);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
@@ -512,6 +518,7 @@ public class DocumentTypeHandlers(
     {
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
+        EnsureMetadataEditable(dt);
         dt.SetGroup(cmd.Group);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
@@ -522,9 +529,9 @@ public class DocumentTypeHandlers(
     // общий источник для guard'а удаления И проактивного показа (issue #275), чтобы не разъехались.
     public async ValueTask<Unit> Handle(DeleteDocumentTypeCommand cmd, CancellationToken ct)
     {
-        RefuseClassificationDefinition(cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();
         var all = await repo.GetAllAsync(ct);
+        EnsureMetadataEditable(dt);
         var usage = await ComputeUsageAsync(dt, all, ct);
         if (usage.InUse)
             throw new ConflictException(
@@ -535,9 +542,11 @@ public class DocumentTypeHandlers(
         return Unit.Value;
     }
 
-    private static void RefuseClassificationDefinition(Guid id)
+    private void EnsureMetadataEditable(DocumentType type)
     {
-        if (id == ClassificationTrees.GroupTypeId) ThrowProtectedClassification();
+        if (type.Id == ClassificationTrees.GroupTypeId) ThrowProtectedClassification();
+        if (capabilities.IsSystemManaged(type))
+            throw new ConflictException($"Определением типа «{type.Name}» управляет система.");
     }
 
     private static void RefuseClassificationCode(string code)

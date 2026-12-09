@@ -1,4 +1,6 @@
 using System.Text.Json;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Documents;
@@ -183,6 +185,10 @@ public static class SchemaEditPolicy
                     problems.Add($"обязательность поля модуля «{Name(was)}» задаёт модуль");
                 if (!JsonEquals(was.DefaultValue, became.DefaultValue))
                     problems.Add($"значение по умолчанию у поля модуля «{Name(was)}» задаёт модуль");
+                if (was.ReferenceOnly != became.ReferenceOnly)
+                    problems.Add($"у поля «{Name(was)}» нельзя менять ограничение ссылки");
+                if (!string.Equals(was.ModuleTitle, became.ModuleTitle, StringComparison.Ordinal))
+                    problems.Add($"объявленная подпись поля «{Name(was)}» хранится отдельно от отображаемой");
                 if (closed && !was.Options.SequenceEqual(became.Options))
                     problems.Add($"варианты поля «{Name(was)}» задаёт модуль");
                 else if (!closed && was.Options.Any(o => !became.Options.Contains(o)))
@@ -210,8 +216,9 @@ public static class SchemaEditPolicy
         // ── Порядок, группы, переопределения, исключения ──────────────────────
         if (closed && !old.Order.SequenceEqual(now.Order))
             problems.Add("порядок полей закрытого типа задаёт модуль: администратору остаётся подпись");
-        if (closed && !JsonEquals(old.Groups, now.Groups))
-            problems.Add("группы полей закрытого типа задаёт модуль: администратору остаётся подпись");
+        if (closed && (!JsonEquals(old.Groups, now.Groups)
+            || !JsonEquals(Element(before.RootElement, "ungroupedOrder"), Element(after.RootElement, "ungroupedOrder"))))
+            problems.Add("группы и порядок полей закрытого типа задаёт модуль: администратору остаётся подпись");
         if (closed && !JsonEquals(old.TypeTags, now.TypeTags))
             problems.Add("тэги закрытого типа ставит модуль: по ним его находит код");
 
@@ -234,6 +241,53 @@ public static class SchemaEditPolicy
     }
 
     /// <summary>Имя поля для человека: подпись, а если её нет — ключ.</summary>
+    public static bool CanEditTypeTags(DocumentType type) => type.EditLevel != SchemaEditLevel.Closed;
+
+    public static bool CanEditFieldTags(DocumentType type, string key) =>
+        type.EditLevel == SchemaEditLevel.Open
+        || type.EditLevel == SchemaEditLevel.Extendable && Snapshot(type.Schema).Fields.GetValueOrDefault(key)?.FromModule == false;
+
+    internal static void EnsureCanChangeFieldKeys(DocumentType type, JsonDocument schema,
+        IReadOnlyList<FieldKeyRename?>? renames, IReadOnlyList<DocumentType> all)
+    {
+        var oldFields = Snapshot(type.Schema).Fields;
+        var newFields = Snapshot(schema).Fields;
+        var added = newFields.Keys.Where(key => !oldFields.ContainsKey(key)).ToHashSet(StringComparer.Ordinal);
+        if (added.Count == 0 && renames is not { Count: > 0 }) return;
+
+        var proposed = new List<FieldKeyRename>();
+        foreach (var rename in renames ?? [])
+        {
+            if (rename is null || string.IsNullOrWhiteSpace(rename.OldKey) || string.IsNullOrWhiteSpace(rename.NewKey)
+                || !oldFields.ContainsKey(rename.OldKey) || !newFields.ContainsKey(rename.NewKey))
+                throw new ConflictException("Переименование поля не соответствует сохранённой схеме и черновику.");
+            if (rename.OldKey != rename.NewKey) proposed.Add(rename);
+        }
+
+        var byId = all.ToDictionary(item => item.Id);
+        foreach (var member in all.Where(item => item.EditLevel != SchemaEditLevel.Open
+            && DocumentTypeSchemaReader.IsSameOrDescendant(item.Id, type.Id, byId)))
+        {
+            foreach (var rename in proposed)
+                EnsureCanMigrateFieldKey(member, rename.OldKey, rename.NewKey);
+
+            if (member.Id != type.Id && added.Count > 0
+                && Snapshot(member.Schema).Fields.Values.FirstOrDefault(field =>
+                    added.Contains(field.Key) && (member.EditLevel == SchemaEditLevel.Closed || field.FromModule)) is { } conflict)
+                throw new ConflictException($"Ключ «{conflict.Key}» занят защищённым полем типа «{member.Name}».");
+        }
+    }
+
+    public static void EnsureCanMigrateFieldKey(DocumentType type, string oldKey, string newKey)
+    {
+        if (type.EditLevel == SchemaEditLevel.Open) return;
+        var fields = Snapshot(type.Schema).Fields;
+        if (type.EditLevel == SchemaEditLevel.Closed
+            || fields.GetValueOrDefault(oldKey)?.FromModule == true
+            || fields.GetValueOrDefault(newKey)?.FromModule == true)
+            throw new ConflictException($"Перенос ключа «{oldKey}» в типе «{type.Name}» запрещён политикой схемы.");
+    }
+
     private static string Name(FieldSnapshot field) =>
         string.IsNullOrWhiteSpace(field.Title) ? field.Key : field.Title!;
 
@@ -241,7 +295,8 @@ public static class SchemaEditPolicy
     private sealed record FieldSnapshot(
         string Key, string Type, string? TypeId, bool Required, string? Title,
         IReadOnlyList<string> Tags, IReadOnlyList<string> Options, bool FromModule,
-        bool Computed, string? Expression, JsonElement? DefaultValue, bool Locked, bool ForAcceptance);
+        bool Computed, string? Expression, JsonElement? DefaultValue, bool Locked, bool ForAcceptance,
+        bool ReferenceOnly, string? ModuleTitle);
 
     private sealed record SchemaSnapshot(
         IReadOnlyDictionary<string, FieldSnapshot> Fields, IReadOnlyList<string> Order,
@@ -289,7 +344,9 @@ public static class SchemaEditPolicy
                     Str(f, "expression"),
                     Element(f, "defaultValue"),
                     f.TryGetProperty(SchemaFieldLock.Property, out var lk) && lk.ValueKind == JsonValueKind.True,
-                    f.TryGetProperty("forAcceptance", out var fa) && fa.ValueKind == JsonValueKind.True);
+                    f.TryGetProperty("forAcceptance", out var fa) && fa.ValueKind == JsonValueKind.True,
+                    f.TryGetProperty("referenceOnly", out var ro) && ro.ValueKind == JsonValueKind.True,
+                    Str(f, SchemaFieldModuleTitle.Property));
                 fields[key] = snapshot;
                 order.Add(key);
             }
@@ -307,7 +364,7 @@ public static class SchemaEditPolicy
 
     /// <summary>Кусок JSON как значение: <c>Clone()</c>, потому что документ живёт короче снимка.</summary>
     private static JsonElement? Element(JsonElement node, string name) =>
-        node.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Undefined ? v.Clone() : null;
+        node.ValueKind == JsonValueKind.Object && node.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Undefined ? v.Clone() : null;
 
     private static string? Str(JsonElement node, string name) =>
         node.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

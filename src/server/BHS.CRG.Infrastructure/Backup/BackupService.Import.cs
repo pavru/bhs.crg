@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using BHS.CRG.Application.Activity;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Storage;
 using BHS.CRG.Infrastructure.Onec;
@@ -91,6 +92,8 @@ public partial class BackupService
                 await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.ManagedEnumValues})", ct);
             }
             await ValidateManifestFieldTypesAsync(manifest, ct);
+            foreach (var definition in manifest.DocumentTypes)
+                TypstRenderSchema.EnsureValid(definition.Schema, definition.Name);
         }
         catch (ConflictException ex)
         {

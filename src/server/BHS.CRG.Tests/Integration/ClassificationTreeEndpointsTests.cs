@@ -132,6 +132,8 @@ public sealed class ClassificationTreeEndpointsTests(IntegrationTestFixture fixt
         using var rootArchived = await SendAsync(editor, HttpMethod.Post, $"{Groups}/{root.Id}/archive?tree=equipment", root.Version);
         rootArchived.EnsureSuccessStatusCode();
         Assert.Empty((await reader.GetFromJsonAsync<Group[]>(Groups + "?tree=equipment"))!);
+        var listed = Assert.Single((await editor.GetFromJsonAsync<JsonElement[]>("/api/enum-types"))!);
+        Assert.Equal("equipment", Assert.Single(listed.GetProperty("usedValueCodes").EnumerateArray()).GetString());
         using var deleteOccupied = await SendAsync(editor, HttpMethod.Delete, Values + "?code=equipment", definition.Version);
         Assert.Equal(HttpStatusCode.Conflict, deleteOccupied.StatusCode);
     }

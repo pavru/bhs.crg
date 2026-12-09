@@ -113,5 +113,5 @@ export function useRememberedSelection<K extends string>(storageKey: string, key
     });
   };
 
-  return { values, remember };
+  return { values, remember, searchParams };
 }

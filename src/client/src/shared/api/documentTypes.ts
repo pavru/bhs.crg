@@ -218,11 +218,16 @@ export function useIdentityImpact() {
   });
 }
 
+export interface FieldKeyRename {
+  oldKey: string;
+  newKey: string;
+}
+
 export function useUpdateDocumentTypeSchema() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, schema }: { id: string; schema: string }) =>
-      apiClient.put<DocumentType>(`/document-types/${id}/schema`, { schema }).then(r => r.data),
+    mutationFn: ({ id, schema, fieldKeyRenames }: { id: string; schema: string; fieldKeyRenames?: FieldKeyRename[] }) =>
+      apiClient.put<DocumentType>(`/document-types/${id}/schema`, { schema, fieldKeyRenames }).then(r => r.data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['document-types'] });
       qc.invalidateQueries({ queryKey: reportDetailsSchemaKey });

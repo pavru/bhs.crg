@@ -18,18 +18,24 @@ import { Tooltip } from '@/shared/ui/Tooltip';
 
 // ─── Values editor (список код|имя) ────────────────────────────────────────────
 
-export function ValuesEditor({ values, onChange }: { values: EnumOptionDef[]; onChange: (v: EnumOptionDef[]) => void }) {
+export function ValuesEditor({ values, onChange, actions, onAdd, protectedCodes }: {
+  values: EnumOptionDef[];
+  onChange?: (v: EnumOptionDef[]) => void;
+  actions?: (value: EnumOptionDef) => React.ReactNode;
+  onAdd?: () => void;
+  protectedCodes?: ReadonlySet<string>;
+}) {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   function update(i: number, patch: Partial<EnumOptionDef>) {
-    onChange(values.map((v, vi) => vi === i ? { ...v, ...patch } : v));
+    onChange?.(values.map((v, vi) => vi === i ? { ...v, ...patch } : v));
   }
   function remove(i: number) {
-    onChange(values.filter((_, vi) => vi !== i));
+    onChange?.(values.filter((_, vi) => vi !== i));
   }
   // Порядок вариантов = порядок в выпадающем списке документа (хранится порядком массива).
   function move(from: number, to: number) {
     const next = moveItem(values, from, to);
-    if (next !== values) onChange(next);
+    if (next !== values) onChange?.(next);
   }
   const cols = 'grid grid-cols-[20px_1fr_1.4fr_auto] gap-1.5 items-center';
   return (
@@ -44,7 +50,7 @@ export function ValuesEditor({ values, onChange }: { values: EnumOptionDef[]; on
         <div key={rowKey(v, i)} className={`${cols} rounded-xs ${dragIdx === i ? 'ring-1 ring-primary' : ''}`}
           onDragOver={dragIdx !== null ? e => e.preventDefault() : undefined}
           onDrop={dragIdx !== null ? e => { e.preventDefault(); move(dragIdx, i); setDragIdx(null); } : undefined}>
-          <Tooltip content="Перетащить">
+          {onChange ? <Tooltip content="Перетащить">
             <span className="flex justify-center text-on-surface-variant cursor-grab" draggable
               /* Заглушка в dataTransfer — страховка по спецификации, а не требование Firefox:
                  утверждение «пустой payload отменяет перетаскивание» проверено вручную 2026-08-17 и
@@ -55,24 +61,24 @@ export function ValuesEditor({ values, onChange }: { values: EnumOptionDef[]; on
               onDragEnd={() => setDragIdx(null)}>
               <Icon icon={DragIndicator} size={18} />
             </span>
-          </Tooltip>
+          </Tooltip> : <span />}
           {/* Видимое имя полей — шапка колонок выше; плотному полю подпись — для диктора ([UI-69]). */}
           <TextField density="dense" label={`Код, вариант ${i + 1}`} placeholder="APPROVED" className="font-mono"
-            value={v.code} onChange={e => update(i, { code: e.target.value })} />
+            readOnly={!onChange} hint={protectedCodes?.has(v.code) ? 'Системное значение' : undefined} value={v.code} onChange={e => update(i, { code: e.target.value })} />
           <TextField density="dense" label={`Отображаемое имя, вариант ${i + 1}`} placeholder="Согласован"
-            value={v.label} onChange={e => update(i, { label: e.target.value })} />
-          <span className="flex items-center gap-0.5">
+            readOnly={!onChange} value={v.label} onChange={e => update(i, { label: e.target.value })} />
+          {onChange ? <span className="flex items-center gap-0.5">
             <MoveButtons onUp={() => move(i, i - 1)} onDown={() => move(i, i + 1)}
               isFirst={i === 0} isLast={i === values.length - 1} />
             <IconButton label={`Удалить значение ${i + 1}`} danger onClick={() => remove(i)} icon={Delete} />
-          </span>
+          </span> : actions?.(v)}
         </div>
       ))}
-      <button type="button"
-        onClick={() => onChange([...values, withRowUid({ code: '', label: '' })])}
+      {(onChange || onAdd) && <button type="button"
+        onClick={() => onAdd ? onAdd() : onChange?.([...values, withRowUid({ code: '', label: '' })])}
         className="flex items-center gap-1 text-body-medium text-primary state-layer pt-0.5">
-        <Icon icon={Add} size={18} /> Добавить вариант
-      </button>
+        <Icon icon={Add} size={18} /> {onAdd ? 'Добавить значение' : 'Добавить вариант'}
+      </button>}
     </div>
   );
 }
