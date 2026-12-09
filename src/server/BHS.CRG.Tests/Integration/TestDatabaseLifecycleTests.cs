@@ -3,6 +3,7 @@ using Npgsql;
 
 namespace BHS.CRG.Tests.Integration;
 
+[Collection("Database lifecycle")]
 public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "crg-db-cleanup-" + Guid.NewGuid().ToString("N"));

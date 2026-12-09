@@ -4,6 +4,10 @@ using Npgsql;
 namespace BHS.CRG.Tests.Integration;
 
 /// <summary>Настоящие дочерние testhost: без этого потеря assembly hook осталась бы зелёной.</summary>
+[CollectionDefinition("Database lifecycle", DisableParallelization = true)]
+public sealed class DatabaseLifecycleCollection;
+
+[Collection("Database lifecycle")]
 public sealed class TestDatabaseRunEndTests
 {
     [Theory]
@@ -149,6 +153,7 @@ public sealed class TestDatabaseRunEndTests
     }
 }
 
+[Collection("Database lifecycle")]
 public sealed class TestDatabaseLifecycleProbe
 {
     [Fact]
