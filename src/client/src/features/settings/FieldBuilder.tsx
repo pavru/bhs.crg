@@ -1,6 +1,7 @@
+import { ProtectedFieldDetails } from './ProtectedFieldDetails';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Icon } from '@/shared/ui/Icon';
-import { Add, Delete, DragIndicator, KeyboardArrowDown, KeyboardArrowUp, LinkIcon, LockIcon, Memory, Warning } from '@/shared/ui/icons';
+import { Add, Edit, Delete, DragIndicator, KeyboardArrowDown, KeyboardArrowUp, LinkIcon, LockIcon, Memory, Warning } from '@/shared/ui/icons';
 import { MoveButtons } from '@/shared/ui/MoveButtons';
 import { DateInput } from '@/shared/ui/DateInput';
 import { Button, IconButton } from '@/shared/ui/Button';
@@ -78,7 +79,11 @@ interface FieldCardProps {
   open: boolean;
   onToggleOpen: () => void;
   onChange: (patch: Partial<SchemaField>) => void;
-  onRemove: () => void;
+  onRemove?: () => void;
+  definitionLocked?: boolean;
+  onEditTitle?: () => void;
+  allowOptionExtensions?: boolean;
+  requiredLocked?: boolean;
   onMoveUp?: () => void;
   onMoveDown?: () => void;
   isFirst?: boolean;
@@ -100,7 +105,7 @@ function SchemaFieldKinds_isComputable(type: string): boolean { return COMPUTABL
  *  группированном представлении (issue #197 Фаза C). */
 export function FieldCard({
   field, reg, keyConflict, persistedKeys, siblingFields, otherKeys, onKeyRename, autoFocus, onAutoFocused,
-  acceptanceFlag, open, onToggleOpen, onChange, onRemove,
+  acceptanceFlag, open, onToggleOpen, onChange, onRemove, definitionLocked, onEditTitle, allowOptionExtensions, requiredLocked,
   onMoveUp, onMoveDown, isFirst, isLast, dragging, onDragStart, onDragEnd, onDragOver, onDrop,
 }: FieldCardProps) {
   const { primitiveTypes, enumTypes, tagRegistry } = reg;
@@ -199,8 +204,8 @@ export function FieldCard({
     <Card flush dragged={dragging} onDragOver={onDragOver} onDrop={onDrop}>
       {/* Свёрнутая шапка карточки: drag handle + сводка + chip типа + chevron */}
       <div className="flex items-center gap-2 pl-2 pr-3 py-2 state-layer"
-        draggable onDragStart={onDragStart} onDragEnd={onDragEnd}>
-        <Icon icon={DragIndicator} size={18} className="text-on-surface-variant shrink-0 cursor-grab" />
+        draggable={!!onDragStart} onDragStart={onDragStart} onDragEnd={onDragEnd}>
+        {onDragStart && <Icon icon={DragIndicator} size={18} className="text-on-surface-variant shrink-0 cursor-grab" />}
         <button type="button" onClick={onToggleOpen}
           className="flex-1 min-w-0 flex items-center gap-2 text-left">
           <span className="min-w-0 flex-1">
@@ -217,9 +222,14 @@ export function FieldCard({
           <StatusText>{fieldTypeSummary(field, reg)}</StatusText>
           {open ? <Icon icon={KeyboardArrowUp} size={18} className="text-on-surface-variant shrink-0" /> : <Icon icon={KeyboardArrowDown} size={18} className="text-on-surface-variant shrink-0" />}
         </button>
+        {onEditTitle && <IconButton icon={Edit} label={`Изменить подпись поля «${field.title || field.key}»`} onClick={onEditTitle} />}
         {acceptanceFlag}
       </div>
-      {open && (
+      {open && definitionLocked && <ProtectedFieldDetails field={field}
+        onAppendOption={allowOptionExtensions && isLegacyEnum
+          ? option => onChange({ options: [...(field.options ?? []), option] }) : undefined}
+        onMoveUp={onMoveUp} onMoveDown={onMoveDown} isFirst={isFirst} isLast={isLast} />}
+      {open && !definitionLocked && (
       <div className="px-3 pb-3 pt-2 border-t border-outline-variant space-y-2">
       <div className="grid grid-cols-[1fr_1fr_160px_72px_76px] gap-2 items-center">
         {/* Title */}
@@ -250,12 +260,12 @@ export function FieldCard({
             <Icon icon={KeyboardArrowDown} size={18} className="text-on-surface-variant shrink-0" />
           </button>
         </Tooltip>
-        <RequiredFieldFlag field={field} onChange={onChange} />
+        <RequiredFieldFlag field={field} onChange={onChange} disabled={requiredLocked} />
         {/* Actions */}
         <div className="flex items-center justify-end gap-0.5">
           <MoveButtons onUp={() => onMoveUp?.()} onDown={() => onMoveDown?.()}
             isFirst={!!isFirst} isLast={!!isLast} />
-          <IconButton label={`Удалить поле «${field.title || field.key || 'без названия'}»`} danger onClick={onRemove} icon={Delete} />
+          {onRemove && <IconButton label={`Удалить поле «${field.title || field.key || 'без названия'}»`} danger onClick={onRemove} icon={Delete} />}
         </div>
       </div>
       {/* Предупреждение о дрейфе данных при изменённом ключе существующего поля (issue #355). */}

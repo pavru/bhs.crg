@@ -68,6 +68,7 @@ export interface SchemaField {
    * человеком, и правка подписи в новой версии модуля не доехала бы до установки никогда, молча.
    */
   moduleTitle?: string;
+  referenceOnly?: boolean;
 }
 
 /** Опции отображения картинки (width/height/align/fit). Задаются в значении инстанса (issue #246). */
@@ -194,6 +195,7 @@ export function parseSchemaFields(schema: Record<string, unknown>): SchemaField[
     origin: f.origin,
     locked: f.locked,
     moduleTitle: f.moduleTitle,
+    referenceOnly: f.referenceOnly,
   }));
 }
 

@@ -12,7 +12,7 @@ function access(permissions: string[], modules: { code: string; available: boole
 /**
  * Навигация строится по правам, а не по роли (issue #952, ТЗ AUTH-14/AUTH-16).
  *
- * ⚠️ Главный тест здесь — «администратор без права на типы не видит раздела типов». Он написан так,
+ * ⚠️ Главный тест здесь — «администратор без права чтения типов не видит раздела типов». Он написан так,
  * чтобы его нельзя было пройти, читая роль: роли в наборе данных нет вовсе. Прежний код решал по
  * роли из токена, и такой пользователь видел раздел, который отвечает отказом.
  */
@@ -56,10 +56,10 @@ describe('навигация по правам', () => {
     expect(allowed(summary, access(['work.report.read'], [{ ...work, available: false }]))).toBe(false);
   });
 
-  it('администратор без права на типы не видит раздела типов', () => {
-    // Все права администратора, КРОМЕ права на типы. Имени роли здесь нет — и в этом суть.
+  it('администратор без права чтения типов не видит раздела типов', () => {
+    // Все права администратора, КРОМЕ права чтения типов. Имени роли здесь нет — и в этом суть.
     const all = settingsNav.flatMap(i => i.permission ?? []);
-    const withoutTypes = all.filter(p => p !== 'core.types.edit');
+    const withoutTypes = all.filter(p => p !== 'core.types.read');
 
     const visible = visibleNav(settingsNav, access(withoutTypes));
 
@@ -67,8 +67,8 @@ describe('навигация по правам', () => {
     expect(visible.map(i => i.label)).toContain('Пользователи');
   });
 
-  it('право на типы открывает разделы типов и сопоставление полей разом', () => {
-    const visible = visibleNav(settingsNav, access(['core.types.edit']));
+  it('право чтения типов открывает разделы типов и сопоставление полей разом', () => {
+    const visible = visibleNav(settingsNav, access(['core.types.read']));
 
     expect(visible.map(i => i.label))
       .toEqual(['Типы документов', 'Составные типы', 'Типы полей', 'Сопоставление полей']);

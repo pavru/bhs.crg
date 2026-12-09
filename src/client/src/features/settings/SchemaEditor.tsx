@@ -35,6 +35,8 @@ import { Chip } from '@/shared/ui/Chip';
 import { StatusText } from '@/shared/ui/StatusText';
 import { Card } from '@/shared/ui/Card';
 import { TextAreaField } from '@/shared/ui/TextAreaField';
+import { EditFieldTitleDialog } from './EditFieldTitleDialog';
+import { withProtectedSchemaEdits } from './protectedSchemaEdits';
 
 /** Единственное членство (issue #197 Фаза C): каждый ключ поля остаётся только в первой группе,
  *  где встречается. Легаси-схемы могли класть поле в несколько групп — нормализуем при загрузке. */
@@ -56,10 +58,19 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
   const { data: primitiveTypes = [] } = useListPrimitiveTypes();
   const { data: enumTypes = [] } = useListEnumTypes();
   const schemaDef = docType.schema as unknown as SchemaDefinition;
+  const actions = docType.definitionActions;
+  const canEditSchema = actions?.editSchema === true;
+  const canEditPrint = actions?.editPrint === true;
+  const canEditTitles = actions?.editFieldTitles === true;
+  const [titleField, setTitleField] = useState<SchemaField>();
+  const [titles, setTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [printChanged, setPrintChanged] = useState(false);
   const [fields, setFields] = useState<SchemaField[]>(() => parseSchemaFields(docType.schema));
   // Ключи полей из СОХРАНЁННОЙ схемы (issue #355): их ключи заморожены (переименование не меняет ключ).
   // Новое поле (ключа нет в наборе) — ключ авто-следует за именем. Пересчитывается при сохранении/сбросе.
-  const persistedKeys = useMemo(() => new Set(parseSchemaFields(docType.schema).map(f => f.key)), [docType.schema]);
+  const persistedFields = useMemo(() => parseSchemaFields(docType.schema), [docType.schema]);
+  const persistedKeys = useMemo(() => new Set(persistedFields.map(field => field.key)), [persistedFields]);
+  const persistedRequiredKeys = useMemo(() => new Set(persistedFields.filter(field => field.required).map(field => field.key)), [persistedFields]);
   const [groups, setGroups] = useState<FieldGroup[]>(() => normalizeGroupMembership(schemaDef.groups ?? []));
   const [excludedFields, setExcludedFields] = useState<string[]>(() => schemaDef.excludedFields ?? []);
   const [fieldOverrides, setFieldOverrides] = useState<Record<string, { required?: boolean; defaultValue?: unknown }>>(
@@ -151,10 +162,12 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
   // Сохранение схемы: бросает при ошибке валидации/мутации — чтобы общий «Сохранить»/гард
   // прерывались, а ошибка показывалась здесь же (issue #197 Фаза C).
   async function save() {
+    if (!dirty) return;
+    if (!canEditSchema && !canEditTitles && !canEditPrint) throw new Error('Настройка типа недоступна');
     setError('');
-    const fieldError = validateFields(fields);
+    const fieldError = canEditSchema ? validateFields(fields) : undefined;
     if (fieldError) { setError(fieldError); throw new Error(fieldError); }
-    const conflict = fields.find(f => inheritedKeys.has(f.key.trim()));
+    const conflict = canEditSchema ? fields.find(f => inheritedKeys.has(f.key.trim())) : undefined;
     if (conflict) { const m = `Ключ "${conflict.key}" уже есть в родительском типе`; setError(m); throw new Error(m); }
 
     // Имена Typst-блоков уникальны В ПРЕДЕЛАХ ТИПА (issue #773): каждый тип — свой модуль со своей
@@ -165,7 +178,11 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     const localDup = definedFnNames.find((n, i) => definedFnNames.indexOf(n) !== i);
     if (localDup) { const m = `Имя функции "${localDup}" задано дважды в этом типе`; setError(m); throw new Error(m); }
 
-    const schemaJson = schemaToJson(fields, excludedFields, fieldOverrides, groups, typstRenders, docTypeTags, ungroupedOrder, help);
+    const schemaJson = canEditSchema
+      ? schemaToJson(fields, excludedFields, fieldOverrides, groups, typstRenders, docTypeTags, ungroupedOrder, help)
+      : JSON.stringify(withProtectedSchemaEdits(
+        docType.schema, canEditTitles ? titles : new Map(), canEditPrint && printChanged ? typstRenders : undefined,
+      ));
 
     // Правка полей-идентификаторов осиротит связки «материал → документ качества» (issue #584):
     // ключ составной, и добавление поля, снятие тэга или перенумерация меняют ключи ВСЕХ материалов
@@ -173,8 +190,8 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     // в UI. Отказ сервера считать последствия сохранение не блокирует: предупреждение — не гейт
     // целостности, а помощь, и ронять из-за него правку схемы неправильно.
     try {
-      const impact = await identityImpact.mutateAsync({ id: docType.id, schema: schemaJson });
-      if (impact.changed && impact.affectedLinks > 0) {
+      const impact = canEditSchema ? await identityImpact.mutateAsync({ id: docType.id, schema: schemaJson }) : null;
+      if (impact?.changed && impact.affectedLinks > 0) {
         const proceed = await new Promise<boolean>(decide => setIdentityGate({ impact, decide }));
         if (!proceed) {
           const m = 'Сохранение отменено: правка полей-идентификаторов не подтверждена';
@@ -187,7 +204,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
 
     try {
       await mutation.mutateAsync({ id: docType.id, schema: schemaJson });
-      setDirty(false);
+      setTitles(new Map()); setPrintChanged(false); setDirty(false);
       // Проверка сборки блоков после сохранения (issue #309, фаза 2) — не блокирует save.
       if (typstRenders.length > 0) void blocksCheck.run(typstRenders);
       // issue #357: у сохранённого поля сменился ключ (persistedKeys — старые ключи в этом замыкании) →
@@ -214,11 +231,18 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     setDocTypeTags(schemaDef.tags ?? []);
     setUngroupedOrder(schemaDef.ungroupedOrder ?? []);
     setHelp(schemaDef.help ?? '');
-    setError(''); setDirty(false);
+    setTitles(new Map()); setPrintChanged(false); setError(''); setDirty(false);
   });
 
   return (
     <div className="space-y-4">
+      {titleField && canEditTitles && <EditFieldTitleDialog field={titleField}
+        onClose={() => setTitleField(undefined)}
+        onConfirm={title => {
+          setFields(current => current.map(field => field.key === titleField.key ? { ...field, title } : field));
+          setTitles(current => new Map(current).set(titleField.key, title));
+          setDirty(true);
+        }} />}
       {parentType && (
         <div>
           <div className="flex items-center gap-2 mb-2">
@@ -235,6 +259,8 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
             fieldOverrides={fieldOverrides}
             compositeTypes={compositeTypes}
             enumTypes={enumTypes}
+            allowInclusion={canEditSchema && docType.editLevel === 'Open'}
+            allowOverrides={canEditSchema}
             onExclude={handleExclude}
             onInclude={handleInclude}
             onOverrideRequired={handleOverrideRequired}
@@ -263,10 +289,10 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
               ))}
             </ul>
           </div>
-          <button type="button" onClick={dropDanglingRefs}
+          {canEditSchema && docType.editLevel === 'Open' && <button type="button" onClick={dropDanglingRefs}
             className="text-body-small px-2 py-1 rounded-xs border border-warning/60 text-on-surface-variant hover:bg-warning/20 shrink-0">
             Убрать ссылки
-          </button>
+          </button>}
         </div>
       )}
 
@@ -292,6 +318,9 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
         <div className={showJson ? 'hidden' : undefined}>
             <GroupedFieldsEditor
               fields={fields}
+              readOnly={!canEditSchema}
+              extendable={docType.editLevel === 'Extendable'}
+              onEditTitle={canEditTitles ? setTitleField : undefined}
               acceptanceFields={docType.acceptanceFields}
               onFieldsChange={f => { setFields(f); setDirty(true); }}
               groups={groups}
@@ -301,6 +330,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
               parentEffectiveFields={activeInheritedFields}
               disabledKeys={inheritedKeys}
               persistedKeys={persistedKeys}
+              persistedRequiredKeys={persistedRequiredKeys}
               onKeyRename={(from, to) => renamesRef.current.set(from, to)}
               reg={reg}
             />
@@ -337,7 +367,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
               const blocked = max != null && !on && otherBearers.length >= max;
               return (
                 // Подсказка — `title` самого чипа: у неактивного она и говорит, почему нельзя (ревью #1704).
-                <Chip key={t.code} selected={on} disabled={blocked}
+                <Chip key={t.code} selected={on} disabled={blocked || !canEditSchema}
                   title={blocked
                     ? `Тэг уже назначен: ${otherBearers.map(b => `«${b.name}»`).join(', ')}. Допустимо не более ${max}.`
                     : t.description}
@@ -385,7 +415,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
                 ? <Card><Markdown>{help}</Markdown></Card>
                 : <p className="text-body-small text-on-surface-variant italic px-1">Пусто — введите текст на вкладке «Текст».</p>
             ) : (
-              <TextAreaField label="Текст справки" value={help} onChange={e => { setHelp(e.target.value); setDirty(true); }} rows={5}
+              <TextAreaField label="Текст справки" readOnly={!canEditSchema} value={help} onChange={e => { setHelp(e.target.value); setDirty(true); }} rows={5}
                 placeholder="Напр.: Проект, адрес и заказчик подтягиваются из профиля стройки — заполнять здесь не нужно." />
             )}
           </div>
@@ -399,23 +429,25 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
           <div className="pt-2 space-y-3">
             <div className="flex items-center justify-between">
               <p className="text-body-small text-on-surface-variant">Функции отображения для Typst-шаблонов.</p>
-              <Button variant="text" icon={<Icon icon={Refresh} size={18} />}
+              {canEditPrint && <Button variant="text" icon={<Icon icon={Refresh} size={18} />}
                 loading={blocksCheck.checking} onClick={() => void blocksCheck.run(typstRenders)}>
                 Проверить блоки
-              </Button>
+              </Button>}
             </div>
             {blocksCheck.problems && (
               <TypstBlocksPanel problems={blocksCheck.problems} currentTypeId={docType.id} onSelectType={onSelectType} />
             )}
-            <TypstRendersEditor
+            {canEditPrint ? <TypstRendersEditor
               typeCode={docType.code}
               renders={typstRenders}
-              onChange={r => { setTypstRenders(r); setDirty(true); }}
+              onChange={r => { setTypstRenders(r); setPrintChanged(true); setDirty(true); }}
               onBlockCommitted={r => void blocksCheck.run(r)}
               problemsByFn={blocksCheckProblemsByFn(blocksCheck.problems, docType.id)}
               fields={effectiveFields}
               allDocTypes={allDocTypes}
-            />
+            /> : <ul className="space-y-1">
+              {typstRenders.map(render => <li key={render.fnName} className="text-body-medium">{render.name || render.fnName}</li>)}
+            </ul>}
           </div>
         </SectionCard>
       )}

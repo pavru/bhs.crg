@@ -1,7 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Modules.Costs;
+using BHS.CRG.Tests.Support;
 
 namespace BHS.CRG.Tests.Integration;
 
@@ -53,11 +56,57 @@ public class FieldMappingTests(InvoiceLineHost host) : InvoiceLineTestBase(host)
             nomenclature.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("tag").GetString()));
     }
 
-    /// <summary>Экран правит схему типов — и закрыт тем же правом, что запись схемы.</summary>
+    [Fact]
+    public async Task Читатель_видит_сопоставления_без_кандидатов_и_действий()
+    {
+        var organization = await TypeAsync(TestDirectories.OrganizationCode, "Организация");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var address = $"/api/document-types/{organization}";
+        var type = await editor.GetFromJsonAsync<JsonElement>(address);
+        var schema = JsonNode.Parse(type.GetProperty("schema").GetRawText())!.AsObject();
+        var seedFields = schema["fields"]!.AsArray();
+        seedFields.Add(new JsonObject { ["key"] = "ReadOnlyMappingExample", ["title"] = "Доступное поле", ["type"] = "string" });
+        using var changed = await editor.PutAsJsonAsync(address + "/schema", new { schema = schema.ToJsonString() });
+        changed.EnsureSuccessStatusCode();
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesRead);
+        var view = await reader.GetFromJsonAsync<JsonElement>("/api/field-mapping");
+        var groups = view.GetProperty("modules").EnumerateArray()
+            .SelectMany(module => module.GetProperty("groups").EnumerateArray()).ToArray();
+        Assert.NotEmpty(groups);
+        Assert.All(groups, group => Assert.Empty(group.GetProperty("candidates").EnumerateArray()));
+        var fields = groups.SelectMany(group => group.GetProperty("rows").EnumerateArray())
+            .SelectMany(row => row.GetProperty("fields").EnumerateArray()).ToArray();
+        Assert.NotEmpty(fields);
+        Assert.All(fields, field => Assert.False(field.GetProperty("tagEditable").GetBoolean()));
+    }
+
+    [Fact]
+    public async Task Статья_вне_строек_сохраняет_доступную_схему_при_защите_метаданных()
+    {
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var types = await editor.GetFromJsonAsync<JsonElement[]>("/api/document-types?kind=Document");
+        var type = Assert.Single(types!, value => value.GetProperty("code").GetString() == CostsRecordTypes.ArticleCode);
+        var address = $"/api/document-types/{type.GetProperty("id").GetGuid()}";
+        var actions = type.GetProperty("definitionActions");
+        Assert.True(type.GetProperty("isSystemManaged").GetBoolean());
+        Assert.False(actions.GetProperty("editMetadata").GetBoolean());
+        Assert.True(actions.GetProperty("editSchema").GetBoolean());
+
+        using var refusal = await editor.PutAsJsonAsync(address + "/abstract", new { isAbstract = true });
+        Assert.Equal(HttpStatusCode.Conflict, refusal.StatusCode);
+        var schema = JsonNode.Parse(type.GetProperty("schema").GetRawText())!.AsObject();
+        schema["fields"]!.AsArray().Add(new JsonObject { ["key"] = "Notes", ["title"] = "Комментарий", ["type"] = "string" });
+        using var saved = await editor.PutAsJsonAsync(address + "/schema", new { schema = schema.ToJsonString() });
+        saved.EnsureSuccessStatusCode();
+        var result = await saved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("Notes", result.GetProperty("schema").GetRawText());
+    }
+
+    /// <summary>Без права чтения определений сопоставления закрыты.</summary>
     [Fact]
     public async Task Без_права_на_типы_экран_закрыт()
     {
-        var (user, _) = await SignInAsync(SystemRoles.IdEngineer);
+        using var user = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogRead);
 
         Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/field-mapping")).StatusCode);
     }

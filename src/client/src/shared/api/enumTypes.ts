@@ -11,6 +11,7 @@ export interface EnumOptionDef {
 export interface EnumTypeDef extends FieldTypePolicy {
   supportsValueExtensions?: boolean;
   protectedValueCodes?: string[];
+  usedValueCodes?: string[];
   version?: string;
   id: string;
   name: string;
@@ -88,19 +89,19 @@ export { toDto as buildEnumTypeDto };
 export const CLASSIFICATION_TREE_ENUM = 'classification-tree';
 export const SYSTEM_CLASSIFICATION_TREES = ['nomenclature', 'work-type'] as const;
 
-export function useChangeClassificationTreeValue() {
+export function useChangeManagedEnumValue(id: string, isTree: boolean) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ method, code, label, version }: {
       method: 'post' | 'put' | 'delete'; code: string; label?: string; version: string;
     }) => apiClient.request<EnumTypeDef>({
-      method, url: '/enum-types/classification-tree/values',
+      method, url: `/enum-types/${id}/values`,
       headers: { 'If-Match': version },
       ...(method === 'delete' ? { params: { code } } : { data: { code, label } }),
     }).then(response => response.data),
     onSuccess: saved => {
-      qc.setQueryData<EnumTypeDef[]>([QK], current => current?.map(type => type.id === saved.id ? saved : type));
-      void qc.invalidateQueries({ queryKey: classificationTreesKey });
+      qc.setQueryData<EnumTypeDef[]>([QK], current => current?.map(type => type.id === saved.id ? { ...type, ...saved } : type));
+      if (isTree) void qc.invalidateQueries({ queryKey: classificationTreesKey });
     },
     onSettled: () => qc.invalidateQueries({ queryKey: [QK] }),
   });

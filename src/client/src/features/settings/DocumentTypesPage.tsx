@@ -22,6 +22,7 @@ import { useRememberedSelection } from '@/shared/hooks/useRememberedSelection';
 import { uniqueCode } from './uniqueCode';
 import { TypeDetail } from './TypeDetail';
 import { CreateForm } from './CreateForm';
+import { schemaForCopy } from './schemaForCopy';
 import { fieldCount } from './documentTypeHelpers';
 
 // ─── Page (parameterised by kind) ──────────────────────────────────────────────
@@ -42,12 +43,13 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
   // Порядок разрешения при входе: `?type=` → localStorage → первый в списке (страхует `?? filtered[0]`
   // ниже, поэтому удалённый или не проходящий kind-фильтр id просто игнорируется).
   const navigate = useNavigate();
-  const { values, remember } = useRememberedSelection(lastTypeKey(kind), SELECTION_KEYS);
+  const { values, remember, searchParams } = useRememberedSelection(lastTypeKey(kind), SELECTION_KEYS);
   const selectedId = values.type || null;
-  const ld = useListDetailView();
+  const ld = useListDetailView(searchParams.get('type'));
   const setSelectedId = (id: string | null) => remember({ type: id ?? '' });
   const { data: allDocTypes = [], isLoading } = useListDocumentTypes();
   const { data: access } = useAccess();
+  const canEdit = access?.permissions.includes('core.types.edit') === true;
 
   // Реестр незасохранённых форм текущего типа (явное сохранение, issue #197 / #210 — общий).
   const { registry, anyDirty, saving, saveAll, resetAll } = useTypeEditorRegistry();
@@ -119,12 +121,12 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
 
   // Дублирование типа со схемой (клиентский клон, issue #210 Этап 2).
   const createDoc = useCreateDocumentType();
-  const duplicateType = (dt: DocumentType) => createDoc.mutate({
+  const duplicateType = (dt: DocumentType) => dt.definitionActions?.duplicate && createDoc.mutate({
     name: `Копия ${dt.name}`, code: uniqueCode(dt.code, new Set(allDocTypes.map(x => x.code))),
     // Копия достаётся тому же владельцу: дублируют тип, чтобы получить такой же, а не такой же,
     // но у другого хозяина.
     kind: dt.kind, parentId: dt.parentId ?? null, module: dt.module,
-    schema: JSON.stringify(dt.schema), isAbstract: dt.kind === 'Document' ? dt.isAbstract : false,
+    schema: JSON.stringify(dt.isSystemManaged ? schemaForCopy(dt.schema) : dt.schema), isAbstract: dt.kind === 'Document' ? dt.isAbstract : false,
   });
 
   const overlay = isLoading
@@ -141,7 +143,7 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
         <ListDetailShell view={ld}
           title={title}
           subtitle={kind === 'Composite' ? 'Переиспользуемые структуры полей для использования внутри типов документов' : undefined}
-          actions={<Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setCreateOpen(true)}>{addLabel}</Button>}
+          actions={canEdit && <Button variant="filled" icon={<Icon icon={Add} size={18} />} onClick={() => setCreateOpen(true)}>{addLabel}</Button>}
           overlay={overlay}
           nav={<TypeListPanel
             groupOrder={groupOrder} byGroup={byGroup} allDocTypes={allDocTypes}
@@ -169,10 +171,10 @@ export function DocumentTypesPage({ kind }: TypesPageProps) {
           catch { setRouteLeave(null); /* ошибка показана в форме */ }
         }} />
 
-      <Modal open={createOpen} onOpenChange={setCreateOpen}
+      <Modal open={canEdit && createOpen} onOpenChange={setCreateOpen}
         title={kind === 'Document' ? 'Новый тип документа' : 'Новый составной тип'}
         wide flushBody>
-        {createOpen && (
+        {canEdit && createOpen && (
           <CreateForm kind={kind} onClose={() => setCreateOpen(false)}
             onCreated={created => setSelectedId(created.id)} allDocTypes={allDocTypes} />
         )}

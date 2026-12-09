@@ -193,7 +193,7 @@ export function DetailTitle({ children }: { children: string }) {
  *  ТОЛЬКО здесь. */
 export function DetailHeader({ heading, dirty, saving, onSaveAll, onRevert, actions }: {
   heading: ReactNode;
-  dirty: boolean; saving: boolean; onSaveAll: () => Promise<void>;
+  dirty: boolean; saving: boolean; onSaveAll?: () => Promise<void>;
   /** Откат несохранённых правок; если задан — показывается кнопка «Отмена» (активна при dirty). */
   onRevert?: () => void;
   actions?: ReactNode;
@@ -207,10 +207,10 @@ export function DetailHeader({ heading, dirty, saving, onSaveAll, onRevert, acti
           {onRevert && (
             <Button variant="text" disabled={!dirty || saving} onClick={onRevert}>Отмена</Button>
           )}
-          <Button variant="filled" disabled={!dirty} loading={saving}
+          {onSaveAll && <Button variant="filled" disabled={!dirty} loading={saving}
             onClick={() => { onSaveAll().catch(() => { /* ошибки показаны в формах */ }); }}>
             Сохранить
-          </Button>
+          </Button>}
           {actions}
         </div>
       </div>

@@ -229,13 +229,13 @@ const WATCH = 'Наблюдение';
 const GENERAL = 'Общее';
 
 export const settingsNav: NavItem[] = [
-  { to: '/document-types',       label: 'Типы документов',       icon: MenuBook, permission: 'core.types.edit', rail: 'system', group: DOCS },
+  { to: '/document-types',       label: 'Типы документов',       icon: MenuBook, permission: 'core.types.read', rail: 'system', group: DOCS },
   { to: '/templates',            label: 'Шаблоны',               icon: Description, permission: ['id.config.edit', 'core.print.edit'], rail: 'system', group: DOCS },
-  { to: '/composite-types',      label: 'Составные типы',        icon: Layers,   permission: 'core.types.edit', rail: 'system', group: DOCS },
-  { to: '/field-types',          label: 'Типы полей',            icon: Label,      permission: 'core.types.edit', rail: 'system', group: DOCS },
+  { to: '/composite-types',      label: 'Составные типы',        icon: Layers,   permission: 'core.types.read', rail: 'system', group: DOCS },
+  { to: '/field-types',          label: 'Типы полей',            icon: Label,      permission: 'core.types.read', rail: 'system', group: DOCS },
   // «Сопоставление полей» (issue #1101) — рядом с типами и тем же правом: экран пишет схему типа
   // (тэг типа, тэг поля) адресом редактора. Право на настройку системы его не открывает.
-  { to: '/field-mapping',        label: 'Сопоставление полей',   icon: LinkIcon,    permission: 'core.types.edit', rail: 'system', group: DOCS },
+  { to: '/field-mapping',        label: 'Сопоставление полей',   icon: LinkIcon,    permission: 'core.types.read', rail: 'system', group: DOCS },
   { to: '/recognition-profiles', label: 'Профили распознавания', icon: DocumentScanner, permission: 'core.recognition.settings', rail: 'system', group: DOCS },
   { to: '/print-profiles',       label: 'Профили печати',        icon: Print,  permission: 'core.system.manage', rail: 'system', group: DOCS },
   { to: '/users',                label: 'Пользователи',          icon: Group,    permission: 'core.users.manage', rail: 'system', group: PEOPLE },

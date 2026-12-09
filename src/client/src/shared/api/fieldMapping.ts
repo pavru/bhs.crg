@@ -24,6 +24,7 @@ export interface CoverageField {
   fits: boolean;
   /** Тэг потребности сейчас стоит на этом поле. */
   tagged: boolean;
+  tagEditable?: boolean;
 }
 
 export type CoverageState = 'mapped' | 'absent' | 'violated';

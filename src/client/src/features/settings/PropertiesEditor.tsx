@@ -63,7 +63,8 @@ export function PropertiesEditor({ docType, allDocTypes }: { docType: DocumentTy
   const eligibleParents = keepingCurrent(
     offeredTypes(candidates, access), candidates, parentId || docType.parentId);
 
-  const dirty = name !== docType.name || code !== docType.code || parentId !== (docType.parentId ?? '');
+  const editable = docType.definitionActions?.editMetadata === true;
+  const dirty = editable && (name !== docType.name || code !== docType.code || parentId !== (docType.parentId ?? ''));
 
   // Код типа стабилен после создания (issue #355): у существующего типа переименование НЕ меняет код
   // (иначе ломаются ссылки/резолв, #59). Авто-код — только у нового (без id).
@@ -79,6 +80,7 @@ export function PropertiesEditor({ docType, allDocTypes }: { docType: DocumentTy
 
   // Сохранение параметров: бросает при ошибке — чтобы общий «Сохранить»/гард прервались (issue #197).
   async function save() {
+    if (!dirty) return;
     if (!name.trim() || !code.trim()) { setError('Наименование и код обязательны'); throw new Error('validation'); }
     setError('');
 
@@ -125,19 +127,19 @@ export function PropertiesEditor({ docType, allDocTypes }: { docType: DocumentTy
       />
       <p className="text-title-small text-on-surface-variant">Параметры типа</p>
       <div className="grid grid-cols-2 gap-3">
-        <TextField label="Наименование" value={name} onChange={e => handleNameChange(e.target.value)} required />
-        <TextField label="Код" value={code} onChange={e => setCode(e.target.value)}
+        <TextField label="Наименование" readOnly={!editable} value={editable ? name : docType.name} onChange={e => handleNameChange(e.target.value)} required />
+        <TextField label="Код" readOnly={!editable} value={editable ? code : docType.code} onChange={e => setCode(e.target.value)}
           required spellCheck={false} className="font-mono" />
       </div>
       <TypePickerField className="w-full" label="Родительский тип" title="Родительский тип"
-        placeholder="— без родителя —" clearable={{ label: 'Без родителя' }}
+        disabled={!editable} placeholder="— без родителя —" clearable={{ label: 'Без родителя' }}
         types={toParentPickTypes(eligibleParents)} value={parentId || undefined}
         onChange={id => setParentId(id ?? '')} />
       {/* Владелец — мгновенная мутация, как прокси и абстрактность: это не часть формы параметров.
           Отказ сервера («опора ядра — ядро») показывается здесь же: ответ называет конкретный тип,
           и пересказывать его своими словами значило бы потерять это имя. */}
       <div>
-        <Select label="Владелец" value={docType.module} disabled={ownerMutation.isPending}
+        <Select label="Владелец" value={docType.module} disabled={!editable || ownerMutation.isPending}
           onValueChange={v => {
             setOwnerError('');
             ownerMutation.mutate({ id: docType.id, module: v },
@@ -162,7 +164,7 @@ export function PropertiesEditor({ docType, allDocTypes }: { docType: DocumentTy
             <span className="block text-body-small text-on-surface-variant">Тип может подменять другой при генерации</span>
           </span>
           <Switch checked={docType.allowsProxy} label="Роль/прокси"
-            disabled={proxyMutation.isPending}
+            disabled={!editable || proxyMutation.isPending}
             onChange={v => proxyMutation.mutate({ id: docType.id, allowsProxy: v })} />
         </label>
         {docType.kind === 'Document' && (
@@ -172,7 +174,7 @@ export function PropertiesEditor({ docType, allDocTypes }: { docType: DocumentTy
               <span className="block text-body-small text-on-surface-variant">Нельзя добавить в комплект напрямую</span>
             </span>
             <Switch checked={docType.isAbstract} label="Абстрактный"
-              disabled={abstractMutation.isPending}
+              disabled={!editable || abstractMutation.isPending}
               onChange={v => abstractMutation.mutate({ id: docType.id, isAbstract: v })} />
           </label>
         )}

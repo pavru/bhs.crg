@@ -21,7 +21,7 @@ import { TextField } from '@/shared/ui/TextField';
  * группы (в конец) / «Без группы» (разгруппировать). Порядок групп — стрелками на шапке группы.
  */
 export function GroupedFieldsEditor({
-  fields, onFieldsChange, groups, onGroupsChange, ungroupedOrder = [], onUngroupedOrderChange, parentEffectiveFields, disabledKeys, persistedKeys, onKeyRename, reg, acceptanceFields,
+  fields, onFieldsChange, groups, onGroupsChange, ungroupedOrder = [], onUngroupedOrderChange, parentEffectiveFields, disabledKeys, persistedKeys, onKeyRename, reg, acceptanceFields, readOnly = false, extendable = false, onEditTitle, persistedRequiredKeys,
 }: {
   fields: SchemaField[];
   onFieldsChange: (f: SchemaField[]) => void;
@@ -38,6 +38,10 @@ export function GroupedFieldsEditor({
   onKeyRename?: (from: string, to: string) => void;
   reg: FieldRegistries;
   acceptanceFields?: boolean;
+  readOnly?: boolean;
+  extendable?: boolean;
+  persistedRequiredKeys?: ReadonlySet<string>;
+  onEditTitle?: (field: SchemaField) => void;
 }) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   const [justAdded, setJustAdded] = useState<string | null>(null);   // uid только что добавленного поля (issue #526)
@@ -79,7 +83,7 @@ export function GroupedFieldsEditor({
 
   /** Переместить key в контейнер (gKey=null → «Без группы») перед beforeKey (или в конец). */
   function moveKey(key: string, gKey: string | null, beforeKey?: string) {
-    if (!key || key === beforeKey) return;
+    if (readOnly || !key || key === beforeKey) return;
     if (gKey) {
       const gs = removeKeyFromGroups(groups, key).map(g => {
         if (g.key !== gKey) return g;
@@ -191,13 +195,18 @@ export function GroupedFieldsEditor({
 
   function renderOwn(own: SchemaField, containerKey: string | null, siblingKeys: string[], pos: number) {
     const idx = fields.indexOf(own);
-    const dp = memberDropProps(own.key, containerKey);
+    const dp = readOnly ? {} : memberDropProps(own.key, containerKey);
+    const protectedField = readOnly || (extendable && own.origin === 'module');
     return (
       <div key={own[FIELD_UID] ?? `own-${idx}`}>
         {lineBefore(own.key) && <DropLine />}
         <FieldCard
           field={own}
-          acceptanceFlag={acceptanceFields && <AcceptanceFieldFlag field={own} onChange={patch => patchOwn(own, patch)} />}
+          definitionLocked={protectedField}
+          requiredLocked={extendable && !persistedRequiredKeys?.has(own.key)}
+          allowOptionExtensions={extendable && !readOnly}
+          onEditTitle={protectedField && onEditTitle ? () => onEditTitle(own) : undefined}
+          acceptanceFlag={!protectedField && acceptanceFields && <AcceptanceFieldFlag field={own} onChange={patch => patchOwn(own, patch)} />}
           reg={reg}
           keyConflict={!!own.key && !!disabledKeys?.has(own.key.trim())}
           otherKeys={[...(disabledKeys ?? []), ...fields.filter(f => f !== own).map(f => f.key)]}
@@ -208,9 +217,9 @@ export function GroupedFieldsEditor({
           open={openIndex === idx}
           onToggleOpen={() => setOpenIndex(o => o === idx ? null : idx)}
           onChange={patch => patchOwn(own, patch)}
-          onRemove={() => removeOwn(own)}
-          onMoveUp={pos > 0 ? () => moveKey(own.key, containerKey, siblingKeys[pos - 1]) : undefined}
-          onMoveDown={pos < siblingKeys.length - 1 ? () => moveKey(own.key, containerKey, siblingKeys[pos + 2]) : undefined}
+          onRemove={protectedField ? undefined : () => removeOwn(own)}
+          onMoveUp={!readOnly && pos > 0 ? () => moveKey(own.key, containerKey, siblingKeys[pos - 1]) : undefined}
+          onMoveDown={!readOnly && pos < siblingKeys.length - 1 ? () => moveKey(own.key, containerKey, siblingKeys[pos + 2]) : undefined}
           isFirst={pos === 0}
           isLast={pos === siblingKeys.length - 1}
           {...dp}
@@ -220,7 +229,7 @@ export function GroupedFieldsEditor({
   }
 
   function renderInherited(inh: SchemaField, containerKey: string | null) {
-    const dp = memberDropProps(inh.key, containerKey);
+    const dp = readOnly ? {} : memberDropProps(inh.key, containerKey);
     return (
       <div key={`inh-${inh.key}`}>
         {lineBefore(inh.key) && <DropLine />}
@@ -272,9 +281,9 @@ export function GroupedFieldsEditor({
                   ? renderOwn(m.own, null, ungroupedMemberKeys, i)
                   : renderInherited(m.inh!, null))}
               {zone.appendLine && ungroupedMembers.length > 0 && <DropLine />}
-              <Button type="button" variant="tonal" onClick={addField} icon={<Icon icon={Add} size={18} />} fullWidth>
+              {!readOnly && <Button type="button" variant="tonal" onClick={addField} icon={<Icon icon={Add} size={18} />} fullWidth>
                 Добавить поле
-              </Button>
+              </Button>}
             </div>
           </Card>
         );
@@ -294,25 +303,25 @@ export function GroupedFieldsEditor({
               onDrop={() => { if (dragGroupKey && !draggingThis) { moveGroupTo(dragGroupKey, group.key); endGroupDrag(); } }}>
             {/* Шапка группы */}
             <div className="flex items-center gap-2 px-3 py-2 bg-surface border-b border-outline-variant">
-              <IconButton label={`Переместить группу «${group.title || group.key}» перетаскиванием`}
+              {!readOnly && <IconButton label={`Переместить группу «${group.title || group.key}» перетаскиванием`}
                 title="Перетащить для изменения порядка групп"
                 className="cursor-grab active:cursor-grabbing"
                 draggable
                 onDragStart={() => setDragGroupKey(group.key)}
-                onDragEnd={endGroupDrag} icon={DragIndicator} />
+                onDragEnd={endGroupDrag} icon={DragIndicator} />}
               <Icon icon={Layers} size={18} className="text-on-surface-variant shrink-0" />
               <TextField density="dense" label={`Название группы ${gi + 1}`} placeholder="Название группы" containerClassName="flex-1 min-w-0"
-                value={group.title}
+                value={group.title} readOnly={readOnly}
                 onChange={e => renameGroup(group.key, e.target.value)}
               />
               <span className="text-body-small text-on-surface-variant shrink-0">{members.length}</span>
-              <div className="flex items-center gap-0.5 shrink-0">
+              {!readOnly && <div className="flex items-center gap-0.5 shrink-0">
                 <MoveButtons onUp={() => moveGroup(group.key, -1)} onDown={() => moveGroup(group.key, 1)}
                   isFirst={gi === 0} isLast={gi === groups.length - 1} />
                 <IconButton label="Удалить группу (поля → «Без группы»)"
                   danger
                   onClick={() => deleteGroup(group.key)} icon={Delete} />
-              </div>
+              </div>}
             </div>
             {/* Тело группы (drop-зона) */}
             <div className="p-2 space-y-2 min-h-[3rem]" onDragOver={zone.onDragOver} onDrop={zone.onDrop}>
@@ -331,7 +340,7 @@ export function GroupedFieldsEditor({
 
       {/* Добавить группу (заодно drop-зона «в конец» при перетаскивании групп) */}
       {!!dragGroupKey && groupDropBefore === '__end__' && <DropLine />}
-      <div className="flex items-center gap-2"
+      {!readOnly && <div className="flex items-center gap-2"
         onDragOver={e => { if (dragGroupKey) { e.preventDefault(); setGroupDropBefore('__end__'); } }}
         onDrop={() => { if (dragGroupKey) { moveGroupTo(dragGroupKey, '__end__'); endGroupDrag(); } }}>
         <TextField density="dense" label="Название новой группы" placeholder="Название новой группы" containerClassName="flex-1"
@@ -342,7 +351,7 @@ export function GroupedFieldsEditor({
         <Button type="button" variant="outlined" onClick={addGroup} disabled={!newGroupTitle.trim()} icon={<Icon icon={Add} size={18} />}>
           Группа
         </Button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -366,8 +375,8 @@ function InheritedRow({ field, typeLabel, dragging, onDragStart, onDragEnd, onDr
   return (
     <div
       className={`flex items-center gap-2 pl-2 pr-3 py-1.5 rounded-md border transition-colors ${dragging ? 'border-primary' : 'border-outline-variant bg-surface-container/40'}`}
-      draggable onDragStart={onDragStart} onDragEnd={onDragEnd} onDragOver={onDragOver} onDrop={onDrop}>
-      <Icon icon={DragIndicator} size={18} className="text-on-surface-variant shrink-0 cursor-grab" />
+      draggable={!!onDragStart} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragOver={onDragOver} onDrop={onDrop}>
+      {onDragStart && <Icon icon={DragIndicator} size={18} className="text-on-surface-variant shrink-0 cursor-grab" />}
       <Icon icon={LockIcon} size={18} className="text-on-surface-variant shrink-0" />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">

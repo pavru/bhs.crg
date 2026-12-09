@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Modules;
@@ -15,7 +16,7 @@ public sealed record CoverageType(Guid Id, string Name, string Code, string Kind
 /// может нести тэг сейчас — и тогда экран обязан назвать его, а не показать пустой выбор.</param>
 /// <param name="Tagged">Тэг потребности сейчас стоит на этом поле.</param>
 public sealed record CoverageField(
-    string Key, string Title, string Type, CoverageType DeclaredIn, bool Fits, bool Tagged);
+    string Key, string Title, string Type, CoverageType DeclaredIn, bool Fits, bool Tagged, bool TagEditable = true);
 
 /// <summary>Состояние строки покрытия. Три, как в задаче: сопоставлено, не сопоставлено, нарушено.</summary>
 public static class CoverageState
@@ -78,9 +79,9 @@ public sealed record ModuleCoverageView(
 public static class ModuleCoverage
 {
     public static ModuleCoverageView Of(
-        IAppModule module, TagCatalog tags, IReadOnlyList<DocumentType> all)
+        IAppModule module, TagCatalog tags, IReadOnlyList<DocumentType> all, bool canEdit = true)
     {
-        var groups = module.Needs.Select(need => Group(need, tags, all)).ToList();
+        var groups = module.Needs.Select(need => Group(need, tags, all, canEdit)).ToList();
 
         int total = 0, unmet = 0;
         var notWorking = new List<string>();
@@ -107,7 +108,7 @@ public static class ModuleCoverage
             [.. notWorking.Distinct(StringComparer.Ordinal)], groups);
     }
 
-    private static CoverageGroup Group(ModuleRoleNeed need, TagCatalog tags, IReadOnlyList<DocumentType> all)
+    private static CoverageGroup Group(ModuleRoleNeed need, TagCatalog tags, IReadOnlyList<DocumentType> all, bool canEdit)
     {
         var roleTag = tags.Find(need.Role)!;
         var role = RoleResolution.Role(need.Role, all);
@@ -119,14 +120,14 @@ public static class ModuleCoverage
             var none = role.Bearers.Count == 0;
             return new(need.Role, roleTag.Label, need.Purpose, need.WithoutIt,
                 none ? CoverageState.Absent : CoverageState.Violated, role.Describe(roleTag), null,
-                none ? Candidates(tags, all) : [], []);
+                none && canEdit ? Candidates(tags, all) : [], []);
         }
 
         var byId = all.ToDictionary(t => t.Id);
         var fields = DocumentTypeSchemaReader.EffectiveFields(root.Id, byId);
         // Где поле объявлено, от потребности не зависит — считаем раз на справочник, а не на строку.
         var declaredIn = fields.Select(f => f.Key).Distinct(StringComparer.Ordinal)
-            .ToDictionary(key => key, key => View(DeclaredIn(root, key, byId)), StringComparer.Ordinal);
+            .ToDictionary(key => key, key => DeclaredIn(root, key, byId), StringComparer.Ordinal);
         var rows = need.Fields.Select(f =>
         {
             var tag = tags.Find(f.Tag)!;
@@ -142,10 +143,11 @@ public static class ModuleCoverage
                 state, found.Fault.ToString(), found.Describe(tag), found.DirectKey, tag.AppliesTo,
                 [.. fields.Select(field => new CoverageField(
                     field.Key, field.Title is { Length: > 0 } title ? title : field.Key, field.Type,
-                    declaredIn[field.Key],
+                    View(declaredIn[field.Key]),
                     Fits: !field.Computed && (tag.AppliesTo.Length == 0 || tag.AppliesTo.Contains(field.Type, StringComparer.Ordinal)),
                     // Тэг на части — не на самом составном: само поле тэга не несёт.
-                    Tagged: found.Keys.Contains(field.Key, StringComparer.Ordinal) && found.Part?.Whole != field.Key))],
+                    Tagged: found.Keys.Contains(field.Key, StringComparer.Ordinal) && found.Part?.Whole != field.Key,
+                    TagEditable: canEdit && SchemaEditPolicy.CanEditFieldTags(declaredIn[field.Key], field.Key)))],
                 found.Part is { } part ? new CoveragePart(part.Whole, part.Key, View(part.Type)) : null);
         }).ToList();
 
@@ -167,7 +169,7 @@ public static class ModuleCoverage
             .SelectMany(t => RoleResolution.Role(t.Code, all).Bearers)
             .ToList();
 
-        return [.. all.Where(t => RoleResolution.IsDirectory(t) && !bearers.Any(b =>
+        return [.. all.Where(t => SchemaEditPolicy.CanEditTypeTags(t) && RoleResolution.IsDirectory(t) && !bearers.Any(b =>
                 RoleResolution.IsAncestorOrSelf(b, t, byId) || RoleResolution.IsAncestorOrSelf(t, b, byId)))
             .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(View)];
