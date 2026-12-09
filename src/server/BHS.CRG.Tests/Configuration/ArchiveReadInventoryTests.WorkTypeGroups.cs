@@ -29,6 +29,8 @@ public partial class ArchiveReadInventoryTests
             Service("проверяет существование сохраняемых карточек при восстановлении, включая архивные и вышедшие из семейства"),
         ["BHS.CRG.Api/Endpoints/Catalog/ClassificationTreeEnumEndpoints.cs|return await db.DomainObjects.AnyAsync(group => group.CompositeTypeId == ClassificationTrees.GroupTypeId"] =
             Service("защищает коды от удаления, пока есть действующие или архивные группы"),
+        ["BHS.CRG.Api/Endpoints/Catalog/EnumTypeEndpoints.cs|? await db.DomainObjects.AsNoTracking().Where(group => group.CompositeTypeId == ClassificationTrees.GroupTypeId)"] =
+            Service("возвращает занятые коды деревьев для ограничения удаления: учитываются действующие и архивные группы"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.ClassificationTrees.cs|var all = await db.DomainObjects.AsNoTracking().Include(row => row.Facet)"] =
             Service("сверяет целостность восстановленного дерева, включая архивных потомков"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.ClassificationTrees.cs|var current = await db.DomainObjects.AsNoTracking().Include(row => row.Facet)"] =

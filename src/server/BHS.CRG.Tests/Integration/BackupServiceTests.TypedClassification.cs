@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
@@ -46,24 +47,49 @@ public partial class BackupServiceTests
     [Theory]
     [InlineData(BackupScope.Full, """[{"name":"Вариант","fnName":42,"block":"{ it }"}]""")]
     [InlineData(BackupScope.Configuration, """[{"name":"Вариант","fnName":"group","block":{}}]""")]
-    public async Task BackupManifest_TypedClassification_RejectsMalformedTypstBeforeCommit(BackupScope backupScope, string rendersJson)
+    public async Task BackupManifest_TypedClassification_RejectsMalformedTypstBeforeWritingFiles(BackupScope backupScope, string rendersJson)
     {
         await ClassificationSeed.ProjectAsync(fixture);
         var manifest = (await ExportTestManifestAsync(backupScope)).Deserialize<BackupManifest>()!;
         var group = Assert.Single(manifest.DocumentTypes, type => type.Id == ClassificationTrees.GroupTypeId);
         var schema = JsonNode.Parse(group.Schema.GetRawText())!.AsObject();
         schema["typstRenders"] = JsonNode.Parse(rendersJson);
-        var corrupt = manifest with { DocumentTypes = [.. manifest.DocumentTypes.Select(type =>
-            type.Id == group.Id ? type with { Schema = JsonSerializer.SerializeToElement(schema) } : type)] };
+        var existingPath = $"assets/{Guid.NewGuid():N}.png";
+        var newPath = $"assets/{Guid.NewGuid():N}.png";
+        var now = DateTimeOffset.UtcNow;
+        var corrupt = manifest with
+        {
+            DocumentTypes = [.. manifest.DocumentTypes.Select(type =>
+                type.Id == group.Id ? type with { Schema = JsonSerializer.SerializeToElement(schema) } : type)],
+            TemplateAssets = [.. new[] { existingPath, newPath }.Select(path =>
+                new BackupTemplateAsset(Guid.NewGuid(), nameof(CatalogScope.System), null, "Image",
+                    Path.GetFileName(path), Path.GetFileName(path), "image/png", path, null, now, now))],
+        };
 
-        var report = await ImportManifestZipAsync(corrupt);
-
-        Assert.False(report.Success);
-        Assert.Contains(report.Warnings, warning => warning.Contains("Вариант печати Typst") && warning.Contains("Группа"));
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var stored = await db.DocumentTypes.SingleAsync(type => type.Id == group.Id);
-        Assert.True(JsonElement.DeepEquals(group.Schema, stored.Schema.RootElement));
+        var blob = scope.ServiceProvider.GetRequiredService<IBlobStorage>();
+        var storage = fixture.Services.GetRequiredService<FakeBlobStorage>();
+        byte[] existingBytes = [1, 2, 3];
+        using var content = new MemoryStream(existingBytes);
+        await blob.PutAsync(existingPath, content, "image/png");
+        try
+        {
+            var report = await ImportManifestZipAsync(corrupt, (existingPath, [9]), (newPath, [8]));
+
+            Assert.False(report.Success);
+            Assert.Contains(report.Warnings, warning => warning.Contains("Вариант печати Typst") && warning.Contains("Группа"));
+            Assert.Equal(existingBytes, await ReadAsync(blob, existingPath));
+            Assert.Null(await storage.GetSizeAsync(newPath));
+            Assert.False(await db.BlobRegistry.AnyAsync(row => row.Path == newPath));
+            var stored = await db.DocumentTypes.SingleAsync(type => type.Id == group.Id);
+            Assert.True(JsonElement.DeepEquals(group.Schema, stored.Schema.RootElement));
+        }
+        finally
+        {
+            await blob.DeleteAsync(existingPath);
+            await storage.DeleteAsync(newPath);
+        }
     }
 
     [Theory]

@@ -38,7 +38,11 @@ export async function checkCardFields(page, check) {
       await page.goto(`${BASE}/field-types`);
       await page.getByRole('tab', { name: tab, exact: true }).click();
       await page.getByRole('button').filter({ has: page.getByText(item, { exact: true }) }).click();
-      const header = page.getByRole('heading', { name: 'Параметры', exact: true }).locator('..');
+      // После щелчка прежняя деталь ещё может отображаться. У «Дерева групп» тоже есть «Параметры».
+      const detail = page.getByTestId('ld-detail').filter({
+        has: page.getByRole('heading', { name: item, exact: true }),
+      });
+      const header = detail.getByRole('heading', { name: 'Параметры', exact: true }).locator('..');
       const card = header.locator('..');
       const name = card.getByRole('textbox', { name: /^Название\*?$/ });
       const code = card.getByRole('textbox', { name: 'Код', exact: true });
