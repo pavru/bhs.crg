@@ -8,14 +8,26 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "crg-db-cleanup-" + Guid.NewGuid().ToString("N"));
     private readonly List<string> names = [];
+    private readonly List<TestDatabaseRegistry> registries = [];
     private static string Connection(string name) => new NpgsqlConnectionStringBuilder(IntegrationTestFixture.TestConnectionString)
     {
         Database = name, Pooling = false,
     }.ConnectionString;
 
-    private TestDatabaseRegistry Registry(bool keep = false, bool stale = false, string? tag = null) => new(directory,
-        stale ? int.MaxValue : Environment.ProcessId,
-        stale ? 0 : Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks, keep, tag);
+    private TestDatabaseRegistry Registry(bool keep = false, string? tag = null)
+    {
+        var registry = new TestDatabaseRegistry(directory, Environment.ProcessId,
+            Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks, keep, tag);
+        registries.Add(registry);
+        return registry;
+    }
+
+    private void TrackEnded(string connection, bool keep = false)
+    {
+        var registry = Registry(keep);
+        registry.Track(connection);
+        registry.Dispose(); // процесс завершился: аренда снята, журнал остался
+    }
 
     private async Task<string> CreateAsync()
     {
@@ -65,7 +77,7 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
     public async Task Следующий_прогон_убирает_остаток_оборванного_процесса()
     {
         var orphan = await CreateAsync();
-        Registry(stale: true).Track(Connection(orphan));
+        TrackEnded(Connection(orphan));
         var current = Registry();
         current.Track(Connection(await CreateAsync()));
         await current.CleanupAsync();
@@ -77,7 +89,7 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
     public async Task Старый_журнал_того_же_имени_не_роняет_сбор_своего_отдельного_пула()
     {
         var name = await CreateAsync();
-        Registry(stale: true).Track(Connection(name));
+        TrackEnded(Connection(name));
         var tag = $"BHS.CRG tests, pid {Environment.ProcessId} {Guid.NewGuid():N}";
         var current = Registry(tag: tag);
         current.Track(Connection(name));
@@ -93,11 +105,12 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
     public async Task Старый_журнал_не_удаляет_базу_сохранённую_текущим_прогоном()
     {
         var name = await CreateAsync();
-        Registry(stale: true).Track(Connection(name));
-        var current = Registry(keep: true, stale: true);
+        TrackEnded(Connection(name));
+        var current = Registry(keep: true);
         current.Track(Connection(name));
         await current.CleanupAsync();
         Assert.True(await ExistsAsync(name));
+        current.Dispose();
         var next = Registry();
         next.Track(Connection(await CreateAsync()));
         await next.CleanupAsync();
@@ -109,6 +122,11 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
     {
         var shared = await CreateAsync();
         Registry().Track(Connection(shared));
+        // В Linux StartTime двух процессов может различаться даже для одного PID.
+        // Живая аренда должна защитить базу независимо от этих диагностических чисел.
+        var path = Assert.Single(Directory.GetFiles(directory, "*.json"));
+        var manifest = System.Text.Json.JsonSerializer.Deserialize<TestDatabaseRegistry.Manifest>(File.ReadAllText(path))!;
+        File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(manifest with { ProcessId = int.MaxValue, Started = 0 }));
         var other = Registry();
         other.Track(Connection(shared));
         await other.CleanupAsync();
@@ -119,7 +137,7 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
     public async Task Явно_сохранённая_база_не_собирается_следующим_прогоном()
     {
         var kept = await CreateAsync();
-        Registry(keep: true, stale: true).Track(Connection(kept));
+        TrackEnded(Connection(kept), keep: true);
         var current = Registry();
         current.Track(Connection(await CreateAsync()));
         await current.CleanupAsync();
@@ -172,6 +190,7 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
+        foreach (var registry in registries) registry.Dispose();
         foreach (var name in names)
         {
             await using var admin = new NpgsqlConnection(Connection("postgres"));

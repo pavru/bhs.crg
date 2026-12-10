@@ -33,9 +33,13 @@ public sealed class DatabaseTestFramework(IMessageSink sink) : XunitTestFramewor
             await base.BeforeTestAssemblyFinishedAsync();
             await Aggregator.RunAsync(async () =>
             {
-                await TestRunDatabase.ReleaseAllClaimsAsync();
-                NpgsqlConnection.ClearAllPools();
-                await TestDatabaseLifecycle.Registry.CleanupAsync();
+                try
+                {
+                    await TestRunDatabase.ReleaseAllClaimsAsync();
+                    NpgsqlConnection.ClearAllPools();
+                    await TestDatabaseLifecycle.Registry.CleanupAsync();
+                }
+                finally { TestDatabaseLifecycle.Registry.Dispose(); }
             });
         }
     }

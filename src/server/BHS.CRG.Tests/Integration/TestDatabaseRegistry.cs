@@ -7,11 +7,12 @@ using Npgsql;
 namespace BHS.CRG.Tests.Integration;
 
 /// <summary>Точный список баз процесса; паролей в журнале нет. Общий каталог связывает worktree.</summary>
-internal sealed class TestDatabaseRegistry(string directory, int processId, long started, bool keep, string? applicationName = null)
+internal sealed class TestDatabaseRegistry(string directory, int processId, long started, bool keep, string? applicationName = null) : IDisposable
 {
     private readonly string run = Guid.NewGuid().ToString("N");
     private readonly object sync = new();
-    private readonly Dictionary<string, (string Connection, HashSet<string> Names)> endpoints = new();
+    private readonly Dictionary<string, (string Connection, HashSet<string> Names, FileStream Lease)> endpoints = new();
+    private bool disposed;
     internal sealed record Manifest(int ProcessId, long Started, bool Keep, string[] Names, string? ApplicationName = null);
 
     internal static TestDatabaseRegistry CreateDefault() => new(
@@ -21,6 +22,7 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
 
     internal void Track(string connectionString)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
         TestRunDatabase.EnsureTestName(connectionString);
         var builder = new NpgsqlConnectionStringBuilder(connectionString);
         var endpoint = Endpoint(builder);
@@ -29,7 +31,9 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
             if (endpoints.TryGetValue(endpoint, out var saved) && saved.Names.Contains(builder.Database!)) return;
             using var gate = Lock(endpoint);
             if (!endpoints.ContainsKey(endpoint))
-                endpoints.Add(endpoint, (connectionString, new(StringComparer.Ordinal)));
+                endpoints.Add(endpoint, (connectionString, new(StringComparer.Ordinal),
+                    new FileStream(ManifestPath(endpoint) + ".lease", FileMode.OpenOrCreate,
+                        FileAccess.ReadWrite, FileShare.None)));
             var names = endpoints[endpoint].Names;
             names.Add(builder.Database!);
             try
@@ -51,6 +55,7 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
     // намерение создать базу между проверкой владельцев и DROP. Сам CREATE идёт после Track.
     internal async Task CleanupAsync()
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
         var failures = new List<Exception>();
         foreach (var (endpoint, saved) in endpoints.ToArray())
         {
@@ -60,7 +65,7 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
             // Своим точным списком располагаем и в памяти: удалённый извне журнал не отменяет уборку.
             manifests.RemoveAll(m => m.Path == ours);
             manifests.Add((ours, new Manifest(processId, started, keep, saved.Names.ToArray(), applicationName)));
-            var liveNames = manifests.Where(m => m.Path != ours && OwnerAlive(m.Value))
+            var liveNames = manifests.Where(m => m.Path != ours && OwnerAlive(m))
                 .SelectMany(m => m.Value.Names).ToHashSet(StringComparer.Ordinal);
             var keptNames = manifests.Where(m => m.Value.Keep).SelectMany(m => m.Value.Names)
                 .ToHashSet(StringComparer.Ordinal);
@@ -68,7 +73,7 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
             liveNames.UnionWith(keptNames);
             // Свой прогон первым закрывает свои пулы: старый журнал того же имени не должен
             // пытаться удалить базу, пока её держат соединения текущего владельца.
-            var removable = manifests.Where(m => !m.Value.Keep && (m.Path == ours || !OwnerAlive(m.Value)))
+            var removable = manifests.Where(m => !m.Value.Keep && (m.Path == ours || !OwnerAlive(m)))
                 .OrderBy(m => m.Path == ours ? 0 : 1).ToArray();
             if (removable.Length == 0) continue;
             var admin = new NpgsqlConnectionStringBuilder(saved.Connection)
@@ -93,7 +98,12 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
                             failures.Add(new InvalidOperationException($"Не удалена тестовая база «{name}»: {error.Message}", error));
                         }
                     }
-                    if (complete) File.Delete(entry.Path);
+                    if (complete)
+                    {
+                        File.Delete(entry.Path);
+                        if (entry.Path == ours) saved.Lease.Dispose();
+                        File.Delete(entry.Path + ".lease");
+                    }
                 }
             }
             catch (Exception error) { failures.Add(error); }
@@ -153,15 +163,36 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
     private static string Endpoint(NpgsqlConnectionStringBuilder builder) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes($"{builder.Host?.ToLowerInvariant()}:{builder.Port}/{builder.Username}")))[..24];
 
-    private static bool OwnerAlive(Manifest value)
+    public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
+        foreach (var saved in endpoints.Values) saved.Lease.Dispose();
+    }
+
+    private static bool OwnerAlive((string Path, Manifest Value) entry)
+    {
+        // Время старта Process на Linux вычисляется с погрешностью. Аренда не зависит от
+        // часов и PID: FileShare.None удерживается весь прогон и снимается ОС при его гибели.
         try
         {
-            using var process = Process.GetProcessById(value.ProcessId);
-            return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == value.Started;
+            using var lease = new FileStream(entry.Path + ".lease", FileMode.Open,
+                FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (FileNotFoundException) { }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+
+        // Старый журнал без аренды: сохраняем любой существующий PID. Ошибка в сторону
+        // сохранения безопаснее удаления базы живого старого прогона.
+        try
+        {
+            using var process = Process.GetProcessById(entry.Value.ProcessId);
+            return !process.HasExited;
         }
         catch (ArgumentException) { return false; }
         catch (InvalidOperationException) { return false; }
-        catch (System.ComponentModel.Win32Exception) { return true; } // нет доступа — сохраняем
+        catch (System.ComponentModel.Win32Exception) { return true; }
     }
 }
