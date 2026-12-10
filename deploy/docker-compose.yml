@@ -158,7 +158,7 @@ services:
   # кодом 200 и выглядит работающим. Проверяет их `deploy/converter.tests.sh` (в CI — в проверке
   # «Скрипт обновления»), он же сверяет этот блок с дев-стендом.
   converter:
-    image: gotenberg/gotenberg:9.11.1-libreoffice
+    image: gotenberg/gotenberg:9.12.0-libreoffice
     environment:
       # Локаль передаёт OfficeConverterClient полем формы: LibreOfficeKit начинает с en-US.
       OTEL_METRICS_EXPORTER: none
