@@ -60,9 +60,12 @@ internal sealed class TestDatabaseRegistry(string directory, int processId, long
             // Своим точным списком располагаем и в памяти: удалённый извне журнал не отменяет уборку.
             manifests.RemoveAll(m => m.Path == ours);
             manifests.Add((ours, new Manifest(processId, started, keep, saved.Names.ToArray(), applicationName)));
-            var liveNames = manifests.Where(m => m.Path != ours && OwnerAlive(m.Value))
+            var liveNames = manifests.Where(m => m.Path == ours ? m.Value.Keep : OwnerAlive(m.Value))
                 .SelectMany(m => m.Value.Names).ToHashSet(StringComparer.Ordinal);
-            var removable = manifests.Where(m => !m.Value.Keep && (m.Path == ours || !OwnerAlive(m.Value))).ToArray();
+            // Свой прогон первым закрывает свои пулы: старый журнал того же имени не должен
+            // пытаться удалить базу, пока её держат соединения текущего владельца.
+            var removable = manifests.Where(m => !m.Value.Keep && (m.Path == ours || !OwnerAlive(m.Value)))
+                .OrderBy(m => m.Path == ours ? 0 : 1).ToArray();
             if (removable.Length == 0) continue;
             var admin = new NpgsqlConnectionStringBuilder(saved.Connection)
             {

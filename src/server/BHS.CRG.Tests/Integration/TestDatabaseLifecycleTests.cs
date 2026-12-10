@@ -13,9 +13,9 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
         Database = name, Pooling = false,
     }.ConnectionString;
 
-    private TestDatabaseRegistry Registry(bool keep = false, bool stale = false) => new(directory,
+    private TestDatabaseRegistry Registry(bool keep = false, bool stale = false, string? tag = null) => new(directory,
         stale ? int.MaxValue : Environment.ProcessId,
-        stale ? 0 : Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks, keep);
+        stale ? 0 : Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks, keep, tag);
 
     private async Task<string> CreateAsync()
     {
@@ -71,6 +71,33 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
         await current.CleanupAsync();
         Assert.False(await ExistsAsync(orphan));
         Assert.Empty(Directory.GetFiles(directory, "*.json"));
+    }
+
+    [Fact]
+    public async Task Старый_журнал_того_же_имени_не_роняет_сбор_своего_отдельного_пула()
+    {
+        var name = await CreateAsync();
+        Registry(stale: true).Track(Connection(name));
+        var tag = $"BHS.CRG tests, pid {Environment.ProcessId} {Guid.NewGuid():N}";
+        var current = Registry(tag: tag);
+        current.Track(Connection(name));
+        await using var pool = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(Connection(name))
+        { Pooling = true, ApplicationName = tag }.ConnectionString);
+        await using (var client = await pool.OpenConnectionAsync()) { }
+        await current.CleanupAsync();
+        Assert.False(await ExistsAsync(name));
+        Assert.Empty(Directory.GetFiles(directory, "*.json"));
+    }
+
+    [Fact]
+    public async Task Старый_журнал_не_удаляет_базу_сохранённую_текущим_прогоном()
+    {
+        var name = await CreateAsync();
+        Registry(stale: true).Track(Connection(name));
+        var current = Registry(keep: true);
+        current.Track(Connection(name));
+        await current.CleanupAsync();
+        Assert.True(await ExistsAsync(name));
     }
 
     [Fact]
