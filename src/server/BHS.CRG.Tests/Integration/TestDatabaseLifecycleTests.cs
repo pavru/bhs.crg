@@ -94,9 +94,13 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
     {
         var name = await CreateAsync();
         Registry(stale: true).Track(Connection(name));
-        var current = Registry(keep: true);
+        var current = Registry(keep: true, stale: true);
         current.Track(Connection(name));
         await current.CleanupAsync();
+        Assert.True(await ExistsAsync(name));
+        var next = Registry();
+        next.Track(Connection(await CreateAsync()));
+        await next.CleanupAsync();
         Assert.True(await ExistsAsync(name));
     }
 
