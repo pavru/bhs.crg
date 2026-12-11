@@ -31,7 +31,9 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
         }
         return
     }
-    if (report.status != ReportStatus.ACCEPTED || report.constructionId == null) return
+    val submittedConflict = report.status == ReportStatus.SUBMITTED && reason == "version-conflict" &&
+        model.deliveries[report.id]?.bindingJson == null
+    if ((!submittedConflict && report.status != ReportStatus.ACCEPTED) || report.constructionId == null) return
     if (!pending && !closed) {
         Button(onClick = model::startAcceptedRepair, modifier = Modifier.testTag("start-accepted-repair")) {
             Text("Исправить отчёт")
@@ -51,6 +53,7 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
             title = { Text("Сверка исправления") },
             text = { Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (review.remoteAccepted) Text("Офис уже принял отчёт. Изменение состава вернёт его в приёмку.")
                 if (review.contested.isNotEmpty()) Text("Одни и те же строки изменены на телефоне и в офисе. Проверьте, какой состав уйдёт.")
                 val groups = listOf("Офисный состав" to review.remote, "Уйдёт в новом исправлении" to review.merged)
                 groups.forEach { (title, rows) ->

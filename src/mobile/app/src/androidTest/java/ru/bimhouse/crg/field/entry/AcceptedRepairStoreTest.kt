@@ -154,7 +154,7 @@ class AcceptedRepairStoreTest {
             assertEquals(ReportStatus.SUBMITTED, start.report.status)
             val input = start.input().copy(lines = start.lines.filterNot { it.id == removed })
             store.edit(reportId, start.report.revision, input, edit)
-            assertNull(store.pendingActions().single().snapshot().repairBase)
+            assertEquals(start.lines, store.pendingActions().single().snapshot().repairBase)
 
             val delivery = FieldDeliveryStore(db)
             FieldOutbox(delivery, { error("Initial edit must use the downloaded version") }) { request ->
@@ -180,6 +180,79 @@ class AcceptedRepairStoreTest {
             assertEquals(ReportStatus.SUBMITTED, store.report(reportId)?.report?.status)
             assertEquals(listOf(kept), store.report(reportId)?.lines?.map { it.id })
             assertTrue(store.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
+    fun submittedEditRequiresExplicitReviewAgainstFreshVersionAcrossRestart() = runBlocking {
+        seed(status = "submitted")
+        val id = reportId.toString()
+        open { store, db ->
+            val start = requireNotNull(store.report(reportId))
+            val first = store.edit(reportId, start.report.revision,
+                start.input().copy(lines = start.lines.filterNot { it.id == removed }), action())
+            store.edit(reportId, first.report.revision,
+                first.input().copy(lines = first.lines.map { it.copy(volume = "17") }), action())
+            val delivery = FieldDeliveryStore(db)
+            FieldOutbox(delivery, { error("Unexpected read") }) {
+                throw FieldHttpFailure(409, "manager-report-conflict")
+            }.deliver()
+            delivery.confirmManagerEdit(id, id)
+            FieldOutbox(delivery, {
+                reply(2, "submitted", listOf(removed, kept, addedByOffice), hours = 9).toString().encodeToByteArray()
+            }) {
+                assertEquals("1", it.version)
+                assertEquals("true", it.body.fieldText("confirmManagerEdit"))
+                throw FieldHttpFailure(409, "version-conflict")
+            }.deliver()
+        }
+        open { store, db ->
+            val delivery = FieldDeliveryStore(db)
+            FieldOutbox(delivery, { error("Unexpected read") }) { error("Must wait for explicit review") }.deliver()
+            val review = requireNotNull(store.repairReview(id, profile))
+            assertEquals(listOf(kept, addedByOffice), review.merged.map { it.id })
+            assertEquals("17", review.merged.first().volume)
+            val confirmed = action()
+            store.confirmRepairReview(review, profile, confirmed)
+            val newer = reply(3, "accepted", listOf(removed, kept, addedByOffice), hours = 10)
+            FieldOutbox(delivery, { newer.toString().encodeToByteArray() }) {
+                assertEquals("2", it.version)
+                assertEquals(confirmed.id.toString(), it.body.fieldText("changeId"))
+                assertEquals("9", it.body.fieldText("hours"))
+                throw FieldHttpFailure(409, "version-conflict")
+            }.deliver()
+            val second = requireNotNull(store.repairReview(id, profile))
+            assertTrue(second.remoteAccepted)
+            store.confirmRepairReview(second, profile, action())
+            FieldOutbox(delivery, { error("Must use the version reviewed by the installer") }) {
+                assertEquals("3", it.version)
+                assertEquals("10", it.body.fieldText("hours"))
+                assertEquals(listOf(kept, addedByOffice), it.body.getValue("lines").jsonArray.map { row -> row.jsonObject.fieldText("id") })
+                reply(4, "submitted", listOf(kept, addedByOffice)).toString().encodeToByteArray()
+            }.deliver()
+            assertTrue(store.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
+    fun legacySubmittedConflictWithoutBaseShowsOfficeOnlyRowsBeforeResending() = runBlocking {
+        seed(status = "submitted")
+        open { store, db ->
+            val start = requireNotNull(store.report(reportId))
+            store.edit(reportId, start.report.revision, start.input().copy(lines = listOf(start.lines.last().copy(volume = "17"))), action())
+            val queued = store.pendingActions().single()
+            db.dao().updateAction(queued.copy(snapshotJson = fieldSyncJson.encodeToString(queued.snapshot().copy(repairBase = null))))
+            val delivery = FieldDeliveryStore(db)
+            val fresh = reply(2, "submitted", listOf(removed, kept, addedByOffice))
+            FieldOutbox(delivery, { fresh.toString().encodeToByteArray() }) { request ->
+                assertEquals("1", request.version)
+                throw FieldHttpFailure(409, "version-conflict")
+            }.deliver()
+            val review = requireNotNull(store.repairReview(reportId.toString(), profile))
+            assertEquals(listOf(removed, kept, addedByOffice), review.merged.map { it.id })
+            assertEquals("17", review.merged.single { it.id == kept }.volume)
+            store.confirmRepairReview(review, profile, action())
+            assertEquals("2", delivery.state(reportId.toString()).version)
         }
     }
 

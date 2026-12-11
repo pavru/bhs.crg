@@ -3,6 +3,9 @@ package ru.bimhouse.crg.field.entry
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -86,6 +89,52 @@ class FieldDeliveryRegressionTest {
             }.deliver()
             assertTrue(delivery.pending().isEmpty())
             assertNull(delivery.state(local.toString()).confirmedManagerId)
+        }
+    }
+
+    @Test
+    fun queuedEditAfterSubmittingADuplicateKeepsOfficeRowsAndOwnDeletion() = runBlocking {
+        withDatabase { db ->
+            val local = UUID.randomUUID()
+            val manager = UUID.randomUUID().toString()
+            val officeRow = UUID.randomUUID().toString()
+            val keep = WorkLine(UUID.randomUUID().toString(), workTypeId = UUID.randomUUID().toString(), volume = "1")
+            val drop = keep.copy(id = UUID.randomUUID().toString())
+            val reports = OfflineReportStore(db)
+            val input = input().copy(lines = listOf(keep, drop))
+            val draft = reports.create(local, input, action())
+            val submitted = reports.submit(local, draft.report.revision, action())
+            reports.edit(local, submitted.report.revision, input.copy(lines = listOf(keep.copy(volume = "2"))), action())
+            val delivery = FieldDeliveryStore(db)
+            FieldOutbox(delivery, { error("Unexpected read") }) {
+                throw FieldHttpFailure(409, "manager-report-conflict",
+                    buildJsonObject { put("existingId", manager) }.toString().encodeToByteArray())
+            }.deliver()
+            delivery.confirmManagerEdit(local.toString(), manager)
+            var version = 7
+            var lines = JsonArray(listOf(buildJsonObject { put("id", officeRow); put("workTypeId", keep.workTypeId) }))
+            fun server() = buildJsonObject {
+                put("id", manager); put("seq", version); put("version", version.toString()); put("lines", lines)
+            }.toString().encodeToByteArray()
+            FieldOutbox(delivery, { server() }) { request ->
+                assertEquals(version.toString(), request.version)
+                assertEquals("true", request.body.fieldText("confirmManagerEdit"))
+                when (version) {
+                    7, 9 -> {
+                        assertEquals("$FIELD_REPORTS/$manager", request.path)
+                        lines = request.body.getValue("lines").jsonArray
+                        val ids = lines.map { it.jsonObject.fieldText("id") }.toSet()
+                        assertEquals(if (version == 7) setOf(officeRow, keep.id, drop.id) else setOf(officeRow, keep.id), ids)
+                        if (version == 9) assertEquals("2", lines.single { it.jsonObject.fieldText("id") == keep.id }.jsonObject.fieldText("volume"))
+                    }
+                    8 -> assertEquals("$FIELD_REPORTS/$manager/submit", request.path)
+                    else -> error("Unexpected request")
+                }
+                version++
+                server()
+            }.deliver()
+            assertEquals(10, version)
+            assertTrue(delivery.pending().isEmpty())
         }
     }
 

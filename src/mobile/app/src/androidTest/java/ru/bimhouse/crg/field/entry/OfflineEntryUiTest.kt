@@ -178,6 +178,59 @@ class OfflineEntryUiTest {
     }
 
     @Test
+    fun submittedCardOpensConflictReviewAndSavesTheReviewedVersion() {
+        val owner = EntryBootstrap.owner
+        val id = UUID(0x2142, 3)
+        context.deleteDatabase(owner.databaseName())
+        try {
+            runBlocking {
+                requireNotNull(EntryBootstrap.load(context))
+                withHistoryDatabase(context, owner) { db ->
+                    val store = OfflineReportStore(db)
+                    val delivery = FieldDeliveryStore(db)
+                    val initial = requireNotNull(store.report(id))
+                    db.dao().update(initial.report.copy(status = ReportStatus.SUBMITTED))
+                    delivery.save(delivery.state(id.toString()).copy(version = "1"))
+                    val submitted = requireNotNull(store.report(id))
+                    val kept = submitted.lines.last().copy(materials = emptyList())
+                    store.edit(id, submitted.report.revision, submitted.input().copy(lines = listOf(kept)),
+                        LocalAction(UUID.randomUUID(), java.time.Instant.now()))
+                    val fresh = buildJsonObject {
+                        put("id", id.toString()); put("constructionId", submitted.report.constructionId)
+                        put("date", submitted.report.date); put("shift", submitted.report.shift.name.lowercase())
+                        put("status", "submitted"); put("seq", 2); put("version", "2")
+                        put("lines", JsonArray(submitted.lines.map { row -> buildJsonObject {
+                            put("id", row.id); put("workTypeId", row.workTypeId); put("volume", row.volume); put("unitId", row.unitId)
+                        } }))
+                    }
+                    FieldOutbox(delivery, { fresh.toString().encodeToByteArray() }) {
+                        throw ru.bimhouse.crg.field.join.FieldHttpFailure(409, "version-conflict")
+                    }.deliver()
+                }
+            }
+            ActivityScenario.launch(EntryActivity::class.java).use {
+                tapTag("report-row-$id")
+                tap("Перечитать и сравнить")
+                awaitText("Сверка исправления")
+                compose.onNodeWithText("Сохранить этот состав").performClick()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasText("Сверка исправления")).fetchSemanticsNodes().isEmpty()
+                }
+            }
+            runBlocking {
+                withHistoryDatabase(context, owner) { db ->
+                    val state = FieldDeliveryStore(db).state(id.toString())
+                    assertEquals("2", state.version)
+                    assertEquals(null, state.refusal)
+                    assertEquals(1, db.dao().pending().single { it.reportId == id.toString() }.snapshot().lines.size)
+                }
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
+    @Test
     fun savedLineIsEditedInPlaceAndNewLineRequiresAnExplicitLevel() {
         val owner = EntryBootstrap.owner
         val id = UUID(0x2142, 3)

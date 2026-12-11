@@ -81,8 +81,13 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
     internal suspend fun repairReview(id: String, profile: FieldSession): RepairReview? = db.withTransaction {
         val state = db.deliveryDao().state(id) ?: return@withTransaction null
         if (state.refusal != "version-conflict") return@withTransaction null
-        val pending = dao.pendingAfter(id, 0).lastOrNull()?.snapshot() ?: return@withTransaction null
-        val original = pending.repairBase ?: return@withTransaction null
+        val edits = dao.pendingAfter(id, 0)
+        if (edits.isEmpty() || edits.any { it.action != ReportAction.EDIT }) return@withTransaction null
+        val pending = edits.last().snapshot()
+        val base = edits.first().snapshot().repairBase
+        // Старые поданные правки не записывали базу: показываем объединение без неявного удаления офисных строк.
+        val original = base ?: if (pending.report.status == ReportStatus.SUBMITTED &&
+            pending.report.constructionId != null && state.bindingJson == null) emptyList() else return@withTransaction null
         val fresh = remoteReport(state.remoteId) ?: return@withTransaction null
         if (fresh.fieldText("periodClosed") == "true") return@withTransaction null
         val version = fresh.fieldText("version")?.takeUnless { it == (state.request()?.version ?: state.version) }
@@ -92,7 +97,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         check(remote.report.constructionId == key.constructionId && remote.report.date == key.date &&
             remote.report.shift == key.shift) { "В офисе изменили стройку, дату или смену. Ваши правки сохранены на телефоне." }
         val (merged, contested) = mergeAcceptedRepair(original, pending.lines, remote.lines)
-        RepairReview(id, version, pending.lines, remote.lines, remote.report.hours, remote.report.note, merged, contested)
+        RepairReview(id, version, pending.lines, remote.lines, remote.report.hours, remote.report.note, merged, contested,
+            remote.report.status == ReportStatus.ACCEPTED)
     }
 
     internal suspend fun confirmRepairReview(review: RepairReview, profile: FieldSession, action: LocalAction) = db.withTransaction {
@@ -116,7 +122,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         db.withTransaction {
             val action = dao.pendingAfter(reportId, 0).singleOrNull() ?: return@withTransaction false
             val snapshot = action.snapshot()
-            if (snapshot.repairBase == null) return@withTransaction false
+            if (snapshot.report.status != ReportStatus.ACCEPTED || snapshot.repairBase == null) return@withTransaction false
             val state = db.deliveryDao().state(reportId)
             check(state?.refusal == "catalog-mapping-required" && state.inFlightJson == null) {
                 "Сопоставление доступно только до подготовки запроса."
@@ -295,6 +301,9 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
                 check(dao.pendingAfter(key, 0).isEmpty() && delivery?.version != null) {
                     "Проверьте очередь или синхронизируйте отчёт."
                 }
+                load(current).lines
+            } else if (current.constructionId != null && delivery?.bindingJson == null &&
+                (current.status == ReportStatus.SUBMITTED || (delivery != null && delivery.remoteId != key))) {
                 load(current).lines
             } else null
             val placement = input.placement

@@ -29,6 +29,7 @@ internal data class RepairReview(
     val remoteNote: String?,
     val merged: List<WorkLine>,
     val contested: List<String>,
+    val remoteAccepted: Boolean = false,
 )
 
 internal fun mergeAcceptedRepair(base: List<WorkLine>, local: List<WorkLine>, remote: List<WorkLine>):

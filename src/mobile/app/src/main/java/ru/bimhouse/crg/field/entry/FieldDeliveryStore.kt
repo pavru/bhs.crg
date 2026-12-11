@@ -104,7 +104,10 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
             val binding = reply["binding"]?.let { it as JsonObject }
             val remoteId = requireNotNull(binding?.fieldText("reportId") ?: reply.fieldText("id"))
             val cached = if (binding == null) ReportFeedCache(db.syncDao()).save(reply) else null
-            val version = requireNotNull(binding?.fieldText("version") ?: cached?.fieldText("version") ?: reply.fieldText("version"))
+            val pendingAfter = offline.pendingAfter(state.reportId, request.sequence)
+            // Следующая локальная правка построена до ответа: более новая лента не подтверждает её запись.
+            val version = requireNotNull(binding?.fieldText("version")
+                ?: cached?.fieldText("version").takeIf { pendingAfter.isEmpty() } ?: reply.fieldText("version"))
             if (request.assignmentLineIds.isNotEmpty()) remapAssignmentLines(state.reportId, request)
             val photoMap = binding ?: state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
             for (photo in db.photoDao().unconfirmed(state.reportId)) {
@@ -114,7 +117,7 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
                     binding.target("photos", photo.id) != null)) db.photoDao().announce(photo.id)
             }
             val keepManager = state.confirmedManagerId != null &&
-                (managerSubmit || offline.pendingAfter(state.reportId, request.sequence).isNotEmpty())
+                (managerSubmit || pendingAfter.isNotEmpty())
             dao.save(state.copy(
                 remoteId = remoteId,
                 version = version,
@@ -136,8 +139,9 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
         for (action in offline.pendingAfter(reportId, request.sequence)) {
             val snapshot = action.snapshot()
             val lines = snapshot.lines.map { line -> mapped[line.id]?.let { line.copy(id = it) } ?: line }
-            if (lines != snapshot.lines) offline.updateAction(action.copy(
-                snapshotJson = fieldSyncJson.encodeToString(snapshot.copy(lines = lines))))
+            val base = snapshot.repairBase?.map { line -> mapped[line.id]?.let { line.copy(id = it) } ?: line }
+            if (lines != snapshot.lines || base != snapshot.repairBase) offline.updateAction(action.copy(
+                snapshotJson = fieldSyncJson.encodeToString(snapshot.copy(lines = lines, repairBase = base))))
         }
     }
 
