@@ -25,10 +25,10 @@ internal class FieldOutbox(
                 val current = store.state(id)
                 val repair = outstanding.last().snapshot().repairBase != null
                 if (current.refusal in explicitChoices) break
-                if (repair && current.refusal == "period-closed" && !repairPeriodIsOpen(current.remoteId)) break
+                val prepared = current.request()
+                if (repair && current.refusal == "period-closed" && !canRetryPausedRepair(current.remoteId, prepared)) break
                 var inFlight = current
                 try {
-                    val prepared = current.request()
                     val repairManagerLink = assignmentEntry && current.confirmedManagerId != null &&
                         prepared?.assignmentWrite == true && prepared.assignmentLineIds.isEmpty() &&
                         current.refusal in recoverableManagerLinks
@@ -90,12 +90,14 @@ internal class FieldOutbox(
         }
     }
 
-    private suspend fun repairPeriodIsOpen(remoteId: String): Boolean {
+    private suspend fun canRetryPausedRepair(remoteId: String, prepared: FieldOutboxRequest?): Boolean {
         // Отмена закрытия не меняет Seq отчёта. Ответ ленты и старый кэш не подтверждают открытие.
         val latest = try {
             fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$remoteId").decodeToString())
         } catch (error: FieldHttpFailure) {
-            if (error.status == 403 || error.status == 404) return false
+            // При досылке чтение закрыто. Повторяем только готовый PUT, а период и допуск сверит сервер.
+            if (error.status == 403) return error.reason == "device-revoked" && prepared?.method == "PUT"
+            if (error.status == 404) return false
             throw error
         }
         val cached = store.refreshRepairSource(latest)
@@ -125,8 +127,9 @@ internal class FieldOutbox(
         val submit = first.action == ReportAction.SUBMIT
         val boundSourceEdit = !submit && binding != null && local.report.constructionId == null
         // Подтверждение для скачанного отчёта разрешает запись, но не превращает полный состав в досылку.
-        val sameReportRepair = local.repairBase != null && state.confirmedManagerId == state.remoteId
-        val needsManagerSnapshot = state.confirmedManagerId != null && !submit && !boundSourceEdit && !sameReportRepair
+        val sameReportEdit = first.action == ReportAction.EDIT && state.version != null &&
+            state.confirmedManagerId == state.remoteId
+        val needsManagerSnapshot = state.confirmedManagerId != null && !submit && !boundSourceEdit && !sameReportEdit
         val remote = if (needsManagerSnapshot) {
             fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$targetId").decodeToString())
         } else store.cache(targetId)
@@ -151,7 +154,7 @@ internal class FieldOutbox(
             else -> "$collection/$targetId"
         }
         val body = buildJsonObject {
-            val changeId = if (state.confirmedManagerId != null && !sameReportRepair) UUID.randomUUID().toString()
+            val changeId = if (state.confirmedManagerId != null && !sameReportEdit) UUID.randomUUID().toString()
                 else correctiveChangeId ?: first.actionId
             put("changeId", changeId)
             put("deviceTime", if (create) first.deviceTime else last.deviceTime)

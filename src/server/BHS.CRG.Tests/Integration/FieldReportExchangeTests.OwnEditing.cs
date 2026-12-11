@@ -91,6 +91,44 @@ public sealed partial class FieldReportExchangeTests
     }
 
     [Fact]
+    public async Task Replacement_grace_allows_accepted_report_correction_after_reopening_without_read_access()
+    {
+        await World.SeedAsync();
+        var (employee, installer) = await World.InstallerAsync("Монтажник");
+        using var web = installer;
+        using var office = await ManagerAsync();
+        using var phone = host.CreateClient();
+        using var closer = await _period.CloserAsync();
+        var credentials = await ConnectAsync(office, phone, employee);
+        var field = new FieldReportClient(phone);
+        var (id, lineId) = (Guid.NewGuid(), Guid.NewGuid());
+        var accepted = await _period.AcceptedAsync(web, office, id, World.SiteA, lineId: lineId);
+        var version = Version(accepted);
+        var edit = World.Draft(id, World.SiteA, date: OctoberEnd, lineId: lineId, volume: 95m, changeId: Guid.NewGuid());
+
+        try
+        {
+            host.ClosureTime = AssignmentHost.Now.AddDays(1);
+            await CloseAsync(closer);
+            await RefusedAsync(field.ChangeAsync(id, version, edit), HttpStatusCode.Conflict, "period-closed");
+            await RevokeAsync(office, credentials, "replacement");
+            await RefusedAsync(field.GetAsync(id), HttpStatusCode.Forbidden, "device-revoked");
+            await RefusedAsync(field.ChangeAsync(id, version, edit), HttpStatusCode.Conflict, "period-closed");
+
+            await ReopenCompanyAsync(closer);
+            await RefusedAsync(field.GetAsync(id), HttpStatusCode.Forbidden, "device-revoked");
+            using var recorded = await field.ChangeAsync(id, version, edit);
+            var current = await ReadAsync(recorded, HttpStatusCode.OK);
+            Assert.Equal("submitted", current.GetProperty("status").GetString());
+            Assert.False(current.GetProperty("periodClosed").GetBoolean());
+            Assert.False(current.TryGetProperty("lastReturn", out _));
+            Assert.Equal(95m, current.GetProperty("lines")[0].GetProperty("volume").GetDecimal());
+            Assert.Single(await _period.Review.EntriesAsync(id), e => e.Kind == ReportJournalKinds.AcceptedChanged);
+        }
+        finally { host.ClosureTime = null; }
+    }
+
+    [Fact]
     public async Task Field_edit_detects_concurrent_acceptance_and_replays_its_own_save_after_period_closes()
     {
         await World.SeedAsync();

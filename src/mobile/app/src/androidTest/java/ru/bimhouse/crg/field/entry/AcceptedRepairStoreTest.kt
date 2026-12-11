@@ -145,6 +145,45 @@ class AcceptedRepairStoreTest {
     }
 
     @Test
+    fun confirmingManagerEditOfSubmittedReportDoesNotRestoreDeletedLine() = runBlocking {
+        seed(status = "submitted")
+        val edit = action()
+        val id = reportId.toString()
+        open { store, db ->
+            val start = requireNotNull(store.report(reportId))
+            assertEquals(ReportStatus.SUBMITTED, start.report.status)
+            val input = start.input().copy(lines = start.lines.filterNot { it.id == removed })
+            store.edit(reportId, start.report.revision, input, edit)
+            assertNull(store.pendingActions().single().snapshot().repairBase)
+
+            val delivery = FieldDeliveryStore(db)
+            FieldOutbox(delivery, { error("Initial edit must use the downloaded version") }) { request ->
+                assertNull(request.body.fieldText("confirmManagerEdit"))
+                throw FieldHttpFailure(409, "manager-report-conflict")
+            }.deliver()
+            assertEquals(id, delivery.state(id).managerId())
+            delivery.confirmManagerEdit(id, id)
+        }
+
+        open { store, db ->
+            val delivery = FieldDeliveryStore(db)
+            FieldOutbox(delivery, { error("Confirmation must not reload the report for merging") }) { request ->
+                assertEquals("PUT", request.method)
+                assertEquals("$FIELD_REPORTS/$id", request.path)
+                assertEquals("1", request.version)
+                assertEquals(edit.id.toString(), request.body.fieldText("changeId"))
+                assertEquals("true", request.body.fieldText("confirmManagerEdit"))
+                assertEquals(listOf(kept), request.body["lines"]!!.jsonArray.map { it.jsonObject.fieldText("id") })
+                reply(2, "submitted", listOf(kept)).toString().encodeToByteArray()
+            }.deliver()
+            store.reconcileReports(profile)
+            assertEquals(ReportStatus.SUBMITTED, store.report(reportId)?.report?.status)
+            assertEquals(listOf(kept), store.report(reportId)?.lines?.map { it.id })
+            assertTrue(store.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
     fun rejectsUnmappedWorkAndMaterialBeforePersistingRepair() = runBlocking {
         seed()
         open { store, db ->
@@ -250,8 +289,62 @@ class AcceptedRepairStoreTest {
         }
     }
 
-    private suspend fun seed() = open { store, db ->
-        FieldDeliveryStore(db).refreshRepairSource(reply(1, "accepted", listOf(removed, kept)))
+    @Test
+    fun queuedRepairSurvivesClosedPeriodInDeliveryOnlyModeAndSendsAfterReopening() = runBlocking {
+        seed()
+        val id = reportId.toString()
+        val edit = action()
+        var prepared: FieldOutboxRequest? = null
+        open { store, db ->
+            val initial = requireNotNull(store.report(reportId))
+            store.repairAccepted(initial.copy(lines = initial.lines.filterNot { it.id == removed }), edit)
+            FieldOutbox(FieldDeliveryStore(db), { error("Initial delivery does not read the report") }) { request ->
+                prepared = request
+                throw FieldHttpFailure(409, "period-closed")
+            }.deliver()
+        }
+
+        open { store, db ->
+            val delivery = FieldDeliveryStore(db)
+            for ((status, reason) in listOf(403 to "forbidden", 404 to "report-not-found")) {
+                FieldOutbox(delivery, { throw FieldHttpFailure(status, reason) }) {
+                    error("An unrelated read refusal must not retry the edit")
+                }.deliver()
+                assertEquals("period-closed", delivery.state(id).refusal)
+            }
+            var attempts = 0
+            FieldOutbox(delivery, { throw FieldHttpFailure(403, "device-revoked") }) { request ->
+                attempts++
+                assertEquals(prepared, request)
+                throw FieldHttpFailure(409, "period-closed")
+            }.deliver()
+            assertEquals(1, attempts)
+            assertEquals("period-closed", delivery.state(id).refusal)
+            assertEquals(prepared, delivery.state(id).request())
+            assertEquals(edit.id.toString(), store.pendingActions().single().actionId)
+        }
+
+        open { store, db ->
+            val delivery = FieldDeliveryStore(db)
+            FieldOutbox(delivery, {
+                assertEquals("$FIELD_REPORTS/$id", it)
+                throw FieldHttpFailure(403, "device-revoked")
+            }) { request ->
+                assertEquals(prepared, request)
+                assertEquals("PUT", request.method)
+                assertEquals("1", request.version)
+                assertEquals(edit.deviceTime.toString(), request.body.fieldText("deviceTime"))
+                reply(2, "submitted", listOf(kept), periodClosed = false).toString().encodeToByteArray()
+            }.deliver()
+            store.reconcileReports(profile)
+            assertEquals(ReportStatus.SUBMITTED, store.report(reportId)?.report?.status)
+            assertEquals(listOf(kept), store.report(reportId)?.lines?.map { it.id })
+            assertTrue(store.pendingActions().isEmpty())
+        }
+    }
+
+    private suspend fun seed(status: String = "accepted") = open { store, db ->
+        FieldDeliveryStore(db).refreshRepairSource(reply(1, status, listOf(removed, kept)))
         store.reconcileReports(profile)
         db.photoDao().add(QueuedPhoto(photo, reportId.toString(), removed))
     }
