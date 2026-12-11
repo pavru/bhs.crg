@@ -1,6 +1,17 @@
 package ru.bimhouse.crg.field.entry
 
-internal data class RepairLineChoice(val lineId: String, val field: RepairLineField)
+internal data class RepairLineChoice(
+    val lineId: String,
+    val field: RepairLineField,
+    val requiredWithWork: List<RepairLineField> = emptyList(),
+) {
+    val fields: List<RepairLineField> get() = listOf(this.field) + requiredWithWork
+
+    fun same(a: WorkLine, b: WorkLine): Boolean = fields.all { it.same(a, b) }
+
+    fun apply(office: WorkLine, phone: WorkLine): WorkLine =
+        fields.fold(office) { line, part -> part.apply(line, phone) }
+}
 
 internal enum class RepairLineField(val label: String) {
     ROW("Строка"), WORK("Вид работы, вариант, единица и объём"), VOLUME("Объём"),
@@ -49,10 +60,48 @@ private fun repairFields(rows: List<WorkLine>): List<RepairLineField> {
     return work + listOf(RepairLineField.PLACE, RepairLineField.COMMENT, RepairLineField.CREW, RepairLineField.MATERIALS)
 }
 
+private fun EntryWork?.requiredRepairFields(): List<RepairLineField> = buildList {
+    if (this@requiredRepairFields?.requiresPlace == true) add(RepairLineField.PLACE)
+    if (this@requiredRepairFields?.requiresMaterial == true) add(RepairLineField.MATERIALS)
+}
+
+private fun RepairLineField.filled(line: WorkLine): Boolean = when (this) {
+    RepairLineField.PLACE -> !line.location.isNullOrBlank()
+    RepairLineField.MATERIALS -> line.materials.any { !it.nomenclatureId.isNullOrBlank() }
+    else -> error("Only place and materials depend on work requirements")
+}
+
+private fun repairChoices(old: WorkLine?, phone: WorkLine, office: WorkLine,
+    work: (String?) -> EntryWork?): List<RepairLineChoice> {
+    val fields = repairFields(listOfNotNull(old, phone, office))
+    // Не отделяем обязательное значение от вида, если другая сторона его очистила.
+    val dependent = if (phone.workTypeId == office.workTypeId) emptyList() else
+        (work(phone.workTypeId).requiredRepairFields() + work(office.workTypeId).requiredRepairFields())
+            .distinct().filter { it.filled(phone) != it.filled(office) }
+    return fields.filterNot { it in dependent }.map { field ->
+        val withWork = if (field == RepairLineField.WORK || field == RepairLineField.ASSIGNED_WORK) dependent else emptyList()
+        RepairLineChoice(phone.id, field, withWork)
+    }
+}
+
+internal fun RepairReview.requiredLineError(lines: List<WorkLine>, profile: FieldSession): String? {
+    val officeLines = remote.associateBy { it.id }
+    for (line in lines) {
+        val missing = profile.work(line.workTypeId).requiredRepairFields().filterNot { it.filled(line) }
+        val office = officeLines[line.id]
+        val requirementsChanged = office == null || office.workTypeId != line.workTypeId ||
+            missing.any { !it.same(office, line) }
+        if (missing.isNotEmpty() && (submitPending || requirementsChanged)) {
+            return "Проверьте работу «${profile.lineName(line)}». Обязательные поля: ${missing.joinToString { it.label }}."
+        }
+    }
+    return null
+}
+
 internal data class RepairLineReview(val merged: List<WorkLine>, val choices: List<RepairLineChoice>)
 
 internal fun reviewRepairLines(base: List<WorkLine>?, local: List<WorkLine>, remote: List<WorkLine>,
-    removedPhotos: Map<String, Set<String>>): RepairLineReview {
+    removedPhotos: Map<String, Set<String>>, work: (String?) -> EntryWork? = { null }): RepairLineReview {
     val original = base.orEmpty().associateBy { it.id }
     val phone = local.associateBy { it.id }
     val office = remote.associateBy { it.id }
@@ -71,16 +120,22 @@ internal fun reviewRepairLines(base: List<WorkLine>?, local: List<WorkLine>, rem
             }
         } else {
             var line: WorkLine = server
-            for (field in repairFields(listOfNotNull(old, mine, server))) {
-                if (field.same(mine, server) || (old != null && field.same(mine, old))) continue
-                if (old != null && field.same(server, old)) line = field.apply(line, mine)
-                else choose(field)
+            for (choice in repairChoices(old, mine, server, work)) {
+                if (choice.same(mine, server) || (old != null && choice.same(mine, old))) continue
+                if (old == null || !choice.same(server, old)) {
+                    choices += choice
+                    continue
+                }
+                val candidate = choice.apply(line, mine)
+                val changesWork = candidate.workTypeId != line.workTypeId
+                val needsValues = work(candidate.workTypeId).requiredRepairFields().any { !it.filled(candidate) }
+                if (changesWork && needsValues) choices += choice else line = candidate
             }
             if (old == null) {
                 if (!RepairLineField.PHOTOS.same(server, mine)) choose(RepairLineField.PHOTOS)
                 line
             } else {
-                val discarded = photoIds(old) intersect removedPhotos[id].orEmpty()
+                val discarded = (photoIds(old) - photoIds(mine)) intersect removedPhotos[id].orEmpty()
                 val knownPhotos = photoIds(old) + photoIds(server)
                 val added = mine.photos.filter { it.id !in knownPhotos }
                 line.copy(photos = server.photos.filterNot { it.id in discarded } + added)
@@ -95,11 +150,11 @@ internal fun applyRepairLineChoices(review: RepairReview, selected: Set<RepairLi
     val phone = review.local.associateBy { it.id }
     val choices = selected.groupBy { it.lineId }
     val merged = review.merged.mapNotNull { office ->
-        val fields = choices[office.id].orEmpty().map { it.field }
+        val rowChoices = choices[office.id].orEmpty()
         val mine = phone[office.id]
-        if (mine == null && RepairLineField.ROW in fields) null
+        if (mine == null && rowChoices.any { it.field == RepairLineField.ROW }) null
         else if (mine == null) office
-        else fields.fold(office) { line, field -> field.apply(line, mine) }
+        else rowChoices.fold(office) { line, choice -> choice.apply(line, mine) }
     }
     val mergedIds = review.merged.mapTo(mutableSetOf()) { it.id }
     return merged + review.local.filter {

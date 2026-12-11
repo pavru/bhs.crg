@@ -117,7 +117,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val removedPhotos = photos.filter { it.state == "removed" }.groupBy { it.lineId }
             .mapValues { (_, rows) -> rows.mapTo(mutableSetOf()) { it.id } }
         val lines = if (edits.isEmpty()) RepairLineReview(remote.lines, emptyList())
-            else reviewRepairLines(base?.repairBase, local, remote.lines, removedPhotos)
+            else reviewRepairLines(base?.repairBase, local, remote.lines, removedPhotos, profile::work)
         RepairReview(id, version, local, remote.lines, remoteHours, remote.report.note, lines.merged,
             remote.report.status == ReportStatus.ACCEPTED, queue, localHours,
             if (localChangedHours && !chooseHours) localHours else remoteHours, chooseHours, lines.choices,
@@ -133,6 +133,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val lines = applyRepairLineChoices(review, selected)
         val hours = if (takeLocalHours) review.localHours else review.hours
         val alreadyAccepted = review.alreadyAccepted(lines, hours)
+        val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile)
+        check(requiredError == null) { requireNotNull(requiredError) }
         val status = if (alreadyAccepted) ReportStatus.ACCEPTED else current.status
         val report = current.copy(hours = hours, note = review.remoteNote, status = status, revision = current.revision + 1)
         dao.update(report)

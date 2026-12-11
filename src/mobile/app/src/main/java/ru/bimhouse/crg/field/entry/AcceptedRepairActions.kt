@@ -61,6 +61,7 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
         val linesAfterReview = applyRepairLineChoices(review, selected)
         val hoursAfterReview = if (takeLocalHours) review.localHours else review.hours
         val alreadyAccepted = review.alreadyAccepted(linesAfterReview, hoursAfterReview)
+        val requiredError = if (alreadyAccepted) null else review.requiredLineError(linesAfterReview, profile)
         AlertDialog(onDismissRequest = { model.acceptedRepair.review = null },
             title = { Text("Сверка исправления") },
             text = { Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
@@ -75,7 +76,7 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
                     "Часы смены. В офисе: ${review.remoteHours ?: "Не указаны"}. На телефоне: ${review.localHours ?: "Не указаны"}.",
                     takeLocalHours, { takeLocalHours = it })
                 if (review.lineChoices.isNotEmpty()) {
-                    if (review.hasLineBase) Text("Офис и телефон изменили одни и те же данные. Отметьте, что взять с телефона.")
+                    if (review.hasLineBase) Text("Отметьте, какие значения взять с телефона. Связанные реквизиты показаны вместе.")
                     else Text("У старой правки нет исходного снимка. Отметьте, что перенести с телефона. Остальное сохранится в офисной версии.")
                     val office = review.remote.associateBy { it.id }
                     val phone = review.local.associateBy { it.id }
@@ -85,14 +86,16 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
                         val localLine = phone[id]
                         Text(profile.lineName(requireNotNull(remote ?: localLine)))
                         changes.forEach { change ->
-                            val old = reviewValue(change.field, remote, profile, site)
-                            val new = reviewValue(change.field, localLine, profile, site)
-                            ReviewChoice("${change.field.label}. В офисе: $old. На телефоне: $new.",
+                            val label = change.fields.joinToString(" + ") { it.label }
+                            val old = change.fields.joinToString(" · ") { reviewValue(it, remote, profile, site) }
+                            val new = change.fields.joinToString(" · ") { reviewValue(it, localLine, profile, site) }
+                            ReviewChoice("$label. В офисе: $old. На телефоне: $new.",
                                 change in selected, { selected = if (it) selected + change else selected - change })
                         }
                     }
                 }
 
+                requiredError?.let { EntryError(it) }
                 val groups = listOf("Офисный состав" to review.remote, "Состав после сверки" to linesAfterReview)
                 groups.forEach { (title, rows) ->
                     Text(title)
@@ -102,7 +105,8 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
             } },
             dismissButton = { TextButton(onClick = { model.acceptedRepair.review = null }) { Text("Отмена") } },
             confirmButton = {
-                Button(onClick = { model.applyRepairConflict(selected, takeLocalHours) }, enabled = !model.saving) {
+                Button(onClick = { model.applyRepairConflict(selected, takeLocalHours) },
+                    enabled = !model.saving && requiredError == null) {
                     Text("Сохранить этот состав")
                 }
             },

@@ -31,6 +31,31 @@ class RepairLineReviewTest {
     }
 
     @Test
+    fun officeWorkKeepsItsRequiredPlaceWhenPhoneClearedAnOptionalPlace() {
+        val original = source.copy(location = "Ось 3")
+        val phone = original.copy(location = null, comment = "Заметка монтажника")
+        val office = original.copy(workTypeId = "requires-place")
+        val work = EntryWork("requires-place", "Работа с местом", "metres", requiresPlace = true)
+        val review = reviewRepairLines(listOf(original), listOf(phone), listOf(office), emptyMap(),
+            work = { work.takeIf { kind -> kind.id == it } })
+        assertEquals(listOf(office.copy(comment = phone.comment)), review.merged)
+        assertEquals(listOf(RepairLineChoice(source.id, RepairLineField.WORK, listOf(RepairLineField.PLACE))), review.choices)
+    }
+
+    @Test
+    fun removesPhotoOnlyWhenTheCurrentPhoneSnapshotOmitsIt() {
+        val stored = WorkPhotoDeclaration("stored", "Отправленный снимок", "stored")
+        val added = WorkPhotoDeclaration("added", "Фото офиса", "stored")
+        val original = source.copy(photos = listOf(stored))
+        val office = original.copy(photos = listOf(stored, added))
+        val removed = mapOf(source.id to setOf(stored.id))
+        val keep = reviewRepairLines(listOf(original), listOf(original), listOf(office), removed)
+        assertEquals(listOf(office), keep.merged)
+        val omit = reviewRepairLines(listOf(original), listOf(source), listOf(office), removed)
+        assertEquals(listOf(office.copy(photos = listOf(added))), omit.merged)
+    }
+
+    @Test
     fun keepsOfficeEditWhenPhoneDeletedTheSameRowUnlessUserChoosesDeletion() {
         val office = source.copy(comment = "Офис изменил строку")
         val review = reviewRepairLines(listOf(source), emptyList(), listOf(office), emptyMap())

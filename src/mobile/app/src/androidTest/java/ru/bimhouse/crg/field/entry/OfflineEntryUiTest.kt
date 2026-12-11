@@ -190,7 +190,7 @@ class OfflineEntryUiTest {
                     val delivery = FieldDeliveryStore(db)
                     val initial = requireNotNull(store.report(id))
                     delivery.save(delivery.state(id.toString()).copy(version = "1"))
-                    val kept = initial.lines.last().copy(materials = emptyList())
+                    val kept = initial.lines.last().copy(materials = listOf(WorkMaterial(UUID(0x2142, 201).toString(), null)))
                     val edited = store.edit(id, initial.report.revision, initial.input().copy(lines = listOf(kept)),
                         LocalAction(UUID.randomUUID(), java.time.Instant.now()))
                     val submitted = store.submit(id, edited.report.revision,
@@ -201,6 +201,11 @@ class OfflineEntryUiTest {
                         put("status", "returned"); put("seq", 2); put("version", "2")
                         put("lines", JsonArray(submitted.lines.map { row -> buildJsonObject {
                             put("id", row.id); put("workTypeId", row.workTypeId); put("volume", row.volume); put("unitId", row.unitId)
+                            put("location", row.location)
+                            put("materials", JsonArray(row.materials.map { material -> buildJsonObject {
+                                put("nomenclatureId", material.nomenclatureId)
+                                put("note", material.note)
+                            } }))
                         } }))
                     }
                     FieldOutbox(delivery, { fresh.toString().encodeToByteArray() }) {
