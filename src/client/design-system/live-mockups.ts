@@ -1,3 +1,4 @@
+import { onecSettingsMockup } from './onec-settings/mockup';
 import { workReportEditingMockup } from './work66/mockup';
 import { fieldNotificationsMockup } from './mob-notifications/mockup';
 import type { LiveMockup } from './mockup-model';
@@ -145,19 +146,7 @@ const workMaterialsMockup: LiveMockup = {
 };
 
 export const liveMockups = [
-  {
-    id: 'onec-system-connection-settings',
-    title: 'Параметры системы · Подключение к 1С',
-    kind: 'design',
-    entry: 'onec-settings.html',
-    pages: [
-      { path: 'a', title: 'А · Форма в разделе' },
-      { path: 'b', title: 'Б · Пошаговая настройка' },
-      { path: 'c', title: 'В · Сверка в боковой панели' },
-    ],
-    aliases: [],
-    reference: 'openspec/changes/onec-system-connection-settings/design.md · D1–D4',
-  },
+  onecSettingsMockup,
   systemManagedInstancesMockup,
   systemManagedDefinitionsMockup,
   {
