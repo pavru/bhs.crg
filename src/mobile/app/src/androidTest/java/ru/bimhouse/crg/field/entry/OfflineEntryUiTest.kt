@@ -178,7 +178,7 @@ class OfflineEntryUiTest {
     }
 
     @Test
-    fun submittedCardOpensConflictReviewAndSavesTheReviewedVersion() {
+    fun submittedCardReviewsQueuedEditAndKeepsTheOfflineSubmission() {
         val owner = EntryBootstrap.owner
         val id = UUID(0x2142, 3)
         context.deleteDatabase(owner.databaseName())
@@ -189,16 +189,16 @@ class OfflineEntryUiTest {
                     val store = OfflineReportStore(db)
                     val delivery = FieldDeliveryStore(db)
                     val initial = requireNotNull(store.report(id))
-                    db.dao().update(initial.report.copy(status = ReportStatus.SUBMITTED))
                     delivery.save(delivery.state(id.toString()).copy(version = "1"))
-                    val submitted = requireNotNull(store.report(id))
-                    val kept = submitted.lines.last().copy(materials = emptyList())
-                    store.edit(id, submitted.report.revision, submitted.input().copy(lines = listOf(kept)),
+                    val kept = initial.lines.last().copy(materials = emptyList())
+                    val edited = store.edit(id, initial.report.revision, initial.input().copy(lines = listOf(kept)),
                         LocalAction(UUID.randomUUID(), java.time.Instant.now()))
+                    val submitted = store.submit(id, edited.report.revision,
+                        LocalAction(UUID(0x2142, 200), java.time.Instant.now()))
                     val fresh = buildJsonObject {
                         put("id", id.toString()); put("constructionId", submitted.report.constructionId)
                         put("date", submitted.report.date); put("shift", submitted.report.shift.name.lowercase())
-                        put("status", "submitted"); put("seq", 2); put("version", "2")
+                        put("status", "returned"); put("seq", 2); put("version", "2")
                         put("lines", JsonArray(submitted.lines.map { row -> buildJsonObject {
                             put("id", row.id); put("workTypeId", row.workTypeId); put("volume", row.volume); put("unitId", row.unitId)
                         } }))
@@ -212,6 +212,7 @@ class OfflineEntryUiTest {
                 tapTag("report-row-$id")
                 tap("Перечитать и сравнить")
                 awaitText("Сверка исправления")
+                awaitText("Подача отчёта сохранена в очереди.")
                 compose.onNodeWithText("Сохранить этот состав").performClick()
                 compose.waitUntil(10_000) {
                     compose.onAllNodes(hasText("Сверка исправления")).fetchSemanticsNodes().isEmpty()
@@ -222,7 +223,10 @@ class OfflineEntryUiTest {
                     val state = FieldDeliveryStore(db).state(id.toString())
                     assertEquals("2", state.version)
                     assertEquals(null, state.refusal)
-                    assertEquals(1, db.dao().pending().single { it.reportId == id.toString() }.snapshot().lines.size)
+                    val queue = db.dao().pending().filter { it.reportId == id.toString() }
+                    assertEquals(listOf(ReportAction.EDIT, ReportAction.SUBMIT), queue.map { it.action })
+                    assertEquals(1, queue.first().snapshot().lines.size)
+                    assertEquals(UUID(0x2142, 200).toString(), queue.last().actionId)
                 }
             }
         } finally {

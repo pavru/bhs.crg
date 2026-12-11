@@ -114,11 +114,15 @@ internal data class ReportLineRecord(
 )
 
 @Serializable
+data class ReportEditBaseHeader(val hours: String?)
+
+@Serializable
 data class LocalReport(
     val report: ReportRecord,
     val lines: List<WorkLine>,
-    // Только в снимке pending-операции. Не меняет таблицы и читается из прежних снимков как null.
+    // Только в снимке операции. Старые снимки не содержат исходного состава и часов.
     val repairBase: List<WorkLine>? = null,
+    val repairBaseHeader: ReportEditBaseHeader? = null,
 )
 
 internal fun LocalReport.input(): ReportInput {

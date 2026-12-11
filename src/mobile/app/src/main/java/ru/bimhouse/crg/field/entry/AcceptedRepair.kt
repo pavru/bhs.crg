@@ -30,7 +30,28 @@ internal data class RepairReview(
     val merged: List<WorkLine>,
     val contested: List<String>,
     val remoteAccepted: Boolean = false,
-)
+    val queue: List<PendingReportAction>,
+    val localHours: String?,
+    val hours: String?,
+    val chooseHours: Boolean,
+    val legacyChoices: List<LegacyRepairChange> = emptyList(),
+) {
+    val submitPending: Boolean get() = queue.lastOrNull()?.action == ReportAction.SUBMIT
+
+    fun alreadyAccepted(lines: List<WorkLine>, reviewedHours: String?): Boolean =
+        submitPending && remoteAccepted && lines == remote && sameReportHours(reviewedHours, remoteHours)
+}
+
+internal fun sameReportHours(a: String?, b: String?): Boolean {
+    val first = a.decimalOrNull() ?: return a == b
+    val second = b.decimalOrNull() ?: return a == b
+    return first.compareTo(second) == 0
+}
+
+internal fun List<PendingReportAction>.canReviewReportConflict(): Boolean =
+    isNotEmpty() && last().snapshot().report.let {
+        it.constructionId != null && it.status in setOf(ReportStatus.ACCEPTED, ReportStatus.SUBMITTED)
+    } && dropLast(1).all { it.action == ReportAction.EDIT } && last().action != ReportAction.CREATE
 
 internal fun mergeAcceptedRepair(base: List<WorkLine>, local: List<WorkLine>, remote: List<WorkLine>):
     Pair<List<WorkLine>, List<String>> {

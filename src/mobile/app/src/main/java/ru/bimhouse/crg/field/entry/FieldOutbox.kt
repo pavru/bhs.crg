@@ -25,9 +25,11 @@ internal class FieldOutbox(
                 val current = store.state(id)
                 val snapshot = outstanding.first().snapshot()
                 val repair = snapshot.report.status == ReportStatus.ACCEPTED && snapshot.repairBase != null
-                val submittedEdit = outstanding.first().action == ReportAction.EDIT &&
-                    snapshot.report.status == ReportStatus.SUBMITTED && snapshot.report.constructionId != null && current.bindingJson == null
-                if (current.refusal in explicitChoices) break
+                val canReview = current.bindingJson == null && outstanding.canReviewReportConflict()
+                if (current.refusal in explicitChoices) {
+                    if (canReview && current.refusal == "version-conflict") refreshReviewSource(current)
+                    break
+                }
                 val prepared = current.request()
                 if (repair && current.refusal == "period-closed" && !canRetryPausedRepair(current.remoteId, prepared)) break
                 var inFlight = current
@@ -86,15 +88,24 @@ internal class FieldOutbox(
                     val reason = if (inFlight.request()?.assignmentWrite == true && error.status == 404 &&
                         error.reason != "report-not-found") "assignment-entry-unavailable" else error.reason ?: "http-${error.status}"
                     store.save(inFlight.copy(refusal = reason, refusalJson = details?.toString()))
-                    if ((repair || submittedEdit) && reason == "version-conflict") {
-                        val latest = fieldSyncJson.decodeFromString<JsonObject>(
-                            get("$FIELD_REPORTS/${inFlight.remoteId}").decodeToString())
-                        store.refreshRepairSource(latest)
-                    }
+                    if (canReview && reason == "version-conflict") refreshReviewSource(inFlight)
                     break
                 }
             }
         }
+    }
+
+    private suspend fun refreshReviewSource(state: FieldDeliveryState) {
+        val expected = state.request()?.version ?: state.version
+        val cached = store.cache(state.remoteId)
+        if (cached?.fieldText("version")?.let { it != expected } == true && cached.fieldText("periodClosed") != "true") return
+        val latest = try {
+            fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/${state.remoteId}").decodeToString())
+        } catch (error: FieldHttpFailure) {
+            if (error.status == 403 || error.status == 404) return
+            throw error
+        }
+        store.refreshRepairSource(latest)
     }
 
     private suspend fun canRetryPausedRepair(remoteId: String, prepared: FieldOutboxRequest?): Boolean {
@@ -166,7 +177,7 @@ internal class FieldOutbox(
             else -> "$collection/$targetId"
         }
         val body = buildJsonObject {
-            val changeId = if (state.confirmedManagerId != null && !sameReportEdit) UUID.randomUUID().toString()
+            val changeId = if (state.confirmedManagerId != null && !sameReportEdit && !submit) UUID.randomUUID().toString()
                 else correctiveChangeId ?: first.actionId
             put("changeId", changeId)
             put("deviceTime", if (create) first.deviceTime else last.deviceTime)
