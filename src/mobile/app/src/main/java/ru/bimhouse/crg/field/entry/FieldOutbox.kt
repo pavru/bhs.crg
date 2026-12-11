@@ -24,7 +24,8 @@ internal class FieldOutbox(
             while (outstanding.isNotEmpty()) {
                 val current = store.state(id)
                 val repair = outstanding.last().snapshot().repairBase != null
-                if (current.refusal in explicitChoices || repair && current.refusal == "period-closed") break
+                if (current.refusal in explicitChoices) break
+                if (repair && current.refusal == "period-closed" && !repairPeriodIsOpen(current.remoteId)) break
                 var inFlight = current
                 try {
                     val prepared = current.request()
@@ -89,6 +90,18 @@ internal class FieldOutbox(
         }
     }
 
+    private suspend fun repairPeriodIsOpen(remoteId: String): Boolean {
+        // Отмена закрытия не меняет Seq отчёта. Ответ ленты и старый кэш не подтверждают открытие.
+        val latest = try {
+            fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$remoteId").decodeToString())
+        } catch (error: FieldHttpFailure) {
+            if (error.status == 403 || error.status == 404) return false
+            throw error
+        }
+        val cached = store.refreshRepairSource(latest)
+        return latest.fieldText("periodClosed") == "false" && cached?.fieldText("periodClosed") == "false"
+    }
+
     private suspend fun prepare(
         state: FieldDeliveryState,
         actions: List<PendingReportAction>,
@@ -111,7 +124,9 @@ internal class FieldOutbox(
         val targetId = state.confirmedManagerId ?: state.remoteId
         val submit = first.action == ReportAction.SUBMIT
         val boundSourceEdit = !submit && binding != null && local.report.constructionId == null
-        val needsManagerSnapshot = state.confirmedManagerId != null && !submit && !boundSourceEdit
+        // Подтверждение для скачанного отчёта разрешает запись, но не превращает полный состав в досылку.
+        val sameReportRepair = local.repairBase != null && state.confirmedManagerId == state.remoteId
+        val needsManagerSnapshot = state.confirmedManagerId != null && !submit && !boundSourceEdit && !sameReportRepair
         val remote = if (needsManagerSnapshot) {
             fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$targetId").decodeToString())
         } else store.cache(targetId)
@@ -136,7 +151,8 @@ internal class FieldOutbox(
             else -> "$collection/$targetId"
         }
         val body = buildJsonObject {
-            val changeId = if (state.confirmedManagerId != null) UUID.randomUUID().toString() else correctiveChangeId ?: first.actionId
+            val changeId = if (state.confirmedManagerId != null && !sameReportRepair) UUID.randomUUID().toString()
+                else correctiveChangeId ?: first.actionId
             put("changeId", changeId)
             put("deviceTime", if (create) first.deviceTime else last.deviceTime)
             if (state.confirmedManagerId != null) put("confirmManagerEdit", true)
@@ -149,8 +165,7 @@ internal class FieldOutbox(
                 put("shift", local.report.shift.name.lowercase())
                 put("hours", local.report.hours.decimalOrNull())
                 put("note", local.report.note)
-                val keepRemote = !boundSourceEdit && state.confirmedManagerId != null
-                val preserved = if (keepRemote) remote.lines().filter { old ->
+                val preserved = if (needsManagerSnapshot) remote.lines().filter { old ->
                     lines.none { it.fieldText("id") == old.fieldText("id") }
                 } else emptyList()
                 put("lines", JsonArray(preserved + lines))

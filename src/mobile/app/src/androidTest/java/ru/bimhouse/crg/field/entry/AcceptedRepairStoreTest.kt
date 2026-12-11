@@ -98,6 +98,53 @@ class AcceptedRepairStoreTest {
     }
 
     @Test
+    fun confirmingManagerRepairKeepsDeletionAndDoesNotBypassAConcurrentVersion() = runBlocking {
+        seed()
+        val originalAction = action()
+        open { store, db ->
+            val start = requireNotNull(store.report(reportId))
+            store.repairAccepted(start.copy(lines = start.lines.filterNot { it.id == removed }), originalAction)
+            val delivery = FieldDeliveryStore(db)
+            val id = reportId.toString()
+            FieldOutbox(delivery, { error("Unexpected read") }) { request ->
+                assertNull(request.body.fieldText("confirmManagerEdit"))
+                throw FieldHttpFailure(409, "manager-report-conflict")
+            }.deliver()
+            delivery.confirmManagerEdit(id, id)
+
+            val fresh = reply(2, "submitted", listOf(removed, kept, addedByOffice), hours = 10, note = "Поправка офиса")
+            var attempts = 0
+            FieldOutbox(delivery, {
+                assertEquals(1, attempts)
+                assertEquals("$FIELD_REPORTS/$id", it)
+                fresh.toString().encodeToByteArray()
+            }) { request ->
+                attempts++
+                assertEquals("1", request.version)
+                assertEquals(originalAction.id.toString(), request.body.fieldText("changeId"))
+                assertEquals("true", request.body.fieldText("confirmManagerEdit"))
+                assertEquals(listOf(kept), request.body["lines"]!!.jsonArray.map { it.jsonObject.fieldText("id") })
+                throw FieldHttpFailure(409, "version-conflict")
+            }.deliver()
+            assertEquals(1, attempts)
+            assertEquals("version-conflict", delivery.state(id).refusal)
+
+            store.confirmRepairReview(requireNotNull(store.repairReview(id, profile)), profile, action())
+            FieldOutbox(delivery, { error("Do not adopt a newer version implicitly") }) { request ->
+                assertEquals("2", request.version)
+                assertEquals("true", request.body.fieldText("confirmManagerEdit"))
+                assertEquals("10", request.body.fieldText("hours"))
+                assertEquals("Поправка офиса", request.body.fieldText("note"))
+                assertEquals(listOf(kept, addedByOffice), request.body["lines"]!!.jsonArray.map { it.jsonObject.fieldText("id") })
+                reply(3, "submitted", listOf(kept, addedByOffice), hours = 10).toString().encodeToByteArray()
+            }.deliver()
+            store.reconcileReports(profile)
+            assertEquals(listOf(kept, addedByOffice), store.report(reportId)?.lines?.map { it.id })
+            assertTrue(store.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
     fun rejectsUnmappedWorkAndMaterialBeforePersistingRepair() = runBlocking {
         seed()
         open { store, db ->
@@ -161,17 +208,45 @@ class AcceptedRepairStoreTest {
     }
 
     @Test
-    fun periodClosedRefusalKeepsInputAndDoesNotRetry() = runBlocking {
+    fun queuedRepairWaitsForConfirmedReopeningAndSendsUnchangedRequest() = runBlocking {
         seed()
+        var prepared: FieldOutboxRequest? = null
         open { store, db ->
             val initial = requireNotNull(store.report(reportId))
             store.repairAccepted(initial.copy(lines = initial.lines.filterNot { it.id == removed }), action())
+            FieldOutbox(FieldDeliveryStore(db), { error("Unexpected read") }) { request ->
+                prepared = request
+                throw FieldHttpFailure(409, "period-closed")
+            }.deliver()
+        }
+
+        open { store, db ->
             val delivery = FieldDeliveryStore(db)
-            FieldOutbox(delivery, { error("Unexpected read") }) { throw FieldHttpFailure(409, "period-closed") }.deliver()
-            FieldOutbox(delivery, { error("Unexpected read") }) { error("Closed repair was retried") }.deliver()
-            assertEquals("period-closed", delivery.state(reportId.toString()).refusal)
-            assertEquals(listOf(kept), store.pendingActions().single().snapshot().lines.map { it.id })
-            assertEquals(ReportStatus.ACCEPTED, store.report(reportId)?.report?.status)
+            var reads = 0
+            for (closed in listOf(true, null)) {
+                FieldOutbox(delivery, {
+                    reads++
+                    assertEquals("$FIELD_REPORTS/$reportId", it)
+                    reply(1, "accepted", listOf(removed, kept), periodClosed = closed).toString().encodeToByteArray()
+                }) { error("Do not send without proof of reopening") }.deliver()
+                assertEquals("period-closed", delivery.state(reportId.toString()).refusal)
+                assertEquals(prepared, delivery.state(reportId.toString()).request())
+                assertEquals(listOf(kept), store.pendingActions().single().snapshot().lines.map { it.id })
+                assertEquals(ReportStatus.ACCEPTED, store.report(reportId)?.report?.status)
+            }
+            assertEquals(2, reads)
+
+            FieldOutbox(delivery, {
+                assertEquals("$FIELD_REPORTS/$reportId", it)
+                reply(1, "accepted", listOf(removed, kept), periodClosed = false).toString().encodeToByteArray()
+            }) { request ->
+                assertEquals(prepared, request)
+                reply(2, "submitted", listOf(kept), periodClosed = false).toString().encodeToByteArray()
+            }.deliver()
+            store.reconcileReports(profile)
+            assertTrue(store.pendingActions().isEmpty())
+            assertEquals(ReportStatus.SUBMITTED, store.report(reportId)?.report?.status)
+            assertFalse(reportId.toString() in store.knownClosedReports())
         }
     }
 
@@ -181,10 +256,12 @@ class AcceptedRepairStoreTest {
         db.photoDao().add(QueuedPhoto(photo, reportId.toString(), removed))
     }
 
-    private fun reply(version: Int, status: String, ids: List<String>, hours: Int = 8, note: String? = null) = buildJsonObject {
+    private fun reply(version: Int, status: String, ids: List<String>, hours: Int = 8, note: String? = null,
+        periodClosed: Boolean? = null) = buildJsonObject {
         put("id", reportId.toString()); put("constructionId", site.toString())
         put("date", "2026-12-09"); put("shift", "day"); put("hours", hours); put("note", note)
         put("status", status); put("seq", version); put("version", version.toString())
+        if (periodClosed != null) put("periodClosed", periodClosed)
         put("lines", JsonArray(ids.map { id -> buildJsonObject {
             put("id", id); put("workTypeId", kind); put("unitId", unit); put("volume", 10)
             if (id == removed) put("photos", JsonArray(listOf(buildJsonObject { put("id", photo); put("state", "pending") })))
