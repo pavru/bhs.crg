@@ -161,6 +161,9 @@ class OfflineEntryUiTest {
             openReport {
                 tapTag("start-accepted-repair")
                 see("После доставки изменения вернут этот отчёт в приёмку. Стройка, дата и смена не меняются.")
+                tap("Добавить работу")
+                compose.onNodeWithText("Своя работа").assertDoesNotExist()
+                tap("К отчёту")
                 tap("Выйти из правки")
                 tapTag("start-accepted-repair")
                 tapTag("remove-line-${UUID(0x2142, 4)}")

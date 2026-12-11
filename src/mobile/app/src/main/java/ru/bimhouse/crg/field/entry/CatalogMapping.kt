@@ -95,6 +95,37 @@ internal fun CatalogMapping(local: LocalReport, model: EntryModel, profile: Fiel
     )
 }
 
+/** Выбор номенклатуры для строки принятого отчёта, которую нужно отправить сразу из очереди. */
+@Composable
+internal fun RepairMaterialOptions(line: WorkLine, materials: List<WorkMaterial>, profile: FieldSession,
+    onChange: (WorkLine) -> Unit, onRefresh: () -> Unit) {
+    var selecting by rememberSaveable(line.id) { mutableStateOf<Int?>(null) }
+    materials.forEachIndexed { index, material ->
+        val display = profile.materials.find { it.id == material.nomenclatureId }?.name
+        OutlinedButton(onClick = { selecting = index }) { Text(display ?: "Выбрать номенклатуру") }
+        OutlinedTextField(material.note.orEmpty(), onValueChange = { note ->
+            onChange(line.copy(materials = materials.mapIndexed { i, row -> if (i == index) row.copy(note = note) else row }))
+        }, label = { Text("Примечание к материалу") }, modifier = Modifier.fillMaxWidth())
+        if (materials.size > 1 || material.nomenclatureId == null) {
+            TextButton(onClick = { onChange(line.copy(materials = materials.filterIndexed { i, _ -> i != index })) }) {
+                Text("Убрать материал")
+            }
+        }
+    }
+    selecting?.let { index ->
+        MappingPicker("Номенклатура", profile.materials.map { MappingOption(it.id, it.name, null) },
+            onDismiss = { selecting = null }, onRefresh = onRefresh) { selected ->
+            val rows = if (index == materials.size) materials + WorkMaterial(selected.id, null) else
+                materials.mapIndexed { i, row -> if (i == index) row.copy(nomenclatureId = selected.id) else row }
+            onChange(line.copy(materials = rows))
+            selecting = null
+        }
+    }
+    if (materials.any { it.nomenclatureId != null }) TextButton(onClick = { selecting = materials.size }) {
+        Text("Добавить материал")
+    }
+}
+
 private data class MappingOption(val id: String, val name: String, val variantId: String?)
 
 @Composable

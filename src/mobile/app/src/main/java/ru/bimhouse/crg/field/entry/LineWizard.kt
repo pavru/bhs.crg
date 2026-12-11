@@ -45,6 +45,7 @@ private val phases = listOf("Работа", "Параметры", "Бригад�
 internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryModel, editor: LineEditor) {
     val site = profile.siteForReport(local.report)
     val kind = profile.work(editor.line.workTypeId)
+    val catalogOnly = model.acceptedRepair.draft?.report?.id == local.report.id && local.report.constructionId != null
     TextButton(onClick = model::backFromLine, enabled = !model.saving) {
         Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
         Text(
@@ -70,10 +71,11 @@ internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryM
     }
     model.message?.let { EntryError(it) }
     when (editor.step) {
-        WorkStep.PICK -> WorkPicker(model, profile, site, editor)
+        WorkStep.PICK -> WorkPicker(model, profile, site, editor, catalogOnly)
         WorkStep.DETAILS -> {
             if (editor.existing) TextButton(onClick = model::swapLineWork) { Text("Заменить вид работы") }
-            LineDetails(editor.line, profile, site, kind, editor.errors, editor.levelChosen, model::selectLineLevel, model::changeLine)
+            LineDetails(editor.line, profile, site, kind, editor.errors, editor.levelChosen,
+                model::selectLineLevel, model::changeLine, catalogOnly, model::requestExchange)
             Button(onClick = model::nextLine, modifier = Modifier.fillMaxWidth().testTag("line-next")) { Text("Далее") }
         }
         WorkStep.EXTRAS -> {
@@ -87,7 +89,7 @@ internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryM
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WorkPicker(model: EntryModel, profile: FieldSession, site: EntrySite?, editor: LineEditor) {
+private fun WorkPicker(model: EntryModel, profile: FieldSession, site: EntrySite?, editor: LineEditor, catalogOnly: Boolean) {
     OutlinedTextField(
         value = editor.query, onValueChange = model::search, label = { Text("Поиск работы") },
         modifier = Modifier.fillMaxWidth().testTag("work-search"), singleLine = true,
@@ -108,20 +110,22 @@ private fun WorkPicker(model: EntryModel, profile: FieldSession, site: EntrySite
         else -> profile.works
     }
     val matches = pool.filter { it.name.contains(editor.query.trim(), ignoreCase = true) }
-    if (matches.isEmpty()) Text("Работы не найдены. Измените запрос или укажите свою работу.")
+    if (matches.isEmpty()) Text(if (catalogOnly) "Работы не найдены. Измените запрос или обновите справочник."
+        else "Работы не найдены. Измените запрос или укажите свою работу.")
     matches.forEach { work ->
         TextButton(onClick = { model.chooseWork(work) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(work.name, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
             profile.unit(work.unitId)?.let { Text(it) }
         }
     }
-    OutlinedButton(onClick = { model.chooseWork(null) }) { Text("Своя работа") }
+    if (!catalogOnly) OutlinedButton(onClick = { model.chooseWork(null) }) { Text("Своя работа") }
 }
 
 @Composable
 private fun LineDetails(
     line: WorkLine, profile: FieldSession, site: EntrySite?, work: EntryWork?,
     errors: List<String>, levelChosen: Boolean, onLevel: (String) -> Unit, onChange: (WorkLine) -> Unit,
+    catalogOnly: Boolean, onRefresh: () -> Unit,
 ) {
     if (line.workTypeId == null) OutlinedTextField(
         line.customName.orEmpty(), { onChange(line.copy(customName = it)) }, label = { Text("Название работы") },
@@ -156,7 +160,8 @@ private fun LineDetails(
     }
     if (work?.requiresMaterial == true || line.materials.isNotEmpty()) {
         val materials = line.materials.ifEmpty { listOf(WorkMaterial(null, null)) }
-        materials.forEachIndexed { index, material ->
+        if (catalogOnly) RepairMaterialOptions(line, materials, profile, onChange, onRefresh)
+        else materials.forEachIndexed { index, material ->
             OutlinedTextField(
                 material.note.orEmpty(), { text ->
                     onChange(line.copy(materials = materials.mapIndexed { n, item ->
@@ -166,7 +171,7 @@ private fun LineDetails(
                 isError = "Материалы" in errors && index == 0, modifier = Modifier.fillMaxWidth().testTag("line-material-$index"),
             )
         }
-        if (materials.any { it.nomenclatureId != null || !it.note.isNullOrBlank() }) {
+        if (!catalogOnly && materials.any { it.nomenclatureId != null || !it.note.isNullOrBlank() }) {
             TextButton(onClick = { onChange(line.copy(materials = materials + WorkMaterial(null, null))) }) {
                 Text("Добавить материал")
             }

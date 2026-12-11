@@ -37,6 +37,33 @@ it('исправляет свой принятый отчёт на месте, �
     expect.objectContaining({ headers: { 'If-Match': '1' } }));
 });
 
+it('после смены единицы не отправляет пустой объём и допускает намеренный ноль', async () => {
+  backend.current = accepted;
+  vi.mocked(apiClient.put).mockResolvedValueOnce({ data: {
+    ...accepted, status: 'submitted', version: '2',
+    lines: [{ ...accepted.lines[0], workTypeId: 'w2', unitId: 'u2', volume: 0 }, accepted.lines[1]],
+  } });
+  mount('r1');
+  fireEvent.click(await screen.findByRole('button', { name: 'Исправить отчёт' }));
+  fireEvent.click(button('Изменить строку 1'));
+  fireEvent.click(button('Вид работы, строка 1'));
+  fireEvent.click(await screen.findByRole('option', { name: 'Монтаж коробки' }));
+
+  const volume = screen.getByRole<HTMLInputElement>('textbox', { name: 'Объём, строка 1' });
+  expect(volume.value).toBe('');
+  expect(screen.getByText('Строка 1: укажите объём в новой единице.')).toBeTruthy();
+  expect((button('Сохранить исправление') as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(button('Сохранить исправление'));
+  expect(apiClient.put).not.toHaveBeenCalled();
+
+  fireEvent.change(volume, { target: { value: '0' } });
+  fireEvent.click(button('Сохранить исправление'));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledExactlyOnceWith('/work/reports/r1',
+    expect.objectContaining({ lines: [expect.objectContaining({ id: 'l1', unitId: 'u2', volume: 0 }),
+      expect.objectContaining({ id: 'l2' })] }),
+    expect.objectContaining({ headers: { 'If-Match': '1' } })));
+});
+
 it('при 409 оставляет ввод, отключает сохранение и даёт отменить правку', async () => {
   backend.current = accepted;
   vi.mocked(apiClient.put).mockRejectedValueOnce(refusal(409, { error: 'Отчёт тем временем изменили.' }));

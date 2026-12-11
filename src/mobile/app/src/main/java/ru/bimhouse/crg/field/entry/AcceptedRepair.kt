@@ -25,6 +25,8 @@ internal data class RepairReview(
     val version: String,
     val local: List<WorkLine>,
     val remote: List<WorkLine>,
+    val remoteHours: String?,
+    val remoteNote: String?,
     val merged: List<WorkLine>,
     val contested: List<String>,
 )

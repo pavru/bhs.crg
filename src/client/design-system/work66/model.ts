@@ -1,3 +1,5 @@
+import { newLocalId } from '@/shared/utils/localId';
+
 export const variants = {
   a: { name: 'Реестр и редактор', idea: 'Выберите строку в списке. В вебе её реквизиты рядом, в Field — на отдельном экране.' },
   b: { name: 'Правка в карточке', idea: 'Раскройте нужную работу на месте. Соседние строки остаются в отчёте.' },
@@ -15,6 +17,7 @@ export const scenarios = {
   plain: 'Подан · стройка без разделов',
 } as const;
 export type Scenario = keyof typeof scenarios;
+export const reportKey = (variant: Variant, scenario: Scenario) => `work66/${variant}/${scenario}`;
 export const overall = 'site';
 export const levels: Record<string, string> = { site: 'По стройке в целом', one: 'Корпус 1', two: 'Корпус 2' };
 export const types = {
@@ -32,7 +35,7 @@ export type Delivery = 'queued' | 'conflict' | 'refused';
 export type Operation = { state: Delivery; rows: Line[]; base: Line[]; time: string; retry?: boolean };
 export type Snapshot = { report: Report; job?: Operation };
 
-export function blank(level: string, id: string = crypto.randomUUID()): Line {
+export function blank(level: string, id: string = newLocalId()): Line {
   return { id, kind: 'check', level, option: '', amount: '', note: '', photos: 0 };
 }
 export function fromTask(scenario: Scenario, level: string): Line {

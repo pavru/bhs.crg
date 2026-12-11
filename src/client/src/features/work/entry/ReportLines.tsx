@@ -104,7 +104,7 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
         onPickType?.(type);
         if (type.id !== line.workTypeId) update(line, {
           workTypeId: type.id, variantId: null, unitId: type.unitId ?? '',
-          ...(inlineCards && line.unitId !== type.unitId ? { volume: '' } : {}),
+          ...(inlineCards && line.unitId !== type.unitId ? { volume: '', requiresVolume: true } : {}),
         });
       }} /> },
     { key: 'volume', label: 'Объём', width: 'w-28', cell: (line, index) => <NumberInput
@@ -116,7 +116,11 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
       const unitName = unit ? `${unit.name}${unit.archived ? ' · в архиве' : ''}` : type?.unitId === line.unitId ? type.unitName : null;
       return <WorkCatalogPicker scope={scope} kind="units" label={`Единица, строка ${index + 1}`} title="Выберите единицу"
         display={unitName || (line.unitId ? 'Недоступна' : 'Выбрать')} name={item => item.name} currentId={line.unitId} disabled={disabled || !siteReady} field
-        onPick={item => { setPickedUnits(old => ({ ...old, [item.id]: item })); update(line, { unitId: item.id }); }} />;
+        onPick={item => {
+          setPickedUnits(old => ({ ...old, [item.id]: item }));
+          update(line, { unitId: item.id,
+            ...(inlineCards && line.unitId !== item.id ? { volume: '', requiresVolume: true } : {}) });
+        }} />;
     } },
     { key: 'details', label: 'Подробности', width: 'w-48', cell: (line, index) => {
       const missing = missingForId(line, typeOf(line.workTypeId));

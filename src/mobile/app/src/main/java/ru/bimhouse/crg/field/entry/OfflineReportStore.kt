@@ -87,9 +87,12 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         if (fresh.fieldText("periodClosed") == "true") return@withTransaction null
         val version = fresh.fieldText("version")?.takeUnless { it == (state.request()?.version ?: state.version) }
             ?: return@withTransaction null
-        val remote = fresh.toLocalReport(profile, pending, emptyMap())?.lines ?: return@withTransaction null
-        val (merged, contested) = mergeAcceptedRepair(original, pending.lines, remote)
-        RepairReview(id, version, pending.lines, remote, merged, contested)
+        val remote = fresh.toLocalReport(profile, pending, emptyMap()) ?: return@withTransaction null
+        val key = pending.report
+        check(remote.report.constructionId == key.constructionId && remote.report.date == key.date &&
+            remote.report.shift == key.shift) { "В офисе изменили стройку, дату или смену. Ваши правки сохранены на телефоне." }
+        val (merged, contested) = mergeAcceptedRepair(original, pending.lines, remote.lines)
+        RepairReview(id, version, pending.lines, remote.lines, remote.report.hours, remote.report.note, merged, contested)
     }
 
     internal suspend fun confirmRepairReview(review: RepairReview, profile: FieldSession, action: LocalAction) = db.withTransaction {
@@ -100,12 +103,33 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         dao.acknowledge(review.reportId, latest.sequence)
         db.deliveryDao().save(state.copy(version = review.version, inFlightJson = null, refusal = null, refusalJson = null))
         change(UUID.fromString(review.reportId), action, ReportAction.EDIT) {
-            val report = current.copy(revision = current.revision + 1)
+            // Field правит только строки. Шапка должна соответствовать версии, которую подтвердили при сверке.
+            val report = current.copy(hours = review.remoteHours, note = review.remoteNote, revision = current.revision + 1)
             dao.update(report)
             replaceLines(report.id, review.merged)
             LocalReport(report, review.merged, repairBase = review.remote)
         }
     }
+
+    /** Сопоставление меняет только ещё не подготовленное к отправке исправление, не его changeId или исходный состав. */
+    internal suspend fun mapQueuedRepairCatalogLine(reportId: String, lineId: String, map: (WorkLine) -> WorkLine): Boolean =
+        db.withTransaction {
+            val action = dao.pendingAfter(reportId, 0).singleOrNull() ?: return@withTransaction false
+            val snapshot = action.snapshot()
+            if (snapshot.repairBase == null) return@withTransaction false
+            val state = db.deliveryDao().state(reportId)
+            check(state?.refusal == "catalog-mapping-required" && state.inFlightJson == null) {
+                "Сопоставление доступно только до подготовки запроса."
+            }
+            check(snapshot.lines.any { it.id == lineId }) { "Строка не найдена в исправлении." }
+            val lines = snapshot.lines.map { if (it.id == lineId) map(it) else it }
+            val current = requireNotNull(dao.report(reportId)) { "Отчёт не найден." }
+            val updated = current.copy(revision = current.revision + 1)
+            dao.update(updated)
+            replaceLines(reportId, lines)
+            dao.updateAction(action.copy(snapshotJson = Json.encodeToString(snapshot.copy(report = updated, lines = lines))))
+            true
+        }
 
     internal suspend fun confirmManagerEdit(reportId: String, managerId: String) =
         FieldDeliveryStore(db).confirmManagerEdit(reportId, managerId)
@@ -265,6 +289,9 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
             val delivery = db.deliveryDao().state(key)
             check(delivery?.refusal != "period-closed" && remoteReport(delivery?.remoteId ?: key)?.fieldText("periodClosed") != "true") { "Период закрыт." }
             val repairBase = if (acceptedRepair) {
+                check(input.placement.constructionId == null || input.lines.none(WorkLine::needsCatalogMapping)) {
+                    "Перед сохранением выберите вид работы и материалы из справочников."
+                }
                 check(dao.pendingAfter(key, 0).isEmpty() && delivery?.version != null) {
                     "Проверьте очередь или синхронизируйте отчёт."
                 }

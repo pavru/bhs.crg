@@ -248,6 +248,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     private suspend fun OfflineReportStore.mapCatalogLine(localId: String, lineId: String, map: (WorkLine) -> WorkLine) {
         val local = requireNotNull(report(UUID.fromString(localId)))
         check(local.report.constructionId != null) { "Сопоставление доступно для известной стройки." }
+        if (mapQueuedRepairCatalogLine(localId, lineId, map)) return
         rewrite(localId) { input -> input.copy(lines = input.lines.map { if (it.id == lineId) map(it) else it }) }
     }
 

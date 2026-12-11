@@ -6,12 +6,11 @@ import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
 import { StatusText } from '@/shared/ui/StatusText';
 import { LineEditor, LineSummary } from './Line';
 import {
-  apply, blank, concurrent, differences, fromTask, losesLink, overall, same, seed, types,
+  apply, blank, concurrent, differences, fromTask, losesLink, overall, reportKey, same, seed, types,
   type Line, type Scenario, type Snapshot, type Variant,
 } from './model';
 
 export type Network = 'online' | 'offline' | 'conflict' | 'closed';
-export const reportKey = (variant: Variant, scenario: Scenario) => `work66/${variant}/${scenario}`;
 function restore(key: string, field: boolean, scenario: Scenario) {
   try {
     const raw = field && localStorage.getItem(key);

@@ -74,7 +74,8 @@ class AcceptedRepairStoreTest {
         open { store, db ->
             val start = requireNotNull(store.report(reportId))
             store.repairAccepted(start.copy(lines = start.lines.filterNot { it.id == removed }), action())
-            val fresh = reply(2, "accepted", listOf(removed, kept, addedByOffice)).toString().encodeToByteArray()
+            val fresh = reply(2, "submitted", listOf(removed, kept, addedByOffice), hours = 9,
+                note = "Офис уточнил часы").toString().encodeToByteArray()
             val outbox = FieldOutbox(FieldDeliveryStore(db), { fresh }) { throw FieldHttpFailure(409, "version-conflict") }
             outbox.deliver()
             val comparison = requireNotNull(store.repairReview(reportId.toString(), profile))
@@ -85,11 +86,77 @@ class AcceptedRepairStoreTest {
             FieldOutbox(FieldDeliveryStore(db), { error("Unexpected read") }) {
                 assertEquals("2", it.version)
                 assertEquals(retry.id.toString(), it.body.fieldText("changeId"))
+                assertEquals("9", it.body.fieldText("hours"))
+                assertEquals("Офис уточнил часы", it.body.fieldText("note"))
                 assertEquals(listOf(kept, addedByOffice), it.body["lines"]!!.jsonArray.map { row -> row.jsonObject }.map { row -> row.fieldText("id") })
-                reply(3, "submitted", listOf(kept, addedByOffice)).toString().encodeToByteArray()
+                reply(3, "submitted", listOf(kept, addedByOffice), hours = 9,
+                    note = "Офис уточнил часы").toString().encodeToByteArray()
             }.deliver()
             store.reconcileReports(profile)
             assertEquals(ReportStatus.SUBMITTED, store.report(reportId)?.report?.status)
+        }
+    }
+
+    @Test
+    fun rejectsUnmappedWorkAndMaterialBeforePersistingRepair() = runBlocking {
+        seed()
+        open { store, db ->
+            val start = requireNotNull(store.report(reportId))
+            val work = WorkLine("custom", volume = "4", unitId = unit, customName = "Своя работа")
+            val material = start.lines.last().copy(materials = listOf(WorkMaterial(null, "Кабель")))
+            for (row in listOf(work, material)) {
+                val draft = start.copy(lines = listOf(row))
+                val error = runCatching { store.repairAccepted(draft, action()) }.exceptionOrNull()
+                assertEquals("Перед сохранением выберите вид работы и материалы из справочников.", error?.message)
+                assertEquals(start, store.report(reportId))
+                assertTrue(store.pendingActions().isEmpty())
+                assertTrue(db.photoDao().hasPending())
+            }
+        }
+    }
+
+    @Test
+    fun mapsAnUnsentRepairFromThePreviousVersionWithoutLosingOtherChanges() = runBlocking {
+        seed()
+        val originalAction = action()
+        val custom = WorkLine(UUID.randomUUID().toString(), volume = "4", unitId = unit, customName = "Своя работа",
+            materials = listOf(WorkMaterial(null, "Кабель")))
+        open { store, db ->
+            val start = requireNotNull(store.report(reportId))
+            val keptLine = start.lines.single { it.id == kept }.copy(volume = "17")
+            store.repairAccepted(start.copy(lines = listOf(keptLine)), originalAction)
+            val queued = store.pendingActions().single()
+            // Снимок прежней версии мог содержать несопоставленные позиции.
+            val oldSnapshot = queued.snapshot().copy(lines = listOf(keptLine, custom))
+            db.dao().updateAction(queued.copy(snapshotJson = fieldSyncJson.encodeToString(oldSnapshot)))
+            db.dao().insertLines(listOf(ReportLineRecord(reportId.toString(), 1, custom)))
+            val delivery = FieldDeliveryStore(db)
+            FieldOutbox(delivery, { error("Unexpected read") }) { error("Unmapped repair must not be sent") }.deliver()
+            assertEquals("catalog-mapping-required", delivery.state(reportId.toString()).refusal)
+            assertNull(delivery.state(reportId.toString()).request())
+        }
+
+        open { store, db ->
+            val id = reportId.toString()
+            val material = EntryChoice(UUID.randomUUID().toString(), "Кабель из каталога")
+            assertTrue(store.mapQueuedRepairCatalogLine(id, custom.id) { it.chooseCatalogWork(EntryWork(kind, "Монтаж", unit), null) })
+            assertTrue(store.mapQueuedRepairCatalogLine(id, custom.id) { it.chooseCatalogMaterial(0, material) })
+            val healed = store.pendingActions().single()
+            assertEquals(originalAction.id.toString(), healed.actionId)
+            assertEquals(originalAction.deviceTime.toString(), healed.deviceTime)
+            assertEquals(setOf(removed, kept), healed.snapshot().repairBase!!.map { it.id }.toSet())
+            assertEquals(listOf(kept, custom.id), store.report(reportId)?.lines?.map { it.id })
+            FieldOutbox(FieldDeliveryStore(db), { error("Unexpected read") }) { request ->
+                assertEquals("1", request.version)
+                assertEquals(originalAction.id.toString(), request.body.fieldText("changeId"))
+                val rows = request.body["lines"]!!.jsonArray.map { it.jsonObject }
+                assertEquals(listOf(kept, custom.id), rows.map { it.fieldText("id") })
+                assertEquals("17", rows.first().fieldText("volume"))
+                assertEquals(kind, rows.last().fieldText("workTypeId"))
+                assertEquals(material.id, rows.last()["materials"]!!.jsonArray.single().jsonObject.fieldText("nomenclatureId"))
+                reply(2, "submitted", listOf(kept, custom.id)).toString().encodeToByteArray()
+            }.deliver()
+            assertTrue(store.pendingActions().isEmpty())
         }
     }
 
@@ -114,9 +181,9 @@ class AcceptedRepairStoreTest {
         db.photoDao().add(QueuedPhoto(photo, reportId.toString(), removed))
     }
 
-    private fun reply(version: Int, status: String, ids: List<String>) = buildJsonObject {
+    private fun reply(version: Int, status: String, ids: List<String>, hours: Int = 8, note: String? = null) = buildJsonObject {
         put("id", reportId.toString()); put("constructionId", site.toString())
-        put("date", "2026-12-09"); put("shift", "day"); put("hours", 8)
+        put("date", "2026-12-09"); put("shift", "day"); put("hours", hours); put("note", note)
         put("status", status); put("seq", version); put("version", version.toString())
         put("lines", JsonArray(ids.map { id -> buildJsonObject {
             put("id", id); put("workTypeId", kind); put("unitId", unit); put("volume", 10)

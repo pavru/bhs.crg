@@ -5,8 +5,8 @@ import { Button, LinkButton } from '@/shared/ui/Button';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { setFormatLocale } from '@/shared/format/format';
 import { StoryProviders } from '../story-providers';
-import { ReportDemo, reportKey, type Network } from './Report';
-import { scenarios, variants, type Scenario, type Variant } from './model';
+import { ReportDemo, type Network } from './Report';
+import { reportKey, scenarios, variants, type Scenario, type Variant } from './model';
 import '@fontsource/roboto/400.css';
 import '@fontsource/roboto/500.css';
 import '@fontsource/roboto/700.css';
@@ -26,7 +26,7 @@ const networkModes = {
   closed: 'В сети · период закрылся',
 } as const;
 
-function Review() {
+export function Review() {
   const [field, setField] = useState(params.get('client') === 'field');
   const [scenario, setScenario] = useState<Scenario>('accepted');
   const [network, setNetwork] = useState<Network>('offline');
