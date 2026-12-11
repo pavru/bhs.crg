@@ -23,10 +23,17 @@ internal class FieldOutbox(
             var outstanding = actions
             while (outstanding.isNotEmpty()) {
                 val current = store.state(id)
-                if (current.refusal in explicitChoices) break
+                val snapshot = outstanding.first().snapshot()
+                val repair = snapshot.report.status == ReportStatus.ACCEPTED && snapshot.repairBase != null
+                val canReview = current.bindingJson == null && outstanding.canReviewReportConflict()
+                if (current.refusal in explicitChoices) {
+                    if (canReview && current.refusal == "version-conflict") refreshReviewSource(current)
+                    break
+                }
+                val prepared = current.request()
+                if (repair && current.refusal == "period-closed" && !canRetryPausedRepair(current.remoteId, prepared)) break
                 var inFlight = current
                 try {
-                    val prepared = current.request()
                     val repairManagerLink = assignmentEntry && current.confirmedManagerId != null &&
                         prepared?.assignmentWrite == true && prepared.assignmentLineIds.isEmpty() &&
                         current.refusal in recoverableManagerLinks
@@ -57,6 +64,10 @@ internal class FieldOutbox(
                     outstanding = outstanding.dropWhile { it.sequence <= request.sequence }
                     val managerSubmit = !request.path.endsWith("/submit") && outstanding.firstOrNull()?.action == ReportAction.SUBMIT
                     store.acknowledge(inFlight, request, reply, managerSubmit)
+                    if (request.assignmentLineIds.isNotEmpty() && outstanding.isNotEmpty()) {
+                        val remaining = outstanding.mapTo(mutableSetOf()) { it.sequence }
+                        outstanding = store.pending().filter { it.sequence in remaining }
+                    }
                 } catch (error: FieldHttpFailure) {
                     if (error.status == 401 || error.status == 429 || error.status >= 500 ||
                         (error.status == 409 && error.reason == "client-outdated")) throw error
@@ -77,10 +88,38 @@ internal class FieldOutbox(
                     val reason = if (inFlight.request()?.assignmentWrite == true && error.status == 404 &&
                         error.reason != "report-not-found") "assignment-entry-unavailable" else error.reason ?: "http-${error.status}"
                     store.save(inFlight.copy(refusal = reason, refusalJson = details?.toString()))
+                    if (canReview && reason == "version-conflict") refreshReviewSource(inFlight)
                     break
                 }
             }
         }
+    }
+
+    private suspend fun refreshReviewSource(state: FieldDeliveryState) {
+        val expected = state.request()?.version ?: state.version
+        val cached = store.cache(state.remoteId)
+        if (cached?.fieldText("version")?.let { it != expected } == true && cached.fieldText("periodClosed") != "true") return
+        val latest = try {
+            fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/${state.remoteId}").decodeToString())
+        } catch (error: FieldHttpFailure) {
+            if (error.status == 403 || error.status == 404) return
+            throw error
+        }
+        store.refreshRepairSource(latest)
+    }
+
+    private suspend fun canRetryPausedRepair(remoteId: String, prepared: FieldOutboxRequest?): Boolean {
+        // Отмена закрытия не меняет Seq отчёта. Ответ ленты и старый кэш не подтверждают открытие.
+        val latest = try {
+            fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$remoteId").decodeToString())
+        } catch (error: FieldHttpFailure) {
+            // При досылке чтение закрыто. Повторяем только готовый PUT, а период и допуск сверит сервер.
+            if (error.status == 403) return error.reason == "device-revoked" && prepared?.method == "PUT"
+            if (error.status == 404) return false
+            throw error
+        }
+        val cached = store.refreshRepairSource(latest)
+        return latest.fieldText("periodClosed") == "false" && cached?.fieldText("periodClosed") == "false"
     }
 
     private suspend fun prepare(
@@ -105,10 +144,18 @@ internal class FieldOutbox(
         val targetId = state.confirmedManagerId ?: state.remoteId
         val submit = first.action == ReportAction.SUBMIT
         val boundSourceEdit = !submit && binding != null && local.report.constructionId == null
-        val needsManagerSnapshot = state.confirmedManagerId != null && !submit && !boundSourceEdit
-        val remote = if (needsManagerSnapshot) {
+        // Подтверждение для скачанного отчёта разрешает запись, но не превращает полный состав в досылку.
+        val sameReportEdit = first.action == ReportAction.EDIT && state.version != null &&
+            state.confirmedManagerId == state.remoteId
+        val needsManagerSnapshot = state.confirmedManagerId != null && !submit && !boundSourceEdit && !sameReportEdit
+        // У локального дубля после объединения адрес уже серверный, но в очереди ещё могут быть
+        // снимки без строк менеджера. Отсутствие такой строки в снимке не означает удаление.
+        val mergedAliasEdit = first.action == ReportAction.EDIT && binding == null &&
+            state.reportId != state.remoteId && !needsManagerSnapshot
+        val cached = store.cache(targetId)
+        val remote = if (needsManagerSnapshot || (mergedAliasEdit && cached?.get("lines") !is JsonArray)) {
             fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$targetId").decodeToString())
-        } else store.cache(targetId)
+        } else cached
         val version = if (needsManagerSnapshot) remote?.fieldText("version") else state.version ?: remote?.fieldText("version")
         val create = first.action == ReportAction.CREATE && state.confirmedManagerId == null && binding == null
         val assignmentLineIds = if (needsManagerSnapshot) local.assignmentLineIds(remote) else emptyMap()
@@ -130,7 +177,8 @@ internal class FieldOutbox(
             else -> "$collection/$targetId"
         }
         val body = buildJsonObject {
-            val changeId = if (state.confirmedManagerId != null) UUID.randomUUID().toString() else correctiveChangeId ?: first.actionId
+            val changeId = if (state.confirmedManagerId != null && !sameReportEdit && !submit) UUID.randomUUID().toString()
+                else correctiveChangeId ?: first.actionId
             put("changeId", changeId)
             put("deviceTime", if (create) first.deviceTime else last.deviceTime)
             if (state.confirmedManagerId != null) put("confirmManagerEdit", true)
@@ -143,9 +191,11 @@ internal class FieldOutbox(
                 put("shift", local.report.shift.name.lowercase())
                 put("hours", local.report.hours.decimalOrNull())
                 put("note", local.report.note)
-                val keepRemote = !boundSourceEdit && state.confirmedManagerId != null
-                val preserved = if (keepRemote) remote.lines().filter { old ->
-                    lines.none { it.fieldText("id") == old.fieldText("id") }
+                val originalIds = if (mergedAliasEdit) first.snapshot().repairBase.orEmpty().mapTo(mutableSetOf()) { it.id }
+                    else emptySet()
+                val preserved = if (needsManagerSnapshot || mergedAliasEdit) remote.lines().filter { old ->
+                    val id = old.fieldText("id")
+                    id !in originalIds && lines.none { it.fieldText("id") == id }
                 } else emptyList()
                 put("lines", JsonArray(preserved + lines))
             }

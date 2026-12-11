@@ -15,6 +15,8 @@ internal class LocalPhotoFiles(context: Context, owner: ReportOwner) {
 
     fun photo(id: String): File = File(directory, "${UUID.fromString(id)}.jpg")
 
+    fun availableForUpload(id: String): Boolean = photo(id).let { it.isFile && it.canRead() && it.length() > 0 }
+
     fun import(id: String, input: Uri, maxBytes: Long): File {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Не удалось открыть хранилище снимков.")
         val target = photo(id)

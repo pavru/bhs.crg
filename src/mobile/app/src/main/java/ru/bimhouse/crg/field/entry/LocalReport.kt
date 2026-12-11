@@ -114,7 +114,16 @@ internal data class ReportLineRecord(
 )
 
 @Serializable
-data class LocalReport(val report: ReportRecord, val lines: List<WorkLine>)
+data class ReportEditBaseHeader(val hours: String?)
+
+@Serializable
+data class LocalReport(
+    val report: ReportRecord,
+    val lines: List<WorkLine>,
+    // Только в снимке операции. Старые снимки не содержат исходного состава и часов.
+    val repairBase: List<WorkLine>? = null,
+    val repairBaseHeader: ReportEditBaseHeader? = null,
+)
 
 internal fun LocalReport.input(): ReportInput {
     val placement = ReportPlacement(ZoneId.of(report.companyZoneId), report.constructionId?.let(UUID::fromString),

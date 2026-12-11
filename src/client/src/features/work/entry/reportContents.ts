@@ -4,7 +4,7 @@ import { newUuid } from '@/shared/utils/localId';
 import { parseNumber } from '@/shared/utils/parseNumber';
 import { detailValues } from '../reportDetails';
 
-export type DraftLine = Omit<WorkReportLine, 'volume' | 'missingFields'> & { volume: string };
+export type DraftLine = Omit<WorkReportLine, 'volume' | 'missingFields'> & { volume: string; requiresVolume?: boolean };
 export type ReportContents = { hours: string; lines: DraftLine[] };
 
 // formatInput использует запятую без группировки независимо от языка показа.
@@ -32,6 +32,7 @@ export function contentsProblem({ hours, lines }: ReportContents) {
   for (const [index, line] of lines.entries()) {
     if (!line.workTypeId) return `Строка ${index + 1}: выберите вид работы.`;
     if (!line.unitId) return `Строка ${index + 1}: выберите единицу измерения.`;
+    if (line.requiresVolume && !line.volume.trim()) return `Строка ${index + 1}: укажите объём в новой единице.`;
     if (line.volume.trim() && readNumber(line.volume) === null) return `Строка ${index + 1}: укажите объём числом.`;
   }
 }

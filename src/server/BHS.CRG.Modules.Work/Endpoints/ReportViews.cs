@@ -111,10 +111,17 @@ public sealed class ReportViews(
         if (dto.PhotosPending == 0) return dto;
 
         var closing = dto.PeriodClosed ? await periods.ClosingAsync(report, ct) : null;
-        return await WithAcceptanceAsync(dto with
+        // Уточняем только фото: пересборка строки здесь выбросила бы уже прочитанную связь с заданием.
+        var photos = report.Lines.SelectMany(line => line.Photos).ToDictionary(photo => photo.Id);
+        return dto with
         {
-            Lines = LinesOf(report, p => ReportPeriods.DeliveryAllowed(p, dto.PeriodClosed, closing)),
-        }, ct);
+            Lines = dto.Lines.Select(line => line with
+            {
+                Photos = line.Photos.Select(photo => photo.State == "pending" && photos.TryGetValue(photo.Id, out var stored)
+                    ? photo with { CanDeliver = ReportPeriods.DeliveryAllowed(stored, dto.PeriodClosed, closing) }
+                    : photo).ToArray(),
+            }).ToArray(),
+        };
     }
 
     /// <param name="versions">Версии отчётов, прочитанных без отслеживания (выдача курсора); не названы — версия

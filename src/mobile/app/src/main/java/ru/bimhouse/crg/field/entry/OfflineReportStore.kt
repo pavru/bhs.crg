@@ -16,7 +16,9 @@ import java.util.UUID
 /** Идентификатор действия назначает вызывающий и повторно использует при повторе сохранения. */
 data class LocalAction(val id: UUID, val deviceTime: Instant)
 
-class OfflineReportStore internal constructor(private val db: OfflineDatabase) : AutoCloseable {
+class OfflineReportStore internal constructor(private val db: OfflineDatabase,
+    private val photoFiles: LocalPhotoFiles? = null,
+) : AutoCloseable {
     private val dao = db.dao()
     private val assignments = db.assignmentDao()
 
@@ -66,6 +68,116 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
     internal suspend fun photoQueue() = db.photoDao().all()
 
     internal suspend fun remoteReport(id: String) = FieldSyncStore(db).fieldReport(id)
+
+    internal suspend fun knownClosedReports(): Set<String> = db.withTransaction {
+        val byRemote = db.deliveryDao().states().groupBy { it.remoteId }
+        db.syncDao().fieldReports().flatMap { cached ->
+            val closed = cached.body?.let { fieldSyncJson.decodeFromString<JsonObject>(it).fieldText("periodClosed") } == "true"
+            if (closed) listOf(cached.id) + byRemote[cached.id].orEmpty().map { it.reportId } else emptyList()
+        }.toSet()
+    }
+
+    internal suspend fun repairAccepted(draft: LocalReport, action: LocalAction): LocalReport =
+        editWithPhotos(UUID.fromString(draft.report.id), draft.report.revision, draft.input(), action, acceptedRepair = true)
+
+    internal suspend fun repairReview(id: String, profile: FieldSession): RepairReview? = db.withTransaction {
+        val state = db.deliveryDao().state(id) ?: return@withTransaction null
+        if (state.refusal != "version-conflict") return@withTransaction null
+        val queue = dao.pendingAfter(id, 0)
+        check(queue.canReviewReportConflict() && state.bindingJson == null) {
+            "В очереди есть действия, которые нельзя сверить вместе. Они сохранены на телефоне."
+        }
+        val edits = queue.takeWhile { it.action == ReportAction.EDIT }
+        val pending = edits.lastOrNull()?.snapshot() ?: queue.last().snapshot()
+        val base = edits.firstOrNull()?.snapshot()
+        val fresh = remoteReport(state.remoteId) ?: return@withTransaction null
+        if (fresh.fieldText("periodClosed") == "true") return@withTransaction null
+        val version = fresh.fieldText("version")?.takeUnless { it == (state.request()?.version ?: state.version) }
+            ?: return@withTransaction null
+        val remote = fresh.toLocalReport(profile, pending, emptyMap()) ?: return@withTransaction null
+        val key = pending.report
+        check(remote.report.constructionId == key.constructionId && remote.report.date == key.date &&
+            remote.report.shift == key.shift) { "В офисе изменили стройку, дату или смену. Ваши правки сохранены на телефоне." }
+        val localHours = pending.report.hours
+        val remoteHours = remote.report.hours
+        val baseHeader = base?.repairBaseHeader
+        val localChangedHours = baseHeader != null && !sameReportHours(localHours, baseHeader.hours)
+        val chooseHours = !sameReportHours(localHours, remoteHours) && edits.isNotEmpty() &&
+            (baseHeader == null || (localChangedHours && !sameReportHours(remoteHours, baseHeader.hours)))
+        val photos = if (edits.isEmpty()) emptyList() else db.photoDao().all().filter { it.reportId == id }
+        val officeByLine = remote.lines.associateBy { it.id }
+        val local = pending.lines.map { line ->
+            val officeIds = officeByLine[line.id]?.photos.orEmpty().mapTo(mutableSetOf()) { it.id }
+            val uploadable = photos.filter { it.lineId == line.id && it.state == "pending" }
+                .mapTo(mutableSetOf()) { it.id }
+            line.copy(photos = line.photos.filter {
+                it.id in officeIds || (it.id in uploadable && photoFiles?.availableForUpload(it.id) == true)
+            })
+        }
+        val removedPhotos = photos.filter { it.state == "removed" }.groupBy { it.lineId }
+            .mapValues { (_, rows) -> rows.mapTo(mutableSetOf()) { it.id } }
+        val lines = if (edits.isEmpty()) RepairLineReview(remote.lines, emptyList())
+            else reviewRepairLines(base?.repairBase, local, remote.lines, removedPhotos, profile::work)
+        RepairReview(id, version, local, remote.lines, remoteHours, remote.report.note, lines.merged,
+            remote.report.status, queue, localHours,
+            if (localChangedHours && !chooseHours) localHours else remoteHours, chooseHours, lines.choices,
+            base?.repairBase != null)
+    }
+
+    internal suspend fun confirmRepairReview(review: RepairReview, profile: FieldSession, action: LocalAction,
+        selected: Set<RepairLineChoice> = emptySet(), takeLocalHours: Boolean = false) = db.withTransaction {
+        check(repairReview(review.reportId, profile) == review) { "Отчёт снова изменился. Перечитайте его." }
+        check(selected.all { it in review.lineChoices } && (!takeLocalHours || review.chooseHours))
+        val state = requireNotNull(db.deliveryDao().state(review.reportId))
+        val current = requireNotNull(dao.report(review.reportId))
+        val lines = applyRepairLineChoices(review, selected)
+        val hours = if (takeLocalHours) review.localHours else review.hours
+        val alreadyAccepted = review.alreadyAccepted(lines, hours)
+        val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile)
+        check(requiredError == null) { requireNotNull(requiredError) }
+        val status = if (alreadyAccepted) ReportStatus.ACCEPTED else current.status
+        val report = current.copy(hours = hours, note = review.remoteNote, status = status, revision = current.revision + 1)
+        dao.update(report)
+        for (row in dao.lines(report.id)) {
+            if (lines.none { it.id == row.value.id }) db.photoDao().removeLine(report.id, row.value.id)
+        }
+        replaceLines(report.id, lines)
+        val edit = review.queue.lastOrNull { it.action == ReportAction.EDIT }
+        if (alreadyAccepted) {
+            // Монтажник подтвердил совпадающий состав уже принятого отчёта.
+            dao.acknowledge(report.id, review.queue.last().sequence)
+        } else if (edit != null) {
+            // Перезаписываем EDIT на прежнем месте. SUBMIT сохраняет порядок, id и время пользователя.
+            dao.acknowledge(report.id, edit.sequence - 1)
+            val snapshot = LocalReport(report, lines, repairBase = review.remote,
+                repairBaseHeader = ReportEditBaseHeader(review.remoteHours))
+            dao.updateAction(edit.copy(actionId = action.id.toString(), deviceTime = action.deviceTime.toString(),
+                snapshotJson = Json.encodeToString(snapshot)))
+        }
+        db.deliveryDao().save(state.copy(version = review.version, inFlightJson = null, refusal = null, refusalJson = null))
+    }
+
+
+
+    /** Сопоставление меняет только ещё не подготовленное к отправке исправление, не его changeId или исходный состав. */
+    internal suspend fun mapQueuedRepairCatalogLine(reportId: String, lineId: String, map: (WorkLine) -> WorkLine): Boolean =
+        db.withTransaction {
+            val action = dao.pendingAfter(reportId, 0).singleOrNull() ?: return@withTransaction false
+            val snapshot = action.snapshot()
+            if (snapshot.report.status != ReportStatus.ACCEPTED || snapshot.repairBase == null) return@withTransaction false
+            val state = db.deliveryDao().state(reportId)
+            check(state?.refusal == "catalog-mapping-required" && state.inFlightJson == null) {
+                "Сопоставление доступно только до подготовки запроса."
+            }
+            check(snapshot.lines.any { it.id == lineId }) { "Строка не найдена в исправлении." }
+            val lines = snapshot.lines.map { if (it.id == lineId) map(it) else it }
+            val current = requireNotNull(dao.report(reportId)) { "Отчёт не найден." }
+            val updated = current.copy(revision = current.revision + 1)
+            dao.update(updated)
+            replaceLines(reportId, lines)
+            dao.updateAction(action.copy(snapshotJson = Json.encodeToString(snapshot.copy(report = updated, lines = lines))))
+            true
+        }
 
     internal suspend fun confirmManagerEdit(reportId: String, managerId: String) =
         FieldDeliveryStore(db).confirmManagerEdit(reportId, managerId)
@@ -218,10 +330,24 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         editWithPhotos(id, revision, input, action)
 
     internal suspend fun editWithPhotos(id: UUID, revision: Long, input: ReportInput, action: LocalAction,
-        added: QueuedPhoto? = null, removed: String? = null): LocalReport =
+        added: QueuedPhoto? = null, removed: String? = null, acceptedRepair: Boolean = false): LocalReport =
         change(id, action, ReportAction.EDIT) { key ->
             val current = requireRevision(key, revision)
-            check(current.status != ReportStatus.ACCEPTED) { "Принятый отчёт закрыт для правки." }
+            check((current.status == ReportStatus.ACCEPTED) == acceptedRepair) { "Откройте исправление принятого отчёта." }
+            val delivery = db.deliveryDao().state(key)
+            check(delivery?.refusal != "period-closed" && remoteReport(delivery?.remoteId ?: key)?.fieldText("periodClosed") != "true") { "Период закрыт." }
+            val repairBase = if (acceptedRepair) {
+                check(input.placement.constructionId == null || input.lines.none(WorkLine::needsCatalogMapping)) {
+                    "Перед сохранением выберите вид работы и материалы из справочников."
+                }
+                check(dao.pendingAfter(key, 0).isEmpty() && delivery?.version != null) {
+                    "Проверьте очередь или синхронизируйте отчёт."
+                }
+                load(current).lines
+            } else if (current.constructionId != null && delivery?.bindingJson == null &&
+                (current.status == ReportStatus.SUBMITTED || delivery?.version != null)) {
+                load(current).lines
+            } else null
             val placement = input.placement
             val constructionId = placement.constructionId?.toString()
             val date = input.date.toString()
@@ -252,10 +378,12 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
             )
             dao.update(report)
             val lines = if (dateOrSiteChanged) input.lines.map(WorkLine::withoutAssignment) else input.lines
+            val removedLines = dao.lines(key).filter { old -> lines.none { it.id == old.value.id } }
+            for (row in removedLines) db.photoDao().removeLine(key, row.value.id)
             replaceLines(key, lines)
             if (added != null) db.photoDao().add(added)
             if (removed != null) db.photoDao().remove(removed)
-            LocalReport(report, lines)
+            LocalReport(report, lines, repairBase = repairBase, repairBaseHeader = repairBase?.let { ReportEditBaseHeader(current.hours) })
         }
 
     suspend fun submit(id: UUID, revision: Long, action: LocalAction): LocalReport =
@@ -333,6 +461,6 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
 
     companion object {
         fun open(context: Context, owner: ReportOwner): OfflineReportStore =
-            OfflineReportStore(OfflineDatabase.open(context, owner))
+            OfflineReportStore(OfflineDatabase.open(context, owner), LocalPhotoFiles(context, owner))
     }
 }

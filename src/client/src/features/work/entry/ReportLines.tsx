@@ -3,6 +3,7 @@ import {
   catalogLabels, useEntryCatalog, type EntryCatalogScope, type MaterialOption, type UnitOption, type WorkTypeOption,
 } from '@/shared/api/workEntryCatalog';
 import type { RequiredReportField, WorkReportLine } from '@/shared/api/workReports';
+import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
@@ -18,17 +19,18 @@ import { withDetailValue } from '../reportDetails';
 import { emptyLine, type DraftLine } from './reportContents';
 import { missingForId } from './reportPresentation';
 
-export function ReportLines({ scope, lines, savedLines, photos, disabled, siteReady, refreshWorkTypes, errors, focus, onChange, correction, onPickType }: {
+export function ReportLines({ scope, lines, savedLines, photos, disabled, siteReady, refreshWorkTypes, errors, focus, onChange, correction, onPickType, inlineCards }: {
   scope: EntryCatalogScope; lines: DraftLine[]; disabled: boolean; siteReady: boolean;
   savedLines?: WorkReportLine[]; errors?: RequiredReportField[]; focus?: RequiredReportField;
   photos?: ReportPhotos;
   refreshWorkTypes?: boolean;
   correction?: boolean;
+  inlineCards?: boolean;
   onPickType?: (type: WorkTypeOption) => void;
   onChange: (update: (lines: DraftLine[]) => DraftLine[]) => void;
 }) {
   const toast = useSnackbar();
-  const [expanded, setExpanded] = useState<string | null>(lines[0]?.id ?? null);
+  const [expanded, setExpanded] = useState<string | null>(inlineCards ? null : lines[0]?.id ?? null);
   const [seenFocus, setSeenFocus] = useState(focus);
   const [removal, setRemoval] = useState<{ id: string; answer: (removed: boolean) => void }>();
   const [pickedTypes, setPickedTypes] = useState<Record<string, WorkTypeOption>>({});
@@ -100,7 +102,10 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
       disabled={disabled || !siteReady} onPick={type => {
         setPickedTypes(old => ({ ...old, [type.id]: type }));
         onPickType?.(type);
-        if (type.id !== line.workTypeId) update(line, { workTypeId: type.id, variantId: null, unitId: type.unitId ?? '' });
+        if (type.id !== line.workTypeId) update(line, {
+          workTypeId: type.id, variantId: null, unitId: type.unitId ?? '',
+          ...(inlineCards && line.unitId !== type.unitId ? { volume: '', requiresVolume: true } : {}),
+        });
       }} /> },
     { key: 'volume', label: 'Объём', width: 'w-28', cell: (line, index) => <NumberInput
       label={`Объём, строка ${index + 1}`} disabled={disabled} value={line.volume}
@@ -111,7 +116,11 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
       const unitName = unit ? `${unit.name}${unit.archived ? ' · в архиве' : ''}` : type?.unitId === line.unitId ? type.unitName : null;
       return <WorkCatalogPicker scope={scope} kind="units" label={`Единица, строка ${index + 1}`} title="Выберите единицу"
         display={unitName || (line.unitId ? 'Недоступна' : 'Выбрать')} name={item => item.name} currentId={line.unitId} disabled={disabled || !siteReady} field
-        onPick={item => { setPickedUnits(old => ({ ...old, [item.id]: item })); update(line, { unitId: item.id }); }} />;
+        onPick={item => {
+          setPickedUnits(old => ({ ...old, [item.id]: item }));
+          update(line, { unitId: item.id,
+            ...(inlineCards && line.unitId !== item.id ? { volume: '', requiresVolume: true } : {}) });
+        }} />;
     } },
     { key: 'details', label: 'Подробности', width: 'w-48', cell: (line, index) => {
       const missing = missingForId(line, typeOf(line.workTypeId));
@@ -133,6 +142,29 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
       onDetailChange={(key, value) => onChange(current => current.map(item => item.id === line.id
         ? { ...item, details: withDetailValue(item.details, key, value) } : item))}
       onChange={changes => update(line, changes)} />;
+  }
+
+  function expandedDetails(line: DraftLine) {
+    return <div ref={details} key={line.id} className="space-y-3">
+      {detailsOf(line)}
+      {photos && <LinePhotos lineId={line.id} photos={line.photos}
+        declared={savedLines?.find(saved => saved.id === line.id)?.photos ?? []} controls={photos}
+        add={newPhotos => update(line, { photos: [...line.photos, ...newPhotos] })} />}
+    </div>;
+  }
+
+  function linkWarning(line: DraftLine) {
+    const saved = savedLines?.find(item => item.id === line.id);
+    return saved?.dailyAssignmentId && (saved.workTypeId !== line.workTypeId ||
+      saved.sectionId !== line.sectionId || saved.unitId !== line.unitId)
+      ? <Banner tone="warning">При сохранении связь с заданием будет снята. Эта строка больше не войдёт в факт задания.</Banner>
+      : null;
+  }
+
+  function addLine() {
+    const line = emptyLine();
+    onChange(current => [...current, line]);
+    setExpanded(line.id);
   }
 
   function move(index: number, direction: -1 | 1) {
@@ -171,6 +203,29 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
   </div>;
 
   return <div className="space-y-3">
+    {inlineCards ? <>
+      <Button variant="tonal" disabled={disabled || !siteReady} onClick={addLine}>Добавить строку</Button>
+      {lines.map((line, index) => <Card key={line.id} title={`Строка ${index + 1} · ${typeOf(line.workTypeId)?.displayName ?? 'Работа'}`}>
+        <p className="text-body-medium">{line.volume || '—'} {units.get(line.unitId)?.name}
+          {savedLines?.find(saved => saved.id === line.id)?.dailyAssignmentId && ' · Из задания'}
+          {line.photos.length > 0 && ` · Фото: ${line.photos.length}`}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="tonal" aria-expanded={line.id === expanded}
+            aria-label={`Изменить строку ${index + 1}`}
+            onClick={() => setExpanded(line.id === expanded ? null : line.id)}>
+            {line.id === expanded ? 'Свернуть строку' : 'Изменить строку'}
+          </Button>
+          <Button variant="text" danger disabled={disabled} onClick={() => void remove(line, index)}>Удалить</Button>
+        </div>
+        {line.id === expanded && <>
+          <div className="grid items-start gap-3 md:grid-cols-3">
+            {columns.slice(0, 3).map(column => <div key={column.key}>{column.cell(line, index)}</div>)}
+          </div>
+          {expandedDetails(line)}
+        </>}
+        {linkWarning(line)}
+      </Card>)}
+    </> : <>
     <EditGrid label="Строки отчёта" columns={columns} rows={lines} rowKey={line => line.id} numbered fill minWidth="min-w-160"
       selected={line => line.id === expanded} add={disabled || !siteReady ? undefined : { label: 'Добавить строку', onAdd: () => {
         const line = emptyLine();
@@ -178,17 +233,14 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
         setExpanded(line.id);
       } }} onRemove={disabled ? undefined : remove} />
     {expandedLine && <Card title={`Подробности строки ${expandedIndex + 1}`}>
-      <div ref={details} key={expandedLine.id}>
-        {detailsOf(expandedLine)}
-        {photos && <LinePhotos lineId={expandedLine.id} photos={expandedLine.photos}
-          declared={savedLines?.find(line => line.id === expandedLine.id)?.photos ?? []} controls={photos}
-          add={newPhotos => update(expandedLine, { photos: [...expandedLine.photos, ...newPhotos] })} />}
-      </div>
+      {expandedDetails(expandedLine)}
     </Card>}
+    {lines.map(line => <div key={line.id} className="empty:hidden">{linkWarning(line)}</div>)}
+    </>}
     {removing && !!dependents.length && <ConfirmDialog open title={`Удалить строку ${removingIndex + 1}?`}
       description={<div className="space-y-2">
         <p>{typeOf(lines[removingIndex].workTypeId)?.displayName} · объём {lines[removingIndex].volume || '0'}</p>
-        <p>При сохранении вместе со строкой удалятся {dependents.join(', ')}. После сохранения их нельзя вернуть.</p>
+        <p>Вместе со строкой при сохранении удалятся связанные сведения: {dependents.join(', ')}.</p>
       </div>} confirmLabel="Удалить строку" onOpenChange={open => {
         if (!open) { setRemoval(undefined); removing.answer(false); }
       }} onConfirm={() => { drop(removing.id); setRemoval(undefined); removing.answer(true); }} />}
@@ -197,6 +249,7 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
 
 function dependentNames(line?: WorkReportLine) {
   const items: string[] = [];
+  if (line?.dailyAssignmentId) items.push('связь и факт задания');
   if (line?.materials.length) items.push(`материалы (${line.materials.length})`);
   if (line?.participants.length) items.push(`участники строки (${line.participants.length})`);
   if (line?.photos.length) items.push(`фото (${line.photos.length})`);

@@ -1,0 +1,155 @@
+package ru.bimhouse.crg.field.entry
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profile: FieldSession, closed: Boolean,
+    repair: LocalReport?, noLineEditor: Boolean) {
+    val report = local.report
+    val pending = report.id in model.pendingIds
+    val reason = model.deliveries[report.id]?.refusal
+    if (closed) EntryError("Период закрыт. Обычная правка недоступна.")
+    if (repair != null) {
+        if (!closed) Text("После доставки изменения вернут этот отчёт в приёмку. Стройка, дата и смена не меняются.")
+        if (noLineEditor) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = model.acceptedRepair::reset, enabled = !model.saving) { Text("Выйти из правки") }
+            Button(onClick = model::saveAcceptedRepair, enabled = !model.saving && !closed && repair.lines != local.lines,
+                modifier = Modifier.testTag("save-accepted-repair")) { Text("Сохранить") }
+        }
+        return
+    }
+    val submittedConflict = report.status == ReportStatus.SUBMITTED && reason == "version-conflict" &&
+        model.deliveries[report.id]?.bindingJson == null
+    if ((!submittedConflict && report.status != ReportStatus.ACCEPTED) || report.constructionId == null) return
+    if (!pending && !closed) {
+        Button(onClick = model::startAcceptedRepair, modifier = Modifier.testTag("start-accepted-repair")) {
+            Text("Исправить отчёт")
+        }
+    } else if (pending) {
+        Text(when (reason) {
+            null -> "Исправление сохранено на телефоне. Ожидает отправки."
+            "version-conflict" -> "Отчёт изменился в офисе. Ваши правки сохранены на телефоне."
+            else -> fieldExchangeMessage(reason, model.pendingIds.size, report)
+        })
+        if (reason == "version-conflict" && !closed) TextButton(onClick = model::readRepairConflict) {
+            Text("Перечитать и сравнить")
+        }
+    }
+    model.acceptedRepair.review?.let { review ->
+        var selected by remember(review) { mutableStateOf(emptySet<RepairLineChoice>()) }
+        var takeLocalHours by remember(review) { mutableStateOf(false) }
+        val linesAfterReview = applyRepairLineChoices(review, selected)
+        val hoursAfterReview = if (takeLocalHours) review.localHours else review.hours
+        val alreadyAccepted = review.alreadyAccepted(linesAfterReview, hoursAfterReview)
+        val requiredError = if (alreadyAccepted) null else review.requiredLineError(linesAfterReview, profile)
+        AlertDialog(onDismissRequest = { model.acceptedRepair.review = null },
+            title = { Text("Сверка исправления") },
+            text = { Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (alreadyAccepted) Text("Этот состав уже принят в офисе. После подтверждения повторная подача не потребуется.")
+                else if (review.remoteAccepted) Text("Офис уже принял отчёт. Изменение состава вернёт его в приёмку.")
+                if (review.submitPending && !alreadyAccepted) {
+                    Text("Подача отчёта сохранена в очереди.")
+                    if (!review.chooseHours) Text("Часы смены после сверки: ${review.hours ?: "Не указаны"}.")
+                }
+                if (review.chooseHours) ReviewChoice(
+                    "Часы смены. В офисе: ${review.remoteHours ?: "Не указаны"}. На телефоне: ${review.localHours ?: "Не указаны"}.",
+                    takeLocalHours, { takeLocalHours = it })
+                if (review.lineChoices.isNotEmpty()) {
+                    if (review.hasLineBase) Text("Отметьте, какие значения взять с телефона. Связанные реквизиты показаны вместе.")
+                    else Text("У старой правки нет исходного снимка. Отметьте, что перенести с телефона. Остальное сохранится в офисной версии.")
+                    val office = review.remote.associateBy { it.id }
+                    val phone = review.local.associateBy { it.id }
+                    val site = profile.siteForReport(report)
+                    review.lineChoices.groupBy { it.lineId }.forEach { (id, changes) ->
+                        val remote = office[id]
+                        val localLine = phone[id]
+                        Text(profile.lineName(requireNotNull(remote ?: localLine)))
+                        changes.forEach { change ->
+                            val label = change.fields.joinToString(" + ") { it.label }
+                            val old = change.fields.joinToString(" · ") { reviewValue(it, remote, profile, site) }
+                            val new = change.fields.joinToString(" · ") { reviewValue(it, localLine, profile, site) }
+                            ReviewChoice("$label. В офисе: $old. На телефоне: $new.",
+                                change in selected, { selected = if (it) selected + change else selected - change })
+                        }
+                    }
+                }
+
+                requiredError?.let { EntryError(it) }
+                val groups = listOf("Офисный состав" to review.remote, "Состав после сверки" to linesAfterReview)
+                groups.forEach { (title, rows) ->
+                    Text(title)
+                    if (rows.isEmpty()) Text("Нет строк")
+                    rows.forEach { row -> Text("${profile.lineName(row)} · ${row.volume.orEmpty()}") }
+                }
+            } },
+            dismissButton = { TextButton(onClick = { model.acceptedRepair.review = null }) { Text("Отмена") } },
+            confirmButton = {
+                Button(onClick = { model.applyRepairConflict(selected, takeLocalHours) },
+                    enabled = !model.saving && requiredError == null) {
+                    Text("Сохранить этот состав")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ReviewChoice(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = onCheckedChange),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Checkbox(checked, onCheckedChange = null)
+        Text(label, Modifier.weight(1f))
+    }
+}
+
+private fun reviewValue(field: RepairLineField, line: WorkLine?, profile: FieldSession, site: EntrySite?): String {
+    if (line == null) return "Нет строки"
+    fun work() = listOfNotNull(
+        profile.work(line.workTypeId)?.name ?: line.customName ?: line.workTypeId ?: profile.lineName(line),
+        profile.work(line.workTypeId)?.variants?.find { it.id == line.variantId }?.name ?: line.variantId,
+        listOfNotNull(line.volume, profile.unit(line.unitId) ?: line.unitId).joinToString(" "),
+    ).joinToString(" · ")
+    fun section() = site?.sections?.find { it.id == line.sectionId }?.name ?: line.sectionId ?: "По стройке в целом"
+    fun assignment() = line.assignmentIdentity()?.let { line.assignmentName ?: "Из задания ($it)" }
+    fun crew() = if (!line.isCrew) "Индивидуально" else
+        (listOfNotNull(line.crewRole) + line.participants.map { id -> site?.crew?.find { it.id == id }?.name ?: id }).joinToString(", ")
+    fun materials() = line.materials.joinToString(", ") { material ->
+        listOfNotNull(profile.materials.find { it.id == material.nomenclatureId }?.name ?: material.nomenclatureId, material.note)
+            .joinToString(" · ")
+    }
+    fun photos() = line.photos.joinToString(", ") { it.originalName ?: it.id }
+    return when (field) {
+        RepairLineField.ROW -> listOfNotNull(work(), section(), assignment(), line.location, line.comment, crew(), materials(), photos())
+            .filter { it.isNotBlank() }.joinToString(" · ")
+        RepairLineField.WORK -> work()
+        RepairLineField.VOLUME -> line.volume
+        RepairLineField.SECTION -> section()
+        RepairLineField.ASSIGNED_WORK -> listOfNotNull(work(), section(), assignment()).joinToString(" · ")
+        RepairLineField.PLACE -> line.location
+        RepairLineField.COMMENT -> line.comment
+        RepairLineField.CREW -> crew()
+        RepairLineField.MATERIALS -> materials()
+        RepairLineField.PHOTOS -> photos()
+    }.orEmpty().ifBlank { "Не указано" }
+}

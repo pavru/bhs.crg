@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -94,7 +95,7 @@ class OfflineEntryUiTest {
         val comment = "Проверьте объём по второй оси."
         context.deleteDatabase(owner.databaseName())
         val profile = runBlocking { requireNotNull(EntryBootstrap.load(context)) }
-        fun sync(seq: Long, status: String, withReturn: Boolean = true) = runBlocking {
+        fun sync(seq: Long, status: String, withReturn: Boolean = true, closed: Boolean = false) = runBlocking {
             withHistoryDatabase(context, owner) { db ->
                 val original = requireNotNull(db.dao().report(id))
                 val report = buildJsonObject {
@@ -105,6 +106,13 @@ class OfflineEntryUiTest {
                     put("status", status)
                     put("seq", seq)
                     put("version", seq.toString())
+                    put("periodClosed", closed)
+                    put("lines", JsonArray(listOf(buildJsonObject {
+                        put("id", UUID(0x2142, 4).toString())
+                        put("workTypeId", UUID(0x2142, 32).toString())
+                        put("unitId", UUID(0x2142, 41).toString())
+                        put("volume", 42)
+                    })))
                     put("lastReturn", if (withReturn) buildJsonObject {
                         put("comment", comment)
                         put("returnedAt", "2026-11-16T14:01:00.123456+00:00")
@@ -142,10 +150,139 @@ class OfflineEntryUiTest {
                 tapTag("return-comment-toggle")
                 see(comment)
             }
-            sync(4, "accepted", withReturn = false)
+            sync(4, "accepted", withReturn = false, closed = true)
             openReport {
                 see("Работы")
+                see("Период закрыт. Обычная правка недоступна.")
                 compose.onNodeWithTag("return-comment-toggle").assertDoesNotExist()
+                compose.onNodeWithTag("start-accepted-repair").assertDoesNotExist()
+            }
+            sync(5, "accepted", withReturn = false)
+            openReport {
+                tapTag("start-accepted-repair")
+                see("После доставки изменения вернут этот отчёт в приёмку. Стройка, дата и смена не меняются.")
+                tap("Добавить работу")
+                compose.onNodeWithText("Своя работа").assertDoesNotExist()
+                tap("К отчёту")
+                tap("Выйти из правки")
+                tapTag("start-accepted-repair")
+                tapTag("remove-line-${UUID(0x2142, 4)}")
+                compose.onNodeWithText("Удалить", substring = false).performClick()
+                tapTag("save-accepted-repair")
+                awaitText("Исправление сохранено на телефоне. Ожидает отправки.")
+                see("Принят")
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
+    @Test
+    fun submittedCardReviewsQueuedEditAndKeepsTheOfflineSubmission() {
+        val owner = EntryBootstrap.owner
+        val id = UUID(0x2142, 3)
+        context.deleteDatabase(owner.databaseName())
+        try {
+            runBlocking {
+                requireNotNull(EntryBootstrap.load(context))
+                withHistoryDatabase(context, owner) { db ->
+                    val store = OfflineReportStore(db)
+                    val delivery = FieldDeliveryStore(db)
+                    val initial = requireNotNull(store.report(id))
+                    delivery.save(delivery.state(id.toString()).copy(version = "1"))
+                    val kept = initial.lines.last().copy(materials = listOf(WorkMaterial(UUID(0x2142, 201).toString(), null)))
+                    val edited = store.edit(id, initial.report.revision, initial.input().copy(lines = listOf(kept)),
+                        LocalAction(UUID.randomUUID(), java.time.Instant.now()))
+                    val submitted = store.submit(id, edited.report.revision,
+                        LocalAction(UUID(0x2142, 200), java.time.Instant.now()))
+                    val fresh = buildJsonObject {
+                        put("id", id.toString()); put("constructionId", submitted.report.constructionId)
+                        put("date", submitted.report.date); put("shift", submitted.report.shift.name.lowercase())
+                        put("status", "returned"); put("seq", 2); put("version", "2")
+                        put("lines", JsonArray(submitted.lines.map { row -> buildJsonObject {
+                            put("id", row.id); put("workTypeId", row.workTypeId); put("volume", row.volume); put("unitId", row.unitId)
+                            put("location", row.location)
+                            put("materials", JsonArray(row.materials.map { material -> buildJsonObject {
+                                put("nomenclatureId", material.nomenclatureId)
+                                put("note", material.note)
+                            } }))
+                        } }))
+                    }
+                    FieldOutbox(delivery, { fresh.toString().encodeToByteArray() }) {
+                        throw ru.bimhouse.crg.field.join.FieldHttpFailure(409, "version-conflict")
+                    }.deliver()
+                }
+            }
+            ActivityScenario.launch(EntryActivity::class.java).use {
+                tapTag("report-row-$id")
+                tap("Перечитать и сравнить")
+                awaitText("Сверка исправления")
+                awaitText("Подача отчёта сохранена в очереди.")
+                compose.onNodeWithText("Сохранить этот состав").performClick()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasText("Сверка исправления")).fetchSemanticsNodes().isEmpty()
+                }
+            }
+            runBlocking {
+                withHistoryDatabase(context, owner) { db ->
+                    val state = FieldDeliveryStore(db).state(id.toString())
+                    assertEquals("2", state.version)
+                    assertEquals(null, state.refusal)
+                    val queue = db.dao().pending().filter { it.reportId == id.toString() }
+                    assertEquals(listOf(ReportAction.EDIT, ReportAction.SUBMIT), queue.map { it.action })
+                    assertEquals(1, queue.first().snapshot().lines.size)
+                    assertEquals(UUID(0x2142, 200).toString(), queue.last().actionId)
+                }
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
+    @Test
+    fun savedLineIsEditedInPlaceAndNewLineRequiresAnExplicitLevel() {
+        val owner = EntryBootstrap.owner
+        val id = UUID(0x2142, 3)
+        context.deleteDatabase(owner.databaseName())
+        try {
+            ActivityScenario.launch(EntryActivity::class.java).use {
+                awaitTag("report-list")
+                tapTag("report-row-$id")
+                tap("Изменить · Прокладка кабеля")
+                tap("Заменить вид работы")
+                tap("Все работы")
+                tap("Маркировка линий")
+                compose.onNodeWithTag("line-volume").assert(hasText(""))
+                input("line-volume", "3")
+                tapTag("line-next")
+                tapTag("line-save")
+                awaitText("3 шт.")
+
+                tapTag("remove-line-${UUID(0x2142, 5)}")
+                compose.onNodeWithText("Отмена").performClick()
+                see("Монтаж кабельного лотка")
+                tapTag("remove-line-${UUID(0x2142, 5)}")
+                compose.onNodeWithText("Удалить", substring = false).performClick()
+                awaitText("Выбрать работу")
+                tap("Выбрать работу")
+                tap("Маркировка линий")
+                input("line-volume", "5")
+                tapTag("line-next")
+                awaitText("Заполните поля: Раздел стройки.")
+                tapTag("line-section")
+                compose.onNodeWithText("По стройке в целом", substring = false).performClick()
+                tapTag("line-next")
+                tapTag("line-save")
+                awaitText("5 шт.")
+            }
+            runBlocking {
+                OfflineReportStore.open(context, owner).use { store ->
+                    val saved = requireNotNull(store.report(id))
+                    assertEquals(ReportStatus.RETURNED, saved.report.status)
+                    assertEquals(listOf("3", "5"), saved.lines.map { it.volume })
+                    assertEquals(UUID(0x2142, 10).toString(), saved.lines.first().sectionId)
+                    assertEquals(null, saved.lines.last().sectionId)
+                }
             }
         } finally {
             context.deleteDatabase(owner.databaseName())
