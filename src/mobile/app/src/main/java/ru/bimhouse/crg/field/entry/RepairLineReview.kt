@@ -86,12 +86,14 @@ private fun repairChoices(old: WorkLine?, phone: WorkLine, office: WorkLine,
 
 internal fun RepairReview.requiredLineError(lines: List<WorkLine>, profile: FieldSession): String? {
     val officeLines = remote.associateBy { it.id }
+    // Для уже поданного отчёта POST подтверждает доставку без новой проверки всего состава.
+    val needsManualSubmission = submitPending && remoteStatus.keyEditable
     for (line in lines) {
         val missing = profile.work(line.workTypeId).requiredRepairFields().filterNot { it.filled(line) }
         val office = officeLines[line.id]
         val requirementsChanged = office == null || office.workTypeId != line.workTypeId ||
             missing.any { !it.same(office, line) }
-        if (missing.isNotEmpty() && (submitPending || requirementsChanged)) {
+        if (missing.isNotEmpty() && (needsManualSubmission || requirementsChanged)) {
             return "Проверьте работу «${profile.lineName(line)}». Обязательные поля: ${missing.joinToString { it.label }}."
         }
     }

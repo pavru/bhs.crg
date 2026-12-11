@@ -119,7 +119,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val lines = if (edits.isEmpty()) RepairLineReview(remote.lines, emptyList())
             else reviewRepairLines(base?.repairBase, local, remote.lines, removedPhotos, profile::work)
         RepairReview(id, version, local, remote.lines, remoteHours, remote.report.note, lines.merged,
-            remote.report.status == ReportStatus.ACCEPTED, queue, localHours,
+            remote.report.status, queue, localHours,
             if (localChangedHours && !chooseHours) localHours else remoteHours, chooseHours, lines.choices,
             base?.repairBase != null)
     }

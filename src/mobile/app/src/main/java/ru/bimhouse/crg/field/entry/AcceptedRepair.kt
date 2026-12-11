@@ -28,7 +28,7 @@ internal data class RepairReview(
     val remoteHours: String?,
     val remoteNote: String?,
     val merged: List<WorkLine>,
-    val remoteAccepted: Boolean,
+    val remoteStatus: ReportStatus,
     val queue: List<PendingReportAction>,
     val localHours: String?,
     val hours: String?,
@@ -37,6 +37,7 @@ internal data class RepairReview(
     val hasLineBase: Boolean,
 ) {
     val submitPending: Boolean get() = queue.lastOrNull()?.action == ReportAction.SUBMIT
+    val remoteAccepted: Boolean get() = remoteStatus == ReportStatus.ACCEPTED
 
     fun alreadyAccepted(lines: List<WorkLine>, reviewedHours: String?): Boolean =
         submitPending && remoteAccepted && lines == remote && sameReportHours(reviewedHours, remoteHours)

@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -126,6 +127,71 @@ class RepairReviewRegressionTest {
             assertTrue(error?.message.orEmpty().contains("Материалы"))
             assertEquals(previousQueue, store.pendingActions())
             assertEquals(frozenState, delivery.state(id.toString()))
+        }
+    }
+
+    @Test
+    fun independentEditCanFollowOfficeSubmissionWithAnIncompleteOfficeLine() = runBlocking {
+        val original = row(rowId)
+        val edited = original.copy(volume = "17")
+        val officeOnly = row(otherId).copy(workTypeId = requiredKind, location = null, materials = emptyList())
+        val submit = action(8)
+        open { store, db ->
+            val delivery = FieldDeliveryStore(db)
+            delivery.refreshRepairSource(reply(1, "draft", original))
+            store.reconcileReports(profile)
+            val initial = requireNotNull(store.report(id))
+            val saved = store.edit(id, initial.report.revision, initial.input().copy(lines = listOf(edited)), action(7))
+            store.submit(id, saved.report.revision, submit)
+            FieldOutbox(delivery, { reply(2, "returned", original, officeOnly).bytes() }) { request ->
+                assertEquals("PUT", request.method)
+                assertEquals("1", request.version)
+                throw FieldHttpFailure(409, "version-conflict")
+            }.deliver()
+            val returned = requireNotNull(store.repairReview(id.toString(), profile))
+            assertNotNull(returned.requiredLineError(returned.merged, profile))
+        }
+        open { store, db ->
+            val delivery = FieldDeliveryStore(db)
+            val pendingSubmit = store.pendingActions().last()
+            // Автоподача допускает пропуски в офисной строке. Локальная подача только подтверждает доставку.
+            delivery.refreshRepairSource(reply(3, "submitted", original, officeOnly))
+            val review = requireNotNull(store.repairReview(id.toString(), profile))
+            assertEquals(ReportStatus.SUBMITTED, review.remoteStatus)
+            assertEquals(listOf(edited, officeOnly), review.merged)
+            assertTrue(review.lineChoices.isEmpty())
+            assertNull(review.requiredLineError(review.merged, profile))
+            val invalidEdit = edited.copy(workTypeId = requiredKind, location = null, materials = emptyList())
+            assertNotNull(review.requiredLineError(listOf(invalidEdit, officeOnly), profile))
+            store.confirmRepairReview(review, profile, action(9))
+            assertEquals(pendingSubmit, store.pendingActions().last())
+
+            val requests = mutableListOf<FieldOutboxRequest>()
+            FieldOutbox(delivery, { error("Do not adopt a newer version implicitly") }) { request ->
+                requests += request
+                if (requests.size == 1) {
+                    assertEquals("PUT", request.method)
+                    assertEquals("3", request.version)
+                    val rows = request.body.getValue("lines").jsonArray.map { it.jsonObject }
+                    assertEquals(listOf(rowId, otherId), rows.map { it.fieldText("id") })
+                    assertEquals("17", rows.first().fieldText("volume"))
+                    assertNull(rows.last().fieldText("location"))
+                    assertTrue(rows.last().getValue("materials").jsonArray.isEmpty())
+                    reply(4, "submitted", edited, officeOnly).bytes()
+                } else {
+                    assertEquals("POST", request.method)
+                    assertEquals("$FIELD_REPORTS/$id/submit", request.path)
+                    assertEquals("4", request.version)
+                    assertEquals(submit.id.toString(), request.body.fieldText("changeId"))
+                    assertEquals(submit.deviceTime.toString(), request.body.fieldText("deviceTime"))
+                    JsonObject(reply(4, "submitted", edited, officeOnly) +
+                        ("alreadySubmitted" to JsonPrimitive(true))).bytes()
+                }
+            }.deliver()
+            assertEquals(2, requests.size)
+            assertTrue(store.pendingActions().isEmpty())
+            store.reconcileReports(profile)
+            assertEquals(listOf(edited, officeOnly), store.report(id)?.lines)
         }
     }
 
