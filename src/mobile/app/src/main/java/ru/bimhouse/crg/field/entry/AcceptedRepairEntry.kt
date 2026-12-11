@@ -25,7 +25,7 @@ internal fun EntryModel.readRepairConflict() {
     }
 }
 
-internal fun EntryModel.applyRepairConflict(selected: Set<LegacyRepairChange>, takeLocalHours: Boolean) {
+internal fun EntryModel.applyRepairConflict(selected: Set<RepairLineChoice>, takeLocalHours: Boolean) {
     val review = acceptedRepair.review ?: return
     val profile = session ?: return
     runWrite(scheduleExchange = true) {

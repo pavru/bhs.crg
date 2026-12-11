@@ -28,13 +28,13 @@ internal data class RepairReview(
     val remoteHours: String?,
     val remoteNote: String?,
     val merged: List<WorkLine>,
-    val contested: List<String>,
-    val remoteAccepted: Boolean = false,
+    val remoteAccepted: Boolean,
     val queue: List<PendingReportAction>,
     val localHours: String?,
     val hours: String?,
     val chooseHours: Boolean,
-    val legacyChoices: List<LegacyRepairChange> = emptyList(),
+    val lineChoices: List<RepairLineChoice>,
+    val hasLineBase: Boolean,
 ) {
     val submitPending: Boolean get() = queue.lastOrNull()?.action == ReportAction.SUBMIT
 
@@ -52,16 +52,3 @@ internal fun List<PendingReportAction>.canReviewReportConflict(): Boolean =
     isNotEmpty() && last().snapshot().report.let {
         it.constructionId != null && it.status in setOf(ReportStatus.ACCEPTED, ReportStatus.SUBMITTED)
     } && dropLast(1).all { it.action == ReportAction.EDIT } && last().action != ReportAction.CREATE
-
-internal fun mergeAcceptedRepair(base: List<WorkLine>, local: List<WorkLine>, remote: List<WorkLine>):
-    Pair<List<WorkLine>, List<String>> {
-    val old = base.associateBy { it.id }
-    val edited = local.associateBy { it.id }
-    val server = remote.associateBy { it.id }
-    val changed = (old.keys + edited.keys).filter { old[it] != edited[it] }.toSet()
-    val contested = changed.filter { old[it] != server[it] && edited[it] != server[it] }
-    val merged = remote.mapNotNull { row ->
-        if (row.id in changed) edited[row.id] else row
-    } + local.filter { it.id in changed && it.id !in server }
-    return merged to contested
-}

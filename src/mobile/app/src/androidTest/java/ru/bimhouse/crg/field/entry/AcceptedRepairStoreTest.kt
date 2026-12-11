@@ -256,21 +256,110 @@ class AcceptedRepairStoreTest {
             val review = requireNotNull(store.repairReview(id, profile))
             assertEquals(review.remote, review.merged)
             assertEquals("10", review.merged.single { it.id == kept }.volume)
-            val volume = LegacyRepairChange(kept, LegacyRepairField.VOLUME)
-            assertTrue(volume in review.legacyChoices)
-            assertTrue(LegacyRepairChange(removed, LegacyRepairField.COMMENT) in review.legacyChoices)
-            assertTrue(LegacyRepairChange(addedByOffice, LegacyRepairField.ROW) in review.legacyChoices)
+            val volume = RepairLineChoice(kept, RepairLineField.VOLUME)
+            assertTrue(volume in review.lineChoices)
+            assertTrue(RepairLineChoice(removed, RepairLineField.COMMENT) in review.lineChoices)
+            assertTrue(RepairLineChoice(addedByOffice, RepairLineField.ROW) in review.lineChoices)
             store.confirmRepairReview(review, profile, action(), selected = setOf(volume))
-            FieldOutbox(FieldDeliveryStore(db), { error("Do not change the reviewed version") }) { request ->
+            val newer = reply(3, "submitted", listOf(removed, kept, addedByOffice),
+                comments = mapOf(kept to "Офис снова изменил комментарий", removed to "На другой строке"))
+            FieldOutbox(FieldDeliveryStore(db), { newer.toString().encodeToByteArray() }) { request ->
                 assertEquals("2", request.version)
                 val lines = request.body.getValue("lines").jsonArray.map { it.jsonObject }
                 assertEquals(listOf(removed, kept, addedByOffice), lines.map { it.fieldText("id") })
                 assertEquals("На другой строке", lines.first().fieldText("comment"))
                 assertEquals("Комментарий офиса на той же строке", lines[1].fieldText("comment"))
                 assertEquals("17", lines[1].fieldText("volume"))
-                reply(3, "submitted", listOf(removed, kept, addedByOffice)).toString().encodeToByteArray()
+                throw FieldHttpFailure(409, "version-conflict")
+            }.deliver()
+        }
+        open { store, db ->
+            val second = requireNotNull(store.repairReview(id, profile))
+            assertEquals("3", second.version)
+            assertTrue(second.lineChoices.isEmpty())
+            assertEquals("17", second.merged.single { it.id == kept }.volume)
+            assertEquals("Офис снова изменил комментарий", second.merged.single { it.id == kept }.comment)
+            store.confirmRepairReview(second, profile, action())
+            FieldOutbox(FieldDeliveryStore(db), { error("Use the confirmed version") }) { request ->
+                assertEquals("3", request.version)
+                val lines = request.body.getValue("lines").jsonArray.map { it.jsonObject }
+                assertEquals("17", lines[1].fieldText("volume"))
+                assertEquals("Офис снова изменил комментарий", lines[1].fieldText("comment"))
+                reply(4, "submitted", listOf(removed, kept, addedByOffice)).toString().encodeToByteArray()
             }.deliver()
             assertTrue(store.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
+    fun legacyReviewOnlyOffersPhotosWithPendingLocalFilesAndRechecksOnConfirm() = runBlocking {
+        val id = reportId.toString()
+        val officeRemoved = WorkPhotoDeclaration(UUID.randomUUID().toString(), "Удалено офисом", "stored")
+        val officeKept = WorkPhotoDeclaration(UUID.randomUUID().toString(), "Фото из офиса", "stored")
+        val removedWithRow = WorkPhotoDeclaration(UUID.randomUUID().toString(), "Фото удалённой строки", "stored")
+        val ready = WorkPhotoDeclaration(UUID.randomUUID().toString(), "Готово к отправке")
+        val missing = WorkPhotoDeclaration(UUID.randomUUID().toString(), "Нет файла")
+        val files = LocalPhotoFiles(context, owner)
+        val readyFile = files.photo(ready.id)
+        assertTrue(readyFile.parentFile!!.isDirectory || readyFile.parentFile!!.mkdirs())
+        readyFile.writeBytes(byteArrayOf(1, 2, 3))
+        try {
+            open { store, db ->
+                val delivery = FieldDeliveryStore(db)
+                delivery.refreshRepairSource(reply(1, "submitted", listOf(kept, addedByOffice),
+                    photos = mapOf(kept to listOf(officeKept, officeRemoved), addedByOffice to listOf(removedWithRow))))
+                store.reconcileReports(profile)
+                val start = requireNotNull(store.report(reportId))
+                val row = start.lines.single { it.id == kept }
+                val restored = start.lines.single { it.id == addedByOffice }
+                val edited = row.copy(photos = row.photos + listOf(ready, missing))
+                store.edit(reportId, start.report.revision, start.input().copy(lines = listOf(edited, restored)), action())
+                db.photoDao().add(QueuedPhoto(ready.id, id, kept))
+                db.photoDao().add(QueuedPhoto(missing.id, id, kept))
+                val queued = store.pendingActions().single()
+                db.dao().updateAction(queued.copy(snapshotJson =
+                    fieldSyncJson.encodeToString(queued.snapshot().copy(repairBase = null, repairBaseHeader = null))))
+                val fresh = reply(2, "submitted", listOf(kept), photos = mapOf(kept to listOf(officeKept)))
+                FieldOutbox(delivery, { fresh.toString().encodeToByteArray() }) {
+                    assertEquals("1", it.version)
+                    throw FieldHttpFailure(409, "version-conflict")
+                }.deliver()
+                val review = requireNotNull(store.repairReview(id, profile))
+                val addPhoto = RepairLineChoice(kept, RepairLineField.PHOTOS)
+                val addRow = RepairLineChoice(addedByOffice, RepairLineField.ROW)
+                assertEquals(setOf(addPhoto, addRow), review.lineChoices.toSet())
+                assertEquals(listOf(officeKept.id, ready.id), review.local.first().photos.map { it.id })
+                assertTrue(review.local.last().photos.isEmpty())
+                assertTrue(readyFile.delete())
+                val failure = runCatching { store.confirmRepairReview(review, profile, action(), setOf(addPhoto)) }.exceptionOrNull()
+                assertTrue(failure is IllegalStateException)
+                assertEquals(queued.actionId, store.pendingActions().single().actionId)
+                val withoutFile = requireNotNull(store.repairReview(id, profile))
+                assertEquals(listOf(addRow), withoutFile.lineChoices)
+                readyFile.writeBytes(byteArrayOf(1, 2, 3))
+                val current = requireNotNull(store.repairReview(id, profile))
+                store.confirmRepairReview(current, profile, action(), setOf(addPhoto, addRow))
+                FieldOutbox(delivery, { error("Use the reviewed version") }) { request ->
+                    assertEquals("2", request.version)
+                    val rows = request.body.getValue("lines").jsonArray.map { it.jsonObject }
+                    val ids = rows.first().getValue("photos").jsonArray.map { it.jsonObject.fieldText("id") }
+                    assertEquals(listOf(officeKept.id, ready.id), ids)
+                    assertNull(rows.last()["photos"])
+                    reply(3, "submitted", listOf(kept, addedByOffice),
+                        photos = mapOf(kept to listOf(officeKept, ready))).toString().encodeToByteArray()
+                }.deliver()
+                var uploads = 0
+                FieldPhotoOutbox(db, files).deliver { path, file ->
+                    uploads++
+                    assertEquals("$FIELD_REPORTS/$id/lines/$kept/photos/${ready.id}", path)
+                    assertEquals(readyFile, file)
+                    """{"state":"stored"}""".encodeToByteArray()
+                }
+                assertEquals(1, uploads)
+                assertFalse(db.photoDao().hasPending())
+            }
+        } finally {
+            readyFile.delete()
         }
     }
 
@@ -279,11 +368,12 @@ class AcceptedRepairStoreTest {
         seed(status = "returned")
         val id = reportId.toString()
         val submit = action()
-        val fresh = reply(2, "returned", listOf(removed, kept, addedByOffice), hours = 10)
+        val fresh = reply(2, "returned", listOf(removed, kept, addedByOffice), hours = 10,
+            comments = mapOf(kept to "Комментарий офиса на той же строке"))
         open { store, db ->
             val original = requireNotNull(store.report(reportId))
             val edited = store.edit(reportId, original.report.revision,
-                original.input().copy(lines = original.lines.filterNot { it.id == removed }), action())
+                original.input().copy(lines = listOf(original.lines.single { it.id == kept }.copy(volume = "17"))), action())
             store.submit(reportId, edited.report.revision, submit)
             FieldOutbox(FieldDeliveryStore(db), { fresh.toString().encodeToByteArray() }) {
                 assertEquals("PUT", it.method)
@@ -316,7 +406,10 @@ class AcceptedRepairStoreTest {
                     assertEquals("PUT", request.method)
                     assertEquals("2", request.version)
                     assertEquals("10", request.body.fieldText("hours"))
-                    assertEquals(listOf(kept, addedByOffice), request.body.getValue("lines").jsonArray.map { it.jsonObject.fieldText("id") })
+                    val lines = request.body.getValue("lines").jsonArray.map { it.jsonObject }
+                    assertEquals(listOf(kept, addedByOffice), lines.map { it.fieldText("id") })
+                    assertEquals("17", lines.first().fieldText("volume"))
+                    assertEquals("Комментарий офиса на той же строке", lines.first().fieldText("comment"))
                     reply(3, "returned", listOf(kept, addedByOffice), hours = 10).toString().encodeToByteArray()
                 } else {
                     assertEquals("POST", request.method)
@@ -563,7 +656,8 @@ class AcceptedRepairStoreTest {
     }
 
     private fun reply(version: Int, status: String, ids: List<String>, hours: Int? = 8, note: String? = null,
-        periodClosed: Boolean? = null, comments: Map<String, String> = emptyMap()) = buildJsonObject {
+        periodClosed: Boolean? = null, comments: Map<String, String> = emptyMap(),
+        photos: Map<String, List<WorkPhotoDeclaration>> = emptyMap()) = buildJsonObject {
         put("id", reportId.toString()); put("constructionId", site.toString())
         put("date", "2026-12-09"); put("shift", "day"); put("hours", hours); put("note", note)
         put("status", status); put("seq", version); put("version", version.toString())
@@ -571,7 +665,10 @@ class AcceptedRepairStoreTest {
         put("lines", JsonArray(ids.map { id -> buildJsonObject {
             put("id", id); put("workTypeId", kind); put("unitId", unit); put("volume", 10)
             comments[id]?.let { put("comment", it) }
-            if (id == removed) put("photos", JsonArray(listOf(buildJsonObject { put("id", photo); put("state", "pending") })))
+            val declared = photos[id] ?: if (id == removed) listOf(WorkPhotoDeclaration(photo, null)) else emptyList()
+            if (declared.isNotEmpty()) put("photos", JsonArray(declared.map { attachment -> buildJsonObject {
+                put("id", attachment.id); put("state", attachment.state); put("originalName", attachment.originalName)
+            } }))
         } }))
     }
 
@@ -579,6 +676,6 @@ class AcceptedRepairStoreTest {
 
     private suspend fun open(block: suspend (OfflineReportStore, OfflineDatabase) -> Unit) {
         val db = OfflineDatabase.open(context, owner)
-        OfflineReportStore(db).use { block(it, db) }
+        OfflineReportStore(db, LocalPhotoFiles(context, owner)).use { block(it, db) }
     }
 }

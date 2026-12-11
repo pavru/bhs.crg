@@ -16,7 +16,9 @@ import java.util.UUID
 /** Идентификатор действия назначает вызывающий и повторно использует при повторе сохранения. */
 data class LocalAction(val id: UUID, val deviceTime: Instant)
 
-class OfflineReportStore internal constructor(private val db: OfflineDatabase) : AutoCloseable {
+class OfflineReportStore internal constructor(private val db: OfflineDatabase,
+    private val photoFiles: LocalPhotoFiles? = null,
+) : AutoCloseable {
     private val dao = db.dao()
     private val assignments = db.assignmentDao()
 
@@ -102,22 +104,33 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
         val localChangedHours = baseHeader != null && !sameReportHours(localHours, baseHeader.hours)
         val chooseHours = !sameReportHours(localHours, remoteHours) && edits.isNotEmpty() &&
             (baseHeader == null || (localChangedHours && !sameReportHours(remoteHours, baseHeader.hours)))
-        val (merged, contested) = base?.repairBase?.let { mergeAcceptedRepair(it, pending.lines, remote.lines) }
-            ?: (remote.lines to emptyList())
-        val choices = if (edits.isNotEmpty() && base?.repairBase == null)
-            legacyRepairChanges(pending.lines, remote.lines) else emptyList()
-        RepairReview(id, version, pending.lines, remote.lines, remoteHours, remote.report.note, merged, contested,
+        val photos = if (edits.isEmpty()) emptyList() else db.photoDao().all().filter { it.reportId == id }
+        val officeByLine = remote.lines.associateBy { it.id }
+        val local = pending.lines.map { line ->
+            val officeIds = officeByLine[line.id]?.photos.orEmpty().mapTo(mutableSetOf()) { it.id }
+            val uploadable = photos.filter { it.lineId == line.id && it.state == "pending" }
+                .mapTo(mutableSetOf()) { it.id }
+            line.copy(photos = line.photos.filter {
+                it.id in officeIds || (it.id in uploadable && photoFiles?.availableForUpload(it.id) == true)
+            })
+        }
+        val removedPhotos = photos.filter { it.state == "removed" }.groupBy { it.lineId }
+            .mapValues { (_, rows) -> rows.mapTo(mutableSetOf()) { it.id } }
+        val lines = if (edits.isEmpty()) RepairLineReview(remote.lines, emptyList())
+            else reviewRepairLines(base?.repairBase, local, remote.lines, removedPhotos)
+        RepairReview(id, version, local, remote.lines, remoteHours, remote.report.note, lines.merged,
             remote.report.status == ReportStatus.ACCEPTED, queue, localHours,
-            if (localChangedHours && !chooseHours) localHours else remoteHours, chooseHours, choices)
+            if (localChangedHours && !chooseHours) localHours else remoteHours, chooseHours, lines.choices,
+            base?.repairBase != null)
     }
 
     internal suspend fun confirmRepairReview(review: RepairReview, profile: FieldSession, action: LocalAction,
-        selected: Set<LegacyRepairChange> = emptySet(), takeLocalHours: Boolean = false) = db.withTransaction {
+        selected: Set<RepairLineChoice> = emptySet(), takeLocalHours: Boolean = false) = db.withTransaction {
         check(repairReview(review.reportId, profile) == review) { "Отчёт снова изменился. Перечитайте его." }
-        check(selected.all { it in review.legacyChoices } && (!takeLocalHours || review.chooseHours))
+        check(selected.all { it in review.lineChoices } && (!takeLocalHours || review.chooseHours))
         val state = requireNotNull(db.deliveryDao().state(review.reportId))
         val current = requireNotNull(dao.report(review.reportId))
-        val lines = applyLegacyRepairChanges(review, selected)
+        val lines = applyRepairLineChoices(review, selected)
         val hours = if (takeLocalHours) review.localHours else review.hours
         val alreadyAccepted = review.alreadyAccepted(lines, hours)
         val status = if (alreadyAccepted) ReportStatus.ACCEPTED else current.status
@@ -446,6 +459,6 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase) :
 
     companion object {
         fun open(context: Context, owner: ReportOwner): OfflineReportStore =
-            OfflineReportStore(OfflineDatabase.open(context, owner))
+            OfflineReportStore(OfflineDatabase.open(context, owner), LocalPhotoFiles(context, owner))
     }
 }

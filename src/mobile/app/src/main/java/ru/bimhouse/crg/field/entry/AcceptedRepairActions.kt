@@ -56,9 +56,9 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
         }
     }
     model.acceptedRepair.review?.let { review ->
-        var selected by remember(review) { mutableStateOf(emptySet<LegacyRepairChange>()) }
+        var selected by remember(review) { mutableStateOf(emptySet<RepairLineChoice>()) }
         var takeLocalHours by remember(review) { mutableStateOf(false) }
-        val linesAfterReview = applyLegacyRepairChanges(review, selected)
+        val linesAfterReview = applyRepairLineChoices(review, selected)
         val hoursAfterReview = if (takeLocalHours) review.localHours else review.hours
         val alreadyAccepted = review.alreadyAccepted(linesAfterReview, hoursAfterReview)
         AlertDialog(onDismissRequest = { model.acceptedRepair.review = null },
@@ -74,12 +74,13 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
                 if (review.chooseHours) ReviewChoice(
                     "Часы смены. В офисе: ${review.remoteHours ?: "Не указаны"}. На телефоне: ${review.localHours ?: "Не указаны"}.",
                     takeLocalHours, { takeLocalHours = it })
-                if (review.legacyChoices.isNotEmpty()) {
-                    Text("У старой правки нет исходного снимка. Отметьте, что перенести с телефона. Остальное сохранится в офисной версии.")
+                if (review.lineChoices.isNotEmpty()) {
+                    if (review.hasLineBase) Text("Офис и телефон изменили одни и те же данные. Отметьте, что взять с телефона.")
+                    else Text("У старой правки нет исходного снимка. Отметьте, что перенести с телефона. Остальное сохранится в офисной версии.")
                     val office = review.remote.associateBy { it.id }
                     val phone = review.local.associateBy { it.id }
                     val site = profile.siteForReport(report)
-                    review.legacyChoices.groupBy { it.lineId }.forEach { (id, changes) ->
+                    review.lineChoices.groupBy { it.lineId }.forEach { (id, changes) ->
                         val remote = office[id]
                         val localLine = phone[id]
                         Text(profile.lineName(requireNotNull(remote ?: localLine)))
@@ -91,7 +92,7 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
                         }
                     }
                 }
-                if (review.contested.isNotEmpty()) Text("Одни и те же строки изменены на телефоне и в офисе. Проверьте, какой состав уйдёт.")
+
                 val groups = listOf("Офисный состав" to review.remote, "Состав после сверки" to linesAfterReview)
                 groups.forEach { (title, rows) ->
                     Text(title)
@@ -118,15 +119,15 @@ private fun ReviewChoice(label: String, checked: Boolean, onCheckedChange: (Bool
     }
 }
 
-private fun reviewValue(field: LegacyRepairField, line: WorkLine?, profile: FieldSession, site: EntrySite?): String {
+private fun reviewValue(field: RepairLineField, line: WorkLine?, profile: FieldSession, site: EntrySite?): String {
     if (line == null) return "Нет строки"
     fun work() = listOfNotNull(
         profile.work(line.workTypeId)?.name ?: line.customName ?: line.workTypeId ?: profile.lineName(line),
         profile.work(line.workTypeId)?.variants?.find { it.id == line.variantId }?.name ?: line.variantId,
         listOfNotNull(line.volume, profile.unit(line.unitId) ?: line.unitId).joinToString(" "),
-        site?.sections?.find { it.id == line.sectionId }?.name ?: line.sectionId ?: "По стройке в целом",
-        line.assignmentIdentity()?.let { line.assignmentName ?: "Из задания ($it)" },
     ).joinToString(" · ")
+    fun section() = site?.sections?.find { it.id == line.sectionId }?.name ?: line.sectionId ?: "По стройке в целом"
+    fun assignment() = line.assignmentIdentity()?.let { line.assignmentName ?: "Из задания ($it)" }
     fun crew() = if (!line.isCrew) "Индивидуально" else
         (listOfNotNull(line.crewRole) + line.participants.map { id -> site?.crew?.find { it.id == id }?.name ?: id }).joinToString(", ")
     fun materials() = line.materials.joinToString(", ") { material ->
@@ -135,14 +136,16 @@ private fun reviewValue(field: LegacyRepairField, line: WorkLine?, profile: Fiel
     }
     fun photos() = line.photos.joinToString(", ") { it.originalName ?: it.id }
     return when (field) {
-        LegacyRepairField.ROW -> listOfNotNull(work(), line.location, line.comment, crew(), materials(), photos())
+        RepairLineField.ROW -> listOfNotNull(work(), section(), assignment(), line.location, line.comment, crew(), materials(), photos())
             .filter { it.isNotBlank() }.joinToString(" · ")
-        LegacyRepairField.WORK -> work()
-        LegacyRepairField.VOLUME -> line.volume
-        LegacyRepairField.PLACE -> line.location
-        LegacyRepairField.COMMENT -> line.comment
-        LegacyRepairField.CREW -> crew()
-        LegacyRepairField.MATERIALS -> materials()
-        LegacyRepairField.PHOTOS -> photos()
+        RepairLineField.WORK -> work()
+        RepairLineField.VOLUME -> line.volume
+        RepairLineField.SECTION -> section()
+        RepairLineField.ASSIGNED_WORK -> listOfNotNull(work(), section(), assignment()).joinToString(" · ")
+        RepairLineField.PLACE -> line.location
+        RepairLineField.COMMENT -> line.comment
+        RepairLineField.CREW -> crew()
+        RepairLineField.MATERIALS -> materials()
+        RepairLineField.PHOTOS -> photos()
     }.orEmpty().ifBlank { "Не указано" }
 }
