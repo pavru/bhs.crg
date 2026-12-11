@@ -72,6 +72,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     private var officeNetworkOnly = false
     private var exchangeObserver: Job? = null
     private val writes = Mutex()
+    val acceptedRepair = AcceptedRepair()
+
     val current: LocalReport? get() = reports.find { it.report.id == selected }
     fun night(now: Instant): LocalReport? = reports.firstOrNull {
         val report = it.report
@@ -146,11 +148,15 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val queue: Set<String>
         val savedPhotos: List<QueuedPhoto>
         val savedLimits: FieldPhotoLimits?
+        val closed: Set<String>
+        val savedDeliveries: Map<String, FieldDeliveryState>
         try {
             saved = opened?.reports().orEmpty()
             queue = opened?.pendingActions()?.mapTo(mutableSetOf()) { it.reportId }.orEmpty()
             savedPhotos = opened?.photoQueue().orEmpty()
             savedLimits = opened?.photoLimits()
+            closed = opened?.knownClosedReports().orEmpty()
+            savedDeliveries = opened?.deliveryStates()?.associateBy { it.reportId }.orEmpty()
         } catch (error: Exception) {
             opened?.close()
             throw error
@@ -169,7 +175,9 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         creating = false
         session = profile
         exchange = null
-        deliveries = emptyMap()
+        deliveries = savedDeliveries
+        acceptedRepair.reset()
+        acceptedRepair.closedIds = closed
         assignments.scope = ASSIGNMENT_TODAY
         assignments.choice = null
         assignments.fromAssignment = false
@@ -279,10 +287,12 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             editor = null
         }
         if (destination == EntryPage.REPORTS) showReport = false
+        acceptedRepair.reset()
     }
 
     fun open(id: String) {
         if (selected != id) {
+            acceptedRepair.reset()
             hoursText = reports.find { it.report.id == id }?.report?.hours.orEmpty()
             editor = null
         }
@@ -294,6 +304,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun showList() {
+        acceptedRepair.reset()
         if (assignments.fromAssignment && assignmentsVisible) page = EntryPage.ASSIGNMENTS
         assignments.fromAssignment = false
         showReport = false
@@ -346,7 +357,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         showReport = true
         editor = if (row == null) LineEditor(WorkLine(id = UUID.randomUUID().toString()))
         else LineEditor(row, existing = true, step = WorkStep.DETAILS,
-            assignmentOrigin = row.takeIf { it.assignmentIdentity() != null }, assignmentDraft = assignmentDraft)
+            assignmentOrigin = row.takeIf { it.assignmentIdentity() != null }, assignmentDraft = assignmentDraft, levelChosen = true)
     }
 
     fun search(query: String) { editor = editor?.copy(query = query) }
@@ -355,8 +366,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     fun chooseWork(kind: EntryWork?) {
         val active = editor ?: return
         editor = active.copy(
-            line = if (kind?.id == active.line.workTypeId) active.line
-            else WorkLine(id = active.line.id, workTypeId = kind?.id, unitId = kind?.unitId),
+            line = active.line.withWork(kind),
             step = WorkStep.DETAILS,
             errors = emptyList(),
         )
@@ -364,9 +374,34 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
 
     fun changeLine(line: WorkLine) { editor = editor?.copy(line = line, errors = emptyList()) }
 
+    fun selectLineLevel(level: String) {
+        val active = editor ?: return
+        val section = level.takeUnless { it == WHOLE_SITE_LEVEL }
+        editor = active.copy(line = active.line.copy(sectionId = section), levelChosen = true, errors = emptyList())
+    }
+
+    fun swapLineWork() {
+        editor = editor?.copy(step = WorkStep.PICK, errors = emptyList())
+    }
+
+    fun removeLine(lineId: String) {
+        if (acceptedRepair.update { rows -> rows.filterNot { it.id == lineId } }) return
+        val local = current ?: return
+        val row = local.lines.find { it.id == lineId } ?: return
+        val owner = session?.owner ?: return
+        runWrite(scheduleExchange = true) {
+            rewrite(local.report.id) { input -> input.copy(lines = input.lines.filterNot { it.id == lineId }) }
+            withContext(Dispatchers.IO) {
+                val files = LocalPhotoFiles(getApplication(), owner)
+                row.photos.forEach { files.photo(it.id).delete() }
+            }
+        }
+    }
+
     fun backFromLine() {
         val active = editor ?: return
         editor = when {
+            active.step == WorkStep.PICK && active.existing -> active.copy(step = WorkStep.DETAILS)
             active.step == WorkStep.EXTRAS -> active.copy(step = WorkStep.DETAILS)
             active.step == WorkStep.DETAILS && !active.existing -> active.copy(step = WorkStep.PICK)
             else -> null
@@ -378,7 +413,9 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val local = current ?: return
         val edited = if (active.assignmentOrigin?.let(active.line::sameAssignmentDetails) != false) active.line
             else active.line.withoutAssignment()
-        val missing = session?.missingForReport(edited, local.report).orEmpty()
+        val profile = session ?: return
+        val missing = profile.missing(edited) +
+            if (active.missingLevel(profile.siteForReport(local.report))) listOf("Раздел стройки") else emptyList()
         if (missing.isNotEmpty()) {
             editor = active.copy(errors = missing)
             return
@@ -391,6 +428,12 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             customName = active.line.customName?.trim(),
             materials = active.line.materials.filter { it.nomenclatureId != null || !it.note.isNullOrBlank() },
         )
+        if (acceptedRepair.update { rows ->
+            if (active.existing) rows.map { if (it.id == line.id) line else it } else rows + line
+        }) {
+            editor = null
+            return
+        }
         runWrite(scheduleExchange = active.assignmentDraft) {
             if (active.assignmentDraft) saveAssignment(local.report.id, line, action())
             else rewrite(local.report.id) { input ->
@@ -418,9 +461,9 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             beginCatalogMapping(report.report.id)
             return
         }
-        val incomplete = report.lines.firstOrNull { profile.missingForReport(it, report.report).isNotEmpty() }
+        val incomplete = report.lines.firstOrNull { profile.missing(it).isNotEmpty() }
         if (incomplete != null) {
-            message = "Проверьте работу «${profile.lineName(incomplete)}»: ${profile.missingForReport(incomplete, report.report).joinToString()}."
+            message = "Проверьте работу «${profile.lineName(incomplete)}»: ${profile.missing(incomplete).joinToString()}."
             return
         }
         runWrite(scheduleExchange = true) {
@@ -523,6 +566,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         reports = currentStore.reports()
         hoursText = refreshedHours(hoursText, previous, current?.report?.hours)
         pendingIds = currentStore.pendingActions().mapTo(mutableSetOf()) { it.reportId }
+        acceptedRepair.closedIds = currentStore.knownClosedReports()
         photoLimits = currentStore.photoLimits()
         photoQueue = currentStore.photoQueue()
         assignments.refresh(currentStore)

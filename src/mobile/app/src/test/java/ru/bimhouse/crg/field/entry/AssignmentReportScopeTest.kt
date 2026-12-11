@@ -4,6 +4,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.ZoneId
@@ -22,9 +24,27 @@ class AssignmentReportScopeTest {
 
     @Test
     fun keepsWholeConstructionAssignmentWithoutRelaxingManualWorkValidation() {
-        assertEquals(emptyList<String>(), session.missingForReport(linked, report))
-        assertEquals(listOf("Раздел стройки"), session.missingForReport(linked.withoutAssignment(), report))
-        assertEquals(listOf("Объём"), session.missingForReport(linked.copy(volume = null), report))
+        val site = requireNotNull(session.siteForReport(report))
+        val manual = LineEditor(linked.withoutAssignment())
+        assertTrue(manual.missingLevel(site))
+        assertFalse(manual.missingLevel(site.copy(sections = emptyList())))
+        assertFalse(manual.copy(levelChosen = true).missingLevel(site))
+        assertFalse(LineEditor(linked, levelChosen = true).missingLevel(site))
+        assertEquals(emptyList<String>(), session.missing(linked.withoutAssignment()))
+        assertEquals(listOf("Объём"), session.missing(linked.copy(volume = null)))
+    }
+
+    @Test
+    fun replacingWorkKeepsCompatibleFieldsAndRequiresNewVariantAndAmount() {
+        val old = linked.copy(variantId = "old", comment = "Оси", photos = listOf(WorkPhotoDeclaration("p", null)))
+        val replaced = old.withWork(EntryWork("new", "Светильник", "pcs", listOf(EntryChoice("new-option", "Накладной"))))
+        assertEquals(old.id, replaced.id)
+        assertEquals(old.photos, replaced.photos)
+        assertEquals(old.comment, replaced.comment)
+        assertEquals("pcs", replaced.unitId)
+        assertNull(replaced.volume)
+        assertNull(replaced.variantId)
+        assertFalse(old.sameAssignmentDetails(replaced))
     }
 
     @Test

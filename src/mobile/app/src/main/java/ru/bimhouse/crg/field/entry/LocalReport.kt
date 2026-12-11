@@ -114,7 +114,12 @@ internal data class ReportLineRecord(
 )
 
 @Serializable
-data class LocalReport(val report: ReportRecord, val lines: List<WorkLine>)
+data class LocalReport(
+    val report: ReportRecord,
+    val lines: List<WorkLine>,
+    // Только в снимке pending-операции. Не меняет таблицы и читается из прежних снимков как null.
+    val repairBase: List<WorkLine>? = null,
+)
 
 internal fun LocalReport.input(): ReportInput {
     val placement = ReportPlacement(ZoneId.of(report.companyZoneId), report.constructionId?.let(UUID::fromString),

@@ -23,7 +23,8 @@ internal class FieldOutbox(
             var outstanding = actions
             while (outstanding.isNotEmpty()) {
                 val current = store.state(id)
-                if (current.refusal in explicitChoices) break
+                val repair = outstanding.last().snapshot().repairBase != null
+                if (current.refusal in explicitChoices || repair && current.refusal == "period-closed") break
                 var inFlight = current
                 try {
                     val prepared = current.request()
@@ -77,6 +78,11 @@ internal class FieldOutbox(
                     val reason = if (inFlight.request()?.assignmentWrite == true && error.status == 404 &&
                         error.reason != "report-not-found") "assignment-entry-unavailable" else error.reason ?: "http-${error.status}"
                     store.save(inFlight.copy(refusal = reason, refusalJson = details?.toString()))
+                    if (repair && reason == "version-conflict") {
+                        val latest = fieldSyncJson.decodeFromString<JsonObject>(
+                            get("$FIELD_REPORTS/${inFlight.remoteId}").decodeToString())
+                        store.refreshRepairSource(latest)
+                    }
                     break
                 }
             }

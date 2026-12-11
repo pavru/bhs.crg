@@ -72,7 +72,8 @@ internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryM
     when (editor.step) {
         WorkStep.PICK -> WorkPicker(model, profile, site, editor)
         WorkStep.DETAILS -> {
-            LineDetails(editor.line, profile, site, kind, editor.errors, model::changeLine)
+            if (editor.existing) TextButton(onClick = model::swapLineWork) { Text("Заменить вид работы") }
+            LineDetails(editor.line, profile, site, kind, editor.errors, editor.levelChosen, model::selectLineLevel, model::changeLine)
             Button(onClick = model::nextLine, modifier = Modifier.fillMaxWidth().testTag("line-next")) { Text("Далее") }
         }
         WorkStep.EXTRAS -> {
@@ -120,7 +121,7 @@ private fun WorkPicker(model: EntryModel, profile: FieldSession, site: EntrySite
 @Composable
 private fun LineDetails(
     line: WorkLine, profile: FieldSession, site: EntrySite?, work: EntryWork?,
-    errors: List<String>, onChange: (WorkLine) -> Unit,
+    errors: List<String>, levelChosen: Boolean, onLevel: (String) -> Unit, onChange: (WorkLine) -> Unit,
 ) {
     if (line.workTypeId == null) OutlinedTextField(
         line.customName.orEmpty(), { onChange(line.copy(customName = it)) }, label = { Text("Название работы") },
@@ -130,10 +131,11 @@ private fun LineDetails(
         EntrySelect("Вариант вида работы", line.variantId, work.variants, { onChange(line.copy(variantId = it)) }, "line-variant")
     }
     if (site != null && site.sections.isNotEmpty()) {
-        if (line.sectionId == null && line.assignmentIdentity() != null) {
-            Text("По стройке в целом", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        EntrySelect("Раздел стройки", line.sectionId, site.sections, { onChange(line.copy(sectionId = it)) }, "line-section")
+        val selected = line.sectionId ?: WHOLE_SITE_LEVEL.takeIf { levelChosen }
+        EntrySelect("Раздел стройки", selected, listOf(EntryChoice(WHOLE_SITE_LEVEL, WHOLE_SITE_LABEL)) + site.sections,
+            onLevel, "line-section")
+    } else if (line.sectionId == null && site != null) {
+        Text(WHOLE_SITE_LABEL, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (work == null) {
         EntrySelect("Единица", line.unitId, profile.units, { onChange(line.copy(unitId = it)) }, "line-unit")

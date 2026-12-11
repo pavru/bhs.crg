@@ -58,6 +58,9 @@ internal interface FieldPhotoDao {
     @Query("UPDATE field_photo_queue SET state = 'removed', message = NULL WHERE id = :id")
     suspend fun remove(id: String)
 
+    @Query("UPDATE field_photo_queue SET state = 'removed', message = NULL WHERE reportId = :reportId AND lineId = :lineId")
+    suspend fun removeLine(reportId: String, lineId: String)
+
     @Query("SELECT * FROM field_photo_limits WHERE `key` = 0")
     suspend fun limits(): FieldPhotoLimits?
 

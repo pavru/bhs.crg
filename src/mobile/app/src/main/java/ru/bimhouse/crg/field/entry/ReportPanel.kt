@@ -12,6 +12,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -53,10 +55,15 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
     val report = local.report
     val date = LocalDate.parse(report.date)
     val site = profile.siteForReport(report)
-    val editable = report.status.keyEditable
-    val linesEditable = report.status != ReportStatus.ACCEPTED
+    val closureKnown = report.id in model.acceptedRepair.closedIds || model.deliveries[report.id]?.refusal == "period-closed"
+    val editable = report.status.keyEditable && !closureKnown
+    val repair = model.acceptedRepair.draft?.takeIf { it.report.id == report.id }
+    val linesEditable = !closureKnown && (report.status != ReportStatus.ACCEPTED || repair != null)
+    val visibleLines = repair?.lines ?: local.lines
     val sections = local.lines.mapNotNull { line -> site?.sections?.find { it.id == line.sectionId }?.name }.distinct()
     val editor = model.editor
+    val inlineEditor = editor?.takeIf { it.existing && !it.assignmentDraft }
+    var removingId by rememberSaveable(report.id) { mutableStateOf<String?>(null) }
     var keyOptions by rememberSaveable(report.id) { mutableStateOf(false) }
     var selectingDate by rememberSaveable(report.id) { mutableStateOf(false) }
     Column(
@@ -93,12 +100,13 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
         }
         HorizontalDivider()
         ReturnComment(report)
-        if (editor != null) {
+        AcceptedReportActions(local, model, profile, closureKnown, repair, editor == null)
+        if (editor != null && inlineEditor == null) {
             LineWizard(local, profile, model, editor)
         } else {
             Text("Работы", style = MaterialTheme.typography.titleMedium)
             val unfinished = model.assignments.drafts[report.id].orEmpty()
-            if (local.lines.isEmpty() && unfinished.isEmpty()) Text("Добавьте первую работу смены.")
+            if (visibleLines.isEmpty() && unfinished.isEmpty()) Text("Добавьте первую работу смены.")
             unfinished.forEach { line ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(profile.lineName(line), style = MaterialTheme.typography.titleSmall)
@@ -109,14 +117,26 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
                     }
                 }
             }
-            local.lines.forEach { line ->
+            visibleLines.forEach { line ->
                 androidx.compose.runtime.key(line.id) {
-                    SavedLine(line, site, profile, linesEditable, onEdit = { model.beginLine(line) }) {
-                        LinePhotoPanel(report.id, line, model, profile.owner, editable)
+                    Card {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SavedLine(line, site, profile, linesEditable && editor == null, onEdit = { model.beginLine(line) }) {
+                                LinePhotoPanel(report.id, line, model, profile.owner, editable && editor == null)
+                            }
+                            if (inlineEditor?.line?.id == line.id) LineWizard(local, profile, model, inlineEditor)
+                            else if (linesEditable && editor == null) TextButton(
+                                onClick = { removingId = line.id }, enabled = !model.saving,
+                                modifier = Modifier.testTag("remove-line-${line.id}"),
+                            ) { Text("Удалить строку") }
+                        }
                     }
                 }
             }
-            if (editable) {
+            if (repair != null && linesEditable && editor == null) {
+                OutlinedButton(onClick = { model.beginLine() }) { Text("Добавить работу") }
+            }
+            if (editable && editor == null) {
                 OutlinedButton(onClick = { model.beginLine() }) { Text("Выбрать работу") }
                 OutlinedTextField(
                     value = model.hoursText, onValueChange = model::changeHours, enabled = !model.saving,
@@ -134,10 +154,23 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
             model.deliveries[report.id]?.refusal?.takeIf { it.startsWith("assignment-") }?.let {
                 EntryError(fieldExchangeMessage(it, model.pendingIds.size, report))
             }
-            if (editable) Button(onClick = model::submit, enabled = !model.saving, modifier = Modifier.fillMaxWidth().testTag("submit-report")) {
+            if (editable && editor == null) Button(onClick = model::submit, enabled = !model.saving, modifier = Modifier.fillMaxWidth().testTag("submit-report")) {
                 Text(if (report.status == ReportStatus.RETURNED) "Подать снова" else "Подать отчёт")
             }
         }
+    }
+    visibleLines.find { it.id == removingId }?.let { row ->
+        AlertDialog(onDismissRequest = { removingId = null },
+            title = { Text("Удалить строку?") },
+            text = { Text(buildString {
+                append(profile.lineName(row))
+                if (row.assignmentIdentity() != null) append(". Задание потеряет факт этой строки")
+                if (row.photos.isNotEmpty()) append(". Снимки строки будут удалены из очереди")
+                if (repair != null) append(" после сохранения отчёта")
+            }) },
+            dismissButton = { TextButton(onClick = { removingId = null }) { Text("Отмена") } },
+            confirmButton = { Button(onClick = { removingId = null; model.removeLine(row.id) }) { Text("Удалить") } },
+        )
     }
     if (selectingDate) DateChoice(date, onClose = { selectingDate = false }) {
         model.changeKey(it, report.shift)
@@ -189,6 +222,7 @@ private fun SavedLine(line: WorkLine, site: EntrySite?, profile: FieldSession, e
     val kind = profile.work(line.workTypeId)
     val variant = kind?.variants?.find { it.id == line.variantId }?.name
     val section = site?.sections?.find { it.id == line.sectionId }?.name
+        ?: WHOLE_SITE_LABEL.takeIf { line.sectionId == null && site != null }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(profile.lineName(line), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -207,7 +241,6 @@ private fun SavedLine(line: WorkLine, site: EntrySite?, profile: FieldSession, e
             Text("Изменить · ${profile.lineName(line)}")
         }
         photos()
-        HorizontalDivider()
     }
 }
 

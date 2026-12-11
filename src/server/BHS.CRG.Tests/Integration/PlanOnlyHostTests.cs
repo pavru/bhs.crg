@@ -79,6 +79,12 @@ public class PlanOnlyHostTests(PlanOnlyHost host)
             lines = new[] { new { details = new { act = "А-17" } } },
         });
         Assert.Equal(HttpStatusCode.NotImplemented, edit.StatusCode);
+        using var fieldEdit = await client.PutAsJsonAsync($"/api/field/v1/reports/{Guid.NewGuid()}", new
+        {
+            changeId = Guid.NewGuid(),
+        });
+        Assert.Equal(HttpStatusCode.NotImplemented, fieldEdit.StatusCode);
+        Assert.Equal("work", (await fieldEdit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("module").GetString());
     }
 
     [Fact]

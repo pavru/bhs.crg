@@ -78,6 +78,10 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
     suspend fun state(id: String) = dao.state(id) ?: FieldDeliveryState(id)
     suspend fun cache(id: String) = FieldSyncStore(db).fieldReport(id)
     suspend fun save(state: FieldDeliveryState) = dao.save(state)
+
+    suspend fun refreshRepairSource(body: JsonObject) = db.withTransaction {
+        ReportFeedCache(db.syncDao()).save(body)
+    }
     suspend fun removedPhotos(reportId: String): Map<String, List<QueuedPhoto>> = db.photoDao().all()
         .filter { it.reportId == reportId && it.state == "removed" }.groupBy { it.lineId }
 

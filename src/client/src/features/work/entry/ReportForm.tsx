@@ -12,6 +12,7 @@ import { useAuth } from '@/shared/hooks/useAuth';
 import { Banner } from '@/shared/ui/Banner';
 import { Button, IconButton } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
+import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
 import { ArrowBack } from '@/shared/ui/icons';
 import { LeaveGuard } from '@/shared/ui/LeaveGuard';
 import { useGuardedLeave, useGuardedNavigate } from '@/shared/ui/NavigationGuard';
@@ -109,6 +110,8 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
   const [restoredLines, setRestoredLines] = useState<number[]>([]);
   const [mergeConflicts, setMergeConflicts] = useState<string[]>([]);
   const [headerRestored, setHeaderRestored] = useState(false);
+  const [repair, setRepair] = useState(false);
+  const [discardRepair, setDiscardRepair] = useState(false);
   const [busy, setBusy] = useState<'save' | 'submit' | 'read' | 'photo'>();
   const protocol = useRef<{ key: string; id: string } | null>(null);
   const creation = useRef<{ input: ReportInput; header: ReportHeader; contents: ReportContents } | null>(null);
@@ -122,7 +125,8 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
   const unchangedKey = baseline.date === header.date && baseline.constructionId === header.constructionId;
   const knownSite = !!currentSite || (unchangedKey && !!saved);
   const dirty = !!incomplete || baseline.shift !== header.shift || !unchangedKey || !sameContent(contents, savedContents);
-  const locked = reportLocked(saved);
+  const canRepair = mode === 'own' && saved?.status === 'accepted' && !saved.periodClosed;
+  const locked = reportLocked(saved) && !(canRepair && repair);
   const headerLocked = reportKeyLocked(saved);
   const formProblem = incomplete ?? (!header.date ? 'Укажите дату смены.'
     : !header.constructionId ? 'Выберите стройку.'
@@ -194,6 +198,7 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
       const nextHeader = resetHeader ? serverHeader : mergedHeader;
       const needsSave = !sameContent(nextHeader, serverHeader) || !sameContent(nextContents, fresh);
       await accept(row, nextHeader, nextContents);
+      if (repair) setRepair(false);
       setHeaderRestored(resetHeader);
       if (replay?.restored.length) setRestoredLines(replay.restored);
       if (replay?.conflicts.length) setMergeConflicts(replay.conflicts);
@@ -228,7 +233,7 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
     const next = headerOf(row);
     const mergedHeader = rebaseHeader(baseline, header, next);
     const keyLocked = reportKeyLocked(row);
-    const rebased = rebaseContents(savedContents, contents, contentsOf(row), reportLocked(row));
+    const rebased = rebaseContents(savedContents, contents, contentsOf(row), reportLocked(row) && !(repair && row.status === 'accepted' && !row.periodClosed));
     await accept(row, keyLocked ? next : mergedHeader, rebased.contents);
     setHeaderRestored(keyLocked && (!!incomplete || !sameContent(mergedHeader, next)));
     if (keyLocked) setIncomplete(null);
@@ -239,7 +244,7 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
   async function removePhoto(lineId: string, photoId: string) {
     if (locked || busy || failure?.stale) return;
     const line = saved?.lines.find(line => line.id === lineId);
-    if (!saved || !line?.photos.some(photo => photo.id === photoId)) {
+    if (repair || !saved || !line?.photos.some(photo => photo.id === photoId)) {
       forget(photoId);
       setContents(current => ({ ...current, lines: current.lines.map(item => item.id === lineId
         ? { ...item, photos: item.photos.filter(photo => photo.id !== photoId) } : item) }));
@@ -282,6 +287,13 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
     </p>}
     {saved?.returnComment && <Banner tone="warning">{saved.returnComment}</Banner>}
     {saved?.periodClosed && <Banner tone="info">Период закрыт.</Banner>}
+    {canRepair && !repair && <Button onClick={() => setRepair(true)}>Исправить отчёт</Button>}
+    {canRepair && repair && <Banner tone="warning">
+      Сохранение изменений вернёт отчёт в приёмку. Стройка, дата и смена не меняются.
+    </Banner>}
+    {saved?.marks.some(mark => mark.code === 'accepted-changed') && <Banner tone="info">
+      Изменение принятого. Отчёт снова ожидает приёмки.
+    </Banner>}
     {headerRestored && <Banner tone="warning">
       Стройка, дата и смена восстановлены из отчёта, поскольку его шапка уже закрыта для правки. Введённые правки строк и часов остались в форме.
     </Banner>}
@@ -323,7 +335,7 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
       <TextField containerClassName="max-w-xs" label="Часы за смену" inputMode="decimal" value={contents.hours}
         readOnly={locked} disabled={!!busy} onChange={event => setContents(old => ({ ...old, hours: event.target.value }))} />
     </Card>
-    <ReportLines lines={contents.lines} scope={{ siteId: header.constructionId, date: header.date, mode,
+    <ReportLines key={repair ? 'repair' : 'ordinary'} inlineCards={repair} lines={contents.lines} scope={{ siteId: header.constructionId, date: header.date, mode,
       reportId: saved?.constructionId === header.constructionId ? saved?.id : undefined, reportVersion: saved?.version }}
       siteReady={knownSite && !!header.date && !incomplete} disabled={locked || !!busy}
       savedLines={saved?.lines} photos={{ uploads, locked, closed: !!saved?.periodClosed,
@@ -333,14 +345,23 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
     {!locked && <>
       {formProblem && !incomplete && <p className="text-body-small text-on-surface-variant">{formProblem}</p>}
       <div className="flex flex-wrap justify-end gap-2">
+        {repair && <Button variant="text" disabled={!!busy}
+          onClick={() => dirty ? setDiscardRepair(true) : setRepair(false)}>Выйти из правки</Button>}
         <Button variant={saved ? 'outlined' : 'filled'} loading={busy === 'save'}
           disabled={!!busy || !!formProblem || failure?.stale || (!!saved && !dirty)} onClick={() => void save(true)}>
-          {saved ? 'Сохранить' : 'Создать черновик'}
+          {repair ? 'Сохранить исправление' : saved ? 'Сохранить' : 'Создать черновик'}
         </Button>
         {saved && !headerLocked && <Button variant="filled" loading={busy === 'submit'}
           disabled={!!busy || dirty || failure?.stale} onClick={() => void submit()}>Подать отчёт</Button>}
       </div>
     </>}
+    <ConfirmDialog open={discardRepair} onOpenChange={setDiscardRepair} title="Выйти без сохранения?"
+      confirmLabel="Выйти без сохранения" description="Несохранённые изменения будут отброшены. Статус отчёта не изменится."
+      onConfirm={() => {
+        setContents(savedContents);
+        setFailure(undefined);
+        setRepair(false);
+      }} />
   </div>;
 
   function goBackToEmployee() {
