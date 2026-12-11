@@ -43,13 +43,12 @@ internal data class FieldSession(
     fun work(id: String?): EntryWork? = works.find { it.id == id }
     fun unit(id: String?): String? = units.find { it.id == id }?.name
     fun siteName(record: ReportRecord): String =
-        site(record.constructionId)?.name ?: record.unlistedSiteName ?: "Стройка из сохранённого отчёта"
+        site(record.constructionId)?.name ?: record.assignmentSiteName ?: record.unlistedSiteName ?: "Стройка из сохранённого отчёта"
 
     fun lineName(line: WorkLine): String =
         line.assignmentName ?: work(line.workTypeId)?.name ?: line.customName ?: "Сохранённая работа"
 
-    fun missing(line: WorkLine): List<String> = buildList {
-        val kind = work(line.workTypeId)
+    fun missing(line: WorkLine, kind: EntryWork? = work(line.workTypeId)): List<String> = buildList {
         if (line.workTypeId == null && line.customName.isNullOrBlank()) add("Название работы")
         if (line.unitId.isNullOrBlank()) add("Единица")
         if (line.volume.decimalOrNull()?.let { it.signum() > 0 } != true) add("Объём")

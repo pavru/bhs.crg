@@ -16,6 +16,7 @@ internal class FieldOutbox(
     private val store: FieldDeliveryStore,
     private val get: suspend (String) -> ByteArray,
     private val assignmentEntry: Boolean = false,
+    private val extraSiteAssignments: Boolean = false,
     private val send: suspend (FieldOutboxRequest) -> ByteArray,
 ) {
     suspend fun deliver() {
@@ -52,7 +53,7 @@ internal class FieldOutbox(
                         inFlightJson = fieldSyncJson.encodeToString(request), refusal = null, refusalJson = null,
                     )
                     store.save(inFlight)
-                    if (request.assignmentWrite && !assignmentEntry) {
+                    if ((request.assignmentWrite && !assignmentEntry) || (request.extraAssignmentWrite && !extraSiteAssignments)) {
                         store.save(inFlight.copy(refusal = "assignment-entry-unavailable"))
                         break
                     }
@@ -85,7 +86,8 @@ internal class FieldOutbox(
                         ))
                         continue
                     }
-                    val reason = if (inFlight.request()?.assignmentWrite == true && error.status == 404 &&
+                    val attempted = inFlight.request()
+                    val reason = if (attempted?.assignmentWrite == true && error.status == 404 &&
                         error.reason != "report-not-found") "assignment-entry-unavailable" else error.reason ?: "http-${error.status}"
                     store.save(inFlight.copy(refusal = reason, refusalJson = details?.toString()))
                     if (canReview && reason == "version-conflict") refreshReviewSource(inFlight)
@@ -128,8 +130,12 @@ internal class FieldOutbox(
         correctiveChangeId: String? = null,
     ): FieldOutboxRequest? {
         val first = actions.first()
-        val last = if (first.action == ReportAction.SUBMIT) first
-            else actions.takeWhile { it.action != ReportAction.SUBMIT }.last()
+        val edits = actions.takeWhile { it.action != ReportAction.SUBMIT }
+        // Перед разовым переносом досылаем уже начатый обычный отчёт в его прежнем протоколе.
+        val ordinaryPrefix = if (first.action == ReportAction.CREATE && !first.snapshot().report.hasExtraAssignmentScope)
+            edits.takeWhile { entry -> entry.snapshot().lines.none { it.extraAssignment && it.assignmentProof != null } }
+        else emptyList()
+        val last = if (first.action == ReportAction.SUBMIT) first else ordinaryPrefix.lastOrNull() ?: edits.last()
         val snapshot = last.snapshot()
         val local = if (snapshot.report.constructionId != null) {
             val currentLines = store.localLines(state.reportId).associateBy { it.id }
@@ -170,7 +176,16 @@ internal class FieldOutbox(
             store.save(state.copy(refusal = "version-missing"))
             return null
         }
-        val collection = if (lines.any { it.fieldText("assignmentProof") != null }) FIELD_ASSIGNMENT_REPORTS else FIELD_REPORTS
+        val proofIds = lines.filter { it.fieldText("assignmentProof") != null }.map { it.fieldText("id") }.toSet()
+        val extraAssignmentWrite = local.lines.any { line ->
+            line.extraAssignment && (assignmentLineIds[line.id] ?: line.id) in proofIds
+        }
+        if (create && local.report.hasExtraAssignmentScope && !extraAssignmentWrite) return null
+        val collection = when {
+            extraAssignmentWrite -> FIELD_EXTRA_ASSIGNMENT_REPORTS
+            proofIds.isNotEmpty() -> FIELD_ASSIGNMENT_REPORTS
+            else -> FIELD_REPORTS
+        }
         val path = when {
             create -> collection
             submit -> "$FIELD_REPORTS/$targetId/submit"
@@ -201,7 +216,7 @@ internal class FieldOutbox(
             }
         }
         return FieldOutboxRequest(last.sequence, if (create || submit) "POST" else "PUT", path, body,
-            version.takeUnless { create }, assignmentLineIds)
+            if (create && extraAssignmentWrite) "0" else version.takeUnless { create }, assignmentLineIds, extraAssignmentWrite)
     }
 
     private companion object {

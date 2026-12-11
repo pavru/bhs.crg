@@ -153,6 +153,53 @@ it('в Мои задания показывает местные даты стр
   expect(screen.getByText(formatDatePrecise(localDates[0]))).toBeTruthy();
 });
 
+it('выдаёт из карточки без обычного назначения при отдельном праве руководителя', async () => {
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path === '/account/access') return { data: { permissions: ['work.dailyassignment.all'], modules: [] } };
+    if (path.endsWith('/candidates')) return { data: { items: [{ employeeId: 'extra', name: 'Иван', assigned: false }] } };
+    if (path.endsWith('/catalog/work-types')) return { data: { items: [{ id: 'type', name: 'Кабель', unitName: 'м' }] } };
+    if (path.endsWith('/extra-sites/a')) return { data: { ...site, employees: [], source: null } };
+    return { data: { items: [{ id: 'a', name: 'Маяк', today: site.date }] } };
+  });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: {} });
+  mount('office');
+  fireEvent.click(await screen.findByRole('button', { name: 'Новое задание' }));
+  await select('Монтажник', 'Иван · без назначения');
+  await select('Вид работы', 'Кабель');
+  fireEvent.click(screen.getByRole('button', { name: 'Выдать задание' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith(
+    expect.stringMatching('/extra-sites/a/employees/extra/dates/2026-12-07/manual/'),
+    { workTypeId: 'type', sectionId: null, plannedVolume: null }, { headers: { 'If-Match': '0' } }));
+  expect(screen.queryByText('Источник заданий')).toBeNull();
+});
+
+it('сохраняет введённый факт при отказе и отличает идентификатор другой смены', async () => {
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/site-report-context')
+    ? { data: { restricted: true, periodClosed: false, report: null, kinds: [] } }
+    : { data: { items: [{ ...site, employees: [{ ...site.employees[0], items: [{ ...row, isExtra: true }] }] }] } });
+  vi.mocked(apiClient.put).mockRejectedValue(new Error('Контрольный отказ'));
+  mount('own');
+  fireEvent.click(await screen.findByRole('button', { name: 'В отчёт' }));
+  const fact = await screen.findByRole('textbox', { name: 'Факт, м' }) as HTMLInputElement;
+  const hours = screen.getByRole('textbox', { name: 'Часы за смену' });
+  fireEvent.change(fact, { target: { value: '65' } });
+  fireEvent.change(hours, { target: { value: '8' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить факт' }));
+  expect(await screen.findByText(/Введённые данные сохранены/)).toBeTruthy();
+  expect(fact.value).toBe('65');
+  const firstPath = vi.mocked(apiClient.put).mock.calls[0][0];
+  await select('Смена', 'Ночная');
+  const nextFact = await screen.findByRole('textbox', { name: 'Факт, м' });
+  fireEvent.change(nextFact, { target: { value: '12' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Часы за смену' }), { target: { value: '6' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить факт' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(apiClient.put).mock.calls[1][0]).not.toBe(firstPath);
+  expect(vi.mocked(apiClient.put).mock.calls[1][1]).toMatchObject({
+    shift: 'night', hours: 6, lines: [{ dailyAssignmentId: 'row', volume: 12 }],
+  });
+});
+
 it('отличает отсутствие связи с сотрудником от пустого списка заданий', async () => {
   vi.mocked(apiClient.get).mockResolvedValue({ data: { reason: 'not-linked', items: [] } });
   mount('own');

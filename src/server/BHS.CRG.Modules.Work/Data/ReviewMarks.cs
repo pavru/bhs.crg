@@ -13,7 +13,7 @@ namespace BHS.CRG.Modules.Work.Data;
 /// <param name="CrewMismatchReports">Отчёты с расхождением в группе, чей итог требует утверждения.</param>
 public sealed record ReviewMarkSources(
     IQueryable<ReportJournalEntry> Journal, IQueryable<Assignment> Assignments, Guid? Viewer,
-    IQueryable<Guid> CrewMismatchReports);
+    IQueryable<Guid> CrewMismatchReports, IQueryable<Guid> CancelledAssignmentIds);
 
 /// <summary>Пометка в ответе: код для отбора и счётчика, текст — для человека.</summary>
 public sealed record ReviewMarkDto(string Code, string Text);
@@ -51,6 +51,7 @@ public static class ReviewMarks
     public const string SamePerson = "same-person";
     public const string ManagerEdit = "manager-edit";
     public const string SiteNotAssigned = "site-not-assigned";
+    public const string AssignmentCancelled = "assignment-cancelled";
     public const string CrewMismatch = "crew-mismatch";
     public const string AcceptedChanged = "accepted-changed";
     public const string PhotosPending = "photos-pending";
@@ -87,6 +88,9 @@ public static class ReviewMarks
             "назначения (work-11): у сотрудника нет назначения на стройку отчёта на его дату",
             s => r => !s.Assignments.Any(a => a.EmployeeId == r.EmployeeId && a.ConstructionId == r.ConstructionId
                                               && a.DateFrom <= r.Date && (a.DateTo == null || r.Date <= a.DateTo))),
+        new(AssignmentCancelled, "задание отменено",
+            "связь строки отчёта с отменённым дополнительным заданием (WORK-67)",
+            s => r => r.Lines.Any(l => l.DailyAssignmentId.HasValue && s.CancelledAssignmentIds.Contains(l.DailyAssignmentId.Value))),
         // Отчёт уходит, не дожидаясь фото (WORK-34): строка объявила фото, файл ещё не дошёл. Ответы называют число —
         // «фото не загружены: 2» (Dtos).
         new(PhotosPending, "фото не загружены",

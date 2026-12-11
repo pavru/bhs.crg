@@ -33,25 +33,57 @@ public sealed class DailyAssignmentReportLinks(
         }).ToArray();
     }
 
-    internal async Task<IReadOnlyList<ReportLineValues>> ResolveAsync(
-        Report report, Guid site, DateOnly date, IReadOnlyList<ReportLineValues> lines, CancellationToken ct)
+    internal async Task<(bool Assigned, IReadOnlyList<DailyAssignmentDecision> Rows)> ContextAsync(
+        Guid employeeId, Guid site, DateOnly date, CancellationToken ct)
     {
-        var stored = report.Lines.ToDictionary(l => l.Id, l => l.DailyAssignmentId);
-        if (lines.All(l => l.DailyAssignmentId is null && l.AssignmentScheduleWorkId is null
-            && stored.GetValueOrDefault(l.Id) is null))
+        var employee = (await employees.GetAsync([employeeId], ct))?.SingleOrDefault();
+        if (employee is null || employee.Archived || employee.NotWorkingOn(date) is not null)
+            return (false, []);
+        var assigned = await AssignmentGate.EntryAssignments(db, employee, date)
+            .AnyAsync(a => a.Kind == AssignmentKind.Installer && a.ConstructionId == site, ct);
+        var rows = await db.DailyAssignmentDecisions.AsNoTracking().Where(d => d.EmployeeId == employeeId
+            && d.ConstructionId == site && d.Date == date && d.IsExtra && !d.Excluded).ToListAsync(ct);
+        return (assigned, rows);
+    }
+
+    internal async Task<bool> RequiresScopeForOwnWebCreateAsync(Guid employeeId, ReportHeaderValues header, CancellationToken ct)
+    {
+        if (!await db.DailyAssignmentDecisions.AnyAsync(d => d.EmployeeId == employeeId
+            && d.ConstructionId == header.ConstructionId && d.Date == header.Date && d.IsExtra && !d.Excluded, ct))
+            return false;
+        return !(await ContextAsync(employeeId, header.ConstructionId, header.Date, ct)).Assigned;
+    }
+
+    internal async Task<IReadOnlyList<ReportLineValues>> ResolveAsync(
+        Report report, ReportHeaderValues header, IReadOnlyList<ReportLineValues> lines, CancellationToken ct,
+        bool fromExtra = false, bool field = false)
+    {
+        var (site, date) = (header.ConstructionId, header.Date);
+        var stored = report.Lines.ToDictionary(l => l.Id);
+        if (!fromExtra && !report.HasExtraAssignmentScope
+            && lines.All(l => l.DailyAssignmentId is null && l.AssignmentScheduleWorkId is null
+                && stored.GetValueOrDefault(l.Id)?.DailyAssignmentId is null))
             return lines;
 
         await db.LockDailyAssignmentsAsync(site, ct);
-
         var rows = await db.DailyAssignmentDecisions.Where(d => d.ConstructionId == site
             && d.Date == date && d.EmployeeId == report.EmployeeId).ToListAsync(ct);
+        var byExtraId = rows.Where(d => d.IsExtra).ToDictionary(d => d.Id);
+        var restricted = (fromExtra || report.HasExtraAssignmentScope || lines.Any(l =>
+            l.DailyAssignmentId is { } id && byExtraId.ContainsKey(id)))
+            && !(await ContextAsync(report.EmployeeId, site, date, ct)).Assigned;
+        if (restricted)
+        {
+            await EnsureExtraScopeAsync(report, header, lines, byExtraId, stored, field, ct);
+            report.MarkExtraAssignmentScope();
+        }
         var byId = rows.ToDictionary(d => d.Id);
         var byWork = rows.Where(d => d.ScheduleWorkId.HasValue).ToDictionary(d => d.ScheduleWorkId!.Value);
         var result = new List<ReportLineValues>(lines.Count);
         var linked = new HashSet<Guid>();
         foreach (var line in lines)
         {
-            var oldId = stored.GetValueOrDefault(line.Id);
+            var oldId = stored.GetValueOrDefault(line.Id)?.DailyAssignmentId;
             var id = line.DailyAssignmentId ?? oldId;
             var row = id is { } known ? byId.GetValueOrDefault(known) : null;
             if (line.AssignmentScheduleWorkId is { } workId)
@@ -70,7 +102,9 @@ public sealed class DailyAssignmentReportLinks(
 
             var explicitLink = line.DailyAssignmentId is not null || line.AssignmentScheduleWorkId is not null;
             var valid = row is not null && Compatible(row, line)
-                && (!row.Excluded || oldId == row.Id || line.VerifiedAssignment is not null);
+                && (!row.Excluded || oldId == row.Id || (row.IsExtra
+                    ? PermitsCancelled(row, line)
+                    : line.VerifiedAssignment is not null));
             if (!valid && line.VerifiedAssignment is not null)
                 throw DailyAssignmentProofs.Invalid();
             if (!valid && explicitLink)
@@ -83,6 +117,45 @@ public sealed class DailyAssignmentReportLinks(
         }
 
         return result;
+    }
+
+    private async Task EnsureExtraScopeAsync(
+        Report report, ReportHeaderValues header, IReadOnlyList<ReportLineValues> lines,
+        IReadOnlyDictionary<Guid, DailyAssignmentDecision> extra, IReadOnlyDictionary<Guid, ReportLine> stored,
+        bool field, CancellationToken ct)
+    {
+        if (report.KeyChanges(header.ConstructionId, header.Date, header.Shift))
+            throw new InvalidRequestException("Стройка, дата и смена отчёта по разовому заданию не меняются.");
+        var employee = (await employees.GetAsync([report.EmployeeId], ct))?.SingleOrDefault();
+        if (employee is null || employee.Archived || employee.NotWorkingOn(header.Date) is not null)
+            RefuseExtra(field);
+        if (lines.Count == 0 && stored.Count == 0)
+            RefuseExtra(field);
+
+        foreach (var line in lines)
+        {
+            var previous = stored.GetValueOrDefault(line.Id);
+            var fixedKey = previous is not null
+                && previous.KeyOn(report.ConstructionId) == line.KeyOn(header.ConstructionId)
+                && (line.DailyAssignmentId is null || previous.DailyAssignmentId == line.DailyAssignmentId);
+            if (fixedKey && line.AssignmentScheduleWorkId is null)
+                continue;
+
+            if (line.AssignmentScheduleWorkId is not null || line.DailyAssignmentId is not { } id
+                || !extra.TryGetValue(id, out var assignment) || !Compatible(assignment, line)
+                || line.Volume <= 0m || (assignment.Excluded && !PermitsCancelled(assignment, line))
+                || (field && line.VerifiedAssignment?.ExtraIssuedAt is null))
+                RefuseExtra(field);
+        }
+    }
+
+    private static bool PermitsCancelled(DailyAssignmentDecision row, ReportLineValues line) =>
+        row.CancelledAt is { } cancelled && line.VerifiedAssignment?.ExtraIssuedAt is { } issued && issued <= cancelled;
+
+    private static void RefuseExtra(bool field)
+    {
+        if (field) throw DailyAssignmentProofs.Invalid();
+        throw new InvalidRequestException("В отчёте доступны только действующие выданные задания этой стройки на выбранную дату.");
     }
 
     private async Task<DailyAssignmentDecision> ResolveWorkAsync(

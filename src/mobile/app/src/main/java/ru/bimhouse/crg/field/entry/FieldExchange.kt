@@ -142,12 +142,17 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 val info = server.verifyInstance()
                 val assignments = FieldAssignmentStore(db)
                 assignments.capability(server.dailyAssignmentEntry)
-                if (assignments.receiveTodayAndSelection(binding.credentials.deviceId, server::get, notices, server::isActive))
+                if (assignments.receiveTodayAndSelection(binding.credentials.deviceId, { path ->
+                        val suffix = if ('?' in path) "&extraSiteAssignments=true" else "?extraSiteAssignments=true"
+                        server.get(if (info.extraSiteAssignments) path + suffix else path)
+                    }, notices, server::isActive))
+
                     notices.publish(notifications, setOf(FieldNoticeKind.ASSIGNMENTS), server::isActive)
                 else notices.publish(notifications, emptySet(), server::isActive)
                 val readReports = try {
                     try {
-                        FieldOutbox(delivery, server::get, server.dailyAssignmentEntry, server::sendReport).deliver()
+                        FieldOutbox(delivery, server::get, server.dailyAssignmentEntry,
+                            extraSiteAssignments = info.extraSiteAssignments, send = server::sendReport).deliver()
                     } catch (_: FieldIncompatible) {
                         // Чтение и наблюдение остаются доступны при общем протоколе.
                     } catch (error: FieldHttpFailure) {

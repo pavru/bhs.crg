@@ -34,6 +34,35 @@ public sealed class DailyAssignmentReader(
         ModuleConstruction site, DateOnly date, Guid employeeId, CancellationToken ct) =>
         ReadAsync(site, date, employeeId, null, ct);
 
+    internal async Task<IReadOnlyList<DailyAssignmentRow>> ExtraRowsAsync(
+        ModuleConstruction site, DateOnly date, Guid employeeId, CancellationToken ct)
+    {
+        var view = await ReadExtraAsync(site, date, ct, employeeId);
+        return view.Employees.SelectMany(e => e.Items).Where(row => !row.Excluded).ToArray();
+    }
+
+    internal async Task<DailyAssignmentSiteView> ReadExtraAsync(
+        ModuleConstruction site, DateOnly date, CancellationToken ct, Guid? ownEmployeeId = null)
+    {
+        var decisions = await db.DailyAssignmentDecisions.Where(d => d.ConstructionId == site.Id && d.Date == date
+            && d.IsExtra && (ownEmployeeId == null || d.EmployeeId == ownEmployeeId)).ToListAsync(ct);
+        var ids = decisions.Select(d => d.EmployeeId).Distinct().ToArray();
+        var known = await employees.GetAsync(ids, ct) ?? [];
+        var names = known.ToDictionary(e => e.Id, e => e.FullName);
+        var assigned = await db.Assignments.AsNoTracking().Where(a => a.ConstructionId == site.Id
+            && a.Kind == AssignmentKind.Installer && a.DateFrom <= date && (a.DateTo == null || a.DateTo >= date)
+            && ids.Contains(a.EmployeeId)).Select(a => a.EmployeeId).ToListAsync(ct);
+        var facts = await reports.DailyAssignmentFactsForSiteAsync(site.Id, [], decisions.Select(d => d.Id).ToArray(),
+            planItems, ct);
+        var people = decisions.GroupBy(d => d.EmployeeId).Select(group => new DailyAssignmentEmployeeView(
+            group.Key, names.GetValueOrDefault(group.Key, "Сотрудник удалён"), assigned.Contains(group.Key),
+            group.OrderBy(d => d.Name).ThenBy(d => d.Id).Select(d => View(d) with
+            {
+                State = d.Excluded ? "excluded" : facts.ByAssignment.GetValueOrDefault(d.Id).State(d.PlannedVolume),
+            }).ToArray())).OrderBy(e => e.Name).ThenBy(e => e.EmployeeId).ToArray();
+        return await WithLabelsAsync(new(site.Id, site.Name, date, null, people, null, site.Sections), site.Sections, ct);
+    }
+
     private async Task<DailyAssignmentSiteView> ReadAsync(
         ModuleConstruction site, DateOnly date, Guid? ownEmployeeId, ModuleReader? reader, CancellationToken ct)
     {
@@ -43,7 +72,7 @@ public sealed class DailyAssignmentReader(
             && (ownEmployeeId == null || a.EmployeeId == ownEmployeeId))
             .Select(a => a.EmployeeId).Distinct().ToListAsync(ct);
         var saved = await db.DailyAssignmentDecisions.Where(d => d.ConstructionId == site.Id && d.Date == date
-            && (ownEmployeeId == null || d.EmployeeId == ownEmployeeId)).ToListAsync(ct);
+            && (ownEmployeeId == null ? !d.IsExtra : d.EmployeeId == ownEmployeeId)).ToListAsync(ct);
 
         var known = await employees.GetAsync(assigned.Concat(saved.Select(d => d.EmployeeId)).Distinct().ToArray(), ct)
             ?? [];
@@ -142,7 +171,7 @@ public sealed class DailyAssignmentReader(
 
     internal DailyAssignmentRow View(DailyAssignmentDecision row) =>
         new(row.Id, row.ScheduleWorkId, row.WorkTypeId, row.SectionId, row.UnitId, row.Name,
-            row.PlannedVolume, row.Excluded, db.VersionOf(row), row.Excluded ? "excluded" : "assigned");
+            row.PlannedVolume, row.Excluded, db.VersionOf(row), row.Excluded ? "excluded" : "assigned", IsExtra: row.IsExtra);
 
     private static DailyAssignmentWorkBalance Balance(DailyAssignmentScheduleWork work, DailyAssignmentFacts facts)
     {

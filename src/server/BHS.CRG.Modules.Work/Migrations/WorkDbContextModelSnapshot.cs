@@ -140,6 +140,10 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<DateTimeOffset?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at");
+
                     b.Property<Guid>("ConstructionId")
                         .HasColumnType("uuid")
                         .HasColumnName("construction_id");
@@ -155,6 +159,10 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.Property<bool>("Excluded")
                         .HasColumnType("boolean")
                         .HasColumnName("excluded");
+
+                    b.Property<bool>("IsExtra")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_extra");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -457,6 +465,10 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.Property<Guid?>("EnteredByUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("entered_by_user_id");
+
+                    b.Property<bool>("HasExtraAssignmentScope")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_extra_assignment_scope");
 
                     b.Property<decimal?>("Hours")
                         .HasPrecision(5, 2)

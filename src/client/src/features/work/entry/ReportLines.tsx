@@ -3,6 +3,8 @@ import {
   catalogLabels, useEntryCatalog, type EntryCatalogScope, type MaterialOption, type UnitOption, type WorkTypeOption,
 } from '@/shared/api/workEntryCatalog';
 import type { RequiredReportField, WorkReportLine } from '@/shared/api/workReports';
+import type { AssignmentRow } from '@/shared/api/dailyAssignments';
+import { Select, SelectItem } from '@/shared/ui/Select';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
@@ -19,13 +21,14 @@ import { withDetailValue } from '../reportDetails';
 import { emptyLine, type DraftLine } from './reportContents';
 import { missingForId } from './reportPresentation';
 
-export function ReportLines({ scope, lines, savedLines, photos, disabled, siteReady, refreshWorkTypes, errors, focus, onChange, correction, onPickType, inlineCards }: {
+export function ReportLines({ scope, lines, savedLines, photos, disabled, siteReady, refreshWorkTypes, errors, focus, onChange, correction, onPickType, inlineCards, restrictedAssignments }: {
   scope: EntryCatalogScope; lines: DraftLine[]; disabled: boolean; siteReady: boolean;
   savedLines?: WorkReportLine[]; errors?: RequiredReportField[]; focus?: RequiredReportField;
   photos?: ReportPhotos;
   refreshWorkTypes?: boolean;
   correction?: boolean;
   inlineCards?: boolean;
+  restrictedAssignments?: AssignmentRow[];
   onPickType?: (type: WorkTypeOption) => void;
   onChange: (update: (lines: DraftLine[]) => DraftLine[]) => void;
 }) {
@@ -96,8 +99,27 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
       },
     } });
   }
+  function assignmentPicker(line: DraftLine, index: number) {
+    const current = restrictedAssignments?.find(row => row.id === line.dailyAssignmentId);
+    const used = new Set(lines.filter(other => other !== line).map(other => other.dailyAssignmentId));
+    const choices = restrictedAssignments?.filter(row => row.id && !used.has(row.id)) ?? [];
+    return <Select label={`Задание, строка ${index + 1}`} value={current?.id ?? undefined}
+      placeholder={line.assignedWorkName ?? 'Сохранённая работа'} disabled={disabled || !choices.length}
+      onValueChange={id => {
+        const picked = choices.find(row => row.id === id);
+        if (!picked || picked.id === line.dailyAssignmentId) return;
+        update(line, { dailyAssignmentId: picked.id, assignedWorkName: picked.name,
+          workTypeId: picked.workTypeId, unitId: picked.unitId, sectionId: picked.sectionId,
+          ...(line.workTypeId !== picked.workTypeId ? { variantId: null } : {}),
+          ...(line.unitId !== picked.unitId ? { volume: '', requiresVolume: true } : {}) });
+      }}>
+      {choices.map(row => <SelectItem key={row.id!} value={row.id!}>
+        {row.name} · {row.sectionId ? row.sectionName ?? 'Раздел недоступен' : 'По стройке в целом'}
+      </SelectItem>)}
+    </Select>;
+  }
   const columns: EditGridColumn<DraftLine>[] = [
-    { key: 'type', label: 'Вид работы', cell: (line, index) => <WorkTypePicker scope={scope}
+    { key: 'type', label: 'Вид работы', cell: (line, index) => restrictedAssignments ? assignmentPicker(line, index) : <WorkTypePicker scope={scope}
       label={`Вид работы, строка ${index + 1}`} value={line.workTypeId} type={typeOf(line.workTypeId)}
       disabled={disabled || !siteReady} onPick={type => {
         setPickedTypes(old => ({ ...old, [type.id]: type }));
@@ -155,6 +177,8 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
 
   function linkWarning(line: DraftLine) {
     const saved = savedLines?.find(item => item.id === line.id);
+    if (saved?.dailyAssignmentId && restrictedAssignments && saved.dailyAssignmentId !== line.dailyAssignmentId)
+      return <Banner tone="warning">При сохранении прежнее задание потеряет факт. Строка будет связана с выбранным заданием.</Banner>;
     return saved?.dailyAssignmentId && (saved.workTypeId !== line.workTypeId ||
       saved.sectionId !== line.sectionId || saved.unitId !== line.unitId)
       ? <Banner tone="warning">При сохранении связь с заданием будет снята. Эта строка больше не войдёт в факт задания.</Banner>
@@ -204,7 +228,7 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
 
   return <div className="space-y-3">
     {inlineCards ? <>
-      <Button variant="tonal" disabled={disabled || !siteReady} onClick={addLine}>Добавить строку</Button>
+      {siteReady && <Button variant="tonal" disabled={disabled} onClick={addLine}>Добавить строку</Button>}
       {lines.map((line, index) => <Card key={line.id} title={`Строка ${index + 1} · ${typeOf(line.workTypeId)?.displayName ?? 'Работа'}`}>
         <p className="text-body-medium">{line.volume || '—'} {units.get(line.unitId)?.name}
           {savedLines?.find(saved => saved.id === line.id)?.dailyAssignmentId && ' · Из задания'}

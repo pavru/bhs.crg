@@ -3,6 +3,7 @@ using BHS.CRG.Modules.Access;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work.Access;
 using BHS.CRG.Modules.Work.Data;
+using BHS.CRG.Modules.Work.Endpoints;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -13,7 +14,7 @@ internal sealed record AssignmentDecisionRequest(decimal? PlannedVolume, bool Ex
 
 internal sealed class DailyAssignmentWriter(
     WorkDbContext db, AssignmentGate gate, IModuleConstructions constructions, IModuleWorkTypes workTypes,
-    IModuleEmployees employees, DailyAssignmentReader reader)
+    IModuleEmployees employees, DailyAssignmentReader reader, ExtraAssignmentGate extraGate, IModuleClock clock)
 {
     internal async Task<DailyAssignmentSourceView> ChooseSourceAsync(
         Guid site, Guid scheduleId, string seen, ModuleReader actor, CancellationToken ct)
@@ -40,17 +41,20 @@ internal sealed class DailyAssignmentWriter(
     }
 
     internal async Task<DailyAssignmentRow> CreateManualAsync(Guid site, Guid employee, DateOnly date, Guid rowId,
-        ManualAssignmentRequest body, string seen, CancellationToken ct)
+        ManualAssignmentRequest body, string seen, CancellationToken ct, bool extra = false)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var construction = await LockSiteAsync(site, ct);
+        var construction = await LockSiteAsync(site, ct, extra);
         var saved = await db.DailyAssignmentDecisions.SingleOrDefaultAsync(d => d.Id == rowId, ct);
         EnsureVersion(seen, saved is null ? "0" : db.VersionOf(saved));
         if (saved is not null)
             throw Changed();
         if (rowId == Guid.Empty)
             throw new InvalidRequestException("Назовите новый идентификатор ручной строки.");
-        await EnsureAssignedAsync(site, employee, date, ct);
+        if (extra)
+            await EnsureWorksAsync(employee, date, ct);
+        else
+            await EnsureAssignedAsync(site, employee, date, ct);
         if (body.SectionId is { } section && !construction.Sections.Any(s => s.Id == section))
             throw new InvalidRequestException("Раздел не принадлежит выбранной стройке.");
         var known = await workTypes.GetAsync([body.WorkTypeId], ct)
@@ -58,7 +62,7 @@ internal sealed class DailyAssignmentWriter(
         if (known.SingleOrDefault() is not { Archived: false, UnitId: { } unit } kind)
             throw new InvalidRequestException("Выберите действующий вид работы с единицей измерения.");
 
-        var row = DailyAssignmentDecision.Manual(employee, site, date, kind.Id, body.SectionId, unit, kind.DisplayName, rowId);
+        var row = DailyAssignmentDecision.Manual(employee, site, date, kind.Id, body.SectionId, unit, kind.DisplayName, rowId, extra);
         row.Update(body.PlannedVolume, false);
         db.DailyAssignmentDecisions.Add(row);
         try { await db.SaveChangesAsync(ct); }
@@ -72,14 +76,22 @@ internal sealed class DailyAssignmentWriter(
     }
 
     internal async Task<DailyAssignmentRow> ChangeManualAsync(Guid site, Guid rowId,
-        AssignmentDecisionRequest body, string seen, CancellationToken ct)
+        AssignmentDecisionRequest body, string seen, CancellationToken ct, bool extra = false)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await LockSiteAsync(site, ct);
+        await LockSiteAsync(site, ct, extra);
         var row = await db.DailyAssignmentDecisions.SingleOrDefaultAsync(d => d.ConstructionId == site
-            && d.Id == rowId && d.ScheduleWorkId == null, ct) ?? throw new NotFoundException("Строка задания не найдена.");
+            && d.Id == rowId && d.ScheduleWorkId == null && d.IsExtra == extra, ct)
+            ?? throw new NotFoundException("Строка задания не найдена.");
         EnsureVersion(seen, db.VersionOf(row));
-        row.Update(body.PlannedVolume, body.Excluded);
+        if (extra)
+        {
+            if (row.Excluded && !body.Excluded)
+                await EnsureWorksAsync(row.EmployeeId, row.Date, ct);
+            row.UpdateExtra(body.PlannedVolume, body.Excluded, clock.UtcNow());
+        }
+        else
+            row.Update(body.PlannedVolume, body.Excluded);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return reader.View(row);
@@ -109,13 +121,24 @@ internal sealed class DailyAssignmentWriter(
         return reader.View(saved);
     }
 
-    private async Task<ModuleConstruction> LockSiteAsync(Guid site, CancellationToken ct)
+    private async Task<ModuleConstruction> LockSiteAsync(Guid site, CancellationToken ct, bool extra = false)
     {
         await db.LockSiteAsync(site, ct);
         await db.LockDailyAssignmentsAsync(site, ct);
-        await gate.EnsureAsync(site, ct);
+        if (extra)
+            await extraGate.EnsureAsync(site, ct);
+        else
+            await gate.EnsureAsync(site, ct);
         return (await constructions.ListAsync(ct)).SingleOrDefault(s => s.Id == site)
             ?? throw new NotFoundException("Стройка не найдена.");
+    }
+
+    private async Task EnsureWorksAsync(Guid employeeId, DateOnly date, CancellationToken ct)
+    {
+        var employee = (await employees.GetAsync([employeeId], ct))?.SingleOrDefault()
+            ?? throw new InvalidRequestException("Сотрудник не найден.");
+        if (AssignmentRules.Unfit(employee, AssignmentKind.Installer, date, date) is { } reason)
+            throw new InvalidRequestException($"Задание нельзя выдать: {reason}.");
     }
 
     private async Task EnsureAssignedAsync(Guid site, Guid employee, DateOnly day, CancellationToken ct)

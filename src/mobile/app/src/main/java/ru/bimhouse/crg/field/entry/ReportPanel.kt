@@ -55,6 +55,7 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
     val report = local.report
     val date = LocalDate.parse(report.date)
     val site = profile.siteForReport(report)
+    val restricted = site == null && (report.hasExtraAssignmentScope || local.lines.any { it.extraAssignment })
     val closureKnown = report.id in model.acceptedRepair.closedIds || model.deliveries[report.id]?.refusal == "period-closed"
     val editable = report.status.keyEditable && !closureKnown
     val repair = model.acceptedRepair.draft?.takeIf { it.report.id == report.id }
@@ -75,13 +76,14 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
             Text(if (model.assignments.fromAssignment) "Мои задания" else "Мои отчёты", Modifier.padding(start = 8.dp))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (editable && editor == null) TextButton(onClick = { keyOptions = !keyOptions }, modifier = Modifier.weight(1f)) {
+            if (editable && editor == null && !restricted) TextButton(onClick = { keyOptions = !keyOptions }, modifier = Modifier.weight(1f)) {
                 Text(shiftTitle(report))
             } else Text(shiftTitle(report), Modifier.weight(1f))
             DeliveryIcon(report.id in model.pendingIds)
             LifeStatus(report.status)
         }
         EntryHeading(site?.name ?: model.assignments.siteName(report.constructionId) ?: profile.siteName(report))
+        if (restricted) Text("Разовый доступ · работы из ваших заданий", color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (sections.isNotEmpty()) Text(sections.joinToString(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (report.constructionId == null) Text("Объекта нет в списке", color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (editable && keyOptions && editor == null) {
@@ -133,11 +135,13 @@ internal fun ReportPanel(local: LocalReport, model: EntryModel, profile: FieldSe
                     }
                 }
             }
-            if (repair != null && linesEditable && editor == null) {
+            if (!restricted && repair != null && linesEditable && editor == null) {
                 OutlinedButton(onClick = { model.beginLine() }) { Text("Добавить работу") }
             }
             if (editable && editor == null) {
-                OutlinedButton(onClick = { model.beginLine() }) { Text("Выбрать работу") }
+                if (restricted) OutlinedButton(onClick = { model.navigate(EntryPage.ASSIGNMENTS) }) {
+                    Text("К выданным заданиям")
+                } else OutlinedButton(onClick = { model.beginLine() }) { Text("Выбрать работу") }
                 OutlinedTextField(
                     value = model.hoursText, onValueChange = model::changeHours, enabled = !model.saving,
                     label = { Text("Часы смены") },

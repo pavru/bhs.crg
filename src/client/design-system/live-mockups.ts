@@ -1,3 +1,4 @@
+import { workExtraAssignmentsMockup } from './work63/mockup';
 import { workReportEditingMockup } from './work66/mockup';
 import { fieldNotificationsMockup } from './mob-notifications/mockup';
 import type { LiveMockup } from './mockup-model';
@@ -304,7 +305,7 @@ export const liveMockups = [
     aliases: [],
     reference: 'openspec/changes/work-employee-device-entry/design.md · D4',
   },
-  duplicatePaymentMockup, paymentRequisitesMockup, workEntryMockup, workReportEditingMockup, planOffersMockup, planCalendarsMockup,
+  duplicatePaymentMockup, paymentRequisitesMockup, workEntryMockup, workReportEditingMockup, workExtraAssignmentsMockup, planOffersMockup, planCalendarsMockup,
   planSchedulesMockup, planProgressMockup, workSummaryMockup, workCustomerFieldsMockup, workMaterialsMockup,
   {
     id: 'plan-estimate-mapping-04-material-workspace',

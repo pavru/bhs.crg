@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
+import { useAccess } from '@/shared/api/access';
 import { useDailyAssignment, useDailyAssignmentSites, useDailyAssignmentWrites,
   type AssignmentEmployee, type AssignmentRow, type DailyAssignment } from '@/shared/api/dailyAssignments';
 import { Banner } from '@/shared/ui/Banner';
@@ -16,6 +17,7 @@ import { PageHeader } from '@/shared/ui/PageHeader';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { apiError, isConflict } from '@/shared/utils/apiError';
 import { AssignmentEditor } from './AssignmentEditor';
+import { ExtraAssignmentDay } from './ExtraAssignmentDay';
 import { AssignmentBalances, AssignmentRows } from './AssignmentRows';
 
 function nextDay(today: string) {
@@ -26,13 +28,18 @@ function nextDay(today: string) {
 
 export function DailyAssignmentsPage() {
   const [params, setParams] = useSearchParams();
+  const { data: access } = useAccess();
+  const canSchedule = access?.permissions?.includes('work.assignment.edit') === true;
+  const canExtra = canSchedule || access?.permissions?.includes('work.dailyassignment.all') === true;
+  const extra = canExtra && (!canSchedule || params.get('view') === 'extra');
   const requestedSite = params.get('site');
   const date = params.get('date') ?? '';
-  const sites = useDailyAssignmentSites();
+  const sites = useDailyAssignmentSites(extra);
   const choices = sites.data ?? [];
   const site = requestedSite ? choices.find(option => option.id === requestedSite) : choices[0];
-  const assignment = useDailyAssignment(site?.id ?? '', date);
+  const assignment = useDailyAssignment(site?.id ?? '', date, extra);
   const [choosingTomorrow, setChoosingTomorrow] = useState(false);
+  const Day = extra ? ExtraAssignmentDay : AssignmentDay;
 
   function chooseDay(value: string) {
     setParams(previous => {
@@ -57,7 +64,17 @@ export function DailyAssignmentsPage() {
 
   return <div className="h-full min-w-0 overflow-auto px-4 py-4 md:px-6">
     <div className="mx-auto grid max-w-7xl gap-4">
-      <PageHeader title="Дневные задания" />
+      <PageHeader title={extra ? 'Дополнительные задания' : 'Дневные задания'} />
+      {canSchedule && <div role="group" aria-label="Вид заданий" className="flex flex-wrap gap-2">
+        <Button variant={extra ? 'tonal' : 'text'} aria-pressed={extra}
+          onClick={() => setParams(previous => { const next = new URLSearchParams(previous); next.set('view', 'extra'); return next; })}>
+          Дополнительные задания
+        </Button>
+        <Button variant={extra ? 'text' : 'tonal'} aria-pressed={!extra}
+          onClick={() => setParams(previous => { const next = new URLSearchParams(previous); next.delete('view'); return next; })}>
+          Дневные задания
+        </Button>
+      </div>}
       {sites.isError ? <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void sites.refetch() }]}>
         {apiError(sites.error, 'Не удалось загрузить стройки.')}
       </Banner> : sites.isPending ? <p role="status" className="text-body-medium">Загружаем стройки…</p>
@@ -89,7 +106,7 @@ export function DailyAssignmentsPage() {
           {!site ? <Banner tone="error">Стройка недоступна для управления заданиями.</Banner>
             : assignment.isError ? <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void assignment.refetch() }]}>
               {apiError(assignment.error, 'Не удалось загрузить задания.')}
-            </Banner> : assignment.data ? <AssignmentDay key={`${site.id}:${assignment.data.date}`} assignment={assignment.data} />
+            </Banner> : assignment.data ? <Day key={`${site.id}:${assignment.data.date}`} assignment={assignment.data} />
               : <p role="status" className="text-body-medium">Загружаем задания…</p>}
         </>}
     </div>

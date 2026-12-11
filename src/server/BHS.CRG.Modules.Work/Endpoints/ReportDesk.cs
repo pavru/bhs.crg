@@ -89,6 +89,7 @@ public sealed class ReportDesk(
             {
                 await delivery.LockAsync(ct);
                 delivery.EnsureDate(employeeId, header.Date);
+                if (viewer.ExtraAssignmentWrite) delivery.EnsureStillActive();
             }
             await db.LockReportCreationAsync(employeeId, id, ct);
             if (await UnlistedAccess.IdTakenAsync(db, id, ct)) throw new ConflictException(IdTaken);
@@ -99,7 +100,10 @@ public sealed class ReportDesk(
             if (viewer.FieldDelivery is { AssignmentWrite: true } assignmentDelivery)
                 lines = assignments.VerifyFieldAssignments(assignmentDelivery.Access, header, body, lines);
             var (seq, now) = (await db.NextReportSeqAsync(employeeId, ct), time.GetUtcNow());
-            var report = await writer.CreateAsync(id, employeeId, header, lines, seq, now, ct);
+            var fromExtra = viewer.ExtraAssignmentWrite || (viewer.FieldDelivery is null && viewer.EmployeeId == employeeId
+                && await assignments.RequiresScopeForOwnWebCreateAsync(employeeId, header, ct));
+            var report = await writer.CreateAsync(id, employeeId, header, lines, seq, now, ct,
+                fromExtra: fromExtra, field: viewer.FieldDelivery is not null);
             FieldPhotoDeclarations.MarkNew(viewer.FieldDelivery, report, []);
             if (enteredBy is var (userId, name)) report.EnteredBy(userId, name);
             await db.SaveChangesAsync(ct);
@@ -121,6 +125,7 @@ public sealed class ReportDesk(
             {
                 await delivery.LockAsync(ct);
                 delivery.EnsureDate(employeeId, header.Date);
+                if (viewer.ExtraAssignmentWrite) delivery.EnsureStillActive();
             }
             await db.LockReportCreationAsync(employeeId, id, ct);
             if (await UnlistedAccess.IdTakenAsync(db, id, ct)) throw new ConflictException(IdTaken);
@@ -161,6 +166,7 @@ public sealed class ReportDesk(
         if (delivery is not null) await delivery.LockAsync(ct);
         var report = await reads.FindAsync(viewer, id, ct) ?? throw new NotFoundException(NotFoundText);
         delivery?.EnsureDate(report.EmployeeId, report.Date);
+        if (viewer.ExtraAssignmentWrite) delivery?.EnsureStillActive();
         UnlistedBinding? binding = null;
         if (body.BoundSourceId is { } sourceId)
         {
@@ -206,7 +212,8 @@ public sealed class ReportDesk(
         if (delivery is not null) lines = WithWebDetails(lines, report.Lines);
         if (delivery is { AssignmentWrite: true })
         {
-            if (!report.KeyEditable()) throw new ReportStatusException(report.Status);
+            if (!report.KeyEditable() && !lines.Any(line => line.VerifiedAssignment?.ExtraIssuedAt is not null))
+                throw new ReportStatusException(report.Status);
             lines = assignments.VerifyFieldAssignments(delivery.Access, header, body, lines);
         }
 
@@ -218,7 +225,11 @@ public sealed class ReportDesk(
         if (changesCrew) await crew.LockAsync(report, ct);
         var (seq, now) = (await db.NextReportSeqAsync(report.EmployeeId, ct), time.GetUtcNow());
         var priorPhotos = FieldPhotoDeclarations.ExistingIds(delivery, report);
-        var dropped = await writer.ChangeAsync(report, header, lines, seq, now, ct);
+        var fromExtra = viewer.ExtraAssignmentWrite || lines.Any(line => line.VerifiedAssignment?.ExtraIssuedAt is not null);
+        if (!report.KeyEditable() && lines.Any(line => report.Lines.All(old => old.Id != line.Id)
+            && (fromExtra || report.HasExtraAssignmentScope && line.DailyAssignmentId is not null)))
+            throw new ReportStatusException(report.Status);
+        var dropped = await writer.ChangeAsync(report, header, lines, seq, now, ct, fromExtra: fromExtra, field: delivery is not null);
         FieldPhotoDeclarations.MarkNew(delivery, report, priorPhotos);
         kind = ReportJournal.AfterOwnEdit(viewer, report, before, now, kind);
         if (changesCrew) await crew.LinesChangedAsync(report, before, ct);
@@ -255,6 +266,7 @@ public sealed class ReportDesk(
             if (delivery is not null) await delivery.LockAsync(ct);
             var report = await reads.FindAsync(viewer, id, ct) ?? throw new NotFoundException(NotFoundText);
             delivery?.EnsureDate(report.EmployeeId, report.Date);
+        if (viewer.ExtraAssignmentWrite) delivery?.EnsureStillActive();
             if (delivery is null) ReportPeriods.EnsureOpen(boundaries, report);
             var seen = SeenVersions.Required(request, "отчёта");
             if (delivery is not null)

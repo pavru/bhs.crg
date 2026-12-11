@@ -33,7 +33,12 @@ class AssignmentEntryUiTest {
     val compose = createEmptyComposeRule()
 
     @Test
-    fun assignmentTabOpensTheSameLineAndHidesTheSnapshotAfterRevocation() {
+    fun assignmentTabOpensTheSameLineAndHidesTheSnapshotAfterRevocation() = exercise(extra = false)
+
+    @Test
+    fun extraAssignmentEditsInsideItsCardAndOpensTheWholeReport() = exercise(extra = true)
+
+    private fun exercise(extra: Boolean) {
         val now = Instant.now()
         val zone = ZoneId.of("Asia/Vladivostok")
         val date = now.atZone(zone).toLocalDate()
@@ -47,8 +52,10 @@ class AssignmentEntryUiTest {
         val previous = bindings.load()
         val row = FieldAssignmentWork(dailyAssignmentId = UUID.randomUUID().toString(), workTypeId = UUID.randomUUID().toString(),
             unitId = UUID.randomUUID().toString(), name = "Прокладка кабеля из задания", unitName = "м",
-            plannedVolume = JsonPrimitive(80), state = "assigned", canTransfer = true, assignmentProof = "fixture-proof")
-        val site = FieldAssignmentSite(id.toString(), "Тестовая стройка MOB-41", date.toString(), zone.id, listOf(row))
+            plannedVolume = JsonPrimitive(80), state = "assigned", canTransfer = true, assignmentProof = "fixture-proof",
+            isExtra = extra)
+        val site = FieldAssignmentSite(id.toString(), "Тестовая стройка MOB-41", date.toString(), zone.id, listOf(row),
+            restricted = extra)
         // Сохраняем соединение, пока открыта Activity, для межэкземплярных уведомлений Room.
         val db = OfflineDatabase.open(context, owner)
         fun write(block: suspend () -> Unit) = runBlocking { block() }
@@ -59,12 +66,12 @@ class AssignmentEntryUiTest {
                 for (shift in Shift.entries) store.create(UUID.randomUUID(), ReportInput(ReportPlacement(zone, id, zone), date, shift),
                     LocalAction(UUID.randomUUID(), now))
                 val refs = FieldSyncStore(db)
-                refs.applyReferencePage(ReferenceScope("sites", date).key, null, FieldReferencePage(listOf(buildJsonObject {
+                if (!extra) refs.applyReferencePage(ReferenceScope("sites", date).key, null, FieldReferencePage(listOf(buildJsonObject {
                     put("id", id.toString())
                     put("name", site.name)
                     put("timeZoneId", zone.id)
                 }), "ready", replace = true, more = false, cursor = "sites-fixture"))
-                refs.applyReferencePage(ReferenceScope("sections", date).key, null, FieldReferencePage(listOf(buildJsonObject {
+                if (!extra) refs.applyReferencePage(ReferenceScope("sections", date).key, null, FieldReferencePage(listOf(buildJsonObject {
                     put("id", UUID.randomUUID().toString())
                     put("constructionId", id.toString())
                     put("name", "Корпус")
@@ -82,7 +89,11 @@ class AssignmentEntryUiTest {
                 compose.onNodeWithText("Дневная смена", substring = true).performClick()
                 compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("line-volume")).fetchSemanticsNodes().isNotEmpty() }
                 see("По стройке в целом")
-                compose.onNodeWithTag("line-volume").performTextInput("65")
+                if (extra) {
+                    see("Весь отчёт")
+                    compose.onNodeWithTag("report-hours").performScrollTo().performTextInput("8")
+                }
+                compose.onNodeWithTag("line-volume").performScrollTo().performTextInput("65")
                 compose.onNodeWithTag("line-next").performScrollTo().performClick()
                 compose.onNodeWithTag("line-save").performScrollTo().performClick()
                 see("65")
@@ -91,7 +102,11 @@ class AssignmentEntryUiTest {
                     assertEquals(row.dailyAssignmentId, saved.dailyAssignmentId)
                     assertNull(saved.sectionId)
                 }
-                compose.onNodeWithText("Мои задания").performScrollTo().performClick()
+                if (extra) {
+                    compose.onNodeWithText("Весь отчёт").performScrollTo().performClick()
+                    see("К выданным заданиям")
+                    compose.onNodeWithText("К выданным заданиям").performScrollTo().performClick()
+                } else compose.onNodeWithText("Мои задания").performScrollTo().performClick()
                 see("Открыть строку")
                 write {
                     db.assignmentDao().saveSnapshot(CachedAssignmentSnapshot(ASSIGNMENT_TODAY, 2,

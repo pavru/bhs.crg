@@ -18,7 +18,9 @@ export const emptyLine = (): DraftLine => ({
 export function contentsOf(report?: Pick<WorkReport, 'hours' | 'lines'>): ReportContents {
   return {
     hours: formatInput(report?.hours),
-    lines: report?.lines.map(line => ({ ...lineFields(line), volume: formatInput(line.volume), photos: line.photos })) ?? [],
+    lines: report?.lines.map(line => ({ ...lineFields(line), volume: formatInput(line.volume), photos: line.photos,
+      ...(line.dailyAssignmentId ? { dailyAssignmentId: line.dailyAssignmentId } : {}),
+      ...(line.assignedWorkName ? { assignedWorkName: line.assignedWorkName } : {}) })) ?? [],
   };
 }
 
@@ -38,17 +40,20 @@ export function contentsProblem({ hours, lines }: ReportContents) {
 }
 
 export function reportInput(header: ReportHeader, draft: ReportContents, note: string | null, saved?: ReportContents): ReportInput {
-  const previous = new Map(saved?.lines.map(line => [line.id, new Set(line.photos.map(photo => photo.id))]));
+  const previous = new Map(saved?.lines.map(line => [line.id, line]));
   return {
     ...header, note, hours: readNumber(draft.hours),
     lines: draft.lines.map(line => {
-      const old = previous.get(line.id);
+      const baseline = previous.get(line.id);
+      const old = new Set(baseline?.photos.map(photo => photo.id));
       return {
         ...lineFields(line), volume: readNumber(line.volume) ?? 0,
+        ...(line.dailyAssignmentId && line.dailyAssignmentId !== baseline?.dailyAssignmentId
+          ? { dailyAssignmentId: line.dailyAssignmentId } : {}),
         location: line.location?.trim() || null, comment: line.comment?.trim() || null,
         materials: line.materials.map(material => ({ ...material, note: material.note?.trim() || null })),
         // Состав меняется при новой заявке и при снятии фото после повтора создания.
-        ...((old?.size ?? 0) !== line.photos.length || line.photos.some(photo => !old?.has(photo.id))
+        ...(old.size !== line.photos.length || line.photos.some(photo => !old.has(photo.id))
           ? { photos: line.photos.map(({ id, originalName }) => originalName ? { id, originalName } : { id }) } : {}),
       };
     }),

@@ -44,6 +44,7 @@ export type WorkReport = Omit<ReviewReport, 'status'> & {
   today: string | null;
   returnComment: string | null;
   periodClosed: boolean;
+  hasExtraAssignmentScope?: boolean;
   note: string | null;
   autoSubmitAt: string | null;
   enteredBy: { userId: string; name: string } | null;

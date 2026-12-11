@@ -57,7 +57,7 @@ export default defineConfig({
   } },
   worker: { format: 'es' },
   cacheDir: resolve(client, '../../.design-sync/ui-catalog-vite'),
-  server: { host: '127.0.0.1', port: 5200, strictPort: true, fs: { allow: [client, realpathSync(resolve(client, 'node_modules'))] } },
+  server: { host: '127.0.0.1', port: 5200, strictPort: true, fs: { allow: [client, resolve(client, '../mobile/app/src/main/java/ru/bimhouse/crg/field/entry'), realpathSync(resolve(client, 'node_modules'))] } },
   build: {
     outDir: resolve(client, 'dist/ui-catalog'),
     emptyOutDir: true,
@@ -75,6 +75,7 @@ export default defineConfig({
       work32: resolve(root, 'work32.html'),
       work62: resolve(root, 'work62.html'),
       work66: resolve(root, 'work66.html'),
+      work63: resolve(root, 'work63.html'),
       onec04: resolve(root, 'onec04.html'),
       nomenclatureGroups: resolve(root, 'nomenclature-groups.html'),
       classificationTrees: resolve(root, 'classification-trees.html'),

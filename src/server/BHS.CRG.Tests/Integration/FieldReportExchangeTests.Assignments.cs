@@ -140,6 +140,145 @@ public sealed partial class FieldReportExchangeTests
         Assert.Equal(rowId, ReadLink((await field.FeedAsync()).GetProperty("items")[0]));
     }
 
+    [Fact]
+    public async Task Extra_assignment_is_delivered_after_cancellation_with_its_original_proof()
+    {
+        await World.SeedAsync();
+        var (_, office) = await World.ManagerAsync("Менеджер", World.SiteA,
+            WorkModule.DevicesManage, WorkModule.Assign, WorkModule.SitesAll);
+        using var phone = host.CreateClient();
+        var employee = await World.EmployeeAsync("Разовая работа");
+        var credentials = await ConnectAsync(office, phone, employee);
+        using var anotherPhone = host.CreateClient();
+        var another = await World.EmployeeAsync("Другой монтажник");
+        await ConnectAsync(office, anotherPhone, another);
+        var root = $"/api/work/daily-assignments/extra-sites/{World.SiteA}";
+        var row = Guid.NewGuid();
+        using var created = await PutAsync(office, $"{root}/employees/{employee}/dates/{Day16}/manual/{row}",
+            "0", new { workTypeId = World.WorkType });
+        created.EnsureSuccessStatusCode();
+        var saved = await JsonAsync(created);
+
+        var legacy = await phone.GetFromJsonAsync<JsonElement>($"{AssignmentRead}?date={Day16}");
+        Assert.Empty(legacy.GetProperty("items").EnumerateArray());
+        var path = $"{AssignmentRead}?date={Day16}&extraSiteAssignments=true";
+        var current = await phone.GetFromJsonAsync<JsonElement>(path);
+        var site = Assert.Single(current.GetProperty("items").EnumerateArray());
+        Assert.True(site.GetProperty("restricted").GetBoolean());
+        Assert.Equal(World.SiteA, site.GetProperty("constructionId").GetGuid());
+        var work = Assert.Single(site.GetProperty("items").EnumerateArray());
+        Assert.True(work.GetProperty("isExtra").GetBoolean());
+        var proof = work.GetProperty("assignmentProof").GetString();
+        Assert.False(string.IsNullOrEmpty(proof));
+
+        using var cancelled = await PutAsync(office, $"{root}/manual/{row}", Version(saved), new { excluded = true });
+        cancelled.EnsureSuccessStatusCode();
+        var snapshot = await phone.GetFromJsonAsync<JsonElement>(path);
+        Assert.Empty(snapshot.GetProperty("items").EnumerateArray());
+
+        var id = Guid.NewGuid();
+        var extra = $"{AssignmentReports}/extra";
+        var payload = new
+        {
+            id, constructionId = World.SiteA, date = Day16, shift = "day", hours = 8, changeId = Guid.NewGuid(),
+            lines = new[] { new { id = Guid.NewGuid(), workTypeId = World.WorkType, unitId = World.Unit,
+                volume = 65m, dailyAssignmentId = row, assignmentProof = proof } },
+        };
+        await RefusedAsync(SendAsync(phone, HttpMethod.Post, extra, null, payload),
+            HttpStatusCode.BadRequest, "invalid-request");
+        await RefusedAsync(SendAsync(phone, HttpMethod.Post, extra, "100", payload),
+            HttpStatusCode.Conflict, "version-conflict");
+        await RefusedAsync(SendAsync(anotherPhone, HttpMethod.Post, extra, "0", payload),
+            HttpStatusCode.BadRequest, "assignment-link-invalid");
+        using var write = await SendAsync(phone, HttpMethod.Post, extra, "0", payload);
+        var report = await ReadAsync(write, HttpStatusCode.Created);
+        Assert.Equal(row, ReadLink(report));
+        using var retry = await SendAsync(phone, HttpMethod.Post, extra, "0", payload);
+        Assert.True((await ReadAsync(retry, HttpStatusCode.OK)).GetProperty("replayed").GetBoolean());
+        Assert.Equal(1, await World.ReportCountAsync());
+        var field = new FieldReportClient(phone);
+        using var submission = await field.SubmitAsync(id, Version(report), Guid.NewGuid(), Evening16);
+        _ = await ReadAsync(submission, HttpStatusCode.OK);
+        var reviewed = await AsManagerAsync(office, id);
+        Assert.Contains(reviewed.GetProperty("marks").EnumerateArray(), mark =>
+            mark.GetProperty("code").GetString() == "assignment-cancelled");
+        await RevokeAsync(office, credentials, "replacement");
+        await RefusedAsync(SendAsync(phone, HttpMethod.Post, extra, "0",
+            payload with { id = Guid.NewGuid(), shift = "night", changeId = Guid.NewGuid() }),
+            HttpStatusCode.Forbidden, "device-revoked");
+    }
+
+    [Fact]
+    public async Task Extra_assignment_does_not_change_legacy_first_delivery_after_regular_assignment_ends()
+    {
+        await World.SeedAsync();
+        var (_, office) = await World.ManagerAsync("Менеджер", World.SiteA,
+            WorkModule.DevicesManage, WorkModule.Assign, WorkModule.SitesAll);
+        using var phone = host.CreateClient();
+        var employee = await World.EmployeeAsync("Обычная работа");
+        var placement = await World.Assignments.AssignedAsync(employee, World.SiteA, AssignmentKind.Installer, Day16, Day16);
+        await ConnectAsync(office, phone, employee);
+        using (var scope = host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<WorkDbContext>();
+            db.Remove(await db.Assignments.SingleAsync(row => row.Id == placement));
+            await db.SaveChangesAsync();
+        }
+        var root = $"/api/work/daily-assignments/extra-sites/{World.SiteA}";
+        using var extra = await PutAsync(office, $"{root}/employees/{employee}/dates/{Day16}/manual/{Guid.NewGuid()}",
+            "0", new { workTypeId = World.WorkTypeNeedsPlace });
+        extra.EnsureSuccessStatusCode();
+
+        var id = Guid.NewGuid();
+        var operation = World.Draft(id, World.SiteA, changeId: Guid.NewGuid());
+        var field = new FieldReportClient(phone);
+        using var write = await field.CreateAsync(operation);
+        var report = await ReadAsync(write, HttpStatusCode.Created);
+        Assert.False(report.GetProperty("assignedOnDate").GetBoolean());
+        Assert.False(report.GetProperty("hasExtraAssignmentScope").GetBoolean());
+        using var replay = await field.CreateAsync(operation);
+        Assert.True((await ReadAsync(replay, HttpStatusCode.OK)).GetProperty("replayed").GetBoolean());
+        using var submission = await field.SubmitAsync(id, Version(report), Guid.NewGuid(), Evening16);
+        _ = await ReadAsync(submission, HttpStatusCode.OK);
+        var reviewed = await AsManagerAsync(office, id);
+        Assert.Contains(reviewed.GetProperty("marks").EnumerateArray(), mark =>
+            mark.GetProperty("code").GetString() == "site-not-assigned");
+        Assert.Equal(1, await World.ReportCountAsync());
+    }
+
+    [Fact]
+    public async Task Extra_snapshot_racing_with_cancellation_issues_only_a_deliverable_proof_or_no_row()
+    {
+        await World.SeedAsync();
+        var (_, office) = await World.ManagerAsync("Менеджер", World.SiteA,
+            WorkModule.DevicesManage, WorkModule.Assign, WorkModule.SitesAll);
+        using var phone = host.CreateClient();
+        var employee = await World.EmployeeAsync("Разовая работа");
+        await ConnectAsync(office, phone, employee);
+        var root = $"/api/work/daily-assignments/extra-sites/{World.SiteA}";
+        var row = Guid.NewGuid();
+        using var made = await PutAsync(office, $"{root}/employees/{employee}/dates/{Day16}/manual/{row}",
+            "0", new { workTypeId = World.WorkType });
+        made.EnsureSuccessStatusCode();
+        var version = Version(await JsonAsync(made));
+        var request = $"{AssignmentRead}?date={Day16}&extraSiteAssignments=true";
+        var snapshot = phone.GetFromJsonAsync<JsonElement>(request);
+        using var removed = await PutAsync(office, $"{root}/manual/{row}", version, new { excluded = true });
+        removed.EnsureSuccessStatusCode();
+        var groups = (await snapshot).GetProperty("items").EnumerateArray().ToArray();
+        Assert.Empty((await phone.GetFromJsonAsync<JsonElement>(request)).GetProperty("items").EnumerateArray());
+        if (groups.Length == 0) return;
+        var issued = Assert.Single(Assert.Single(groups).GetProperty("items").EnumerateArray());
+        var proof = issued.GetProperty("assignmentProof").GetString();
+        using var received = await SendAsync(phone, HttpMethod.Post, $"{AssignmentReports}/extra", "0", new
+        {
+            id = Guid.NewGuid(), constructionId = World.SiteA, date = Day16, shift = "day", hours = 8,
+            changeId = Guid.NewGuid(), lines = new[] { new { id = Guid.NewGuid(), workTypeId = World.WorkType,
+                unitId = World.Unit, volume = 65m, dailyAssignmentId = row, assignmentProof = proof } },
+        });
+        Assert.Equal(row, ReadLink(await ReadAsync(received, HttpStatusCode.Created)));
+    }
+
     private static Guid ReadLink(JsonElement report)
     {
         var item = Assert.Single(report.GetProperty("lines").EnumerateArray());
