@@ -32,4 +32,4 @@
 - Веб Work, приложение BHS.CRG Field и полевой API. Серверный запуск с модулем Work без Plan.
 - [Утверждённое мини-ТЗ](../../../docs/tz/31-задания-и-отчёты-монтажников.md),
   [общая архитектура](../work-00-assignment-reports/design.md) и
-  [редактирование отчётов](../work-66-report-editing/design.md).
+  [редактирование отчётов](../archive/2026-12-11-work-66-report-editing/design.md).

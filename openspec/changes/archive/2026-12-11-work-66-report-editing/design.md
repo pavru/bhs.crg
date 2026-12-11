@@ -2,7 +2,7 @@
 
 ## Context
 
-Границы описаны в [зонтике](../work-00-assignment-reports/design.md) и [proposal.md](proposal.md).
+Границы описаны в [зонтике](../../work-00-assignment-reports/design.md) и [proposal.md](proposal.md).
 Сервер уже меняет состав отчёта, проверяет версию и период, пишет журнал и возвращает изменённый
 принятый отчёт в приёмку через `ReportDesk` и `ReportJournal.AfterOwnEdit`. Веб поддерживает удаление
 и выбор вида, но `ReportForm` блокирует принятый отчёт. Field редактирует параметры выбранного вида,
@@ -21,7 +21,7 @@
 **Non-Goals**
 
 - Контракты выдачи заданий при разовом доступе и внепроектные отчёты описаны в
-  [WORK-63](../work-63-extra-site-assignments/proposal.md) и [WORK-65](../work-65-non-project-reports/proposal.md).
+  [WORK-63](../../work-63-extra-site-assignments/proposal.md) и [WORK-65](../../work-65-non-project-reports/proposal.md).
 - Правка закрытого периода использует порядок WORK-15. Стройка, дата и смена поданного или принятого
   отчёта защищены по MOB-35.
 
@@ -110,7 +110,7 @@
 Макеты в каталоге BHS.CRG UI: [A](http://127.0.0.1:5200/?section=mockups&project=work-66-report-editing&page=a),
 [B — выбранный](http://127.0.0.1:5200/?section=mockups&project=work-66-report-editing&page=b),
 [C](http://127.0.0.1:5200/?section=mockups&project=work-66-report-editing&page=c).
-[Исходники и сценарии проверки](../../../src/client/design-system/work66/README.md).
+[Исходники и сценарии проверки](../../../../src/client/design-system/work66/README.md).
 
 ## Локальная проверка
 
