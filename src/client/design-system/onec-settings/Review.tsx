@@ -8,6 +8,7 @@ import { PageHeader } from '@/shared/ui/PageHeader';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { SideSheet } from '@/shared/ui/SideSheet';
 import { TextField } from '@/shared/ui/TextField';
+import { newLocalId } from '@/shared/utils/localId';
 
 const variants = { a: 'А · Форма в разделе', b: 'Б · Пошаговая настройка', c: 'В · Сверка в боковой панели' };
 const examples = {
@@ -151,7 +152,7 @@ function Connection({ page, sample, result }: { page: string; sample: string; re
     const changeBase = op === 'replace' || op === 'restore' || op === 'setup';
     if (changeBase) {
       if (current) setPast([current, ...past.filter(x => x.id !== target)]);
-      setCurrent(previous ?? { name: new URL(draft.url).hostname, id: crypto.randomUUID(), snapshot: 'Снимок ещё не получен' });
+      setCurrent(previous ?? { name: new URL(draft.url).hostname, id: newLocalId(), snapshot: 'Снимок ещё не получен' });
       setEnabled(false);
     }
     setMissing(false); setLegacy(false); setSaved(draft);
