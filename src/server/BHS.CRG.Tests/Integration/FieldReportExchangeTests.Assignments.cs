@@ -208,6 +208,62 @@ public sealed partial class FieldReportExchangeTests
             HttpStatusCode.Forbidden, "device-revoked");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Field_can_replace_an_existing_extra_assignment_after_submission(bool accepted)
+    {
+        await World.SeedAsync();
+        var (_, office) = await World.ManagerAsync("Менеджер", World.SiteA,
+            WorkModule.DevicesManage, WorkModule.Assign, WorkModule.SitesAll);
+        using var phone = host.CreateClient();
+        var employee = await World.EmployeeAsync("Разовая работа");
+        await ConnectAsync(office, phone, employee);
+        var root = $"/api/work/daily-assignments/extra-sites/{World.SiteA}";
+        var rows = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        foreach (var row in rows)
+        {
+            using var issued = await PutAsync(office, $"{root}/employees/{employee}/dates/{Day16}/manual/{row}",
+                "0", new { workTypeId = World.WorkType });
+            issued.EnsureSuccessStatusCode();
+        }
+
+        var snapshot = await phone.GetFromJsonAsync<JsonElement>($"{AssignmentRead}?date={Day16}&extraSiteAssignments=true");
+        var proofs = Assert.Single(snapshot.GetProperty("items").EnumerateArray()).GetProperty("items").EnumerateArray()
+            .ToDictionary(item => item.GetProperty("dailyAssignmentId").GetGuid(),
+                item => item.GetProperty("assignmentProof").GetString());
+        var (id, lineId) = (Guid.NewGuid(), Guid.NewGuid());
+        var extra = $"{AssignmentReports}/extra";
+        var line = new { id = lineId, workTypeId = World.WorkType, unitId = World.Unit, volume = 65m,
+            dailyAssignmentId = rows[0], assignmentProof = proofs[rows[0]] };
+        var body = new { id, constructionId = World.SiteA, date = Day16, shift = "day", hours = 8,
+            changeId = Guid.NewGuid(), lines = new[] { line } };
+        using var create = await SendAsync(phone, HttpMethod.Post, extra, "0", body);
+        var draft = await ReadAsync(create, HttpStatusCode.Created);
+        Assert.Equal(rows[0], ReadLink(draft));
+        var field = new FieldReportClient(phone);
+        using var submit = await field.SubmitAsync(id, Version(draft), Guid.NewGuid(), Evening16);
+        var previous = await ReadAsync(submit, HttpStatusCode.OK);
+        if (accepted)
+        {
+            using var accept = await AcceptAsync(office, id, Version(previous));
+            previous = await ReadAsync(accept, HttpStatusCode.OK);
+        }
+
+        var replacement = line with { dailyAssignmentId = rows[1], assignmentProof = proofs[rows[1]], volume = 70m };
+        await RefusedAsync(SendAsync(phone, HttpMethod.Put, $"{extra}/{id}", Version(previous),
+            body with { changeId = Guid.NewGuid(), lines = [line, replacement with { id = Guid.NewGuid() }] }),
+            HttpStatusCode.Conflict, "report-status");
+        var edit = body with { changeId = Guid.NewGuid(), lines = [replacement] };
+        using var changed = await SendAsync(phone, HttpMethod.Put, $"{extra}/{id}", Version(previous), edit);
+        var current = await ReadAsync(changed, HttpStatusCode.OK);
+        Assert.Equal(rows[1], ReadLink(current));
+        Assert.Equal("submitted", current.GetProperty("status").GetString());
+        Assert.Equal(id, current.GetProperty("id").GetGuid());
+        Assert.Equal(lineId, current.GetProperty("lines")[0].GetProperty("id").GetGuid());
+        Assert.Equal(70m, current.GetProperty("lines")[0].GetProperty("volume").GetDecimal());
+    }
+
     [Fact]
     public async Task Extra_assignment_does_not_change_legacy_first_delivery_after_regular_assignment_ends()
     {

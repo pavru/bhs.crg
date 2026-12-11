@@ -11,6 +11,25 @@ import { backend, button, mount, refusal, report, sites, toast, types } from './
 vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 vi.mock('@/shared/hooks/useAuth', () => ({ useAuth: () => ({ user: { displayName: 'Иванов' } }) }));
 
+it.each(['draft', 'returned'] as const)('подаёт из полной формы отчёт с разовым доступом (%s)', async status => {
+  backend.current = { ...report, status, hasExtraAssignmentScope: true };
+  const get = vi.mocked(apiClient.get).getMockImplementation()!;
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path === '/work/sites/mine') return { data: { ...sites, items: [] } };
+    if (path.endsWith('/site-report-context')) return {
+      data: { restricted: true, periodClosed: false, report: backend.current, items: [], kinds: [] },
+    };
+    return get(path, config);
+  });
+  vi.mocked(apiClient.post).mockResolvedValue({ data: { ...backend.current, status: 'submitted', version: '2' } });
+
+  mount(report.id);
+  const submit = await screen.findByRole('button', { name: 'Подать отчёт' });
+  fireEvent.click(submit);
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+    '/work/reports/r1/submit', { changeId: expect.any(String) }, { headers: { 'If-Match': '1' } }));
+});
+
 it('показывает подсказку по ответу сервера и сохраняет введённое поле заказчика', async () => {
   const get = vi.mocked(apiClient.get).getMockImplementation()!;
   vi.mocked(apiClient.get).mockImplementation((path, config) => path === '/work/line-details-schema'

@@ -218,7 +218,7 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
   }
 
   async function submit() {
-    if (!saved || dirty || headerLocked || busy || failure?.stale) return;
+    if (!saved || dirty || reportKeyLocked(saved) || busy || failure?.stale) return;
     setBusy('submit');
     try {
       const row = await submitWorkReport(mode, saved, changeId(`submit/${saved.version}`));

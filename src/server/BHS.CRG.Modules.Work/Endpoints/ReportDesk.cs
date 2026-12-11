@@ -212,9 +212,9 @@ public sealed class ReportDesk(
         if (delivery is not null) lines = WithWebDetails(lines, report.Lines);
         if (delivery is { AssignmentWrite: true })
         {
+            lines = assignments.VerifyFieldAssignments(delivery.Access, header, body, lines);
             if (!report.KeyEditable() && !lines.Any(line => line.VerifiedAssignment?.ExtraIssuedAt is not null))
                 throw new ReportStatusException(report.Status);
-            lines = assignments.VerifyFieldAssignments(delivery.Access, header, body, lines);
         }
 
         var executor = await people.ExecutorAsync(report.EmployeeId, ct);

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import type { AssignmentRow, DailyAssignment, WorkBalance } from '@/shared/api/dailyAssignments';
+import type { ReportInput, WorkReport } from '@/shared/api/workReports';
 import { formatDatePrecise } from '@/shared/format/format';
 import { DailyAssignmentsPage } from './DailyAssignmentsPage';
 import { MyAssignmentsPage } from './MyAssignmentsPage';
@@ -198,6 +199,90 @@ it('сохраняет введённый факт при отказе и отл
   expect(vi.mocked(apiClient.put).mock.calls[1][1]).toMatchObject({
     shift: 'night', hours: 6, lines: [{ dailyAssignmentId: 'row', volume: 12 }],
   });
+});
+
+const ownExtraSite = { ...site, employees: [{ ...site.employees[0], assigned: false, items: [{ ...row, isExtra: true }] }] };
+const ownContext = { restricted: true, periodClosed: false, kinds: [], items: ownExtraSite.employees[0].items };
+
+async function enterAssignmentFact() {
+  fireEvent.click(await screen.findByRole('button', { name: 'В отчёт' }));
+  const fact = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Факт, м' });
+  const hours = screen.getByRole<HTMLInputElement>('textbox', { name: 'Часы за смену' });
+  fireEvent.change(fact, { target: { value: '65' } });
+  fireEvent.change(hours, { target: { value: '8' } });
+  return { fact, hours, save: screen.getByRole('button', { name: 'Сохранить факт' }) };
+}
+
+it('восстанавливает первый запрос после потери ответа и сохраняет последующие правки с версией', async () => {
+  let stored: WorkReport | null = null;
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/site-report-context')
+    ? { data: { ...ownContext, report: stored } } : { data: { items: [ownExtraSite] } });
+  const put = vi.mocked(apiClient.put);
+  put.mockImplementationOnce(async (path, body) => {
+    const input = body as ReportInput;
+    stored = {
+      ...input, id: path.slice(path.lastIndexOf('/') + 1), version: 'v1', status: 'draft',
+      employeeId: 'e', employeeName: 'Монтажник', constructionName: site.name, timeZoneId: null, today: site.date,
+      returnComment: null, autoSubmitAt: null, enteredBy: null, periodClosed: false, hasExtraAssignmentScope: true,
+      marks: [], versions: [], currentVersion: 1, acceptWouldMark: false,
+      lines: input.lines.map(line => ({ ...line, photos: [] })),
+    };
+    throw new Error('Ответ потерян');
+  }).mockImplementationOnce(async () => ({ data: { ...stored, replayed: true } }))
+    .mockImplementationOnce(async (_path, body) => {
+      const input = body as ReportInput;
+      stored = { ...stored!, hours: input.hours, version: 'v2',
+        lines: input.lines.map(line => ({ ...line, photos: [] })) };
+      return { data: stored };
+    });
+
+  mount('own');
+  const { fact, hours, save } = await enterAssignmentFact();
+  fireEvent.click(save);
+  await screen.findByText(/Введённые данные сохранены/);
+  fireEvent.change(fact, { target: { value: '70' } });
+  fireEvent.change(hours, { target: { value: '9' } });
+  fireEvent.click(save);
+
+  await screen.findByText(/сохраните изменения ещё раз/i);
+  expect(put.mock.calls[1]).toEqual(put.mock.calls[0]);
+  expect(fact.value).toBe('70');
+  expect(hours.value).toBe('9');
+  expect(screen.queryByText('Отчёт сохранён.')).toBeNull();
+
+  fireEvent.click(save);
+  await screen.findByText('Отчёт сохранён.');
+  expect(put).toHaveBeenLastCalledWith(put.mock.calls[0][0], expect.objectContaining({
+    hours: 9, lines: [expect.objectContaining({ dailyAssignmentId: 'row', volume: 70 })],
+  }), { headers: { 'If-Match': 'v1' } });
+});
+
+it.each([false, true])('после отмены удерживает открытый несохранённый факт (остались другие работы: %s)', async otherWork => {
+  let cancelled = false;
+  const remaining = { ...site, employees: [{ ...site.employees[0], items: [{ ...row, name: 'Обычная работа' }] }] };
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (!path.endsWith('/site-report-context'))
+      return { data: { items: cancelled ? (otherWork ? [remaining] : []) : [ownExtraSite] } };
+    if (cancelled) throw { response: { status: 404 } };
+    return { data: { ...ownContext, report: null } };
+  });
+  vi.mocked(apiClient.put).mockRejectedValue(new Error('Факт не принят'));
+  const client = mount('own');
+  const { fact, hours, save } = await enterAssignmentFact();
+  fireEvent.click(save);
+  await screen.findByText(/Введённые данные сохранены/);
+
+  cancelled = true;
+  await act(() => client.invalidateQueries({ queryKey: ['work', 'daily-assignments', 'mine'] }));
+  await screen.findByText(/Задание больше недоступно для переноса/);
+  expect(screen.getByRole('textbox', { name: 'Факт, м' })).toBe(fact);
+  expect(fact.value).toBe('65');
+  expect(hours.value).toBe('8');
+  expect(fact.readOnly).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Сохранить факт' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+  expect(screen.queryByRole('textbox', { name: 'Факт, м' })).toBeNull();
 });
 
 it('отличает отсутствие связи с сотрудником от пустого списка заданий', async () => {
