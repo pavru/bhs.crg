@@ -96,8 +96,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             ?: return@withTransaction null
         val remote = fresh.toLocalReport(profile, pending, emptyMap()) ?: return@withTransaction null
         val key = pending.report
-        check(remote.report.constructionId == key.constructionId && remote.report.date == key.date &&
-            remote.report.shift == key.shift) { "В офисе изменили стройку, дату или смену. Ваши правки сохранены на телефоне." }
+        check(remote.report.isNonProject == key.isNonProject && remote.report.constructionId == key.constructionId &&
+            remote.report.date == key.date && remote.report.shift == key.shift) { "В офисе изменили стройку, дату или смену. Ваши правки сохранены на телефоне." }
         val localHours = pending.report.hours
         val remoteHours = remote.report.hours
         val baseHeader = base?.repairBaseHeader
@@ -117,11 +117,13 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val removedPhotos = photos.filter { it.state == "removed" }.groupBy { it.lineId }
             .mapValues { (_, rows) -> rows.mapTo(mutableSetOf()) { it.id } }
         val lines = if (edits.isEmpty()) RepairLineReview(remote.lines, emptyList())
-            else reviewRepairLines(base?.repairBase, local, remote.lines, removedPhotos, profile::work)
+            else reviewRepairLines(base?.repairBase, local, remote.lines, removedPhotos) {
+                if (key.isNonProject) null else profile.work(it)
+            }
         RepairReview(id, version, local, remote.lines, remoteHours, remote.report.note, lines.merged,
             remote.report.status, queue, localHours,
             if (localChangedHours && !chooseHours) localHours else remoteHours, chooseHours, lines.choices,
-            base?.repairBase != null)
+            base?.repairBase != null, nonProject = key.isNonProject)
     }
 
     internal suspend fun confirmRepairReview(review: RepairReview, profile: FieldSession, action: LocalAction,
@@ -133,7 +135,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val lines = applyRepairLineChoices(review, selected)
         val hours = if (takeLocalHours) review.localHours else review.hours
         val alreadyAccepted = review.alreadyAccepted(lines, hours)
-        val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile)
+        val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile, hours)
         check(requiredError == null) { requireNotNull(requiredError) }
         val status = if (alreadyAccepted) ReportStatus.ACCEPTED else current.status
         val report = current.copy(hours = hours, note = review.remoteNote, status = status, revision = current.revision + 1)
@@ -359,6 +361,11 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         NonProjectSync(db).changeDraft(key, null)
     }
 
+    internal suspend fun discardNonProjectDraft(key: String, profile: FieldSession) = db.withTransaction {
+        NonProjectSync(db).changeDraft(key, null)
+        reconcileReports(profile)
+    }
+
     suspend fun edit(id: UUID, revision: Long, input: ReportInput, action: LocalAction): LocalReport =
         editWithPhotos(id, revision, input, action)
 
@@ -377,7 +384,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                     "Проверьте очередь или синхронизируйте отчёт."
                 }
                 load(current).lines
-            } else if (current.constructionId != null && delivery?.bindingJson == null &&
+            } else if ((current.constructionId != null || current.isNonProject) && delivery?.bindingJson == null &&
                 (current.status == ReportStatus.SUBMITTED || delivery?.version != null)) {
                 load(current).lines
             } else null

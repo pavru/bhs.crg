@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { useNonProjectWorkTypes, type WorkChoice } from '@/shared/api/nonProjectWork';
+import { useNonProjectWorkTypes } from '@/shared/api/nonProjectWork';
 import { useDebouncedValue } from '@/shared/hooks/useDebouncedValue';
 import { Banner } from '@/shared/ui/Banner';
-import { Button } from '@/shared/ui/Button';
+import { SegmentedButton } from '@/shared/ui/SegmentedButton';
 import { SearchInput } from '@/shared/ui/SearchInput';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
@@ -10,30 +10,34 @@ import { TextField } from '@/shared/ui/TextField';
 export interface WorkInput {
   workTypeId?: string | null;
   unitId?: string | null;
+  workTypeName?: string | null;
   description?: string | null;
 }
 
-export function NonProjectWorkChoice({ value, label, onChange, office = false }: {
-  value: WorkInput; label?: string; onChange: (value: WorkInput, choice?: WorkChoice) => void; office?: boolean;
+const modes = [
+  { value: 'catalog', label: 'Справочник' },
+  { value: 'description', label: 'Свободное описание' },
+] as const;
+
+export function NonProjectWorkChoice({ value, onChange, office = false }: {
+  value: WorkInput; onChange: (value: WorkInput) => void; office?: boolean;
 }) {
   const [custom, setCustom] = useState(!value.workTypeId && value.description !== undefined);
   const [search, setSearch] = useState('');
   const query = useNonProjectWorkTypes(useDebouncedValue(search.trim(), 250), office, !custom);
   const options = query.data?.items ?? [];
   const selected = value.workTypeId && !options.some(o => o.id === value.workTypeId)
-    ? [{ id: value.workTypeId, name: label ?? 'Выбранный вид работы', unitId: value.unitId ?? '' }, ...options] : options;
+    ? [{ id: value.workTypeId, name: value.workTypeName ?? 'Выбранный вид работы', unitId: value.unitId ?? '' }, ...options] : options;
 
   function switchMode(next: boolean) {
     if (custom === next) return;
     setCustom(next);
-    onChange(next ? { description: '', workTypeId: null, unitId: null } : { description: undefined, workTypeId: null, unitId: null });
+    onChange({ description: next ? '' : undefined, workTypeId: null, unitId: null, workTypeName: null });
   }
 
   return <div className="grid gap-2">
-    <div role="group" aria-label="Как указать работу" className="flex flex-wrap gap-2">
-      <Button variant={custom ? 'text' : 'tonal'} aria-pressed={!custom} onClick={() => switchMode(false)}>Справочник</Button>
-      <Button variant={custom ? 'tonal' : 'text'} aria-pressed={custom} onClick={() => switchMode(true)}>Свободное описание</Button>
-    </div>
+    <div><SegmentedButton items={[...modes]} aria-label="Как указать работу"
+      value={custom ? 'description' : 'catalog'} onChange={mode => switchMode(mode === 'description')} /></div>
     {custom ? <TextField label="Описание работы" value={value.description ?? ''}
       onChange={event => onChange({ ...value, description: event.target.value })} /> : <>
       <SearchInput ariaLabel="Поиск вида работы" value={search} onChange={setSearch} />
@@ -41,7 +45,7 @@ export function NonProjectWorkChoice({ value, label, onChange, office = false }:
       <Select label="Вид работы" value={value.workTypeId ?? undefined} placeholder="Выберите вид работы"
         onValueChange={id => {
           const choice = selected.find(item => item.id === id);
-          if (choice) onChange({ workTypeId: id, unitId: choice.unitId }, choice);
+          if (choice) onChange({ workTypeId: id, unitId: choice.unitId, workTypeName: choice.name });
         }}>
         {selected.map(item => <SelectItem key={item.id} value={item.id}>
           {item.name}{item.unitName ? ` · ${item.unitName}` : ''}

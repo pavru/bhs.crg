@@ -7,6 +7,7 @@ import { Button, IconButton } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
 import { ChevronLeft, ChevronRight } from '@/shared/ui/icons';
 import { TextField } from '@/shared/ui/TextField';
+import { StatusText } from '@/shared/ui/StatusText';
 import { newUuid } from '@/shared/utils/localId';
 import { apiError } from '@/shared/utils/apiError';
 import { reportShifts } from '../entry/reportPresentation';
@@ -52,7 +53,7 @@ function ReviewReport({ report }: { report: NonProjectReport }) {
   return <div className="grid gap-2">
     {report.lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
       {line.workTypeId && <p>Объём · {line.volume ?? 'без объёма'}</p>}
-      {line.assignmentCancelled && <p className="text-error">Задание отменено</p>}
+      {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
     </Card>)}
     <p>Часы за смену · {report.hours ?? 'не указаны'}</p>
     {returning && <TextField label="Что исправить" value={comment} onChange={event => setComment(event.target.value)} />}

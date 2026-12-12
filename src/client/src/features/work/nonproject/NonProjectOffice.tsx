@@ -11,6 +11,7 @@ import { Card } from '@/shared/ui/Card';
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
 import { DateField } from '@/shared/ui/DateField';
 import { SearchInput } from '@/shared/ui/SearchInput';
+import { StatusText } from '@/shared/ui/StatusText';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { newUuid } from '@/shared/utils/localId';
 import { apiError } from '@/shared/utils/apiError';
@@ -39,8 +40,9 @@ export function NonProjectOffice({ date, onDate }: { date: string; onDate: (date
     {editor && !editor.replacing && <IssueForm key={editor.id} id={editor.id} date={day}
       onClose={() => setEditor(undefined)} onIssued={() => setEditor(undefined)} />}
     {query.data?.items.map(row => <Card key={row.id} title={row.name}>
-      <p>{row.employeeName ?? row.employeeId} · {row.cancelled ? 'Отменено' : 'Выдано'}</p>
-      <p>{row.acceptedFacts ? `Выполнено · ${row.acceptedVolume ?? 'без объёма'}` : 'Принятого факта пока нет'}</p>
+      <p>{row.employeeName ?? row.employeeId}</p>
+      <StatusText tone={row.cancelled ? 'warning' : 'neutral'}>{row.cancelled ? 'Отменено' : 'Выдано'}</StatusText>
+      <StatusText tone={row.acceptedFacts ? 'success' : 'quiet'}>{row.acceptedFacts ? `Выполнено · ${row.acceptedVolume ?? 'без объёма'}` : 'Принятого факта пока нет'}</StatusText>
       {!row.cancelled && <div className="flex flex-wrap gap-2">
         <Button variant="outlined" onClick={() => setEditor({ id: newUuid(), replacing: row })}>Перевыдать</Button>
         <Button variant="text" onClick={() => setCancelling(row)}>Отменить задание</Button>
@@ -66,6 +68,7 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
   const [search, setSearch] = useState('');
   const [work, changeWork] = useState<WorkInput>(replacing ? {
     workTypeId: replacing.workTypeId, unitId: replacing.unitId,
+    workTypeName: replacing.workTypeId ? replacing.name : undefined,
     description: replacing.workTypeId ? undefined : replacing.name,
   } : {});
   const query = useNonProjectCandidates(day, useDebouncedValue(search.trim(), 250), true);
@@ -90,7 +93,7 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
       onValueChange={value => pickPerson(options.find(candidate => candidate.employeeId === value))}>
       {options.map(candidate => <SelectItem key={candidate.employeeId} value={candidate.employeeId}>{candidate.name}</SelectItem>)}
     </Select>
-    <NonProjectWorkChoice value={work} label={replacing?.name} office onChange={changeWork} />
+    <NonProjectWorkChoice value={work} office onChange={changeWork} />
     {problem && <Banner tone="error">{problem}</Banner>}
     <div className="flex flex-wrap gap-2">
       <Button loading={issue.isPending} disabled={!person || !day || !(work.workTypeId || work.description?.trim())}

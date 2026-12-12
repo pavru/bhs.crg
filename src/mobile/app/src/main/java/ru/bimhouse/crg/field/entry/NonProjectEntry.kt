@@ -6,8 +6,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -17,7 +20,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,17 +48,31 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
     val stored = model.nonProjectDrafts[key]
     val saved = NonProjectDraft(date.toString(), shift, local?.report?.hours.orEmpty(), local?.lines.orEmpty())
     val status = local?.report?.status ?: ReportStatus.DRAFT
-    val repair = stored?.repair == true && status == ReportStatus.ACCEPTED
-    val canEdit = status != ReportStatus.ACCEPTED || repair
-    val draft = if (canEdit) stored ?: saved else saved
+    val reportId = local?.report?.id
+    val pending = reportId in model.pendingIds
+    val closed = reportId in model.acceptedRepair.closedIds
+    val reason = reportId?.let { model.deliveries[it]?.refusal }
+    var createOpen by remember(key) { mutableStateOf(false) }
+    var repairOpen by remember(key) { mutableStateOf(false) }
+    var confirmDiscard by remember(key) { mutableStateOf(false) }
+    val repair = status == ReportStatus.ACCEPTED && !pending && (repairOpen || stored?.repair == true)
+    val canEdit = !closed && reason != "version-conflict" && (status != ReportStatus.ACCEPTED || repair)
+    val draft = if (canEdit) (stored ?: saved).copy(repair = repair) else saved
     val lines = draft.lines
-    val edit = local != null || stored != null
+    val edit = local != null || stored != null || createOpen
     var focus by remember(key) { mutableStateOf<String?>(null) }
+    var openLineCount by remember(key) { mutableIntStateOf(0) }
+    val linePosition = remember(key) { BringIntoViewRequester() }
+
+    LaunchedEffect(focus, openLineCount, canEdit) {
+        if (!canEdit && lines.any { it.id == focus }) linePosition.bringIntoView()
+    }
 
     fun add(assignment: NonProjectAssignment) {
         val existing = lines.find { it.dailyAssignmentId == assignment.id }
         if (existing != null) {
             focus = existing.id
+            openLineCount++
             return
         }
         val line = WorkLine(id = UUID.randomUUID().toString(), workTypeId = assignment.workTypeId, unitId = assignment.unitId,
@@ -85,33 +104,36 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                         Text(if (existing != null) "Открыть строку" else "В отчёт")
                     }
                 }
-                if (edit && existing != null && focus == existing.id) {
-                    if (canEdit) NonProjectLineEditor(existing, profile,
+                if (edit && existing != null && focus == existing.id && canEdit) {
+                    NonProjectLineEditor(existing, profile,
                         onChange = { model.changeNonProjectDraft(draft.changeLine(it)) },
                         onRemove = { model.changeNonProjectDraft(draft.removeLine(existing.id)); focus = null })
-                    else existing.workTypeId?.let { Text("Объём · ${existing.volume ?: "без объёма"}") }
                 }
             }
         }
-        if (!edit) Button(onClick = { model.changeNonProjectDraft(draft) }) { Text("Создать внепроектный отчёт") }
+        if (!edit) Button(onClick = { createOpen = true }) { Text("Создать внепроектный отчёт") }
         if (edit) {
             EntryHeading("Внепроектный отчёт")
             LifeStatus(status)
             local?.report?.returnNote?.let { Text(it) }
-            if (!canEdit) OutlinedButton(onClick = {
-                model.changeNonProjectDraft((stored ?: saved).copy(repair = true))
-            }) { Text("Исправить отчёт") }
+            if (status == ReportStatus.ACCEPTED && !repair && !pending && !closed) {
+                OutlinedButton(onClick = { repairOpen = true }) { Text("Исправить отчёт") }
+            }
+            if (closed) EntryError("Период закрыт. Обычная правка недоступна.")
             if (repair) Text("Сохранение изменений вернёт отчёт в приёмку.")
             val shown = lines.filterNot { line ->
-                line.id == focus && assignments.any { it.id == line.dailyAssignmentId }
+                canEdit && line.id == focus && assignments.any { it.id == line.dailyAssignmentId }
             }
-            for (line in shown) OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(profile.lineName(line), style = MaterialTheme.typography.titleMedium)
-                    if (canEdit) NonProjectLineEditor(line, profile,
-                        onChange = { model.changeNonProjectDraft(draft.changeLine(it)) },
-                        onRemove = { model.changeNonProjectDraft(draft.removeLine(line.id)) })
-                    else line.volume?.let { Text(it) }
+            for (line in shown) {
+                val position = if (!canEdit && focus == line.id) Modifier.bringIntoViewRequester(linePosition) else Modifier
+                OutlinedCard(Modifier.fillMaxWidth().then(position)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(profile.lineName(line), style = MaterialTheme.typography.titleMedium)
+                        if (canEdit) NonProjectLineEditor(line, profile,
+                            onChange = { model.changeNonProjectDraft(draft.changeLine(it)) },
+                            onRemove = { model.changeNonProjectDraft(draft.removeLine(line.id)) })
+                        else if (line.workTypeId != null) Text("Объём · ${line.volume ?: "без объёма"}")
+                    }
                 }
             }
             if (canEdit) {
@@ -126,19 +148,44 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = !model.saving, onClick = {
                         model.saveNonProject(draft, false)
+                        repairOpen = false
                     }) { Text("Сохранить") }
                     if (status.keyEditable) Button(enabled = !model.saving, onClick = {
                         model.saveNonProject(draft, true)
                     }) { Text("Подать") }
                 }
             } else Text("Часы за смену · ${draft.hours}")
-            local?.report?.id?.let { id ->
-                if (id in model.pendingIds) Text("На телефоне · в очереди доставки")
-                model.deliveries[id]?.refusal?.let { reason -> EntryError(fieldExchangeMessage(reason, model.pendingIds.size, local.report)) }
+            if (stored != null) {
+                TextButton(enabled = !model.saving, onClick = { confirmDiscard = true }) { Text("Отменить ввод") }
+            } else if (repairOpen || createOpen && local == null) {
+                TextButton(onClick = { repairOpen = false; createOpen = false }) { Text("Закрыть форму") }
+            }
+            if (local != null) {
+                val id = local.report.id
+                if (pending) Text("На телефоне · в очереди доставки")
+                if (reason != null) EntryError(fieldExchangeMessage(reason, model.pendingIds.size, local.report))
+                if (reason == "version-conflict" && !closed &&
+                    (status == ReportStatus.ACCEPTED || status == ReportStatus.SUBMITTED)) TextButton(
+                    enabled = !model.saving, onClick = { model.readRepairConflict(id) },
+                ) { Text("Перечитать и сравнить") }
+                RepairConflictDialog(local.report, model, profile)
             }
         }
         model.message?.let { EntryError(it) }
     }
+    if (confirmDiscard) AlertDialog(
+        onDismissRequest = { confirmDiscard = false },
+        title = { Text("Отменить незавершённый ввод?") },
+        text = { Text("Изменения в открытой форме будут удалены.") },
+        dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Продолжить ввод") } },
+        confirmButton = { TextButton(onClick = {
+            model.discardNonProjectDraft(key)
+            confirmDiscard = false
+            createOpen = false
+            repairOpen = false
+            focus = null
+        }) { Text("Отменить ввод") } },
+    )
     if (chooseDate) DateChoice(date, { chooseDate = false }) {
         date = it
         chooseDate = false

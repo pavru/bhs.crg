@@ -31,11 +31,29 @@ it('открывает сохранённую строку задания без
   fireEvent.click(open);
   expect(within(region).getAllByRole('textbox', { name: 'Описание работы' })).toHaveLength(1);
   expect(within(region).getByText('Задание отменено')).toBeTruthy();
+  const description = within(region).getByRole('textbox', { name: 'Описание работы' });
+  fireEvent.change(description, { target: { value: 'Инвентаризация' } });
+  expect(within(region).getByText('После сохранения работа потеряет связь с заданием.')).toBeTruthy();
+  fireEvent.change(description, { target: { value: 'Склад' } });
+  expect(within(region).queryByText('После сохранения работа потеряет связь с заданием.')).toBeNull();
   fireEvent.click(within(region).getByRole('button', { name: /^Сохранить$/ }));
   await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith(
     '/work/nonproject/reports/report',
     expect.objectContaining({ date, hours: 2, lines }),
     { headers: { 'If-Match': 'v1' } },
+  ));
+
+  const changed = { ...lines[0], description: 'Инвентаризация', dailyAssignmentId: null };
+  vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { ...saved, lines: [changed], version: 'v3' } });
+  const save = within(region).getByRole<HTMLButtonElement>('button', { name: /^Сохранить$/ });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.change(description, { target: { value: changed.description } });
+  expect(within(region).getByText('После сохранения работа потеряет связь с заданием.')).toBeTruthy();
+  fireEvent.click(save);
+  await waitFor(() => expect(apiClient.put).toHaveBeenNthCalledWith(
+    2, '/work/nonproject/reports/report',
+    expect.objectContaining({ lines: [changed] }),
+    { headers: { 'If-Match': 'v2' } },
   ));
 });
 

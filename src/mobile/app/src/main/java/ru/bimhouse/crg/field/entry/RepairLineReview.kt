@@ -84,7 +84,13 @@ private fun repairChoices(old: WorkLine?, phone: WorkLine, office: WorkLine,
     }
 }
 
-internal fun RepairReview.requiredLineError(lines: List<WorkLine>, profile: FieldSession): String? {
+internal fun RepairReview.requiredLineError(lines: List<WorkLine>, profile: FieldSession, hours: String? = this.hours): String? {
+    if (nonProject) {
+        if ((submitPending || !remoteStatus.keyEditable) && hours?.reportHoursOrNull() == null)
+            return "Укажите часы за смену."
+        if (submitPending && remoteStatus.keyEditable && lines.isEmpty()) return "Добавьте хотя бы одну работу."
+        return lines.nonProjectLineError()
+    }
     val officeLines = remote.associateBy { it.id }
     // Для уже поданного отчёта POST подтверждает доставку без новой проверки всего состава.
     val needsManualSubmission = submitPending && remoteStatus.keyEditable

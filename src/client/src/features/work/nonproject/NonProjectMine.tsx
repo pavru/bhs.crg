@@ -12,6 +12,7 @@ import { Card } from '@/shared/ui/Card';
 import { DateField } from '@/shared/ui/DateField';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
+import { StatusText } from '@/shared/ui/StatusText';
 import { newUuid } from '@/shared/utils/localId';
 import { apiError } from '@/shared/utils/apiError';
 import { reportShifts, reportStatuses } from '../entry/reportPresentation';
@@ -34,7 +35,7 @@ export function NonProjectMine({ date = '', reportsOnly = false }: { date?: stri
       {offers.isError && <Banner tone="error">{apiError(offers.error, 'Не удалось прочитать внепроектные задания.')}</Banner>}
       {reports.isError && <Banner tone="error">{apiError(reports.error, 'Не удалось прочитать внепроектные отчёты.')}</Banner>}
       {!reportsOnly && offers.data?.items.filter(row => row.id).map(row => <Card title={row.name} key={row.id}>
-        {row.cancelled ? <p>Задание отменено</p> : <Button variant="tonal" disabled={!reports.data} onClick={() =>
+        {row.cancelled ? <StatusText tone="warning">Задание отменено</StatusText> : <Button variant="tonal" disabled={!reports.data} onClick={() =>
           open({ date: day, assignment: row, shift: shown?.shift ?? 'day' })}>В отчёт</Button>}
         {shown && shown.assignment?.id === row.id && <Editor key={day + '/' + shown.shift + '/' + row.id} day={day} shift={shown.shift}
           report={current} assignment={row} onShift={shift => open({ ...shown, shift })} />}
@@ -63,6 +64,13 @@ function initialLines(report?: NonProjectReport, assignment?: NonProjectAssignme
   }];
 }
 
+function workMatches(line: NonProjectLine, original: {
+  workTypeId?: string | null; unitId?: string | null; description?: string | null;
+}) {
+  return (line.workTypeId ?? null) === (original.workTypeId ?? null) &&
+    (line.workTypeId ? line.unitId === original.unitId : line.description?.trim() === original.description?.trim());
+}
+
 function Editor({ day, shift, report, assignment, onShift }: {
   day: string; shift: ReportShift; report?: NonProjectReport; assignment?: NonProjectAssignment;
   onShift: (shift: ReportShift) => void;
@@ -75,15 +83,26 @@ function Editor({ day, shift, report, assignment, onShift }: {
   const [problem, setProblem] = useState('');
   const [message, setMessage] = useState('');
   const operation = useRef<{ content: string; id: string } | undefined>(undefined);
-  const readOnly = saved?.status === 'accepted' && !repair;
+  const status = saved?.status ?? 'draft';
+  const readOnly = status === 'accepted' && !repair;
+  const originalById = new Map(saved?.lines.map(line => [line.id, line]));
+  const detached = new Set(lines.filter(line => {
+    if (!line.dailyAssignmentId) return false;
+    const original = originalById.get(line.id);
+    if (original?.dailyAssignmentId === line.dailyAssignmentId) return !workMatches(line, original);
+    return assignment?.id === line.dailyAssignmentId && !workMatches(line, {
+      workTypeId: assignment.workTypeId, unitId: assignment.unitId, description: assignment.name,
+    });
+  }).map(line => line.id));
   const cache = useQueryClient();
   const write = useMutation({
     mutationFn: async (submit: boolean) => {
-      if (assignment?.cancelled && lines.some(l => l.dailyAssignmentId === assignment.id)
+      const outgoing = lines.map(line => detached.has(line.id) ? { ...line, dailyAssignmentId: null } : line);
+      if (assignment?.cancelled && outgoing.some(l => l.dailyAssignmentId === assignment.id)
         && !saved?.lines.some(l => l.dailyAssignmentId === assignment.id)) {
         throw new Error('Задание отменено. Уберите новую связанную строку перед сохранением.');
       }
-      const body = { date: day, shift, hours: hours === '' ? null : Number(hours), note: saved?.note, lines };
+      const body = { date: day, shift, hours: hours === '' ? null : Number(hours), note: saved?.note, lines: outgoing };
       const content = JSON.stringify(body);
       if (operation.current?.content !== content) operation.current = { content, id: newUuid() };
       const result = await saveNonProjectReport(id, saved?.version ?? '0', { ...body, changeId: operation.current.id });
@@ -127,20 +146,23 @@ function Editor({ day, shift, report, assignment, onShift }: {
     <Select label="Смена" value={shift} onValueChange={value => onShift(value === 'night' ? 'night' : 'day')}>
       <SelectItem value="day">Дневная</SelectItem><SelectItem value="night">Ночная</SelectItem>
     </Select>
-    <p>{reportStatuses[saved?.status ?? 'draft']}</p>
+    <StatusText tone={status === 'accepted' ? 'success' : status === 'returned' ? 'warning' : 'neutral'}>
+      {reportStatuses[status]}
+    </StatusText>
     {saved?.returnComment && <Banner tone="warning">{saved.returnComment}</Banner>}
     {readOnly ? <Button variant="outlined" onClick={startRepair}>Исправить отчёт</Button>
       : saved?.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
     {lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
-      {line.assignmentCancelled && <p>Задание отменено</p>}
+      {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
       {readOnly ? <p>{line.volume ?? 'Без объёма'}</p> : <>
-        <NonProjectWorkChoice value={line} label={line.workTypeName ?? undefined} onChange={(work, choice) =>
-          changeLine(line.id, {
-            ...work, workTypeName: choice?.name,
-            volume: work.workTypeId && work.workTypeId === line.workTypeId ? line.volume : null,
-            dailyAssignmentId: work.workTypeId === line.workTypeId && work.description?.trim() === line.description?.trim()
-              ? line.dailyAssignmentId : null,
-          })} />
+        <NonProjectWorkChoice value={line} onChange={work => {
+          const sameUnit = (work.workTypeId ?? null) === (line.workTypeId ?? null) &&
+            (work.unitId ?? null) === (line.unitId ?? null);
+          changeLine(line.id, { ...work, volume: sameUnit ? line.volume : null });
+        }} />
+        {detached.has(line.id) && <StatusText tone="warning">
+          После сохранения работа потеряет связь с заданием.
+        </StatusText>}
         {line.workTypeId && <TextField type="number" step="0.0001" min="0.0001" label="Объём (необязательно)"
           value={line.volume ?? ''} onChange={event => changeLine(line.id,
             { volume: event.target.value ? Number(event.target.value) : null })} />}

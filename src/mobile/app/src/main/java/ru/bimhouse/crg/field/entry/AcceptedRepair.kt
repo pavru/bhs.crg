@@ -35,6 +35,7 @@ internal data class RepairReview(
     val chooseHours: Boolean,
     val lineChoices: List<RepairLineChoice>,
     val hasLineBase: Boolean,
+    val nonProject: Boolean,
 ) {
     val submitPending: Boolean get() = queue.lastOrNull()?.action == ReportAction.SUBMIT
     val remoteAccepted: Boolean get() = remoteStatus == ReportStatus.ACCEPTED
@@ -51,5 +52,5 @@ internal fun sameReportHours(a: String?, b: String?): Boolean {
 
 internal fun List<PendingReportAction>.canReviewReportConflict(): Boolean =
     isNotEmpty() && last().snapshot().report.let {
-        it.constructionId != null && it.status in setOf(ReportStatus.ACCEPTED, ReportStatus.SUBMITTED)
+        (it.constructionId != null || it.isNonProject) && it.status in setOf(ReportStatus.ACCEPTED, ReportStatus.SUBMITTED)
     } && dropLast(1).all { it.action == ReportAction.EDIT } && last().action != ReportAction.CREATE

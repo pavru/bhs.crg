@@ -51,17 +51,22 @@ internal fun AcceptedReportActions(local: LocalReport, model: EntryModel, profil
             "version-conflict" -> "Отчёт изменился в офисе. Ваши правки сохранены на телефоне."
             else -> fieldExchangeMessage(reason, model.pendingIds.size, report)
         })
-        if (reason == "version-conflict" && !closed) TextButton(onClick = model::readRepairConflict) {
+        if (reason == "version-conflict" && !closed) TextButton(onClick = { model.readRepairConflict(report.id) }) {
             Text("Перечитать и сравнить")
         }
     }
-    model.acceptedRepair.review?.let { review ->
+    RepairConflictDialog(report, model, profile)
+}
+
+@Composable
+internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profile: FieldSession) {
+    model.acceptedRepair.review?.takeIf { it.reportId == report.id }?.let { review ->
         var selected by remember(review) { mutableStateOf(emptySet<RepairLineChoice>()) }
         var takeLocalHours by remember(review) { mutableStateOf(false) }
         val linesAfterReview = applyRepairLineChoices(review, selected)
         val hoursAfterReview = if (takeLocalHours) review.localHours else review.hours
         val alreadyAccepted = review.alreadyAccepted(linesAfterReview, hoursAfterReview)
-        val requiredError = if (alreadyAccepted) null else review.requiredLineError(linesAfterReview, profile)
+        val requiredError = if (alreadyAccepted) null else review.requiredLineError(linesAfterReview, profile, hoursAfterReview)
         AlertDialog(onDismissRequest = { model.acceptedRepair.review = null },
             title = { Text("Сверка исправления") },
             text = { Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),

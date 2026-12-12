@@ -4,7 +4,11 @@ import android.database.sqlite.SQLiteConstraintException
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -13,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import ru.bimhouse.crg.field.join.FieldHttpFailure
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -109,6 +114,103 @@ class NonProjectOfflineTest {
     }
 
     @Test
+    fun discardingDraftRestoresReportFromFeedAndKeepsTheOtherShift() = runBlocking {
+        val blank = NonProjectDraft(day.toString(), Shift.DAY, "", emptyList())
+        val night = NonProjectDraft(day.toString(), Shift.NIGHT, "1", emptyList())
+        val id = UUID.randomUUID().toString()
+        val remote = buildJsonObject {
+            put("id", id)
+            put("isNonProject", true)
+            put("status", "draft")
+            put("date", day.toString())
+            put("shift", "day")
+            put("version", "1")
+        }
+        val db = OfflineDatabase.open(context, owner)
+        OfflineReportStore(db).use { store ->
+            store.persistNonProjectDraft(blank)
+            store.persistNonProjectDraft(night)
+            FieldDeliveryStore(db).refreshRepairSource(remote)
+            val profile = FieldSession(owner, "Work", "", zone, emptyList(), emptyList(), emptyList())
+            store.reconcileReports(profile)
+            assertNull(store.nonProjectReport(day.toString(), Shift.DAY))
+
+            store.discardNonProjectDraft(blank.key, profile)
+            assertEquals(id, store.nonProjectReport(day.toString(), Shift.DAY)?.report?.id)
+            assertEquals(listOf(night), store.nonProjectDrafts())
+            assertTrue(store.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
+    fun comparesAcceptedReportAfterConflictAndDeliversPastedVolume() = runBlocking {
+        val id = UUID.randomUUID()
+        val lineId = UUID.randomUUID().toString()
+        val work = EntryWork(UUID.randomUUID().toString(), "Склад", UUID.randomUUID().toString(), requiresPlace = true)
+        val profile = FieldSession(owner, "Work", "", zone, emptyList(), listOf(work), emptyList())
+        fun report(version: Int, status: String, volume: Double, note: String) = buildJsonObject {
+            put("id", id.toString())
+            put("isNonProject", true)
+            put("status", status)
+            put("date", day.toString())
+            put("shift", "day")
+            put("version", version.toString())
+            put("seq", version)
+            put("periodClosed", false)
+            put("hours", 2)
+            put("note", note)
+            put("lines", JsonArray(listOf(buildJsonObject {
+                put("id", lineId)
+                put("workTypeId", work.id)
+                put("unitId", work.unitId)
+                put("volume", volume)
+            })))
+        }
+        val db = OfflineDatabase.open(context, owner)
+        OfflineReportStore(db).use { store ->
+            val delivery = FieldDeliveryStore(db)
+            delivery.refreshRepairSource(report(1, "accepted", 1.0, "Прежний комментарий"))
+            store.reconcileReports(profile)
+            val accepted = requireNotNull(store.report(id))
+            val mine = accepted.lines.single().copy(volume = " 2,5 ")
+            val edit = LocalAction(UUID.randomUUID(), time)
+            store.repairAccepted(accepted.copy(lines = listOf(mine)), edit)
+
+            val path = "$FIELD_NON_PROJECT_REPORTS/$id"
+            val latest = report(2, "submitted", 1.0, "Комментарий из веба")
+            FieldOutbox(delivery, get = { url ->
+                assertEquals(path, url)
+                latest.toString().encodeToByteArray()
+            }, nonProjectReports = true, send = { request ->
+                assertEquals(path, request.path)
+                assertEquals("1", request.version)
+                assertEquals("2.5", request.body.nonProjectVolume())
+                throw FieldHttpFailure(409, "version-conflict")
+            }).deliver()
+            assertEquals(edit.id.toString(), store.pendingActions().single().actionId)
+
+            val review = requireNotNull(store.repairReview(id.toString(), profile))
+            assertEquals("2", review.version)
+            assertEquals(mine.volume, review.merged.single().volume)
+            assertEquals("Комментарий из веба", review.remoteNote)
+            assertNull(review.requiredLineError(review.merged, profile))
+            val confirmed = LocalAction(UUID.randomUUID(), time.plusSeconds(5))
+            store.confirmRepairReview(review, profile, confirmed)
+
+            FieldOutbox(delivery, get = { error("Запись не требует чтения: $it") },
+                nonProjectReports = true, send = { request ->
+                    assertEquals("2", request.version)
+                    assertEquals(confirmed.id.toString(), request.body.fieldText("changeId"))
+                    assertEquals("2.5", request.body.nonProjectVolume())
+                    assertEquals("Комментарий из веба", request.body.fieldText("note"))
+                    report(3, "submitted", 2.5, "Комментарий из веба").toString().encodeToByteArray()
+                }).deliver()
+            assertTrue(store.pendingActions().isEmpty())
+            assertNull(delivery.state(id.toString()).refusal)
+        }
+    }
+
+    @Test
     fun keepsPreparedRouteAndOperationWhenSupportTemporarilyDisappears() = runBlocking {
         val id = UUID.randomUUID()
         val action = LocalAction(UUID.randomUUID(), time)
@@ -144,3 +246,6 @@ class NonProjectOfflineTest {
         }
     }
 }
+
+private fun JsonObject.nonProjectVolume(): String? =
+    getValue("lines").jsonArray.single().jsonObject.fieldText("volume")

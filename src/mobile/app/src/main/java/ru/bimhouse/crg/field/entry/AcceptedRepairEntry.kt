@@ -15,11 +15,11 @@ internal fun EntryModel.saveAcceptedRepair() {
     }
 }
 
-internal fun EntryModel.readRepairConflict() {
-    val report = current?.report ?: return
+internal fun EntryModel.readRepairConflict(reportId: String? = current?.report?.id) {
+    val id = reportId ?: return
     val profile = session ?: return
     runWrite {
-        acceptedRepair.review = checkNotNull(repairReview(report.id, profile)) {
+        acceptedRepair.review = checkNotNull(repairReview(id, profile)) {
             "Свежая версия ещё не получена или период уже закрыт. Синхронизируйте отчёты."
         }
     }

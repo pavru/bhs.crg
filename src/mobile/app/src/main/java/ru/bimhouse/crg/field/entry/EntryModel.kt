@@ -649,6 +649,14 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun discardNonProjectDraft(key: String) {
+        val profile = session ?: return
+        runWrite {
+            discardNonProjectDraft(key, profile)
+            nonProjectDrafts = nonProjectDrafts - key
+        }
+    }
+
     fun saveNonProject(draft: NonProjectDraft, submitNow: Boolean) {
         val date = LocalDate.parse(draft.date)
         val shift = draft.shift
@@ -664,13 +672,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             message = "Добавьте хотя бы одну работу."
             return
         }
-        if (lines.any { (it.workTypeId == null && it.customName.isNullOrBlank()) ||
-                (it.workTypeId != null && it.unitId.isNullOrBlank()) ||
-                (it.volume != null && it.volume.decimalOrNull()?.let { volume ->
-                    volume.signum() > 0 && volume.stripTrailingZeros().scale() <= 4
-                } != true)
-            }) {
-            message = "Проверьте вид работы, описание и необязательный объём."
+        lines.nonProjectLineError()?.let {
+            message = it
             return
         }
         runWrite(scheduleExchange = true) {

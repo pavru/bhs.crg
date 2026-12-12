@@ -50,6 +50,16 @@ internal data class NonProjectDraft(
         copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id)
 }
 
+internal fun List<WorkLine>.nonProjectLineError(): String? {
+    val invalid = any { line ->
+        if (line.workTypeId == null) line.customName.isNullOrBlank() || line.unitId != null || line.volume != null
+        else line.unitId.isNullOrBlank() || (line.volume != null && line.volume.decimalOrNull()?.let { volume ->
+            volume.signum() > 0 && volume.stripTrailingZeros().scale() <= 4
+        } != true)
+    }
+    return "Проверьте вид работы, описание и необязательный объём.".takeIf { invalid }
+}
+
 internal class NonProjectSync(private val db: OfflineDatabase) {
     private val dao = db.syncDao()
 
@@ -122,7 +132,7 @@ internal fun nonProjectRequest(
                     put("workTypeId", line.workTypeId)
                     put("unitId", line.unitId)
                     put("description", line.customName.takeIf { line.workTypeId == null })
-                    put("volume", line.volume?.replace(',', '.')?.toBigDecimalOrNull())
+                    put("volume", line.volume.decimalOrNull())
                     put("comment", line.comment)
                     put("dailyAssignmentId", line.dailyAssignmentId)
                     put("assignmentProof", line.assignmentProof)
