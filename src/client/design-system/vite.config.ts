@@ -76,6 +76,7 @@ export default defineConfig({
       work62: resolve(root, 'work62.html'),
       work66: resolve(root, 'work66.html'),
       work63: resolve(root, 'work63.html'),
+      onecSettings: resolve(root, 'onec-settings.html'),
       onec04: resolve(root, 'onec04.html'),
       nomenclatureGroups: resolve(root, 'nomenclature-groups.html'),
       classificationTrees: resolve(root, 'classification-trees.html'),
