@@ -15,7 +15,7 @@ public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
 
     public async Task CheckAsync(OnecSourceConnection source, CancellationToken ct)
     {
-        using var http = factory.CreateClient(OnecSourceResolver.ClientName);
+        using var http = CreateClient(source);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(AttemptTimeout);
         try
@@ -28,9 +28,40 @@ public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
         }
     }
 
+    public async Task CheckConnectionAsync(OnecSourceConnection source, CancellationToken ct)
+    {
+        using var http = CreateClient(source);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        var client = new OnecODataClient(http, source);
+        try
+        {
+            await CheckMetadataAsync(client, deadline.Token);
+            foreach (var catalog in new[] { UnfODataProfile.Nomenclature, UnfODataProfile.Category, UnfODataProfile.Unit })
+            {
+                using var body = await client.GetPageAsync(catalog.Name, catalog.Projection, 1, 0, deadline.Token);
+                using var document = await ParseJsonAsync(body, deadline.Token);
+                var root = document.RootElement;
+                RequireObject(root);
+                if (!root.TryGetProperty("value", out var page) || page.ValueKind != JsonValueKind.Array
+                    || page.GetArrayLength() > 1)
+                    throw InvalidSelection();
+                foreach (var row in page.EnumerateArray())
+                    ParseRow(row, catalog.Kind);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new OnecODataException("source-timeout");
+        }
+    }
+
+    private HttpClient CreateClient(OnecSourceConnection source)
+        => source.Managed ? OnecTransport.CreateClient(source) : factory.CreateClient(OnecSourceResolver.ClientName);
+
     public async Task<IReadOnlyList<OnecNomenclatureRow>> ReadAsync(OnecSourceConnection source, CancellationToken ct)
     {
-        using var http = factory.CreateClient(OnecSourceResolver.ClientName);
+        using var http = CreateClient(source);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(AttemptTimeout);
         try
