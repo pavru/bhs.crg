@@ -2,7 +2,7 @@
 
 ## Context
 
-Договор проекта задаёт [зонтик](../work-00-assignment-reports/design.md). В Work ручная строка
+Договор проекта задаёт [зонтик](../../work-00-assignment-reports/design.md). В Work ручная строка
 хранится в `DailyAssignmentDecision`. `DailyAssignmentWriter` требует обычного назначения
 для её создания, `FieldDailyAssignments` перечисляет стройки по назначениям. Снимок Field
 уже выдаёт защищённые подтверждения, а `DailyAssignmentReportLinks` привязывает отчётный факт
@@ -148,7 +148,7 @@
 ## Макеты для выбора владельцем
 
 [Сравнение в локальном каталоге](http://127.0.0.1:5263/?section=mockups&project=work-63-extra-site-assignments),
-[разбор вариантов и сценарии проверки](../../../src/client/design-system/work63/README.md).
+[разбор вариантов и сценарии проверки](../../../../src/client/design-system/work63/README.md).
 
 - [А · Реестр и подробности](http://127.0.0.1:5263/work63.html?page=a) — выдача в панели рядом со
   списком, факт в отдельном редакторе сменного отчёта.
