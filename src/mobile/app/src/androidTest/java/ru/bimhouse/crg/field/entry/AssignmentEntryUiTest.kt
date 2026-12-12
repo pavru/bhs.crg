@@ -38,10 +38,14 @@ class AssignmentEntryUiTest {
     @Test
     fun extraAssignmentEditsInsideItsCardAndOpensTheWholeReport() = exercise(extra = true)
 
-    private fun exercise(extra: Boolean) {
+    @Test
+    fun extraAssignmentOffersTheNightShiftWithOnlyADayReport() = exercise(extra = true, onlyDayReport = true)
+
+    private fun exercise(extra: Boolean, onlyDayReport: Boolean = false) {
         val now = Instant.now()
         val zone = ZoneId.of("Asia/Vladivostok")
         val date = now.atZone(zone).toLocalDate()
+        val selectedShift = if (onlyDayReport) Shift.NIGHT else Shift.DAY
         val id = UUID.randomUUID()
         val device = UUID.randomUUID().toString()
         val credentials = FieldCredentials(device, UUID.randomUUID().toString(), "fixture", "fixture",
@@ -63,8 +67,10 @@ class AssignmentEntryUiTest {
             bindings.save(binding)
             write {
                 val store = OfflineReportStore(db)
-                for (shift in Shift.entries) store.create(UUID.randomUUID(), ReportInput(ReportPlacement(zone, id, zone), date, shift),
-                    LocalAction(UUID.randomUUID(), now))
+                for (shift in if (onlyDayReport) listOf(Shift.DAY) else Shift.entries) {
+                    store.create(UUID.randomUUID(), ReportInput(ReportPlacement(zone, id, zone), date, shift),
+                        LocalAction(UUID.randomUUID(), now), extraScope = extra, assignmentSiteName = site.name.takeIf { extra })
+                }
                 val refs = FieldSyncStore(db)
                 if (!extra) refs.applyReferencePage(ReferenceScope("sites", date).key, null, FieldReferencePage(listOf(buildJsonObject {
                     put("id", id.toString())
@@ -86,7 +92,8 @@ class AssignmentEntryUiTest {
                 see("Дневной объём 80 м")
                 compose.onNodeWithText("В отчёт").performScrollTo().performClick()
                 see("Выберите смену")
-                compose.onNodeWithText("Дневная смена", substring = true).performClick()
+                val shiftLabel = if (selectedShift == Shift.NIGHT) "Ночная смена" else "Дневная смена"
+                compose.onNodeWithText(shiftLabel).performClick()
                 compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("line-volume")).fetchSemanticsNodes().isNotEmpty() }
                 see("По стройке в целом")
                 if (extra) {
@@ -98,9 +105,11 @@ class AssignmentEntryUiTest {
                 compose.onNodeWithTag("line-save").performScrollTo().performClick()
                 see("65")
                 write {
-                    val saved = OfflineReportStore(db).reports().single { it.report.shift == Shift.DAY }.lines.single()
+                    val reports = OfflineReportStore(db).reports()
+                    val saved = reports.single { it.report.shift == selectedShift }.lines.single()
                     assertEquals(row.dailyAssignmentId, saved.dailyAssignmentId)
                     assertNull(saved.sectionId)
+                    if (onlyDayReport) assertEquals(emptyList<WorkLine>(), reports.single { it.report.shift == Shift.DAY }.lines)
                 }
                 if (extra) {
                     compose.onNodeWithText("Весь отчёт").performScrollTo().performClick()

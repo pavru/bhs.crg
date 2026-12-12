@@ -55,7 +55,7 @@ internal fun EntryModel.refreshAssignments(scope: String = assignments.scope) {
 internal fun EntryModel.selectAssignment(target: AssignmentChoice) {
     if (!assignmentsVisible) return
     val candidate = assignments.targets(target.site, reports).singleOrNull()
-    if (candidate == null) assignments.choice = target
+    if (target.site.restricted || candidate == null) assignments.choice = target
     else openAssignment(target, candidate.report.shift)
 }
 

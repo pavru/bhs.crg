@@ -8,7 +8,7 @@ export type DraftLine = Omit<WorkReportLine, 'volume' | 'missingFields'> & { vol
 export type ReportContents = { hours: string; lines: DraftLine[] };
 
 // formatInput использует запятую без группировки независимо от языка показа.
-const readNumber = (value: string) => parseNumber(value, 'ru-RU');
+export const readReportNumber = (value: string) => parseNumber(value, 'ru-RU');
 
 export const emptyLine = (): DraftLine => ({
   id: newUuid(), workTypeId: '', variantId: null, unitId: '', volume: '', sectionId: null, location: null,
@@ -30,24 +30,24 @@ function lineFields({ id, workTypeId, variantId, unitId, sectionId, location, co
 }
 
 export function contentsProblem({ hours, lines }: ReportContents) {
-  if (hours.trim() && readNumber(hours) === null) return 'Укажите часы отчёта числом.';
+  if (hours.trim() && readReportNumber(hours) === null) return 'Укажите часы отчёта числом.';
   for (const [index, line] of lines.entries()) {
     if (!line.workTypeId) return `Строка ${index + 1}: выберите вид работы.`;
     if (!line.unitId) return `Строка ${index + 1}: выберите единицу измерения.`;
     if (line.requiresVolume && !line.volume.trim()) return `Строка ${index + 1}: укажите объём в новой единице.`;
-    if (line.volume.trim() && readNumber(line.volume) === null) return `Строка ${index + 1}: укажите объём числом.`;
+    if (line.volume.trim() && readReportNumber(line.volume) === null) return `Строка ${index + 1}: укажите объём числом.`;
   }
 }
 
 export function reportInput(header: ReportHeader, draft: ReportContents, note: string | null, saved?: ReportContents): ReportInput {
   const previous = new Map(saved?.lines.map(line => [line.id, line]));
   return {
-    ...header, note, hours: readNumber(draft.hours),
+    ...header, note, hours: readReportNumber(draft.hours),
     lines: draft.lines.map(line => {
       const baseline = previous.get(line.id);
       const old = new Set(baseline?.photos.map(photo => photo.id));
       return {
-        ...lineFields(line), volume: readNumber(line.volume) ?? 0,
+        ...lineFields(line), volume: readReportNumber(line.volume) ?? 0,
         ...(line.dailyAssignmentId && line.dailyAssignmentId !== baseline?.dailyAssignmentId
           ? { dailyAssignmentId: line.dailyAssignmentId } : {}),
         location: line.location?.trim() || null, comment: line.comment?.trim() || null,

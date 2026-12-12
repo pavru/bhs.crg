@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
-import type { AssignmentRow, DailyAssignment, WorkBalance } from '@/shared/api/dailyAssignments';
+import { assignmentReportContextKey, type AssignmentRow, type AssignmentWorkKind, type DailyAssignment, type WorkBalance } from '@/shared/api/dailyAssignments';
 import type { ReportInput, WorkReport } from '@/shared/api/workReports';
 import { formatDatePrecise } from '@/shared/format/format';
 import { DailyAssignmentsPage } from './DailyAssignmentsPage';
@@ -204,27 +204,102 @@ it('сохраняет введённый факт при отказе и отл
 const ownExtraSite = { ...site, employees: [{ ...site.employees[0], assigned: false, items: [{ ...row, isExtra: true }] }] };
 const ownContext = { restricted: true, periodClosed: false, kinds: [], items: ownExtraSite.employees[0].items };
 
-async function enterAssignmentFact() {
+const savedFact: WorkReport = {
+  id: 'report', version: 'v1', status: 'draft', employeeId: 'e', employeeName: 'Монтажник',
+  constructionId: site.constructionId, constructionName: site.name, date: site.date, shift: 'day', hours: 8,
+  note: null, timeZoneId: null, today: site.date, returnComment: null, autoSubmitAt: null, enteredBy: null,
+  periodClosed: false, hasExtraAssignmentScope: true, marks: [], versions: [], currentVersion: 1, acceptWouldMark: false,
+  lines: [{ id: 'line', dailyAssignmentId: row.id, workTypeId: row.workTypeId, unitId: row.unitId,
+    sectionId: row.sectionId ?? null, variantId: null, volume: 65, location: null, comment: null, details: {},
+    isCrew: false, materials: [], participants: [], photos: [], crewRole: null }],
+};
+
+function mockOwnContext(read: () => WorkReport | null, kinds: () => AssignmentWorkKind[] = () => []) {
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/site-report-context')
+    ? { data: { ...ownContext, report: read(), kinds: kinds() } } : { data: { items: [ownExtraSite] } });
+}
+
+async function openAssignmentFact() {
   fireEvent.click(await screen.findByRole('button', { name: 'В отчёт' }));
   const fact = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Факт, м' });
   const hours = screen.getByRole<HTMLInputElement>('textbox', { name: 'Часы за смену' });
-  fireEvent.change(fact, { target: { value: '65' } });
-  fireEvent.change(hours, { target: { value: '8' } });
-  return { fact, hours, save: screen.getByRole('button', { name: 'Сохранить факт' }) };
+  return { fact, hours, save: screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить факт' }) };
 }
+
+async function enterAssignmentFact() {
+  const fields = await openAssignmentFact();
+  fireEvent.change(fields.fact, { target: { value: '65' } });
+  fireEvent.change(fields.hours, { target: { value: '8' } });
+  return fields;
+}
+
+it('сохраняет версию черновика после фонового чтения и меняет её только по явной сверке', async () => {
+  let stored = savedFact;
+  mockOwnContext(() => stored, () => [
+    { id: row.workTypeId, requiresLocation: stored.version !== 'v1', requiresMaterials: false, variants: [] },
+  ]);
+  const put = vi.mocked(apiClient.put).mockImplementationOnce(async (_path, _body, config) => {
+    if (config?.headers?.['If-Match'] !== stored.version)
+      throw { response: { status: 409, data: { error: 'Отчёт изменили' } } };
+    return { data: stored };
+  }).mockImplementationOnce(async (_path, body) => {
+    const input = body as ReportInput;
+    stored = { ...stored, version: 'v3', hours: input.hours, lines: input.lines.map(line => ({ ...line, photos: [] })) };
+    return { data: stored };
+  });
+
+  const client = mount('own');
+  const { fact, hours, save } = await openAssignmentFact();
+  fireEvent.change(fact, { target: { value: '66' } });
+  stored = { ...savedFact, version: 'v2', hours: 9, lines: [{ ...savedFact.lines[0], volume: 70 }] };
+  await act(() => client.invalidateQueries({
+    queryKey: assignmentReportContextKey(site.constructionId, site.date, 'day'),
+  }));
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Место' }).required).toBe(true));
+  expect(fact.value).toBe('66');
+  expect(hours.value).toBe('8');
+
+  fireEvent.click(save);
+  await screen.findByText(/Введённые данные сохранены/);
+  expect(put).toHaveBeenLastCalledWith(expect.stringMatching('/report$'), expect.objectContaining({
+    hours: 8, lines: [expect.objectContaining({ volume: 66 })],
+  }), { headers: { 'If-Match': 'v1' } });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Перечитать отчёт' }));
+  await waitFor(() => expect(hours.value).toBe('9'));
+  expect(fact.value).toBe('66');
+  fireEvent.click(save);
+  await screen.findByText('Отчёт сохранён.');
+  expect(put).toHaveBeenLastCalledWith(expect.stringMatching('/report$'), expect.objectContaining({
+    hours: 9, lines: [expect.objectContaining({ volume: 66 })],
+  }), { headers: { 'If-Match': 'v2' } });
+});
+
+it.each([
+  ['1.234', '8', 'Укажите положительный объём числом.'],
+  ['65', 'восемь', 'Укажите часы отчёта числом.'],
+])('не пишет неоднозначный объём или нечисловые часы (%s, %s)', async (volume, time, message) => {
+  mockOwnContext(() => savedFact);
+  mount('own');
+  const { fact, hours, save } = await openAssignmentFact();
+  fireEvent.change(fact, { target: { value: volume } });
+  fireEvent.change(hours, { target: { value: time } });
+  expect(save.disabled).toBe(true);
+  expect(screen.getByText(message)).toBeTruthy();
+  fireEvent.click(save);
+  expect(apiClient.put).not.toHaveBeenCalled();
+  expect(fact.value).toBe(volume);
+  expect(hours.value).toBe(time);
+});
 
 it('восстанавливает первый запрос после потери ответа и сохраняет последующие правки с версией', async () => {
   let stored: WorkReport | null = null;
-  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/site-report-context')
-    ? { data: { ...ownContext, report: stored } } : { data: { items: [ownExtraSite] } });
+  mockOwnContext(() => stored);
   const put = vi.mocked(apiClient.put);
   put.mockImplementationOnce(async (path, body) => {
     const input = body as ReportInput;
     stored = {
-      ...input, id: path.slice(path.lastIndexOf('/') + 1), version: 'v1', status: 'draft',
-      employeeId: 'e', employeeName: 'Монтажник', constructionName: site.name, timeZoneId: null, today: site.date,
-      returnComment: null, autoSubmitAt: null, enteredBy: null, periodClosed: false, hasExtraAssignmentScope: true,
-      marks: [], versions: [], currentVersion: 1, acceptWouldMark: false,
+      ...savedFact, ...input, id: path.slice(path.lastIndexOf('/') + 1),
       lines: input.lines.map(line => ({ ...line, photos: [] })),
     };
     throw new Error('Ответ потерян');

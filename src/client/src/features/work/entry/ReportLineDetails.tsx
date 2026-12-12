@@ -15,6 +15,7 @@ import { apiError } from '@/shared/utils/apiError';
 import type { DraftLine } from './reportContents';
 import { missingForId, requiredFieldTitle } from './reportPresentation';
 import { ReportCustomerFields } from '../ReportCustomerFields';
+import { AssignmentMaterialField } from '../daily-assignments/AssignmentMaterialField';
 
 interface LineEditorProps {
   scope: EntryCatalogScope;
@@ -24,9 +25,9 @@ interface LineEditorProps {
   onChange: (changes: Partial<DraftLine>) => void;
 }
 
-export function ReportLineDetails({ scope, line, siteReady, type, disabled, errors, savedLine, onChange, onDetailChange, pickedMaterials, onPickMaterial }:
+export function ReportLineDetails({ scope, line, siteReady, type, disabled, errors, savedLine, onChange, onDetailChange, pickedMaterials, onPickMaterial, assignmentMaterialId }:
   LineEditorProps & { type?: WorkTypeOption; errors?: RequiredReportField[];
-    savedLine?: WorkReportLine; pickedMaterials: Record<string, MaterialOption>;
+    savedLine?: WorkReportLine; assignmentMaterialId?: string; pickedMaterials: Record<string, MaterialOption>;
     onPickMaterial: (material: MaterialOption) => void; onDetailChange: (key: string, value: unknown) => void }) {
   const sections = useEntryCatalog(scope, 'sections', '', siteReady);
   const sectionItems = sections.data?.items ?? [];
@@ -57,7 +58,7 @@ export function ReportLineDetails({ scope, line, siteReady, type, disabled, erro
     {sections.isError && <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void sections.refetch() }]}>
       {apiError(sections.error, 'Не удалось загрузить разделы стройки.')}
     </Banner>}
-    <LineMaterials scope={scope} line={line} planItemId={planItemId} siteReady={siteReady} disabled={disabled} onChange={onChange}
+    <LineMaterials scope={scope} line={line} planItemId={planItemId} assignmentMaterialId={assignmentMaterialId} siteReady={siteReady} disabled={disabled} onChange={onChange}
       missing={!line.materials.length && !!errors?.some(item => item.field === 'materials')}
       picked={pickedMaterials} onPick={onPickMaterial} />
     <CrewFields scope={scope} line={line} siteReady={siteReady} disabled={disabled} onChange={onChange} />
@@ -66,11 +67,17 @@ export function ReportLineDetails({ scope, line, siteReady, type, disabled, erro
   </div>;
 }
 
-function LineMaterials({ scope, line, planItemId, siteReady, disabled, onChange, missing, picked, onPick }:
-  LineEditorProps & { planItemId?: string; missing: boolean; picked: Record<string, MaterialOption>; onPick: (material: MaterialOption) => void }) {
+function LineMaterials({ scope, line, planItemId, siteReady, disabled, onChange, missing, picked, onPick, assignmentMaterialId }:
+  LineEditorProps & { planItemId?: string; assignmentMaterialId?: string; missing: boolean; picked: Record<string, MaterialOption>; onPick: (material: MaterialOption) => void }) {
   const description = useId();
   const catalog = useEntryCatalog(scope, 'materials', '', siteReady && line.materials.length > 0);
   const labels = catalogLabels(catalog.data);
+
+  function addMaterial(material: MaterialOption) {
+    onPick(material);
+    onChange({ materials: [...line.materials, { nomenclatureId: material.id, note: null }] });
+  }
+
   return <fieldset className="space-y-2">
     <legend className="text-label-large">Материалы</legend>
     {line.materials.map((item, index) => {
@@ -89,12 +96,13 @@ function LineMaterials({ scope, line, planItemId, siteReady, disabled, onChange,
     </Banner>}
     <div data-report-field="materials" tabIndex={-1} className="w-fit max-w-full">
       {missing && <p id={description} className="text-body-small text-error">Добавьте материал для подачи отчёта.</p>}
+      {!disabled && assignmentMaterialId && <AssignmentMaterialField key={assignmentMaterialId}
+        site={scope.siteId} date={scope.date} assignment={assignmentMaterialId} disabled={disabled}
+        excluded={line.materials.map(item => item.nomenclatureId)}
+        onPick={material => addMaterial({ id: material.id, displayName: material.name, archived: false })} />}
       {!disabled && siteReady && <MaterialPicker scope={scope} excluded={line.materials.map(item => item.nomenclatureId)}
         line={{ workTypeId: line.workTypeId, unitId: line.unitId, sectionId: line.sectionId, planItemId }}
-        describedBy={missing ? description : undefined} onPick={material => {
-          onPick(material);
-          onChange({ materials: [...line.materials, { nomenclatureId: material.id, note: null }] });
-        }} />}
+        describedBy={missing ? description : undefined} onPick={addMaterial} />}
     </div>
   </fieldset>;
 }

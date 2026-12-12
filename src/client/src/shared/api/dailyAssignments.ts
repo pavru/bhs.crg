@@ -96,13 +96,15 @@ export function useDailyAssignmentWorkTypes(site: string, q: string, enabled: bo
 
 export interface AssignmentWorkKind { id: string; requiresLocation: boolean; requiresMaterials: boolean; variants: Choice[] }
 
+export interface AssignmentReportCatalog { items: AssignmentRow[]; kinds: AssignmentWorkKind[] }
+
 export const assignmentReportContextKey = (site: string, date: string, shift: ReportShift) =>
   [...mineKey, 'report-context', site, date, shift] as const;
 
 export function useAssignmentReportContext(site: string, date: string, shift: ReportShift, enabled = true) {
   return useQuery({
     queryKey: assignmentReportContextKey(site, date, shift), enabled,
-    queryFn: ({ signal }) => apiClient.get<{ restricted: boolean; periodClosed: boolean; report: WorkReport | null; kinds: AssignmentWorkKind[]; items: AssignmentRow[] }>(
+    queryFn: ({ signal }) => apiClient.get<AssignmentReportCatalog & { restricted: boolean; periodClosed: boolean; report: WorkReport | null }>(
       `${api}/mine/site-report-context`, { params: { site, date, shift }, signal }).then(r => r.data),
   });
 }

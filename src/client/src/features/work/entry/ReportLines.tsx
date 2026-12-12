@@ -3,7 +3,7 @@ import {
   catalogLabels, useEntryCatalog, type EntryCatalogScope, type MaterialOption, type UnitOption, type WorkTypeOption,
 } from '@/shared/api/workEntryCatalog';
 import type { RequiredReportField, WorkReportLine } from '@/shared/api/workReports';
-import type { AssignmentRow } from '@/shared/api/dailyAssignments';
+import type { AssignmentReportCatalog } from '@/shared/api/dailyAssignments';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
@@ -21,14 +21,14 @@ import { withDetailValue } from '../reportDetails';
 import { emptyLine, type DraftLine } from './reportContents';
 import { missingForId } from './reportPresentation';
 
-export function ReportLines({ scope, lines, savedLines, photos, disabled, siteReady, refreshWorkTypes, errors, focus, onChange, correction, onPickType, inlineCards, restrictedAssignments }: {
+export function ReportLines({ scope, lines, savedLines, photos, disabled, siteReady, refreshWorkTypes, errors, focus, onChange, correction, onPickType, inlineCards, restrictedCatalog }: {
   scope: EntryCatalogScope; lines: DraftLine[]; disabled: boolean; siteReady: boolean;
   savedLines?: WorkReportLine[]; errors?: RequiredReportField[]; focus?: RequiredReportField;
   photos?: ReportPhotos;
   refreshWorkTypes?: boolean;
   correction?: boolean;
   inlineCards?: boolean;
-  restrictedAssignments?: AssignmentRow[];
+  restrictedCatalog?: AssignmentReportCatalog;
   onPickType?: (type: WorkTypeOption) => void;
   onChange: (update: (lines: DraftLine[]) => DraftLine[]) => void;
 }) {
@@ -54,7 +54,15 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
   }, [refreshWorkTypes, catalogReady, siteId, date, reportId, reportVersion, refetchWorkTypes]);
   const types = catalogLabels(workTypes);
   const units = catalogLabels(useEntryCatalog(scope, 'units', '', catalogReady).data);
-  const typeOf = (id: string) => types.get(id) ?? pickedTypes[id];
+  const restrictedAssignments = restrictedCatalog?.items;
+  function typeOf(id: string): WorkTypeOption | undefined {
+    if (!restrictedCatalog) return types.get(id) ?? pickedTypes[id];
+    const kind = restrictedCatalog.kinds.find(item => item.id === id);
+    const assigned = restrictedCatalog.items.find(row => row.workTypeId === id);
+    if (!kind || !assigned) return undefined;
+    return { ...kind, displayName: assigned.name, unitId: assigned.unitId, unitName: assigned.unitName ?? null,
+      archived: false, variants: kind.variants.map(item => ({ ...item, archived: false })) };
+  }
 
   if (seenFocus !== focus) {
     setSeenFocus(focus);
@@ -158,7 +166,11 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
 
   function detailsOf(line: DraftLine) {
     const savedLine = savedLines?.find(item => item.id === line.id);
-    return <ReportLineDetails scope={scope} siteReady={siteReady} line={line} type={typeOf(line.workTypeId)}
+    const type = typeOf(line.workTypeId);
+    const assignmentMaterialId = type?.requiresMaterials
+      ? restrictedAssignments?.find(row => row.id === line.dailyAssignmentId)?.id ?? undefined
+      : undefined;
+    return <ReportLineDetails scope={scope} siteReady={siteReady} line={line} type={type} assignmentMaterialId={assignmentMaterialId}
       disabled={disabled} errors={errors?.filter(error => error.lineId === line.id)} savedLine={savedLine}
       pickedMaterials={pickedMaterials} onPickMaterial={material => setPickedMaterials(old => ({ ...old, [material.id]: material }))}
       onDetailChange={(key, value) => onChange(current => current.map(item => item.id === line.id

@@ -343,7 +343,7 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
     <ReportLines key={repair ? 'repair' : 'ordinary'} inlineCards={repair} lines={contents.lines} scope={{ siteId: header.constructionId, date: header.date, mode,
       reportId: saved?.constructionId === header.constructionId ? saved?.id : undefined, reportVersion: saved?.version }}
       siteReady={knownSite && !!header.date && !incomplete && !restricted} disabled={locked || !!busy}
-      restrictedAssignments={restricted ? assignmentContext.data?.items ?? [] : undefined}
+      restrictedCatalog={restricted ? assignmentContext.data ?? { items: [], kinds: [] } : undefined}
       savedLines={saved?.lines} photos={{ uploads, locked, closed: !!saved?.periodClosed,
         busy: !!busy || !!failure?.stale, remove: (lineId, photoId) => void removePhoto(lineId, photoId) }}
       refreshWorkTypes={saved?.status === 'returned'} errors={failure?.requiredMissing} focus={errorFocus}
