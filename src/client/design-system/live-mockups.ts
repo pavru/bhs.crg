@@ -1,3 +1,4 @@
+import { onecSettingsMockup } from './onec-settings/mockup';
 import { workReportEditingMockup } from './work66/mockup';
 import { fieldNotificationsMockup } from './mob-notifications/mockup';
 import type { LiveMockup } from './mockup-model';
@@ -145,6 +146,7 @@ const workMaterialsMockup: LiveMockup = {
 };
 
 export const liveMockups = [
+  onecSettingsMockup,
   systemManagedInstancesMockup,
   systemManagedDefinitionsMockup,
   {
