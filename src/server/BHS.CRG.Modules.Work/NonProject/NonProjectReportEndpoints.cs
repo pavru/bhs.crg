@@ -1,6 +1,8 @@
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Access;
 using BHS.CRG.Modules.Ports;
+using BHS.CRG.Modules.Work.Closing;
+using BHS.CRG.Modules.Work.Review;
 using BHS.CRG.Modules.Work.Access;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
@@ -82,10 +84,17 @@ internal static class NonProjectReportEndpoints
         return Results.Content(version.Content, "application/json");
     }
 
-    private static async Task<IResult> QueueAsync(IModuleUser user, ReportReads reads, NonProjectReportViews views, CancellationToken ct)
+    private static async Task<IResult> QueueAsync(int? offset, int? limit, IModuleUser user, ReportReads reads,
+        NonProjectReportViews views, ReportPeriods periods, CancellationToken ct)
     {
-        var reports = await reads.NonProjectQueueAsync(ReportViewer.Of(ModuleReach.All) with { IsNonProject = true }, user.Id, ct);
-        return Results.Ok(new { items = await views.ManyAsync(reports, ct) });
+        var skip = offset ?? 0;
+        var take = limit ?? ReviewQueue.DefaultLimit;
+        if (skip < 0 || take is < 1 or > ReviewQueue.MaxLimit)
+            throw new InvalidRequestException($"Укажите неотрицательный сдвиг и предел выдачи от 1 до {ReviewQueue.MaxLimit}.");
+        var closed = (await periods.CurrentAsync(ct)).ClosedThrough(new PeriodContour.Company());
+        var reports = await reads.NonProjectQueueAsync(ReportViewer.Of(ModuleReach.All) with { IsNonProject = true },
+            user.Id, closed, skip, take + 1, ct);
+        return Results.Ok(new { items = await views.ManyAsync(reports.Take(take).ToArray(), ct), more = reports.Count > take });
     }
 
     private static async Task<ReportViewer> ReaderAsync(IModuleUser user, IModuleEmployees employees, CancellationToken ct)

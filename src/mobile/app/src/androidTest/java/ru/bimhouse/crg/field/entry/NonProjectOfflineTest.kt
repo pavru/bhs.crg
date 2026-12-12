@@ -61,6 +61,54 @@ class NonProjectOfflineTest {
     }
 
     @Test
+    fun restoresUnfinishedEditsAndClearsOnlyTheCommittedShift() = runBlocking {
+        val linked = WorkLine(UUID.randomUUID().toString(), customName = "Склад",
+            dailyAssignmentId = UUID.randomUUID().toString(), assignmentProof = "proof")
+        val original = NonProjectDraft(day.toString(), Shift.DAY, "2", listOf(linked), repair = true)
+        val edited = original.changeLine(linked.copy(customName = "Инвентаризация"))
+        val night = NonProjectDraft(day.toString(), Shift.NIGHT, "1,", emptyList())
+
+        OfflineReportStore.open(context, owner).use { store ->
+            store.persistNonProjectDraft(edited)
+            store.persistNonProjectDraft(night)
+            assertTrue(store.pendingActions().isEmpty())
+        }
+        OfflineReportStore.open(context, owner).use { store ->
+            val restored = store.nonProjectDrafts().associateBy { it.shift }
+            assertEquals(edited, restored[Shift.DAY])
+            assertEquals(night, restored[Shift.NIGHT])
+            assertEquals(setOf(linked.id), restored[Shift.DAY]?.detachedLineIds)
+            assertNull(restored[Shift.DAY]?.lines?.single()?.dailyAssignmentId)
+
+            assertTrue(runCatching { store.finishNonProjectDraft(edited.key) { error("Запись не сохранилась") } }.isFailure)
+            assertEquals(listOf(edited, night), store.nonProjectDrafts())
+
+            val remoteId = UUID.randomUUID().toString()
+            val remote = buildJsonObject {
+                put("id", remoteId); put("isNonProject", true); put("status", "draft")
+                put("date", day.toString()); put("shift", "day"); put("version", "1")
+            }
+            val cache = OfflineDatabase.open(context, owner)
+            try {
+                ReportFeedCache(cache.syncDao()).save(remote)
+            } finally {
+                cache.close()
+            }
+            store.reconcileReports(FieldSession(owner, "Work", "", zone, emptyList(), emptyList(), emptyList()))
+            assertNull(store.nonProjectReport(day.toString(), Shift.DAY))
+            assertEquals(remote, store.remoteReport(remoteId))
+
+            val id = UUID.randomUUID()
+            store.finishNonProjectDraft(edited.key) {
+                val input = ReportInput(ReportPlacement(zone, nonProject = true), day, hours = edited.hours, lines = edited.lines)
+                store.create(id, input, LocalAction(UUID.randomUUID(), time))
+            }
+            assertEquals(listOf(night), store.nonProjectDrafts())
+            assertEquals(id.toString(), store.pendingActions().single().reportId)
+        }
+    }
+
+    @Test
     fun keepsPreparedRouteAndOperationWhenSupportTemporarilyDisappears() = runBlocking {
         val id = UUID.randomUUID()
         val action = LocalAction(UUID.randomUUID(), time)

@@ -30,35 +30,37 @@ import java.util.UUID
 internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: Boolean) {
     val snapshot = model.nonProjectAssignments
     val opened = model.current?.report?.takeIf { it.isNonProject }
+    val latestDraft = model.nonProjectDrafts.values.lastOrNull()
     var date by remember(opened?.id) {
-        mutableStateOf((opened?.date ?: snapshot?.date)?.let(LocalDate::parse) ?: LocalDate.now(profile.companyZone))
+        val initial = opened?.date ?: latestDraft?.date ?: snapshot?.date
+        mutableStateOf(initial?.let(LocalDate::parse) ?: LocalDate.now(profile.companyZone))
     }
-    var shift by remember(opened?.id) { mutableStateOf(opened?.shift ?: Shift.DAY) }
+    var shift by remember(opened?.id) { mutableStateOf(opened?.shift ?: latestDraft?.shift ?: Shift.DAY) }
     var chooseDate by remember { mutableStateOf(false) }
-    val local = model.reports.find { it.report.nonProjectKey == nonProjectKey(date.toString(), shift) }
+    val key = nonProjectKey(date.toString(), shift)
+    val local = model.reports.find { it.report.nonProjectKey == key }
     val assignments = snapshot?.takeIf { it.date == date.toString() }?.items.orEmpty()
-    val key = local?.report?.let { "${it.id}/${it.revision}" } ?: "$date/$shift"
-    var edit by remember(key) { mutableStateOf(local != null) }
-    var repair by remember(key) { mutableStateOf(false) }
-    var focus by remember(key) { mutableStateOf<String?>(null) }
-    var lines by remember(key) { mutableStateOf(local?.lines.orEmpty()) }
-    var hours by remember(key) { mutableStateOf(local?.report?.hours.orEmpty()) }
+    val stored = model.nonProjectDrafts[key]
+    val saved = NonProjectDraft(date.toString(), shift, local?.report?.hours.orEmpty(), local?.lines.orEmpty())
     val status = local?.report?.status ?: ReportStatus.DRAFT
+    val repair = stored?.repair == true && status == ReportStatus.ACCEPTED
     val canEdit = status != ReportStatus.ACCEPTED || repair
+    val draft = if (canEdit) stored ?: saved else saved
+    val lines = draft.lines
+    val edit = local != null || stored != null
+    var focus by remember(key) { mutableStateOf<String?>(null) }
 
     fun add(assignment: NonProjectAssignment) {
         val existing = lines.find { it.dailyAssignmentId == assignment.id }
         if (existing != null) {
             focus = existing.id
-            edit = true
             return
         }
         val line = WorkLine(id = UUID.randomUUID().toString(), workTypeId = assignment.workTypeId, unitId = assignment.unitId,
             customName = assignment.name.takeIf { assignment.workTypeId == null }, dailyAssignmentId = assignment.id,
             assignmentProof = assignment.assignmentProof, assignmentName = assignment.name)
-        lines = lines + line
+        model.changeNonProjectDraft(draft.copy(lines = lines + line))
         focus = line.id
-        edit = true
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -83,19 +85,22 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                         Text(if (existing != null) "Открыть строку" else "В отчёт")
                     }
                 }
-                if (edit && existing != null && focus == existing.id && canEdit) {
-                    NonProjectLineEditor(existing, profile,
-                        onChange = { line -> lines = lines.map { if (it.id == line.id) line.withCompatibleAssignment(it) else it } },
-                        onRemove = { lines = lines.filterNot { it.id == existing.id }; focus = null })
+                if (edit && existing != null && focus == existing.id) {
+                    if (canEdit) NonProjectLineEditor(existing, profile,
+                        onChange = { model.changeNonProjectDraft(draft.changeLine(it)) },
+                        onRemove = { model.changeNonProjectDraft(draft.removeLine(existing.id)); focus = null })
+                    else existing.workTypeId?.let { Text("Объём · ${existing.volume ?: "без объёма"}") }
                 }
             }
         }
-        if (!edit) Button(onClick = { edit = true }) { Text("Создать внепроектный отчёт") }
+        if (!edit) Button(onClick = { model.changeNonProjectDraft(draft) }) { Text("Создать внепроектный отчёт") }
         if (edit) {
             EntryHeading("Внепроектный отчёт")
             LifeStatus(status)
             local?.report?.returnNote?.let { Text(it) }
-            if (!canEdit) OutlinedButton(onClick = { repair = true }) { Text("Исправить отчёт") }
+            if (!canEdit) OutlinedButton(onClick = {
+                model.changeNonProjectDraft((stored ?: saved).copy(repair = true))
+            }) { Text("Исправить отчёт") }
             if (repair) Text("Сохранение изменений вернёт отчёт в приёмку.")
             val shown = lines.filterNot { line ->
                 line.id == focus && assignments.any { it.id == line.dailyAssignmentId }
@@ -104,25 +109,29 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(profile.lineName(line), style = MaterialTheme.typography.titleMedium)
                     if (canEdit) NonProjectLineEditor(line, profile,
-                        onChange = { edited -> lines = lines.map { if (it.id == edited.id) edited.withCompatibleAssignment(it) else it } },
-                        onRemove = { lines = lines.filterNot { it.id == line.id } })
+                        onChange = { model.changeNonProjectDraft(draft.changeLine(it)) },
+                        onRemove = { model.changeNonProjectDraft(draft.removeLine(line.id)) })
                     else line.volume?.let { Text(it) }
                 }
             }
             if (canEdit) {
-                OutlinedButton(onClick = { lines = lines + WorkLine(UUID.randomUUID().toString(), customName = "") }) {
-                    Text("Добавить свою работу")
-                }
-                OutlinedTextField(hours, { hours = it }, label = { Text("Часы за смену") }, singleLine = true)
+                OutlinedButton(onClick = {
+                    model.changeNonProjectDraft(draft.copy(lines = lines + WorkLine(UUID.randomUUID().toString(), customName = "")))
+                }) { Text("Добавить свою работу") }
+                OutlinedTextField(draft.hours, { model.changeNonProjectDraft(draft.copy(hours = it)) },
+                    label = { Text("Часы за смену") }, singleLine = true)
+                if (draft.detachedLineIds.isNotEmpty())
+                    Text("После сохранения изменённая работа будет записана без связи с заданием.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = !model.saving, onClick = {
-                        model.saveNonProject(date, shift, hours, lines, false, repair)
+                        model.saveNonProject(draft, false)
                     }) { Text("Сохранить") }
                     if (status.keyEditable) Button(enabled = !model.saving, onClick = {
-                        model.saveNonProject(date, shift, hours, lines, true, repair)
+                        model.saveNonProject(draft, true)
                     }) { Text("Подать") }
                 }
-            } else Text("Часы за смену · $hours")
+            } else Text("Часы за смену · ${draft.hours}")
             local?.report?.id?.let { id ->
                 if (id in model.pendingIds) Text("На телефоне · в очереди доставки")
                 model.deliveries[id]?.refusal?.let { reason -> EntryError(fieldExchangeMessage(reason, model.pendingIds.size, local.report)) }
@@ -136,10 +145,6 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
         model.loadNonProjectAssignments(it)
     }
 }
-
-private fun WorkLine.withCompatibleAssignment(previous: WorkLine): WorkLine =
-    if (sameAssignmentDetails(previous) && customName?.trim() == previous.customName?.trim()) this
-    else withoutAssignment()
 
 @Composable
 private fun NonProjectLineEditor(line: WorkLine, profile: FieldSession, onChange: (WorkLine) -> Unit, onRemove: () -> Unit) {

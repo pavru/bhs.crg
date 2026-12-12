@@ -60,7 +60,9 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
   id: string; date: string; replacing?: NonProjectAssignment; onClose: () => void; onIssued: () => void;
 }) {
   const [day, chooseDate] = useState(date);
-  const [person, pickPerson] = useState(replacing?.employeeId);
+  const [person, pickPerson] = useState(() => replacing && {
+    employeeId: replacing.employeeId, name: replacing.employeeName ?? replacing.employeeId,
+  });
   const [search, setSearch] = useState('');
   const [work, changeWork] = useState<WorkInput>(replacing ? {
     workTypeId: replacing.workTypeId, unitId: replacing.unitId,
@@ -68,13 +70,13 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
   } : {});
   const query = useNonProjectCandidates(day, useDebouncedValue(search.trim(), 250), true);
   const items = query.data?.items ?? [];
-  const options = person && replacing && !items.some(candidate => candidate.employeeId === person)
-    ? [{ employeeId: person, name: replacing.employeeName ?? person }, ...items] : items;
+  const options = person && !items.some(candidate => candidate.employeeId === person.employeeId)
+    ? [person, ...items] : items;
   const cache = useQueryClient();
   const [problem, setProblem] = useState('');
   const issue = useMutation({
     mutationFn: () => saveNonProjectAssignment(id, {
-      employeeId: person!, date: day, workTypeId: work.workTypeId ?? undefined, description: work.description || undefined,
+      employeeId: person!.employeeId, date: day, workTypeId: work.workTypeId ?? undefined, description: work.description || undefined,
     }, replacing),
     onSuccess: async () => { onIssued(); await cache.invalidateQueries({ queryKey: NON_PROJECT_KEY }); },
     onError: e => setProblem(apiError(e, 'Не удалось сохранить задание.')),
@@ -84,7 +86,8 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
     <DateField label="Дата выдачи задания" value={day} onChange={chooseDate} />
     <SearchInput ariaLabel="Поиск монтажника" value={search} onChange={setSearch} />
     {query.isError && <Banner tone="error">Не удалось загрузить монтажников.</Banner>}
-    <Select label="Монтажник" value={person} onValueChange={pickPerson}>
+    <Select label="Монтажник" value={person?.employeeId}
+      onValueChange={value => pickPerson(options.find(candidate => candidate.employeeId === value))}>
       {options.map(candidate => <SelectItem key={candidate.employeeId} value={candidate.employeeId}>{candidate.name}</SelectItem>)}
     </Select>
     <NonProjectWorkChoice value={work} label={replacing?.name} office onChange={changeWork} />

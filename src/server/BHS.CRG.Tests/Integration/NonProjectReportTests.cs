@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
+using Microsoft.Extensions.DependencyInjection;
 using static BHS.CRG.Tests.Integration.ReportWorld;
 
 namespace BHS.CRG.Tests.Integration;
@@ -60,6 +61,11 @@ public sealed class NonProjectReportTests(AssignmentHost host)
 
         using var submitted = await PostAsync(installer, $"{path}/submit", Version(draft), new { changeId = Guid.NewGuid() });
         var pending = await ReadAsync(submitted, HttpStatusCode.OK);
+        using var noHours = await PutAsync(installer, path, Version(pending), new
+        {
+            body.date, body.shift, hours = (decimal?)null, changeId = Guid.NewGuid(), body.lines,
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, noHours.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await manager.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await manager.GetAsync($"{path}/journal")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(manager, $"{path}/accept", Version(pending), null)).StatusCode);
@@ -162,6 +168,57 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         Assert.Equal(2, (await ReadAsync(corrected, HttpStatusCode.OK)).GetProperty("currentVersion").GetInt32());
         var archived = await installer.GetFromJsonAsync<JsonElement>(path + "/versions/1");
         Assert.Equal(3m, archived.GetProperty("hours").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Очередь_перелистывается_и_пропускает_закрытый_период()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (employee, installer) = await world.InstallerAsync("Монтажник");
+        var (_, reviewer) = await world.ManagerAsync("Принимающий", world.SiteA, WorkModule.NonProjectReview);
+        using var closer = await new WorkPeriodWorld(host).CloserAsync();
+        var closedDay = AssignmentWorld.Day(WorkPeriodWorld.OctoberEnd);
+        await WorkPeriodWorld.CloseAsync(closer);
+        var oldId = Guid.NewGuid();
+        // Запись осталась после закрытия компании при выключенном Work.
+        using (var scope = host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<WorkDbContext>();
+            var now = AssignmentHost.Now;
+            var old = Report.CreateNonProject(oldId, employee, closedDay, ReportShift.Day, null, null, 0, now, now);
+            old.Submit(now, ReportSubmitter.Auto, null, 0, now);
+            db.Add(old);
+            await db.SaveChangesAsync();
+        }
+
+        // Старую запись не показываем, даже когда она единственная.
+        var queuePath = $"{Root}/reports/queue?limit=1";
+        var empty = await reviewer.GetFromJsonAsync<JsonElement>(queuePath);
+        Assert.Empty(empty.GetProperty("items").EnumerateArray());
+        var firstId = await SubmitAsync("day");
+        var secondId = await SubmitAsync("night");
+        var first = await reviewer.GetFromJsonAsync<JsonElement>(queuePath);
+        Assert.Equal(firstId, Assert.Single(first.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
+        Assert.True(first.GetProperty("more").GetBoolean());
+        var second = await reviewer.GetFromJsonAsync<JsonElement>(queuePath + "&offset=1");
+        Assert.Equal(secondId, Assert.Single(second.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
+        Assert.False(second.GetProperty("more").GetBoolean());
+        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.GetAsync(queuePath + "&offset=-1")).StatusCode);
+
+        async Task<Guid> SubmitAsync(string shift)
+        {
+            var id = Guid.NewGuid();
+            var path = $"{Root}/reports/{id}";
+            using var draft = await PutAsync(installer, path, "0", new
+            {
+                date = Day16, shift, hours = 2m, changeId = Guid.NewGuid(),
+                lines = new[] { new { id = Guid.NewGuid(), description = "Склад" } },
+            });
+            using var pending = await PostAsync(installer, path + "/submit", Version(await ReadAsync(draft, HttpStatusCode.Created)), null);
+            pending.EnsureSuccessStatusCode();
+            return id;
+        }
     }
 
     private static Task<HttpResponseMessage> PostAsync(HttpClient client, string path, string? seen, object? body) =>

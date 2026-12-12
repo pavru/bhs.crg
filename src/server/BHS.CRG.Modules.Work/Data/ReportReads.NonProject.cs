@@ -29,8 +29,13 @@ public sealed partial class ReportReads
             .GroupBy(r => r.EmployeeId).Select(g => new { EmployeeId = g.Key, Hours = g.Sum(r => r.Hours!.Value) })
             .ToDictionaryAsync(r => r.EmployeeId, r => r.Hours, ct);
 
-    internal Task<List<Report>> NonProjectQueueAsync(ReportViewer viewer, Guid? userId, CancellationToken ct) =>
-        Full(Visible(viewer).Where(ContentReadable(viewer.EmployeeId, userId))
-            .Where(r => r.Status == ReportStatus.Submitted)
-            .OrderBy(r => r.Date).ThenBy(r => r.EmployeeId).ThenBy(r => r.Shift).Take(100)).ToListAsync(ct);
+    internal Task<List<Report>> NonProjectQueueAsync(ReportViewer viewer, Guid? userId, DateOnly? closedThrough,
+        int offset, int limit, CancellationToken ct)
+    {
+        var query = Visible(viewer).Where(ContentReadable(viewer.EmployeeId, userId))
+            .Where(r => r.Status == ReportStatus.Submitted);
+        if (closedThrough is { } date) query = query.Where(r => r.Date > date);
+        return Full(query.OrderBy(r => r.Date).ThenBy(r => r.EmployeeId).ThenBy(r => r.Shift).ThenBy(r => r.Id)
+            .Skip(offset).Take(limit)).ToListAsync(ct);
+    }
 }

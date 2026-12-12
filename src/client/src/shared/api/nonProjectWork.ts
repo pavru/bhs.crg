@@ -58,11 +58,10 @@ export function useNonProjectAssignments(own: boolean, date: string) {
   });
 }
 
-export function useNonProjectReports(own: boolean) {
+export function useNonProjectReports() {
   return useQuery({
-    queryKey: [...NON_PROJECT_KEY, own ? 'reports' : 'queue'],
+    queryKey: [...NON_PROJECT_KEY, 'reports'],
     queryFn: async ({ signal }) => {
-      if (!own) return (await apiClient.get<WithItems<NonProjectReport>>(root + '/reports/queue', { signal })).data.items;
       const reports: NonProjectReport[] = [];
       let cursor = 0;
       let more = true;
@@ -74,6 +73,15 @@ export function useNonProjectReports(own: boolean) {
       }
       return reports;
     },
+  });
+}
+
+export function useNonProjectReviewQueue(offset: number, limit: number) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, 'queue', offset, limit],
+    queryFn: ({ signal }) => apiClient.get<WithItems<NonProjectReport> & { more: boolean }>(
+      root + '/reports/queue', { params: { offset, limit }, signal },
+    ).then(r => r.data),
   });
 }
 

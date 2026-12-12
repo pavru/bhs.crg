@@ -11,6 +11,7 @@ private const val FIELD_NON_PROJECT_ASSIGNMENTS = "/api/field/v1/nonproject/assi
 private const val NON_PROJECT_FEED = "nonproject-feed"
 private const val NON_PROJECT_ASSIGNMENTS = "nonproject-assignments"
 private const val NON_PROJECT_REQUESTED_DATE = "nonproject-requested-date"
+private const val NON_PROJECT_DRAFTS = "nonproject-drafts"
 
 @Serializable
 internal data class NonProjectAssignmentSnapshot(val date: String, val items: List<NonProjectAssignment>)
@@ -25,11 +26,46 @@ internal data class NonProjectAssignment(
     val assignmentProof: String? = null,
 )
 
+@Serializable
+internal data class NonProjectDraft(
+    val date: String,
+    val shift: Shift,
+    val hours: String,
+    val lines: List<WorkLine>,
+    val repair: Boolean = false,
+    val detachedLineIds: Set<String> = emptySet(),
+) {
+    val key: String get() = nonProjectKey(date, shift)
+
+    fun changeLine(line: WorkLine): NonProjectDraft {
+        val previous = lines.first { it.id == line.id }
+        val detached = previous.dailyAssignmentId != null &&
+            (!line.sameAssignmentDetails(previous) || line.customName?.trim() != previous.customName?.trim())
+        val changed = if (detached) line.withoutAssignment() else line
+        return copy(lines = lines.map { if (it.id == line.id) changed else it },
+            detachedLineIds = if (detached) detachedLineIds + line.id else detachedLineIds)
+    }
+
+    fun removeLine(id: String): NonProjectDraft =
+        copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id)
+}
+
 internal class NonProjectSync(private val db: OfflineDatabase) {
     private val dao = db.syncDao()
 
     suspend fun snapshot(): NonProjectAssignmentSnapshot? =
         dao.referenceState(NON_PROJECT_ASSIGNMENTS)?.metadataJson?.let { fieldSyncJson.decodeFromString(it) }
+
+    suspend fun drafts(): List<NonProjectDraft> =
+        dao.referenceState(NON_PROJECT_DRAFTS)?.metadataJson
+            ?.let { fieldSyncJson.decodeFromString<List<NonProjectDraft>>(it) }.orEmpty()
+
+    suspend fun changeDraft(key: String, draft: NonProjectDraft?) = db.withTransaction {
+        val drafts = drafts().filterNot { it.key == key } + listOfNotNull(draft)
+        if (drafts.isEmpty()) dao.deleteReferenceState(NON_PROJECT_DRAFTS)
+        else dao.saveReferenceState(ReferenceSyncState(NON_PROJECT_DRAFTS, "", true, null,
+            fieldSyncJson.encodeToString(drafts)))
+    }
 
     suspend fun request(date: String) {
         dao.saveReferenceState(ReferenceSyncState(NON_PROJECT_REQUESTED_DATE, date, false, null, null))

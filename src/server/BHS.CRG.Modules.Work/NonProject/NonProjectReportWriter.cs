@@ -29,14 +29,10 @@ internal sealed partial class NonProjectReportWriter(
         var boundaries = await periods.UnderWriteLockAsync(ct);
         if (viewer.FieldDelivery is { } field) await field.LockAsync(ct);
         await db.LockReportCreationAsync(employee, id, ct);
-        ReportPeriods.EnsureOpen(boundaries, new PeriodContour.Company(), body.Date);
-        viewer.FieldDelivery?.EnsureDate(employee, body.Date);
-
         var report = await reads.FindAsync(viewer, id, ct);
         var created = report is null;
         if (report is not null)
         {
-            ReportPeriods.EnsureOpen(boundaries, report);
             viewer.FieldDelivery?.EnsureDate(report.EmployeeId, report.Date);
             if (await reads.AppliedAsync(id, body.ChangeId, ct) is { } repeat)
             {
@@ -44,6 +40,7 @@ internal sealed partial class NonProjectReportWriter(
                     throw new ConflictException(ReportReview.ChangeTaken);
                 return (report, false, true);
             }
+            ReportPeriods.EnsureOpen(boundaries, report);
             EnsureVersion(report, seen);
             if (!report.KeyEditable() && report.KeyChanges(null, body.Date, shift))
                 throw new ConflictException(Report.KeyLocked);
@@ -55,6 +52,10 @@ internal sealed partial class NonProjectReportWriter(
                 || await reads.DeletedHolderAsync(id, ct) is not null)
                 throw new ConflictException("Идентификатор отчёта уже занят.");
         }
+        ReportPeriods.EnsureOpen(boundaries, new PeriodContour.Company(), body.Date);
+        viewer.FieldDelivery?.EnsureDate(employee, body.Date);
+        if (report is { Status: ReportStatus.Submitted or ReportStatus.Accepted } && body.Hours is null)
+            throw new InvalidRequestException("Укажите часы за смену.");
         if (await reads.KeyHolderAsync(employee, null, body.Date, shift, id, ct) is { } occupied)
             throw new ReportKeyTakenException(occupied);
 
@@ -88,13 +89,13 @@ internal sealed partial class NonProjectReportWriter(
         if (viewer.FieldDelivery is { } field) await field.LockAsync(ct);
         await db.LockReportsAsync(viewer.EmployeeId!.Value, ct);
         var report = await RequiredAsync(viewer, id, ct);
-        ReportPeriods.EnsureOpen(boundaries, report);
         viewer.FieldDelivery?.EnsureDate(report.EmployeeId, report.Date);
         if (body?.ChangeId is { } repeat && await reads.AppliedAsync(id, repeat, ct) is { } applied)
         {
             if (applied.Kind != ReportChangeKind.Submitted) throw new ConflictException(ReportReview.ChangeTaken);
             return (report, true);
         }
+        ReportPeriods.EnsureOpen(boundaries, report);
         if (report.Status == ReportStatus.Submitted && viewer.FieldDelivery is null) return (report, true);
         EnsureVersion(report, seen);
         if (report.Hours is null || report.Lines.Count == 0)
@@ -129,6 +130,8 @@ internal sealed partial class NonProjectReportWriter(
         }
         report.EnsureReviewable();
         EnsureVersion(report, seen);
+        if (accept && report.Hours is null)
+            throw new InvalidRequestException("В отчёте не указаны часы за смену.");
         var before = ReportJournal.Capture(report);
         var now = clock.UtcNow();
         var seq = await db.NextReportSeqAsync(employee, ct);

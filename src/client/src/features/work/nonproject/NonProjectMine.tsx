@@ -21,7 +21,7 @@ export function NonProjectMine({ date = '', reportsOnly = false }: { date?: stri
   const [pickedDate, pickDate] = useState('');
   const chosenDate = reportsOnly ? pickedDate : date;
   const offers = useNonProjectAssignments(true, chosenDate);
-  const reports = useNonProjectReports(true);
+  const reports = useNonProjectReports();
   const [opened, open] = useState<{ date: string; shift: ReportShift; assignment?: NonProjectAssignment }>();
   const day = chosenDate || offers.data?.date || '';
   const shown = opened?.date === day ? opened : undefined;
@@ -69,7 +69,7 @@ function Editor({ day, shift, report, assignment, onShift }: {
 }) {
   const [saved, setSaved] = useState(report);
   const [id] = useState(() => report?.id ?? newUuid());
-  const [lines, edit] = useState(() => initialLines(report, assignment));
+  const [lines, edit] = useState(() => initialLines(report, report?.status === 'accepted' ? undefined : assignment));
   const [hours, setHours] = useState(report?.hours == null ? '' : String(report.hours));
   const [repair, setRepair] = useState(false);
   const [problem, setProblem] = useState('');
@@ -110,7 +110,13 @@ function Editor({ day, shift, report, assignment, onShift }: {
     edit(previous => previous.map(line => line.id === id ? { ...line, ...patch } : line));
   }
 
-  const valid = lines.every(l => l.workTypeId || l.description?.trim());
+  const needsHours = saved?.status === 'accepted' || saved?.status === 'submitted';
+  const valid = (!needsHours || hours !== '') && lines.every(l => l.workTypeId || l.description?.trim());
+
+  function startRepair() {
+    edit(initialLines(saved, assignment));
+    setRepair(true);
+  }
   function save(submit: boolean) {
     setProblem('');
     setMessage('');
@@ -123,7 +129,7 @@ function Editor({ day, shift, report, assignment, onShift }: {
     </Select>
     <p>{reportStatuses[saved?.status ?? 'draft']}</p>
     {saved?.returnComment && <Banner tone="warning">{saved.returnComment}</Banner>}
-    {readOnly ? <Button variant="outlined" onClick={() => setRepair(true)}>Исправить отчёт</Button>
+    {readOnly ? <Button variant="outlined" onClick={startRepair}>Исправить отчёт</Button>
       : saved?.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
     {lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
       {line.assignmentCancelled && <p>Задание отменено</p>}

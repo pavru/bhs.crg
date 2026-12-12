@@ -30,6 +30,8 @@ internal sealed partial class NonProjectReportWriter
         if (await reads.AppliedAsync(id, body.ChangeId, ct) is { } applied)
             return applied.Kind == ReportChangeKind.Corrected ? report : throw new ConflictException(ReportReview.ChangeTaken);
         EnsureVersion(report, seen);
+        if (report.Status == ReportStatus.Accepted && body.Hours is null)
+            throw new InvalidRequestException("Укажите часы за смену.");
         var reason = ReportRules.Text(request.Reason);
         if (reason is null || reason.Length > 1000)
             throw new InvalidRequestException("Укажите причину исправления длиной до 1000 символов.");

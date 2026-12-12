@@ -38,3 +38,24 @@ it('открывает сохранённую строку задания без
     { headers: { 'If-Match': 'v1' } },
   ));
 });
+
+it('показывает новое задание в принятом отчёте только после запуска исправления', async () => {
+  const date = '2026-12-13';
+  const saved = {
+    id: 'report', employeeId: 'employee', date, shift: 'day', status: 'accepted', hours: 2, version: 'v1',
+    lines: [{ id: 'existing', description: 'Принятая работа' }],
+  } satisfies NonProjectReport;
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/mine')
+    ? { data: { date, items: [{ id: 'new', name: 'Новое задание', date }] } }
+    : { data: { items: [saved], cursor: 1, more: false } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><NonProjectMine date={date} /></QueryClientProvider>);
+
+  await waitFor(() => expect((screen.getByRole('button', { name: 'В отчёт' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'В отчёт' }));
+  expect(screen.getAllByText('Новое задание')).toHaveLength(1);
+  expect(screen.getByText('Принятая работа')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Исправить отчёт' }));
+  expect(screen.getAllByText('Новое задание')).toHaveLength(2);
+  expect(screen.getByDisplayValue('Новое задание')).toBeTruthy();
+});

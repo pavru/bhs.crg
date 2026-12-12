@@ -184,6 +184,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
 
     internal suspend fun reconcileReports(profile: FieldSession) = db.withTransaction {
         val queued = dao.pending().mapTo(mutableSetOf()) { it.reportId }
+        val nonProjectDraftKeys = nonProjectDrafts().mapTo(mutableSetOf()) { it.key }
         val deliveries = db.deliveryDao().states().groupBy { it.remoteId }
         val local = dao.reports(includeBoundSources = true).associateBy { it.id }.toMutableMap()
         for (cached in db.syncDao().fieldReports()) {
@@ -191,7 +192,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             val alias = records.firstOrNull { it.reportId != cached.id }
             val id = if (alias?.bindingJson != null && cached.id in local) cached.id else alias?.reportId ?: cached.id
             val owner = records.firstOrNull { it.reportId == id }
-            if (id in queued || alias?.reportId in queued) continue
+            if (id in queued || alias?.reportId in queued ||
+                local[id]?.nonProjectKey in nonProjectDraftKeys) continue
             val json = cached.body
             if (json == null) {
                 if (owner?.version != null && local.remove(id) != null) {
@@ -209,6 +211,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             val sourceLines = alias?.reportId?.takeIf { it != id }?.let { sourceId -> dao.lines(sourceId).map { it.value } }
             val received = body.toLocalReport(profile, previous, lineIds, sourceLines.orEmpty()) ?: continue
             val record = received.report
+            // Черновик продолжает работу с прежней версией. Новый ответ остаётся в кэше до разбора конфликта.
+            if (record.nonProjectKey in nonProjectDraftKeys) continue
             if (record.isNonProject && local.values.any { it.id != id && it.nonProjectKey == record.nonProjectKey }) continue
             // Черновик с тем же ключом остаётся отдельным до разбора конфликта.
             if (record.constructionId != null && local.values.any {
@@ -345,6 +349,15 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
     internal suspend fun nonProjectSnapshot(): NonProjectAssignmentSnapshot? = NonProjectSync(db).snapshot()
 
     internal suspend fun requestNonProject(date: String) = NonProjectSync(db).request(date)
+
+    internal suspend fun nonProjectDrafts(): List<NonProjectDraft> = NonProjectSync(db).drafts()
+
+    internal suspend fun persistNonProjectDraft(draft: NonProjectDraft) = NonProjectSync(db).changeDraft(draft.key, draft)
+
+    internal suspend fun finishNonProjectDraft(key: String, save: suspend () -> Unit) = db.withTransaction {
+        save()
+        NonProjectSync(db).changeDraft(key, null)
+    }
 
     suspend fun edit(id: UUID, revision: Long, input: ReportInput, action: LocalAction): LocalReport =
         editWithPhotos(id, revision, input, action)

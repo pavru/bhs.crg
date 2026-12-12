@@ -66,6 +66,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     val assignments = AssignmentEntryState()
     var nonProjectAssignments by mutableStateOf<NonProjectAssignmentSnapshot?>(null)
         private set
+    var nonProjectDrafts by mutableStateOf(emptyMap<String, NonProjectDraft>())
+        private set
     val assignmentsVisible: Boolean get() = assignments.visible(activeDeviceId, exchange)
 
     private var store: OfflineReportStore? = null
@@ -152,6 +154,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val savedLimits: FieldPhotoLimits?
         val closed: Set<String>
         val savedDeliveries: Map<String, FieldDeliveryState>
+        val unsaved: Map<String, NonProjectDraft>
         try {
             saved = opened?.reports().orEmpty()
             queue = opened?.pendingActions()?.mapTo(mutableSetOf()) { it.reportId }.orEmpty()
@@ -159,6 +162,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             savedLimits = opened?.photoLimits()
             closed = opened?.knownClosedReports().orEmpty()
             savedDeliveries = opened?.deliveryStates()?.associateBy { it.reportId }.orEmpty()
+            unsaved = opened?.nonProjectDrafts()?.associateBy { it.key }.orEmpty()
         } catch (error: Exception) {
             opened?.close()
             throw error
@@ -166,6 +170,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         store?.close()
         store = opened
         nonProjectAssignments = opened?.nonProjectSnapshot()
+        nonProjectDrafts = unsaved
         reports = saved
         pendingIds = queue
         photoQueue = savedPhotos
@@ -292,6 +297,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             editor = null
         }
         if (destination == EntryPage.REPORTS) showReport = false
+        if (destination == EntryPage.NON_PROJECT) selected = null
         acceptedRepair.reset()
     }
 
@@ -625,8 +631,29 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         requestNonProject(date.toString())
     }
 
-    fun saveNonProject(date: LocalDate, shift: Shift, hours: String, lines: List<WorkLine>, submitNow: Boolean,
-        repair: Boolean) {
+    fun changeNonProjectDraft(draft: NonProjectDraft) {
+        val openStore = store ?: return
+        if (saving) return
+        nonProjectDrafts = nonProjectDrafts - draft.key + (draft.key to draft)
+        viewModelScope.launch {
+            writes.withLock {
+                if (store !== openStore || nonProjectDrafts[draft.key] !== draft) return@withLock
+                try {
+                    openStore.persistNonProjectDraft(draft)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    message = "Не удалось сохранить незавершённый ввод на телефоне."
+                }
+            }
+        }
+    }
+
+    fun saveNonProject(draft: NonProjectDraft, submitNow: Boolean) {
+        val date = LocalDate.parse(draft.date)
+        val shift = draft.shift
+        val hours = draft.hours
+        val lines = draft.lines
         val profile = session ?: return
         val parsed = hours.reportHoursOrNull()
         if (hours.isNotBlank() && parsed == null || submitNow && parsed == null) {
@@ -647,19 +674,26 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             return
         }
         runWrite(scheduleExchange = true) {
-            val previous = nonProjectReport(date.toString(), shift)
-            val input = ReportInput(ReportPlacement(profile.companyZone, nonProject = true),
-                date, shift, parsed?.toPlainString(), previous?.report?.note, lines)
-            val id = previous?.report?.id?.let(UUID::fromString) ?: UUID.randomUUID()
-            val saved = when {
-                previous == null -> create(id, input, action())
-                previous.report.status == ReportStatus.ACCEPTED -> {
-                    check(repair) { "Откройте исправление принятого отчёта." }
-                    repairAccepted(previous.copy(report = previous.report.copy(hours = input.hours), lines = lines), action())
+            finishNonProjectDraft(draft.key) {
+                val previous = nonProjectReport(draft.date, shift)
+                val status = previous?.report?.status
+                check(parsed != null || status != ReportStatus.SUBMITTED && status != ReportStatus.ACCEPTED) {
+                    "Укажите часы за смену."
                 }
-                else -> edit(id, previous.report.revision, input, action())
+                val input = ReportInput(ReportPlacement(profile.companyZone, nonProject = true),
+                    date, shift, parsed?.toPlainString(), previous?.report?.note, lines)
+                val id = previous?.report?.id?.let(UUID::fromString) ?: UUID.randomUUID()
+                val saved = when {
+                    previous == null -> create(id, input, action())
+                    status == ReportStatus.ACCEPTED -> {
+                        check(draft.repair) { "Откройте исправление принятого отчёта." }
+                        repairAccepted(previous.copy(report = previous.report.copy(hours = input.hours), lines = lines), action())
+                    }
+                    else -> edit(id, previous.report.revision, input, action())
+                }
+                if (submitNow) submit(id, saved.report.revision, action())
             }
-            if (submitNow) submit(id, saved.report.revision, action())
+            nonProjectDrafts = nonProjectDrafts - draft.key
         }
     }
 
