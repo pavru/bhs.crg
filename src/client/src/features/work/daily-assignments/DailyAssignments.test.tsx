@@ -332,6 +332,53 @@ it('восстанавливает первый запрос после поте
   }), { headers: { 'If-Match': 'v1' } });
 });
 
+it.each([false, true])('при повторе создания отделяет последующие правки от уже записанного факта (конфликт объёма: %s)', async overlap => {
+  let stored: WorkReport | null = null;
+  mockOwnContext(() => stored);
+  const put = vi.mocked(apiClient.put);
+  put.mockImplementationOnce(async (path, body) => {
+    const input = body as ReportInput;
+    stored = { ...savedFact, ...input, id: path.slice(path.lastIndexOf('/') + 1),
+      lines: input.lines.map(line => ({ ...line, photos: [] })) };
+    throw new Error('Ответ потерян');
+  }).mockImplementationOnce(async () => ({ data: { ...stored, replayed: true } }))
+    .mockImplementationOnce(async (_path, body) => {
+      const input = body as ReportInput;
+      stored = { ...stored!, hours: input.hours, version: 'v3',
+        lines: input.lines.map(line => ({ ...line, photos: [] })) };
+      return { data: stored };
+    });
+
+  mount('own');
+  const { fact, hours, save } = await enterAssignmentFact();
+  fireEvent.click(save);
+  await screen.findByText(/Введённые данные сохранены/);
+  stored = { ...stored!, version: 'v2', lines: [{ ...stored!.lines[0], volume: 70 }] };
+  fireEvent.change(hours, { target: { value: '9' } });
+  if (overlap) fireEvent.change(fact, { target: { value: '66' } });
+  fireEvent.click(save);
+
+  if (overlap) {
+    await screen.findByText(/Объём.*70/);
+    expect(fact.value).toBe('66');
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(put).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Перечитать отчёт' }));
+    await waitFor(() => expect(save.disabled).toBe(false));
+  } else {
+    await screen.findByText(/сохраните изменения ещё раз/i);
+    expect(fact.value).toBe('70');
+  }
+  expect(put.mock.calls[1]).toEqual(put.mock.calls[0]);
+  expect(hours.value).toBe('9');
+  fireEvent.click(save);
+  await screen.findByText('Отчёт сохранён.');
+  expect(put).toHaveBeenLastCalledWith(put.mock.calls[0][0], expect.objectContaining({
+    hours: 9, lines: [expect.objectContaining({ dailyAssignmentId: 'row', volume: overlap ? 66 : 70 })],
+  }), { headers: { 'If-Match': 'v2' } });
+});
+
 it.each([false, true])('после отмены удерживает открытый несохранённый факт (остались другие работы: %s)', async otherWork => {
   let cancelled = false;
   const remaining = { ...site, employees: [{ ...site.employees[0], items: [{ ...row, name: 'Обычная работа' }] }] };

@@ -72,7 +72,7 @@ internal sealed class FieldDailyAssignments(
             if (!assigned && rows.Count == 0)
                 continue;
 
-            var kinds = await AssignmentWorkKind.ReadAsync(workTypes, extra ? rows.Where(row => row.IsExtra) : [], ct);
+            var kinds = await AssignmentWorkKind.ReadAsync(workTypes, extra ? rows.Where(row => row.IsExtra).Select(row => row.WorkTypeId) : [], ct);
             var issued = clock.UtcNow();
             issued = issued.AddTicks(-(issued.Ticks % TimeSpan.TicksPerMicrosecond));
             result.Add(new(site.Id, site.Name, siteDate, site.TimeZoneId, rows.Select(row =>

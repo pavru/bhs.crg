@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http.Json;
 using BHS.CRG.Infrastructure.Persistence;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
@@ -92,6 +93,90 @@ public sealed class ExtraDailyAssignmentTests(AssignmentHost host)
         using var unrestricted = await PutAsync(installer, $"/api/work/reports/{id}", changed.GetProperty("version").GetString(), noGrant);
         unrestricted.EnsureSuccessStatusCode();
         Assert.Equal(id, (await JsonAsync(unrestricted)).GetProperty("id").GetGuid());
+    }
+
+    [Fact]
+    public async Task Отменённое_задание_даёт_материалы_сохранённой_строки_для_подачи()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (_, manager) = await world.ManagerAsync("Менеджер", world.SiteA, WorkModule.Assign);
+        var (employee, installer) = await world.InstallerAsync("Монтажник");
+        var (_, other) = await world.InstallerAsync("Другой монтажник");
+
+        var seed = new WorkTypeSeed(host);
+        var work = (await seed.SendAsync(new GetCommonDataEntryQuery(world.WorkType)))!;
+        var data = JsonNode.Parse(work.Data.RootElement.GetRawText())!.AsObject();
+        data["Код"] = "01.07";
+        data["Наименование"] = "Монтаж с материалом";
+        data["ТребуетМатериалы"] = true;
+        var kind = (await seed.RecordAsync(work.CompositeTypeId, "Монтаж с материалом", data.ToJsonString())).Id;
+        var nomenclature = await seed.TypeAsync(TestDirectories.NomenclatureCode, "Номенклатура");
+        using (var scope = host.Services.CreateScope())
+            await TestDirectories.AssignRolesAsync(scope.ServiceProvider);
+        var material = await seed.RecordAsync(nomenclature.Id, "Кабель ВВГ");
+
+        var (assignment, reportId, lineId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var site = $"{Root}/extra-sites/{world.SiteA}";
+        using var issue = await PutAsync(manager, $"{site}/employees/{employee}/dates/{Day16}/manual/{assignment}",
+            "0", new { workTypeId = kind });
+        issue.EnsureSuccessStatusCode();
+
+        var scoped = $"{Root}/mine/site-reports/{reportId}";
+        var ordinary = $"/api/work/reports/{reportId}";
+        var initial = new { id = lineId, dailyAssignmentId = assignment, workTypeId = kind, unitId = world.Unit, volume = 65m };
+        object Body(object line) => new
+        {
+            constructionId = world.SiteA, date = Day16, shift = "day", hours = 8, changeId = Guid.NewGuid(),
+            lines = new[] { line },
+        };
+
+        using var created = await PutAsync(installer, scoped, "0", Body(initial));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var saved = await JsonAsync(created);
+        using var cancelled = await PutAsync(manager, $"{site}/manual/{assignment}",
+            (await JsonAsync(issue)).GetProperty("version").GetString(), new { excluded = true });
+        cancelled.EnsureSuccessStatusCode();
+
+        var context = $"{Root}/mine/site-report-context?site={world.SiteA}&date={Day16}&shift=day";
+        using var view = await installer.GetAsync(context);
+        view.EnsureSuccessStatusCode();
+        var result = await JsonAsync(view);
+        Assert.Empty(result.GetProperty("items").EnumerateArray());
+        var allowed = Assert.Single(result.GetProperty("savedMaterialLineIds").EnumerateArray());
+        Assert.Equal(lineId, allowed.GetGuid());
+        Assert.Equal(reportId, result.GetProperty("report").GetProperty("id").GetGuid());
+        using var otherContext = await other.GetAsync(context);
+        Assert.Equal(HttpStatusCode.NotFound, otherContext.StatusCode);
+        using var oldPicker = await installer.GetAsync($"{Root}/mine/site-report-materials/{assignment}?site={world.SiteA}&date={Day16}");
+        Assert.Equal(HttpStatusCode.NotFound, oldPicker.StatusCode);
+
+        using var picker = await installer.GetAsync($"{scoped}/lines/{lineId}/materials?q=ВВГ");
+        picker.EnsureSuccessStatusCode();
+        var choice = Assert.Single((await JsonAsync(picker)).GetProperty("items").EnumerateArray());
+        Assert.Equal(material.Id, choice.GetProperty("id").GetGuid());
+        using var otherPicker = await other.GetAsync($"{scoped}/lines/{lineId}/materials");
+        Assert.Equal(HttpStatusCode.NotFound, otherPicker.StatusCode);
+        using var anotherLine = await installer.GetAsync($"{scoped}/lines/{Guid.NewGuid()}/materials");
+        Assert.Equal(HttpStatusCode.NotFound, anotherLine.StatusCode);
+
+        var submittedAt = new DateTimeOffset(2026, 11, 16, 18, 0, 0, TimeSpan.FromHours(3));
+        var version = saved.GetProperty("version").GetString();
+        using var refused = await SubmissionTests.SubmitAsync(installer, ordinary, version, submittedAt);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, refused.StatusCode);
+        var required = Assert.Single((await JsonAsync(refused)).GetProperty("requiredMissing").EnumerateArray());
+        Assert.Equal("materials", required.GetProperty("field").GetString());
+
+        using var edit = await PutAsync(installer, ordinary, version, Body(new
+        {
+            initial.id, initial.dailyAssignmentId, initial.workTypeId, initial.unitId, initial.volume,
+            materials = new[] { new { nomenclatureId = material.Id } },
+        }));
+        edit.EnsureSuccessStatusCode();
+        using var submitted = await SubmissionTests.SubmitAsync(installer, ordinary,
+            (await JsonAsync(edit)).GetProperty("version").GetString(), submittedAt);
+        submitted.EnsureSuccessStatusCode();
+        Assert.Equal("submitted", (await JsonAsync(submitted)).GetProperty("status").GetString());
     }
 
     [Fact]

@@ -1,22 +1,20 @@
 import { useState } from 'react';
-import { useAssignmentMaterials, type Choice } from '@/shared/api/dailyAssignments';
+import { useAssignmentMaterials, type AssignmentMaterialSource, type Choice } from '@/shared/api/dailyAssignments';
 import { useDebouncedValue } from '@/shared/hooks/useDebouncedValue';
 import { Banner } from '@/shared/ui/Banner';
 import { SearchInput } from '@/shared/ui/SearchInput';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { apiError } from '@/shared/utils/apiError';
 
-export function AssignmentMaterialField({ site, date, assignment, disabled, value, excluded, onPick }: {
-  site: string;
-  date: string;
-  assignment: string;
+export function AssignmentMaterialField({ source, disabled, value, excluded, onPick }: {
+  source: AssignmentMaterialSource;
   disabled: boolean;
   value?: string;
   excluded?: readonly string[];
   onPick: (material: Choice) => void;
 }) {
   const [search, setSearch] = useState('');
-  const query = useAssignmentMaterials(site, date, assignment, useDebouncedValue(search.trim(), 250), !disabled);
+  const query = useAssignmentMaterials(source, useDebouncedValue(search.trim(), 250), !disabled);
   const items = (query.data?.items ?? []).filter(item => !excluded?.includes(item.id));
   return <div className="space-y-2">
     {!disabled && <SearchInput ariaLabel="Поиск материала" value={search} onChange={setSearch} />}

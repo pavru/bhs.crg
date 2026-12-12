@@ -18,6 +18,7 @@ internal static class AssignmentSiteReportEndpoints
         var mine = group.MapGroup("/mine").RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
         mine.MapGet("/site-report-context", ContextAsync);
         mine.MapGet("/site-report-materials/{assignment:guid}", MaterialsAsync);
+        mine.MapGet("/site-reports/{reportId:guid}/lines/{lineId:guid}/materials", SavedMaterialsAsync);
         mine.MapPut("/site-reports/{id:guid}", SaveAsync);
     }
 
@@ -29,19 +30,24 @@ internal static class AssignmentSiteReportEndpoints
         var me = await ReportEndpoints.MeAsync(user, employees, ct);
         var viewer = ReportViewer.Own(me);
         var contour = await links.ContextAsync(me, site, date, ct);
-        if (!contour.Assigned && contour.Rows.Count == 0)
+        var reportShift = Report.ParseShift(shift);
+        var id = await reads.KeyHolderAsync(me, site, date, reportShift, Guid.Empty, ct);
+        var existing = id is { } known ? await reads.FindAsync(viewer, known, ct) : null;
+        if (!contour.Assigned && contour.Rows.Count == 0 && existing?.HasExtraAssignmentScope != true)
             throw new NotFoundException("Нет доступного задания этой стройки на выбранную дату.");
         var construction = await AssignmentEndpoints.SiteAsync(constructions, site, ct);
-        var rows = contour.Assigned || contour.Rows.Count > 0
+        var rows = contour.Rows.Count > 0
             ? await assignments.ExtraRowsAsync(construction, date, me, ct)
             : [];
-        var kinds = await AssignmentWorkKind.ReadAsync(workTypes, rows, ct);
-        var id = await reads.KeyHolderAsync(me, site, date, Report.ParseShift(shift), Guid.Empty, ct);
-        var existing = id is { } known ? await reads.FindAsync(viewer, known, ct) : null;
+        var savedLines = existing is null ? [] : await links.SavedExtraLinesAsync(existing, ct);
+        var kinds = await AssignmentWorkKind.ReadAsync(workTypes,
+            rows.Select(row => row.WorkTypeId).Concat(savedLines.Select(line => line.WorkTypeId)), ct);
         return Results.Ok(new
         {
-            constructionId = site, construction.Name, date, shift = Report.ShiftCode(Report.ParseShift(shift)),
+            constructionId = site, construction.Name, date, shift = Report.ShiftCode(reportShift),
             restricted = !contour.Assigned, items = rows, kinds = kinds.Values,
+            savedMaterialLineIds = savedLines.Where(line => kinds.GetValueOrDefault(line.WorkTypeId)?.RequiresMaterials == true)
+                .Select(line => line.Id).ToArray(),
             periodClosed = ReportPeriods.IsClosed(await periods.CurrentAsync(ct), site, date),
             report = existing is null ? null : await views.OneAsync(viewer, existing, ct: ct),
         });
@@ -55,7 +61,25 @@ internal static class AssignmentSiteReportEndpoints
         var context = await links.ContextAsync(me, site, date, ct);
         var row = context.Rows.SingleOrDefault(r => r.Id == assignment)
             ?? throw new NotFoundException("Задание недоступно.");
-        var kinds = await types.GetAsync([row.WorkTypeId], ct);
+        return await MaterialChoicesAsync(row.WorkTypeId, q, types, catalog, ct);
+    });
+
+    private static Task<IResult> SavedMaterialsAsync(Guid reportId, Guid lineId, string? q,
+        IModuleUser user, IModuleEmployees employees, IModuleWorkTypes types, IModuleCatalog catalog,
+        ReportReads reads, DailyAssignmentReportLinks links, CancellationToken ct) => ReportRefusals.RunAsync(async () =>
+    {
+        var me = await ReportEndpoints.MeAsync(user, employees, ct);
+        var report = await reads.FindAsync(ReportViewer.Own(me), reportId, ct)
+            ?? throw new NotFoundException("Отчёт недоступен.");
+        var line = (await links.SavedExtraLinesAsync(report, ct)).SingleOrDefault(item => item.Id == lineId)
+            ?? throw new NotFoundException("Строка отчёта по разовому заданию недоступна.");
+        return await MaterialChoicesAsync(line.WorkTypeId, q, types, catalog, ct);
+    });
+
+    private static async Task<IResult> MaterialChoicesAsync(Guid workTypeId, string? q,
+        IModuleWorkTypes types, IModuleCatalog catalog, CancellationToken ct)
+    {
+        var kinds = await types.GetAsync([workTypeId], ct);
         if (kinds?.SingleOrDefault()?.RequiresMaterials != true)
             throw new NotFoundException("Для работы задания не требуется выбор материала.");
         const int limit = 100;
@@ -65,7 +89,7 @@ internal static class AssignmentSiteReportEndpoints
             items = found?.Items.Take(limit).Select(m => new { m.Id, name = m.DisplayName }).ToArray(),
             more = found?.Items.Count > limit,
         });
-    });
+    }
 
     private static Task<IResult> SaveAsync(Guid id, ReportRequest body, HttpRequest request,
         IModuleUser user, IModuleEmployees employees, ReportDesk desk, CancellationToken ct) =>

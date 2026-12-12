@@ -96,7 +96,11 @@ export function useDailyAssignmentWorkTypes(site: string, q: string, enabled: bo
 
 export interface AssignmentWorkKind { id: string; requiresLocation: boolean; requiresMaterials: boolean; variants: Choice[] }
 
-export interface AssignmentReportCatalog { items: AssignmentRow[]; kinds: AssignmentWorkKind[] }
+export interface AssignmentReportCatalog {
+  items: AssignmentRow[];
+  kinds: AssignmentWorkKind[];
+  savedMaterialLineIds?: string[];
+}
 
 export const assignmentReportContextKey = (site: string, date: string, shift: ReportShift) =>
   [...mineKey, 'report-context', site, date, shift] as const;
@@ -109,11 +113,16 @@ export function useAssignmentReportContext(site: string, date: string, shift: Re
   });
 }
 
-export function useAssignmentMaterials(site: string, date: string, assignment: string, q: string, enabled: boolean) {
+export type AssignmentMaterialSource = { site: string; date: string; assignment: string } | { reportId: string; lineId: string };
+
+export function useAssignmentMaterials(source: AssignmentMaterialSource, q: string, enabled: boolean) {
+  const path = 'assignment' in source ? `/site-report-materials/${source.assignment}`
+    : `/site-reports/${source.reportId}/lines/${source.lineId}/materials`;
+  const params = 'assignment' in source ? { site: source.site, date: source.date, q } : { q };
   return useQuery({
-    queryKey: [...mineKey, 'materials', site, date, assignment, q], enabled,
+    queryKey: [...mineKey, 'materials', source, q], enabled,
     queryFn: ({ signal }) => apiClient.get<{ items: Choice[] | null; more: boolean }>(
-      `${api}/mine/site-report-materials/${assignment}`, { params: { site, date, q }, signal }).then(r => r.data),
+      `${api}/mine${path}`, { params, signal }).then(r => r.data),
   });
 }
 

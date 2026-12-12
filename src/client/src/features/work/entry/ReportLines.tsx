@@ -3,7 +3,7 @@ import {
   catalogLabels, useEntryCatalog, type EntryCatalogScope, type MaterialOption, type UnitOption, type WorkTypeOption,
 } from '@/shared/api/workEntryCatalog';
 import type { RequiredReportField, WorkReportLine } from '@/shared/api/workReports';
-import type { AssignmentReportCatalog } from '@/shared/api/dailyAssignments';
+import type { AssignmentMaterialSource, AssignmentReportCatalog } from '@/shared/api/dailyAssignments';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
@@ -167,10 +167,15 @@ export function ReportLines({ scope, lines, savedLines, photos, disabled, siteRe
   function detailsOf(line: DraftLine) {
     const savedLine = savedLines?.find(item => item.id === line.id);
     const type = typeOf(line.workTypeId);
-    const assignmentMaterialId = type?.requiresMaterials
-      ? restrictedAssignments?.find(row => row.id === line.dailyAssignmentId)?.id ?? undefined
+    const assignment = type?.requiresMaterials
+      ? restrictedAssignments?.find(row => row.id === line.dailyAssignmentId)?.id
       : undefined;
-    return <ReportLineDetails scope={scope} siteReady={siteReady} line={line} type={type} assignmentMaterialId={assignmentMaterialId}
+    const savedMaterialLine = savedLine?.dailyAssignmentId === line.dailyAssignmentId && savedLine?.workTypeId === line.workTypeId
+      && restrictedCatalog?.savedMaterialLineIds?.includes(line.id);
+    let materialSource: AssignmentMaterialSource | undefined;
+    if (savedMaterialLine && scope.reportId) materialSource = { reportId: scope.reportId, lineId: line.id };
+    else if (assignment) materialSource = { site: scope.siteId, date: scope.date, assignment };
+    return <ReportLineDetails scope={scope} siteReady={siteReady} line={line} type={type} assignmentMaterials={materialSource}
       disabled={disabled} errors={errors?.filter(error => error.lineId === line.id)} savedLine={savedLine}
       pickedMaterials={pickedMaterials} onPickMaterial={material => setPickedMaterials(old => ({ ...old, [material.id]: material }))}
       onDetailChange={(key, value) => onChange(current => current.map(item => item.id === line.id

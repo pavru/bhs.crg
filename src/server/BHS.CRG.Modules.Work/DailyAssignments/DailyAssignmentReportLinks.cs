@@ -46,6 +46,21 @@ public sealed class DailyAssignmentReportLinks(
         return (assigned, rows);
     }
 
+    internal async Task<IReadOnlyList<ReportLine>> SavedExtraLinesAsync(Report report, CancellationToken ct)
+    {
+        if (!report.HasExtraAssignmentScope)
+            return [];
+        var ids = report.Lines.Select(line => line.DailyAssignmentId).OfType<Guid>().Distinct().ToArray();
+        if (ids.Length == 0)
+            return [];
+
+        var issued = await db.DailyAssignmentDecisions.AsNoTracking().Where(row => ids.Contains(row.Id) && row.IsExtra
+            && row.EmployeeId == report.EmployeeId && row.ConstructionId == report.ConstructionId && row.Date == report.Date)
+            .ToDictionaryAsync(row => row.Id, ct);
+        return report.Lines.Where(line => line.DailyAssignmentId is { } id && issued.TryGetValue(id, out var row)
+            && line.WorkTypeId == row.WorkTypeId && line.SectionId == row.SectionId && line.UnitId == row.UnitId).ToArray();
+    }
+
     internal async Task<bool> RequiresScopeForOwnWebCreateAsync(Guid employeeId, ReportHeaderValues header, CancellationToken ct)
     {
         if (!await db.DailyAssignmentDecisions.AnyAsync(d => d.EmployeeId == employeeId

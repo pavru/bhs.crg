@@ -6,9 +6,9 @@ internal sealed record AssignmentWorkKind(Guid Id, bool RequiresLocation, bool R
     IReadOnlyList<AssignmentWorkVariant> Variants)
 {
     internal static async Task<IReadOnlyDictionary<Guid, AssignmentWorkKind>> ReadAsync(
-        IModuleWorkTypes types, IEnumerable<DailyAssignmentRow> rows, CancellationToken ct)
+        IModuleWorkTypes types, IEnumerable<Guid> workTypeIds, CancellationToken ct)
     {
-        var ids = rows.Select(row => row.WorkTypeId).Distinct().ToArray();
+        var ids = workTypeIds.Distinct().ToArray();
         if (ids.Length == 0) return new Dictionary<Guid, AssignmentWorkKind>();
         return ((await types.GetAsync(ids, ct)) ?? []).ToDictionary(type => type.Id, type => new AssignmentWorkKind(
             type.Id, type.RequiresLocation, type.RequiresMaterials,

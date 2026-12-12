@@ -16,8 +16,7 @@ import { apiError, isConflict } from '@/shared/utils/apiError';
 import { newUuid } from '@/shared/utils/localId';
 import { contentsOf, emptyLine, readReportNumber, reportInput, sameContent } from '../entry/reportContents';
 import { AssignmentMaterialField } from './AssignmentMaterialField';
-
-type FactFields = { volume?: string; hours?: string; location?: string; variantId?: string; materialId?: string };
+import { rebaseAssignmentCreation, type FactFields } from './assignmentFactReplay';
 
 export function AssignmentFact({ site, row, unavailable, close }: {
   site: DailyAssignment; row: AssignmentRow; unavailable: boolean; close: () => void;
@@ -98,14 +97,28 @@ export function AssignmentFact({ site, row, unavailable, close }: {
         const attempt = creation ?? (retry.current?.key === key ? retry.current : (retry.current = { key, change: newUuid() }));
         const written = await saveAssignmentReport(reportId, version, creation?.input ?? input, attempt.change);
         delete creations.current[shift];
+        if (written.constructionId !== input.constructionId || written.date !== input.date || written.shift !== input.shift) {
+          setConflict(true);
+          setFailed('Стройка, дата или смена отчёта изменились. Перечитайте отчёт.');
+          await refresh();
+          return;
+        }
         const contextKey = assignmentReportContextKey(site.constructionId, site.date, shift);
         await qc.cancelQueries({ queryKey: contextKey });
         qc.setQueryData<typeof query.data>(contextKey, context => context && { ...context, report: written });
         if (creation && !sameContent(creation.input, input)) {
-          setEditing(current => current && { ...current, report: written });
-          await refresh();
-          setSaved('Первое сохранение подтверждено. Сохраните изменения ещё раз.');
-          return;
+          const { fields, conflicts } = rebaseAssignmentCreation(creation.input, input, written, lineId);
+          if (Object.keys(fields).length) {
+            setEditing({ report: written, fields });
+            await refresh();
+            if (conflicts.length) {
+              setConflict(true);
+              setFailed(`После первого сохранения изменили отчёт. Изменения пересеклись: ${conflicts.join(', ')}.`);
+            } else {
+              setSaved('Первое сохранение подтверждено. Сохраните изменения ещё раз.');
+            }
+            return;
+          }
         }
       }
       await refresh();
@@ -154,8 +167,8 @@ export function AssignmentFact({ site, row, unavailable, close }: {
         </Select>}
         <TextField label="Место" required={kind?.requiresLocation} value={location}
           onChange={event => edit({ location: event.target.value })} disabled={busy} readOnly={!editable} />
-        {row.id && kind?.requiresMaterials && <AssignmentMaterialField site={site.constructionId} date={site.date}
-          assignment={row.id} disabled={busy || !editable} value={draft.materialId} onPick={material => edit({ materialId: material.id })} />}
+        {row.id && kind?.requiresMaterials && <AssignmentMaterialField source={{ site: site.constructionId, date: site.date, assignment: row.id }}
+          disabled={busy || !editable} value={draft.materialId} onPick={material => edit({ materialId: material.id })} />}
       </>}
       <div className="flex flex-wrap gap-2">
         {editable && <Button disabled={busy || conflict || !canSaveFact}
