@@ -23,7 +23,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 
-internal enum class EntryPage { REPORTS, ASSIGNMENTS, CONNECTION, PROFILE }
+internal enum class EntryPage { REPORTS, ASSIGNMENTS, NON_PROJECT, CONNECTION, PROFILE }
 internal class EntryModel(application: Application) : AndroidViewModel(application) {
     var session by mutableStateOf<FieldSession?>(null)
         private set
@@ -64,6 +64,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     var photoQueue by mutableStateOf(emptyList<QueuedPhoto>())
         private set
     val assignments = AssignmentEntryState()
+    var nonProjectAssignments by mutableStateOf<NonProjectAssignmentSnapshot?>(null)
+        private set
     val assignmentsVisible: Boolean get() = assignments.visible(activeDeviceId, exchange)
 
     private var store: OfflineReportStore? = null
@@ -78,7 +80,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     fun night(now: Instant): LocalReport? = reports.firstOrNull {
         val report = it.report
         val today = now.atZone(ZoneId.of(report.siteZoneId ?: report.companyZoneId)).toLocalDate()
-        report.shift == Shift.NIGHT && report.date == today.minusDays(1).toString() &&
+        !report.isNonProject && report.shift == Shift.NIGHT && report.date == today.minusDays(1).toString() &&
             report.status.keyEditable && now < parseFieldInstant(report.windowEndsAt)
     }
 
@@ -163,6 +165,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
         store?.close()
         store = opened
+        nonProjectAssignments = opened?.nonProjectSnapshot()
         reports = saved
         pendingIds = queue
         photoQueue = savedPhotos
@@ -300,6 +303,12 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
         selected = id
         assignments.fromAssignment = false
+        if (current?.report?.isNonProject == true) {
+            page = EntryPage.NON_PROJECT
+            showReport = false
+            message = null
+            return
+        }
         page = EntryPage.REPORTS
         showReport = true
         message = null
@@ -601,6 +610,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     }
 
     internal suspend fun refresh(currentStore: OfflineReportStore) {
+        nonProjectAssignments = currentStore.nonProjectSnapshot()
         val previous = current?.report?.hours
         reports = currentStore.reports()
         hoursText = refreshedHours(hoursText, previous, current?.report?.hours)
@@ -609,6 +619,48 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         photoLimits = currentStore.photoLimits()
         photoQueue = currentStore.photoQueue()
         assignments.refresh(currentStore)
+    }
+
+    fun loadNonProjectAssignments(date: LocalDate) = runWrite(quiet = true, scheduleExchange = true) {
+        requestNonProject(date.toString())
+    }
+
+    fun saveNonProject(date: LocalDate, shift: Shift, hours: String, lines: List<WorkLine>, submitNow: Boolean,
+        repair: Boolean) {
+        val profile = session ?: return
+        val parsed = hours.reportHoursOrNull()
+        if (hours.isNotBlank() && parsed == null || submitNow && parsed == null) {
+            message = "Укажите часы смены от 0 до 24 с точностью до сотых."
+            return
+        }
+        if (submitNow && lines.isEmpty()) {
+            message = "Добавьте хотя бы одну работу."
+            return
+        }
+        if (lines.any { (it.workTypeId == null && it.customName.isNullOrBlank()) ||
+                (it.workTypeId != null && it.unitId.isNullOrBlank()) ||
+                (it.volume != null && it.volume.decimalOrNull()?.let { volume ->
+                    volume.signum() > 0 && volume.stripTrailingZeros().scale() <= 4
+                } != true)
+            }) {
+            message = "Проверьте вид работы, описание и необязательный объём."
+            return
+        }
+        runWrite(scheduleExchange = true) {
+            val previous = nonProjectReport(date.toString(), shift)
+            val input = ReportInput(ReportPlacement(profile.companyZone, nonProject = true),
+                date, shift, parsed?.toPlainString(), previous?.report?.note, lines)
+            val id = previous?.report?.id?.let(UUID::fromString) ?: UUID.randomUUID()
+            val saved = when {
+                previous == null -> create(id, input, action())
+                previous.report.status == ReportStatus.ACCEPTED -> {
+                    check(repair) { "Откройте исправление принятого отчёта." }
+                    repairAccepted(previous.copy(report = previous.report.copy(hours = input.hours), lines = lines), action())
+                }
+                else -> edit(id, previous.report.revision, input, action())
+            }
+            if (submitNow) submit(id, saved.report.revision, action())
+        }
     }
 
     internal fun action() = LocalAction(UUID.randomUUID(), Instant.now())

@@ -59,6 +59,42 @@ public class ReportModelTests(AssignmentHost fixture) : IAsyncLifetime
         await SaveAsync(NewReport(Guid.NewGuid(), site, ReportShift.Day));
     }
 
+    [Fact]
+    public async Task NonProject_has_its_own_shift_key_and_persists_both_kinds_of_line()
+    {
+        var employee = Guid.NewGuid();
+        await SaveAsync(NewReport(employee, Guid.NewGuid(), ReportShift.Day));
+        var day = NewNonProject(ReportShift.Day);
+        var catalog = ReportLine.CreateNonProject(day.Id, 0,
+            new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), null, null, null, null));
+        var free = ReportLine.CreateNonProject(day.Id, 1,
+            new(Guid.NewGuid(), null, null, "  Складские работы  ", null, null, null));
+        day.Lines.AddRange([catalog, free]);
+
+        await SaveAsync(day);
+        await SaveAsync(NewNonProject(ReportShift.Night));
+        var duplicate = await Assert.ThrowsAsync<DbUpdateException>(() => SaveAsync(NewNonProject(ReportShift.Day)));
+        Assert.Equal("ux_reports_non_project_key", Assert.IsType<PostgresException>(duplicate.InnerException).ConstraintName);
+
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<WorkDbContext>();
+        var report = await db.Set<Report>().Include(r => r.Lines).SingleAsync(r => r.Id == day.Id);
+        Assert.True(report.IsNonProject);
+        Assert.Null(report.ConstructionId);
+        Assert.All(report.Lines, l =>
+        {
+            Assert.Null(l.SectionId);
+            Assert.Null(l.WorkPlanItemId);
+            Assert.Null(l.Volume);
+        });
+        Assert.Equal("Складские работы", report.Lines.Single(l => l.Id == free.Id).WorkDescription);
+        Assert.Equal(catalog.UnitId, report.Lines.Single(l => l.Id == catalog.Id).UnitId);
+
+        Report NewNonProject(ReportShift shift) => Report.CreateNonProject(
+            Guid.NewGuid(), employee, Day16, shift, 2, null, Interlocked.Increment(ref _seq), DateTimeOffset.UtcNow,
+            SubmissionWindow.EndsAt("Europe/Moscow", Day16, shift));
+    }
+
     /// <summary>Строки с материалами и участниками ложатся и читаются обратно в порядке ввода; версия отслеживаемой строки — не «0».</summary>
     [Fact]
     public async Task Отчёт_со_строками_материалами_и_участниками_сохраняется()

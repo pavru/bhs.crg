@@ -58,7 +58,8 @@ public sealed class RequiredFields(IModuleWorkTypes workTypes)
     /// кого (ручная подача отвечает на это отказом, автоподача подаёт без перечня).
     /// </summary>
     public Task<IReadOnlyList<MissingField>?> OfAsync(Report report, CancellationToken ct) =>
-        OfAsync(report.Lines.OrderBy(l => l.Position).Select(l => (l.Id, l.WorkTypeId, l.Location, l.Materials.Count > 0)).ToArray(), ct);
+        report.IsNonProject ? Task.FromResult<IReadOnlyList<MissingField>?>([]) :
+        OfAsync(report.Lines.OrderBy(l => l.Position).Select(l => (l.Id, l.WorkTypeId!.Value, l.Location, l.Materials.Count > 0)).ToArray(), ct);
 
     private async Task<IReadOnlyList<MissingField>?> OfAsync(
         IReadOnlyList<(Guid Id, Guid WorkTypeId, string? Location, bool HasMaterials)> lines, CancellationToken ct)

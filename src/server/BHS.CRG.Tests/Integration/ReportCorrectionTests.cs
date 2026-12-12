@@ -227,6 +227,9 @@ public class ReportCorrectionTests(AssignmentHost host) : IAsyncLifetime
 
         public Task<PeriodBoundaries> BoundariesAsync(CancellationToken ct = default) => inner.BoundariesAsync(ct);
 
+        public Task<(Guid Id, DateTimeOffset At)?> CompanyClosingAsync(DateOnly date, CancellationToken ct = default) =>
+            inner.CompanyClosingAsync(date, ct);
+
         public async Task<(Guid Id, DateTimeOffset At)?> ClosingAsync(Guid constructionId, DateOnly date,
             CancellationToken ct = default)
         {

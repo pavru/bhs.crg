@@ -19,6 +19,7 @@ internal fun JsonObject.toLocalReport(
         ?: return null
     val date = LocalDate.parse(requireNotNull(fieldText("date")))
     val shift = Shift.valueOf(requireNotNull(fieldText("shift")).uppercase())
+    val isNonProject = fieldText("isNonProject") == "true" || previous?.report?.isNonProject == true
     val constructionId = fieldText("constructionId")
     val sameAssignmentScope = previous?.report?.let {
         it.constructionId == constructionId && it.date == date.toString()
@@ -46,6 +47,7 @@ internal fun JsonObject.toLocalReport(
         hasExtraAssignmentScope = fieldText("hasExtraAssignmentScope")?.toBooleanStrictOrNull()
             ?: previous?.report?.hasExtraAssignmentScope ?: false,
         assignmentSiteName = previous?.report?.assignmentSiteName ?: fieldText("constructionName"),
+        nonProjectKey = nonProjectKey(date.toString(), shift).takeIf { isNonProject },
     )
     val lines = get("lines")?.jsonArray.orEmpty().map { entry ->
         val line = entry.jsonObject
@@ -69,8 +71,9 @@ internal fun JsonObject.toLocalReport(
                 WorkMaterial(nomenclature, material.fieldText("note"), original?.originalNote)
             },
             participants = line["participants"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content },
-            customName = old?.customName ?: line.fieldText("customName"),
-            dailyAssignmentId = assignment?.fieldText("dailyAssignmentId") ?: legacy?.dailyAssignmentId,
+            customName = if (isNonProject) line.fieldText("description") else old?.customName ?: line.fieldText("customName"),
+            dailyAssignmentId = if (isNonProject) line.fieldText("dailyAssignmentId")
+                else assignment?.fieldText("dailyAssignmentId") ?: legacy?.dailyAssignmentId,
             assignmentScheduleWorkId = assignment?.fieldText("scheduleWorkId") ?: legacy?.assignmentScheduleWorkId,
             assignmentName = compatible?.assignmentName?.takeIf { assignment != null || legacy != null },
             extraAssignment = assignment?.fieldText("isExtra")?.toBooleanStrictOrNull() ?: legacy?.extraAssignment ?: false,

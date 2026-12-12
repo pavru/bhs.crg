@@ -209,6 +209,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             val sourceLines = alias?.reportId?.takeIf { it != id }?.let { sourceId -> dao.lines(sourceId).map { it.value } }
             val received = body.toLocalReport(profile, previous, lineIds, sourceLines.orEmpty()) ?: continue
             val record = received.report
+            if (record.isNonProject && local.values.any { it.id != id && it.nonProjectKey == record.nonProjectKey }) continue
             // Черновик с тем же ключом остаётся отдельным до разбора конфликта.
             if (record.constructionId != null && local.values.any {
                     it.id != id && it.constructionId == record.constructionId && it.date == record.date && it.shift == record.shift
@@ -331,11 +332,19 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 revision = 1,
                 hasExtraAssignmentScope = extraScope,
                 assignmentSiteName = assignmentSiteName,
+                nonProjectKey = nonProjectKey(input.date.toString(), input.shift).takeIf { placement.nonProject },
             )
             dao.insert(report)
             replaceLines(key, input.lines)
             LocalReport(report, input.lines)
         }
+
+    internal suspend fun nonProjectReport(day: String, shift: Shift): LocalReport? =
+        dao.nonProjectReport(nonProjectKey(day, shift))?.let { load(it) }
+
+    internal suspend fun nonProjectSnapshot(): NonProjectAssignmentSnapshot? = NonProjectSync(db).snapshot()
+
+    internal suspend fun requestNonProject(date: String) = NonProjectSync(db).request(date)
 
     suspend fun edit(id: UUID, revision: Long, input: ReportInput, action: LocalAction): LocalReport =
         editWithPhotos(id, revision, input, action)
@@ -360,6 +369,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 load(current).lines
             } else null
             val placement = input.placement
+            check(placement.nonProject == current.isNonProject)
             val constructionId = placement.constructionId?.toString()
             val date = input.date.toString()
             val keyChanged = current.constructionId != constructionId ||
@@ -378,6 +388,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 windowZoneId = if (keyChanged) zone.id else current.windowZoneId,
                 date = date,
                 shift = input.shift,
+                nonProjectKey = nonProjectKey(date, input.shift).takeIf { placement.nonProject },
                 windowEndsAt = if (keyChanged) {
                     SubmissionWindow.endsAt(zone, input.date, input.shift).toString()
                 } else {
@@ -402,7 +413,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             val current = requireRevision(key, revision)
             check(current.status.keyEditable) { "Отчёт уже подан." }
             check(activeDrafts(current).isEmpty()) { "Введите факт или уберите незаполненные работы из задания." }
-            check(current.constructionId != null || !current.unlistedSiteName.isNullOrBlank()) {
+            check(current.isNonProject || current.constructionId != null || !current.unlistedSiteName.isNullOrBlank()) {
                 "Укажите название стройки."
             }
             val submittedAt = SubmissionWindow.momentOfManual(action.deviceTime, parseFieldInstant(current.windowEndsAt))
@@ -418,6 +429,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         db.withTransaction {
             require(siteZone == null || siteZone.id in ZoneId.getAvailableZoneIds())
             val current = requireNotNull(dao.report(id.toString()))
+            check(!current.isNonProject) { "Внепроектный отчёт нельзя привязать к стройке." }
             val targetId = constructionId.toString()
             check(current.constructionId == null || current.constructionId == targetId)
             if (current.constructionId == targetId) return@withTransaction load(current)

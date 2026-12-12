@@ -142,7 +142,7 @@ public sealed class ReportViews(
         var history = await reads.VersionListsAsync(viewer, user.Id, reports, ct);
         var sites = (await constructions.ListAsync(ct)).ToDictionary(site => site.Id);
         var today = new Dictionary<Guid, DateOnly?>();
-        foreach (var id in reports.Select(r => r.ConstructionId).Distinct())
+        foreach (var id in reports.Select(r => r.ConstructionId!.Value).Distinct())
             today[id] = await clock.TodayOnSiteAsync(id, ct);
         var people = (await employees.GetAsync([.. reports.Select(r => r.EmployeeId).Distinct()], ct) ?? [])
             .ToDictionary(person => person.Id, person => person.FullName);
@@ -169,11 +169,11 @@ public sealed class ReportViews(
                     versions is null ? db.VersionOf(r) : versions[r.Id], AcceptWouldMark(r, user.Id), codes,
                     history.GetValueOrDefault(r.Id) ?? []) with
                 {
-                    ConstructionName = sites.GetValueOrDefault(r.ConstructionId)?.Name,
-                    TimeZoneId = sites.GetValueOrDefault(r.ConstructionId)?.TimeZoneId,
-                    Today = today[r.ConstructionId],
+                    ConstructionName = sites.GetValueOrDefault(r.ConstructionId!.Value)?.Name,
+                    TimeZoneId = sites.GetValueOrDefault(r.ConstructionId!.Value)?.TimeZoneId,
+                    Today = today[r.ConstructionId!.Value],
                     EmployeeName = people.GetValueOrDefault(r.EmployeeId),
-                    PeriodClosed = ReportPeriods.IsClosed(boundaries, r.ConstructionId, r.Date),
+                    PeriodClosed = ReportPeriods.IsClosed(boundaries, r),
                     HasExtraAssignmentScope = r.HasExtraAssignmentScope,
                     ReturnComment = r.Status == ReportStatus.Returned ? lastReturn?.Comment : null,
                     IncludesFieldReturnHistory = includesFieldReturnHistory,
@@ -224,7 +224,7 @@ public sealed class ReportViews(
     {
         var pending = PhotosPendingOf(r);
         return new ReportDto(
-            r.Id, r.EmployeeId, r.ConstructionId, r.Date, Report.ShiftCode(r.Shift), r.Hours,
+            r.Id, r.EmployeeId, r.ConstructionId!.Value, r.Date, Report.ShiftCode(r.Shift), r.Hours,
             Report.StatusCode(r.Status), r.Note, r.Seq, version, assigned,
             r.EnteredByUserId is { } by ? new ReportEnteredByDto(by, r.EnteredByName ?? by.ToString()) : null,
             r.CreatedAt, r.UpdatedAt,
@@ -256,8 +256,8 @@ public sealed class ReportViews(
     {
         using var details = JsonDocument.Parse(l.Details);
         return new ReportLineDto(
-            l.Id, l.Position, l.WorkTypeId, l.VariantId, l.Volume, l.UnitId, l.SectionId, l.Location, l.Comment,
-            l.IsCrew, l.WorkPlanItemId, details.RootElement.Clone(),
+            l.Id, l.Position, l.WorkTypeId!.Value, l.VariantId, l.Volume!.Value, l.UnitId!.Value, l.SectionId, l.Location, l.Comment,
+            l.IsCrew, l.WorkPlanItemId!.Value, details.RootElement.Clone(),
             [.. l.Materials.OrderBy(m => m.Position).Select(m => new ReportMaterialDto(m.NomenclatureId, m.Note))],
             [.. l.Participants.Select(p => p.EmployeeId)],
             [.. l.Photos.OrderBy(p => p.DeclaredAt).ThenBy(p => p.Id).Select(p => new ReportPhotoDto(p.Id, LinePhoto.StateCode(p.State))

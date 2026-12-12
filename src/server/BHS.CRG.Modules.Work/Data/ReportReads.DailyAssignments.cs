@@ -73,7 +73,7 @@ public sealed partial class ReportReads
                         where all || (assignmentId != null && wantedAssignments.Contains(assignmentId.Value))
                             || (workId != null && wantedWorks.Contains(workId.Value))
                         select new AssignmentFactInput(line.Id, assignmentId, workId, report.Date,
-                            line.WorkTypeId, line.Volume, line.IsCrew, report.Status, rejectedLink);
+                            line.WorkTypeId!.Value, line.Volume!.Value, line.IsCrew, report.Status, rejectedLink);
         return forVolume.ToListAsync(ct);
     }
 

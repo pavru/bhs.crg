@@ -1,0 +1,99 @@
+package ru.bimhouse.crg.field.entry
+
+import androidx.room.withTransaction
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+internal const val FIELD_NON_PROJECT_REPORTS = "/api/field/v1/nonproject/reports"
+private const val FIELD_NON_PROJECT_ASSIGNMENTS = "/api/field/v1/nonproject/assignments"
+private const val NON_PROJECT_FEED = "nonproject-feed"
+private const val NON_PROJECT_ASSIGNMENTS = "nonproject-assignments"
+private const val NON_PROJECT_REQUESTED_DATE = "nonproject-requested-date"
+
+@Serializable
+internal data class NonProjectAssignmentSnapshot(val date: String, val items: List<NonProjectAssignment>)
+
+@Serializable
+internal data class NonProjectAssignment(
+    val id: String,
+    val name: String,
+    val workTypeId: String? = null,
+    val unitId: String? = null,
+    val canTransfer: Boolean,
+    val assignmentProof: String? = null,
+)
+
+internal class NonProjectSync(private val db: OfflineDatabase) {
+    private val dao = db.syncDao()
+
+    suspend fun snapshot(): NonProjectAssignmentSnapshot? =
+        dao.referenceState(NON_PROJECT_ASSIGNMENTS)?.metadataJson?.let { fieldSyncJson.decodeFromString(it) }
+
+    suspend fun request(date: String) {
+        dao.saveReferenceState(ReferenceSyncState(NON_PROJECT_REQUESTED_DATE, date, false, null, null))
+    }
+
+    suspend fun receive(
+        capable: Boolean, deviceId: String, get: suspend (String) -> ByteArray, active: suspend () -> Boolean,
+    ) {
+        if (!capable || !active()) return
+        val desired = dao.referenceState(NON_PROJECT_REQUESTED_DATE)?.cursor
+        val path = if (desired == null) FIELD_NON_PROJECT_ASSIGNMENTS else "$FIELD_NON_PROJECT_ASSIGNMENTS?date=$desired"
+        val body = get(path).decodeToString()
+        val snapshot = fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(body)
+        db.withTransaction {
+            if (active()) dao.saveReferenceState(ReferenceSyncState(NON_PROJECT_ASSIGNMENTS, snapshot.date, true, deviceId, body))
+        }
+
+        val state = dao.referenceState(NON_PROJECT_FEED)
+        var cursor = state?.takeIf { it.state == deviceId }?.cursor?.toLongOrNull() ?: 0L
+        while (active()) {
+            val page = fieldSyncJson.decodeFromString<FieldReportPage>(get("$FIELD_NON_PROJECT_REPORTS?since=$cursor").decodeToString())
+            check(page.cursor >= cursor && (!page.more || page.cursor > cursor))
+            val saved = db.withTransaction {
+                if (!active()) return@withTransaction false
+                val cache = ReportFeedCache(dao)
+                for (report in page.items) cache.save(report)
+                for (report in page.deleted) cache.delete(report)
+                dao.saveReferenceState(ReferenceSyncState(NON_PROJECT_FEED, page.cursor.toString(), true, deviceId, null))
+                true
+            }
+            if (!saved || !page.more) return
+            cursor = page.cursor
+        }
+    }
+}
+
+internal fun nonProjectRequest(
+    state: FieldDeliveryState, first: PendingReportAction, last: PendingReportAction, snapshot: LocalReport,
+): FieldOutboxRequest? {
+    val submit = first.action == ReportAction.SUBMIT
+    val current = state.version ?: if (first.action == ReportAction.CREATE) "0" else return null
+    val base = "$FIELD_NON_PROJECT_REPORTS/${state.remoteId}"
+    val body = buildJsonObject {
+        put("changeId", first.actionId)
+        put("deviceTime", last.deviceTime)
+        if (!submit) {
+            put("date", snapshot.report.date)
+            put("shift", snapshot.report.shift.name.lowercase())
+            put("hours", snapshot.report.hours?.replace(',', '.')?.toBigDecimalOrNull())
+            put("note", snapshot.report.note)
+            put("lines", JsonArray(snapshot.lines.map { line ->
+                buildJsonObject {
+                    put("id", line.id)
+                    put("workTypeId", line.workTypeId)
+                    put("unitId", line.unitId)
+                    put("description", line.customName.takeIf { line.workTypeId == null })
+                    put("volume", line.volume?.replace(',', '.')?.toBigDecimalOrNull())
+                    put("comment", line.comment)
+                    put("dailyAssignmentId", line.dailyAssignmentId)
+                    put("assignmentProof", line.assignmentProof)
+                }
+            }))
+        }
+    }
+    return FieldOutboxRequest(last.sequence, if (submit) "POST" else "PUT",
+        if (submit) "$base/submit" else base, body, current)
+}

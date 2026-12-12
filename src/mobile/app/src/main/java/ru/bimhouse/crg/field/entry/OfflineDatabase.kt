@@ -52,6 +52,9 @@ internal interface OfflineDao {
     @Query("SELECT * FROM reports WHERE id = :id")
     suspend fun report(id: String): ReportRecord?
 
+    @Query("SELECT * FROM reports WHERE nonProjectKey = :key")
+    suspend fun nonProjectReport(key: String): ReportRecord?
+
     @Query("SELECT * FROM reports WHERE constructionId = :site AND date = :date AND shift = :shift")
     suspend fun reportForAssignment(site: String, date: String, shift: Shift): ReportRecord?
 
@@ -74,7 +77,7 @@ internal interface OfflineDao {
 
     @Query("""
         SELECT windowEndsAt FROM reports
-        WHERE constructionId IS :constructionId AND unlistedSiteName IS :unlistedSiteName
+        WHERE nonProjectKey IS NULL AND constructionId IS :constructionId AND unlistedSiteName IS :unlistedSiteName
           AND date = :date AND shift = 'NIGHT'
     """)
     suspend fun nightWindowEndTimes(constructionId: String?, unlistedSiteName: String?, date: String): List<String>
@@ -161,13 +164,13 @@ data class ReportOwner(val instanceKey: String, val employeeId: UUID) {
         CachedAssignmentSnapshot::class, FieldAssignmentSyncState::class, FieldAssignmentDraft::class,
         FieldNotificationRecord::class,
     ],
-    version = 10,
+    version = 11,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
         AutoMigration(from = 5, to = 6),
         AutoMigration(from = 6, to = 7),
-        AutoMigration(from = 7, to = 8), AutoMigration(from = 8, to = 9), AutoMigration(from = 9, to = 10),
+        AutoMigration(from = 7, to = 8), AutoMigration(from = 8, to = 9), AutoMigration(from = 9, to = 10), AutoMigration(from = 10, to = 11),
     ],
 )
 @TypeConverters(LineConverters::class)

@@ -99,7 +99,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                     icon = { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Отчёты") },
                 )
                 if (model.assignmentsVisible) NavigationBarItem(
-                    selected = model.page == EntryPage.ASSIGNMENTS || model.assignments.fromAssignment,
+                    selected = model.page == EntryPage.ASSIGNMENTS || model.page == EntryPage.NON_PROJECT || model.assignments.fromAssignment,
                     onClick = { model.navigate(EntryPage.ASSIGNMENTS) },
                     icon = { Icon(Icons.Filled.DateRange, null) }, label = { Text("Задания") },
                 )
@@ -122,6 +122,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                 profile == null -> Text(model.message ?: "Подключите устройство", Modifier.padding(20.dp))
                 model.page == EntryPage.ASSIGNMENTS -> if (model.assignmentsVisible) AssignmentEntry(model, profile, online)
                     else Text("Доступ к заданиям закрыт.", Modifier.padding(20.dp))
+                model.page == EntryPage.NON_PROJECT -> NonProjectEntry(model, profile, online)
                 model.page == EntryPage.CONNECTION ->
                     FieldConnectionPage(model, profile, online, binding != null, update, compatibility, download, retryUpdate)
                 model.page == EntryPage.PROFILE -> Column(
@@ -189,8 +190,14 @@ private fun ReportList(model: EntryModel, profile: FieldSession, modifier: Modif
             }
         }
         OutlinedButton(onClick = { model.startReport(true) }, modifier = Modifier.fillMaxWidth()) { Text("Новый отчёт") }
-        val returned = model.reports.filter { it.report.status == ReportStatus.RETURNED }
-        val others = model.reports.filter { it.report.status != ReportStatus.RETURNED }
+        if (model.nonProjectAssignments != null || model.reports.any { it.report.isNonProject }) {
+            OutlinedButton(onClick = { model.navigate(EntryPage.NON_PROJECT) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Внепроектные отчёты")
+            }
+        }
+        val siteReports = model.reports.filterNot { it.report.isNonProject }
+        val returned = siteReports.filter { it.report.status == ReportStatus.RETURNED }
+        val others = siteReports.filter { it.report.status != ReportStatus.RETURNED }
         if (returned.isNotEmpty()) {
             Text("На доработке", style = MaterialTheme.typography.labelLarge)
             returned.forEach { local -> ReportListItem(local, model, profile) }

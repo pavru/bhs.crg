@@ -13,6 +13,7 @@ import { PrimaryActionButton } from '@/shared/ui/PrimaryActionButton';
 import { StatusText } from '@/shared/ui/StatusText';
 import { usePaletteIntent } from '@/shared/ui/usePaletteIntent';
 import { apiError } from '@/shared/utils/apiError';
+import { NonProjectMine } from '../nonproject/NonProjectMine';
 import { assignmentReason, automaticSubmission, reportShifts, reportStatuses } from './reportPresentation';
 
 const columns: DataGridColumn<WorkReport>[] = [
@@ -39,6 +40,7 @@ export function MyReportsPage() {
     <PageHeader title="Мои отчёты" subtitle={sites.data?.boundary.text}
       actions={recommended && <PrimaryActionButton action={PALETTE_ACTIONS.workReportNew} label={recommended.label} onClick={create} />} />
     {problem && <Banner tone="info">{problem}</Banner>}
+    {!problem && <NonProjectMine reportsOnly />}
     {sites.isError && <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void sites.refetch() }]}>
       {apiError(sites.error, 'Не удалось загрузить стройки.')}
     </Banner>}

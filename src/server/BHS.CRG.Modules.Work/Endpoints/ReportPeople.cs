@@ -46,7 +46,7 @@ public sealed class ReportActivity(IModuleConstructions constructions, IModuleAc
     {
         try
         {
-            site ??= await SiteNameAsync(report.ConstructionId);
+            site ??= await SiteNameAsync(report.ConstructionId!.Value);
             await log.RecordAsync(action, report.Id.ToString(), ReportActions.Label(executor, site, report),
                 before, after, CancellationToken.None);
         }

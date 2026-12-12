@@ -52,7 +52,7 @@ public sealed class ReportChange : IIsolatedRecord, IAppendOnly
     public Guid EmployeeId { get; private set; }
 
     /// <summary>Стройка отчёта на момент изменения — для курсора по стройкам (ввод за сотрудника, <c>work-16</c>).</summary>
-    public Guid ConstructionId { get; private set; }
+    public Guid? ConstructionId { get; private set; }
 
     /// <summary>Идентификатор изменения от клиента (ТЗ MOB-15): повтор с ним же не применяется второй раз.</summary>
     public Guid ChangeId { get; private set; }

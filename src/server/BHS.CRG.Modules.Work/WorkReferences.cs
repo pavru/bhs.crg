@@ -43,6 +43,8 @@ public static class WorkReferences
         ModuleReference.Holding("assignments", "construction_id", ReferenceTarget.Construction,
             "назначения на эту стройку"),
 
+        ModuleReference.Remembering("daily_assignment_decisions", "issued_by_user_id", ReferenceTarget.User, "автор выдачи внепроектного задания"),
+        ModuleReference.Remembering("daily_assignment_decisions", "replaced_by_id", target: null, "идентификатор перевыданного внепроектного задания"),
         ModuleReference.Holding("daily_assignment_decisions", "construction_id", ReferenceTarget.Construction, "дневные задания"),
         ModuleReference.Holding("daily_assignment_decisions", "employee_id", ReferenceTarget.Record, "дневные задания сотрудников"),
         ModuleReference.Holding("daily_assignment_decisions", "work_type_id", ReferenceTarget.Record, "дневные задания с этим видом работ"),

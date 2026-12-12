@@ -50,7 +50,7 @@ public sealed class ReportJournal(WorkDbContext db)
     {
         var values = new Dictionary<(Guid? Line, string Field), JsonNode?>
         {
-            [(null, "constructionId")] = report.ConstructionId.ToString(),
+            [(null, "constructionId")] = report.ConstructionId?.ToString(),
             [(null, "date")] = report.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             [(null, "shift")] = Report.ShiftCode(report.Shift),
             [(null, "hours")] = Number(report.Hours),
@@ -66,10 +66,11 @@ public sealed class ReportJournal(WorkDbContext db)
         {
             Guid? id = line.Id;
             values[(id, "position")] = line.Position;
-            values[(id, "workTypeId")] = line.WorkTypeId.ToString();
+            values[(id, "workTypeId")] = line.WorkTypeId?.ToString();
+            if (line.IsNonProject) values[(id, "workDescription")] = line.WorkDescription;
             values[(id, "variantId")] = line.VariantId?.ToString();
             values[(id, "volume")] = Number(line.Volume);
-            values[(id, "unitId")] = line.UnitId.ToString();
+            values[(id, "unitId")] = line.UnitId?.ToString();
             values[(id, "sectionId")] = line.SectionId?.ToString();
             values[(id, "location")] = line.Location;
             values[(id, "comment")] = line.Comment;

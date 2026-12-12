@@ -141,7 +141,7 @@ public class WorkOnlyHostTests(WorkOnlyHost host)
         // Список назван нарочно: право, добавленное без
         // своего change, обязано столкнуться с этой строкой и с объяснением рядом с ней.
         var work = await ModuleOnlyChecks.DeclaredAndStoredAsync(host, WorkModule.ModuleCode,
-            [WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DailyAssignmentAll, WorkModule.DevicesManage, WorkModule.FactsRead,
+            [WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DailyAssignmentAll, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.NonProjectAssign, WorkModule.NonProjectReview,
                 WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.ReportReview, WorkModule.SitesAll, WorkModule.UnlistedRead],
             "id", "costs", "plan");
 
@@ -183,11 +183,11 @@ public class WorkOnlyHostTests(WorkOnlyHost host)
     /// </summary>
     [Theory]
     [InlineData(SystemRoles.Admin, true,
-        WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DailyAssignmentAll, WorkModule.DevicesManage, WorkModule.FactsRead,
+        WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DailyAssignmentAll, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.NonProjectAssign, WorkModule.NonProjectReview,
         WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.ReportReview, WorkModule.SitesAll, WorkModule.UnlistedRead)]
     [InlineData("Installer", true, WorkModule.ReportOwn)]
-    [InlineData("ProjectManager", true, WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.ReportReview)]
-    [InlineData("Executive", true, WorkModule.DailyAssignmentAll, WorkModule.ReportRead)]
+    [InlineData("ProjectManager", true, WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.NonProjectAssign, WorkModule.ReportReview)]
+    [InlineData("Executive", true, WorkModule.DailyAssignmentAll, WorkModule.NonProjectAssign, WorkModule.NonProjectReview, WorkModule.ReportRead)]
     [InlineData(SystemRoles.IdEngineer, false, WorkModule.FactsRead)]
     [InlineData("WorksManager", false, WorkModule.FactsRead)]
     [InlineData("Estimator", false)]

@@ -21,8 +21,8 @@ internal sealed class DailyAssignmentCredit
     internal static DailyAssignmentCredit Create(ReportLine line, Guid workId, Guid actor, DateTimeOffset at) =>
         new()
         {
-            LineId = line.Id, ScheduleWorkId = workId, WorkTypeId = line.WorkTypeId,
-            SectionId = line.SectionId, UnitId = line.UnitId, CreditedBy = actor, CreditedAt = at,
+            LineId = line.Id, ScheduleWorkId = workId, WorkTypeId = line.WorkTypeId!.Value,
+            SectionId = line.SectionId, UnitId = line.UnitId!.Value, CreditedBy = actor, CreditedAt = at,
         };
 }
 
@@ -53,7 +53,7 @@ internal sealed class DailyAssignmentCredits(
             return stored.ScheduleWorkId == workId ? stored
                 : throw new ConflictException("Строка уже зачтена в другую работу.");
 
-        var (_, works) = await assignments.ReadScheduleAsync(actor, report.ConstructionId, own: false, ct);
+        var (_, works) = await assignments.ReadScheduleAsync(actor, report.ConstructionId!.Value, own: false, ct);
         if (!works.Any(w => w.Id == workId && w.PlanItemId == line.WorkPlanItemId
             && w.WorkTypeId == line.WorkTypeId && w.UnitId == line.UnitId && w.SectionId == line.SectionId))
             throw new InvalidRequestException("Работа графика не соответствует реквизитам строки отчёта.");

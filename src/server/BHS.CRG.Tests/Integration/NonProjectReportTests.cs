@@ -1,0 +1,177 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using BHS.CRG.Modules.Work;
+using BHS.CRG.Modules.Work.Data;
+using static BHS.CRG.Tests.Integration.ReportWorld;
+
+namespace BHS.CRG.Tests.Integration;
+
+[Collection(AssignmentHost.Collection)]
+public sealed class NonProjectReportTests(AssignmentHost host)
+{
+    private const string Root = "/api/work/nonproject";
+
+    [Fact]
+    public async Task Выполнение_видно_выдавшему_а_отчёт_и_журнал_видны_принимающему()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (_, manager) = await world.ManagerAsync("Первый менеджер", world.SiteA, WorkModule.NonProjectAssign);
+        var (_, other) = await world.ManagerAsync("Второй менеджер", world.SiteA, WorkModule.NonProjectAssign);
+        var (_, reviewer) = await world.ManagerAsync("Принимающий", world.SiteA, WorkModule.NonProjectReview, WorkModule.ReportRead);
+        var (employee, installer) = await world.InstallerAsync("Сотрудник без стройки");
+        var firstId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        var first = new { employeeId = employee, date = Day16, workTypeId = world.WorkType };
+        var free = new { employeeId = employee, date = Day16, description = "Склад" };
+        using var missing = await PutAsync(manager, $"{Root}/assignments/{firstId}", null, first);
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        using var issue = await PutAsync(manager, $"{Root}/assignments/{firstId}", "0", first);
+        var task = await ReadAsync(issue, HttpStatusCode.OK);
+        using var issueOther = await PutAsync(other, $"{Root}/assignments/{otherId}", "0", free);
+        issueOther.EnsureSuccessStatusCode();
+
+        var mine = await installer.GetFromJsonAsync<JsonElement>($"{Root}/assignments/mine?date={Day16}");
+        Assert.Equal(2, mine.GetProperty("items").GetArrayLength());
+        using var denied = await PostAsync(other, $"{Root}/assignments/{firstId}/cancel", Version(task), null);
+        Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+
+        var id = Guid.NewGuid();
+        var path = $"{Root}/reports/{id}";
+        var change = Guid.NewGuid();
+        var body = new
+        {
+            date = Day16, shift = "day", hours = 2m, changeId = change,
+            lines = new object[]
+            {
+                new { id = Guid.NewGuid(), workTypeId = world.WorkType, dailyAssignmentId = firstId },
+                new { id = Guid.NewGuid(), description = "Склад", dailyAssignmentId = otherId },
+                new { id = Guid.NewGuid(), description = "Своя работа" },
+            },
+        };
+        using var made = await PutAsync(installer, path, "0", body);
+        var draft = await ReadAsync(made, HttpStatusCode.Created);
+        using var duplicate = await PutAsync(installer, $"{Root}/reports/{Guid.NewGuid()}", "0", body);
+        Assert.Equal(id, (await ReadAsync(duplicate, HttpStatusCode.Conflict)).GetProperty("existingId").GetGuid());
+        using var replayed = await PutAsync(installer, path, "0", body);
+        Assert.True((await ReadAsync(replayed, HttpStatusCode.OK)).GetProperty("replayed").GetBoolean());
+        Assert.Equal(HttpStatusCode.NotFound, (await reviewer.GetAsync(path)).StatusCode);
+
+        using var submitted = await PostAsync(installer, $"{path}/submit", Version(draft), new { changeId = Guid.NewGuid() });
+        var pending = await ReadAsync(submitted, HttpStatusCode.OK);
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.GetAsync($"{path}/journal")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(manager, $"{path}/accept", Version(pending), null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await installer.GetAsync($"/api/work/reports/{id}")).StatusCode);
+        var queue = await reviewer.GetFromJsonAsync<JsonElement>($"{Root}/reports/queue");
+        Assert.Equal(3, Assert.Single(queue.GetProperty("items").EnumerateArray()).GetProperty("lines").GetArrayLength());
+        Assert.Equal(HttpStatusCode.OK, (await reviewer.GetAsync($"{path}/journal")).StatusCode);
+
+        using var accepted = await PostAsync(reviewer, $"{path}/accept", Version(pending), null);
+        Assert.Equal("accepted", (await ReadAsync(accepted, HttpStatusCode.OK)).GetProperty("status").GetString());
+        var listing = await manager.GetFromJsonAsync<JsonElement>($"{Root}/assignments?date={Day16}");
+        var result = Assert.Single(listing.GetProperty("items").EnumerateArray());
+        Assert.Equal(firstId, result.GetProperty("id").GetGuid());
+        Assert.Equal(1, result.GetProperty("acceptedFacts").GetInt32());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("acceptedVolume").ValueKind);
+        Assert.False(result.TryGetProperty("hours", out _));
+
+        await world.Assignments.AssignedAsync(employee, world.SiteA, AssignmentKind.Installer, Day16, Day16);
+        var siteReportId = Guid.NewGuid();
+        using var site = await installer.PostAsJsonAsync("/api/work/reports", world.Draft(siteReportId, world.SiteA, hours: 6));
+        var siteDraft = await ReadAsync(site, HttpStatusCode.Created);
+        using var siteSubmit = await PostAsync(installer, $"/api/work/reports/{siteReportId}/submit", Version(siteDraft), null);
+        using var siteAccept = await PostAsync(reviewer, $"/api/work/reports/{siteReportId}/accept",
+            Version(await ReadAsync(siteSubmit, HttpStatusCode.OK)), null);
+        siteAccept.EnsureSuccessStatusCode();
+
+        var summary = await reviewer.GetFromJsonAsync<JsonElement>($"/api/work/summary?from={Day16}&to={Day16}");
+        var hours = Assert.Single(summary.GetProperty("employeeHours").EnumerateArray());
+        Assert.Equal(6m, hours.GetProperty("constructionHours").GetDecimal());
+        Assert.Equal(2m, hours.GetProperty("nonProjectHours").GetDecimal());
+        Assert.Equal(8m, hours.GetProperty("totalHours").GetDecimal());
+        var restricted = await manager.GetFromJsonAsync<JsonElement>($"/api/work/summary?from={Day16}&to={Day16}");
+        Assert.Equal(6m, Assert.Single(restricted.GetProperty("employeeHours").EnumerateArray()).GetProperty("totalHours").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Перевыдача_атомарна_и_повтор_не_создаёт_третье_задание()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (_, manager) = await world.ManagerAsync("Менеджер", world.SiteA, WorkModule.NonProjectAssign);
+        var (employee, installer) = await world.InstallerAsync("Монтажник");
+        var old = Guid.NewGuid();
+        var path = $"{Root}/assignments/{old}";
+        using var created = await PutAsync(manager, path, "0", new { employeeId = employee, date = Day16, description = "Склад" });
+        var original = await ReadAsync(created, HttpStatusCode.OK);
+        var seen = Version(original);
+        object Replace(Guid id, string description) => new { id, assignment = new { employeeId = employee, date = Day16, description } };
+        var first = Replace(Guid.NewGuid(), "Инструмент");
+        var second = Replace(Guid.NewGuid(), "Возвраты");
+        var attempts = await Task.WhenAll(PostAsync(manager, path + "/replace", seen, first),
+            PostAsync(manager, path + "/replace", seen, second));
+        var winner = Assert.Single(attempts, x => x.StatusCode == HttpStatusCode.OK);
+        Assert.Single(attempts, x => x.StatusCode == HttpStatusCode.Conflict);
+        var issued = await ReadAsync(winner, HttpStatusCode.OK);
+        var replay = await PostAsync(manager, path + "/replace", seen, winner == attempts[0] ? first : second);
+        Assert.Equal(issued.GetProperty("id").GetGuid(), (await ReadAsync(replay, HttpStatusCode.OK)).GetProperty("id").GetGuid());
+        var listing = await installer.GetFromJsonAsync<JsonElement>($"{Root}/assignments/mine?date={Day16}");
+        var rows = listing.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.Equal(old, Assert.Single(rows, r => r.GetProperty("cancelled").GetBoolean()).GetProperty("id").GetGuid());
+    }
+
+    [Fact]
+    public async Task Правка_принятого_отчёта_и_закрытие_компании_сохраняют_историю()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (_, installer) = await world.InstallerAsync("Монтажник");
+        var (_, reviewer) = await world.ManagerAsync("Принимающий", world.SiteA, WorkModule.NonProjectReview, WorkModule.ReportRead);
+        var path = $"{Root}/reports/{Guid.NewGuid()}";
+        var line = Guid.NewGuid();
+        object Content(decimal hours) => new
+        {
+            date = Day16, shift = "night", hours, changeId = Guid.NewGuid(),
+            lines = new[] { new { id = line, description = "Склад" } },
+        };
+        using var draft = await PutAsync(installer, path, "0", Content(2));
+        using var submitted = await PostAsync(installer, path + "/submit", Version(await ReadAsync(draft, HttpStatusCode.Created)), null);
+        using var accepted = await PostAsync(reviewer, path + "/accept", Version(await ReadAsync(submitted, HttpStatusCode.OK)), null);
+        var beforeEdit = await ReadAsync(accepted, HttpStatusCode.OK);
+        using var edit = await PutAsync(installer, path, Version(beforeEdit), Content(3));
+        var afterEdit = await ReadAsync(edit, HttpStatusCode.OK);
+        Assert.Equal("submitted", afterEdit.GetProperty("status").GetString());
+        var summary = await reviewer.GetFromJsonAsync<JsonElement>($"/api/work/summary?from={Day16}&to={Day16}");
+        Assert.Empty(summary.GetProperty("employeeHours").EnumerateArray());
+        using var acceptedAgain = await PostAsync(reviewer, path + "/accept", Version(afterEdit), null);
+        var beforeClosing = await ReadAsync(acceptedAgain, HttpStatusCode.OK);
+        using var closer = await new WorkPeriodWorld(host).CloserAsync();
+        await WorkPeriodWorld.CloseAsync(closer, through: Day16, site: world.SiteA);
+        using var onSiteClosed = await PutAsync(installer, path, Version(beforeClosing), Content(3));
+        var afterSiteClose = await ReadAsync(onSiteClosed, HttpStatusCode.OK);
+        await WorkPeriodWorld.CloseAsync(closer, through: Day16);
+        using var ordinary = await PutAsync(installer, path, Version(afterSiteClose), Content(4));
+        Assert.Equal(HttpStatusCode.Conflict, ordinary.StatusCode);
+        var correction = new { reason = "Уточнение часов", report = Content(4) };
+        using var forbidden = await PostAsync(installer, path + "/correction", Version(afterSiteClose), correction);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        using var corrected = await PostAsync(reviewer, path + "/correction", Version(afterSiteClose), correction);
+        Assert.Equal(2, (await ReadAsync(corrected, HttpStatusCode.OK)).GetProperty("currentVersion").GetInt32());
+        var archived = await installer.GetFromJsonAsync<JsonElement>(path + "/versions/1");
+        Assert.Equal(3m, archived.GetProperty("hours").GetDecimal());
+    }
+
+    private static Task<HttpResponseMessage> PostAsync(HttpClient client, string path, string? seen, object? body) =>
+        client.SendAsync(AssignmentWorld.Versioned(HttpMethod.Post, path, seen, body));
+
+    private static string? Version(JsonElement json) => json.GetProperty("version").GetString();
+
+    private static async Task<JsonElement> ReadAsync(HttpResponseMessage response, HttpStatusCode expected)
+    {
+        Assert.True(response.StatusCode == expected, $"{response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
+        return await JsonAsync(response);
+    }
+}

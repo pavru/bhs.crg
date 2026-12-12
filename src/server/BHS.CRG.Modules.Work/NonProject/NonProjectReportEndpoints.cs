@@ -1,0 +1,103 @@
+using BHS.CRG.Domain.Common;
+using BHS.CRG.Modules.Access;
+using BHS.CRG.Modules.Ports;
+using BHS.CRG.Modules.Work.Access;
+using BHS.CRG.Modules.Work.Data;
+using BHS.CRG.Modules.Work.Endpoints;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+
+namespace BHS.CRG.Modules.Work.NonProject;
+
+internal static class NonProjectReportEndpoints
+{
+    internal static void Map(RouteGroupBuilder group)
+    {
+        var reports = group.MapGroup("/reports");
+        NonProjectReportWrites.Map(reports);
+        reports.MapGet("", ListAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
+        reports.MapGet("/catalog/work-types", DailyAssignments.DailyAssignmentEndpoints.WorkTypesAsync)
+            .RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
+        reports.MapGet("/queue", QueueAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.NonProjectReview));
+        var read = AppPolicies.AnyPermission(WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.NonProjectReview);
+        reports.MapGet("/{id:guid}", GetAsync).RequireAuthorization(read);
+        reports.MapGet("/{id:guid}/journal", JournalAsync).RequireAuthorization(read);
+        reports.MapGet("/{id:guid}/versions", VersionsAsync).RequireAuthorization(read);
+        reports.MapGet("/{id:guid}/versions/{number:int}", VersionAsync).RequireAuthorization(read);
+    }
+
+    private static async Task<IResult> ListAsync(
+        long? since, int? limit, IModuleUser user, IModuleEmployees employees, ReportReads reads, NonProjectReportViews views,
+        CancellationToken ct)
+    {
+        var viewer = await OwnerAsync(user, employees, ct);
+        return await FeedAsync(viewer, since, limit, reads, views, ct);
+    }
+
+    internal static async Task<IResult> FeedAsync(
+        ReportViewer viewer, long? since, int? limit, ReportReads reads, NonProjectReportViews views, CancellationToken ct)
+    {
+        var after = since ?? 0;
+        var take = limit ?? ReportEndpoints.DefaultLimit;
+        if (after < 0 || take is < 1 or > ReportEndpoints.MaxLimit)
+            throw new InvalidRequestException("Укажите неотрицательный курсор и предел выдачи от 1 до 500.");
+        var feed = await reads.SinceAsync(viewer, after, take, ct);
+        var items = await views.ManyAsync(feed.Items, ct, feed.Versions);
+        return Results.Ok(new { items, feed.Deleted, feed.Cursor, feed.More });
+    }
+
+    private static async Task<IResult> GetAsync(Guid id, IModuleUser user, IModuleEmployees employees,
+        ReportReads reads, NonProjectReportViews views, CancellationToken ct)
+    {
+        var viewer = await ReaderAsync(user, employees, ct);
+        if (await reads.FindAsync(viewer, id, ct) is not { } report || !ReportReads.ContentVisible(report, viewer, user.Id))
+            throw NotFound();
+        return Results.Ok((await views.ManyAsync([report], ct))[0]);
+    }
+
+    private static async Task<IResult> JournalAsync(Guid id, IModuleUser user, IModuleEmployees employees,
+        ReportReads reads, CancellationToken ct)
+    {
+        var viewer = await ReaderAsync(user, employees, ct);
+        var entries = await reads.JournalAsync(viewer, user.Id, id, ct) ?? throw NotFound();
+        return Results.Ok(new { items = entries.Select(ReportJournalView.Of) });
+    }
+
+    private static async Task<IResult> VersionsAsync(Guid id, IModuleUser user, IModuleEmployees employees,
+        ReportReads reads, CancellationToken ct)
+    {
+        var viewer = await ReaderAsync(user, employees, ct);
+        if (await reads.FindAsync(viewer, id, ct) is not { } report || !ReportReads.ContentVisible(report, viewer, user.Id))
+            throw NotFound();
+        var versions = await reads.VersionListsAsync(viewer, user.Id, [report], ct);
+        return Results.Ok(new { items = versions.GetValueOrDefault(id) ?? [] });
+    }
+
+    private static async Task<IResult> VersionAsync(Guid id, int number, IModuleUser user, IModuleEmployees employees,
+        ReportReads reads, CancellationToken ct)
+    {
+        var viewer = await ReaderAsync(user, employees, ct);
+        var version = await reads.VersionAsync(viewer, user.Id, id, number, ct) ?? throw NotFound();
+        return Results.Content(version.Content, "application/json");
+    }
+
+    private static async Task<IResult> QueueAsync(IModuleUser user, ReportReads reads, NonProjectReportViews views, CancellationToken ct)
+    {
+        var reports = await reads.NonProjectQueueAsync(ReportViewer.Of(ModuleReach.All) with { IsNonProject = true }, user.Id, ct);
+        return Results.Ok(new { items = await views.ManyAsync(reports, ct) });
+    }
+
+    private static async Task<ReportViewer> ReaderAsync(IModuleUser user, IModuleEmployees employees, CancellationToken ct)
+    {
+        var wide = await user.HasAsync(WorkModule.ReportRead, ct) || await user.HasAsync(WorkModule.NonProjectReview, ct);
+        if (!wide) return await OwnerAsync(user, employees, ct);
+        var (employee, _) = await WorkAccounts.OfUserAsync(user, employees, ct);
+        return ReportViewer.Of(ModuleReach.All, employee?.Id) with { IsNonProject = true };
+    }
+
+    internal static async Task<ReportViewer> OwnerAsync(IModuleUser user, IModuleEmployees employees, CancellationToken ct) =>
+        ReportViewer.Own(await ReportEndpoints.MeAsync(user, employees, ct)) with { IsNonProject = true };
+
+    private static NotFoundException NotFound() => new("Внепроектный отчёт не найден.");
+}

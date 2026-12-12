@@ -47,7 +47,7 @@ public sealed class ReportHistory(
 
         var report = await reads.FindAsync(viewer, id, ct) ?? throw new NotFoundException(ReportDesk.NotFoundText);
         var dto = await views.OneAsync(viewer, report, ct: ct);
-        var closing = dto.Versions.Count == 0 ? null : await periods.ClosingAsync(report.ConstructionId, report.Date, ct);
+        var closing = dto.Versions.Count == 0 ? null : await periods.ClosingAsync(report.ConstructionId!.Value, report.Date, ct);
         var atClosing = closing is { } period
             ? await reads.VersionAtClosingAsync(viewer, user.Id, id, dto.CurrentVersion, period.Id, ct)
             : null;
@@ -86,7 +86,7 @@ public sealed class ReportHistory(
 
         var dto = await views.OneAsync(viewer, report, ct: ct);
         if (!historical || !ReportReads.ContentVisible(report, viewer, user.Id)
-            || await periods.ClosingAsync(report.ConstructionId, report.Date, ct) is not { } closing)
+            || await periods.ClosingAsync(report.ConstructionId!.Value, report.Date, ct) is not { } closing)
             return dto;
 
         var version = dto.Versions.Count > 0

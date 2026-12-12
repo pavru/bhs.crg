@@ -17,6 +17,7 @@ internal class FieldOutbox(
     private val get: suspend (String) -> ByteArray,
     private val assignmentEntry: Boolean = false,
     private val extraSiteAssignments: Boolean = false,
+    private val nonProjectReports: Boolean = false,
     private val send: suspend (FieldOutboxRequest) -> ByteArray,
 ) {
     suspend fun deliver() {
@@ -53,6 +54,10 @@ internal class FieldOutbox(
                         inFlightJson = fieldSyncJson.encodeToString(request), refusal = null, refusalJson = null,
                     )
                     store.save(inFlight)
+                    if (request.path.startsWith("$FIELD_NON_PROJECT_REPORTS/") && !nonProjectReports) {
+                        store.save(inFlight.copy(refusal = "nonproject-unavailable"))
+                        break
+                    }
                     if ((request.assignmentWrite && !assignmentEntry) || (request.extraAssignmentWrite && !extraSiteAssignments)) {
                         store.save(inFlight.copy(refusal = "assignment-entry-unavailable"))
                         break
@@ -101,8 +106,9 @@ internal class FieldOutbox(
         val expected = state.request()?.version ?: state.version
         val cached = store.cache(state.remoteId)
         if (cached?.fieldText("version")?.let { it != expected } == true && cached.fieldText("periodClosed") != "true") return
+        val base = if (state.request()?.path?.startsWith("$FIELD_NON_PROJECT_REPORTS/") == true) FIELD_NON_PROJECT_REPORTS else FIELD_REPORTS
         val latest = try {
-            fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/${state.remoteId}").decodeToString())
+            fieldSyncJson.decodeFromString<JsonObject>(get("$base/${state.remoteId}").decodeToString())
         } catch (error: FieldHttpFailure) {
             if (error.status == 403 || error.status == 404) return
             throw error
@@ -113,7 +119,8 @@ internal class FieldOutbox(
     private suspend fun canRetryPausedRepair(remoteId: String, prepared: FieldOutboxRequest?): Boolean {
         // Отмена закрытия не меняет Seq отчёта. Ответ ленты и старый кэш не подтверждают открытие.
         val latest = try {
-            fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_REPORTS/$remoteId").decodeToString())
+            val base = if (prepared?.path?.startsWith("$FIELD_NON_PROJECT_REPORTS/") == true) FIELD_NON_PROJECT_REPORTS else FIELD_REPORTS
+            fieldSyncJson.decodeFromString<JsonObject>(get("$base/$remoteId").decodeToString())
         } catch (error: FieldHttpFailure) {
             // При досылке чтение закрыто. Повторяем только готовый PUT, а период и допуск сверит сервер.
             if (error.status == 403) return error.reason == "device-revoked" && prepared?.method == "PUT"
@@ -137,6 +144,7 @@ internal class FieldOutbox(
         else emptyList()
         val last = if (first.action == ReportAction.SUBMIT) first else ordinaryPrefix.lastOrNull() ?: edits.last()
         val snapshot = last.snapshot()
+        if (snapshot.report.isNonProject) return nonProjectRequest(state, first, last, snapshot)
         val local = if (snapshot.report.constructionId != null) {
             val currentLines = store.localLines(state.reportId).associateBy { it.id }
             snapshot.copy(lines = snapshot.lines.map { it.reuseCatalogMapping(currentLines[it.id]) })

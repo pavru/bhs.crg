@@ -31,15 +31,19 @@ public sealed class ReportLine : IIsolatedRecord
     public int Position { get; private set; }
 
     /// <summary>Вид работы — запись классификатора ядра «ВидРаботы».</summary>
-    public Guid WorkTypeId { get; private set; }
+    public Guid? WorkTypeId { get; private set; }
+
+    public bool IsNonProject { get; private set; }
+
+    public string? WorkDescription { get; private set; }
 
     /// <summary>Вариант своего вида работы (ТЗ WORK-49) или <c>null</c>.</summary>
     public Guid? VariantId { get; private set; }
 
-    public decimal Volume { get; private set; }
+    public decimal? Volume { get; private set; }
 
     /// <summary>Единица объёма — запись справочника ядра «ЕдиницаИзмерения».</summary>
-    public Guid UnitId { get; private set; }
+    public Guid? UnitId { get; private set; }
 
     /// <summary>Раздел стройки отчёта или <c>null</c> — «стройка в целом».</summary>
     public Guid? SectionId { get; private set; }
@@ -55,7 +59,7 @@ public sealed class ReportLine : IIsolatedRecord
     public string? CrewRole { get; private set; }
 
     /// <summary>Позиция перечня работ стройки — ставит сервер по ключу строки (ТЗ CORE-12).</summary>
-    public Guid WorkPlanItemId { get; private set; }
+    public Guid? WorkPlanItemId { get; private set; }
 
     /// <summary>Строка дневного задания, из которой добавили работу в отчёт.</summary>
     public Guid? DailyAssignmentId { get; private set; }
@@ -71,7 +75,7 @@ public sealed class ReportLine : IIsolatedRecord
     public List<LinePhoto> Photos { get; private set; } = [];
 
     /// <summary>Ключ позиции перечня этой строки на стройке отчёта.</summary>
-    public PlanItemKey KeyOn(Guid constructionId) => new(WorkTypeId, constructionId, SectionId, UnitId);
+    public PlanItemKey KeyOn(Guid constructionId) => new(WorkTypeId!.Value, constructionId, SectionId, UnitId!.Value);
 
     /// <summary>
     /// Принять перечень фото строки (ТЗ WORK-34, <c>work-17</c>): новое — ждёт файла, не названное — снимается.
@@ -108,6 +112,25 @@ public sealed class ReportLine : IIsolatedRecord
     /// </summary>
     public void ApplyLine(int position, ReportLineValues values, Guid workPlanItemId) => Set(position, values, workPlanItemId);
 
+    internal static ReportLine CreateNonProject(Guid reportId, int position, NonProjectLineValues values)
+    {
+        var line = new ReportLine { Id = values.Id, ReportId = reportId, IsNonProject = true };
+        line.ApplyNonProject(position, values);
+        return line;
+    }
+
+    internal void ApplyNonProject(int position, NonProjectLineValues values)
+    {
+        var description = NonProjectWork.Check(values.WorkTypeId, values.UnitId, values.Description, values.Volume);
+        Position = position;
+        WorkTypeId = values.WorkTypeId;
+        UnitId = values.UnitId;
+        Volume = values.Volume;
+        WorkDescription = description;
+        DailyAssignmentId = values.DailyAssignmentId;
+        Comment = ReportRules.Text(values.Comment);
+    }
+
     private void Set(int position, ReportLineValues values, Guid workPlanItemId)
     {
         Position = position;
@@ -139,6 +162,9 @@ public sealed class ReportLine : IIsolatedRecord
         }
     }
 }
+
+internal sealed record NonProjectLineValues(
+    Guid Id, Guid? WorkTypeId, Guid? UnitId, string? Description, decimal? Volume, Guid? DailyAssignmentId, string? Comment);
 
 /// <summary>Материал строки во входе: ссылка на номенклатуру обязательна, текст — только в примечании (ТЗ WORK-50).</summary>
 public sealed record ReportMaterialValues(Guid? NomenclatureId, string? Note);

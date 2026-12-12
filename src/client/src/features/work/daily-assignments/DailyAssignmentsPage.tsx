@@ -18,6 +18,7 @@ import { Select, SelectItem } from '@/shared/ui/Select';
 import { apiError, isConflict } from '@/shared/utils/apiError';
 import { AssignmentEditor } from './AssignmentEditor';
 import { ExtraAssignmentDay } from './ExtraAssignmentDay';
+import { NonProjectOffice } from '../nonproject/NonProjectOffice';
 import { AssignmentBalances, AssignmentRows } from './AssignmentRows';
 
 function nextDay(today: string) {
@@ -32,6 +33,8 @@ export function DailyAssignmentsPage() {
   const canSchedule = access?.permissions?.includes('work.assignment.edit') === true;
   const canExtra = canSchedule || access?.permissions?.includes('work.dailyassignment.all') === true;
   const extra = canExtra && (!canSchedule || params.get('view') === 'extra');
+  const canNonProject = access?.permissions?.includes('work.nonproject.assign') === true;
+  const nonProject = canNonProject && (!canExtra || params.get('view') === 'nonproject');
   const requestedSite = params.get('site');
   const date = params.get('date') ?? '';
   const sites = useDailyAssignmentSites(extra);
@@ -64,18 +67,22 @@ export function DailyAssignmentsPage() {
 
   return <div className="h-full min-w-0 overflow-auto px-4 py-4 md:px-6">
     <div className="mx-auto grid max-w-7xl gap-4">
-      <PageHeader title={extra ? 'Дополнительные задания' : 'Дневные задания'} />
-      {canSchedule && <div role="group" aria-label="Вид заданий" className="flex flex-wrap gap-2">
-        <Button variant={extra ? 'tonal' : 'text'} aria-pressed={extra}
+      <PageHeader title={nonProject ? 'Внепроектные задания' : extra ? 'Дополнительные задания' : 'Дневные задания'} />
+      {(canSchedule || canExtra && canNonProject) && <div role="group" aria-label="Вид заданий" className="flex flex-wrap gap-2">
+        <Button variant={extra && !nonProject ? 'tonal' : 'text'} aria-pressed={extra && !nonProject}
           onClick={() => setParams(previous => { const next = new URLSearchParams(previous); next.set('view', 'extra'); return next; })}>
           Дополнительные задания
         </Button>
-        <Button variant={extra ? 'text' : 'tonal'} aria-pressed={!extra}
+        {canSchedule && <Button variant={extra || nonProject ? 'text' : 'tonal'} aria-pressed={!extra && !nonProject}
           onClick={() => setParams(previous => { const next = new URLSearchParams(previous); next.delete('view'); return next; })}>
           Дневные задания
-        </Button>
+        </Button>}
+        {canNonProject && <Button variant={nonProject ? 'tonal' : 'text'} aria-pressed={nonProject}
+          onClick={() => setParams(previous => { const next = new URLSearchParams(previous); next.set('view', 'nonproject'); return next; })}>
+          Внепроектные задания
+        </Button>}
       </div>}
-      {sites.isError ? <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void sites.refetch() }]}>
+      {nonProject ? <NonProjectOffice date={date} onDate={chooseDay} /> : sites.isError ? <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void sites.refetch() }]}>
         {apiError(sites.error, 'Не удалось загрузить стройки.')}
       </Banner> : sites.isPending ? <p role="status" className="text-body-medium">Загружаем стройки…</p>
         : !choices.length ? <EmptyState icon={<Icon icon={Engineering} size={24} />} title="Нет строек для управления заданиями" /> : <>

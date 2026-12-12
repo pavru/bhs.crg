@@ -262,7 +262,7 @@ public class ReportWriterTests(AssignmentHost fixture) : IAsyncLifetime
     private async Task<Guid> PlanItemOfAsync(Guid reportId)
     {
         using var scope = fixture.Services.CreateScope();
-        return Assert.Single((await LoadAsync(scope.ServiceProvider.GetRequiredService<WorkDbContext>(), reportId)).Lines).WorkPlanItemId;
+        return Assert.Single((await LoadAsync(scope.ServiceProvider.GetRequiredService<WorkDbContext>(), reportId)).Lines).WorkPlanItemId!.Value;
     }
 
     private async Task<T> SendAsync<T>(IRequest<T> request)

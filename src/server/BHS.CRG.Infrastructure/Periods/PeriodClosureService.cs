@@ -54,10 +54,16 @@ public sealed class PeriodClosureService(
     public async Task<IReadOnlyList<Guid>> ConstructionsAsync(CancellationToken ct = default) =>
         await db.Constructions.AsNoTracking().OrderBy(c => c.Name).Select(c => c.Id).ToListAsync(ct);
 
-    public async Task<(Guid Id, DateTimeOffset At)?> ClosingAsync(Guid constructionId, DateOnly date, CancellationToken ct = default)
+    public Task<(Guid Id, DateTimeOffset At)?> ClosingAsync(Guid constructionId, DateOnly date, CancellationToken ct = default) =>
+        ClosingOfAsync(constructionId, date, ct);
+
+    public Task<(Guid Id, DateTimeOffset At)?> CompanyClosingAsync(DateOnly date, CancellationToken ct = default) =>
+        ClosingOfAsync(null, date, ct);
+
+    private async Task<(Guid Id, DateTimeOffset At)?> ClosingOfAsync(Guid? constructionId, DateOnly date, CancellationToken ct)
     {
         var rows = await db.PeriodClosures.AsNoTracking()
-            .Where(r => r.Through >= date && (r.Contour == PeriodContourKind.Company || r.ConstructionId == constructionId))
+            .Where(r => r.Through >= date && (r.Contour == PeriodContourKind.Company || constructionId != null && r.ConstructionId == constructionId))
             .OrderBy(r => r.EventOrder)
             .Select(r => new PeriodClosureEvent(r.Id, r.Kind, r.CancelsId, r.At))
             .ToListAsync(ct);

@@ -10,12 +10,15 @@ internal sealed class DailyAssignmentDecision
 
     public Guid Id { get; private init; }
     public Guid EmployeeId { get; private init; }
-    public Guid ConstructionId { get; private init; }
+    public Guid? ConstructionId { get; private init; }
+    public bool IsNonProject { get; private init; }
+    public Guid? IssuedByUserId { get; private init; }
+    public Guid? ReplacedById { get; private set; }
     public DateOnly Date { get; private init; }
     public Guid? ScheduleWorkId { get; private init; }
-    public Guid WorkTypeId { get; private init; }
+    public Guid? WorkTypeId { get; private init; }
     public Guid? SectionId { get; private init; }
-    public Guid UnitId { get; private init; }
+    public Guid? UnitId { get; private init; }
     public string Name { get; private init; } = null!;
     public decimal? PlannedVolume { get; private set; }
     public bool Excluded { get; private set; }
@@ -30,6 +33,17 @@ internal sealed class DailyAssignmentDecision
             Id = id ?? Guid.NewGuid(), EmployeeId = employeeId, ConstructionId = site, Date = date, IsExtra = extra,
             WorkTypeId = workTypeId, SectionId = sectionId, UnitId = unitId, Name = name,
         };
+
+    internal static DailyAssignmentDecision NonProject(
+        Guid id, Guid employeeId, Guid issuedByUserId, DateOnly date, Guid? workTypeId, Guid? unitId, string name)
+    {
+        NonProjectWork.Check(workTypeId, unitId, workTypeId is null ? name : null);
+        return new DailyAssignmentDecision
+        {
+            Id = id, EmployeeId = employeeId, IssuedByUserId = issuedByUserId, Date = date,
+            IsNonProject = true, WorkTypeId = workTypeId, UnitId = unitId, Name = name.Trim(),
+        };
+    }
 
     internal static DailyAssignmentDecision FromSchedule(
         Guid employeeId, Guid site, DateOnly date, DailyAssignmentScheduleWork work) =>
@@ -47,6 +61,12 @@ internal sealed class DailyAssignmentDecision
             ScheduleWorkId = workId, WorkTypeId = proof.WorkTypeId, SectionId = proof.SectionId, UnitId = proof.UnitId,
             Name = proof.Name,
         };
+
+    internal void ReplaceWith(Guid id, DateTimeOffset now)
+    {
+        UpdateExtra(volume: null, cancelled: true, now);
+        ReplacedById = id;
+    }
 
     internal void UpdateExtra(decimal? volume, bool cancelled, DateTimeOffset now)
     {

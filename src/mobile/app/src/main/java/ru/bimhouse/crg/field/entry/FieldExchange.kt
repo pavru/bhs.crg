@@ -152,12 +152,14 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 val readReports = try {
                     try {
                         FieldOutbox(delivery, server::get, server.dailyAssignmentEntry,
-                            extraSiteAssignments = info.extraSiteAssignments, send = server::sendReport).deliver()
+                            extraSiteAssignments = info.extraSiteAssignments, nonProjectReports = info.nonProjectReports,
+                            send = server::sendReport).deliver()
                     } catch (_: FieldIncompatible) {
                         // Чтение и наблюдение остаются доступны при общем протоколе.
                     } catch (error: FieldHttpFailure) {
                         if (error.status != 409 || error.reason != "client-outdated") throw error
                     }
+                    NonProjectSync(db).receive(info.nonProjectReports, binding.credentials.deviceId, server::get, server::isActive)
                     reader.receiveReports(binding.credentials.deviceId, server::isActive)
                 } finally {
                     if (db.photoDao().hasPending())

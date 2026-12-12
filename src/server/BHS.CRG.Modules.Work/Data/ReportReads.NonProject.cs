@@ -1,0 +1,36 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace BHS.CRG.Modules.Work.Data;
+
+public sealed partial class ReportReads
+{
+    internal async Task<Dictionary<Guid, (int Count, decimal? Volume)>> NonProjectAssignmentFactsAsync(
+        Guid[] permittedAssignments, CancellationToken ct)
+    {
+        if (permittedAssignments.Length == 0) return [];
+        var facts = await db.Set<Report>().AsNoTracking()
+            .Where(r => r.IsNonProject && r.Status == ReportStatus.Accepted)
+            .SelectMany(r => r.Lines)
+            .Where(l => l.DailyAssignmentId.HasValue && permittedAssignments.Contains(l.DailyAssignmentId.Value))
+            .GroupBy(l => l.DailyAssignmentId!.Value)
+            .Select(g => new
+            {
+                Id = g.Key,
+                Count = g.Count(),
+                Volume = g.Count(l => l.Volume != null) > 0 ? g.Sum(l => l.Volume) : null,
+            }).ToListAsync(ct);
+        return facts.ToDictionary(f => f.Id, f => (f.Count, f.Volume));
+    }
+
+    internal Task<Dictionary<Guid, decimal>> NonProjectAcceptedHoursAsync(
+        ReportViewer viewer, DateOnly from, DateOnly to, CancellationToken ct) =>
+        Visible(viewer).AsNoTracking()
+            .Where(r => r.Date >= from && r.Date <= to && r.Status == ReportStatus.Accepted && r.Hours != null)
+            .GroupBy(r => r.EmployeeId).Select(g => new { EmployeeId = g.Key, Hours = g.Sum(r => r.Hours!.Value) })
+            .ToDictionaryAsync(r => r.EmployeeId, r => r.Hours, ct);
+
+    internal Task<List<Report>> NonProjectQueueAsync(ReportViewer viewer, Guid? userId, CancellationToken ct) =>
+        Full(Visible(viewer).Where(ContentReadable(viewer.EmployeeId, userId))
+            .Where(r => r.Status == ReportStatus.Submitted)
+            .OrderBy(r => r.Date).ThenBy(r => r.EmployeeId).ThenBy(r => r.Shift).Take(100)).ToListAsync(ct);
+}

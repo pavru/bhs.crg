@@ -1,0 +1,116 @@
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from './client';
+import type { ReportShift, ReportStatus } from './workReports';
+
+const root = '/work/nonproject';
+export const NON_PROJECT_KEY = ['work', 'nonproject'] as const;
+
+export interface NonProjectAssignment {
+  id: string;
+  employeeId: string;
+  employeeName?: string;
+  date: string;
+  name: string;
+  workTypeId?: string | null;
+  unitId?: string | null;
+  cancelled: boolean;
+  version: string;
+  acceptedFacts: number;
+  acceptedVolume?: number | null;
+}
+
+export interface NonProjectLine {
+  id: string;
+  workTypeId?: string | null;
+  unitId?: string | null;
+  workTypeName?: string | null;
+  description?: string | null;
+  volume?: number | null;
+  comment?: string | null;
+  dailyAssignmentId?: string | null;
+  assignmentCancelled?: boolean;
+}
+
+export interface NonProjectReport {
+  id: string;
+  employeeId: string;
+  employeeName?: string;
+  date: string;
+  shift: ReportShift;
+  hours?: number | null;
+  note?: string | null;
+  status: ReportStatus;
+  returnComment?: string | null;
+  version: string;
+  lines: NonProjectLine[];
+}
+
+interface WithItems<T> { items: T[] }
+interface Assignments extends WithItems<NonProjectAssignment> { date: string }
+interface Feed extends WithItems<NonProjectReport> { cursor: number; more: boolean }
+export interface WorkChoice { id: string; name: string; unitId: string; unitName?: string }
+
+export function useNonProjectAssignments(own: boolean, date: string) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, 'assignments', own, date],
+    queryFn: ({ signal }) => apiClient.get<Assignments>(root + '/assignments' + (own ? '/mine' : ''),
+      { params: { date: date || undefined }, signal }).then(r => r.data),
+  });
+}
+
+export function useNonProjectReports(own: boolean) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, own ? 'reports' : 'queue'],
+    queryFn: async ({ signal }) => {
+      if (!own) return (await apiClient.get<WithItems<NonProjectReport>>(root + '/reports/queue', { signal })).data.items;
+      const reports: NonProjectReport[] = [];
+      let cursor = 0;
+      let more = true;
+      while (more) {
+        const { data } = await apiClient.get<Feed>(root + '/reports', { params: { since: cursor, limit: 500 }, signal });
+        reports.push(...data.items);
+        more = data.more && data.cursor > cursor;
+        cursor = data.cursor;
+      }
+      return reports;
+    },
+  });
+}
+
+export function useNonProjectCandidates(date: string, q: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, 'candidates', date, q],
+    enabled: enabled && !!date,
+    queryFn: ({ signal }) => apiClient.get<WithItems<{ employeeId: string; name: string }>>(root + '/assignments/candidates',
+      { params: { date, q }, signal }).then(r => r.data),
+  });
+}
+
+export function useNonProjectWorkTypes(q: string, office: boolean, enabled: boolean) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, 'catalog', office, q],
+    enabled,
+    queryFn: ({ signal }) => apiClient.get<WithItems<WorkChoice>>(root + (office ? '/assignments' : '/reports') + '/catalog/work-types',
+      { params: { q }, signal }).then(r => r.data),
+  });
+}
+
+const version = (seen: string) => ({ headers: { 'If-Match': seen } });
+
+export const saveNonProjectAssignment = (id: string, assignment: {
+  employeeId: string; date: string; workTypeId?: string; description?: string;
+}, replacing?: NonProjectAssignment) => replacing
+  ? apiClient.post(root + '/assignments/' + replacing.id + '/replace', { id, assignment }, version(replacing.version))
+  : apiClient.put(root + '/assignments/' + id, assignment, version('0'));
+
+export const cancelNonProjectAssignment = (row: NonProjectAssignment) =>
+  apiClient.post(root + '/assignments/' + row.id + '/cancel', null, version(row.version));
+
+export type NonProjectSave = Pick<NonProjectReport, 'date' | 'shift' | 'hours' | 'note' | 'lines'> & { changeId: string };
+
+export const saveNonProjectReport = (id: string, seen: string, body: NonProjectSave) =>
+  apiClient.put<NonProjectReport>(root + '/reports/' + id, body, version(seen)).then(r => r.data);
+
+export const actOnNonProjectReport = (id: string, seen: string, action: 'submit' | 'accept' | 'return', changeId: string,
+  comment?: string) =>
+  apiClient.post<NonProjectReport>(root + '/reports/' + id + '/' + action, { changeId, comment }, version(seen)).then(r => r.data);
