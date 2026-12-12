@@ -57,7 +57,10 @@ public partial class BackupService
         await db.OnecSettings.ExecuteUpdateAsync(set => set
             .SetProperty(s => s.Enabled, false).SetProperty(s => s.Version, version)
             .SetProperty(s => s.Fingerprint, (string?)null).SetProperty(s => s.SourceId, (Guid?)null)
-            .SetProperty(s => s.Profile, (string?)null), ct);
+            .SetProperty(s => s.Profile, (string?)null)
+            .SetProperty(s => s.Managed, true).SetProperty(s => s.AllowLocalHttp, false)
+            .SetProperty(s => s.BaseUrl, (string?)null).SetProperty(s => s.Username, (string?)null)
+            .SetProperty(s => s.ProtectedPassword, (string?)null), ct);
         await db.OnecMatches.ExecuteDeleteAsync(ct);
         await db.OnecAttempts.ExecuteDeleteAsync(ct);
         await db.OnecNodes.ExecuteDeleteAsync(ct);

@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace BHS.CRG.Infrastructure.Onec;
 
 public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolver, OnecNomenclatureReader reader,
-    TimeProvider time, ILogger<OnecRefreshWorker> logger)
+    TimeProvider time, ILogger<OnecRefreshWorker> logger, OnecPasswordProtector protector)
 {
     public async Task RunAsync(Guid jobId, CancellationToken ct)
     {
@@ -21,8 +21,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         {
             var rows = await lease.WhileHeldAsync(async readCt =>
             {
-                var connection = OnecRefreshState.ResolveConfirmed(resolver, work.Value.Setting,
-                    work.Value.Attempt.SourceId, work.Value.Setting.Profile!);
+                var connection = OnecRefreshState.ResolveConfirmed(resolver, protector, work.Value.Setting);
                 // ReadAsync перепроверяет метаданные перед чтением коллекций.
                 return await reader.ReadAsync(connection, readCt);
             }, ct);
@@ -124,7 +123,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         {
             // Сетевой проход окончен. Полностью проверенные строки, новая версия указателя и оба
             // итога становятся видимыми одним коммитом на той же сессии, которая держит замок.
-            OnecRefreshState.ResolveConfirmed(resolver, setting, attempt.SourceId, setting.Profile!);
+            OnecRefreshState.ResolveConfirmed(resolver, protector, setting);
             var source = await db.OnecSources.SingleAsync(s => s.Id == attempt.SourceId, ct);
             var generation = new OnecGeneration { Id = Guid.NewGuid(), SourceId = source.Id, PublishedAt = now };
             db.OnecGenerations.Add(generation);

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Button } from '@/shared/ui/Button';
 import { TextField } from '@/shared/ui/TextField';
 import { IntegrationSettingsSection } from './IntegrationSettingsSection';
+import { OnecSettingsSection } from './OnecSettingsSection';
 import { EmailSettingsSection } from './EmailSettingsSection';
 import { CollapsibleSection } from './CollapsibleSection';
 import { UpdateSettingsSection } from './UpdateSettingsSection';
@@ -71,6 +72,7 @@ export function SettingsPage() {
 
       {/* ── Поиск и распознавание (интеграции) ─────────────────────────────── */}
       <IntegrationSettingsSection />
+      <OnecSettingsSection />
 
       {/* ── Почта (SMTP) ───────────────────────────────────────────────────── */}
       <EmailSettingsSection />

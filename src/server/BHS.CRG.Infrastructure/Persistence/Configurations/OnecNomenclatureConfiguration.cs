@@ -24,6 +24,11 @@ internal sealed class OnecNomenclatureConfiguration :
         b.Property(row => row.Fingerprint).HasColumnName("fingerprint").HasMaxLength(64);
         b.Property(row => row.Version).HasColumnName("version").IsConcurrencyToken();
         b.Property(row => row.Enabled).HasColumnName("enabled");
+        b.Property(row => row.Managed).HasColumnName("managed");
+        b.Property(row => row.BaseUrl).HasColumnName("base_url");
+        b.Property(row => row.Username).HasColumnName("username");
+        b.Property(row => row.ProtectedPassword).HasColumnName("protected_password");
+        b.Property(row => row.AllowLocalHttp).HasColumnName("allow_local_http");
         b.HasData(new OnecSetting { Version = OnecSetting.InitialVersion });
     }
 

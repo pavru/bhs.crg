@@ -1,4 +1,4 @@
-﻿namespace BHS.CRG.Application.Activity;
+namespace BHS.CRG.Application.Activity;
 
 /// <summary>Действие, которое журнал умеет записывать: код в базе и название для человека.</summary>
 /// <param name="Code">Код вида <c>ядро.объект.действие</c> — он и хранится в записи.</param>
@@ -179,13 +179,16 @@ public static class ActivityActions
     public static readonly ActivityAction McpToolCalled =
         new("core.mcp.tool.called", "Агент вызвал инструмент MCP");
 
+    public static readonly ActivityAction OnecConnectionChanged =
+        new("core.onec.connection.changed", "Изменено подключение к 1С");
+
     public static IReadOnlyList<ActivityAction> All =>
         [UserCreated, UserRoleChanged, UserDeleted, TypeSchemaChanged, TypeOwnerChanged, ModulesChanged,
          InstanceForked, InstanceContinued,
          RoleCreated, RolePermissionsChanged, RoleRenamed, RoleDeleted, PeriodClosed, PeriodReopened,
          RecordArchived, RecordUnarchived, RecordPurged, WorkPlanItemsPurged, ScopePurged, ModuleSettingChanged, NomenclatureCreated,
          AccountingCurrencyChanged, TableViewShared, TableViewChanged, TableViewUnshared, TableViewDeleted,
-         TableExported, EmployeeAccountLinked, EmployeeAccountUnlinked, McpToolCalled];
+         TableExported, EmployeeAccountLinked, EmployeeAccountUnlinked, McpToolCalled, OnecConnectionChanged];
 
     /// <summary>
     /// Название по коду. Неизвестный код возвращается как есть: он приходит из записей, сделанных
