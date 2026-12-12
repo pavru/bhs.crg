@@ -12,6 +12,8 @@ internal sealed partial class WorkIsolationScenario
     private const HttpStatusCode Closed = HttpStatusCode.Forbidden;
     private const HttpStatusCode Missing = HttpStatusCode.NotFound;
     private const string UnlistedPath = UnlistedOfficeEndpoints.Path;
+    private const string ExtraSites = "/api/work/daily-assignments/extra-sites";
+    private const string OwnAssignmentContext = "/api/work/daily-assignments/mine/site-report-context";
 
     private enum ControlReader { Executive, Owner, Manager }
     private enum ExpandedReader { Installer, Unassigned }
@@ -80,6 +82,19 @@ internal sealed partial class WorkIsolationScenario
                 NonReportReason: "Стройки в охвате назначения, без содержимого отчёта."),
             new("/api/work/daily-assignments/sites/{site:guid}/catalog/work-types", Closed, Closed, Closed,
                 Control: ControlReader.Manager, NonReportReason: "Виды работ для задания назначенной стройки."),
+            new(ExtraSites, Closed, Ok, Ok, NonReportReason: "Стройки в охвате дополнительной выдачи."),
+            new(ExtraSites + "/{site:guid}", Closed, Closed, Ok, date,
+                NonReportReason: "Дополнительные задания стройки без содержимого отчёта."),
+            new(ExtraSites + "/{site:guid}/candidates", Closed, Closed, Ok, date,
+                NonReportReason: "Кандидаты на дополнительное задание."),
+            new(ExtraSites + "/{site:guid}/catalog/work-types", Closed, Closed, Ok,
+                NonReportReason: "Виды работ для дополнительного задания."),
+            new(OwnAssignmentContext, Missing, Closed, Closed, $"site={world.SiteB}&{date}&shift=day",
+                Signal: "report.id, note", Control: ControlReader.Owner),
+            new("/api/work/daily-assignments/mine/site-report-materials/{assignment:guid}", Missing, Closed, Closed,
+                $"site={world.SiteB}&{date}", NonReportReason: "Номенклатура действующего собственного дополнительного задания."),
+            new("/api/work/daily-assignments/mine/site-reports/{reportId:guid}/lines/{lineId:guid}/materials", Missing, Closed, Closed,
+                NonReportReason: "Номенклатура для сохранённой строки собственного отчёта по разовому заданию."),
             // Справочники и назначения читают свои записи. Совпадение стройки или сотрудника с
             // отчётом само по себе ничего не говорит о доступе к содержимому отчёта.
             new("/api/work/assignments", Closed, Ok, Closed, site, NonReportReason: "Назначения на стройку."),
@@ -201,6 +216,7 @@ internal sealed partial class WorkIsolationScenario
                 CheckReport(body, reportB, lineB, HoursB, VolumeB, marker);
                 Assert.Equal(marker, body.GetProperty("note").GetString());
                 break;
+            case OwnAssignmentContext:
             case "/api/work/review/reports/{id:guid}":
                 var report = body.GetProperty("report");
                 CheckReport(report, reportB, lineB, HoursB, VolumeB, marker);
@@ -339,7 +355,20 @@ internal sealed partial class WorkIsolationScenario
                 Assert.True(ids.SetEquals(positive ? [world.SiteB] : []));
                 break;
             case "/api/work/daily-assignments/sites/{site:guid}/catalog/work-types":
+            case ExtraSites + "/{site:guid}/catalog/work-types":
                 Assert.Contains(Items(body), item => item.GetProperty("id").GetGuid() == world.WorkType);
+                break;
+            case ExtraSites:
+                var extraSites = Items(body).Select(item => item.GetProperty("id").GetGuid()).ToHashSet();
+                Assert.True(extraSites.SetEquals(positive ? [world.SiteA, world.SiteB] : []));
+                break;
+            case ExtraSites + "/{site:guid}":
+                Assert.Equal(world.SiteB, body.GetProperty("constructionId").GetGuid());
+                Assert.Empty(body.GetProperty("employees").EnumerateArray());
+                break;
+            case ExtraSites + "/{site:guid}/candidates":
+                var owner = Assert.Single(Items(body), item => item.GetProperty("employeeId").GetGuid() == employeeB);
+                Assert.True(owner.GetProperty("assigned").GetBoolean());
                 break;
             case "/api/work/photos/limits":
                 Assert.True(body.GetProperty("count").GetInt32() > 0);
@@ -387,6 +416,9 @@ internal sealed partial class WorkIsolationScenario
                       || template.StartsWith("/api/work/entry/sites/", StringComparison.Ordinal) => world.SiteB.ToString(),
                 "id" => reportB.ToString(),
                 "employeeId" => employeeB.ToString(),
+                "assignment" => assignmentB.ToString(),
+                "reportId" => reportB.ToString(),
+                "lineId" => lineB.ToString(),
                 "photoId" => (template.StartsWith(UnlistedPath + "/", StringComparison.Ordinal) ? unlistedPhoto : photoB).ToString(),
                 "siteId" or "site" => world.SiteB.ToString(),
                 "kind" => "work-types",

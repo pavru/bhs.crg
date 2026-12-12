@@ -14,15 +14,17 @@ import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
 import { apiError, isConflict } from '@/shared/utils/apiError';
 import { newUuid } from '@/shared/utils/localId';
-import { contentsOf, emptyLine, readReportNumber, reportInput, sameContent } from '../entry/reportContents';
+import { contentsOf, emptyLine, readReportNumber, reportInput } from '../entry/reportContents';
 import { AssignmentMaterialField } from './AssignmentMaterialField';
 import { rebaseAssignmentCreation, type FactFields } from './assignmentFactReplay';
+
+const newReportKeys = () => ({ id: newUuid(), lineId: newUuid() });
 
 export function AssignmentFact({ site, row, unavailable, close }: {
   site: DailyAssignment; row: AssignmentRow; unavailable: boolean; close: () => void;
 }) {
   const [shift, setShift] = useState<ReportShift>('day');
-  const [keys] = useState(() => ({ day: { id: newUuid(), lineId: newUuid() }, night: { id: newUuid(), lineId: newUuid() } }));
+  const [keys, setKeys] = useState(() => ({ day: newReportKeys(), night: newReportKeys() }));
   const { id, lineId } = keys[shift];
   const retry = useRef<{ key: string; change: string } | null>(null);
   const creations = useRef<Partial<Record<ReportShift, { input: ReportInput; change: string }>>>({});
@@ -80,7 +82,11 @@ export function AssignmentFact({ site, row, unavailable, close }: {
       if (submit && report) await submitWorkReport('own', report, newUuid());
       else {
         const previous = base.lines.find(line => line.id === existing?.id);
-        const fact = { ...(previous ?? { ...emptyLine(), id: lineId, workTypeId: row.workTypeId,
+        const nextLineId = !previous && base.lines.some(line => line.id === lineId) ? newUuid() : lineId;
+        if (nextLineId !== lineId) {
+          setKeys(current => ({ ...current, [shift]: { ...current[shift], lineId: nextLineId } }));
+        }
+        const fact = { ...(previous ?? { ...emptyLine(), id: nextLineId, workTypeId: row.workTypeId,
           sectionId: row.sectionId ?? null, unitId: row.unitId }), volume, location, variantId: variantId ?? null,
           materials: draft.materialId && !previous?.materials.some(item => item.nomenclatureId === draft.materialId)
             ? [...previous?.materials ?? [], { nomenclatureId: draft.materialId, note: null }] : previous?.materials ?? [] };
@@ -98,6 +104,8 @@ export function AssignmentFact({ site, row, unavailable, close }: {
         const written = await saveAssignmentReport(reportId, version, creation?.input ?? input, attempt.change);
         delete creations.current[shift];
         if (written.constructionId !== input.constructionId || written.date !== input.date || written.shift !== input.shift) {
+          const fresh = newReportKeys();
+          setKeys(current => ({ ...current, [shift]: fresh }));
           setConflict(true);
           setFailed('Стройка, дата или смена отчёта изменились. Перечитайте отчёт.');
           await refresh();
@@ -106,9 +114,9 @@ export function AssignmentFact({ site, row, unavailable, close }: {
         const contextKey = assignmentReportContextKey(site.constructionId, site.date, shift);
         await qc.cancelQueries({ queryKey: contextKey });
         qc.setQueryData<typeof query.data>(contextKey, context => context && { ...context, report: written });
-        if (creation && !sameContent(creation.input, input)) {
-          const { fields, conflicts } = rebaseAssignmentCreation(creation.input, input, written, lineId);
-          if (Object.keys(fields).length) {
+        if (creation) {
+          const { fields, conflicts } = rebaseAssignmentCreation(creation.input, input, written, fact.id);
+          if (conflicts.length || Object.keys(fields).length) {
             setEditing({ report: written, fields });
             await refresh();
             if (conflicts.length) {

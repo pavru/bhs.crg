@@ -379,6 +379,92 @@ it.each([false, true])('при повторе создания отделяет 
   }), { headers: { 'If-Match': 'v2' } });
 });
 
+function mockLostAssignmentCreation(change: (report: WorkReport) => WorkReport, restricted = true) {
+  let stored: WorkReport | null = null;
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (!path.endsWith('/site-report-context')) return { data: { items: [ownExtraSite] } };
+    const report = stored?.shift === config?.params?.shift ? stored : null;
+    return { data: { ...ownContext, restricted, report } };
+  });
+  const put = vi.mocked(apiClient.put);
+  put.mockImplementationOnce(async (path, body) => {
+    const input = body as ReportInput;
+    stored = change({ ...savedFact, ...input, id: path.slice(path.lastIndexOf('/') + 1), hasExtraAssignmentScope: restricted,
+      lines: input.lines.map(line => ({ ...line, photos: [] })) });
+    throw new Error('Ответ потерян');
+  }).mockImplementationOnce(async () => ({ data: { ...stored, replayed: true } }))
+    .mockImplementationOnce(async (path, body) => {
+      const input = body as ReportInput;
+      stored = { ...savedFact, ...input, id: path.slice(path.lastIndexOf('/') + 1), version: 'v3',
+        lines: input.lines.map(line => ({ ...line, photos: [] })) };
+      return { data: stored };
+    });
+  return put;
+}
+
+it.each([
+  { entered: 66, replaced: 66 },
+  { entered: 66, replaced: 70 },
+  { entered: 65, replaced: 65 },
+])('после замены задания отличает сохранённую связь и создаёт новую строку ($entered, $replaced)', async ({ entered, replaced }) => {
+  const put = mockLostAssignmentCreation(report => ({ ...report, version: 'v2',
+    lines: [{ ...report.lines[0], dailyAssignmentId: 'other-assignment', workTypeId: 'other-type', volume: replaced }] }));
+  mount('own');
+  const { fact, hours, save } = await enterAssignmentFact();
+  fireEvent.click(save);
+  await screen.findByText(/Введённые данные сохранены/);
+  fireEvent.change(fact, { target: { value: String(entered) } });
+  fireEvent.click(save);
+
+  await screen.findByText(/связь строки с заданием/);
+  expect(screen.queryByText('Отчёт сохранён.')).toBeNull();
+  expect(fact.value).toBe(String(entered));
+  expect(put.mock.calls[1]).toEqual(put.mock.calls[0]);
+  expect(save.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Перечитать отчёт' }));
+  await waitFor(() => expect(save.disabled).toBe(false));
+  expect(fact.value).toBe(String(entered));
+  expect(hours.value).toBe('8');
+  fireEvent.click(save);
+
+  await screen.findByText('Отчёт сохранён.');
+  const [original, , final] = put.mock.calls;
+  const oldLineId = (original[1] as ReportInput).lines[0].id;
+  expect(final[0]).toBe(original[0]);
+  expect(final[2]).toEqual({ headers: { 'If-Match': 'v2' } });
+  const [preserved, added] = (final[1] as ReportInput).lines;
+  expect(preserved).toMatchObject({ id: oldLineId, workTypeId: 'other-type', volume: replaced });
+  expect(preserved.dailyAssignmentId).toBeUndefined();
+  expect(added).toMatchObject({ dailyAssignmentId: 'row', volume: entered });
+  expect(added.id).not.toBe(oldLineId);
+});
+
+it('после переноса отчёта сохраняет ввод в исходную смену с новыми идентификаторами', async () => {
+  const put = mockLostAssignmentCreation(report => ({ ...report, version: 'v2', shift: 'night' }), false);
+  mount('own');
+  const { fact, hours, save } = await enterAssignmentFact();
+  fireEvent.click(save);
+  await screen.findByText(/Введённые данные сохранены/);
+  fireEvent.change(fact, { target: { value: '66' } });
+  fireEvent.click(save);
+
+  await screen.findByText(/смена отчёта изменились/);
+  expect(put.mock.calls[1]).toEqual(put.mock.calls[0]);
+  expect(save.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Перечитать отчёт' }));
+  await waitFor(() => expect(save.disabled).toBe(false));
+  expect(fact.value).toBe('66');
+  expect(hours.value).toBe('8');
+  fireEvent.click(save);
+
+  await screen.findByText('Отчёт сохранён.');
+  const [original, , final] = put.mock.calls;
+  expect(final[0]).not.toBe(original[0]);
+  expect(final[2]).toEqual({ headers: { 'If-Match': '0' } });
+  expect(final[1]).toMatchObject({ shift: 'day', hours: 8, lines: [{ dailyAssignmentId: 'row', volume: 66 }] });
+  expect((final[1] as ReportInput).lines[0].id).not.toBe((original[1] as ReportInput).lines[0].id);
+});
+
 it.each([false, true])('после отмены удерживает открытый несохранённый факт (остались другие работы: %s)', async otherWork => {
   let cancelled = false;
   const remaining = { ...site, employees: [{ ...site.employees[0], items: [{ ...row, name: 'Обычная работа' }] }] };
