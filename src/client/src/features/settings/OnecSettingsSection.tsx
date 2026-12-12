@@ -7,6 +7,7 @@ import {
   checkOnecSettings, onecSettingsKey, saveOnecSettings, useOnecSettings,
   type OnecDraftOperation, type OnecKnownSource, type OnecSettings, type OnecSettingsRequest,
 } from '@/shared/api/onecSettings';
+import { formatDate } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
 import { Checkbox } from '@/shared/ui/Checkbox';
@@ -44,7 +45,7 @@ const operationLabels = {
 };
 
 function sourceLabel(source: OnecKnownSource) {
-  const date = source.publishedAt ? new Date(source.publishedAt).toLocaleDateString('ru-RU') : null;
+  const date = source.publishedAt ? formatDate(source.publishedAt) : null;
   return date ? `УНФ · снимок от ${date} · ${source.id}` : `УНФ · ${source.id}`;
 }
 
@@ -108,6 +109,8 @@ function OnecSettingsForm({ settings, onSaved, onReload, onDraft }: {
   const requiresPassword = operation !== 'save' || !settings.passwordAvailable || changedAddress
     || username !== settings.username;
   const blocked = pending !== null || stale;
+  const showExchangeToggle = (operation === null || operation === 'save')
+    && (settings.enabled || !!settings.baseUrl && settings.passwordAvailable);
   const consequence = operation === 'replace'
     ? 'Прежние снимок, история и сопоставления сохранятся у текущей базы. Для новой базы потребуется включить обмен.'
     : operation === 'return' ? 'Выбранная база откроется со своим снимком, историей и сопоставлениями. Для неё потребуется включить обмен.'
@@ -177,11 +180,11 @@ function OnecSettingsForm({ settings, onSaved, onReload, onDraft }: {
         <p className="text-title-small">1С УНФ</p>
         {current && <p className="text-body-small text-on-surface-variant break-all">
           {current.id} · {current.publishedAt
-            ? `Снимок от ${new Date(current.publishedAt).toLocaleDateString('ru-RU')}`
+            ? `Снимок от ${formatDate(current.publishedAt)}`
             : 'Снимок ещё не получен'}
         </p>}
       </div>
-      {(settings.enabled || settings.baseUrl && settings.passwordAvailable) &&
+      {showExchangeToggle &&
         <Button variant="outlined" disabled={blocked}
           onClick={() => void submit('save', settings.enabled ? 'disable' : 'enable')}>
           {settings.enabled ? 'Выключить обмен' : 'Включить обмен'}

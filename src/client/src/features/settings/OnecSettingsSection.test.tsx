@@ -95,14 +95,19 @@ describe('параметры подключения к 1С', () => {
     await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Логин 1С').value).toBe('fresh-login'));
   });
 
-  it('показывает отдельные подтверждения для замены и возврата', async () => {
-    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: current });
+  it('показывает подтверждения и скрывает переключатель обмена при замене и возврате', async () => {
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { ...current, enabled: false } });
     renderSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Заменить базу' }));
+    const exchange = { name: 'Включить обмен' };
+    expect(await screen.findByRole('button', exchange)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Заменить базу' }));
     expect(screen.getByRole('checkbox', { name: 'Подключаю другую инфобазу' })).toBeTruthy();
+    expect(screen.queryByRole('button', exchange)).toBeNull();
     expect(passwordField().value).toBe('');
     fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+    expect(screen.getByRole('button', exchange)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться к прежней базе' }));
+    expect(screen.queryByRole('button', exchange)).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'Реквизиты относятся к выбранной прежней базе' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Прежняя база' })).toBeTruthy();
   });
@@ -112,7 +117,9 @@ describe('параметры подключения к 1С', () => {
       ...current, baseUrl: null, username: null, legacyAvailable: true, managed: false,
     } });
     renderSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Перенести настройки' }));
+    expect(await screen.findByRole('button', { name: 'Выключить обмен' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Перенести настройки' }));
+    expect(screen.queryByRole('button', { name: 'Выключить обмен' })).toBeNull();
     const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Перенести' });
     expect(button.disabled).toBe(true);
     expect(screen.queryByLabelText('Пароль')).toBeNull();
