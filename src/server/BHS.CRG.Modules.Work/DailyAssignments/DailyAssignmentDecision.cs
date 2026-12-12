@@ -19,13 +19,15 @@ internal sealed class DailyAssignmentDecision
     public string Name { get; private init; } = null!;
     public decimal? PlannedVolume { get; private set; }
     public bool Excluded { get; private set; }
+    public bool IsExtra { get; private init; }
+    public DateTimeOffset? CancelledAt { get; private set; }
 
     internal static DailyAssignmentDecision Manual(
         Guid employeeId, Guid site, DateOnly date, Guid workTypeId, Guid? sectionId, Guid unitId, string name,
-        Guid? id = null) =>
+        Guid? id = null, bool extra = false) =>
         new()
         {
-            Id = id ?? Guid.NewGuid(), EmployeeId = employeeId, ConstructionId = site, Date = date,
+            Id = id ?? Guid.NewGuid(), EmployeeId = employeeId, ConstructionId = site, Date = date, IsExtra = extra,
             WorkTypeId = workTypeId, SectionId = sectionId, UnitId = unitId, Name = name,
         };
 
@@ -45,6 +47,12 @@ internal sealed class DailyAssignmentDecision
             ScheduleWorkId = workId, WorkTypeId = proof.WorkTypeId, SectionId = proof.SectionId, UnitId = proof.UnitId,
             Name = proof.Name,
         };
+
+    internal void UpdateExtra(decimal? volume, bool cancelled, DateTimeOffset now)
+    {
+        Update(volume, cancelled);
+        CancelledAt = cancelled ? CancelledAt ?? now : null;
+    }
 
     internal void Update(decimal? volume, bool excluded)
     {

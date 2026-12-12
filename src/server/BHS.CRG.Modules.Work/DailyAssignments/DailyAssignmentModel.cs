@@ -29,6 +29,8 @@ internal static class DailyAssignmentModel
         decision.Property(d => d.Name).HasColumnName("name");
         decision.Property(d => d.PlannedVolume).HasColumnName("planned_volume").HasPrecision(18, ReportRules.VolumeScale);
         decision.Property(d => d.Excluded).HasColumnName("excluded");
+        decision.Property(d => d.IsExtra).HasColumnName("is_extra");
+        decision.Property(d => d.CancelledAt).HasColumnName("cancelled_at");
         decision.Property<uint>(WorkDbContext.RowVersion).IsRowVersion();
         decision.HasIndex(d => new { d.ConstructionId, d.Date, d.EmployeeId, d.ScheduleWorkId })
             .IsUnique().HasFilter("schedule_work_id IS NOT NULL").HasDatabaseName("ux_daily_assignment_scheduled");

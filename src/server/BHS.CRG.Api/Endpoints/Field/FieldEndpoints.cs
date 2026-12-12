@@ -31,6 +31,7 @@ internal static class FieldEndpoints
                 minimumSenderVersionCode = exchange.GetMinimumSenderVersionCode(response.HttpContext.RequestServices),
                 androidReleaseVersionCode,
                 dailyAssignmentEntry = true,
+                extraSiteAssignments = true,
                 instanceId = instance.InstanceId,
                 officeNetworkOnly = configuration.GetValue<bool>("Field:OfficeNetworkOnly"),
             });

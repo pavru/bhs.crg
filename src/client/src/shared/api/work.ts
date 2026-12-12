@@ -20,6 +20,7 @@ export const WORK_MARK_CODES = [
   'same-person',
   'manager-edit',
   'site-not-assigned',
+  'assignment-cancelled',
   'photos-pending',
   'crew-mismatch',
   'accepted-changed',

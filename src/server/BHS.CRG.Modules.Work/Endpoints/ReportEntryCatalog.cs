@@ -24,6 +24,7 @@ internal static class ReportEntryCatalog
         IModuleReaders readers,
         IModuleUser user, IModuleEmployees employees, ManagerSites managers, ReportEntrySites entry,
         ReportReads reports, IModuleConstructions constructions, IModuleWorkTypes types, IModuleUnits units,
+        DailyAssignments.DailyAssignmentReportLinks assignments,
         IModuleCatalog catalog, IModuleAcceptanceFields fields, CancellationToken ct) => ReportRefusals.RunAsync(async () =>
     {
         var reader = await readers.ForRequestAsync(ct);
@@ -39,6 +40,9 @@ internal static class ReportEntryCatalog
             report = await reports.FindAsync(viewer, id, ct);
             if (report?.ConstructionId != siteId || !ReportReads.ContentVisible(report, viewer, reader.UserId))
                 throw new NotFoundException(ReportDesk.NotFoundText);
+            if (report.HasExtraAssignmentScope && !managerSite
+                && !(await assignments.ContextAsync(report.EmployeeId, siteId, report.Date, ct)).Assigned)
+                throw new NotFoundException("По разовому заданию доступны сведения выданной работы.");
         }
         else if (!managerSite && (employee is null
             || !(await entry.ForEmployeeAsync(employee, ModuleReach.All, date, ct)).Any(s => s.Id == siteId)))

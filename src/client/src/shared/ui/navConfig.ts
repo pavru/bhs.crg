@@ -197,7 +197,7 @@ export const workNav: NavItem[] = [
   { to: '/work-summary',    label: 'Сводка', icon: TableChart, module: 'work',
     permission: [...WORK_REVIEW_REPORT_PERMISSIONS], rail: 'work' },
   { to: '/work-daily-assignments', label: 'Дневные задания', icon: Assignment, module: 'work',
-    permission: 'work.assignment.edit', rail: 'work' },
+    permission: ['work.assignment.edit', 'work.dailyassignment.all'], rail: 'work' },
 ];
 
 /**

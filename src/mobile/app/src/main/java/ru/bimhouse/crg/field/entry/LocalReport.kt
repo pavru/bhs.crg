@@ -60,6 +60,7 @@ data class WorkLine(
     val assignmentScheduleWorkId: String? = null,
     val assignmentProof: String? = null,
     val assignmentName: String? = null,
+    @ColumnInfo(defaultValue = "0") val extraAssignment: Boolean = false,
 ) {
     internal fun assignmentIdentity(): String? = assignmentScheduleWorkId?.let { "schedule:$it" }
         ?: dailyAssignmentId?.let { "manual:$it" }
@@ -68,7 +69,8 @@ data class WorkLine(
         workTypeId == other.workTypeId && unitId == other.unitId && sectionId == other.sectionId
 
     internal fun withoutAssignment(): WorkLine = if (assignmentIdentity() == null) this else
-        copy(dailyAssignmentId = null, assignmentScheduleWorkId = null, assignmentProof = null, assignmentName = null)
+        copy(dailyAssignmentId = null, assignmentScheduleWorkId = null, assignmentProof = null,
+            assignmentName = null, extraAssignment = false)
 }
 
 @Serializable
@@ -93,6 +95,8 @@ data class ReportRecord(
     val revision: Long,
     val returnNote: String? = null,
     val returnedAt: String? = null,
+    @ColumnInfo(defaultValue = "0") val hasExtraAssignmentScope: Boolean = false,
+    val assignmentSiteName: String? = null,
 )
 
 @Entity(

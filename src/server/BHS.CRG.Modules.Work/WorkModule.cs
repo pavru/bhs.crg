@@ -59,6 +59,8 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
     /// </summary>
     public const string Assign = "work.assignment.edit";
 
+    public const string DailyAssignmentAll = "work.dailyassignment.all";
+
     /// <summary>Назначать и принимать на любых стройках — «или администратор» из WORK-21 (ТЗ WORK-46).</summary>
     public const string SitesAll = "work.sites.all";
 
@@ -133,6 +135,11 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
             "зависит, по каким стройкам сотрудник подаёт отчёты и кто их принимает",
             [ReportReview, "core.employees.read"],
             ReadAllMark.Out("назначает и снимает сотрудников")),
+
+        new(DailyAssignmentAll,
+            "выдавать и вести дополнительные задания на любых стройках",
+            "дополнительные задания и данные для их выдачи на всех стройках. Назначения, источник графика и приёмка требуют своих прав.",
+            [], ReadAllMark.Out("выдаёт и меняет дополнительные задания")),
 
         new(SitesAll,
             "назначать и принимать отчёты на любых стройках, не будучи назначенным на них менеджером",
@@ -264,6 +271,7 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         services.AddScoped<DailyAssignments.FieldDailyAssignments>();
         services.AddScoped<DailyAssignments.DailyAssignmentProofs>();
         services.AddScoped<DailyAssignments.DailyAssignmentWriter>();
+        services.AddScoped<DailyAssignments.ExtraAssignmentGate>();
         services.AddScoped<DailyAssignments.DailyAssignmentReportLinks>();
         services.AddScoped<DailyAssignments.DailyAssignmentCredits>();
         services.AddScoped<WorkPlanItemLink>();

@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { useOwnDailyAssignments } from '@/shared/api/dailyAssignments';
+import { useOwnDailyAssignments, type AssignmentRow, type DailyAssignment } from '@/shared/api/dailyAssignments';
 import { formatDatePrecise } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
@@ -11,12 +12,21 @@ import { Apartment, Assignment } from '@/shared/ui/icons';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { apiError } from '@/shared/utils/apiError';
 import { AssignmentRows } from './AssignmentRows';
+import { AssignmentFact } from './AssignmentFact';
+
+const siteKey = (site: DailyAssignment) => `${site.constructionId}/${site.date}`;
 
 export function MyAssignmentsPage() {
   const [params, setParams] = useSearchParams();
   const date = params.get('date') ?? '';
   const query = useOwnDailyAssignments(date);
+  const [focused, setFocused] = useState<{ site: DailyAssignment; row: AssignmentRow }>();
+  const sites = query.data?.items ?? [];
+  const focusedSite = focused && siteKey(focused.site);
+  const visibleSites = focused && !sites.some(site => siteKey(site) === focusedSite)
+    ? [...sites, { ...focused.site, employees: [] }] : sites;
   function showDay(value: string) {
+    setFocused(undefined);
     setParams(previous => {
       const next = new URLSearchParams(previous);
       if (value) next.set('date', value);
@@ -39,12 +49,27 @@ export function MyAssignmentsPage() {
         {apiError(query.error, 'Не удалось загрузить задания.')}
       </Banner> : query.isPending ? <p role="status" className="text-body-medium">Загружаем задания…</p>
         : restriction ? <Banner tone="info">{restriction}</Banner>
-          : query.data.items.length ? query.data.items.map(site => <Card key={site.constructionId} icon={Apartment}
-            title={<span className="flex flex-wrap items-baseline gap-x-3">
-              <span>{site.name}</span><span className="text-label-medium text-on-surface-variant">{formatDatePrecise(site.date)}</span>
-            </span>} flush>
-            <AssignmentRows rows={site.employees.flatMap(employee => employee.items)} />
-          </Card>) : <EmptyState icon={<Icon icon={Assignment} size={24} />} title="На эту дату заданий нет" />}
+          : !visibleSites.length && <EmptyState icon={<Icon icon={Assignment} size={24} />} title="На эту дату заданий нет" />}
+      {visibleSites.map(site => {
+        const rows = site.employees.flatMap(employee => employee.items);
+        const ordinary = rows.filter(row => !row.isExtra);
+        const extra = rows.filter(row => row.isExtra && row.id);
+        const open = siteKey(site) === focusedSite ? focused?.row : undefined;
+        // Пока карточка открыта, её черновик переживает обновление выдачи и отмену задания.
+        const unavailable = open && !extra.some(row => row.id === open.id);
+        const displayed = unavailable ? [...extra, open] : extra;
+        return <Card key={siteKey(site)} icon={Apartment} title={<span className="flex flex-wrap items-baseline gap-x-3">
+          <span>{site.name}</span><span className="text-label-medium text-on-surface-variant">{formatDatePrecise(site.date)}</span>
+        </span>} flush>
+          {!!ordinary.length && <AssignmentRows rows={ordinary} />}
+          {displayed.map(row => open?.id === row.id
+            ? <AssignmentFact key={row.id} site={site} row={row} unavailable={!!unavailable} close={() => setFocused(undefined)} />
+            : <Card key={row.id} title={row.name} actions={<Button variant="tonal" onClick={() => setFocused({ site, row })}>В отчёт</Button>}>
+              <p>{row.sectionId ? row.sectionName ?? 'Раздел недоступен' : 'По стройке в целом'}</p>
+              {row.plannedVolume != null && <p>На день · {row.plannedVolume} {row.unitName}</p>}
+            </Card>)}
+        </Card>;
+      })}
     </div>
   </div>;
 }

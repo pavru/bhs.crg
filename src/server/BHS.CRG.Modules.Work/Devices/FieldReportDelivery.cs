@@ -34,6 +34,12 @@ internal sealed class FieldReportDelivery(DeviceSessions sessions, FieldDeviceAc
             throw new FieldReportRefusal(403, "device-revoked");
     }
 
+    internal void EnsureStillActive()
+    {
+        if (Access.RevokedOn is not null)
+            throw new FieldReportRefusal(403, "device-revoked");
+    }
+
     internal void EnsureOwnReportEdit(Report report, bool confirmed)
     {
         if (report.EnteredByUserId is not null && !confirmed)

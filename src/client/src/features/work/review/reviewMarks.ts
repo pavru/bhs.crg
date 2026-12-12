@@ -9,6 +9,7 @@ const catalog: Record<WorkMarkCode, { label: string; icon: IconDef; tone: Status
   'same-person': { label: 'ввёл и принял один человек', icon: Person, tone: 'warning' },
   'manager-edit': { label: 'правка менеджером', icon: Edit, tone: 'warning' },
   'site-not-assigned': { label: 'стройка не назначена на дату', icon: Apartment, tone: 'warning' },
+  'assignment-cancelled': { label: 'задание отменено', icon: Warning, tone: 'warning' },
   'photos-pending': { label: 'фото не загружены', icon: ImageIcon, tone: 'neutral' },
   'crew-mismatch': { label: 'расхождение в бригаде', icon: Group, tone: 'warning' },
   'accepted-changed': { label: 'изменение принятого', icon: HistoryIcon, tone: 'warning' },

@@ -22,6 +22,8 @@ internal static class DailyAssignmentEndpoints
 
         var office = group.MapGroup("/sites").RequireAuthorization(AppPolicies.Permission(WorkModule.Assign));
         office.MapGet("", SitesAsync);
+        ExtraAssignmentEndpoints.Map(group);
+        AssignmentSiteReportEndpoints.Map(group);
         var changes = office.MapGroup("/{site:guid}");
         changes.MapGet("", SiteAsync);
         changes.MapGet("/catalog/work-types", CatalogAsync);
@@ -47,11 +49,14 @@ internal static class DailyAssignmentEndpoints
     private static async Task<IResult> CatalogAsync(Guid site, string? q, AssignmentGate gate,
         IModuleConstructions constructions, IModuleWorkTypes types, CancellationToken ct)
     {
-        const int limit = 100;
         await gate.EnsureAsync(site, ct);
-        if (!(await constructions.ListAsync(ct)).Any(s => s.Id == site))
-            throw new NotFoundException("Стройка не найдена.");
+        _ = await AssignmentEndpoints.SiteAsync(constructions, site, ct);
+        return await WorkTypesAsync(q, types, ct);
+    }
 
+    internal static async Task<IResult> WorkTypesAsync(string? q, IModuleWorkTypes types, CancellationToken ct)
+    {
+        const int limit = 100;
         var found = await types.SearchAsync(q?.Trim(), limit + 1, ct);
         var items = found?.Items.Where(t => !t.Archived && t.UnitId is not null).Take(limit)
             .Select(t => new WorkTypeChoice(t.Id, t.DisplayName, t.UnitId!.Value, t.UnitName)).ToArray() ?? [];

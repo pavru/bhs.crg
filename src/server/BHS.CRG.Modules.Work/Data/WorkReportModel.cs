@@ -26,6 +26,7 @@ internal static class WorkReportModel
         report.Property(r => r.Id).HasColumnName("id").ValueGeneratedNever();
         report.Property(r => r.EmployeeId).HasColumnName("employee_id");
         report.Property(r => r.ConstructionId).HasColumnName("construction_id");
+        report.Property(r => r.HasExtraAssignmentScope).HasColumnName("has_extra_assignment_scope");
         report.Property(r => r.Date).HasColumnName("date");
         report.Property(r => r.Shift).HasColumnName("shift").HasMaxLength(8)
             .HasConversion(v => Report.ShiftCode(v), v => Report.ParseShift(v));
