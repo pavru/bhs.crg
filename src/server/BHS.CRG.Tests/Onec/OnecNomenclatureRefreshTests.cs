@@ -263,14 +263,15 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
         using var scope = fixture.Services.CreateScope();
         var db = Db(scope);
         var jobs = new JobService(db, _queue, _clock);
-        return await new OnecRefreshService(db, jobs, _queue, _resolver, _clock).EnqueueAsync(userId, TestToken);
+        return await new OnecRefreshService(db, jobs, _queue, _resolver, _clock,
+            scope.ServiceProvider.GetRequiredService<OnecPasswordProtector>()).EnqueueAsync(userId, TestToken);
     }
 
     private async Task RunAsync(Guid jobId, SyntheticSource source, CancellationToken ct = default)
     {
         using var scope = fixture.Services.CreateScope();
         var worker = new OnecRefreshWorker(Db(scope), _resolver, new OnecNomenclatureReader(source),
-            _clock, NullLogger<OnecRefreshWorker>.Instance);
+            _clock, NullLogger<OnecRefreshWorker>.Instance, scope.ServiceProvider.GetRequiredService<OnecPasswordProtector>());
         await worker.RunAsync(jobId, ct);
     }
 

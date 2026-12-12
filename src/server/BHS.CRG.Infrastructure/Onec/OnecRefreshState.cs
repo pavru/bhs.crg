@@ -22,9 +22,9 @@ public static class OnecRefreshState
     }
 
     internal static OnecSourceConnection ResolveConfirmed(
-        OnecSourceResolver resolver, OnecSetting setting, Guid sourceId, string profile)
+        OnecSourceResolver resolver, OnecPasswordProtector protector, OnecSetting setting)
     {
-        var connection = resolver.Resolve(sourceId, profile);
+        var connection = resolver.Resolve(setting, protector);
         if (setting.Fingerprint != connection.Fingerprint)
             throw new OnecODataException("route-not-confirmed");
         return connection;

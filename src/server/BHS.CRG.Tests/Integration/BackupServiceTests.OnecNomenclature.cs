@@ -88,6 +88,11 @@ public partial class BackupServiceTests
             setting.Enabled = true;
             setting.Fingerprint = "private-route-fingerprint";
             setting.Version = version;
+            setting.Managed = true;
+            setting.BaseUrl = "https://managed-backup-test.invalid/odata/standard.odata/";
+            setting.Username = "managed-backup-test-user";
+            setting.ProtectedPassword = scope.ServiceProvider.GetRequiredService<OnecPasswordProtector>()
+                .Protect("managed-backup-test-password");
             await db.SaveChangesAsync();
         }
 
@@ -99,12 +104,19 @@ public partial class BackupServiceTests
         Assert.DoesNotContain("backup-test-password", full.GetRawText());
         Assert.DoesNotContain("onec-backup-test.invalid", full.GetRawText());
         Assert.DoesNotContain("private-route-fingerprint", section.GetRawText());
+        Assert.DoesNotContain("managed-backup-test", full.GetRawText());
+        using (var read = fixture.Services.CreateScope())
+        {
+            var stored = read.ServiceProvider.GetRequiredService<AppDbContext>();
+            var ciphertext = await stored.OnecSettings.Select(s => s.ProtectedPassword).SingleAsync();
+            Assert.NotNull(ciphertext);
+            Assert.DoesNotContain(ciphertext!, full.GetRawText());
+        }
         Assert.DoesNotContain(previous.ToString(), section.GetRawText());
         Assert.DoesNotContain("JobId", section.GetRawText());
         Assert.Equal(2, section.GetProperty(nameof(BackupOnecNomenclature.Attempts)).GetArrayLength());
         await lease.CloseAsync();
 
-        await fixture.ResetDatabaseAsync();
         var report = await ImportManifestZipAsync(full.Deserialize<BackupManifest>()!);
         Assert.True(report.Success, string.Join("\n", report.Warnings));
 
@@ -116,6 +128,10 @@ public partial class BackupServiceTests
         Assert.False(restoredSetting.Enabled);
         Assert.NotEqual(version, restoredSetting.Version);
         Assert.Null(restoredSetting.Fingerprint);
+        Assert.True(restoredSetting.Managed);
+        Assert.Null(restoredSetting.BaseUrl);
+        Assert.Null(restoredSetting.Username);
+        Assert.Null(restoredSetting.ProtectedPassword);
         Assert.Equal(current, (await target.OnecSources.FindAsync(source))!.CurrentGenerationId);
         Assert.Equal(empty, (await target.OnecSources.FindAsync(emptySource))!.CurrentGenerationId);
         Assert.Equal(2, await target.OnecGenerations.CountAsync());

@@ -11,6 +11,11 @@ public sealed class OnecSetting
     public string? Fingerprint { get; set; }
     public Guid Version { get; set; }
     public bool Enabled { get; set; }
+    public bool Managed { get; set; }
+    public string? BaseUrl { get; set; }
+    public string? Username { get; set; }
+    public string? ProtectedPassword { get; set; }
+    public bool AllowLocalHttp { get; set; }
 }
 
 public sealed class OnecSource

@@ -9,7 +9,8 @@ namespace BHS.CRG.Infrastructure.Onec;
 
 /// <summary>Ставит одну долговечную попытку на экземпляр и возвращает её публичный идентификатор.</summary>
 public sealed class OnecRefreshService(
-    AppDbContext db, JobService jobs, JobQueue queue, OnecSourceResolver resolver, TimeProvider time)
+    AppDbContext db, JobService jobs, JobQueue queue, OnecSourceResolver resolver, TimeProvider time,
+    OnecPasswordProtector protector)
 {
     private static readonly Guid TargetId = new("187ce0d4-8e10-4dd7-84a8-30c3d6966ab4");
 
@@ -22,7 +23,7 @@ public sealed class OnecRefreshService(
 
         try
         {
-            OnecRefreshState.ResolveConfirmed(resolver, setting, sourceId, profile);
+            OnecRefreshState.ResolveConfirmed(resolver, protector, setting);
         }
         catch (OnecODataException ex)
         {
