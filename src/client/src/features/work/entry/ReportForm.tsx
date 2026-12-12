@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useParams } from 'react-router';
 import { removeWorkPhoto } from '@/shared/api/workPhotos';
+import { useAssignmentReportContext } from '@/shared/api/dailyAssignments';
 import {
   createWorkReport, entrySitesQuery, invalidateWorkProgress, ownReportsKey, reportQuery, submitWorkReport, updateWorkReport,
   type EntrySite, type ReportHeader, type ReportInput, type ReportMode, type RequiredReportField, type WorkReport,
@@ -127,7 +128,10 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
   const dirty = !!incomplete || baseline.shift !== header.shift || !unchangedKey || !sameContent(contents, savedContents);
   const canRepair = mode === 'own' && saved?.status === 'accepted' && !saved.periodClosed;
   const locked = reportLocked(saved) && !(canRepair && repair);
-  const headerLocked = reportKeyLocked(saved);
+  const fromExtra = saved?.hasExtraAssignmentScope === true && mode === 'own';
+  const assignmentContext = useAssignmentReportContext(header.constructionId, header.date, header.shift, fromExtra);
+  const restricted = fromExtra && assignmentContext.data?.restricted !== false;
+  const headerLocked = reportKeyLocked(saved) || restricted;
   const formProblem = incomplete ?? (!header.date ? 'Укажите дату смены.'
     : !header.constructionId ? 'Выберите стройку.'
     : !knownSite ? 'На эту дату выберите назначенную стройку.' : contentsProblem(contents));
@@ -214,7 +218,7 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
   }
 
   async function submit() {
-    if (!saved || dirty || headerLocked || busy || failure?.stale) return;
+    if (!saved || dirty || reportKeyLocked(saved) || busy || failure?.stale) return;
     setBusy('submit');
     try {
       const row = await submitWorkReport(mode, saved, changeId(`submit/${saved.version}`));
@@ -335,9 +339,11 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
       <TextField containerClassName="max-w-xs" label="Часы за смену" inputMode="decimal" value={contents.hours}
         readOnly={locked} disabled={!!busy} onChange={event => setContents(old => ({ ...old, hours: event.target.value }))} />
     </Card>
+    {restricted && <Banner tone="info" actions={[{ label: 'Мои задания', onClick: () => go('/my-assignments?date=' + header.date) }]}>Для новых работ откройте выданное задание.</Banner>}
     <ReportLines key={repair ? 'repair' : 'ordinary'} inlineCards={repair} lines={contents.lines} scope={{ siteId: header.constructionId, date: header.date, mode,
       reportId: saved?.constructionId === header.constructionId ? saved?.id : undefined, reportVersion: saved?.version }}
-      siteReady={knownSite && !!header.date && !incomplete} disabled={locked || !!busy}
+      siteReady={knownSite && !!header.date && !incomplete && !restricted} disabled={locked || !!busy}
+      restrictedCatalog={restricted ? assignmentContext.data ?? { items: [], kinds: [] } : undefined}
       savedLines={saved?.lines} photos={{ uploads, locked, closed: !!saved?.periodClosed,
         busy: !!busy || !!failure?.stale, remove: (lineId, photoId) => void removePhoto(lineId, photoId) }}
       refreshWorkTypes={saved?.status === 'returned'} errors={failure?.requiredMissing} focus={errorFocus}
@@ -351,7 +357,7 @@ function Editor({ mode, initial, employee, recommended, requestedDate, onPickAno
           disabled={!!busy || !!formProblem || failure?.stale || (!!saved && !dirty)} onClick={() => void save(true)}>
           {repair ? 'Сохранить исправление' : saved ? 'Сохранить' : 'Создать черновик'}
         </Button>
-        {saved && !headerLocked && <Button variant="filled" loading={busy === 'submit'}
+        {saved && !reportKeyLocked(saved) && <Button variant="filled" loading={busy === 'submit'}
           disabled={!!busy || dirty || failure?.stale} onClick={() => void submit()}>Подать отчёт</Button>}
       </div>
     </>}

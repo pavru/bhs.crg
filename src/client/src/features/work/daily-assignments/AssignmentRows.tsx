@@ -24,7 +24,7 @@ function WorkStatus({ state }: { state: WorkState }) {
 }
 
 function RowStatus({ row }: { row: AssignmentRow }) {
-  const [label, tone] = rowStatus[row.state];
+  const [label, tone] = row.isExtra && row.excluded ? ['Отменено', 'quiet'] as const : rowStatus[row.state];
   return <div className="grid gap-1">
     <div><StatusText tone={tone}>{label}</StatusText></div>
     {row.scheduleWorkState && <div><WorkStatus state={row.scheduleWorkState} /></div>}
@@ -98,7 +98,8 @@ export function AssignmentRows({ rows, onEdit, onToggle, busy }: {
       </div>}
       action={onEdit && onToggle && <RowActionsMenu ariaLabel={`Действия: ${row.name}`} actions={[
         { key: 'edit', label: 'Уточнить объём', icon: Edit, disabled: busy, onSelect: () => onEdit(row) },
-        { key: 'toggle', label: row.excluded ? 'Вернуть в задание' : 'Убрать на этот день',
+        { key: 'toggle', label: row.isExtra ? (row.excluded ? 'Восстановить задание' : 'Отменить задание')
+            : row.excluded ? 'Вернуть в задание' : 'Убрать на этот день',
           icon: row.excluded ? Undo : Remove, disabled: busy, onSelect: () => onToggle(row) },
       ]} />} />)}
   </div>;

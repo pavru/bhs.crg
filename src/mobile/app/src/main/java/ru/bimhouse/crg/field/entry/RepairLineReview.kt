@@ -26,7 +26,7 @@ internal enum class RepairLineField(val label: String) {
         SECTION -> office.copy(sectionId = phone.sectionId)
         ASSIGNED_WORK -> WORK.apply(office, phone).copy(sectionId = phone.sectionId,
             dailyAssignmentId = phone.dailyAssignmentId, assignmentScheduleWorkId = phone.assignmentScheduleWorkId,
-            assignmentProof = phone.assignmentProof, assignmentName = phone.assignmentName)
+            assignmentProof = phone.assignmentProof, assignmentName = phone.assignmentName, extraAssignment = phone.extraAssignment)
         PLACE -> office.copy(location = phone.location)
         COMMENT -> office.copy(comment = phone.comment)
         CREW -> office.copy(isCrew = phone.isCrew, crewRole = phone.crewRole, participants = phone.participants)

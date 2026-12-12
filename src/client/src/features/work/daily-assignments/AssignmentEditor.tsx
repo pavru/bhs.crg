@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Button } from '@/shared/ui/Button';
+import { Card } from '@/shared/ui/Card';
 import { formatDatePrecise } from '@/shared/format/format';
 import { useDailyAssignmentWorkTypes, type AssignmentEmployee, type AssignmentRow, type DailyAssignment,
   type WorkTypeChoice } from '@/shared/api/dailyAssignments';
@@ -18,9 +20,11 @@ export interface ManualAssignmentDraft {
   plannedVolume: number | null;
 }
 
-export function AssignmentEditor({ assignment, employee, row, latest, onClose, create, change, refresh }: {
+export function AssignmentEditor({ assignment, employee, row, latest, onClose, create, change, refresh, extra, chooseEmployee }: {
   assignment: DailyAssignment;
-  employee: AssignmentEmployee;
+  employee?: AssignmentEmployee;
+  extra?: boolean;
+  chooseEmployee?: ReactNode;
   row?: AssignmentRow;
   latest?: AssignmentRow;
   onClose: () => void;
@@ -36,14 +40,14 @@ export function AssignmentEditor({ assignment, employee, row, latest, onClose, c
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState('');
   const [conflict, setConflict] = useState(false);
-  const catalog = useDailyAssignmentWorkTypes(assignment.constructionId, useDebouncedValue(search.trim(), 250), !row);
+  const catalog = useDailyAssignmentWorkTypes(assignment.constructionId, useDebouncedValue(search.trim(), 250), !row, extra);
   const choices = catalog.data?.items ?? [];
   const options = type && !choices.some(option => option.id === type.id) ? [type, ...choices] : choices;
   const raw = text.trim();
   const volume = raw ? Number(raw.replace(',', '.')) : null;
   const invalid = volume !== null && (!/^\d+([,.]\d{1,4})?$/.test(raw) || volume <= 0 || volume > 99_999_999_999_999);
   const base = conflict ? latest : row;
-  const enabled = !pending && !invalid && (row ? !!base : !!type && employee.assigned && !conflict);
+  const enabled = !pending && !invalid && (row ? !!base : !!type && !!employee && (employee.assigned || extra) && !conflict);
   const unit = row?.unitName ?? type?.unitName;
 
   async function submit() {
@@ -65,21 +69,16 @@ export function AssignmentEditor({ assignment, employee, row, latest, onClose, c
     }
   }
 
-  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={row ? 'Дневной объём' : 'Добавить работу'}
-    isDirty={row ? text !== (row.plannedVolume == null ? '' : String(row.plannedVolume)) : !!(raw || type || section !== 'site')}
-    busy={pending}
-    footer={<><ModalExit disabled={pending} /><ModalPrimary disabled={!enabled} loading={pending} onClick={() => void submit()}>
-      {row ? 'Сохранить' : 'Добавить'}
-    </ModalPrimary></>}>
-    <div className="grid gap-4">
+  const fields = <div className="grid gap-4">
       <div>
-        <p className="text-title-medium">{employee.name}</p>
+        {!chooseEmployee && employee && <p className="text-title-medium">{employee.name}</p>}
         <p className="text-body-medium text-on-surface-variant">{assignment.name} · {formatDatePrecise(assignment.date)}</p>
       </div>
       {problem && <Banner tone="error">{problem}
         {conflict && (row && latest ? ' Проверьте обновлённую строку перед сохранением.' : ' Откройте актуальное задание заново.')}
       </Banner>}
       {conflict && row && latest && <p className="text-body-medium">Сейчас в задании: {latest.plannedVolume ?? 'без объёма'} {latest.plannedVolume == null ? '' : latest.unitName}</p>}
+      {chooseEmployee}
       {row ? <p className="text-body-large">{row.name}</p> : <>
         <SearchInput ariaLabel="Поиск вида работы" value={search} onChange={setSearch} />
         {catalog.isError ? <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void catalog.refetch() }]}>
@@ -100,6 +99,16 @@ export function AssignmentEditor({ assignment, employee, row, latest, onClose, c
       <TextField label={unit ? `Дневной объём, ${unit}` : 'Дневной объём'} inputMode="decimal" value={text}
         onChange={event => setText(event.target.value)} disabled={pending} hint="Необязательно"
         error={invalid ? 'Укажите положительный объём в пределах 99 999 999 999 999, до четырёх знаков после запятой' : undefined} />
-    </div>
-  </Modal>;
+    </div>;
+  if (extra) return <Card variant="filled" title={row ? 'Уточнить дневной объём' : 'Выдать дополнительное задание'}
+    actions={<><Button variant="text" disabled={pending} onClick={onClose}>Отмена</Button>
+      <Button disabled={!enabled} loading={pending} onClick={() => void submit()}>{row ? 'Сохранить' : 'Выдать задание'}</Button></>}>
+    {fields}
+  </Card>;
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={row ? 'Дневной объём' : 'Добавить работу'}
+    isDirty={row ? text !== (row.plannedVolume == null ? '' : String(row.plannedVolume)) : !!(raw || type || section !== 'site')}
+    busy={pending}
+    footer={<><ModalExit disabled={pending} /><ModalPrimary disabled={!enabled} loading={pending} onClick={() => void submit()}>
+      {row ? 'Сохранить' : 'Добавить'}
+    </ModalPrimary></>}>{fields}</Modal>;
 }

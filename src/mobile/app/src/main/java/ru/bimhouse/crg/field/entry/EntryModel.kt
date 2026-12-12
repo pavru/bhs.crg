@@ -283,6 +283,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         if (assignments.fromAssignment) editor = null
         assignments.fromAssignment = false
         assignments.choice = null
+        assignments.inlineAssignment = null
         if (destination == EntryPage.ASSIGNMENTS) {
             showReport = false
             editor = null
@@ -311,16 +312,41 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         showReport = false
     }
 
-    internal fun showAssignment(opened: OfflineReportStore.AssignmentTarget) {
+    internal fun showAssignment(opened: OfflineReportStore.AssignmentTarget, inline: Boolean = false) {
         open(opened.report.report.id)
         assignments.fromAssignment = true
+        assignments.inlineAssignment = null
         val line = opened.line
         if (line != null && opened.report.report.status != ReportStatus.ACCEPTED) {
             beginLine(line, assignmentDraft = opened.pending)
+            if (inline) {
+                assignments.inlineAssignment = line.assignmentIdentity()
+                page = EntryPage.ASSIGNMENTS
+                showReport = false
+            }
         } else if (line == null) {
             message = "В эту смену работа из задания не добавлена. Отчёт уже подан или принят."
         }
     }
+    fun showWholeAssignmentReport() {
+        assignments.inlineAssignment = null
+        page = EntryPage.REPORTS
+        showReport = true
+    }
+
+    fun closeInlineAssignment() {
+        editor = null
+        assignments.inlineAssignment = null
+        assignments.fromAssignment = false
+    }
+
+    internal fun assignmentKind(local: LocalReport, line: WorkLine, profile: FieldSession): EntryWork? =
+        profile.work(line.workTypeId) ?: assignments.workFor(local.report, line, profile.companyZone)?.let { work ->
+            work.kind?.let { kind -> EntryWork(kind.id, work.name, work.unitId,
+                kind.variants.map { EntryChoice(it.id, it.name) }, requiresPlace = kind.requiresLocation,
+                requiresMaterial = kind.requiresMaterials) }
+        }
+
     fun startReport(open: Boolean) { creating = open }
 
     fun create(site: EntrySite?, name: String) {
@@ -373,6 +399,18 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    fun chooseReplacementAssignment(work: FieldAssignmentWork) {
+        val active = editor ?: return
+        if (!work.isExtra || !work.canTransfer || work.assignmentProof == null) return
+        val line = active.line.copy(workTypeId = work.workTypeId, unitId = work.unitId, sectionId = work.sectionId,
+            variantId = active.line.variantId.takeIf { active.line.workTypeId == work.workTypeId },
+            volume = active.line.volume.takeIf { active.line.unitId == work.unitId },
+            dailyAssignmentId = work.dailyAssignmentId, assignmentScheduleWorkId = null, assignmentProof = work.assignmentProof,
+            assignmentName = work.name, extraAssignment = true)
+        editor = active.copy(line = line, assignmentOrigin = line, step = WorkStep.DETAILS, levelChosen = true,
+            errors = emptyList())
+    }
+
     fun changeLine(line: WorkLine) { editor = editor?.copy(line = line, errors = emptyList()) }
 
     fun selectLineLevel(level: String) {
@@ -415,7 +453,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val edited = if (active.assignmentOrigin?.let(active.line::sameAssignmentDetails) != false) active.line
             else active.line.withoutAssignment()
         val profile = session ?: return
-        val missing = profile.missing(edited) +
+        val missing = profile.missing(edited, assignmentKind(local, edited, profile)) +
             if (active.missingLevel(profile.siteForReport(local.report))) listOf("Раздел стройки") else emptyList()
         if (missing.isNotEmpty()) {
             editor = active.copy(errors = missing)

@@ -42,6 +42,8 @@ internal static class FieldReportEndpoints
             .WithMetadata(new AssignmentWrite());
         assignments.MapPost("", CreateAsync);
         assignments.MapPut("/{id:guid}", ChangeAsync);
+        assignments.MapPost("/extra", CreateAsync);
+        assignments.MapPut("/extra/{id:guid}", ChangeAsync);
     }
 
     private static Task<IResult> ReceivePhotoAsync(Guid id, Guid lineId, Guid photoId, HttpContext context,
@@ -76,10 +78,17 @@ internal static class FieldReportEndpoints
     });
 
     private static Task<IResult> CreateAsync(ReportRequest body, HttpContext context, DeviceSessions sessions,
-        ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
+        ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, DailyAssignmentProofs proofs,
+        CancellationToken ct) => RunAsync(async () =>
     {
         var viewer = Viewer(context, sessions, writing: true);
         CheckAssignmentRoute(viewer, body);
+        if (UsesExtraProof(viewer, body, proofs))
+        {
+            if (SeenVersions.Required(context.Request, "отчёта") != "0")
+                throw new ReportVersionConflictException();
+            viewer = viewer with { ExtraAssignmentWrite = true };
+        }
         var me = viewer.EmployeeId!.Value;
         if (body.BoundSourceId is not null) return Refusal(400, "invalid-request");
         if (body.EmployeeId is { } employee && employee != me) return Refusal(400, "invalid-request");
@@ -88,15 +97,22 @@ internal static class FieldReportEndpoints
     });
 
     private static Task<IResult> ChangeAsync(Guid id, ReportRequest body, HttpContext context, DeviceSessions sessions,
-        ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, CancellationToken ct) => RunAsync(async () =>
+        ReportDesk desk, ReportReads reads, UnlistedDelivery unlisted, DailyAssignmentProofs proofs,
+        CancellationToken ct) => RunAsync(async () =>
     {
         var viewer = Viewer(context, sessions, writing: true);
         CheckAssignmentRoute(viewer, body);
+        if (UsesExtraProof(viewer, body, proofs))
+            viewer = viewer with { ExtraAssignmentWrite = true };
         if (!viewer.FieldDelivery!.AssignmentWrite && body.BoundSourceId is null
             && await unlisted.EditAsync(viewer, id, body, context.Request, ct) is { } result)
             return result;
         return await WithKeyConflictAsync(viewer, reads, () => desk.ChangeAsync(viewer, id, body, context.Request, ct), ct);
     });
+
+    private static bool UsesExtraProof(ReportViewer viewer, ReportRequest body, DailyAssignmentProofs proofs) =>
+        viewer.FieldDelivery!.AssignmentWrite && body.Lines?.Any(line =>
+            line.AssignmentProof is { } proof && proofs.Read(proof).ExtraIssuedAt is not null) == true;
 
     private static void CheckAssignmentRoute(ReportViewer viewer, ReportRequest body)
     {
@@ -205,6 +221,7 @@ internal sealed class FieldReportBody(ReportDto report)
     public bool AlreadySubmitted => report.AlreadySubmitted;
     public string? ReturnComment => report.ReturnComment;
     public bool PeriodClosed => report.PeriodClosed;
+    public bool HasExtraAssignmentScope => report.HasExtraAssignmentScope;
     public bool HasWebFields => report.HasWebFields;
 
     // У действующей сессии JSON null означает, что возврата не было. При досылке поле отсутствует.

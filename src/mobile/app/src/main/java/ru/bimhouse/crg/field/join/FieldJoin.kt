@@ -23,6 +23,7 @@ internal data class FieldInfo(
     val instanceId: String? = null,
     val officeNetworkOnly: Boolean = false,
     val dailyAssignmentEntry: Boolean = false,
+    val extraSiteAssignments: Boolean = false,
 )
 
 @Serializable

@@ -337,6 +337,71 @@ class FieldAssignmentTransferTest {
         }
     }
 
+    @Test
+    fun extraFactKeepsItsSiteAndProofWhenTheServerLosesExtraCapability() = runBlocking {
+        try {
+            val extra = work.copy(scheduleWorkId = null, dailyAssignmentId = UUID.randomUUID().toString(), isExtra = true)
+            val another = extra.copy(dailyAssignmentId = UUID.randomUUID().toString(), name = "Монтаж лотка")
+            val restricted = site.copy(restricted = true, items = listOf(extra, another))
+            val at = Instant.parse("2026-12-07T04:30:00Z")
+            fun snapshot(items: List<FieldAssignmentSite>) =
+                fieldSyncJson.encodeToString(FieldAssignmentSnapshot(at.toString(), items)).encodeToByteArray()
+            val id = withDatabase { db, store ->
+                val cache = FieldAssignmentStore(db)
+                cache.capability(true)
+                cache.request(site.date)
+                cache.receive("device") { snapshot(listOf(restricted)) }
+                assertEquals(site.name, assignmentDisplay(db.assignmentDao().snapshots(), site.date, at, zone).sites.single().name)
+                assertFalse(profile.sites.any { it.id.toString() == site.constructionId })
+                val first = store.prepareAssignment(restricted, extra, zone, Shift.NIGHT, action())
+                val reportId = first.report.report.id
+                val outbox = FieldDeliveryStore(db)
+                FieldOutbox(outbox, { error("Не ожидаем чтение") }, assignmentEntry = true, extraSiteAssignments = true) {
+                    error("Пустая строка ещё не отправляется")
+                }.deliver()
+                store.saveAssignment(reportId, requireNotNull(first.line).copy(volume = "65"), action())
+                val second = store.prepareAssignment(restricted, another, zone, Shift.NIGHT, action())
+                assertEquals(reportId, second.report.report.id)
+                store.saveAssignment(reportId, requireNotNull(second.line).copy(volume = "12"), action())
+                cache.receive("device") { snapshot(emptyList()) }
+                assertTrue(assignmentDisplay(db.assignmentDao().snapshots(), site.date, at, zone).sites.isEmpty())
+                FieldOutbox(outbox, { error("Не ожидаем чтение") }, assignmentEntry = true) {
+                    error("Старый сервер не должен получить разовый факт")
+                }.deliver()
+                val saved = outbox.state(reportId)
+                assertEquals("assignment-entry-unavailable", saved.refusal)
+                assertEquals(FIELD_EXTRA_ASSIGNMENT_REPORTS, saved.request()?.path)
+                assertEquals("0", saved.request()?.version)
+                reportId
+            }
+            withDatabase { db, store ->
+                val local = requireNotNull(store.report(UUID.fromString(id)))
+                assertEquals(site.name, local.report.assignmentSiteName)
+                assertEquals(listOf("65", "12"), local.lines.map { it.volume })
+                val queue = FieldDeliveryStore(db)
+                val original = queue.state(id).request()
+                FieldOutbox(queue, { error("Не ожидаем чтение") }, assignmentEntry = true, extraSiteAssignments = true) { request ->
+                    assertEquals(original, request)
+                    val value = fieldSyncJson.decodeFromString<JsonObject>(reply(id, 1).decodeToString())
+                    val accepted = local.lines.map { line -> buildJsonObject {
+                        put("id", line.id)
+                        put("workTypeId", line.workTypeId)
+                        put("unitId", line.unitId)
+                        put("volume", line.volume)
+                        put("assignment", buildJsonObject {
+                            put("dailyAssignmentId", line.dailyAssignmentId)
+                            put("isExtra", true)
+                        })
+                    } }
+                    JsonObject(value + ("lines" to JsonArray(accepted))).toString().encodeToByteArray()
+                }.deliver()
+                assertTrue(queue.pending().isEmpty())
+            }
+        } finally {
+            context.deleteDatabase(owner.databaseName())
+        }
+    }
+
     private suspend fun <T> withDatabase(block: suspend (OfflineDatabase, OfflineReportStore) -> T): T {
         val db = OfflineDatabase.open(context, owner)
         try {

@@ -251,7 +251,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             "Работа из задания сейчас недоступна для переноса."
         }
         val placement = ReportPlacement(companyZone, UUID.fromString(site.constructionId), ZoneId.of(site.timeZoneId))
-        val local = saved ?: create(UUID.randomUUID(), ReportInput(placement, LocalDate.parse(site.date), shift), action)
+        val local = saved ?: create(UUID.randomUUID(), ReportInput(placement, LocalDate.parse(site.date), shift), action,
+            extraScope = site.restricted, assignmentSiteName = site.name.takeIf { site.restricted })
         // У записей до добавления контура не было даты и стройки. Их можно открыть заново по выданному заданию.
         val legacy = if (detached == null) assignments.drafts(local.report.id).firstOrNull {
             val content = it.content()
@@ -261,7 +262,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             id = legacy?.content()?.line?.id ?: UUID.randomUUID().toString(),
             workTypeId = work.workTypeId, unitId = work.unitId, sectionId = work.sectionId,
             dailyAssignmentId = work.dailyAssignmentId, assignmentScheduleWorkId = work.scheduleWorkId,
-            assignmentProof = work.assignmentProof, assignmentName = work.name,
+            assignmentProof = work.assignmentProof, assignmentName = work.name, extraAssignment = work.isExtra,
         )
         (detached ?: legacy)?.let { assignments.deleteDraft(it.reportId, it.identity) }
         assignments.saveDraft(FieldAssignmentDraft.of(local.report.id, site, work, line))
@@ -275,6 +276,13 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             ?: error("Эта работа уже сохранена. Откройте её в отчёте.")
         check(unfinished.content().belongsTo(report)) {
             "Стройка или дата отчёта изменилась. Откройте работу из задания за исходную дату."
+        }
+        if (line.extraAssignment) {
+            val view = assignmentDisplay(assignments.snapshots(), report.date, Instant.now(), ZoneId.of(report.companyZoneId))
+            check(!view.loaded || view.sites.any { site -> site.constructionId == report.constructionId &&
+                site.items.any { work -> work.identity == line.assignmentIdentity() && work.canTransfer } }) {
+                "Этого задания больше нет в актуальной выдаче."
+            }
         }
         val current = load(report)
         val input = current.input()
@@ -301,7 +309,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         return SubmissionWindow.suggested(today, now, nightEndsAt)
     }
 
-    suspend fun create(id: UUID, input: ReportInput, action: LocalAction): LocalReport =
+    suspend fun create(id: UUID, input: ReportInput, action: LocalAction, extraScope: Boolean = false,
+        assignmentSiteName: String? = null): LocalReport =
         change(id, action, ReportAction.CREATE) { key ->
             val placement = input.placement
             val zone = SubmissionWindow.effectiveZone(placement.companyZone, placement.siteZone)
@@ -320,6 +329,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 status = ReportStatus.DRAFT,
                 submittedAt = null,
                 revision = 1,
+                hasExtraAssignmentScope = extraScope,
+                assignmentSiteName = assignmentSiteName,
             )
             dao.insert(report)
             replaceLines(key, input.lines)

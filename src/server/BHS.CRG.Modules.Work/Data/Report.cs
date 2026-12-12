@@ -63,6 +63,9 @@ public sealed class Report : IIsolatedRecord
     /// <summary>Стройка ядра (держащая ссылка, CORE-34.1). Обязательна (ТЗ WORK-58).</summary>
     public Guid ConstructionId { get; private set; }
 
+    internal bool HasExtraAssignmentScope { get; private set; }
+    internal void MarkExtraAssignmentScope() => HasExtraAssignmentScope = true;
+
     /// <summary>Дата отчёта — дата стройки по её поясу (ТЗ WORK-8).</summary>
     public DateOnly Date { get; private set; }
 

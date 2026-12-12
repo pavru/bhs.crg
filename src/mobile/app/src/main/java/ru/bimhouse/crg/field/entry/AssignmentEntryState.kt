@@ -16,6 +16,7 @@ internal class AssignmentEntryState {
         private set
     var choice by mutableStateOf<AssignmentChoice?>(null)
     var fromAssignment by mutableStateOf(false)
+    var inlineAssignment by mutableStateOf<String?>(null)
 
     fun visible(deviceId: String?, exchange: FieldExchangeState?): Boolean =
         deviceId != null && sync?.blockedDeviceId != deviceId && exchange?.connectionReason != "device-revoked" &&
@@ -35,6 +36,13 @@ internal class AssignmentEntryState {
             (report.lines + drafts[report.report.id].orEmpty()).any { it.assignmentIdentity() == target.work.identity }
         }
 
+    fun worksFor(report: ReportRecord, companyZone: java.time.ZoneId): List<FieldAssignmentWork> =
+        assignmentDisplay(snapshots, report.date, java.time.Instant.now(), companyZone).sites
+            .firstOrNull { it.constructionId == report.constructionId }?.items.orEmpty().filter { it.isExtra && it.canTransfer }
+
+    fun workFor(report: ReportRecord, line: WorkLine, companyZone: java.time.ZoneId): FieldAssignmentWork? =
+        worksFor(report, companyZone).firstOrNull { it.identity == line.assignmentIdentity() }
+
     fun siteName(constructionId: String?): String? = snapshots.asSequence().flatMap { it.snapshot().items.asSequence() }
         .firstOrNull { it.constructionId == constructionId }?.name
 }
@@ -47,7 +55,7 @@ internal fun EntryModel.refreshAssignments(scope: String = assignments.scope) {
 internal fun EntryModel.selectAssignment(target: AssignmentChoice) {
     if (!assignmentsVisible) return
     val candidate = assignments.targets(target.site, reports).singleOrNull()
-    if (candidate == null) assignments.choice = target
+    if (target.site.restricted || candidate == null) assignments.choice = target
     else openAssignment(target, candidate.report.shift)
 }
 
@@ -59,7 +67,7 @@ internal fun EntryModel.openAssignment(target: AssignmentChoice, shift: Shift) {
         reconcileReports(profile)
         val opened = prepareAssignment(target.site, target.work, profile.companyZone, shift, action())
         refresh(this)
-        showAssignment(opened)
+        showAssignment(opened, target.work.isExtra)
     }
 }
 

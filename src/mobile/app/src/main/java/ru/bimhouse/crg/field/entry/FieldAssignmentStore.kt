@@ -22,6 +22,7 @@ import java.util.UUID
 internal const val ASSIGNMENT_TODAY = "today"
 internal const val FIELD_ASSIGNMENTS = "/api/field/v1/daily-assignments"
 internal const val FIELD_ASSIGNMENT_REPORTS = "/api/field/v1/assignment-reports"
+internal const val FIELD_EXTRA_ASSIGNMENT_REPORTS = "$FIELD_ASSIGNMENT_REPORTS/extra"
 
 @Serializable
 internal data class FieldAssignmentSnapshot(val snapshotAt: String, val items: List<FieldAssignmentSite>)
@@ -33,6 +34,7 @@ internal data class FieldAssignmentSite(
     val date: String,
     val timeZoneId: String,
     val items: List<FieldAssignmentWork>,
+    val restricted: Boolean = false,
 )
 
 @Serializable
@@ -50,10 +52,20 @@ internal data class FieldAssignmentWork(
     val scheduleWorkState: String? = null,
     val canTransfer: Boolean,
     val assignmentProof: String? = null,
+    val isExtra: Boolean = false,
+    val kind: FieldAssignmentKind? = null,
 ) {
     val identity: String
         get() = scheduleWorkId?.let { "schedule:$it" } ?: "manual:${requireNotNull(dailyAssignmentId)}"
 }
+
+@Serializable
+internal data class FieldAssignmentKind(
+    val id: String, val requiresLocation: Boolean, val requiresMaterials: Boolean, val variants: List<FieldAssignmentVariant>,
+)
+
+@Serializable
+internal data class FieldAssignmentVariant(val id: String, val name: String)
 
 @Entity(tableName = "field_assignment_snapshots")
 internal data class CachedAssignmentSnapshot(@PrimaryKey val scope: String, val sequence: Long, val body: String) {
