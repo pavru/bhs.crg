@@ -21,7 +21,7 @@
 **Non-Goals**
 
 - Контракты выдачи заданий при разовом доступе и внепроектные отчёты описаны в
-  [WORK-63](../../work-63-extra-site-assignments/proposal.md) и [WORK-65](../../work-65-non-project-reports/proposal.md).
+  [WORK-63](../2026-12-13-work-63-extra-site-assignments/proposal.md) и [WORK-65](../../work-65-non-project-reports/proposal.md).
 - Правка закрытого периода использует порядок WORK-15. Стройка, дата и смена поданного или принятого
   отчёта защищены по MOB-35.
 
