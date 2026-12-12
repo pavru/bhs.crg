@@ -42,19 +42,22 @@ private val phases = listOf("Работа", "Параметры", "Бригад�
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryModel, editor: LineEditor) {
+internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryModel, editor: LineEditor,
+    inlineAssignment: Boolean = false) {
     val site = profile.siteForReport(local.report)
-    val kind = profile.work(editor.line.workTypeId)
+    val kind = model.assignmentKind(local, editor.line, profile)
+    val restricted = site == null && (local.report.hasExtraAssignmentScope || editor.line.extraAssignment ||
+        local.lines.any { it.extraAssignment })
     val catalogOnly = model.acceptedRepair.draft?.report?.id == local.report.id && local.report.constructionId != null
-    TextButton(onClick = model::backFromLine, enabled = !model.saving) {
+    if (!inlineAssignment || editor.step != WorkStep.DETAILS) TextButton(onClick = model::backFromLine, enabled = !model.saving) {
         Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
         Text(
             if (editor.step == WorkStep.PICK || editor.existing && editor.step == WorkStep.DETAILS) "К отчёту" else "Назад",
             Modifier.padding(start = 8.dp),
         )
     }
-    EntryHeading(if (editor.step == WorkStep.PICK) "Выберите работу" else editor.line.assignmentName ?: kind?.name ?: "Своя работа")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    if (!inlineAssignment) EntryHeading(if (editor.step == WorkStep.PICK) "Выберите работу" else editor.line.assignmentName ?: kind?.name ?: "Своя работа")
+    if (!inlineAssignment) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         phases.forEachIndexed { index, label ->
             val active = index == editor.step.ordinal
             Surface(
@@ -71,11 +74,19 @@ internal fun LineWizard(local: LocalReport, profile: FieldSession, model: EntryM
     }
     model.message?.let { EntryError(it) }
     when (editor.step) {
-        WorkStep.PICK -> WorkPicker(model, profile, site, editor, catalogOnly)
+        WorkStep.PICK -> if (restricted) {
+            val current = editor.line.assignmentIdentity()
+            val linked = local.lines.mapNotNull(WorkLine::assignmentIdentity).toSet()
+            Text("При замене прежнее задание потеряет факт строки.")
+            model.assignments.worksFor(local.report, profile.companyZone)
+                .filter { it.identity != current && it.identity !in linked }.forEach { work ->
+                    OutlinedButton(onClick = { model.chooseReplacementAssignment(work) }) { Text(work.name) }
+                }
+        } else WorkPicker(model, profile, site, editor, catalogOnly)
         WorkStep.DETAILS -> {
-            if (editor.existing) TextButton(onClick = model::swapLineWork) { Text("Заменить вид работы") }
+            if (editor.existing && !editor.assignmentDraft && !inlineAssignment) TextButton(onClick = model::swapLineWork) { Text("Заменить вид работы") }
             LineDetails(editor.line, profile, site, kind, editor.errors, editor.levelChosen,
-                model::selectLineLevel, model::changeLine, catalogOnly, model::requestExchange)
+                model::selectLineLevel, model::changeLine, catalogOnly || restricted, model::requestExchange, restricted)
             Button(onClick = model::nextLine, modifier = Modifier.fillMaxWidth().testTag("line-next")) { Text("Далее") }
         }
         WorkStep.EXTRAS -> {
@@ -125,7 +136,7 @@ private fun WorkPicker(model: EntryModel, profile: FieldSession, site: EntrySite
 private fun LineDetails(
     line: WorkLine, profile: FieldSession, site: EntrySite?, work: EntryWork?,
     errors: List<String>, levelChosen: Boolean, onLevel: (String) -> Unit, onChange: (WorkLine) -> Unit,
-    catalogOnly: Boolean, onRefresh: () -> Unit,
+    catalogOnly: Boolean, onRefresh: () -> Unit, restricted: Boolean,
 ) {
     if (line.workTypeId == null) OutlinedTextField(
         line.customName.orEmpty(), { onChange(line.copy(customName = it)) }, label = { Text("Название работы") },
@@ -141,7 +152,7 @@ private fun LineDetails(
     } else if (line.sectionId == null && site != null) {
         Text(WHOLE_SITE_LABEL, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    if (work == null) {
+    if (work == null && !restricted) {
         EntrySelect("Единица", line.unitId, profile.units, { onChange(line.copy(unitId = it)) }, "line-unit")
     } else {
         Text("Единица · ${profile.unit(line.unitId.orEmpty()).orEmpty()}")

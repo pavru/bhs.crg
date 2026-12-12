@@ -159,7 +159,8 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
         managerEmployee = assignedManager;
         var (_, unassignedUser, unassigned) = await ReaderAsync("Менеджер без назначений", WorkModule.ReportReview, WorkModule.Assign);
         unassignedAccount = unassignedUser;
-        var (_, executive) = await world.Assignments.UserAsync("Руководитель", WorkModule.ReportRead, CorePermissions.DataSetsRead);
+        var (_, executive) = await world.Assignments.UserAsync("Руководитель", WorkModule.ReportRead,
+            WorkModule.DailyAssignmentAll, CorePermissions.DataSetsRead);
         await world.Assignments.AssignedAsync(ownerId, world.SiteB, AssignmentKind.Installer, "2026-10-01", "2026-11-30");
         await world.Assignments.AssignedAsync(installerId, world.SiteA, AssignmentKind.Installer, "2026-10-01", "2026-11-30");
         using (var scope = testHost.Services.CreateScope())

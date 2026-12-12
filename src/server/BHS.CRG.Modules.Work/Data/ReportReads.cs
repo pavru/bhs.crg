@@ -37,6 +37,7 @@ public sealed record ReportViewer
     public static ReportViewer Own(Guid employeeId) => new(ModuleReach.Own, employeeId);
 
     internal FieldReportDelivery? FieldDelivery { get; private init; }
+    internal bool ExtraAssignmentWrite { get; init; }
 
     internal static ReportViewer ForField(Guid employeeId, FieldReportDelivery delivery) =>
         new(ModuleReach.Own, employeeId) { FieldDelivery = delivery };
@@ -465,7 +466,8 @@ public sealed partial class ReportReads(WorkDbContext db)
     private IQueryable<ReportJournalEntry> JournalRows() => db.Set<ReportJournalEntry>().AsNoTracking();
 
     private ReviewMarkSources Sources(Guid? userId) =>
-        new(JournalRows(), db.Assignments.AsNoTracking(), userId, CrewMismatchReports());
+        new(JournalRows(), db.Assignments.AsNoTracking(), userId, CrewMismatchReports(),
+            db.DailyAssignmentDecisions.Where(d => d.IsExtra && d.Excluded).Select(d => d.Id));
 
     private IQueryable<Guid> CrewMismatchReports()
     {

@@ -11,6 +11,76 @@ import { backend, button, mount, refusal, report, sites, toast, types } from './
 vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 vi.mock('@/shared/hooks/useAuth', () => ({ useAuth: () => ({ user: { displayName: 'Иванов' } }) }));
 
+it.each(['draft', 'returned'] as const)('подаёт из полной формы отчёт с разовым доступом (%s)', async status => {
+  backend.current = { ...report, status, hasExtraAssignmentScope: true };
+  const get = vi.mocked(apiClient.get).getMockImplementation()!;
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path === '/work/sites/mine') return { data: { ...sites, items: [] } };
+    if (path.endsWith('/site-report-context')) return {
+      data: { restricted: true, periodClosed: false, report: backend.current, items: [], kinds: [] },
+    };
+    return get(path, config);
+  });
+  vi.mocked(apiClient.post).mockResolvedValue({ data: { ...backend.current, status: 'submitted', version: '2' } });
+
+  mount(report.id);
+  const submit = await screen.findByRole('button', { name: 'Подать отчёт' });
+  fireEvent.click(submit);
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+    '/work/reports/r1/submit', { changeId: expect.any(String) }, { headers: { 'If-Match': '1' } }));
+});
+
+it.each(['submitted', 'accepted'] as const)('при замене задания в отчёте с разовым доступом заполняет вариант и материал (%s)', async status => {
+  const assigned = (id: string, workTypeId: string, name: string) => ({
+    id, workTypeId, unitId: 'u1', name, sectionId: null, excluded: false, version: 'v1', state: 'assigned', isExtra: true,
+  });
+  const first = assigned('issued-first', 'w2', 'Демонтаж');
+  const replacement = assigned('issued-next', 'w1', 'Прокладка кабеля');
+  backend.current = { ...report, status, hasExtraAssignmentScope: true, lines: [{ ...report.lines[0],
+    workTypeId: first.workTypeId, dailyAssignmentId: first.id, assignedWorkName: first.name, photos: [],
+  }] };
+  const get = vi.mocked(apiClient.get).getMockImplementation()!;
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path === '/work/sites/mine') return { data: { ...sites, items: [] } };
+    if (path.endsWith('/site-report-context')) return {
+      data: { restricted: true, periodClosed: false, report: backend.current, items: [first, replacement],
+        kinds: [{ id: 'w1', requiresLocation: false, requiresMaterials: true, variants: [{ id: 'variant', name: 'В лотке' }] }] },
+    };
+    if (path === '/work/daily-assignments/mine/site-report-materials/issued-next')
+      return { data: { items: [{ id: 'm1', name: 'Кабель ВВГ' }], more: false } };
+    return get(path, config);
+  });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { ...backend.current, status: 'submitted', version: '2' } });
+
+  Element.prototype.scrollIntoView ??= () => {};
+  Element.prototype.hasPointerCapture ??= () => false;
+
+  async function pick(label: string, name: string | RegExp) {
+    const select = await screen.findByRole('combobox', { name: label });
+    await waitFor(() => expect((select as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.keyDown(select, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name }));
+  }
+
+  mount(report.id);
+  if (status === 'accepted') {
+    fireEvent.click(await screen.findByRole('button', { name: 'Исправить отчёт' }));
+    fireEvent.click(button('Изменить строку 1'));
+  }
+  await pick('Задание, строка 1', /Прокладка кабеля/);
+  await pick('Вариант', 'В лотке');
+  await pick('Добавить материал', 'Кабель ВВГ');
+  expect(screen.getByText('Кабель ВВГ')).toBeTruthy();
+  fireEvent.click(button(status === 'accepted' ? 'Сохранить исправление' : 'Сохранить'));
+
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/work/reports/r1', expect.objectContaining({
+    lines: [expect.objectContaining({ id: 'l1', dailyAssignmentId: replacement.id, workTypeId: 'w1', variantId: 'variant',
+      materials: [{ nomenclatureId: 'm1', note: null }] })],
+  }), { headers: { 'If-Match': '1' } }));
+  expect(apiClient.get).toHaveBeenCalledWith('/work/daily-assignments/mine/site-report-materials/issued-next', expect.anything());
+  expect(vi.mocked(apiClient.get).mock.calls.some(([path]) => /\/catalog\/|\/work\/materials\/hint/.test(path))).toBe(false);
+});
+
 it('показывает подсказку по ответу сервера и сохраняет введённое поле заказчика', async () => {
   const get = vi.mocked(apiClient.get).getMockImplementation()!;
   vi.mocked(apiClient.get).mockImplementation((path, config) => path === '/work/line-details-schema'

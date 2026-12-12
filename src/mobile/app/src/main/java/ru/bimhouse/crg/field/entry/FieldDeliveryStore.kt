@@ -64,6 +64,7 @@ internal data class FieldOutboxRequest(
     val body: JsonObject,
     val version: String?,
     val assignmentLineIds: Map<String, String> = emptyMap(),
+    val extraAssignmentWrite: Boolean = false,
 )
 
 internal class FieldDeliveryStore(private val db: OfflineDatabase) {

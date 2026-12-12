@@ -43,6 +43,9 @@ internal fun JsonObject.toLocalReport(
         id, constructionId, fieldText("unlistedSiteName"), companyZone.id, siteZone?.id, zone.id,
         date.toString(), shift, ends, fieldText("hours"), fieldText("note"), status, fieldText("submittedAt"),
         previous?.report?.revision ?: 1L, returnNote = returnNote, returnedAt = returnedAt,
+        hasExtraAssignmentScope = fieldText("hasExtraAssignmentScope")?.toBooleanStrictOrNull()
+            ?: previous?.report?.hasExtraAssignmentScope ?: false,
+        assignmentSiteName = previous?.report?.assignmentSiteName ?: fieldText("constructionName"),
     )
     val lines = get("lines")?.jsonArray.orEmpty().map { entry ->
         val line = entry.jsonObject
@@ -70,6 +73,7 @@ internal fun JsonObject.toLocalReport(
             dailyAssignmentId = assignment?.fieldText("dailyAssignmentId") ?: legacy?.dailyAssignmentId,
             assignmentScheduleWorkId = assignment?.fieldText("scheduleWorkId") ?: legacy?.assignmentScheduleWorkId,
             assignmentName = compatible?.assignmentName?.takeIf { assignment != null || legacy != null },
+            extraAssignment = assignment?.fieldText("isExtra")?.toBooleanStrictOrNull() ?: legacy?.extraAssignment ?: false,
             photos = line["photos"]?.jsonArray.orEmpty().map { entry ->
                 val photo = entry.jsonObject
                 WorkPhotoDeclaration(

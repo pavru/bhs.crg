@@ -36,12 +36,13 @@ public sealed record ReportLineDto(
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Guid? DailyAssignmentId { get; init; }
+    public string? AssignedWorkName { get; init; }
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public FieldAssignmentIdentity? Assignment { get; init; }
 }
 
-public sealed record FieldAssignmentIdentity(Guid DailyAssignmentId, Guid? ScheduleWorkId);
+public sealed record FieldAssignmentIdentity(Guid DailyAssignmentId, Guid? ScheduleWorkId, bool IsExtra);
 
 /// <summary>Кто ввёл отчёт за сотрудника (ТЗ WORK-31): учётная запись и имя снимком на момент заведения.</summary>
 public sealed record ReportEnteredByDto(Guid UserId, string Name);
@@ -81,6 +82,7 @@ public sealed record ReportDto(
     public string? EmployeeName { get; init; }
     public string? ReturnComment { get; init; }
     public bool PeriodClosed { get; init; }
+    public bool HasExtraAssignmentScope { get; init; }
     public int MissingFieldsCount { get; init; }
     internal bool HasWebFields { get; init; }
     internal bool IncludesFieldReturnHistory { get; init; }
@@ -151,11 +153,11 @@ public sealed class ReportViews(
         var returns = await reads.LastReturnsAsync(viewer,
             includesFieldReturnHistory ? ids : [.. reports.Where(r => r.Status == ReportStatus.Returned).Select(r => r.Id)],
             includesFieldReturnHistory && reports.Count == 1 ? reports[0].Seq : null, ct);
-        var assignmentIds = viewer.FieldDelivery is null ? [] : reports.SelectMany(r => r.Lines)
+        var assignmentIds = reports.SelectMany(r => r.Lines)
             .Select(l => l.DailyAssignmentId).OfType<Guid>().Distinct().ToArray();
-        var assignments = assignmentIds.Length == 0 ? new Dictionary<Guid, FieldAssignmentIdentity>()
+        var assignments = assignmentIds.Length == 0 ? new Dictionary<Guid, DailyAssignments.DailyAssignmentDecision>()
             : await db.DailyAssignmentDecisions.AsNoTracking().Where(a => assignmentIds.Contains(a.Id))
-                .ToDictionaryAsync(a => a.Id, a => new FieldAssignmentIdentity(a.Id, a.ScheduleWorkId), ct);
+                .ToDictionaryAsync(a => a.Id, ct);
         return
         [
             .. reports.Select(r =>
@@ -172,6 +174,7 @@ public sealed class ReportViews(
                     Today = today[r.ConstructionId],
                     EmployeeName = people.GetValueOrDefault(r.EmployeeId),
                     PeriodClosed = ReportPeriods.IsClosed(boundaries, r.ConstructionId, r.Date),
+                    HasExtraAssignmentScope = r.HasExtraAssignmentScope,
                     ReturnComment = r.Status == ReportStatus.Returned ? lastReturn?.Comment : null,
                     IncludesFieldReturnHistory = includesFieldReturnHistory,
                     LastReturn = includesFieldReturnHistory ? lastReturn : null,
@@ -179,7 +182,13 @@ public sealed class ReportViews(
                 }, acceptance);
                 if (assignments.Count != 0)
                     dto = dto with { Lines = dto.Lines.Select(l => l.DailyAssignmentId is { } id
-                        ? l with { Assignment = assignments.GetValueOrDefault(id) } : l).ToArray() };
+                        && assignments.TryGetValue(id, out var assignment)
+                        ? l with
+                        {
+                            AssignedWorkName = assignment.Name,
+                            Assignment = viewer.FieldDelivery is not null
+                                ? new(assignment.Id, assignment.ScheduleWorkId, assignment.IsExtra) : null,
+                        } : l).ToArray() };
                 return dto with { Marks = ReviewMarks.WithText(dto.Marks,
                     flags is null ? null : ReportReads.DeliveryMarksOf(flags.Delivery)) };
             }),

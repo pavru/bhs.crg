@@ -76,6 +76,7 @@ export interface ReviewReportLine {
   id: string;
   workPlanItemId?: string;
   dailyAssignmentId?: string | null;
+  assignedWorkName?: string | null;
   workTypeId: string;
   variantId: string | null;
   volume: number;

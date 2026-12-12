@@ -25,14 +25,14 @@ async function versioned(method, path, body, version) {
 }
 
 async function seedSeat(label, role, kind, site, day) {
-  const email = `work62-${role.toLowerCase()}-${suffix}@bhs.local`;
+  const email = `work62-${role.toLowerCase()}-${kind ?? 'extra'}-${suffix}@bhs.local`;
   const displayName = `${label} Work-62 ${suffix}`;
   const user = await api('POST', '/users', { email, displayName, password: PASSWORD, roles: [role] });
   const employee = await api('POST', '/employees', {
-    displayName, data: JSON.stringify({ ТабельныйНомер: `W62-${role}-${suffix}` }),
+    displayName, data: JSON.stringify({ ТабельныйНомер: `W62-${role}-${kind ?? 'extra'}-${suffix}` }),
   });
   await versioned('PUT', `/employees/${employee.id}/account`, { userId: user.id }, employee.version);
-  await api('POST', '/work/assignments', { employeeId: employee.id, constructionId: site.id, kind,
+  if (kind) await api('POST', '/work/assignments', { employeeId: employee.id, constructionId: site.id, kind,
     dateFrom: dayAt(day, -1), dateTo: kind === 'manager' ? null : dayAt(day, 7) });
   return { id: employee.id, displayName, email };
 }
@@ -44,6 +44,7 @@ async function seed() {
   const day = construction.today;
   const manager = await seedSeat('Менеджер', 'ProjectManager', 'manager', site, day);
   const installer = await seedSeat('Монтажник', 'Installer', 'installer', site, day);
+  const extraInstaller = await seedSeat('Разовый монтажник', 'Installer', null, site, day);
   const idle = await api('POST', '/employees', {
     displayName: `Свободный монтажник ${suffix}`, data: JSON.stringify({ ТабельныйНомер: `W62-empty-${suffix}` }),
   });
@@ -73,7 +74,7 @@ async function seed() {
       if (type === mainType) reserve = work.id;
     }
   }
-  return { site, other, manager, installer, idle, day, unit, mainType, hasPlan, reserve };
+  return { site, other, manager, installer, extraInstaller, idle, day, unit, mainType, hasPlan, reserve };
 }
 
 try {
@@ -190,6 +191,42 @@ try {
       assert.equal(await personal.getByText(workName, { exact: true }).count(), 0);
     });
   }
+  await check('extra-assignment-web-cards-save-two-facts-in-one-shift', async () => {
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await clearSession(page);
+    await login(page, data.manager.email, PASSWORD);
+    const date = data.day;
+    await open(`/work-daily-assignments?site=${data.site.id}&date=${date}`);
+    await page.getByRole('button', { name: 'Дополнительные задания', exact: true }).click();
+    for (const work of [workName, secondWorkName]) {
+      await page.getByRole('button', { name: 'Новое задание' }).click();
+      await page.getByRole('textbox', { name: 'Поиск монтажника' }).fill(data.extraInstaller.displayName);
+      await pickOption(page.getByRole('combobox', { name: 'Монтажник' }), `${data.extraInstaller.displayName} · без назначения`);
+      await page.getByRole('textbox', { name: 'Поиск вида работы' }).fill(work);
+      await pickOption(page.getByRole('combobox', { name: 'Вид работы' }), work);
+      await page.getByRole('button', { name: 'Выдать задание' }).click();
+      await page.getByRole('button', { name: `Действия: ${work}` }).waitFor();
+    }
+    await clearSession(page);
+    await login(page, data.extraInstaller.email, PASSWORD);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(`/my-assignments?date=${date}`);
+    const scope = await api('GET', '/work/sites/mine');
+    assert.ok(!scope.items.some(site => site.id === data.site.id));
+    for (const [work, volume] of [[workName, '65'], [secondWorkName, '12']]) {
+      const row = page.getByRole('heading', { name: work, exact: true }).locator('../..');
+      await row.getByRole('button', { name: 'В отчёт' }).click();
+      await row.getByRole('textbox', { name: 'Факт, м' }).fill(volume);
+      await row.getByRole('textbox', { name: 'Часы за смену' }).fill('8');
+      await row.getByRole('button', { name: 'Сохранить факт' }).click();
+      await row.getByText('Отчёт сохранён.').waitFor();
+      await row.getByRole('button', { name: 'Свернуть' }).click();
+    }
+    const result = await api('GET', `/work/daily-assignments/mine/site-report-context?site=${data.site.id}&date=${date}&shift=day`);
+    assert.equal(result.restricted, true);
+    assert.equal(result.report.hours, 8);
+    assert.deepEqual(result.report.lines.map(line => line.volume), [65, 12]);
+  });
 } finally {
   await browser.close();
 }

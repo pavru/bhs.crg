@@ -141,8 +141,8 @@ public class WorkOnlyHostTests(WorkOnlyHost host)
         // Список назван нарочно: право, добавленное без
         // своего change, обязано столкнуться с этой строкой и с объяснением рядом с ней.
         var work = await ModuleOnlyChecks.DeclaredAndStoredAsync(host, WorkModule.ModuleCode,
-            [WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.ReportReview,
-                WorkModule.SitesAll, WorkModule.UnlistedRead],
+            [WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DailyAssignmentAll, WorkModule.DevicesManage, WorkModule.FactsRead,
+                WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.ReportReview, WorkModule.SitesAll, WorkModule.UnlistedRead],
             "id", "costs", "plan");
 
         Assert.Equal([WorkModule.FactsRead], work.Where(p => p.Contract).Select(p => p.Code));
@@ -176,18 +176,18 @@ public class WorkOnlyHostTests(WorkOnlyHost host)
     ///   WORK-21 выражено правом, WORK-46).</item>
     ///   <item>«Монтажник» — свои отчёты. До каркаса у него не было ни одного модуля.</item>
     ///   <item>«Менеджер проекта» — приёмка, назначения, сверка бригад и управление устройствами.</item>
-    ///   <item>«Руководитель» — чтение всех отчётов через «читать всё» (AUTH-5.2).</item>
+    ///   <item>«Руководитель» — чтение всех отчётов через «читать всё» (AUTH-5.2) и выдача дополнительных заданий (WORK-63).</item>
     ///   <item>«Инженер ИД» и «Производитель работ» — модуля нет: у них в составе только
     ///   <c>work.facts.read</c>, право контракта (work-27, AUTH-8.1).</item>
     /// </list>
     /// </summary>
     [Theory]
     [InlineData(SystemRoles.Admin, true,
-        WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.ReportReview,
-        WorkModule.SitesAll, WorkModule.UnlistedRead)]
+        WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DailyAssignmentAll, WorkModule.DevicesManage, WorkModule.FactsRead,
+        WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.ReportReview, WorkModule.SitesAll, WorkModule.UnlistedRead)]
     [InlineData("Installer", true, WorkModule.ReportOwn)]
     [InlineData("ProjectManager", true, WorkModule.Assign, WorkModule.CrewApprove, WorkModule.DevicesManage, WorkModule.FactsRead, WorkModule.ReportReview)]
-    [InlineData("Executive", true, WorkModule.ReportRead)]
+    [InlineData("Executive", true, WorkModule.DailyAssignmentAll, WorkModule.ReportRead)]
     [InlineData(SystemRoles.IdEngineer, false, WorkModule.FactsRead)]
     [InlineData("WorksManager", false, WorkModule.FactsRead)]
     [InlineData("Estimator", false)]

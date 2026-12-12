@@ -13,6 +13,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,7 +93,12 @@ internal fun AssignmentEntry(model: EntryModel, profile: FieldSession, online: B
             }
             items(site.items, key = { "${site.constructionId}/${site.date}/${it.identity}" }) { work ->
                 val target = AssignmentChoice(site, work)
-                AssignmentWorkCard(work, state.linked(target, model.reports), model.saving) { model.selectAssignment(target) }
+                val opened = model.current?.takeIf { report -> state.inlineAssignment == work.identity
+                    && report.report.constructionId == site.constructionId && report.report.date == site.date }
+                AssignmentWorkCard(work, state.linked(target, model.reports), model.saving,
+                    transfer = { model.selectAssignment(target) }, inline = {
+                        if (opened != null) InlineAssignment(opened, model, profile)
+                    }, expanded = opened != null)
             }
         }
         items(display.missingSites, key = { "missing/${it.constructionId}" }) { site ->
@@ -112,11 +118,13 @@ internal fun AssignmentEntry(model: EntryModel, profile: FieldSession, online: B
 }
 
 @Composable
-private fun AssignmentWorkCard(work: FieldAssignmentWork, linked: Boolean, busy: Boolean, transfer: () -> Unit) {
+private fun AssignmentWorkCard(work: FieldAssignmentWork, linked: Boolean, busy: Boolean, transfer: () -> Unit,
+    inline: @Composable () -> Unit, expanded: Boolean) {
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(work.name, style = MaterialTheme.typography.titleMedium)
-            val details = listOfNotNull(work.sectionName, work.unitName).joinToString(" · ")
+            val details = listOfNotNull(work.sectionName ?: WHOLE_SITE_LABEL.takeIf { work.isExtra && work.sectionId == null },
+                work.unitName).joinToString(" · ")
             if (details.isNotEmpty()) Text(details, color = MaterialTheme.colorScheme.onSurfaceVariant)
             work.plannedVolume?.let { Text("Дневной объём ${it.content} ${work.unitName.orEmpty()}".trimEnd()) }
             val status = when {
@@ -127,12 +135,34 @@ private fun AssignmentWorkCard(work: FieldAssignmentWork, linked: Boolean, busy:
                 else -> null
             }
             if (status != null) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (linked || work.canTransfer) {
+            if (expanded) inline()
+            else if (linked || work.canTransfer) {
                 FilledTonalButton(onClick = transfer, enabled = !busy, modifier = Modifier.align(Alignment.End)) {
                     Text(if (linked) "Открыть строку" else "В отчёт")
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun InlineAssignment(local: LocalReport, model: EntryModel, profile: FieldSession) {
+    Text(shiftTitle(local.report), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (local.report.status.keyEditable) OutlinedTextField(
+        value = model.hoursText, onValueChange = model::changeHours, enabled = !model.saving,
+        label = { Text("Часы смены") }, singleLine = true,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+        modifier = Modifier.fillMaxWidth().testTag("report-hours"),
+    )
+    val editor = model.editor
+    if (editor != null) LineWizard(local, profile, model, editor, inlineAssignment = true)
+    else local.lines.firstOrNull { it.assignmentIdentity() == model.assignments.inlineAssignment }?.let { line ->
+        Text("Факт · ${line.volume.orEmpty()} ${profile.unit(line.unitId).orEmpty()}".trimEnd())
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = model::showWholeAssignmentReport) { Text("Весь отчёт") }
+        TextButton(onClick = model::closeInlineAssignment) { Text("Свернуть") }
     }
 }
 
