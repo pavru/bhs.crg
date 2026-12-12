@@ -48,7 +48,7 @@
 Новые полномочия объявить в каталоге Work и привязать к системным ролям через
 `SystemRoles` и `RoleSynchronizer`. Менеджер проекта и руководитель получают
 `work.nonproject.assign`, руководитель — `work.nonproject.review`. Право
-`work.dailyassignment.all` из [доработки заданий по стройке](../work-63-extra-site-assignments/design.md)
+`work.dailyassignment.all` из [доработки заданий по стройке](../archive/2026-12-13-work-63-extra-site-assignments/design.md)
 решает охват чужих внепроектных заданий только в сочетании с `work.nonproject.assign`.
 Загруженное прежде задание само по себе прав не даёт. Права существующих пользовательских наборов
 следуют действующим правилам синхронизации изменённых ролей. Приёмка, возврат или исправление
