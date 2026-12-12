@@ -341,8 +341,13 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
         await using var tx = await db.Database.BeginTransactionAsync();
         await db.Database.ExecuteSqlRawAsync(
             "SELECT id FROM onec_nomenclature_settings WHERE id = 1 FOR UPDATE");
-        await db.OnecSettings.Where(row => row.SourceId != null || row.Enabled).ExecuteUpdateAsync(setters => setters
+        await db.OnecSettings.Where(row => row.SourceId != null || row.Enabled || row.Managed).ExecuteUpdateAsync(setters => setters
             .SetProperty(row => row.Enabled, false)
+            .SetProperty(row => row.Managed, false)
+            .SetProperty(row => row.BaseUrl, (string?)null)
+            .SetProperty(row => row.Username, (string?)null)
+            .SetProperty(row => row.ProtectedPassword, (string?)null)
+            .SetProperty(row => row.AllowLocalHttp, false)
             .SetProperty(row => row.SourceId, (Guid?)null)
             .SetProperty(row => row.Profile, (string?)null)
             .SetProperty(row => row.Fingerprint, (string?)null)

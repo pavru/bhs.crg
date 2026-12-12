@@ -2554,6 +2554,14 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("id");
 
+                    b.Property<bool>("AllowLocalHttp")
+                        .HasColumnType("boolean")
+                        .HasColumnName("allow_local_http");
+
+                    b.Property<string>("BaseUrl")
+                        .HasColumnType("text")
+                        .HasColumnName("base_url");
+
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean")
                         .HasColumnName("enabled");
@@ -2563,14 +2571,26 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("fingerprint");
 
+                    b.Property<bool>("Managed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("managed");
+
                     b.Property<string>("Profile")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
                         .HasColumnName("profile");
 
+                    b.Property<string>("ProtectedPassword")
+                        .HasColumnType("text")
+                        .HasColumnName("protected_password");
+
                     b.Property<Guid?>("SourceId")
                         .HasColumnType("uuid")
                         .HasColumnName("source_id");
+
+                    b.Property<string>("Username")
+                        .HasColumnType("text")
+                        .HasColumnName("username");
 
                     b.Property<Guid>("Version")
                         .IsConcurrencyToken()
@@ -2590,7 +2610,9 @@ namespace BHS.CRG.Infrastructure.Migrations
                         new
                         {
                             Id = 1,
+                            AllowLocalHttp = false,
                             Enabled = false,
+                            Managed = false,
                             Version = new Guid("9a402bd3-8839-4599-94bc-261d4f383960")
                         });
                 });

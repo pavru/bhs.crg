@@ -2,7 +2,6 @@ using System.Security.Claims;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Infrastructure.Onec;
-using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 
 namespace BHS.CRG.Api.Endpoints.Onec;
@@ -15,7 +14,7 @@ internal static class OnecNomenclatureEndpoints
     {
         var routes = app.MapGroup(Root);
         var admin = routes.MapGroup("/settings").RequireAuthorization(AppPolicies.Permission(CorePermissions.SystemManage));
-        admin.MapGet("", (AppDbContext db, CancellationToken ct) => OnecNomenclatureSettings.GetAsync(db, ct));
+        admin.MapGet("", OnecNomenclatureSettings.GetAsync);
         admin.MapPut("", OnecNomenclatureSettings.PutAsync);
         admin.MapPost("/check", OnecNomenclatureSettings.CheckAsync);
 
