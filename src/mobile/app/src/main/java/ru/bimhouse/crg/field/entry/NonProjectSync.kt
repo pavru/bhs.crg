@@ -36,20 +36,33 @@ internal data class NonProjectDraft(
     val lines: List<WorkLine>,
     val repair: Boolean = false,
     val detachedLineIds: Set<String> = emptySet(),
+    val assignmentOrigins: Map<String, WorkLine> = emptyMap(),
 ) {
     val key: String get() = nonProjectKey(date, shift)
 
     fun changeLine(line: WorkLine): NonProjectDraft {
+        fun replace(updated: WorkLine) = lines.map { if (it.id == line.id) updated else it }
         val previous = lines.first { it.id == line.id }
-        val detached = previous.dailyAssignmentId != null &&
-            (!line.sameAssignmentDetails(previous) || line.customName?.trim() != previous.customName?.trim())
-        val changed = if (detached) line.withoutAssignment() else line
-        return copy(lines = lines.map { if (it.id == line.id) changed else it },
-            detachedLineIds = if (detached) detachedLineIds + line.id else detachedLineIds)
+        // До сохранения сравниваем с заданием, а не с предыдущим нажатием клавиши.
+        val origin = previous.takeIf { it.dailyAssignmentId != null } ?: assignmentOrigins[line.id]
+            ?: return copy(lines = replace(line))
+        val matches = line.sameAssignmentDetails(origin) &&
+            line.customName?.trim() == origin.customName?.trim() &&
+            lines.none { it.id != line.id && it.dailyAssignmentId == origin.dailyAssignmentId }
+        if (!matches) return copy(lines = replace(line.withoutAssignment()),
+            detachedLineIds = detachedLineIds + line.id, assignmentOrigins = assignmentOrigins + (line.id to origin))
+        val linked = line.copy(
+            dailyAssignmentId = origin.dailyAssignmentId, assignmentProof = origin.assignmentProof,
+            assignmentName = origin.assignmentName, assignmentScheduleWorkId = origin.assignmentScheduleWorkId,
+            extraAssignment = origin.extraAssignment,
+        )
+        return copy(lines = replace(linked), detachedLineIds = detachedLineIds - line.id,
+            assignmentOrigins = assignmentOrigins - line.id)
     }
 
     fun removeLine(id: String): NonProjectDraft =
-        copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id)
+        copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id,
+            assignmentOrigins = assignmentOrigins - id)
 }
 
 // После отвязки в офисе задание может находиться в новой строке. Переносим туда
@@ -93,8 +106,11 @@ internal fun RepairReview.resumeDraft(confirmed: List<WorkLine>, confirmedHours:
     val review = reviewRepairLines(local, input, confirmed, emptyMap())
     val resumed = applyRepairLineChoices(input, review.merged, review.choices.toSet())
     val hours = if (sameReportHours(draft.hours.ifBlank { null }, localHours)) confirmedHours.orEmpty() else draft.hours
-    val detached = draft.detachedLineIds.mapTo(mutableSetOf()) { remapped[it] ?: it }
-    return draft.copy(lines = resumed, hours = hours, detachedLineIds = detached)
+    val independent = resumed.filter { it.dailyAssignmentId == null }.mapTo(mutableSetOf()) { it.id }
+    val detached = draft.detachedLineIds.map { remapped[it] ?: it }.intersect(independent)
+    val origins = draft.assignmentOrigins.values.map { it.copy(id = remapped[it.id] ?: it.id) }
+        .filter { it.id in detached }.associateBy { it.id }
+    return draft.copy(lines = resumed, hours = hours, detachedLineIds = detached, assignmentOrigins = origins)
 }
 
 // Верхняя граница ReportRules.MaxVolume на сервере Work.
@@ -215,14 +231,17 @@ internal class NonProjectSync(private val db: OfflineDatabase) {
 }
 
 // Только после явного отказа или подтверждения сверки, внутри транзакции Room.
-// Оставляем исходный id и время подачи, а её снимок приводим к исправленному составу.
+// Пустая правка не может стать основанием подачи. До сверки оставляем последний
+// непустой снимок для явного восстановления строк, сохраняя id и время подачи.
 internal suspend fun OfflineDao.moveNonProjectSubmitLast(queue: List<PendingReportAction>): List<PendingReportAction> {
     val submit = queue.singleOrNull { it.action == ReportAction.SUBMIT } ?: return queue
     val latest = queue.last()
     if (latest == submit) return queue
-    check(latest.action == ReportAction.EDIT && latest.snapshot().report.isNonProject)
+    val correction = latest.snapshot()
+    check(latest.action == ReportAction.EDIT && correction.report.isNonProject)
     check(removePendingSubmit(submit.sequence) == 1)
-    enqueue(submit.copy(sequence = 0, snapshotJson = latest.snapshotJson))
+    val snapshot = if (correction.lines.isEmpty()) submit.snapshotJson else latest.snapshotJson
+    enqueue(submit.copy(sequence = 0, snapshotJson = snapshot))
     return pendingAfter(submit.reportId, 0)
 }
 

@@ -25,7 +25,18 @@ internal static class NonProjectReportWrites
     private static Task<IResult> SaveOwnAsync(Guid id, NonProjectReportRequest body, HttpRequest http,
         IModuleUser user, IModuleEmployees employees, NonProjectReportWriter writer, NonProjectReportViews views,
         CancellationToken ct) => ReportRefusals.RunAsync(async () =>
-        await SaveAsync(await NonProjectReportEndpoints.OwnerAsync(user, employees, ct), id, body, http, writer, views, ct));
+        {
+            var owner = await NonProjectReportEndpoints.OwnerAsync(user, employees, ct);
+            try
+            {
+                return await SaveAsync(owner, id, body, http, writer, views, ct);
+            }
+            catch (ReportVersionConflictException stale)
+            {
+                // Первый ответ мог потеряться. Клиент ещё не знает, что его отчёт уже создан.
+                return Results.Conflict(new { code = "version-conflict", error = stale.Message, existingId = id });
+            }
+        });
 
     internal static async Task<IResult> SaveAsync(ReportViewer viewer, Guid id, NonProjectReportRequest body, HttpRequest http,
         NonProjectReportWriter writer, NonProjectReportViews views, CancellationToken ct)

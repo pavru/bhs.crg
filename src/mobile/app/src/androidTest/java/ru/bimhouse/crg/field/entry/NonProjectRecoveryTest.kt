@@ -61,27 +61,58 @@ class NonProjectRecoveryTest {
 
     @Test
     fun explicitlyRestoresDeletedWorkFromPendingSubmissionOnKeyCollision() = runBlocking {
+        restoreSubmissionAfterCollision(rejected = false)
+    }
+
+    @Test
+    fun preservesSubmissionWhenEmptyCorrectionAfterRejectionHitsKeyCollision() = runBlocking {
+        restoreSubmissionAfterCollision(rejected = true)
+    }
+
+    private suspend fun restoreSubmissionAfterCollision(rejected: Boolean) {
         val target = UUID.randomUUID()
         val path = "$FIELD_NON_PROJECT_REPORTS/$target"
         val submission = action()
-        val draft = store.create(id, input, action())
+        val archived = WorkLine(UUID.randomUUID().toString(), workTypeId = "archived", unitId = "unit")
+        val submittedLines = if (rejected) listOf(line, archived) else listOf(line)
+        val draft = store.create(id, input.copy(lines = submittedLines), action())
         val submitted = store.submit(id, draft.report.revision, submission)
-        store.edit(id, submitted.report.revision, input.copy(lines = emptyList()), action())
+        if (rejected) {
+            FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = {
+                assertEquals(2, it.body.getValue("lines").jsonArray.size)
+                throw FieldHttpFailure(400, "invalid-request")
+            }).deliver()
+            assertTrue(delivery.state(id.toString()).canCorrectRejection)
+        }
+        val correction = action()
+        store.edit(id, submitted.report.revision, input.copy(lines = emptyList()), correction)
         FieldOutbox(delivery, get = {
             assertEquals(path, it)
             report(target, 1, "draft", empty = true).bytes()
         }, nonProjectReports = true, send = {
+            if (rejected) {
+                assertEquals(correction.id.toString(), it.body.fieldText("changeId"))
+                assertTrue(it.body.getValue("lines").jsonArray.isEmpty())
+            }
             throw FieldHttpFailure(409, "report-key-taken", buildJsonObject { put("existingId", target.toString()) }.bytes())
         }).deliver()
         val review = requireNotNull(store.repairReview(id.toString(), profile))
         assertTrue(review.restoreSubmission)
         assertTrue(review.merged.isEmpty())
-        assertEquals(listOf(line), review.choiceLines)
+        assertEquals(submittedLines, review.choiceLines)
+        if (rejected) {
+            val empty = review.queue.last { it.action == ReportAction.EDIT }.snapshotJson
+            val legacy = review.copy(queue = review.queue.map {
+                if (it.action == ReportAction.SUBMIT) it.copy(snapshotJson = empty) else it
+            })
+            assertEquals(submittedLines, legacy.choiceLines)
+            assertEquals(submittedLines, review.queue.last().snapshot().lines)
+        }
         assertTrue(review.chooseHours)
         assertEquals("2", review.localHours)
         assertEquals("Добавьте хотя бы одну работу.", review.requiredLineError(review.merged, profile, review.localHours))
         assertTrue(runCatching { store.confirmRepairReview(review, profile, action(), takeLocalHours = true) }.isFailure)
-        val restore = review.lineChoices.single()
+        val restore = review.lineChoices.single { it.lineId == line.id }
         assertEquals(listOf(line), applyRepairLineChoices(review, setOf(restore)))
         store.confirmRepairReview(review, profile, action(), selected = setOf(restore), takeLocalHours = true)
         val sent = mutableListOf<String>()
@@ -95,6 +126,7 @@ class NonProjectRecoveryTest {
             } else {
                 assertEquals("2", request.version)
                 assertEquals(submission.id.toString(), request.body.fieldText("changeId"))
+                assertEquals(submission.deviceTime.toString(), request.body.fieldText("deviceTime"))
                 report(target, 3, "submitted").bytes()
             }
         }).deliver()

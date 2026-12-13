@@ -200,10 +200,11 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
     },
     onError: error => {
       const data = (error as { response?: { data?: { existingId?: string; code?: string } } }).response?.data;
-      // После успешного PUT конфликт может прийти уже на подачу. До первой записи
-      // локальный id не существует на сервере и перечитывать можно только занятую смену.
+      // Если ответ создания потерян, сервер подтвердит существование отчёта по его id.
+      // Без исходной версии нужно сверить и удалённые строки, и очищенные часы.
       update(current => ({
         busy: false,
+        compareAll: current.compareAll || (!current.saved && data?.existingId === current.id),
         conflictId: isConflict(error) && data?.code !== 'directory-missing'
           ? data?.existingId ?? current.saved?.id : undefined,
         problem: apiError(error, error instanceof Error ? error.message : 'Не удалось сохранить отчёт.'),

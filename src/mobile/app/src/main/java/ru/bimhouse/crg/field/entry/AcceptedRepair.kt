@@ -47,7 +47,13 @@ internal data class RepairReview(
     // предлагаем восстановить работу из SUBMIT, но не возвращаем её без выбора.
     val restoreSubmission = nonProject && submitPending && remoteStatus.keyEditable &&
         local.isEmpty() && merged.isEmpty()
-    val choiceLines = if (restoreSubmission) queue.single { it.action == ReportAction.SUBMIT }.snapshot().lines else local
+    val choiceLines = if (!restoreSubmission) local else {
+        val submitted = queue.single { it.action == ReportAction.SUBMIT }.snapshot().lines
+        // Старый клиент мог заменить снимок подачи пустой правкой до ответа сервера.
+        submitted.ifEmpty { queue.asReversed().firstNotNullOfOrNull { action ->
+            action.snapshot().lines.takeIf { it.isNotEmpty() }
+        }.orEmpty() }
+    }
     val lineChoices = if (restoreSubmission) choiceLines.map { RepairLineChoice(it.id, RepairLineField.ROW) } else differences
 
     val needsHoursInput: Boolean get() = nonProject && (submitPending || !remoteStatus.keyEditable) &&

@@ -207,6 +207,40 @@ it.each([{ error: 'Период закрыт' }, { code: 'directory-missing', er
   },
 );
 
+it('после потери ответа создания сверяет изменённые часы и удалённую строку с тем же отчётом', async () => {
+  const { save } = await openNewReport();
+  vi.mocked(apiClient.put).mockRejectedValueOnce(new Error('Связь потеряна'));
+  fireEvent.click(save);
+  await screen.findByText('Связь потеряна');
+  const [path, first] = vi.mocked(apiClient.put).mock.calls[0];
+  const id = path.split('/').pop();
+  const remote = { ...first as object, id, status: 'draft', version: 'v1' };
+  fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '3' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Убрать строку' }));
+  vi.mocked(apiClient.put).mockRejectedValueOnce({ response: { status: 409, data: {
+    code: 'version-conflict', existingId: id, error: 'Версия изменилась',
+  } } });
+  fireEvent.click(save);
+  const compare = await screen.findByRole('button', { name: 'Перечитать и сравнить' });
+  expect(save.disabled).toBe(true);
+  expect(apiClient.put).toHaveBeenLastCalledWith(path, expect.objectContaining({ hours: 3, lines: [] }),
+    { headers: { 'If-Match': '0' } });
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: remote });
+  fireEvent.click(compare);
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Взять введённые часы · 3/ }));
+  expect(apiClient.get).toHaveBeenLastCalledWith(path);
+  expect(screen.getByRole('checkbox', { name: /Взять из формы · Строка удалена/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Применить к форме' }));
+  expect(apiClient.put).toHaveBeenCalledTimes(2);
+  expect(screen.getByDisplayValue('Склад')).toBeTruthy();
+  vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { ...remote, hours: 3, version: 'v2' } });
+  fireEvent.click(save);
+  await screen.findByText('Отчёт сохранён.');
+  expect(apiClient.put).toHaveBeenLastCalledWith(path,
+    expect.objectContaining({ hours: 3, lines: [expect.objectContaining({ description: 'Склад' })] }),
+    { headers: { 'If-Match': 'v1' } });
+});
+
 it.each(['занятая смена', 'подача сразу после создания'])('сверяет с существующим отчётом — %s', async reason => {
   const { save, submit } = await openNewReport();
   const id = 'server-id';

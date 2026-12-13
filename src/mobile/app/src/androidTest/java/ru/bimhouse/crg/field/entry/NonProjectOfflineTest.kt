@@ -124,7 +124,12 @@ class NonProjectOfflineTest {
             assertEquals(edited, restored[Shift.DAY])
             assertEquals(night, restored[Shift.NIGHT])
             assertEquals(setOf(linked.id), restored[Shift.DAY]?.detachedLineIds)
-            assertNull(restored[Shift.DAY]?.lines?.single()?.dailyAssignmentId)
+            val draft = restored.getValue(Shift.DAY)
+            assertNull(draft.lines.single().dailyAssignmentId)
+            val reverted = draft.changeLine(draft.lines.single().copy(customName = "Склад"))
+            assertEquals(original, reverted)
+            assertEquals(linked.assignmentProof, reverted.lines.single().assignmentProof)
+            assertEquals(original.copy(lines = emptyList()), draft.removeLine(linked.id))
 
             assertTrue(runCatching { store.finishNonProjectDraft(edited.key) { error("Запись не сохранилась") } }.isFailure)
             assertEquals(listOf(edited, night), store.nonProjectDrafts())
@@ -152,6 +157,26 @@ class NonProjectOfflineTest {
             assertEquals(listOf(night), store.nonProjectDrafts())
             assertEquals(id.toString(), store.pendingActions().single().reportId)
         }
+    }
+
+    @Test
+    fun restoresOnlyCompatibleAssignmentWithoutOverwritingVolumeOrDuplicatingTransfer() {
+        val linked = WorkLine("row", workTypeId = "initial", unitId = "m", volume = "1",
+            dailyAssignmentId = "assignment", assignmentName = "Кабель", assignmentProof = "proof")
+        val original = NonProjectDraft(day.toString(), Shift.DAY, "2", listOf(linked))
+        val changed = original.changeLine(linked.copy(workTypeId = "other", unitId = "pcs", volume = null))
+        assertNull(changed.lines.single().assignmentProof)
+        val wrongUnit = changed.changeLine(changed.lines.single().copy(workTypeId = "initial"))
+        assertNull(wrongUnit.lines.single().dailyAssignmentId)
+        val reverted = wrongUnit.changeLine(wrongUnit.lines.single().copy(unitId = "m", volume = "3"))
+        assertEquals(original.copy(lines = listOf(linked.copy(volume = "3"))), reverted)
+
+        val transferred = linked.copy(id = "new", assignmentProof = "new-proof")
+        val both = changed.copy(lines = changed.lines + transferred)
+        val duplicate = both.changeLine(both.lines.first().copy(workTypeId = "initial", unitId = "m"))
+        assertEquals(listOf(transferred), duplicate.lines.filter { it.dailyAssignmentId != null })
+        assertNull(duplicate.lines.first().assignmentProof)
+        assertEquals(setOf(linked.id), duplicate.detachedLineIds)
     }
 
     @Test

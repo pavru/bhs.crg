@@ -102,6 +102,31 @@ public sealed class NonProjectReportTests(AssignmentHost host)
     }
 
     [Fact]
+    public async Task Новая_правка_после_потери_ответа_создания_возвращает_свой_id_для_сверки()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (_, installer) = await world.InstallerAsync("Монтажник");
+        var id = Guid.NewGuid();
+        var path = $"{Root}/reports/{id}";
+        var lines = new[] { new { id = Guid.NewGuid(), description = "Склад" } };
+        object Draft(int hours) => new { date = Day16, shift = "day", hours, lines, changeId = Guid.NewGuid() };
+
+        var body = Draft(2);
+        using var first = await PutAsync(installer, path, "0", body);
+        var original = await ReadAsync(first, HttpStatusCode.Created);
+        using var retry = await PutAsync(installer, path, "0", body);
+        Assert.True((await ReadAsync(retry, HttpStatusCode.OK)).GetProperty("replayed").GetBoolean());
+        using var changed = await PutAsync(installer, path, "0", Draft(3));
+        var conflict = await ReadAsync(changed, HttpStatusCode.Conflict);
+        Assert.Equal("version-conflict", conflict.GetProperty("code").GetString());
+        Assert.Equal(id, conflict.GetProperty("existingId").GetGuid());
+        var saved = await installer.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(Version(original), Version(saved));
+        Assert.Equal(2m, saved.GetProperty("hours").GetDecimal());
+    }
+
+    [Fact]
     public async Task Подача_устаревшей_версии_после_чужой_подачи_отличается_от_повтора()
     {
         var world = new ReportWorld(host);
