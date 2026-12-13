@@ -150,7 +150,9 @@ describe('рабочие пространства', () => {
     const catalog = visibleNav(workNav, { ...BOTH, permissions: ['core.constructions.read', 'core.catalog.read'] });
     expect(coreSectionsWith(['costs'], catalog, BOTH)).toEqual(['Стройки', 'Общие данные']);
     const onec = visibleNav(workNav, { ...BOTH, permissions: ['core.onec-nomenclature.read'] });
-    expect(coreSectionsWith(['costs'], onec, BOTH)).toEqual(['Сопоставление с 1С']);
+    expect(coreSectionsWith(['costs'], onec, BOTH)).toEqual([]);
+    const operator = visibleNav(workNav, { ...BOTH, permissions: ['core.onec.read', 'core.catalog.read'] });
+    expect(coreSectionsWith(['costs'], operator, BOTH)).toEqual(['Общие данные', 'Сопоставление с 1С']);
   });
 
   it('сохранение заперто с причиной: имя, повтор имени, модули', () => {

@@ -3,7 +3,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { useCan } from '@/shared/api/access';
 import {
-  isActiveAttempt, onecStatusKey, refreshOnec, useOnecAttempts, useOnecStatus, type OnecStatus,
+  isActiveAttempt, ONEC_NOMENCLATURE_MATCH, ONEC_NOMENCLATURE_REFRESH, onecStatusKey, refreshOnec,
+  useOnecAttempts, useOnecStatus, type OnecStatus,
 } from '@/shared/api/onecNomenclature';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
@@ -20,6 +21,7 @@ export function OnecNomenclaturePage() {
   useDocumentTitle('Сопоставление с 1С');
   const can = useCan();
   const catalog = can.permission('core.catalog.read');
+  const canEdit = catalog && can.permission('core.catalog.edit');
   const navigate = useNavigate();
   const status = useOnecStatus();
   const client = useQueryClient();
@@ -43,11 +45,13 @@ export function OnecNomenclaturePage() {
       {onecError(status.error, 'Не удалось прочитать состояние обмена')}
     </Banner>}
     {status.isPending && <p role="status">Загрузка состояния обмена…</p>}
-    {state && <ExchangeStatus status={state} canRefresh={can.permission('core.onec-nomenclature.refresh')}
+    {state && <ExchangeStatus status={state}
+      canRefresh={canEdit && ONEC_NOMENCLATURE_REFRESH.some(code => can.permission(code))}
+      canReadHistory={can.permission('core.onec-history.read')}
       busy={refresh.isPending} onRefresh={() => { setNotice(undefined); refresh.mutate(); }} />}
     {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
     {context && <OnecSnapshotDesk key={context.sourceId} context={context}
-      catalog={catalog} canMatch={can.permission('core.onec-nomenclature.match')}
+      catalog={catalog} canMatch={canEdit && ONEC_NOMENCLATURE_MATCH.some(code => can.permission(code))}
       report={(text, tone) => setNotice({ text, tone })} />}
   </div>;
 }
@@ -57,13 +61,13 @@ const attemptNames = {
   Failed: 'завершилась ошибкой', Interrupted: 'прервана', Cancelled: 'отменена',
 };
 
-function ExchangeStatus({ status, canRefresh, busy, onRefresh }: {
-  status: OnecStatus; canRefresh: boolean; busy: boolean; onRefresh: () => void;
+function ExchangeStatus({ status, canRefresh, canReadHistory, busy, onRefresh }: {
+  status: OnecStatus; canRefresh: boolean; canReadHistory: boolean; busy: boolean; onRefresh: () => void;
 }) {
   const attempt = status.lastAttempt;
   const active = isActiveAttempt(attempt);
-  const previous = useOnecAttempts(status.sourceId, active);
-  const completed = active ? previous.data?.find(item => !isActiveAttempt(item)) : attempt;
+  const previous = useOnecAttempts(status.sourceId, active && canReadHistory);
+  const completed = active ? canReadHistory && previous.data?.find(item => !isActiveAttempt(item)) : attempt;
   return <Card variant="outlined">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 space-y-1">
@@ -82,7 +86,9 @@ function ExchangeStatus({ status, canRefresh, busy, onRefresh }: {
     {!status.enabled && <Banner tone="info">{status.generationId
       ? 'Подключение выключено. Можно работать с сохранённым снимком.' : 'Подключение выключено.'}</Banner>}
     {completed && completed.status !== 'Succeeded' && <Banner tone={completed.status === 'Failed' ? 'error' : 'warning'}>
-      Попытка обновления {attemptNames[completed.status]}{completed.errorCode ? ' (' + completed.errorCode + ')' : ''}.
+      Попытка обновления {attemptNames[completed.status]}{completed.errorCode && completed.errorCode !== 'access-revoked'
+        ? ' (' + completed.errorCode + ')' : ''}.
+      {completed.errorCode === 'access-revoked' && ' Права инициатора на обновление снимка отозваны.'}
       {status.generationId && ' Доступен последний полный снимок.'}
     </Banner>}
   </Card>;
