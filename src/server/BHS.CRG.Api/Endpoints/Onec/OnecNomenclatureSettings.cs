@@ -46,7 +46,7 @@ internal static class OnecNomenclatureSettings
         }
         catch (OnecODataException ex)
         {
-            return Results.UnprocessableEntity(new { code = ex.Code });
+            return CheckFailure(ex);
         }
     }
 
@@ -91,7 +91,7 @@ internal static class OnecNomenclatureSettings
         }
         catch (OnecODataException ex)
         {
-            return Results.UnprocessableEntity(new { code = ex.Code });
+            return CheckFailure(ex);
         }
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -228,6 +228,10 @@ internal static class OnecNomenclatureSettings
     private static IResult Changed() => Results.Conflict(new { code = "settings-changed" });
 
     private static IResult Bad(string code) => Results.BadRequest(new { code });
+
+    private static IResult CheckFailure(OnecODataException ex) => ex.Directions is { } directions
+        ? Results.UnprocessableEntity(new { code = ex.Code, directions })
+        : Results.UnprocessableEntity(new { code = ex.Code });
 
     private static async Task<IResult> ToResultAsync(
         AppDbContext db, OnecSetting setting, OnecSourceResolver resolver, OnecPasswordProtector protector,
