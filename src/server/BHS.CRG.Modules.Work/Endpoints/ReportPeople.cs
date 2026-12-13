@@ -53,7 +53,8 @@ public sealed class ReportActivity(
             var label = ReportActions.Label(executor, site, report);
             if (saved is not null)
                 await deferred.RecordDeferredAsync(action,
-                    new(saved.Id, saved.AuthorId, saved.AuthorName, saved.ServerTime, target, label, after), CancellationToken.None);
+                    new(saved.Id, saved.AuthorId, saved.AuthorName, saved.ServerTime, target, label, after, UseRequestChannel: true),
+                    CancellationToken.None);
             else
                 await log.RecordAsync(action, target, label, before, after, CancellationToken.None);
         }

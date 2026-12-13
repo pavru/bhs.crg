@@ -17,7 +17,7 @@ const titleByKind: Record<string, string> = {
 
 const fieldTitles: Record<string, string> = {
   hours: 'Часы', note: 'Примечание', volume: 'Объём', workDescription: 'Описание работы', comment: 'Комментарий',
-  workTypeId: 'Вид работы', unitId: 'Единица измерения', dailyAssignmentId: 'Связь с заданием',
+  workTypeId: 'Вид работы', unitId: 'Единица измерения', dailyAssignmentId: 'Связь с заданием', position: 'Номер строки',
 };
 
 function showValue(value: unknown) {
@@ -30,9 +30,12 @@ function journalDetails(entry: ReviewJournalEntry) {
   return <>
     {entry.comment && <p>{entry.comment}</p>}
     <ul className="list-disc ps-4">
-      {changes.map(({ line, field, before, after }) => <li key={`${line ?? 'report'}/${field}`}>
-        {fieldTitles[field]}{!field.endsWith('Id') && ` · ${showValue(before)} → ${showValue(after)}`}
-      </li>)}
+      {changes.map(({ line, lineNumber, lineTitle, field, before, after, beforeLabel, afterLabel }) => {
+        const row = line ? [`Строка ${lineNumber ?? line}`, lineTitle].filter(Boolean).join(' · ') + ' · ' : '';
+        const from = beforeLabel ?? showValue(field === 'position' && typeof before === 'number' ? before + 1 : before);
+        const to = afterLabel ?? showValue(field === 'position' && typeof after === 'number' ? after + 1 : after);
+        return <li key={`${line ?? 'report'}/${field}`}>{row}{fieldTitles[field]} · {from} → {to}</li>;
+      })}
     </ul>
   </>;
 }
@@ -46,7 +49,9 @@ export function ReportJournal({ id, nonProjectVersion }: { id: string; nonProjec
       {apiError(journal.error, 'Не удалось загрузить журнал.')}
     </Banner>}
     {journal.data && <JournalFeed entries={journal.data.map(entry => {
-      const title = Object.hasOwn(titleByKind, entry.kind) ? titleByKind[entry.kind] : entry.kind;
+      const emptySave = nonProjectVersion !== undefined && entry.kind === 'updated' && entry.changes?.length === 0;
+      const title = emptySave ? 'Отчёт сохранён без изменений' :
+        Object.hasOwn(titleByKind, entry.kind) ? titleByKind[entry.kind] : entry.kind;
       return {
         sequence: entry.seq, title: entry.afterSubmission ? `${title} · правка после подачи` : title,
         author: entry.author.name, executor: entry.enteredFor ? entry.executor.name : undefined,

@@ -108,11 +108,13 @@ public sealed class ReportJournal(WorkDbContext db)
     {
         var after = kind == ReportJournalKinds.Deleted ? null : Capture(report);
         var actedAt = deviceTime ?? serverTime;
+        var changes = Diff(before, after);
         var entry = ReportJournalEntry.Of(report.Id, report.EmployeeId, kind, changeId, seq, author, executorName, deviceTime, serverTime,
             // Правкой после подачи бывает только правка содержимого: подача, приёмка и возврат — переходы статуса. У
             // возвращённого — нет (work-16): его исправляют по просьбе менеджера, а момент подачи у него прежний.
-            afterSubmission: ReportJournalKinds.IsEdit(kind) && before?.SubmittedAtForEdit is { } submitted && actedAt > submitted,
-            changes: Diff(before, after).ToJsonString(), comment: comment);
+            afterSubmission: changes.Count != 0 && ReportJournalKinds.IsEdit(kind)
+                && before?.SubmittedAtForEdit is { } submitted && actedAt > submitted,
+            changes: changes.ToJsonString(), comment: comment);
         db.Add(entry);
         return entry;
     }
@@ -188,13 +190,15 @@ public static class ReportJournalView
     public static object Of(ReportJournalEntry e)
     {
         using var changes = JsonDocument.Parse(e.Changes);
-        return new
-        {
-            seq = e.Seq, kind = e.Kind, changeId = e.ChangeId,
-            author = new { id = e.AuthorId, name = e.AuthorName },
-            executor = new { employeeId = e.ExecutorEmployeeId, name = e.ExecutorName },
-            enteredFor = e.EnteredFor, deviceTime = e.DeviceTime, serverTime = e.ServerTime,
-            afterSubmission = e.AfterSubmission, changes = changes.RootElement.Clone(), comment = e.Comment,
-        };
+        return Of(e, changes.RootElement.Clone(), changes.RootElement.GetArrayLength() != 0);
     }
+
+    internal static object Of(ReportJournalEntry e, object changes, bool hasChanges) => new
+    {
+        seq = e.Seq, kind = e.Kind, changeId = e.ChangeId,
+        author = new { id = e.AuthorId, name = e.AuthorName },
+        executor = new { employeeId = e.ExecutorEmployeeId, name = e.ExecutorName },
+        enteredFor = e.EnteredFor, deviceTime = e.DeviceTime, serverTime = e.ServerTime,
+        afterSubmission = e.AfterSubmission && hasChanges, changes, comment = e.Comment,
+    };
 }

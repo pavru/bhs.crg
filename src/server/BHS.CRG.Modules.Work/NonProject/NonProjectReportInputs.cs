@@ -53,18 +53,23 @@ internal sealed class NonProjectReportInputs(
             if (input.SectionId is not null || input.WorkPlanItemId is not null || input.Hours is not null)
                 throw new InvalidRequestException("Внепроектная строка не содержит раздела, позиции перечня или часов.");
             var previous = old.GetValueOrDefault(input.Id);
-            var unit = input.WorkTypeId is not { } type ? null
-                : previous?.WorkTypeId == type ? previous.UnitId
-                : known.GetValueOrDefault(type) is { Archived: false, UnitId: { } activeUnit } ? activeUnit
-                : throw new InvalidRequestException("Выберите действующий вид работы с единицей измерения.");
+            var link = input.DailyAssignmentId;
+            var row = link is { } issuedId ? issued.GetValueOrDefault(issuedId) ?? throw BadLink(delivery) : null;
+            Guid? unit = null;
+            if (input.WorkTypeId is { } type)
+            {
+                if (previous?.WorkTypeId == type) unit = previous.UnitId;
+                else if (known.GetValueOrDefault(type) is { Archived: false, UnitId: { } activeUnit })
+                    unit = row?.WorkTypeId == type ? row.UnitId : activeUnit;
+                else throw new InvalidRequestException("Выберите действующий вид работы с единицей измерения.");
+            }
             if (input.UnitId is { } provided && provided != unit)
                 throw new InvalidRequestException("Используйте штатную единицу измерения вида работы.");
             var description = NonProjectWork.Check(input.WorkTypeId, unit, input.Description, input.Volume);
 
-            var link = input.DailyAssignmentId;
-            if (link is { } assignment)
+            if (row is not null)
             {
-                if (!issued.TryGetValue(assignment, out var row)) throw BadLink(delivery);
+                var assignment = row.Id;
                 var matches = row.WorkTypeId == input.WorkTypeId && row.UnitId == unit
                     && (row.WorkTypeId is not null || row.Name == description);
                 if (!matches)

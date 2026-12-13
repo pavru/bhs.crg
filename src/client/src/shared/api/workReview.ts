@@ -184,7 +184,16 @@ export interface ReviewJournalEntry {
   serverTime: string;
   comment: string | null;
   afterSubmission: boolean;
-  changes?: { line: string | null; field: string; before: unknown; after: unknown }[];
+  changes?: {
+    line: string | null;
+    lineNumber?: number | null;
+    lineTitle?: string | null;
+    field: string;
+    before: unknown;
+    after: unknown;
+    beforeLabel?: string | null;
+    afterLabel?: string | null;
+  }[];
 }
 
 export function readReviewJournal(id: string, signal?: AbortSignal, nonProject = false) {

@@ -96,7 +96,7 @@ public class ActivityFoldCatalogTests(ModulePortsHost host) : IClassFixture<Modu
     public async Task Порт_модуля_передаёт_журналу_вид_со_свёрткой()
     {
         var journal = new RecordingJournal();
-        var port = new ModuleActivityLogPort(journal, journal, Catalog(Head(), Lines()));
+        var port = new ModuleActivityLogPort(journal, journal, Catalog(Head(), Lines()), host.Services.GetRequiredService<IActivityActor>());
 
         await port.RecordAsync(Lines(), targetId: "счёт-1", after: "3 строки");
 

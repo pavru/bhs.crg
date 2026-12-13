@@ -74,7 +74,8 @@ function ReviewReport({ report, title, close }: {
     </div>
   }>
     <ReviewMarks report={report} />
-    {report.lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
+    {report.lines.map((line, index) => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
+      <p className="text-label-medium">Строка {index + 1}</p>
       {line.workTypeId && <p>Объём · {line.volume == null ? 'без объёма' : [line.volume, line.unitName].filter(value => value != null).join(' ')}</p>}
       {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
     </Card>)}

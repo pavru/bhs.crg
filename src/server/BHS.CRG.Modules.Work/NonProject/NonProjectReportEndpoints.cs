@@ -59,11 +59,11 @@ internal static class NonProjectReportEndpoints
     }
 
     private static async Task<IResult> JournalAsync(Guid id, IModuleUser user, IModuleEmployees employees,
-        ReportReads reads, CancellationToken ct)
+        ReportReads reads, NonProjectReportViews views, CancellationToken ct)
     {
         var viewer = await ReaderAsync(user, employees, ct);
         var entries = await reads.JournalAsync(viewer, user.Id, id, ct) ?? throw NotFound();
-        return Results.Ok(new { items = entries.Select(ReportJournalView.Of) });
+        return Results.Ok(new { items = await views.JournalAsync(entries, ct) });
     }
 
     private static async Task<IResult> VersionsAsync(Guid id, IModuleUser user, IModuleEmployees employees,

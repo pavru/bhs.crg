@@ -26,21 +26,35 @@ it('показывает пометку изменения принятого в
 
 it('показывает принимающему единицу объёма и журнал правок после подачи', async () => {
   const report = { id: 'report', employeeName: 'Иван', shift: 'day', date: '2026-12-13', hours: 2, version: 'v2',
-    lines: [{ id: 'line', workTypeId: 'cable', workTypeName: 'Прокладка кабеля', volume: 12, unitName: 'м' }] };
+    lines: [
+      { id: 'line', workTypeId: 'tray', workTypeName: 'Монтаж лотка', volume: 12, unitName: 'м' },
+      { id: 'other', workTypeId: 'cable', workTypeName: 'Прокладка кабеля', volume: 12, unitName: 'м' },
+    ] };
   vi.mocked(apiClient.get).mockImplementation(async path => {
     if (path === '/work/nonproject/reports/queue') return { data: { items: [report], more: false } };
     expect(path).toBe('/work/nonproject/reports/report/journal');
     return { data: { items: [{
       seq: 3, kind: 'updated', author: { name: 'Иван' }, afterSubmission: true,
-      serverTime: '2026-12-13T10:00:00Z', changes: [{ line: 'line', field: 'volume', before: 10, after: 12 }],
+      serverTime: '2026-12-13T10:00:00Z', changes: [
+        { line: 'line', lineNumber: 1, lineTitle: 'Монтаж лотка', field: 'volume', before: 10, after: 12 },
+        { line: 'line', lineNumber: 1, lineTitle: 'Монтаж лотка', field: 'workTypeId', before: 'cable', after: 'tray',
+          beforeLabel: 'Прокладка кабеля', afterLabel: 'Монтаж лотка' },
+      ],
+    }, {
+      seq: 2, kind: 'updated', author: { name: 'Иван' }, afterSubmission: false,
+      serverTime: '2026-12-13T09:00:00Z', changes: [],
     }] } };
   });
   render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
-  expect(screen.getByText('Объём · 12 м')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Прокладка кабеля' })).toBeTruthy();
+  expect(screen.getByText('Строка 2')).toBeTruthy();
+  expect(screen.getAllByText('Объём · 12 м')).toHaveLength(2);
   const journal = screen.getByRole('region', { name: 'Журнал отчёта' });
   expect(await within(journal).findByText(/правка после подачи/)).toBeTruthy();
-  expect(within(journal).getByText('Объём · 10 → 12')).toBeTruthy();
+  expect(within(journal).getByText('Отчёт сохранён без изменений')).toBeTruthy();
+  expect(within(journal).getByText('Строка 1 · Монтаж лотка · Объём · 10 → 12')).toBeTruthy();
+  expect(within(journal).getByText('Строка 1 · Монтаж лотка · Вид работы · Прокладка кабеля → Монтаж лотка')).toBeTruthy();
 });
 
 it('показывает менеджеру принятый объём с единицей задания', async () => {

@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Activity;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
@@ -28,13 +31,16 @@ public sealed partial class FieldReportExchangeTests
 
         var id = Guid.NewGuid();
         var line = Guid.NewGuid();
+        var removed = Guid.NewGuid();
         var web = $"/api/work/nonproject/reports/{id}";
         var path = field ? $"/api/field/v1/nonproject/reports/{id}" : web;
         var client = field ? phone : installer;
-        object Draft(decimal volume) => new
+        object Draft(decimal volume, bool changed = false) => new
         {
             date = Day16, shift = "day", hours = 2m, changeId = Guid.NewGuid(),
-            lines = new[] { new { id = line, workTypeId = World.WorkType, volume } },
+            lines = changed
+                ? new object[] { new { id = line, workTypeId = World.WorkTypeNeedsPlace, volume } }
+                : new object[] { new { id = line, workTypeId = World.WorkType, volume }, new { id = removed, description = "Склад" } },
         };
 
         var time = new DateTimeOffset(2026, 11, 17, 1, 0, 0, TimeSpan.Zero);
@@ -48,10 +54,18 @@ public sealed partial class FieldReportExchangeTests
                 new { changeId = Guid.NewGuid() });
             var pending = await ReadAsync(submitted, HttpStatusCode.OK);
             host.ModuleTime = time.AddMinutes(1);
-            var edit = Draft(12);
-            using var edited = await SendAsync(client, HttpMethod.Put, path, Version(pending), edit);
+            var unchanged = Draft(10);
+            using var resaved = await SendAsync(client, HttpMethod.Put, path, Version(pending), unchanged);
+            var resavedBody = await ReadAsync(resaved, HttpStatusCode.OK);
+            Assert.Empty(resavedBody.GetProperty("marks").EnumerateArray());
+            using var duplicate = await SendAsync(client, HttpMethod.Put, path, Version(pending), unchanged);
+            Assert.True((await ReadAsync(duplicate, HttpStatusCode.OK)).GetProperty("replayed").GetBoolean());
+
+            host.ModuleTime = time.AddMinutes(2);
+            var edit = Draft(12, changed: true);
+            using var edited = await SendAsync(client, HttpMethod.Put, path, Version(resavedBody), edit);
             var saved = await ReadAsync(edited, HttpStatusCode.OK);
-            using var retried = await SendAsync(client, HttpMethod.Put, path, Version(pending), edit);
+            using var retried = await SendAsync(client, HttpMethod.Put, path, Version(resavedBody), edit);
             Assert.True((await ReadAsync(retried, HttpStatusCode.OK)).GetProperty("replayed").GetBoolean());
 
             Assert.Equal("м", Assert.Single(saved.GetProperty("lines").EnumerateArray()).GetProperty("unitName").GetString());
@@ -59,7 +73,17 @@ public sealed partial class FieldReportExchangeTests
             var report = Assert.Single(queue.GetProperty("items").EnumerateArray());
             Assert.Contains(report.GetProperty("marks").EnumerateArray(), m => m.GetProperty("code").GetString() == "edited-after-submit");
             var journal = await reviewer.GetFromJsonAsync<JsonElement>(web + "/journal");
-            Assert.Single(journal.GetProperty("items").EnumerateArray(), item => item.GetProperty("afterSubmission").GetBoolean());
+            var adjustment = Assert.Single(journal.GetProperty("items").EnumerateArray(), item => item.GetProperty("afterSubmission").GetBoolean());
+            var changes = adjustment.GetProperty("changes").EnumerateArray().ToArray();
+            var kind = Assert.Single(changes, c => c.GetProperty("field").GetString() == "workTypeId");
+            Assert.Equal(line, kind.GetProperty("line").GetGuid());
+            Assert.Equal(1, kind.GetProperty("lineNumber").GetInt32());
+            Assert.Equal("Прокладка кабеля", kind.GetProperty("beforeLabel").GetString());
+            Assert.Equal("Монтаж лотка", kind.GetProperty("afterLabel").GetString());
+            var removedDescription = Assert.Single(changes, c => c.GetProperty("field").GetString() == "workDescription");
+            Assert.Equal(removed, removedDescription.GetProperty("line").GetGuid());
+            Assert.Equal(2, removedDescription.GetProperty("lineNumber").GetInt32());
+            Assert.Equal("Склад", removedDescription.GetProperty("lineTitle").GetString());
 
             using var scope = host.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -68,11 +92,75 @@ public sealed partial class FieldReportExchangeTests
             var entry = Assert.Single(entries);
             Assert.Equal(ReportActions.EditedAfterSubmission.Code, entry.Action);
             Assert.Equal("Монтажник", entry.ActorName);
-            Assert.Equal(time.AddMinutes(1), entry.OccurredAt);
-            Assert.Equal("изменено: volume", entry.After);
+            Assert.Equal(time.AddMinutes(2), entry.OccurredAt);
+            Assert.Equal(ActivityChannel.Ui.Code, entry.Channel);
+            Assert.Contains("volume", entry.After);
+            Assert.Contains("workTypeId", entry.After);
             Assert.Contains("Вне проекта", entry.TargetLabel);
         }
         finally { host.ModuleTime = null; }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NonProject_assignment_keeps_issued_unit_after_catalog_change(bool field)
+    {
+        await World.SeedAsync();
+        var (_, manager) = await World.ManagerAsync("Менеджер", World.SiteA,
+            WorkModule.DevicesManage, WorkModule.NonProjectAssign, WorkModule.SitesAll, CorePermissions.WorkTypesEdit);
+        var (employee, installer) = await World.InstallerAsync("Монтажник");
+        using var phone = host.CreateClient();
+        if (field) await ConnectAsync(manager, phone, employee);
+
+        var assignment = Guid.NewGuid();
+        var assignmentPath = $"/api/work/nonproject/assignments/{assignment}";
+        using var issuedResponse = await PutAsync(manager, assignmentPath, "0",
+            new { employeeId = employee, date = Day16, workTypeId = World.WorkType });
+        var issued = await ReadAsync(issuedResponse, HttpStatusCode.OK);
+        string? proof = null;
+        if (field)
+        {
+            var tasks = await phone.GetFromJsonAsync<JsonElement>($"/api/field/v1/nonproject/assignments?date={Day16}");
+            proof = Assert.Single(tasks.GetProperty("items").EnumerateArray()).GetProperty("assignmentProof").GetString();
+            Assert.False(string.IsNullOrEmpty(proof));
+        }
+
+        var seed = new WorkTypeSeed(host);
+        var source = (await seed.SendAsync(new GetCommonDataEntryQuery(World.Unit)))!;
+        var work = (await seed.SendAsync(new GetCommonDataEntryQuery(World.WorkType)))!;
+        var next = await seed.RecordAsync(source.CompositeTypeId, "шт");
+        using var changed = await PutAsync(manager, $"/api/work-types/{work.Id}", work.Version, new
+        {
+            displayName = work.DisplayName,
+            data = WorkTypeSeed.WorkTypeData("01.02", work.DisplayName!, next),
+        });
+        await ReadAsync(changed, HttpStatusCode.OK);
+        if (field)
+        {
+            using var cancelled = await SendAsync(manager, HttpMethod.Post, assignmentPath + "/cancel", Version(issued), null);
+            await ReadAsync(cancelled, HttpStatusCode.OK);
+        }
+
+        var id = Guid.NewGuid();
+        var reportPath = field ? $"/api/field/v1/nonproject/reports/{id}" : $"/api/work/nonproject/reports/{id}";
+        using var saved = await SendAsync(field ? phone : installer, HttpMethod.Put, reportPath, "0", new
+        {
+            date = Day16, shift = "day", hours = 2m, changeId = Guid.NewGuid(),
+            lines = new object[]
+            {
+                new { id = Guid.NewGuid(), workTypeId = World.WorkType, unitId = World.Unit, volume = 12m,
+                    dailyAssignmentId = assignment, assignmentProof = proof },
+                new { id = Guid.NewGuid(), workTypeId = World.WorkType, unitId = next.Id, volume = 3m },
+            },
+        });
+        var lines = (await ReadAsync(saved, HttpStatusCode.Created)).GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(World.Unit, lines[0].GetProperty("unitId").GetGuid());
+        Assert.Equal("м", lines[0].GetProperty("unitName").GetString());
+        Assert.Equal(assignment, lines[0].GetProperty("dailyAssignmentId").GetGuid());
+        Assert.Equal(field, lines[0].GetProperty("assignmentCancelled").GetBoolean());
+        Assert.Equal(next.Id, lines[1].GetProperty("unitId").GetGuid());
+        Assert.Equal("шт", lines[1].GetProperty("unitName").GetString());
     }
 
     [Fact]
