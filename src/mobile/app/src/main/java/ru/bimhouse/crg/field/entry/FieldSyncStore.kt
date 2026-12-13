@@ -51,6 +51,9 @@ internal interface FieldSyncDao {
     @Query("SELECT * FROM reference_items WHERE scope = :scope AND staged = 0 ORDER BY id")
     suspend fun publishedReferences(scope: String): List<CachedReference>
 
+    @Query("SELECT body FROM reference_items WHERE scope = :scope AND staged = 0 AND id = :id")
+    suspend fun publishedReferenceBody(scope: String, id: String): String?
+
     @Upsert
     suspend fun saveReferences(items: List<CachedReference>)
 

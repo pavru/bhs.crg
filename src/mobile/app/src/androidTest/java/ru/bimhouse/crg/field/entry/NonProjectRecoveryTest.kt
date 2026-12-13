@@ -60,6 +60,114 @@ class NonProjectRecoveryTest {
     private fun JsonObject.bytes() = toString().encodeToByteArray()
 
     @Test
+    fun restoresWebAssignmentProofAfterOfficeDeletesEditedLine() = runBlocking {
+        restoreWebAssignment(proofBeforeEdit = false)
+    }
+
+    @Test
+    fun keepsProofSavedOfflineWhenAssignmentIsCancelledBeforeReview() = runBlocking {
+        restoreWebAssignment(proofBeforeEdit = true)
+    }
+
+    private suspend fun restoreWebAssignment(proofBeforeEdit: Boolean) {
+        val task = NonProjectAssignment(UUID.randomUUID().toString(), "Кабель", "cable", "m", true, "day-proof")
+        val rowId = UUID.randomUUID().toString()
+        val path = "$FIELD_NON_PROJECT_REPORTS/$id"
+        fun office(version: Int, volume: Int): JsonObject = buildJsonObject {
+            val base = report(id, version, "draft")
+            base.forEach { (key, value) -> put(key, value) }
+            put("lines", JsonArray(base.getValue("lines").jsonArray + buildJsonObject {
+                put("id", rowId)
+                put("workTypeId", task.workTypeId)
+                put("unitId", task.unitId)
+                put("dailyAssignmentId", task.id)
+                put("volume", volume)
+            }))
+        }
+        val sync = NonProjectSync(db)
+        suspend fun receive(active: Boolean) {
+            val assignment = if (active) task else task.copy(canTransfer = false, assignmentProof = null)
+            sync.receive(true, "device", { url ->
+                if (url.startsWith(FIELD_NON_PROJECT_REPORTS))
+                    fieldSyncJson.encodeToString(FieldReportPage(emptyList(), emptyList(), 0, false)).encodeToByteArray()
+                else fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(day.toString(), listOf(assignment)))
+                    .encodeToByteArray()
+            }, { true })
+        }
+
+        delivery.refreshRepairSource(office(1, 1))
+        store.reconcileReports(profile)
+        val downloaded = requireNotNull(store.report(id))
+        val row = downloaded.lines.single { it.id == rowId }
+        assertNull(row.assignmentProof)
+        if (proofBeforeEdit) receive(active = true)
+        val edited = store.edit(id, downloaded.report.revision, input.copy(lines = listOf(line, row.copy(volume = "3"))), action())
+        if (proofBeforeEdit) {
+            assertEquals("day-proof", edited.lines.single { it.id == rowId }.assignmentProof)
+            receive(active = false)
+        }
+        FieldOutbox(delivery, get = { report(id, 2, "draft").bytes() }, nonProjectReports = true, send = {
+            assertEquals("1", it.version)
+            throw FieldHttpFailure(409, "version-conflict")
+        }).deliver()
+        if (!proofBeforeEdit) receive(active = true)
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        val restore = review.lineChoices.single { it.lineId == rowId }
+        val correction = action()
+        store.confirmRepairReview(review, profile, correction, selected = setOf(restore))
+        val restored = store.pendingActions().single().snapshot().lines.single { it.id == rowId }
+        assertEquals("day-proof", restored.assignmentProof)
+        assertEquals("3", restored.volume)
+
+        // Отмена и перезапуск после выбора не должны менять уже записанную операцию.
+        receive(active = false)
+        store.close()
+        val reopened = OfflineDatabase.open(context, owner)
+        OfflineReportStore(reopened).use { fresh ->
+            val calls = mutableListOf<String>()
+            FieldOutbox(FieldDeliveryStore(reopened), get = { error(it) }, nonProjectReports = true, send = { request ->
+                calls += request.path
+                assertEquals("2", request.version)
+                assertEquals(correction.id.toString(), request.body.fieldText("changeId"))
+                val sent = request.body.getValue("lines").jsonArray.map { it.jsonObject }
+                assertEquals(2, sent.size)
+                assertNull(sent.single { it.fieldText("id") == line.id }.fieldText("assignmentProof"))
+                val linked = sent.single { it.fieldText("id") == rowId }
+                assertEquals(task.id, linked.fieldText("dailyAssignmentId"))
+                assertEquals("3", linked.fieldText("volume"))
+                assertEquals("day-proof", linked.fieldText("assignmentProof"))
+                office(3, 3).bytes()
+            }).deliver()
+            assertEquals(listOf(path), calls)
+            assertTrue(fresh.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
+    fun restoresOnlyMatchingActiveProofForOriginalDateAndPreservesSavedProof() = runBlocking {
+        val saved = store.create(id, input, action()).report
+        val task = NonProjectAssignment("task", "Склад", canTransfer = true, assignmentProof = "current")
+        val snapshot = NonProjectAssignmentSnapshot(day.toString(), listOf(
+            task, task.copy(id = "cancelled", canTransfer = false),
+            task.copy(id = "catalog", workTypeId = "cable", unitId = "m"),
+        ))
+        db.syncDao().saveReferences(listOf(CachedReference("nonproject-assignments", false, saved.date,
+            fieldSyncJson.encodeToString(snapshot))))
+        val linked = line.copy(dailyAssignmentId = task.id)
+        suspend fun proof(row: WorkLine) = db.withNonProjectProofs(saved, listOf(row)).single().assignmentProof
+        assertEquals("current", proof(linked))
+        assertEquals("saved", proof(linked.copy(assignmentProof = "saved")))
+        assertNull(proof(linked.copy(customName = "Другая работа")))
+        assertNull(proof(linked.copy(dailyAssignmentId = "cancelled")))
+        assertNull(proof(linked.copy(dailyAssignmentId = "unknown")))
+        val catalog = linked.copy(dailyAssignmentId = "catalog", customName = null, workTypeId = "cable", unitId = "m")
+        assertNull(proof(catalog.copy(unitId = "pcs")))
+        assertNull(proof(catalog.copy(workTypeId = "other")))
+        assertNull(db.withNonProjectProofs(saved.copy(date = "2026-12-14"), listOf(linked)).single().assignmentProof)
+        assertEquals(listOf(linked), db.withNonProjectProofs(saved, listOf(linked), listOf(linked)))
+    }
+
+    @Test
     fun explicitlyRestoresDeletedWorkFromPendingSubmissionOnKeyCollision() = runBlocking {
         restoreSubmissionAfterCollision(rejected = false)
     }

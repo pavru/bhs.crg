@@ -154,7 +154,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         check(selected.all { it in review.lineChoices } && (!takeLocalHours || review.chooseHours))
         val state = requireNotNull(db.deliveryDao().state(review.reportId))
         val current = requireNotNull(dao.report(review.reportId))
-        val lines = applyRepairLineChoices(review, selected)
+        val chosen = applyRepairLineChoices(review, selected)
+        val lines = db.withNonProjectProofs(current, chosen, review.remote)
         val hours = review.resolveHours(takeLocalHours, enteredHours)
         val alreadyAccepted = review.alreadyAccepted(lines, hours)
         val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile, hours)
@@ -469,7 +470,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 revision = current.revision + 1,
             )
             dao.update(report)
-            val lines = if (dateOrSiteChanged) input.lines.map(WorkLine::withoutAssignment) else input.lines
+            val lines = if (dateOrSiteChanged) input.lines.map(WorkLine::withoutAssignment)
+                else db.withNonProjectProofs(report, input.lines)
             val removedLines = dao.lines(key).filter { old -> lines.none { it.id == old.value.id } }
             for (row in removedLines) db.photoDao().removeLine(key, row.value.id)
             replaceLines(key, lines)

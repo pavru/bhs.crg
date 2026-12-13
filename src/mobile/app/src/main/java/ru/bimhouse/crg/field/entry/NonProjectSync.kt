@@ -67,6 +67,38 @@ internal data class NonProjectDraft(
             assignmentOrigins = assignmentOrigins - id)
 }
 
+// Отчёт из веба содержит связь, но подтверждение приходит со снимком заданий.
+// Сохраняем его вместе с фактом до отправки, в том числе при восстановлении
+// удалённой в офисе строки. Уже записанное подтверждение переживает отмену.
+private suspend fun OfflineDatabase.activeNonProjectAssignments(date: String): Map<String, NonProjectAssignment> {
+    val dao = syncDao()
+    val body = dao.publishedReferenceBody(NON_PROJECT_ASSIGNMENTS, date)
+        ?: dao.referenceState(NON_PROJECT_ASSIGNMENTS)?.metadataJson ?: return emptyMap()
+    val day = fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(body)
+    if (day.date != date) return emptyMap()
+    return day.items.filter { it.canTransfer && !it.assignmentProof.isNullOrBlank() }.associateBy { it.id }
+}
+
+private fun WorkLine.withAssignmentProof(active: Map<String, NonProjectAssignment>): WorkLine {
+    if (dailyAssignmentId == null || !assignmentProof.isNullOrBlank()) return this
+    val task = active[dailyAssignmentId] ?: return this
+    if (task.workTypeId != workTypeId || task.unitId != unitId ||
+        (workTypeId == null && task.name != customName?.trim())) return this
+    return copy(assignmentProof = task.assignmentProof)
+}
+
+internal suspend fun OfflineDatabase.withNonProjectProofs(
+    report: ReportRecord, lines: List<WorkLine>, remote: List<WorkLine> = emptyList(),
+): List<WorkLine> {
+    if (!report.isNonProject || lines.none { it.dailyAssignmentId != null && it.assignmentProof.isNullOrBlank() }) return lines
+    val active = activeNonProjectAssignments(report.date)
+    if (active.isEmpty()) return lines
+    val existing = remote.associate { it.id to it.dailyAssignmentId }
+    return lines.map { line ->
+        if (existing[line.id] == line.dailyAssignmentId) line else line.withAssignmentProof(active)
+    }
+}
+
 // После отвязки в офисе задание может находиться в новой строке. Переносим туда
 // его объём, но не занимаем id самостоятельной работы, уже имеющейся на телефоне.
 internal fun alignNonProjectLines(
@@ -141,10 +173,8 @@ internal suspend fun OfflineDatabase.keepNonProjectShift(
         submittedAt = current.submittedAt.takeIf { submit != null }, returnNote = null, returnedAt = null)
     val ids = mutableMapOf<String, String>()
     fun newId(id: String) = ids.getOrPut(id) { UUID.randomUUID().toString() }
-    val proofs = NonProjectSync(this).snapshots()[current.date]?.items.orEmpty().filter { it.canTransfer }
-        .associate { it.id to it.assignmentProof }
-    fun copyLine(line: WorkLine) = line.copy(id = newId(line.id),
-        assignmentProof = line.assignmentProof ?: line.dailyAssignmentId?.let(proofs::get))
+    val active = activeNonProjectAssignments(current.date)
+    fun copyLine(line: WorkLine) = line.withAssignmentProof(active).copy(id = newId(line.id))
     val copied = lines.map(::copyLine)
     dao.update(report)
     dao.deleteLines(local)

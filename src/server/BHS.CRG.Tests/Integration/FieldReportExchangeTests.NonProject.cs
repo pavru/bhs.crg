@@ -12,6 +12,61 @@ namespace BHS.CRG.Tests.Integration;
 public sealed partial class FieldReportExchangeTests
 {
     [Fact]
+    public async Task NonProject_restoring_a_line_deleted_in_web_requires_its_assignment_proof()
+    {
+        await World.SeedAsync();
+        var (_, manager) = await World.ManagerAsync("Менеджер", World.SiteA,
+            WorkModule.DevicesManage, WorkModule.NonProjectAssign, WorkModule.SitesAll);
+        var (employee, installer) = await World.InstallerAsync("Монтажник");
+        await World.Assignments.AssignedAsync(employee, World.SiteA, AssignmentKind.Installer, Day16, Day16);
+        using var phone = host.CreateClient();
+        await ConnectAsync(manager, phone, employee);
+
+        var assignment = Guid.NewGuid();
+        var assignmentPath = $"/api/work/nonproject/assignments/{assignment}";
+        using var issue = await PutAsync(manager, assignmentPath, "0",
+            new { employeeId = employee, date = Day16, workTypeId = World.WorkType });
+        var issued = await ReadAsync(issue, HttpStatusCode.OK);
+        var tasks = await phone.GetFromJsonAsync<JsonElement>($"/api/field/v1/nonproject/assignments?date={Day16}");
+        var proof = Assert.Single(tasks.GetProperty("items").EnumerateArray()).GetProperty("assignmentProof").GetString();
+        Assert.False(string.IsNullOrEmpty(proof));
+
+        var id = Guid.NewGuid();
+        var row = Guid.NewGuid();
+        var web = $"/api/work/nonproject/reports/{id}";
+        var field = $"/api/field/v1/nonproject/reports/{id}";
+        var other = new { id = Guid.NewGuid(), description = "Склад" };
+        object Linked(int volume, string? assignmentProof = null) => new
+        {
+            id = row, dailyAssignmentId = assignment, workTypeId = World.WorkType, unitId = World.Unit, volume, assignmentProof,
+        };
+        object Draft(params object[] lines) => new { date = Day16, shift = "day", hours = 2m, changeId = Guid.NewGuid(), lines };
+        using var created = await PutAsync(installer, web, "0", Draft(other, Linked(1)));
+        var initial = Version(await ReadAsync(created, HttpStatusCode.Created));
+        using var deleted = await PutAsync(installer, web, initial, Draft(other));
+        var current = Version(await ReadAsync(deleted, HttpStatusCode.OK));
+        await RefusedAsync(SendAsync(phone, HttpMethod.Put, field, initial, Draft(other, Linked(3))),
+            HttpStatusCode.Conflict, "version-conflict");
+        await RefusedAsync(SendAsync(phone, HttpMethod.Put, field, current, Draft(other, Linked(3))),
+            HttpStatusCode.BadRequest, "assignment-link-invalid");
+
+        using var cancel = await SendAsync(manager, HttpMethod.Post, $"{assignmentPath}/cancel", Version(issued), null);
+        cancel.EnsureSuccessStatusCode();
+        var restored = Draft(other, Linked(3, proof));
+        using var saved = await SendAsync(phone, HttpMethod.Put, field, current, restored);
+        var result = await ReadAsync(saved, HttpStatusCode.OK);
+        var linked = Assert.Single(result.GetProperty("lines").EnumerateArray(), l => l.GetProperty("id").GetGuid() == row);
+        Assert.Equal(assignment, linked.GetProperty("dailyAssignmentId").GetGuid());
+        Assert.Equal(3m, linked.GetProperty("volume").GetDecimal());
+        Assert.True(linked.GetProperty("assignmentCancelled").GetBoolean());
+        using var retry = await SendAsync(phone, HttpMethod.Put, field, current, restored);
+        var replay = await ReadAsync(retry, HttpStatusCode.OK);
+        Assert.True(replay.GetProperty("replayed").GetBoolean());
+        Assert.Equal(Version(result), Version(replay));
+        Assert.Equal(2, replay.GetProperty("lines").GetArrayLength());
+    }
+
+    [Fact]
     public async Task NonProject_offline_proof_survives_cancellation_and_does_not_enter_the_old_feed()
     {
         await World.SeedAsync();
