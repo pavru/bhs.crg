@@ -5,6 +5,7 @@ import { fieldNotificationsMockup } from './mob-notifications/mockup';
 import type { LiveMockup } from './mockup-model';
 import { systemManagedInstancesMockup } from './system-managed-instances/mockup';
 import { systemManagedDefinitionsMockup } from './system-managed-definitions/mockup';
+import { systemCatalogsMockup } from './unf02/mockup';
 
 export const duplicatePaymentMockup: LiveMockup = {
   id: 'costs-invoice-duplicate-payment-block',
@@ -307,7 +308,7 @@ export const liveMockups = [
     aliases: [],
     reference: 'openspec/changes/work-employee-device-entry/design.md · D4',
   },
-  duplicatePaymentMockup, paymentRequisitesMockup, workEntryMockup, workReportEditingMockup, workExtraAssignmentsMockup, planOffersMockup, planCalendarsMockup,
+  systemCatalogsMockup, duplicatePaymentMockup, paymentRequisitesMockup, workEntryMockup, workReportEditingMockup, workExtraAssignmentsMockup, planOffersMockup, planCalendarsMockup,
   planSchedulesMockup, planProgressMockup, workSummaryMockup, workCustomerFieldsMockup, workMaterialsMockup,
   {
     id: 'plan-estimate-mapping-04-material-workspace',
