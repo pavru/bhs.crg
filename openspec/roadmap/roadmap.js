@@ -1,6 +1,6 @@
 (function () {
   const { stage, changes: CH, claudeMarks } = JSON.parse(document.getElementById('data').textContent);
-  const storageKey = stage === '5' ? 'roadmap-ui-5' : 'roadmap-ui';
+  const storageKey = stage === '3-4' ? 'roadmap-ui' : 'roadmap-ui-' + stage;
   const CHANGE_IDS = Object.keys(CH);
   const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
   const titleOf = id => cap(CH[id].title);
@@ -28,7 +28,7 @@
   }
   function refsOf(text, own) {
     const refs = [];
-    (text.match(/`((?:plan|work|mob)-\d\d(?:-[a-z0-9-]+)?|core-attachment-owner)`/g) || []).forEach(t => {
+    (text.match(/`((?:plan|work|mob|unf)-\d\d(?:-[a-z0-9-]+)?|core-attachment-owner)`/g) || []).forEach(t => {
       const id = t.slice(1, -1);
       const full = CH[id] ? id : CHANGE_IDS.find(k => k.startsWith(id + '-'));
       if (full && full !== own && !/-00-epic$/.test(full) && !refs.includes(full)) refs.push(full);
@@ -38,7 +38,7 @@
   function groups(epic, prefix, filter) {
     return CH[epic].sections.filter(s => s.items.length && filter(s)).map(section => ({
       title: section.title, steps: section.items.map(item => {
-        const m = item.text.match(/^`((?:plan|work|mob)-\d\d-[a-z0-9-]+)`(?:\s*\(\d+\)(?:\s*—\s*|,\s*)?|\s*—\s*)/);
+        const m = item.text.match(/^`((?:plan|work|mob|unf)-\d\d-[a-z0-9-]+)`(?:\s*\(\d+\)(?:\s*—\s*|,\s*)?|\s*—\s*)/);
         const change = m && CH[m[1]] ? m[1] : null;
         const text = change ? item.text.slice(m[0].length) : item.text;
         return { key: epic + ':' + item.n, num: prefix + item.n, text, done: item.done,
@@ -47,7 +47,7 @@
     }));
   }
   function tail(epic, prefix) {
-    const number = { plan: 3, work: 4, mob: 5 }[prefix];
+    const number = { plan: 3, work: 4, mob: 5, unf: 'УНФ' }[prefix];
     const listed = new Set(groups(epic, '', () => true).flatMap(g => g.steps.map(s => s.change)));
     const steps = CHANGE_IDS.filter(id => id.startsWith(prefix + '-') && id !== epic && !listed.has(id))
       .map((id, i) => ({ key: id + ':change', num: number + '·+' + (i + 1),
@@ -63,11 +63,17 @@
     text: 'Владелец в реестре и порт IModuleBlobs. Опора для Work-17.', refs: [], withdrawn: false,
     done: CH['core-attachment-owner'].archived,
   }] }] : [];
-  const TRACKS = stage === '5' ? [
-    { id: 'M', title: 'Этап 5 · Полевой API и Android', short: 'Этап 5',
-      sub: 'Условия старта и приёмки каждой вехи читаются из плана этапа.',
-      groups: groups('mob-00-epic', '5·', () => true).concat(tail('mob-00-epic', 'mob')) },
-  ] : [
+  const singleTrack = {
+    '5': { id: 'M', prefix: 'mob', label: '5·', title: 'Этап 5 · Полевой API и Android', short: 'Этап 5',
+      sub: 'Условия старта и приёмки каждой вехи читаются из плана этапа.' },
+    unf: { id: 'U', prefix: 'unf', label: 'У·', title: 'Работы по синхронизации', short: '1С УНФ',
+      sub: 'Между работами требуется архив зависимости. Внутри одной работы PR идут по порядку.' },
+  }[stage];
+  const TRACKS = singleTrack ? [{
+    ...singleTrack,
+    groups: groups(singleTrack.prefix + '-00-epic', singleTrack.label, () => true)
+      .concat(tail(singleTrack.prefix + '-00-epic', singleTrack.prefix)),
+  }] : [
     { id: 'C', title: 'Этап 4 · Учёт работ', short: 'Work · приоритет',
       sub: 'Один change Work в отдельной дочерней сессии. Под change — вехи его PR и условия старта.',
       groups: groups('work-00-epic', '4·', s => !/^1\./.test(s.title)).concat(tail('work-00-epic', 'work')) },
@@ -97,7 +103,8 @@
   const partMatches = (id, p) => matches(p.title) || matches(id) || p.conditions.some(c => matches(c.label))
     || partTasks(id, p).some(t => matches(t.text) || matches(t.n));
   function visibleParts(step) {
-    const parentHit = matches(step.text) || matches(step.num) || matches(step.change) || matches(titleOf(step.change));
+    const parentHit = matches(step.text) || matches(step.num) || matches(step.change) || matches(titleOf(step.change))
+      || CH[step.change].requirements?.some(tag => tag.toLowerCase() === ui.q);
     return CH[step.change].milestones.filter(p => filterPart(p) && (parentHit || partMatches(step.change, p)));
   }
   function visible(step) {
