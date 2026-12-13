@@ -7,6 +7,7 @@ import type { LiveMockup } from './mockup-model';
 import { systemManagedInstancesMockup } from './system-managed-instances/mockup';
 import { systemManagedDefinitionsMockup } from './system-managed-definitions/mockup';
 import { systemCatalogsMockup } from './unf02/mockup';
+import { workEntryMockup } from './work22/mockup';
 
 export const duplicatePaymentMockup: LiveMockup = {
   id: 'costs-invoice-duplicate-payment-block',
@@ -34,20 +35,6 @@ export const paymentRequisitesMockup: LiveMockup = {
   ],
   aliases: [],
   reference: 'openspec/changes/costs-invoice-payment-requisites/design.md · D4',
-};
-
-const workEntryMockup: LiveMockup = {
-  id: 'work-22-web-entry-ui',
-  title: 'Веб-ввод отчёта · Р3',
-  kind: 'design',
-  entry: 'work22.html',
-  pages: [
-    { path: 'a', title: 'А · Реестр и сетка' },
-    { path: 'b', title: 'Б · Карточки на одной странице' },
-    { path: 'c', title: 'В · Ввод по шагам' },
-  ],
-  aliases: [],
-  reference: 'openspec/changes/work-22-web-entry-ui/design.md · Раунд Р3',
 };
 
 export const planOffersMockup: LiveMockup = {
