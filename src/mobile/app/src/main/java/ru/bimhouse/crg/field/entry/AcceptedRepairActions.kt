@@ -83,7 +83,8 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                 if (review.lineChoices.isNotEmpty()) {
                     if (review.nonProject && review.remoteId != review.reportId)
                         Text("На эту смену уже есть отчёт. Сверьте состав и выберите значения для спорных строк.")
-                    else if (review.hasLineBase) Text("Отметьте, какие значения взять с телефона. Связанные реквизиты показаны вместе.")
+                    else if (review.nonProject || review.hasLineBase)
+                        Text("Отметьте, какие значения взять с телефона. Связанные реквизиты показаны вместе.")
                     else Text("У старой правки нет исходного снимка. Отметьте, что перенести с телефона. Остальное сохранится в офисной версии.")
                     val office = review.remote.associateBy { it.id }
                     val phone = review.local.associateBy { it.id }

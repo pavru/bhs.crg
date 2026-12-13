@@ -80,6 +80,76 @@ class NonProjectConflictTest {
         }, nonProjectReports = true, send = { reply(it).bytes() }).deliver()
     }
 
+    private suspend fun interruptAfterSave(): LocalAction {
+        val submit = action()
+        val draft = store.create(id, input, action())
+        store.submit(id, draft.report.revision, submit)
+        val interrupted = runCatching {
+            send { request ->
+                if (request.method == "POST") throw IOException("Связь потеряна перед подачей")
+                report(1, listOf(a))
+            }
+        }
+        assertTrue(interrupted.exceptionOrNull() is IOException)
+        assertEquals(ReportAction.SUBMIT, store.pendingActions().single().action)
+        return submit
+    }
+
+    @Test
+    fun restoresPhoneHoursAndWorkBeforeRetryingOnlyPendingSubmit() = runBlocking {
+        val submit = interruptAfterSave()
+        val empty = JsonObject(report(2, emptyList()) - "hours")
+        send(empty) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertTrue(review.chooseHours)
+        assertNotNull(review.requiredLineError(review.merged, profile))
+        assertNotNull(review.requiredLineError(review.merged, profile, review.localHours))
+        val restore = setOf(review.lineChoices.single { it.lineId == a.id })
+        assertNull(review.requiredLineError(applyRepairLineChoices(review, restore), profile, review.localHours))
+
+        val correction = action()
+        store.confirmRepairReview(review, profile, correction, restore, takeLocalHours = true)
+        val pending = store.pendingActions()
+        assertEquals(listOf(ReportAction.EDIT, ReportAction.SUBMIT), pending.map { it.action })
+        assertEquals(submit.id.toString(), pending.last().actionId)
+        assertEquals(submit.deviceTime.toString(), pending.last().deviceTime)
+        val sent = mutableListOf<String>()
+        send { request ->
+            sent += request.method
+            if (request.method == "PUT") {
+                assertEquals("2", request.version)
+                assertEquals(correction.id.toString(), request.body.fieldText("changeId"))
+                assertEquals("2", request.body.fieldText("hours"))
+                assertEquals(setOf(a.customName), request.names())
+                report(3, listOf(a))
+            } else {
+                assertEquals("3", request.version)
+                assertEquals(submit.id.toString(), request.body.fieldText("changeId"))
+                report(4, listOf(a), "submitted")
+            }
+        }
+        assertEquals(listOf("PUT", "POST"), sent)
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun keepingCompleteOfficeDraftRetriesOnlyTheOriginalSubmission() = runBlocking {
+        val submit = interruptAfterSave()
+        send(report(2, listOf(c))) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        store.confirmRepairReview(review, profile, action())
+        val pending = store.pendingActions().single()
+        assertEquals(ReportAction.SUBMIT, pending.action)
+        assertEquals(listOf(c), pending.snapshot().lines)
+        send { request ->
+            assertEquals("POST", request.method)
+            assertEquals("2", request.version)
+            assertEquals(submit.id.toString(), request.body.fieldText("changeId"))
+            report(3, listOf(c), "submitted")
+        }
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
     @Test
     fun lostCreateResponseDoesNotAuthorizeOverwriteOfLaterWebEdit() = runBlocking {
         val create = action()

@@ -105,7 +105,9 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val remoteHours = remote.report.hours
         val baseHeader = base?.repairBaseHeader
         val localChangedHours = baseHeader != null && !sameReportHours(localHours, baseHeader.hours)
-        val chooseHours = !sameReportHours(localHours, remoteHours) && edits.isNotEmpty() &&
+        // После доставки PUT в очереди может остаться одна подача с полным снимком смены.
+        val compareInput = edits.isNotEmpty() || key.isNonProject
+        val chooseHours = !sameReportHours(localHours, remoteHours) && compareInput &&
             (baseHeader == null || (localChangedHours && !sameReportHours(remoteHours, baseHeader.hours)))
         val photos = if (edits.isEmpty()) emptyList() else db.photoDao().all().filter { it.reportId == id }
         val officeByLine = remote.lines.associateBy { it.id }
@@ -124,7 +126,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         }
         val removedPhotos = photos.filter { it.state == "removed" }.groupBy { it.lineId }
             .mapValues { (_, rows) -> rows.mapTo(mutableSetOf()) { it.id } }
-        val lines = if (edits.isEmpty()) RepairLineReview(remote.lines, emptyList())
+        val lines = if (!compareInput) RepairLineReview(remote.lines, emptyList())
             else reviewRepairLines(if (collision) emptyList() else base?.repairBase, local, remote.lines, removedPhotos) {
                 if (key.isNonProject) null else profile.work(it)
             }
@@ -152,24 +154,35 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             if (lines.none { it.id == row.value.id }) db.photoDao().removeLine(report.id, row.value.id)
         }
         replaceLines(report.id, lines)
-        val queue = if (review.nonProject && !alreadyAccepted) dao.moveNonProjectSubmitLast(review.queue) else review.queue
-        val edit = queue.lastOrNull { it.action != ReportAction.SUBMIT }
         if (alreadyAccepted) {
             // Монтажник подтвердил совпадающий состав уже принятого отчёта.
             dao.acknowledge(report.id, review.queue.last().sequence)
-        } else if (edit != null) {
-            // Перезаписываем EDIT на прежнем месте. SUBMIT сохраняет порядок, id и время пользователя.
-            dao.acknowledge(report.id, edit.sequence - 1)
-            val snapshot = LocalReport(report, lines, repairBase = review.remote,
-                repairBaseHeader = ReportEditBaseHeader(review.remoteHours))
-            dao.updateAction(edit.copy(action = ReportAction.EDIT, actionId = action.id.toString(), deviceTime = action.deviceTime.toString(),
-                snapshotJson = Json.encodeToString(snapshot)))
+        } else {
+            queueReviewedReport(review, LocalReport(report, lines), action)
         }
         db.deliveryDao().save(state.copy(remoteId = review.remoteId, version = review.version,
             inFlightJson = null, refusal = null, refusalJson = null))
     }
 
-
+    private suspend fun queueReviewedReport(review: RepairReview, result: LocalReport, action: LocalAction) {
+        val queue = if (review.nonProject) dao.moveNonProjectSubmitLast(review.queue) else review.queue
+        val edit = queue.lastOrNull { it.action != ReportAction.SUBMIT }
+        val changed = result.lines != review.remote || !sameReportHours(result.report.hours, review.remoteHours)
+        val restore = edit == null && review.nonProject && changed
+        if (edit != null || restore) {
+            val slot = edit ?: queue.single()
+            dao.acknowledge(review.reportId, slot.sequence - 1)
+            val snapshot = result.copy(repairBase = review.remote, repairBaseHeader = ReportEditBaseHeader(review.remoteHours))
+            dao.updateAction(slot.copy(action = ReportAction.EDIT, actionId = action.id.toString(),
+                deviceTime = action.deviceTime.toString(), snapshotJson = Json.encodeToString(snapshot)))
+        }
+        if (review.nonProject && review.submitPending) {
+            val submit = queue.last().copy(snapshotJson = Json.encodeToString(result))
+            // Для восстановления из единственного SUBMIT его место занял EDIT.
+            // Возвращаем подачу в очередь с прежним идентификатором и временем действия.
+            if (restore) dao.enqueue(submit.copy(sequence = 0)) else dao.updateAction(submit)
+        }
+    }
 
     /** Сопоставление меняет только ещё не подготовленное к отправке исправление, не его changeId или исходный состав. */
     internal suspend fun mapQueuedRepairCatalogLine(reportId: String, lineId: String, map: (WorkLine) -> WorkLine): Boolean =
