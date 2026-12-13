@@ -112,14 +112,27 @@ internal class NonProjectSync(private val db: OfflineDatabase) {
     }
 }
 
+// Только после явного отказа или подтверждения сверки, внутри транзакции Room.
+// Оставляем исходный id и время подачи, а её снимок приводим к исправленному составу.
+internal suspend fun OfflineDao.moveNonProjectSubmitLast(queue: List<PendingReportAction>): List<PendingReportAction> {
+    val submit = queue.singleOrNull { it.action == ReportAction.SUBMIT } ?: return queue
+    val latest = queue.last()
+    if (latest == submit) return queue
+    check(latest.action == ReportAction.EDIT && latest.snapshot().report.isNonProject)
+    check(removePendingSubmit(submit.sequence) == 1)
+    enqueue(submit.copy(sequence = 0, snapshotJson = latest.snapshotJson))
+    return pendingAfter(submit.reportId, 0)
+}
+
 internal fun nonProjectRequest(
     state: FieldDeliveryState, first: PendingReportAction, last: PendingReportAction, snapshot: LocalReport,
+    correctiveChangeId: String? = null,
 ): FieldOutboxRequest? {
     val submit = first.action == ReportAction.SUBMIT
     val current = state.version ?: if (first.action == ReportAction.CREATE) "0" else return null
     val base = "$FIELD_NON_PROJECT_REPORTS/${state.remoteId}"
     val body = buildJsonObject {
-        put("changeId", first.actionId)
+        put("changeId", correctiveChangeId ?: first.actionId)
         put("deviceTime", last.deviceTime)
         if (!submit) {
             put("date", snapshot.report.date)

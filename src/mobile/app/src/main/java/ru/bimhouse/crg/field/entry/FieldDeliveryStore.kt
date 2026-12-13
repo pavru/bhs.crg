@@ -22,6 +22,12 @@ internal data class FieldDeliveryState(
 ) {
     fun request(): FieldOutboxRequest? = inFlightJson?.let { fieldSyncJson.decodeFromString(it) }
 
+    fun reviewTarget(): String? = when (refusal) {
+        "version-conflict" -> remoteId
+        "report-key-taken" -> refusalJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it).fieldText("existingId") }
+        else -> null
+    }
+
     fun managerId(): String? = if (refusal == "manager-report-conflict") {
         refusalJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it).fieldText("existingId") } ?: remoteId
     } else null
@@ -80,6 +86,11 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
     suspend fun cache(id: String) = FieldSyncStore(db).fieldReport(id)
     suspend fun save(state: FieldDeliveryState) = dao.save(state)
 
+    suspend fun correctedQueue(state: FieldDeliveryState): List<PendingReportAction> = db.withTransaction {
+        check(dao.state(state.reportId) == state) { "Состояние доставки изменилось." }
+        offline.moveNonProjectSubmitLast(offline.pendingAfter(state.reportId, 0))
+    }
+
     suspend fun refreshRepairSource(body: JsonObject) = db.withTransaction {
         ReportFeedCache(db.syncDao()).save(body)
     }
@@ -107,7 +118,12 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
             val cached = if (binding == null) ReportFeedCache(db.syncDao()).save(reply) else null
             val pendingAfter = offline.pendingAfter(state.reportId, request.sequence)
             // Следующая локальная правка построена до ответа: более новая лента не подтверждает её запись.
-            val version = requireNotNull(binding?.fieldText("version")
+            val replay = request.path.startsWith("$FIELD_NON_PROJECT_REPORTS/") && reply.fieldText("replayed") == "true"
+            // Повтор может вернуть тело более новой веб-правки. Следующая операция построена на исходном снимке.
+            // Когда старый сервер не сообщает версию квитанции, прежний If-Match приведёт к безопасной сверке.
+            val version = if (replay) {
+                requireNotNull(reply.fieldText("appliedVersion") ?: request.version)
+            } else requireNotNull(binding?.fieldText("version")
                 ?: cached?.fieldText("version").takeIf { pendingAfter.isEmpty() } ?: reply.fieldText("version"))
             if (request.assignmentLineIds.isNotEmpty()) remapAssignmentLines(state.reportId, request)
             val photoMap = binding ?: state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }

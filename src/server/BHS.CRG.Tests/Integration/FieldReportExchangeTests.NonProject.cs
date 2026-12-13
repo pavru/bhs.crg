@@ -68,6 +68,13 @@ public sealed partial class FieldReportExchangeTests
         var submitBody = new { changeId = Guid.NewGuid() };
         using var submitted = await SendAsync(phone, HttpMethod.Post, path + "/submit", Version(report), submitBody);
         var pending = await ReadAsync(submitted, HttpStatusCode.OK);
+        using var duplicate = await SendAsync(phone, HttpMethod.Post, path + "/submit", Version(pending),
+            new { changeId = Guid.NewGuid() });
+        var already = await ReadAsync(duplicate, HttpStatusCode.OK);
+        Assert.Equal(Version(pending), Version(already));
+        Assert.True(already.GetProperty("replayed").GetBoolean());
+        await RefusedAsync(SendAsync(phone, HttpMethod.Post, path + "/submit", Version(report), new { changeId = Guid.NewGuid() }),
+            HttpStatusCode.Conflict, "version-conflict");
         var officePath = $"/api/work/nonproject/reports/{id}/accept";
         using var accepted = await SendAsync(manager, HttpMethod.Post, officePath, Version(pending), null);
         accepted.EnsureSuccessStatusCode();
@@ -79,7 +86,12 @@ public sealed partial class FieldReportExchangeTests
         Assert.True(receipt.GetProperty("replayed").GetBoolean());
         Assert.Equal("accepted", receipt.GetProperty("status").GetString());
         using var saveReplay = await SendAsync(phone, HttpMethod.Put, path, "0", Draft(proof));
-        Assert.True((await ReadAsync(saveReplay, HttpStatusCode.OK)).GetProperty("replayed").GetBoolean());
+        var latest = await ReadAsync(saveReplay, HttpStatusCode.OK);
+        Assert.True(latest.GetProperty("replayed").GetBoolean());
+        Assert.Equal(Version(report), latest.GetProperty("appliedVersion").GetString());
+        Assert.Equal(Version(pending), receipt.GetProperty("appliedVersion").GetString());
+        Assert.Equal(Version(receipt), Version(latest));
+        Assert.NotEqual(Version(report), Version(latest));
         await RefusedAsync(SendAsync(phone, HttpMethod.Post, path + "/submit", Version(receipt), new { changeId = Guid.NewGuid() }),
             HttpStatusCode.Conflict, "period-closed");
     }

@@ -91,6 +91,9 @@ internal interface OfflineDao {
     @Query("SELECT * FROM report_outbox WHERE reportId = :reportId AND acknowledged = 0 AND sequence > :sequence ORDER BY sequence")
     suspend fun pendingAfter(reportId: String, sequence: Long): List<PendingReportAction>
 
+    @Query("DELETE FROM report_outbox WHERE sequence = :sequence AND action = 'SUBMIT' AND acknowledged = 0")
+    suspend fun removePendingSubmit(sequence: Long): Int
+
     @Update
     suspend fun updateAction(action: PendingReportAction)
 

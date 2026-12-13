@@ -22,7 +22,7 @@ const modes = [
 export function NonProjectWorkChoice({ value, onChange, office = false }: {
   value: WorkInput; onChange: (value: WorkInput) => void; office?: boolean;
 }) {
-  const [custom, setCustom] = useState(!value.workTypeId && value.description !== undefined);
+  const custom = !value.workTypeId && value.description !== undefined;
   const [search, setSearch] = useState('');
   const query = useNonProjectWorkTypes(useDebouncedValue(search.trim(), 250), office, !custom);
   const options = query.data?.items ?? [];
@@ -31,7 +31,6 @@ export function NonProjectWorkChoice({ value, onChange, office = false }: {
 
   function switchMode(next: boolean) {
     if (custom === next) return;
-    setCustom(next);
     onChange({ description: next ? '' : undefined, workTypeId: null, unitId: null, workTypeName: null });
   }
 

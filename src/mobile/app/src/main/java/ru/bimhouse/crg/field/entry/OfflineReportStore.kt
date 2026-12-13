@@ -82,15 +82,18 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
 
     internal suspend fun repairReview(id: String, profile: FieldSession): RepairReview? = db.withTransaction {
         val state = db.deliveryDao().state(id) ?: return@withTransaction null
-        if (state.refusal != "version-conflict") return@withTransaction null
+        val target = state.reviewTarget() ?: return@withTransaction null
         val queue = dao.pendingAfter(id, 0)
+        val collision = state.refusal == "report-key-taken"
+        if (collision && queue.firstOrNull()?.snapshot()?.report?.isNonProject != true) return@withTransaction null
         check(queue.canReviewReportConflict() && state.bindingJson == null) {
             "В очереди есть действия, которые нельзя сверить вместе. Они сохранены на телефоне."
         }
-        val edits = queue.takeWhile { it.action == ReportAction.EDIT }
+        val edits = queue.filter { it.action != ReportAction.SUBMIT }
         val pending = edits.lastOrNull()?.snapshot() ?: queue.last().snapshot()
         val base = edits.firstOrNull()?.snapshot()
-        val fresh = remoteReport(state.remoteId) ?: return@withTransaction null
+        val fresh = remoteReport(target) ?: return@withTransaction null
+        if (pending.report.isNonProject && fresh.fieldText("isNonProject") != "true") return@withTransaction null
         if (fresh.fieldText("periodClosed") == "true") return@withTransaction null
         val version = fresh.fieldText("version")?.takeUnless { it == (state.request()?.version ?: state.version) }
             ?: return@withTransaction null
@@ -106,7 +109,12 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             (baseHeader == null || (localChangedHours && !sameReportHours(remoteHours, baseHeader.hours)))
         val photos = if (edits.isEmpty()) emptyList() else db.photoDao().all().filter { it.reportId == id }
         val officeByLine = remote.lines.associateBy { it.id }
-        val local = pending.lines.map { line ->
+        val byAssignment = remote.lines.filter { it.dailyAssignmentId != null }.associateBy { it.dailyAssignmentId }
+        val local = pending.lines.map { original ->
+            // Одна работа могла быть перенесена независимо на двух устройствах.
+            val counterpart = byAssignment[original.dailyAssignmentId]
+            val line = if (key.isNonProject && counterpart != null && original.id !in officeByLine)
+                original.copy(id = counterpart.id) else original
             val officeIds = officeByLine[line.id]?.photos.orEmpty().mapTo(mutableSetOf()) { it.id }
             val uploadable = photos.filter { it.lineId == line.id && it.state == "pending" }
                 .mapTo(mutableSetOf()) { it.id }
@@ -117,13 +125,13 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val removedPhotos = photos.filter { it.state == "removed" }.groupBy { it.lineId }
             .mapValues { (_, rows) -> rows.mapTo(mutableSetOf()) { it.id } }
         val lines = if (edits.isEmpty()) RepairLineReview(remote.lines, emptyList())
-            else reviewRepairLines(base?.repairBase, local, remote.lines, removedPhotos) {
+            else reviewRepairLines(if (collision) emptyList() else base?.repairBase, local, remote.lines, removedPhotos) {
                 if (key.isNonProject) null else profile.work(it)
             }
         RepairReview(id, version, local, remote.lines, remoteHours, remote.report.note, lines.merged,
             remote.report.status, queue, localHours,
             if (localChangedHours && !chooseHours) localHours else remoteHours, chooseHours, lines.choices,
-            base?.repairBase != null, nonProject = key.isNonProject)
+            base?.repairBase != null, nonProject = key.isNonProject, remoteId = target)
     }
 
     internal suspend fun confirmRepairReview(review: RepairReview, profile: FieldSession, action: LocalAction,
@@ -144,7 +152,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             if (lines.none { it.id == row.value.id }) db.photoDao().removeLine(report.id, row.value.id)
         }
         replaceLines(report.id, lines)
-        val edit = review.queue.lastOrNull { it.action == ReportAction.EDIT }
+        val queue = if (review.nonProject && !alreadyAccepted) dao.moveNonProjectSubmitLast(review.queue) else review.queue
+        val edit = queue.lastOrNull { it.action != ReportAction.SUBMIT }
         if (alreadyAccepted) {
             // Монтажник подтвердил совпадающий состав уже принятого отчёта.
             dao.acknowledge(report.id, review.queue.last().sequence)
@@ -153,10 +162,11 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             dao.acknowledge(report.id, edit.sequence - 1)
             val snapshot = LocalReport(report, lines, repairBase = review.remote,
                 repairBaseHeader = ReportEditBaseHeader(review.remoteHours))
-            dao.updateAction(edit.copy(actionId = action.id.toString(), deviceTime = action.deviceTime.toString(),
+            dao.updateAction(edit.copy(action = ReportAction.EDIT, actionId = action.id.toString(), deviceTime = action.deviceTime.toString(),
                 snapshotJson = Json.encodeToString(snapshot)))
         }
-        db.deliveryDao().save(state.copy(version = review.version, inFlightJson = null, refusal = null, refusalJson = null))
+        db.deliveryDao().save(state.copy(remoteId = review.remoteId, version = review.version,
+            inFlightJson = null, refusal = null, refusalJson = null))
     }
 
 

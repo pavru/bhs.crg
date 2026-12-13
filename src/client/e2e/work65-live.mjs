@@ -20,7 +20,7 @@ try {
     await click('Выдать задание');
     await page.getByRole('combobox', { name: 'Монтажник', exact: true }).click();
     await page.getByRole('option', { name: 'Иван Соколов', exact: true }).click();
-    await click('Свободное описание');
+    await page.getByRole('radio', { name: 'Свободное описание', exact: true }).click();
     await page.getByRole('textbox', { name: 'Описание работы' }).fill(work);
     await button('Выдать задание').last().click();
     await page.getByRole('heading', { name: work, exact: true }).waitFor();
@@ -35,7 +35,8 @@ try {
     await page.goto(BASE + office);
     await click('Отменить задание');
     await page.getByRole('dialog').getByRole('button', { name: 'Отменить задание', exact: true }).click();
-    await page.getByText('Иван Соколов · Отменено', { exact: true }).waitFor();
+    await page.getByText('Иван Соколов', { exact: true }).waitFor();
+    await page.getByText('Отменено', { exact: true }).waitFor();
     console.log('Веб: менеджер отменил задание после офлайн-сохранения.');
   } else if (phase === 'accept') {
     await login(page, fixture.reviewer, password);

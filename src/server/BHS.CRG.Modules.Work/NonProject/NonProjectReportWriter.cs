@@ -16,7 +16,7 @@ internal sealed partial class NonProjectReportWriter(
     ReportSubmission submission, NonProjectReportInputs inputs, IModuleConstructions constructions, IModuleClock clock,
     NonProjectReportViews views)
 {
-    internal async Task<(Report Report, bool Created, bool Replayed)> SaveAsync(
+    internal async Task<(Report Report, bool Created, ReportChange? Replay)> SaveAsync(
         ReportViewer viewer, Guid id, NonProjectReportRequest body, string seen, CancellationToken ct)
     {
         var employee = viewer.EmployeeId!.Value;
@@ -38,7 +38,7 @@ internal sealed partial class NonProjectReportWriter(
             {
                 if (repeat.Kind is not (ReportChangeKind.Created or ReportChangeKind.Updated))
                     throw new ConflictException(ReportReview.ChangeTaken);
-                return (report, false, true);
+                return (report, false, repeat);
             }
             ReportPeriods.EnsureOpen(boundaries, report);
             EnsureVersion(report, seen);
@@ -77,10 +77,10 @@ internal sealed partial class NonProjectReportWriter(
         await RecordAsync(report, before, created ? ReportChangeKind.Created : ReportChangeKind.Updated, journalKind,
             actor, executor, body.ChangeId, body.DeviceTime, now, ct);
         await tx.CommitAsync(ct);
-        return (report, created, false);
+        return (report, created, null);
     }
 
-    internal async Task<(Report Report, bool Replayed)> SubmitAsync(
+    internal async Task<(Report Report, bool Replayed, string? AppliedVersion)> SubmitAsync(
         ReportViewer viewer, Guid id, SubmitRequest? body, string seen, CancellationToken ct)
     {
         var actor = await people.ActorAsync(viewer, ct);
@@ -92,11 +92,26 @@ internal sealed partial class NonProjectReportWriter(
         viewer.FieldDelivery?.EnsureDate(report.EmployeeId, report.Date);
         if (body?.ChangeId is { } repeat && await reads.AppliedAsync(id, repeat, ct) is { } applied)
         {
-            if (applied.Kind != ReportChangeKind.Submitted) throw new ConflictException(ReportReview.ChangeTaken);
-            return (report, true);
+            if (applied.Kind is not (ReportChangeKind.Submitted or ReportChangeKind.FieldReceipt))
+                throw new ConflictException(ReportReview.ChangeTaken);
+            return (report, true, applied.Version);
         }
         ReportPeriods.EnsureOpen(boundaries, report);
-        if (report.Status == ReportStatus.Submitted && viewer.FieldDelivery is null) return (report, true);
+        if (report.Status == ReportStatus.Submitted)
+        {
+            if (viewer.FieldDelivery is not null)
+            {
+                EnsureVersion(report, seen);
+                if (report.SubmittedBy == ReportSubmitter.Auto && body?.DeviceTime is { } actedAt
+                    && actedAt <= report.WindowEndsAt && !await reads.HasFieldReceiptAsync(id, ct))
+                {
+                    await submission.RecordFieldReceiptAsync(report, actor, await people.ExecutorAsync(report.EmployeeId, ct),
+                        body.ChangeId ?? Guid.NewGuid(), actedAt, clock.UtcNow(), ct);
+                    await tx.CommitAsync(ct);
+                }
+            }
+            return (report, true, db.VersionOf(report));
+        }
         EnsureVersion(report, seen);
         if (report.Hours is null || report.Lines.Count == 0)
             throw new InvalidRequestException("Укажите часы и добавьте хотя бы одну работу.");
@@ -107,7 +122,7 @@ internal sealed partial class NonProjectReportWriter(
         await submission.ApplyAsync(report, at, ReportSubmitter.Manual, null, actor,
             await people.ExecutorAsync(report.EmployeeId, ct), body?.ChangeId ?? Guid.NewGuid(), body?.DeviceTime, now, ct);
         await tx.CommitAsync(ct);
-        return (report, false);
+        return (report, false, null);
     }
 
     internal async Task<(Report Report, bool Replayed)> DecideAsync(ReportViewer viewer, Guid id, bool accept,

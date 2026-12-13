@@ -30,8 +30,9 @@ internal static class NonProjectReportWrites
     internal static async Task<IResult> SaveAsync(ReportViewer viewer, Guid id, NonProjectReportRequest body, HttpRequest http,
         NonProjectReportWriter writer, NonProjectReportViews views, CancellationToken ct)
     {
-        var (report, created, replayed) = await writer.SaveAsync(viewer, id, body, SeenVersions.Required(http, "отчёта"), ct);
-        var view = (await views.ManyAsync([report], ct))[0] with { Replayed = replayed };
+        var (report, created, replay) = await writer.SaveAsync(viewer, id, body, SeenVersions.Required(http, "отчёта"), ct);
+        // Тело всегда текущее. Для следующей офлайн-правки нужна версия именно подтверждённой операции.
+        var view = (await views.ManyAsync([report], ct))[0] with { Replayed = replay != null, AppliedVersion = replay?.Version };
         return created ? Results.Created($"{http.Path}", view) : Results.Ok(view);
     }
 
@@ -43,8 +44,8 @@ internal static class NonProjectReportWrites
     internal static async Task<IResult> SubmitAsync(ReportViewer viewer, Guid id, SubmitRequest? body, HttpRequest http,
         NonProjectReportWriter writer, NonProjectReportViews views, CancellationToken ct)
     {
-        var (report, replayed) = await writer.SubmitAsync(viewer, id, body, SeenVersions.Required(http, "отчёта"), ct);
-        return Results.Ok((await views.ManyAsync([report], ct))[0] with { Replayed = replayed });
+        var (report, replayed, appliedVersion) = await writer.SubmitAsync(viewer, id, body, SeenVersions.Required(http, "отчёта"), ct);
+        return Results.Ok((await views.ManyAsync([report], ct))[0] with { Replayed = replayed, AppliedVersion = appliedVersion });
     }
 
     private static Task<IResult> AcceptAsync(Guid id, AcceptRequest? body, HttpRequest http,

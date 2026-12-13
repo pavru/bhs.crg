@@ -52,11 +52,12 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
     val pending = reportId in model.pendingIds
     val closed = reportId in model.acceptedRepair.closedIds
     val reason = reportId?.let { model.deliveries[it]?.refusal }
+    val conflict = reason == "version-conflict" || reason == "report-key-taken"
     var createOpen by remember(key) { mutableStateOf(false) }
     var repairOpen by remember(key) { mutableStateOf(false) }
     var confirmDiscard by remember(key) { mutableStateOf(false) }
     val repair = status == ReportStatus.ACCEPTED && !pending && (repairOpen || stored?.repair == true)
-    val canEdit = !closed && reason != "version-conflict" && (status != ReportStatus.ACCEPTED || repair)
+    val canEdit = !closed && !conflict && (status != ReportStatus.ACCEPTED || repair)
     val draft = if (canEdit) (stored ?: saved).copy(repair = repair) else saved
     val lines = draft.lines
     val edit = local != null || stored != null || createOpen
@@ -164,8 +165,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                 val id = local.report.id
                 if (pending) Text("На телефоне · в очереди доставки")
                 if (reason != null) EntryError(fieldExchangeMessage(reason, model.pendingIds.size, local.report))
-                if (reason == "version-conflict" && !closed &&
-                    (status == ReportStatus.ACCEPTED || status == ReportStatus.SUBMITTED)) TextButton(
+                if (conflict && !closed) TextButton(
                     enabled = !model.saving, onClick = { model.readRepairConflict(id) },
                 ) { Text("Перечитать и сравнить") }
                 RepairConflictDialog(local.report, model, profile)

@@ -81,7 +81,9 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                     "Часы смены. В офисе: ${review.remoteHours ?: "Не указаны"}. На телефоне: ${review.localHours ?: "Не указаны"}.",
                     takeLocalHours, { takeLocalHours = it })
                 if (review.lineChoices.isNotEmpty()) {
-                    if (review.hasLineBase) Text("Отметьте, какие значения взять с телефона. Связанные реквизиты показаны вместе.")
+                    if (review.nonProject && review.remoteId != review.reportId)
+                        Text("На эту смену уже есть отчёт. Сверьте состав и выберите значения для спорных строк.")
+                    else if (review.hasLineBase) Text("Отметьте, какие значения взять с телефона. Связанные реквизиты показаны вместе.")
                     else Text("У старой правки нет исходного снимка. Отметьте, что перенести с телефона. Остальное сохранится в офисной версии.")
                     val office = review.remote.associateBy { it.id }
                     val phone = review.local.associateBy { it.id }
@@ -92,8 +94,8 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                         Text(profile.lineName(requireNotNull(remote ?: localLine)))
                         changes.forEach { change ->
                             val label = change.fields.joinToString(" + ") { it.label }
-                            val old = change.fields.joinToString(" · ") { reviewValue(it, remote, profile, site) }
-                            val new = change.fields.joinToString(" · ") { reviewValue(it, localLine, profile, site) }
+                            val old = change.fields.joinToString(" · ") { reviewValue(it, remote, profile, site, review.nonProject) }
+                            val new = change.fields.joinToString(" · ") { reviewValue(it, localLine, profile, site, review.nonProject) }
                             ReviewChoice("$label. В офисе: $old. На телефоне: $new.",
                                 change in selected, { selected = if (it) selected + change else selected - change })
                         }
@@ -128,14 +130,16 @@ private fun ReviewChoice(label: String, checked: Boolean, onCheckedChange: (Bool
     }
 }
 
-private fun reviewValue(field: RepairLineField, line: WorkLine?, profile: FieldSession, site: EntrySite?): String {
+private fun reviewValue(field: RepairLineField, line: WorkLine?, profile: FieldSession, site: EntrySite?,
+    nonProject: Boolean): String {
     if (line == null) return "Нет строки"
     fun work() = listOfNotNull(
         profile.work(line.workTypeId)?.name ?: line.customName ?: line.workTypeId ?: profile.lineName(line),
         profile.work(line.workTypeId)?.variants?.find { it.id == line.variantId }?.name ?: line.variantId,
         listOfNotNull(line.volume, profile.unit(line.unitId) ?: line.unitId).joinToString(" "),
     ).joinToString(" · ")
-    fun section() = site?.sections?.find { it.id == line.sectionId }?.name ?: line.sectionId ?: "По стройке в целом"
+    fun section() = if (nonProject) null
+        else site?.sections?.find { it.id == line.sectionId }?.name ?: line.sectionId ?: "По стройке в целом"
     fun assignment() = line.assignmentIdentity()?.let { line.assignmentName ?: "Из задания ($it)" }
     fun crew() = if (!line.isCrew) "Индивидуально" else
         (listOfNotNull(line.crewRole) + line.participants.map { id -> site?.crew?.find { it.id == id }?.name ?: id }).joinToString(", ")
@@ -145,7 +149,7 @@ private fun reviewValue(field: RepairLineField, line: WorkLine?, profile: FieldS
     }
     fun photos() = line.photos.joinToString(", ") { it.originalName ?: it.id }
     return when (field) {
-        RepairLineField.ROW -> listOfNotNull(work(), section(), assignment(), line.location, line.comment, crew(), materials(), photos())
+        RepairLineField.ROW -> listOfNotNull(work(), section(), assignment(), line.location, line.comment, crew().takeUnless { nonProject }, materials(), photos())
             .filter { it.isNotBlank() }.joinToString(" · ")
         RepairLineField.WORK -> work()
         RepairLineField.VOLUME -> line.volume

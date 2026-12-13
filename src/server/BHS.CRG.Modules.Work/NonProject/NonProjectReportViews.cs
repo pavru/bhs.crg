@@ -10,7 +10,7 @@ internal sealed record NonProjectReportView(
     Guid Id, Guid EmployeeId, DateOnly Date, string Shift, decimal? Hours, string? Note, string Status,
     string Version, DateTimeOffset WindowEndsAt, DateTimeOffset? SubmittedAt, int CurrentVersion,
     IReadOnlyList<NonProjectReportLineView> Lines, long Seq, DateTimeOffset UpdatedAt, string? EmployeeName,
-    bool PeriodClosed, string? ReturnComment, bool IsNonProject = true, bool Replayed = false);
+    bool PeriodClosed, string? ReturnComment, bool IsNonProject = true, bool Replayed = false, string? AppliedVersion = null);
 
 internal sealed record NonProjectReportLineView(
     Guid Id, Guid? WorkTypeId, Guid? UnitId, string? Description, decimal? Volume, string? Comment, Guid? DailyAssignmentId,

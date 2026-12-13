@@ -29,7 +29,8 @@ internal class FieldOutbox(
                 val repair = snapshot.report.status == ReportStatus.ACCEPTED && snapshot.repairBase != null
                 val canReview = current.bindingJson == null && outstanding.canReviewReportConflict()
                 if (current.refusal in explicitChoices) {
-                    if (canReview && current.refusal == "version-conflict") refreshReviewSource(current)
+                    if (canReview && (current.refusal == "version-conflict" || snapshot.report.isNonProject))
+                        refreshReviewSource(current)
                     break
                 }
                 val prepared = current.request()
@@ -45,6 +46,10 @@ internal class FieldOutbox(
 
                     val rejected = prepared?.takeIf { current.refusal in editableRefusals }
                     val request = repaired ?: if (rejected != null) {
+                        if (snapshot.report.isNonProject && outstanding.last().action == ReportAction.EDIT &&
+                            outstanding.last().sequence > rejected.sequence) {
+                            outstanding = store.correctedQueue(current)
+                        }
                         val correctiveEdit = outstanding.takeWhile { it.action != ReportAction.SUBMIT }.lastOrNull()
                         if (correctiveEdit == null || correctiveEdit.sequence <= rejected.sequence) break
                         prepare(current, outstanding, correctiveEdit.actionId)
@@ -94,8 +99,10 @@ internal class FieldOutbox(
                     val attempted = inFlight.request()
                     val reason = if (attempted?.assignmentWrite == true && error.status == 404 &&
                         error.reason != "report-not-found") "assignment-entry-unavailable" else error.reason ?: "http-${error.status}"
-                    store.save(inFlight.copy(refusal = reason, refusalJson = details?.toString()))
-                    if (canReview && reason == "version-conflict") refreshReviewSource(inFlight)
+                    val refused = inFlight.copy(refusal = reason, refusalJson = details?.toString())
+                    store.save(refused)
+                    if (canReview && (reason == "version-conflict" ||
+                            snapshot.report.isNonProject && reason == "report-key-taken")) refreshReviewSource(refused)
                     break
                 }
             }
@@ -103,12 +110,13 @@ internal class FieldOutbox(
     }
 
     private suspend fun refreshReviewSource(state: FieldDeliveryState) {
+        val target = state.reviewTarget() ?: return
         val expected = state.request()?.version ?: state.version
-        val cached = store.cache(state.remoteId)
+        val cached = store.cache(target)
         if (cached?.fieldText("version")?.let { it != expected } == true && cached.fieldText("periodClosed") != "true") return
         val base = if (state.request()?.path?.startsWith("$FIELD_NON_PROJECT_REPORTS/") == true) FIELD_NON_PROJECT_REPORTS else FIELD_REPORTS
         val latest = try {
-            fieldSyncJson.decodeFromString<JsonObject>(get("$base/${state.remoteId}").decodeToString())
+            fieldSyncJson.decodeFromString<JsonObject>(get("$base/$target").decodeToString())
         } catch (error: FieldHttpFailure) {
             if (error.status == 403 || error.status == 404) return
             throw error
@@ -144,7 +152,7 @@ internal class FieldOutbox(
         else emptyList()
         val last = if (first.action == ReportAction.SUBMIT) first else ordinaryPrefix.lastOrNull() ?: edits.last()
         val snapshot = last.snapshot()
-        if (snapshot.report.isNonProject) return nonProjectRequest(state, first, last, snapshot)
+        if (snapshot.report.isNonProject) return nonProjectRequest(state, first, last, snapshot, correctiveChangeId)
         val local = if (snapshot.report.constructionId != null) {
             val currentLines = store.localLines(state.reportId).associateBy { it.id }
             snapshot.copy(lines = snapshot.lines.map { it.reuseCatalogMapping(currentLines[it.id]) })

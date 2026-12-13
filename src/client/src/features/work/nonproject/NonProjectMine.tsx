@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  NON_PROJECT_KEY, actOnNonProjectReport, saveNonProjectReport, useNonProjectAssignments, useNonProjectReports,
+  NON_PROJECT_KEY, actOnNonProjectReport, readNonProjectReport, saveNonProjectReport, useNonProjectAssignments, useNonProjectReports,
   type NonProjectAssignment, type NonProjectLine, type NonProjectReport,
 } from '@/shared/api/nonProjectWork';
 import type { ReportShift } from '@/shared/api/workReports';
@@ -14,48 +14,85 @@ import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
 import { StatusText } from '@/shared/ui/StatusText';
 import { newUuid } from '@/shared/utils/localId';
-import { apiError } from '@/shared/utils/apiError';
+import { apiError, isConflict } from '@/shared/utils/apiError';
 import { reportShifts, reportStatuses } from '../entry/reportPresentation';
+import { ReportComparison } from './ReportComparison';
 import { NonProjectWorkChoice } from './NonProjectWorkChoice';
+
+interface Draft {
+  id: string;
+  saved?: NonProjectReport;
+  lines: NonProjectLine[];
+  hours: string;
+  repair: boolean;
+  busy?: boolean;
+  problem?: string;
+  message?: string;
+  conflictId?: string;
+  operation?: { content: string; id: string };
+}
+
+function draftOf(saved?: NonProjectReport): Draft {
+  return {
+    saved, id: saved?.id ?? newUuid(), lines: saved?.lines ?? [],
+    hours: saved?.hours == null ? '' : String(saved.hours), repair: false,
+  };
+}
 
 export function NonProjectMine({ date = '', reportsOnly = false }: { date?: string; reportsOnly?: boolean }) {
   const [pickedDate, pickDate] = useState('');
   const chosenDate = reportsOnly ? pickedDate : date;
   const offers = useNonProjectAssignments(true, chosenDate);
   const reports = useNonProjectReports();
-  const [opened, open] = useState<{ date: string; shift: ReportShift; assignment?: NonProjectAssignment }>();
+  const [opened, setOpened] = useState<{ date: string; shift: ReportShift; assignmentId?: string }>();
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const day = chosenDate || offers.data?.date || '';
   const shown = opened?.date === day ? opened : undefined;
-  const current = reports.data?.find(r => r.date === day && r.shift === shown?.shift);
   const ownReports = reports.data?.filter(r => r.date === day) ?? [];
+  const assignments = offers.data?.items ?? [];
+  const selected = assignments.find(row => row.id === shown?.assignmentId);
+
+  function open(shift: ReportShift, assignment?: NonProjectAssignment) {
+    const key = day + '/' + shift;
+    const draft = drafts[key] ?? draftOf(ownReports.find(row => row.shift === shift));
+    if (draft.busy) return;
+    const readOnly = draft.saved?.status === 'accepted' && !draft.repair;
+    const lines = readOnly ? draft.lines : transfer(draft.lines, assignment);
+    setDrafts(all => ({ ...all, [key]: { ...draft, lines, message: undefined } }));
+    setOpened({ date: day, shift, assignmentId: assignment?.id });
+  }
+
+  function editor(shift: ReportShift) {
+    const key = day + '/' + shift;
+    return <Editor key={key} day={day} shift={shift} draft={drafts[key]} assignments={assignments}
+      assignment={selected} onShift={next => open(next, selected)}
+      update={patch => setDrafts(all => ({ ...all, [key]: { ...all[key], ...patch } }))} />;
+  }
 
   return <section aria-label="Внепроектные работы" className="grid gap-3">
     <Card title={reportsOnly ? 'Внепроектные отчёты' : 'Внепроектные задания'}>
-      {reportsOnly && <DateField label="Дата начала смены" value={day} onChange={value => { pickDate(value); open(undefined); }} />}
+      {reportsOnly && <DateField label="Дата начала смены" value={day} onChange={value => { pickDate(value); setOpened(undefined); }} />}
       {offers.isError && <Banner tone="error">{apiError(offers.error, 'Не удалось прочитать внепроектные задания.')}</Banner>}
       {reports.isError && <Banner tone="error">{apiError(reports.error, 'Не удалось прочитать внепроектные отчёты.')}</Banner>}
       {!reportsOnly && offers.data?.items.filter(row => row.id).map(row => <Card title={row.name} key={row.id}>
         {row.cancelled ? <StatusText tone="warning">Задание отменено</StatusText> : <Button variant="tonal" disabled={!reports.data} onClick={() =>
-          open({ date: day, assignment: row, shift: shown?.shift ?? 'day' })}>В отчёт</Button>}
-        {shown && shown.assignment?.id === row.id && <Editor key={day + '/' + shown.shift + '/' + row.id} day={day} shift={shown.shift}
-          report={current} assignment={row} onShift={shift => open({ ...shown, shift })} />}
+          open(shown?.shift ?? 'day', row)}>В отчёт</Button>}
+        {shown && selected?.id === row.id && editor(shown.shift)}
       </Card>)}
-      {reportsOnly && ownReports.map(r => <Button variant="outlined" key={r.id} onClick={() => open({ date: day, shift: r.shift })}>
+      {reportsOnly && ownReports.map(r => <Button variant="outlined" key={r.id} onClick={() => open(r.shift)}>
         {reportShifts[r.shift]} · {reportStatuses[r.status]}
       </Button>)}
       {day && reports.data && <div>
-        <Button variant="tonal" onClick={() => open({ date: day, shift: shown?.shift ?? 'day' })}>
+        <Button variant="tonal" onClick={() => open(shown?.shift ?? ownReports[0]?.shift ?? 'day')}>
           {ownReports.length ? 'Открыть внепроектный отчёт' : 'Создать внепроектный отчёт'}
         </Button>
       </div>}
-      {shown && !shown.assignment && <Editor key={day + '/' + shown.shift} day={day} shift={shown.shift}
-        report={current} onShift={shift => open({ ...shown, shift })} />}
+      {shown && (!selected || reportsOnly) && editor(shown.shift)}
     </Card>
   </section>;
 }
 
-function initialLines(report?: NonProjectReport, assignment?: NonProjectAssignment): NonProjectLine[] {
-  const lines = report?.lines ?? [];
+function transfer(lines: NonProjectLine[], assignment?: NonProjectAssignment): NonProjectLine[] {
   if (!assignment || assignment.cancelled || lines.some(line => line.dailyAssignmentId === assignment.id)) return lines;
   return [...lines, {
     id: newUuid(), dailyAssignmentId: assignment.id, workTypeId: assignment.workTypeId,
@@ -71,18 +108,16 @@ function workMatches(line: NonProjectLine, original: {
     (line.workTypeId ? line.unitId === original.unitId : line.description?.trim() === original.description?.trim());
 }
 
-function Editor({ day, shift, report, assignment, onShift }: {
-  day: string; shift: ReportShift; report?: NonProjectReport; assignment?: NonProjectAssignment;
-  onShift: (shift: ReportShift) => void;
+function Editor({ day, shift, draft, assignment, assignments, onShift, update }: {
+  day: string; shift: ReportShift; draft: Draft; assignment?: NonProjectAssignment;
+  assignments: NonProjectAssignment[]; onShift: (shift: ReportShift) => void; update: (patch: Partial<Draft>) => void;
 }) {
-  const [saved, setSaved] = useState(report);
-  const [id] = useState(() => report?.id ?? newUuid());
-  const [lines, edit] = useState(() => initialLines(report, report?.status === 'accepted' ? undefined : assignment));
-  const [hours, setHours] = useState(report?.hours == null ? '' : String(report.hours));
-  const [repair, setRepair] = useState(false);
-  const [problem, setProblem] = useState('');
-  const [message, setMessage] = useState('');
-  const operation = useRef<{ content: string; id: string } | undefined>(undefined);
+  const { saved, id, lines, hours, repair, problem, message, conflictId } = draft;
+  const focused = useRef<HTMLDivElement>(null);
+  const target = lines.find(line => line.dailyAssignmentId && line.dailyAssignmentId === assignment?.id);
+  useEffect(() => {
+    focused.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [target?.id, repair]);
   const status = saved?.status ?? 'draft';
   const readOnly = status === 'accepted' && !repair;
   const originalById = new Map(saved?.lines.map(line => [line.id, line]));
@@ -90,55 +125,58 @@ function Editor({ day, shift, report, assignment, onShift }: {
     if (!line.dailyAssignmentId) return false;
     const original = originalById.get(line.id);
     if (original?.dailyAssignmentId === line.dailyAssignmentId) return !workMatches(line, original);
-    return assignment?.id === line.dailyAssignmentId && !workMatches(line, {
-      workTypeId: assignment.workTypeId, unitId: assignment.unitId, description: assignment.name,
+    const source = assignments.find(row => row.id === line.dailyAssignmentId);
+    return source && !workMatches(line, {
+      workTypeId: source.workTypeId, unitId: source.unitId, description: source.name,
     });
   }).map(line => line.id));
   const cache = useQueryClient();
   const write = useMutation({
     mutationFn: async (submit: boolean) => {
       const outgoing = lines.map(line => detached.has(line.id) ? { ...line, dailyAssignmentId: null } : line);
-      if (assignment?.cancelled && outgoing.some(l => l.dailyAssignmentId === assignment.id)
-        && !saved?.lines.some(l => l.dailyAssignmentId === assignment.id)) {
+      if (outgoing.some(line => line.dailyAssignmentId &&
+        assignments.some(row => row.id === line.dailyAssignmentId && row.cancelled) &&
+        originalById.get(line.id)?.dailyAssignmentId !== line.dailyAssignmentId)) {
         throw new Error('Задание отменено. Уберите новую связанную строку перед сохранением.');
       }
       const body = { date: day, shift, hours: hours === '' ? null : Number(hours), note: saved?.note, lines: outgoing };
       const content = JSON.stringify(body);
-      if (operation.current?.content !== content) operation.current = { content, id: newUuid() };
-      const result = await saveNonProjectReport(id, saved?.version ?? '0', { ...body, changeId: operation.current.id });
-      setSaved(result);
-      edit(result.lines);
-      if (submit) {
-        const submitted = await actOnNonProjectReport(id, result.version, 'submit', newUuid());
-        setSaved(submitted);
-        return submitted;
-      }
-      return result;
+      const operation = draft.operation?.content === content ? draft.operation : { content, id: newUuid() };
+      update({ operation, busy: true });
+      const result = await saveNonProjectReport(id, saved?.version ?? '0', { ...body, changeId: operation.id });
+      update({ saved: result, lines: result.lines, operation: undefined });
+      if (!submit) return result;
+      return actOnNonProjectReport(id, result.version, 'submit', newUuid());
     },
     onSuccess: async result => {
-      operation.current = undefined;
-      setRepair(false);
-      setMessage(result.status === 'submitted' ? 'Отчёт подан на приёмку.' : 'Отчёт сохранён.');
+      update({ ...draftOf(result), busy: false, message: result.status === 'submitted' ? 'Отчёт подан на приёмку.' : 'Отчёт сохранён.' });
       await cache.invalidateQueries({ queryKey: NON_PROJECT_KEY });
       await cache.invalidateQueries({ queryKey: ['work', 'summary'] });
     },
-    onError: error => setProblem(apiError(error, error instanceof Error ? error.message : 'Не удалось сохранить отчёт.')),
+    onError: error => {
+      const existing = (error as { response?: { data?: { existingId?: string } } }).response?.data?.existingId;
+      update({
+        busy: false, conflictId: isConflict(error) ? existing ?? id : undefined,
+        problem: apiError(error, error instanceof Error ? error.message : 'Не удалось сохранить отчёт.'),
+      });
+    },
   });
 
+  const compare = useMutation({ mutationFn: readNonProjectReport });
+
   function changeLine(id: string, patch: Partial<NonProjectLine>) {
-    edit(previous => previous.map(line => line.id === id ? { ...line, ...patch } : line));
+    update({ lines: lines.map(line => line.id === id ? { ...line, ...patch } : line) });
   }
 
   const needsHours = saved?.status === 'accepted' || saved?.status === 'submitted';
   const valid = (!needsHours || hours !== '') && lines.every(l => l.workTypeId || l.description?.trim());
 
   function startRepair() {
-    edit(initialLines(saved, assignment));
-    setRepair(true);
+    update({ lines: transfer(lines, assignment), repair: true });
   }
   function save(submit: boolean) {
-    setProblem('');
-    setMessage('');
+    update({ problem: undefined, message: undefined });
+    compare.reset();
     write.mutate(submit);
   }
 
@@ -152,36 +190,51 @@ function Editor({ day, shift, report, assignment, onShift }: {
     {saved?.returnComment && <Banner tone="warning">{saved.returnComment}</Banner>}
     {readOnly ? <Button variant="outlined" onClick={startRepair}>Исправить отчёт</Button>
       : saved?.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
-    {lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
-      {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
-      {readOnly ? <p>{line.volume ?? 'Без объёма'}</p> : <>
-        <NonProjectWorkChoice value={line} onChange={work => {
-          const sameUnit = (work.workTypeId ?? null) === (line.workTypeId ?? null) &&
-            (work.unitId ?? null) === (line.unitId ?? null);
-          changeLine(line.id, { ...work, volume: sameUnit ? line.volume : null });
-        }} />
-        {detached.has(line.id) && <StatusText tone="warning">
-          После сохранения работа потеряет связь с заданием.
-        </StatusText>}
-        {line.workTypeId && <TextField type="number" step="0.0001" min="0.0001" label="Объём (необязательно)"
-          value={line.volume ?? ''} onChange={event => changeLine(line.id,
-            { volume: event.target.value ? Number(event.target.value) : null })} />}
-        <Button variant="text" onClick={() => edit(lines.filter(item => item.id !== line.id))}>Убрать строку</Button>
+    <fieldset disabled={draft.busy} className="grid min-w-0 gap-3">
+      {lines.map(line => <div key={line.id} ref={target === line ? focused : undefined}>
+        <Card title={line.description || line.workTypeName || 'Работа'}>
+          {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
+          {readOnly ? <p>{line.volume ?? 'Без объёма'}</p> : <>
+            <NonProjectWorkChoice value={line} onChange={work => {
+              const sameUnit = (work.workTypeId ?? null) === (line.workTypeId ?? null) &&
+                (work.unitId ?? null) === (line.unitId ?? null);
+              changeLine(line.id, { ...work, volume: sameUnit ? line.volume : null });
+            }} />
+            {detached.has(line.id) && <StatusText tone="warning">
+              После сохранения работа потеряет связь с заданием.
+            </StatusText>}
+            {line.workTypeId && <TextField type="number" step="0.0001" min="0.0001" label="Объём (необязательно)"
+              value={line.volume ?? ''} onChange={event => changeLine(line.id,
+                { volume: event.target.value ? Number(event.target.value) : null })} />}
+            <Button variant="text" onClick={() => update({ lines: lines.filter(item => item.id !== line.id) })}>Убрать строку</Button>
+          </>}
+        </Card>
+      </div>)}
+      {!readOnly && <>
+        <Button variant="tonal" onClick={() => update({ lines: [...lines, { id: newUuid(), description: '' }] })}>Добавить свою работу</Button>
+        <TextField type="number" step="0.01" min="0" max="24" label="Часы за смену" value={hours}
+          onChange={event => update({ hours: event.target.value })} />
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outlined" loading={write.isPending} disabled={!!conflictId || !valid} onClick={() => save(false)}>Сохранить</Button>
+          {(!saved || saved.status === 'draft' || saved.status === 'returned') &&
+            <Button loading={write.isPending} disabled={!!conflictId || !valid || !lines.length || hours === ''}
+              onClick={() => save(true)}>Подать на приёмку</Button>}
+        </div>
       </>}
-    </Card>)}
-    {!readOnly && <>
-      <Button variant="tonal" onClick={() => edit([...lines, { id: newUuid(), description: '' }])}>Добавить свою работу</Button>
-      <TextField type="number" step="0.01" min="0" max="24" label="Часы за смену" value={hours}
-        onChange={event => setHours(event.target.value)} />
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outlined" loading={write.isPending} disabled={!valid} onClick={() => save(false)}>Сохранить</Button>
-        {(!saved || saved.status === 'draft' || saved.status === 'returned') &&
-          <Button loading={write.isPending} disabled={!valid || !lines.length || hours === ''}
-            onClick={() => save(true)}>Подать на приёмку</Button>}
-      </div>
-    </>}
-    {readOnly && <p>Часы за смену · {hours}</p>}
+      {readOnly && <p>Часы за смену · {hours}</p>}
+    </fieldset>
     {problem && <Banner tone="error">{problem}</Banner>}
+    {conflictId && <Button variant="outlined" loading={compare.isPending}
+      onClick={() => compare.mutate(conflictId)}>Перечитать и сравнить</Button>}
+    {compare.isError && <Banner tone="error">{apiError(compare.error, 'Не удалось перечитать отчёт.')}</Banner>}
+    {conflictId && compare.data && <ReportComparison key={compare.data.version} remote={compare.data} base={saved} day={day} shift={shift}
+      lines={lines} hours={hours} onApply={(merged, nextHours) => {
+        const fresh = compare.data;
+        if (!fresh) return;
+        update({ ...draftOf(fresh), lines: merged, hours: nextHours, repair: fresh.status === 'accepted',
+          problem: undefined, conflictId: undefined, operation: undefined });
+        compare.reset();
+      }} />}
     {message && <Banner tone="info">{message}</Banner>}
   </Card>;
 }

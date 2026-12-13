@@ -116,6 +116,9 @@ export const cancelNonProjectAssignment = (row: NonProjectAssignment) =>
 
 export type NonProjectSave = Pick<NonProjectReport, 'date' | 'shift' | 'hours' | 'note' | 'lines'> & { changeId: string };
 
+export const readNonProjectReport = (id: string) =>
+  apiClient.get<NonProjectReport>(root + '/reports/' + id).then(r => r.data);
+
 export const saveNonProjectReport = (id: string, seen: string, body: NonProjectSave) =>
   apiClient.put<NonProjectReport>(root + '/reports/' + id, body, version(seen)).then(r => r.data);
 

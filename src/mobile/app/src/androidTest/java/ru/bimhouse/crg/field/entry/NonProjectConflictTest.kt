@@ -1,0 +1,192 @@
+package ru.bimhouse.crg.field.entry
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import ru.bimhouse.crg.field.join.FieldHttpFailure
+import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class NonProjectConflictTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val owner = ReportOwner("work65-conflict", UUID.randomUUID())
+    private val db = OfflineDatabase.open(context, owner)
+    private val store = OfflineReportStore(db)
+    private val delivery = FieldDeliveryStore(db)
+    private val zone = ZoneId.of("Asia/Vladivostok")
+    private val profile = FieldSession(owner, "Work", "", zone, emptyList(), emptyList(), emptyList())
+    private val day = LocalDate.parse("2026-12-13")
+    private val id = UUID.randomUUID()
+    private val path = "$FIELD_NON_PROJECT_REPORTS/$id"
+    private val a = work("Склад")
+    private val b = work("С телефона")
+    private val c = work("Из веба")
+    private val input = ReportInput(ReportPlacement(zone, nonProject = true), day, hours = "2", lines = listOf(a))
+
+    @After
+    fun cleanUp() {
+        store.close()
+        context.deleteDatabase(owner.databaseName())
+    }
+
+    private fun work(name: String) = WorkLine(UUID.randomUUID().toString(), customName = name)
+    private fun action() = LocalAction(UUID.randomUUID(), Instant.parse("2026-12-13T04:30:00Z"))
+
+    private fun report(version: Int, lines: List<WorkLine>, status: String = "draft", target: UUID = id) =
+        buildJsonObject {
+            put("id", target.toString())
+            put("date", day.toString())
+            put("shift", "day")
+            put("isNonProject", true)
+            put("status", status)
+            put("hours", 2)
+            put("seq", version)
+            put("version", version.toString())
+            put("lines", JsonArray(lines.map { line ->
+                buildJsonObject {
+                    put("id", line.id)
+                    put("description", line.customName)
+                }
+            }))
+        }
+
+    private fun JsonObject.bytes() = toString().encodeToByteArray()
+    private fun FieldOutboxRequest.names() =
+        body.getValue("lines").jsonArray.map { it.jsonObject.fieldText("description") }.toSet()
+
+    private suspend fun send(latest: JsonObject? = null, reply: (FieldOutboxRequest) -> JsonObject) {
+        FieldOutbox(delivery, get = { url ->
+            val current = requireNotNull(latest)
+            assertEquals("$FIELD_NON_PROJECT_REPORTS/${current.fieldText("id")}", url)
+            current.bytes()
+        }, nonProjectReports = true, send = { reply(it).bytes() }).deliver()
+    }
+
+    @Test
+    fun lostCreateResponseDoesNotAuthorizeOverwriteOfLaterWebEdit() = runBlocking {
+        val create = action()
+        val local = store.create(id, input, create)
+        assertTrue(runCatching { send { throw IOException("Потерян ответ") } }.exceptionOrNull() is IOException)
+        store.edit(id, local.report.revision, input.copy(lines = listOf(a, b)), action())
+        val web = report(2, listOf(a, c))
+        var sent = 0
+        send(web) { request ->
+            if (++sent == 1) {
+                assertEquals(create.id.toString(), request.body.fieldText("changeId"))
+                assertEquals(setOf(a.customName), request.names())
+                buildJsonObject {
+                    web.forEach { (key, value) -> put(key, value) }
+                    put("replayed", true)
+                    put("appliedVersion", "1")
+                }
+            } else {
+                assertEquals("1", request.version)
+                throw FieldHttpFailure(409, "version-conflict")
+            }
+        }
+        assertEquals(2, sent)
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        val keepMine = review.lineChoices.filter { it.lineId == b.id }.toSet()
+        store.confirmRepairReview(review, profile, action(), keepMine)
+        send { request ->
+            assertEquals("2", request.version)
+            assertEquals(setOf(a.customName, b.customName, c.customName), request.names())
+            report(3, listOf(a, b, c))
+        }
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun resolvesCollisionUsingOfficeIdAndKeepsOriginalSubmit() = runBlocking {
+        val remote = UUID.randomUUID()
+        val submit = action()
+        val draft = store.create(id, input, action())
+        store.submit(id, draft.report.revision, submit)
+        send(report(1, listOf(c), target = remote)) {
+            val details = buildJsonObject { put("existingId", remote.toString()) }
+            throw FieldHttpFailure(409, "report-key-taken", details.bytes())
+        }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        val keepMine = review.lineChoices.filter { it.lineId == a.id }.toSet()
+        store.confirmRepairReview(review, profile, action(), keepMine)
+        val sent = mutableListOf<String>()
+        send { request ->
+            sent += request.path
+            if (request.method == "PUT") {
+                assertEquals("1", request.version)
+                assertEquals(setOf(a.customName, c.customName), request.names())
+                report(2, listOf(c, a), target = remote)
+            } else {
+                assertEquals(submit.id.toString(), request.body.fieldText("changeId"))
+                assertEquals("2", request.version)
+                report(3, listOf(c, a), "submitted", remote)
+            }
+        }
+        val officePath = "$FIELD_NON_PROJECT_REPORTS/$remote"
+        assertEquals(listOf(officePath, "$officePath/submit"), sent)
+        assertTrue(store.pendingActions().isEmpty())
+        store.reconcileReports(profile)
+        val result = store.reports().single()
+        assertEquals(ReportStatus.SUBMITTED, result.report.status)
+        assertEquals(2, result.lines.size)
+        assertEquals(remote.toString(), delivery.state(result.report.id).remoteId)
+    }
+
+    @Test
+    fun canCompareReturnedReportSavedWithoutSubmitting() = runBlocking {
+        delivery.refreshRepairSource(report(1, listOf(a), "returned"))
+        store.reconcileReports(profile)
+        val prior = requireNotNull(store.report(id))
+        store.edit(id, prior.report.revision, input.copy(lines = listOf(a, b)), action())
+        send(report(2, listOf(a, c), "returned")) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        store.confirmRepairReview(review, profile, action())
+        send { request ->
+            assertEquals("2", request.version)
+            assertEquals(setOf(a.customName, b.customName, c.customName), request.names())
+            report(3, listOf(a, b, c), "returned")
+        }
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun correctsRejectedCreateBeforeOriginalSubmission() = runBlocking {
+        val created = store.create(id, input, action())
+        val submit = action()
+        val submitted = store.submit(id, created.report.revision, submit)
+        send { throw FieldHttpFailure(400, "invalid-request") }
+        val correction = action()
+        store.edit(id, submitted.report.revision, input.copy(lines = listOf(b)), correction)
+        val sent = mutableListOf<String>()
+        send { request ->
+            sent += request.path
+            if (request.method == "PUT") {
+                assertEquals(correction.id.toString(), request.body.fieldText("changeId"))
+                assertEquals("0", request.version)
+                assertEquals(setOf(b.customName), request.names())
+                report(1, listOf(b))
+            } else {
+                assertEquals(submit.id.toString(), request.body.fieldText("changeId"))
+                assertEquals("1", request.version)
+                report(2, listOf(b), "submitted")
+            }
+        }
+        assertEquals(listOf(path, "$path/submit"), sent)
+        assertTrue(store.pendingActions().isEmpty())
+    }
+}

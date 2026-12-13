@@ -77,3 +77,56 @@ it('показывает новое задание в принятом отчё�
   expect(screen.getAllByText('Новое задание')).toHaveLength(2);
   expect(screen.getByDisplayValue('Новое задание')).toBeTruthy();
 });
+
+it('переносит два задания в одну смену и повторно добавляет убранную строку', async () => {
+  const date = '2026-12-13';
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/mine')
+    ? { data: { date, items: [{ id: 'a', name: 'Склад', date }, { id: 'b', name: 'Ремонт', date }] } }
+    : { data: { items: [], cursor: 0, more: false } });
+  const client = new QueryClient();
+  render(<QueryClientProvider client={client}><NonProjectMine date={date} /></QueryClientProvider>);
+  const buttons = await screen.findAllByRole<HTMLButtonElement>('button', { name: 'В отчёт' });
+  await waitFor(() => expect(buttons[0].disabled).toBe(false));
+  fireEvent.click(buttons[0]);
+  fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '3' } });
+  fireEvent.change(screen.getByDisplayValue('Склад'), { target: { value: 'Сортировка' } });
+  fireEvent.click(buttons[1]);
+  expect(screen.getByDisplayValue('3')).toBeTruthy();
+  expect(screen.getByDisplayValue('Сортировка')).toBeTruthy();
+  expect(screen.getByDisplayValue('Ремонт')).toBeTruthy();
+  expect(screen.getByText('После сохранения работа потеряет связь с заданием.')).toBeTruthy();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Убрать строку' })[1]);
+  fireEvent.click(buttons[1]);
+  fireEvent.click(buttons[1]);
+  expect(screen.getAllByDisplayValue('Ремонт')).toHaveLength(1);
+  expect(screen.getByDisplayValue('Сортировка')).toBeTruthy();
+});
+
+it('после 409 сохраняет правку и серверную строку только после сверки с текущей версией', async () => {
+  const date = '2026-12-13';
+  const base = {
+    id: 'report', employeeId: 'employee', date, shift: 'day', status: 'draft', hours: 2, version: 'v1',
+    lines: [{ id: 'existing', description: 'Склад' }],
+  } satisfies NonProjectReport;
+  const remote = { ...base, hours: 4, version: 'v2', lines: [...base.lines, { id: 'web', description: 'Ремонт' }] };
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path.endsWith('/mine')) return { data: { date, items: [] } };
+    if (path.endsWith('/report')) return { data: remote };
+    return { data: { items: [base], cursor: 1, more: false } };
+  });
+  vi.mocked(apiClient.put).mockRejectedValueOnce({ response: { status: 409, data: { error: 'Версия изменилась' } } })
+    .mockResolvedValueOnce({ data: { ...remote, version: 'v3' } });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectMine date={date} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть внепроектный отчёт' }));
+  fireEvent.change(screen.getByDisplayValue('Склад'), { target: { value: 'Моя правка' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Перечитать и сравнить' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Применить к форме' }));
+  expect(apiClient.put).toHaveBeenCalledTimes(1);
+  expect(screen.getByDisplayValue('Моя правка')).toBeTruthy();
+  expect(screen.getByDisplayValue('Ремонт')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenNthCalledWith(2, '/work/nonproject/reports/report',
+    expect.objectContaining({ hours: 4, lines: [{ id: 'existing', description: 'Моя правка' }, remote.lines[1]] }),
+    { headers: { 'If-Match': 'v2' } }));
+});
