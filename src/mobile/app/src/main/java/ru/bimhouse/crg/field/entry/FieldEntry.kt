@@ -68,6 +68,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
     download: () -> Unit = {}, retryUpdate: () -> Unit = {}) {
     val split = LocalConfiguration.current.usesSplitFieldReports()
     val profile = model.session
+    val siteReport = model.current?.takeUnless { it.report.isNonProject }
     BackHandler(enabled = model.editor != null || model.showReport || model.page != EntryPage.REPORTS) {
         when {
             model.editor != null -> model.backFromLine()
@@ -141,18 +142,18 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                         join.message?.let { EntryError(it) }
                     }
                 }
-                model.assignments.fromAssignment && model.showReport -> model.current?.let { ReportPanel(it, model, profile, split = false) }
+                model.assignments.fromAssignment && model.showReport -> siteReport?.let { ReportPanel(it, model, profile, split = false) }
                 split -> Row(Modifier.fillMaxSize()) {
                     ReportList(model, profile, Modifier.weight(0.36f)) {
                         if (!model.showReport && model.editor == null)
                             FieldUpdateCard(update, compatibility, online, download = download, retry = retryUpdate)
                     }
                     Box(Modifier.weight(0.64f).testTag("report-panel")) {
-                        model.current?.let { ReportPanel(it, model, profile, split = true) }
+                        siteReport?.let { ReportPanel(it, model, profile, split = true) }
                             ?: Text("Откройте отчёт", Modifier.padding(20.dp))
                     }
                 }
-                model.showReport -> model.current?.let { ReportPanel(it, model, profile, split = false) }
+                model.showReport -> siteReport?.let { ReportPanel(it, model, profile, split = false) }
                 else -> ReportList(model, profile, Modifier.fillMaxSize()) {
                     FieldUpdateCard(update, compatibility, online, download = download, retry = retryUpdate)
                 }
@@ -195,9 +196,7 @@ private fun ReportList(model: EntryModel, profile: FieldSession, modifier: Modif
                 Text("Внепроектные отчёты")
             }
         }
-        val siteReports = model.reports.filterNot { it.report.isNonProject }
-        val returned = siteReports.filter { it.report.status == ReportStatus.RETURNED }
-        val others = siteReports.filter { it.report.status != ReportStatus.RETURNED }
+        val (returned, others) = model.reports.partition { it.report.status == ReportStatus.RETURNED }
         if (returned.isNotEmpty()) {
             Text("На доработке", style = MaterialTheme.typography.labelLarge)
             returned.forEach { local -> ReportListItem(local, model, profile) }
@@ -219,7 +218,7 @@ private fun ReportListItem(local: LocalReport, model: EntryModel, profile: Field
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DeliveryIcon(report.id in model.pendingIds)
             Column(Modifier.weight(1f)) {
-                Text(profile.siteName(report), color = MaterialTheme.colorScheme.onSurface)
+                Text(if (report.isNonProject) "Вне проекта" else profile.siteName(report), color = MaterialTheme.colorScheme.onSurface)
                 Text(shiftTitle(report), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             }
             LifeStatus(report.status)

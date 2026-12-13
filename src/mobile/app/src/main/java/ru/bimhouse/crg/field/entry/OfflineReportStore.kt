@@ -33,7 +33,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
     suspend fun pendingActions(): List<PendingReportAction> = dao.pending()
 
     internal fun exchangeChanges(): Flow<Set<String>> = db.invalidationTracker.createFlow(
-        "field_exchange", "field_delivery", "reference_sync", "report_feed", "report_outbox",
+        "field_exchange", "field_delivery", "reference_sync", "reference_items", "report_feed", "report_outbox",
         "field_photo_queue", "field_photo_limits",
         "field_assignment_sync", "field_assignment_snapshots", "field_assignment_drafts",
     )

@@ -68,7 +68,11 @@ export function NonProjectMine({ date = '', reportsOnly = false }: { date?: stri
     const key = day + '/' + shift;
     return <Editor key={key} day={day} dateInvalid={!!dateProblem || !day} shift={shift} draft={drafts[key]} assignments={assignments}
       assignment={selected} onShift={next => open(next, selected)}
-      update={patch => setDrafts(all => ({ ...all, [key]: { ...all[key], ...patch } }))} />;
+      update={patch => setDrafts(all => {
+        const current = all[key];
+        const changes = typeof patch === 'function' ? patch(current) : patch;
+        return { ...all, [key]: { ...current, ...changes } };
+      })} />;
   }
 
   return <section aria-label="Внепроектные работы" className="grid gap-3">
@@ -113,7 +117,8 @@ function workMatches(line: NonProjectLine, original: {
 
 function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShift, update }: {
   day: string; dateInvalid: boolean; shift: ReportShift; draft: Draft; assignment?: NonProjectAssignment;
-  assignments: NonProjectAssignment[]; onShift: (shift: ReportShift) => void; update: (patch: Partial<Draft>) => void;
+  assignments: NonProjectAssignment[]; onShift: (shift: ReportShift) => void;
+  update: (patch: Partial<Draft> | ((current: Draft) => Partial<Draft>)) => void;
 }) {
   const { saved, id, lines, hours, repair, problem, message, conflictId } = draft;
   const focused = useRef<HTMLDivElement>(null);
@@ -166,11 +171,15 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
       await cache.invalidateQueries({ queryKey: ['work', 'summary'] });
     },
     onError: error => {
-      const existing = (error as { response?: { data?: { existingId?: string } } }).response?.data?.existingId;
-      update({
-        busy: false, conflictId: isConflict(error) ? existing ?? id : undefined,
+      const data = (error as { response?: { data?: { existingId?: string; code?: string } } }).response?.data;
+      // После успешного PUT конфликт может прийти уже на подачу. До первой записи
+      // локальный id не существует на сервере и перечитывать можно только занятую смену.
+      update(current => ({
+        busy: false,
+        conflictId: isConflict(error) && data?.code !== 'directory-missing'
+          ? data?.existingId ?? current.saved?.id : undefined,
         problem: apiError(error, error instanceof Error ? error.message : 'Не удалось сохранить отчёт.'),
-      });
+      }));
     },
   });
 
@@ -192,7 +201,17 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
     write.mutate(submit);
   }
 
-  return <Card variant="filled" title={`Вне проекта · ${formatDatePrecise(day)}`}>
+  const actions = readOnly
+    ? <Button variant="outlined" onClick={startRepair}>Исправить отчёт</Button>
+    : <div className="flex flex-wrap justify-end gap-2">
+      <Button variant="outlined" loading={write.isPending} disabled={draft.busy || !!conflictId || !valid}
+        onClick={() => save(false)}>Сохранить</Button>
+      {(!saved || saved.status === 'draft' || saved.status === 'returned') &&
+        <Button loading={write.isPending} disabled={draft.busy || !!conflictId || !valid || !lines.length || hours === ''}
+          onClick={() => save(true)}>Подать на приёмку</Button>}
+    </div>;
+
+  return <Card title={`Вне проекта · ${formatDatePrecise(day)}`} actions={actions}>
     <Select label="Смена" value={shift} onValueChange={value => onShift(value === 'night' ? 'night' : 'day')}>
       <SelectItem value="day">Дневная</SelectItem><SelectItem value="night">Ночная</SelectItem>
     </Select>
@@ -200,8 +219,7 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
       {reportStatuses[status]}
     </StatusText>
     {saved?.returnComment && <Banner tone="warning">{saved.returnComment}</Banner>}
-    {readOnly ? <Button variant="outlined" onClick={startRepair}>Исправить отчёт</Button>
-      : saved?.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
+    {!readOnly && saved?.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
     <fieldset disabled={draft.busy} className="grid min-w-0 gap-3">
       {lines.map(line => <div key={line.id} ref={target === line ? focused : undefined}>
         <Card title={line.description || line.workTypeName || 'Работа'}>
@@ -226,12 +244,6 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
         <Button variant="tonal" onClick={() => update({ lines: [...lines, { id: newUuid(), description: '' }] })}>Добавить свою работу</Button>
         <TextField type="number" step="0.01" min="0" max="24" label="Часы за смену" value={hours}
           onChange={event => update({ hours: event.target.value })} />
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outlined" loading={write.isPending} disabled={!!conflictId || !valid} onClick={() => save(false)}>Сохранить</Button>
-          {(!saved || saved.status === 'draft' || saved.status === 'returned') &&
-            <Button loading={write.isPending} disabled={!!conflictId || !valid || !lines.length || hours === ''}
-              onClick={() => save(true)}>Подать на приёмку</Button>}
-        </div>
       </>}
       {readOnly && <p>Часы за смену · {hours}</p>}
     </fieldset>

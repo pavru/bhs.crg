@@ -143,6 +143,64 @@ it('переносит два задания в одну смену и повт�
   expect(screen.getByDisplayValue('Сортировка')).toBeTruthy();
 });
 
+async function openNewReport() {
+  const date = '2026-09-01';
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/mine')
+    ? { data: { date, items: [] } } : { data: { items: [], cursor: 0, more: false } });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectMine date={date} reportsOnly /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Создать внепроектный отчёт' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить свою работу' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Описание работы' }), { target: { value: 'Склад' } });
+  fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '2' } });
+  return {
+    save: screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить' }),
+    submit: screen.getByRole<HTMLButtonElement>('button', { name: 'Подать на приёмку' }),
+  };
+}
+
+it.each([{ error: 'Период закрыт' }, { code: 'directory-missing', error: 'Справочник недоступен' }])(
+  'разрешает повтор первой записи после отказа «$error» без потери ввода', async data => {
+    const { save, submit } = await openNewReport();
+    vi.mocked(apiClient.put).mockRejectedValueOnce({ response: { status: 409, data } })
+      .mockImplementationOnce(async (url, body) => ({ data: { ...body as object, id: url.split('/').pop(),
+        status: 'draft', version: 'v1' } }));
+    fireEvent.click(save);
+    await screen.findByText(data.error);
+    expect(screen.queryByRole('button', { name: 'Перечитать и сравнить' })).toBeNull();
+    expect(save.disabled).toBe(false);
+    expect(submit.disabled).toBe(false);
+    expect(screen.getByDisplayValue('Склад')).toBeTruthy();
+    expect(screen.getByDisplayValue('2')).toBeTruthy();
+    fireEvent.click(save);
+    await screen.findByText('Отчёт сохранён.');
+    expect(vi.mocked(apiClient.put).mock.calls[1]).toEqual(vi.mocked(apiClient.put).mock.calls[0]);
+  },
+);
+
+it.each(['занятая смена', 'подача сразу после создания'])('сверяет с существующим отчётом — %s', async reason => {
+  const { save, submit } = await openNewReport();
+  const id = 'server-id';
+  const failure = { response: { status: 409, data: { error: 'Конфликт', existingId: id } } };
+  if (reason === 'занятая смена') {
+    vi.mocked(apiClient.put).mockRejectedValueOnce(failure);
+    fireEvent.click(save);
+  } else {
+    vi.mocked(apiClient.put).mockImplementationOnce(async (_, body) => ({
+      data: { ...body as object, id, status: 'draft', version: 'v1' },
+    }));
+    vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409, data: { error: 'Версия изменилась' } } });
+    fireEvent.click(submit);
+  }
+  const compare = await screen.findByRole('button', { name: 'Перечитать и сравнить' });
+  expect(save.disabled).toBe(true);
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: {
+    id, version: 'v2', date: '2026-09-01', shift: 'day', status: 'draft', lines: [],
+  } });
+  fireEvent.click(compare);
+  await screen.findByRole('button', { name: 'Применить к форме' });
+  expect(vi.mocked(apiClient.get).mock.calls.at(-1)?.[0]).toBe('/work/nonproject/reports/' + id);
+});
+
 it('после 409 сохраняет правку и серверную строку только после сверки с текущей версией', async () => {
   const date = '2026-12-13';
   const base = {

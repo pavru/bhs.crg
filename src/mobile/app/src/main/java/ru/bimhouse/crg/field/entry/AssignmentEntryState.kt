@@ -23,9 +23,12 @@ internal class AssignmentEntryState {
             (sync?.capable == true || snapshots.isNotEmpty())
 
     suspend fun refresh(store: OfflineReportStore?) {
-        sync = store?.assignmentState()
-        snapshots = store?.assignmentSnapshots().orEmpty()
-        drafts = store?.assignmentDrafts().orEmpty()
+        val state = store?.assignmentState()
+        val days = store?.assignmentSnapshots().orEmpty()
+        val pending = store?.assignmentDrafts().orEmpty()
+        sync = state
+        snapshots = days
+        drafts = pending
     }
 
     internal fun targets(site: FieldAssignmentSite, reports: List<LocalReport>): List<LocalReport> =
@@ -65,7 +68,7 @@ internal fun EntryModel.openAssignment(target: AssignmentChoice, shift: Shift) {
     assignments.choice = null
     runWrite(scheduleExchange = true) {
         reconcileReports(profile)
-        val opened = prepareAssignment(target.site, target.work, profile.companyZone, shift, action())
+        val opened = prepareAssignment(target.site, target.work, profile.companyZone, shift, newEntryAction())
         refresh(this)
         showAssignment(opened, target.work.isExtra)
     }

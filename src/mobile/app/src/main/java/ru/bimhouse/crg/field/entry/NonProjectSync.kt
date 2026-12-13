@@ -99,7 +99,7 @@ internal class NonProjectSync(private val db: OfflineDatabase) {
     private val dao = db.syncDao()
 
     private suspend fun migrateSnapshot() {
-        // При первом чтении переносим единственный снимок предыдущей версии в кэш по датам.
+        // Переносим снимок прежней версии внутри транзакции первой записи.
         dao.referenceState(NON_PROJECT_ASSIGNMENTS)?.metadataJson?.let { body ->
             val old = fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(body)
             saveDay(old.date, body)
@@ -107,10 +107,14 @@ internal class NonProjectSync(private val db: OfflineDatabase) {
         }
     }
 
-    suspend fun snapshots(): Map<String, NonProjectAssignmentSnapshot> = db.withTransaction {
-        migrateSnapshot()
-        dao.publishedReferences(NON_PROJECT_ASSIGNMENTS).associate {
-            it.id to fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(it.body)
+    suspend fun snapshots(): Map<String, NonProjectAssignmentSnapshot> = buildMap {
+        // Чтение при открытии профиля не должно конкурировать с записью обмена.
+        dao.referenceState(NON_PROJECT_ASSIGNMENTS)?.metadataJson?.let { body ->
+            val old = fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(body)
+            put(old.date, old)
+        }
+        for (row in dao.publishedReferences(NON_PROJECT_ASSIGNMENTS)) {
+            put(row.id, fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(row.body))
         }
     }
 

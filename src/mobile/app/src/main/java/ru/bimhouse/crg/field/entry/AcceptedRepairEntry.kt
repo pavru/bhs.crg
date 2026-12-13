@@ -10,7 +10,7 @@ internal fun EntryModel.saveAcceptedRepair() {
     val draft = acceptedRepair.draft ?: return
     if (draft.lines == current?.lines) return
     runWrite(scheduleExchange = true) {
-        repairAccepted(draft, action())
+        repairAccepted(draft, newEntryAction())
         acceptedRepair.reset()
     }
 }

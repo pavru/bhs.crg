@@ -1,0 +1,108 @@
+package ru.bimhouse.crg.field.entry
+
+import android.content.pm.ActivityInfo
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Rule
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+
+class NonProjectNavigationTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val owner = EntryBootstrap.owner
+    private val zone = ZoneId.of("Asia/Vladivostok")
+    private val day = LocalDate.now(zone).minusDays(3)
+
+    @get:Rule val compose = createEmptyComposeRule()
+
+    @After
+    fun cleanUp() {
+        context.deleteDatabase(owner.databaseName())
+    }
+
+    private fun awaitTag(tag: String) {
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun awaitRequestedDate() = runBlocking {
+        withHistoryDatabase(context, owner) { db ->
+            withTimeout(5_000) {
+                while (db.syncDao().referenceState("nonproject-requested-date")?.cursor != day.toString()) delay(50)
+            }
+        }
+    }
+
+    @Test
+    fun opensReturnedNightFromListAndNeverUsesSitePanelInLandscape() {
+        context.deleteDatabase(owner.databaseName())
+        // Занимаем id демонстрационной смены, чтобы при запуске был ровно один отчёт.
+        val id = UUID(0x2142, 3).toString()
+        val comment = "Проверьте время в мастерской"
+        runBlocking {
+            withHistoryDatabase(context, owner) { db ->
+                val row = ReportRecord(id, null, null, zone.id, null, zone.id, day.toString(), Shift.NIGHT,
+                    SubmissionWindow.endsAt(zone, day, Shift.NIGHT).toString(), "2", null, ReportStatus.RETURNED,
+                    null, 1, returnNote = comment, nonProjectKey = nonProjectKey(day.toString(), Shift.NIGHT))
+                db.dao().insert(row)
+                db.dao().insertLines(listOf(ReportLineRecord(id, 0,
+                    WorkLine(UUID.randomUUID().toString(), customName = "Подготовка инструмента"))))
+                NonProjectSync(db).request(day.minusDays(1).toString())
+            }
+        }
+        ActivityScenario.launch(EntryActivity::class.java).use { scenario ->
+            scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            awaitTag("report-panel")
+            val tag = "report-row-$id"
+            awaitTag(tag)
+            compose.onNodeWithText("На доработке").assertExists()
+            compose.onNodeWithText("Объекта нет в списке").assertDoesNotExist()
+            compose.onNodeWithText("Откройте отчёт").assertExists()
+            compose.onNodeWithTag(tag).assert(hasText("Вне проекта") and hasText("Возвращён"))
+                .performScrollTo().performClick()
+            compose.onNodeWithText(comment).assertExists()
+            compose.onNode(hasText("Подготовка инструмента") and hasText("Описание работы")).assertExists()
+            awaitRequestedDate()
+            compose.onNodeWithText("Отчёты").performClick()
+            awaitTag("report-panel")
+            compose.onNodeWithText("Объекта нет в списке").assertDoesNotExist()
+            compose.onNodeWithText("Откройте отчёт").assertExists()
+        }
+    }
+
+    @Test
+    fun requestsDateOfRestoredDraftInsteadOfLastCalendarSelection() {
+        context.deleteDatabase(owner.databaseName())
+        runBlocking {
+            withHistoryDatabase(context, owner) { db ->
+                val sync = NonProjectSync(db)
+                val draft = NonProjectDraft(day.toString(), Shift.NIGHT, "2", listOf(
+                    WorkLine(UUID.randomUUID().toString(), customName = "Ремонт инструмента")))
+                sync.changeDraft(draft.key, draft)
+                val other = day.minusDays(1).toString()
+                sync.request(other)
+                db.syncDao().saveReferenceState(ReferenceSyncState("nonproject-assignments", other, true, "device",
+                    fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(other, emptyList()))))
+            }
+        }
+        ActivityScenario.launch(EntryActivity::class.java).use {
+            awaitTag("report-list")
+            compose.onNodeWithText("Внепроектные отчёты").performScrollTo().performClick()
+            compose.onNodeWithText("Начало смены · ${shortDate(day.toString())}").assertExists()
+            awaitRequestedDate()
+        }
+    }
+}

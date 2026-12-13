@@ -86,7 +86,11 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
     onError: e => setProblem(apiError(e, 'Не удалось сохранить задание.')),
   });
 
-  return <Card variant="filled" title={replacing ? 'Перевыдача задания' : 'Новое внепроектное задание'}>
+  return <Card title={replacing ? 'Перевыдача задания' : 'Новое внепроектное задание'} actions={<>
+    <Button variant="text" onClick={onClose}>Закрыть</Button>
+    <Button loading={issue.isPending} disabled={!person || !day || !!dateProblem || !(work.workTypeId || work.description?.trim())}
+      onClick={() => issue.mutate()}>{replacing ? 'Перевыдать задание' : 'Выдать задание'}</Button>
+  </>}>
     <DateField label="Дата выдачи задания" value={day} onChange={chooseDate} onIncomplete={setDateProblem}
       required disabled={issue.isPending} />
     <SearchInput ariaLabel="Поиск монтажника" value={search} onChange={setSearch} />
@@ -97,10 +101,5 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
     </Select>
     <NonProjectWorkChoice value={work} office onChange={changeWork} />
     {problem && <Banner tone="error">{problem}</Banner>}
-    <div className="flex flex-wrap gap-2">
-      <Button loading={issue.isPending} disabled={!person || !day || !!dateProblem || !(work.workTypeId || work.description?.trim())}
-        onClick={() => issue.mutate()}>{replacing ? 'Перевыдать задание' : 'Выдать задание'}</Button>
-      <Button variant="text" onClick={onClose}>Закрыть</Button>
-    </div>
   </Card>;
 }

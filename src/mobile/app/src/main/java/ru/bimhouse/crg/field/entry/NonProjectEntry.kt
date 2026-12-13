@@ -41,6 +41,8 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
     }
     var shift by remember(opened?.id) { mutableStateOf(opened?.shift ?: latestDraft?.shift ?: Shift.DAY) }
     var chooseDate by remember { mutableStateOf(false) }
+    // Дату задаёт также выбранный отчёт или восстановленная форма, минуя календарь.
+    LaunchedEffect(profile.owner, date) { model.loadNonProjectAssignments(date) }
     val key = nonProjectKey(date.toString(), shift)
     val local = model.reports.find { it.report.nonProjectKey == key }
     val snapshot = model.nonProjectAssignments[date.toString()]
@@ -191,7 +193,6 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
     if (chooseDate) DateChoice(date, { chooseDate = false }) {
         date = it
         chooseDate = false
-        model.loadNonProjectAssignments(it)
     }
 }
 
