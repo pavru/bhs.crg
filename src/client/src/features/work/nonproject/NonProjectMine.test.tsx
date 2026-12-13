@@ -349,6 +349,89 @@ it('после потери ответа сверяет новую редакц�
     expect.objectContaining({ hours: 2, lines: remote.lines }), { headers: { 'If-Match': 'v3' } });
 });
 
+it.each([false, true])('после отмены задания восстанавливает запись с потерянным ответом, правка %s', async edited => {
+  const date = '2026-12-13';
+  const assignment = { id: 'a', name: 'Кабель', workTypeId: 'type', unitId: 'm', date };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let cancelled = false;
+  let remote: NonProjectReport | undefined;
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path.endsWith('/mine')) return { data: { date, items: [{ ...assignment, cancelled }] } };
+    if (path.endsWith('/work-types')) return { data: { items: [] } };
+    if (remote && path.endsWith('/' + remote.id)) return { data: remote };
+    return { data: { items: remote ? [remote] : [], cursor: 1, more: false } };
+  });
+  vi.mocked(apiClient.put).mockImplementationOnce(async (path, body) => {
+    remote = { ...body as NonProjectReport, id: path.split('/').pop()!, status: 'draft', version: 'v1', seq: 1 };
+    throw new Error('Связь потеряна');
+  });
+  render(<QueryClientProvider client={client}><NonProjectMine date={date} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'В отчёт' }));
+  const volume = screen.getByLabelText('Объём (необязательно)');
+  fireEvent.change(volume, { target: { value: '1' } });
+  const save = screen.getByRole('button', { name: 'Сохранить' });
+  fireEvent.click(save);
+  await screen.findByText('Связь потеряна');
+  if (edited) fireEvent.change(volume, { target: { value: '2' } });
+  cancelled = true;
+  await act(async () => { await client.invalidateQueries({ queryKey: NON_PROJECT_KEY }); });
+  await screen.findByText('Задание отменено');
+  expect(screen.queryByRole('button', { name: 'В отчёт' })).toBeNull();
+  if (edited) {
+    vi.mocked(apiClient.put).mockRejectedValueOnce({ response: { status: 409, data: {
+      code: 'version-conflict', existingId: remote!.id,
+    } } });
+    fireEvent.click(save);
+    fireEvent.click(await screen.findByRole('button', { name: 'Перечитать и сравнить' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Взять из формы/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Применить к форме' }));
+    vi.mocked(apiClient.put).mockImplementationOnce(async (_, body) => {
+      remote = { ...remote!, ...body as NonProjectReport, version: 'v2', seq: 2 };
+      return { data: remote };
+    });
+    fireEvent.click(save);
+    await screen.findByText('Отчёт сохранён.');
+    expect(apiClient.put).toHaveBeenLastCalledWith('/work/nonproject/reports/' + remote!.id,
+      expect.objectContaining({ lines: [expect.objectContaining({ dailyAssignmentId: 'a', volume: 2 })] }),
+      { headers: { 'If-Match': 'v1' } });
+  } else {
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { ...remote, replayed: true, appliedVersion: 'v1' } });
+    fireEvent.click(save);
+    await screen.findByText('Отчёт сохранён.');
+    expect(vi.mocked(apiClient.put).mock.calls[1]).toEqual(vi.mocked(apiClient.put).mock.calls[0]);
+  }
+});
+
+it('оставляет ввод на исходной смене с новыми id после переноса серверного отчёта', async () => {
+  const date = '2026-12-13';
+  const base = { id: 'old', date, shift: 'day', hours: 2, status: 'draft', version: 'v1',
+    lines: [{ id: 'old-line', description: 'Склад' }] };
+  const moved = { ...base, shift: 'night', version: 'v2' };
+  let transferred = false;
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path.endsWith('/mine')) return { data: { date, items: [] } };
+    if (path.endsWith('/old')) return { data: moved };
+    return { data: { items: [transferred ? moved : base], cursor: 1, more: false } };
+  });
+  vi.mocked(apiClient.put).mockRejectedValueOnce({ response: { status: 409, data: { existingId: 'old' } } })
+    .mockImplementationOnce(async (path, body) => ({ data: { ...body as object, id: path.split('/').pop(),
+      status: 'draft', version: 'v3' } }));
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectMine date={date} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть внепроектный отчёт' }));
+  fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '3' } });
+  transferred = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Перечитать и сравнить' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Оставить ввод на исходной смене' }));
+  expect(apiClient.put).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+  await screen.findByText('Отчёт сохранён.');
+  const [path, body, config] = vi.mocked(apiClient.put).mock.calls[1];
+  expect(path).not.toBe('/work/nonproject/reports/old');
+  expect(body).toMatchObject({ date, shift: 'day', hours: 3, lines: [{ id: expect.not.stringMatching(/^old-line$/), description: 'Склад' }] });
+  expect(config?.headers?.['If-Match']).toBe('0');
+});
+
 it('при совпадении версии повтора подаёт именно подтверждённый отчёт', async () => {
   const date = '2026-12-13';
   const saved = {

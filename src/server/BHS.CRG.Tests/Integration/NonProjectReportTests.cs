@@ -99,6 +99,19 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         Assert.Equal(8m, hours.GetProperty("totalHours").GetDecimal());
         var restricted = await manager.GetFromJsonAsync<JsonElement>($"/api/work/summary?from={Day16}&to={Day16}");
         Assert.Equal(6m, Assert.Single(restricted.GetProperty("employeeHours").EnumerateArray()).GetProperty("totalHours").GetDecimal());
+
+        var (_, outside) = await world.Assignments.UserAsync("Только вне проекта", WorkModule.NonProjectReview, WorkModule.SitesAll);
+        var url = $"/api/work/summary?from={Day16}&to={Day16}";
+        var limited = await outside.GetFromJsonAsync<JsonElement>(url);
+        Assert.Equal("nonproject", limited.GetProperty("boundaryOutcome").GetString());
+        Assert.Empty(limited.GetProperty("rows").EnumerateArray());
+        Assert.Empty(limited.GetProperty("constructions").EnumerateArray());
+        Assert.Equal(0, limited.GetProperty("total").GetInt32());
+        var allowed = Assert.Single(limited.GetProperty("employeeHours").EnumerateArray());
+        Assert.Equal(0m, allowed.GetProperty("constructionHours").GetDecimal());
+        Assert.Equal(2m, allowed.GetProperty("totalHours").GetDecimal());
+        using var filtered = await outside.GetAsync($"{url}&construction={world.SiteA}");
+        Assert.Equal(HttpStatusCode.NotFound, filtered.StatusCode);
     }
 
     [Fact]
@@ -238,13 +251,26 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         using var submitted = await PostAsync(installer, path + "/submit", Version(await ReadAsync(draft, HttpStatusCode.Created)), null);
         using var accepted = await PostAsync(reviewer, path + "/accept", Version(await ReadAsync(submitted, HttpStatusCode.OK)), null);
         var beforeEdit = await ReadAsync(accepted, HttpStatusCode.OK);
-        using var edit = await PutAsync(installer, path, Version(beforeEdit), Content(3));
+        using var unchanged = await PutAsync(installer, path, Version(beforeEdit), Content(2));
+        var same = await ReadAsync(unchanged, HttpStatusCode.OK);
+        Assert.Empty(same.GetProperty("marks").EnumerateArray());
+        Assert.Equal("accepted", same.GetProperty("status").GetString());
+        using var edit = await PutAsync(installer, path, Version(same), Content(3));
         var afterEdit = await ReadAsync(edit, HttpStatusCode.OK);
         Assert.Equal("submitted", afterEdit.GetProperty("status").GetString());
+        var queue = await reviewer.GetFromJsonAsync<JsonElement>($"{Root}/reports/queue");
+        Assert.Equal(1, queue.GetProperty("counts").GetProperty("accepted-changed").GetInt32());
+        var row = Assert.Single(queue.GetProperty("items").EnumerateArray());
+        var card = await reviewer.GetFromJsonAsync<JsonElement>(path);
+        foreach (var item in new[] { row, card, afterEdit })
+            Assert.Equal("accepted-changed", Assert.Single(item.GetProperty("marks").EnumerateArray()).GetProperty("code").GetString());
         var summary = await reviewer.GetFromJsonAsync<JsonElement>($"/api/work/summary?from={Day16}&to={Day16}");
         Assert.Empty(summary.GetProperty("employeeHours").EnumerateArray());
         using var acceptedAgain = await PostAsync(reviewer, path + "/accept", Version(afterEdit), null);
         var beforeClosing = await ReadAsync(acceptedAgain, HttpStatusCode.OK);
+        Assert.Empty(beforeClosing.GetProperty("marks").EnumerateArray());
+        var cleared = await reviewer.GetFromJsonAsync<JsonElement>($"{Root}/reports/queue");
+        Assert.Equal(0, cleared.GetProperty("counts").GetProperty("accepted-changed").GetInt32());
         using var closer = await new WorkPeriodWorld(host).CloserAsync();
         await WorkPeriodWorld.CloseAsync(closer, through: Day16, site: world.SiteA);
         using var onSiteClosed = await PutAsync(installer, path, Version(beforeClosing), Content(3));

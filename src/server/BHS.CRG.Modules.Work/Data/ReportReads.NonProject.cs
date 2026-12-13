@@ -29,12 +29,26 @@ public sealed partial class ReportReads
             .GroupBy(r => r.EmployeeId).Select(g => new { EmployeeId = g.Key, Hours = g.Sum(r => r.Hours!.Value) })
             .ToDictionaryAsync(r => r.EmployeeId, r => r.Hours, ct);
 
-    internal Task<List<Report>> NonProjectQueueAsync(ReportViewer viewer, Guid? userId, DateOnly? closedThrough,
-        int offset, int limit, CancellationToken ct)
+    private IQueryable<Report> NonProjectQueue(ReportViewer viewer, Guid? userId, DateOnly? closedThrough)
     {
         var query = Visible(viewer).Where(ContentReadable(viewer.EmployeeId, userId))
             .Where(r => r.Status == ReportStatus.Submitted);
-        if (closedThrough is { } date) query = query.Where(r => r.Date > date);
+        return closedThrough is { } date ? query.Where(r => r.Date > date) : query;
+    }
+
+    private IQueryable<Report> ChangedAccepted(IQueryable<Report> reports) =>
+        reports.Where(ReviewMarks.Of(ReviewMarks.AcceptedChanged)!.Has!(Sources(null)));
+
+    internal Task<int> NonProjectChangedCountAsync(ReportViewer viewer, Guid? userId, DateOnly? closedThrough, CancellationToken ct) =>
+        ChangedAccepted(NonProjectQueue(viewer, userId, closedThrough)).CountAsync(ct);
+
+    internal Task<HashSet<Guid>> NonProjectChangedIdsAsync(ReportViewer viewer, Guid[] ids, CancellationToken ct) =>
+        ChangedAccepted(Visible(viewer).Where(r => ids.Contains(r.Id))).Select(r => r.Id).ToHashSetAsync(ct);
+
+    internal Task<List<Report>> NonProjectQueueAsync(ReportViewer viewer, Guid? userId, DateOnly? closedThrough,
+        int offset, int limit, CancellationToken ct)
+    {
+        var query = NonProjectQueue(viewer, userId, closedThrough);
         return Full(query.OrderBy(r => r.Date).ThenBy(r => r.EmployeeId).ThenBy(r => r.Shift).ThenBy(r => r.Id)
             .Skip(offset).Take(limit)).ToListAsync(ct);
     }

@@ -73,7 +73,9 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val byRemote = db.deliveryDao().states().groupBy { it.remoteId }
         db.syncDao().fieldReports().flatMap { cached ->
             val closed = cached.body?.let { fieldSyncJson.decodeFromString<JsonObject>(it).fieldText("periodClosed") } == "true"
-            if (closed) listOf(cached.id) + byRemote[cached.id].orEmpty().map { it.reportId } else emptyList()
+            val aliases = byRemote[cached.id].orEmpty()
+            if (!closed) emptyList() else aliases.map { it.reportId } +
+                listOfNotNull(cached.id.takeUnless { aliases.any { it.bindingJson == null && it.reportId != cached.id } })
         }.toSet()
     }
 
@@ -94,11 +96,15 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val base = edits.firstOrNull()?.snapshot()
         val fresh = remoteReport(target) ?: return@withTransaction null
         if (pending.report.isNonProject && fresh.fieldText("isNonProject") != "true") return@withTransaction null
-        if (fresh.fieldText("periodClosed") == "true") return@withTransaction null
         val version = fresh.fieldText("version")?.takeUnless { it == (state.request()?.version ?: state.version) }
             ?: return@withTransaction null
         val remote = fresh.toLocalReport(profile, pending, emptyMap()) ?: return@withTransaction null
         val key = pending.report
+        if (key.isNonProject && remote.report.nonProjectKey != key.nonProjectKey) {
+            val draft = nonProjectDrafts().find { it.key == key.nonProjectKey }
+            return@withTransaction movedNonProjectReview(pending, remote.report, queue, target, version, draft)
+        }
+        if (fresh.fieldText("periodClosed") == "true") return@withTransaction null
         check(remote.report.isNonProject == key.isNonProject && remote.report.constructionId == key.constructionId &&
             remote.report.date == key.date && remote.report.shift == key.shift) { "В офисе изменили стройку, дату или смену. Ваши правки сохранены на телефоне." }
         val localHours = pending.report.hours
@@ -153,6 +159,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val alreadyAccepted = review.alreadyAccepted(lines, hours)
         val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile, hours)
         check(requiredError == null) { requireNotNull(requiredError) }
+        if (review.movedTo != null)
+            return@withTransaction db.keepNonProjectShift(review, current, action, lines, hours)
         val status = if (alreadyAccepted) ReportStatus.ACCEPTED else current.status
         val header = if (alreadyAccepted && review.nonProject) review.remoteReport else current
         val report = header.copy(id = current.id, hours = hours, note = review.remoteNote, status = status,
@@ -248,7 +256,9 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             }
             val sourceLines = alias?.reportId?.takeIf { it != id }?.let { sourceId -> dao.lines(sourceId).map { it.value } }
             val received = body.toLocalReport(profile, previous, lineIds, sourceLines.orEmpty()) ?: continue
-            val record = received.report
+            // До первого чтения перенесённого отчёта локального снимка ещё нет.
+            // Используем выделенный ему id даже при совпадении серверного id с другой сменой.
+            val record = if (received.report.isNonProject) received.report.copy(id = id) else received.report
             // Черновик продолжает работу с прежней версией. Новый ответ остаётся в кэше до разбора конфликта.
             if (record.nonProjectKey in nonProjectDraftKeys) continue
             if (record.isNonProject && local.values.any { it.id != id && it.nonProjectKey == record.nonProjectKey }) continue

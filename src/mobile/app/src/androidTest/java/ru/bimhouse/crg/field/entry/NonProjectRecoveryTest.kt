@@ -135,6 +135,80 @@ class NonProjectRecoveryTest {
     }
 
     @Test
+    fun keepsOriginalShiftAndPendingSubmissionWhenOfficeMovesDraft() = runBlocking {
+        delivery.refreshRepairSource(report(id, 1, "draft"))
+        store.reconcileReports(profile)
+        val edited = store.edit(id, requireNotNull(store.report(id)).report.revision, input.copy(hours = "3"), action())
+        val submit = action()
+        store.submit(id, edited.report.revision, submit)
+        val unfinished = NonProjectDraft(day.toString(), Shift.DAY, "4", listOf(line.copy(customName = "Ещё правлю")))
+        store.persistNonProjectDraft(unfinished)
+        val moved = buildJsonObject {
+            report(id, 2, "draft").forEach { (key, value) -> put(key, value) }
+            put("shift", "night")
+        }
+        FieldOutbox(delivery, get = { moved.bytes() }, nonProjectReports = true, send = {
+            assertEquals("1", it.version)
+            throw FieldHttpFailure(409, "version-conflict")
+        }).deliver()
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertEquals(Shift.NIGHT, review.movedTo?.shift)
+        assertEquals(listOf(line), review.merged)
+        assertEquals("3", review.hours)
+        assertEquals(review.queue, store.pendingActions())
+        val copy = action()
+        val draft = requireNotNull(store.confirmRepairReview(review, profile, copy))
+        val queued = store.pendingActions()
+        assertEquals(listOf(ReportAction.CREATE, ReportAction.SUBMIT), queued.map { it.action })
+        assertEquals(copy.id.toString(), queued.first().actionId)
+        assertEquals(submit.id.toString(), queued.last().actionId)
+        val newLine = queued.first().snapshot().lines.single()
+        assertTrue(newLine.id != line.id)
+        assertEquals(line.customName, newLine.customName)
+        assertEquals("4", draft.hours)
+        assertEquals(newLine.id, draft.lines.single().id)
+        assertEquals("Ещё правлю", draft.lines.single().customName)
+        val target = UUID.fromString(delivery.state(id.toString()).remoteId)
+        assertTrue(target != id)
+        store.close()
+        val reopened = OfflineDatabase.open(context, owner)
+        OfflineReportStore(reopened).use { fresh ->
+            val received = mutableListOf<String>()
+            FieldOutbox(FieldDeliveryStore(reopened), get = { error(it) }, nonProjectReports = true, send = { request ->
+                received += request.path
+                val writing = request.method == "PUT"
+                if (writing) {
+                    assertEquals("0", request.version)
+                    assertEquals("3", request.body.fieldText("hours"))
+                    assertEquals(newLine.id, request.body.getValue("lines").jsonArray.single().jsonObject.fieldText("id"))
+                } else {
+                    assertEquals("3", request.version)
+                    assertEquals(submit.id.toString(), request.body.fieldText("changeId"))
+                }
+                buildJsonObject {
+                    report(target, if (writing) 3 else 4, if (writing) "draft" else "submitted")
+                        .forEach { (key, value) -> put(key, value) }
+                    put("hours", 3)
+                    put("lines", JsonArray(listOf(buildJsonObject {
+                        put("id", newLine.id)
+                        put("description", newLine.customName)
+                    })))
+                }.bytes()
+            }).deliver()
+            val path = "$FIELD_NON_PROJECT_REPORTS/$target"
+            assertEquals(listOf(path, "$path/submit"), received)
+            fresh.reconcileReports(profile)
+            assertEquals(draft, fresh.nonProjectDrafts().single())
+            assertTrue(fresh.pendingActions().isEmpty())
+            assertEquals("2", fresh.nonProjectReport(day.toString(), Shift.NIGHT)?.report?.hours)
+            fresh.discardNonProjectDraft(draft.key, profile)
+            assertEquals("3", fresh.nonProjectReport(day.toString(), Shift.DAY)?.report?.hours)
+            assertEquals(2, fresh.reports().size)
+            assertEquals(moved, fresh.remoteReport(id.toString()))
+        }
+    }
+
+    @Test
     fun acceptsMatchingEditWithoutSubmitAndRetainsLaterInputAcrossRestart() = runBlocking {
         delivery.refreshRepairSource(buildJsonObject {
             report(id, 1, "draft").forEach { (key, value) -> put(key, value) }

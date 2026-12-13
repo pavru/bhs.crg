@@ -73,6 +73,12 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
             title = { Text("Сверка исправления") },
             text = { Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (review.movedTo != null) {
+                    val moved = review.movedTo
+                    val shift = if (moved.shift == Shift.DAY) "дневная" else "ночная"
+                    Text("В офисе отчёт перенесли на ${shortDate(moved.date)}, смена «$shift». Он останется без изменений.")
+                    Text("Проверьте работы и часы. На исходную смену будет отправлен отдельный отчёт.")
+                }
                 if (alreadyAccepted) Text("Этот состав уже принят в офисе. После подтверждения повторная подача не потребуется.")
                 else if (review.remoteAccepted) Text("Офис уже принял отчёт. Изменение состава вернёт его в приёмку.")
                 if (review.submitPending && !alreadyAccepted) {
@@ -112,7 +118,9 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                 }
 
                 requiredError?.let { EntryError(it) }
-                val groups = listOf("Офисный состав" to review.remote, "Состав после сверки" to linesAfterReview)
+                val groups = if (review.movedTo == null)
+                    listOf("Офисный состав" to review.remote, "Состав после сверки" to linesAfterReview)
+                else listOf("Новый отчёт за исходную смену" to linesAfterReview)
                 groups.forEach { (title, rows) ->
                     Text(title)
                     if (rows.isEmpty()) Text("Нет строк")
@@ -128,7 +136,7 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
             confirmButton = {
                 Button(onClick = { model.applyRepairConflict(selected, takeLocalHours, enteredHours) },
                     enabled = !model.saving && requiredError == null) {
-                    Text("Сохранить этот состав")
+                    Text(if (review.movedTo == null) "Сохранить этот состав" else "Создать на исходную смену")
                 }
             },
         )

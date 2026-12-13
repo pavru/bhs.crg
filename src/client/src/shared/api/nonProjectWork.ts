@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from './client';
+import type { WorkMark } from './work';
 import type { ReportShift, ReportStatus } from './workReports';
 
 const root = '/work/nonproject';
@@ -41,6 +42,7 @@ export interface NonProjectReport {
   note?: string | null;
   status: ReportStatus;
   returnComment?: string | null;
+  marks?: WorkMark[];
   seq?: number;
   version: string;
   replayed?: boolean;

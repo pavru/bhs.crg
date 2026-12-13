@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
+import { NonProjectReview } from './NonProjectReview';
 import { NonProjectOffice } from './NonProjectOffice';
 
 vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
@@ -11,6 +12,17 @@ vi.mock('@/shared/hooks/useLocale', async importOriginal => ({
   useLocale: () => ['ru-RU', () => {}, 'idle'],
 }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+it('показывает пометку изменения принятого в очереди и раскрытой карточке', async () => {
+  const report = { id: 'report', employeeName: 'Иван', shift: 'day', date: '2026-12-13', hours: 2,
+    marks: [{ code: 'accepted-changed', text: 'изменение принятого' }], lines: [] };
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { items: [report], more: false } });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
+  expect(await screen.findByText('изменение принятого')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Открыть отчёт' }));
+  expect(screen.getByText('изменение принятого')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Принять отчёт' })).toBeTruthy();
+});
 
 it('сохраняет имя выбранного монтажника при смене результатов поиска', async () => {
   Element.prototype.hasPointerCapture ??= () => false;

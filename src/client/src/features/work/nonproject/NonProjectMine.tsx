@@ -30,7 +30,7 @@ interface Draft {
   message?: string;
   conflictId?: string;
   compareAll?: boolean;
-  operation?: { content: string; id: string };
+  operation?: { content: string; id: string; lines: NonProjectLine[] };
 }
 
 function draftOf(saved?: NonProjectReport): Draft {
@@ -164,14 +164,17 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
   const cache = useQueryClient();
   const write = useMutation({
     mutationFn: async (submit: boolean) => {
+      // Потерянный ответ мог уже закрепить связь. Повтор и проверку версии
+      // такой строки решает сервер, даже если задание тем временем отменили.
       if (outgoing.some(line => line.dailyAssignmentId &&
         assignments.some(row => row.id === line.dailyAssignmentId && row.cancelled) &&
-        originalById.get(line.id)?.dailyAssignmentId !== line.dailyAssignmentId)) {
+        originalById.get(line.id)?.dailyAssignmentId !== line.dailyAssignmentId &&
+        !draft.operation?.lines.some(old => old.id === line.id && old.dailyAssignmentId === line.dailyAssignmentId))) {
         throw new Error('Задание отменено. Уберите новую связанную строку перед сохранением.');
       }
       const body = { date: day, shift, hours: hours === '' ? null : Number(hours), note: saved?.note, lines: outgoing };
       const content = JSON.stringify(body);
-      const operation = draft.operation?.content === content ? draft.operation : { content, id: newUuid() };
+      const operation = draft.operation?.content === content ? draft.operation : { content, id: newUuid(), lines: outgoing };
       update({ operation, busy: true });
       const result = await saveNonProjectReport(id, saved?.version ?? '0', { ...body, changeId: operation.id });
       // При повторе сервер возвращает текущий отчёт, который мог измениться после записи.
@@ -282,7 +285,15 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
       onClick={() => compare.mutate(conflictId)}>Перечитать и сравнить</Button>}
     {compare.isError && <Banner tone="error">{apiError(compare.error, 'Не удалось перечитать отчёт.')}</Banner>}
     {conflictId && compare.data && <ReportComparison key={compare.data.version} remote={compare.data} base={saved} day={day} shift={shift}
-      compareAll={draft.compareAll} lines={outgoing} hours={hours} onApply={(merged, nextHours) => {
+      compareAll={draft.compareAll} lines={outgoing} hours={hours} onKeepShift={() => {
+        // У перенесённого отчёта остаются его id и строки. Запись новой смены
+        // потребует отдельного сохранения и обычной проверки занятого ключа.
+        update({ ...draftOf(), lines: outgoing.map(line => ({ ...line, id: newUuid() })), hours,
+          problem: undefined, conflictId: undefined, compareAll: undefined, operation: undefined,
+          message: 'Ввод оставлен на исходной смене. Проверьте строки перед сохранением нового отчёта.' });
+        compare.reset();
+        void cache.invalidateQueries({ queryKey: NON_PROJECT_KEY });
+      }} onApply={(merged, nextHours) => {
         const fresh = compare.data;
         if (!fresh) return;
         update({ ...draftOf(fresh), lines: merged, hours: nextHours, repair: fresh.status === 'accepted',

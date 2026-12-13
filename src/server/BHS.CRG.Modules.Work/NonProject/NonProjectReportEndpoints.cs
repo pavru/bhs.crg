@@ -92,9 +92,13 @@ internal static class NonProjectReportEndpoints
         if (skip < 0 || take is < 1 or > ReviewQueue.MaxLimit)
             throw new InvalidRequestException($"Укажите неотрицательный сдвиг и предел выдачи от 1 до {ReviewQueue.MaxLimit}.");
         var closed = (await periods.CurrentAsync(ct)).ClosedThrough(new PeriodContour.Company());
-        var reports = await reads.NonProjectQueueAsync(ReportViewer.Of(ModuleReach.All) with { IsNonProject = true },
-            user.Id, closed, skip, take + 1, ct);
-        return Results.Ok(new { items = await views.ManyAsync(reports.Take(take).ToArray(), ct), more = reports.Count > take });
+        var viewer = ReportViewer.Of(ModuleReach.All) with { IsNonProject = true };
+        var reports = await reads.NonProjectQueueAsync(viewer, user.Id, closed, skip, take + 1, ct);
+        var counts = new Dictionary<string, int>
+        {
+            [ReviewMarks.AcceptedChanged] = await reads.NonProjectChangedCountAsync(viewer, user.Id, closed, ct),
+        };
+        return Results.Ok(new { items = await views.ManyAsync(reports.Take(take).ToArray(), ct), more = reports.Count > take, counts });
     }
 
     private static async Task<ReportViewer> ReaderAsync(IModuleUser user, IModuleEmployees employees, CancellationToken ct)

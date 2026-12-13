@@ -2,11 +2,13 @@ package ru.bimhouse.crg.field.entry
 
 import androidx.room.withTransaction
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.math.BigDecimal
+import java.util.UUID
 
 internal const val FIELD_NON_PROJECT_REPORTS = "/api/field/v1/nonproject/reports"
 private const val FIELD_NON_PROJECT_ASSIGNMENTS = "/api/field/v1/nonproject/assignments"
@@ -111,6 +113,61 @@ internal fun RepairReview.resumeDraft(confirmed: List<WorkLine>, confirmedHours:
     val origins = draft.assignmentOrigins.values.map { it.copy(id = remapped[it.id] ?: it.id) }
         .filter { it.id in detached }.associateBy { it.id }
     return draft.copy(lines = resumed, hours = hours, detachedLineIds = detached, assignmentOrigins = origins)
+}
+
+// Отчёт с тем же серверным id уже относится к другой смене. Не смешиваем
+// его строки с локальными. Показанный состав станет основой отдельной записи.
+internal fun movedNonProjectReview(
+    pending: LocalReport, moved: ReportRecord, queue: List<PendingReportAction>,
+    target: String, version: String, draft: NonProjectDraft?,
+): RepairReview {
+    val report = pending.report
+    return RepairReview(report.id, version, pending.lines, emptyList(), null, null, pending.lines,
+        report.copy(status = ReportStatus.DRAFT), queue, report.hours, report.hours, false,
+        emptyList(), false, true, target, draft, moved)
+}
+
+// Вызывается внутри транзакции подтверждения сверки. Локальный id и журнал
+// остаются на телефоне. Новая запись и все её строки получают свободные id.
+internal suspend fun OfflineDatabase.keepNonProjectShift(
+    review: RepairReview, current: ReportRecord, action: LocalAction, lines: List<WorkLine>, hours: String?,
+): NonProjectDraft? {
+    val local = current.id
+    val dao = dao()
+    val delivery = deliveryDao()
+    val submit = review.queue.singleOrNull { it.action == ReportAction.SUBMIT }
+    val report = current.copy(hours = hours, revision = current.revision + 1,
+        status = if (submit == null) ReportStatus.DRAFT else ReportStatus.SUBMITTED,
+        submittedAt = current.submittedAt.takeIf { submit != null }, returnNote = null, returnedAt = null)
+    val ids = mutableMapOf<String, String>()
+    fun newId(id: String) = ids.getOrPut(id) { UUID.randomUUID().toString() }
+    val proofs = NonProjectSync(this).snapshots()[current.date]?.items.orEmpty().filter { it.canTransfer }
+        .associate { it.id to it.assignmentProof }
+    fun copyLine(line: WorkLine) = line.copy(id = newId(line.id),
+        assignmentProof = line.assignmentProof ?: line.dailyAssignmentId?.let(proofs::get))
+    val copied = lines.map(::copyLine)
+    dao.update(report)
+    dao.deleteLines(local)
+    dao.insertLines(copied.mapIndexed { index, line -> ReportLineRecord(local, index, line) })
+    if (submit != null) check(dao.removePendingSubmit(submit.sequence) == 1)
+    dao.acknowledge(local, review.queue.last().sequence)
+    val json = Json.encodeToString(LocalReport(report, copied))
+    dao.enqueue(PendingReportAction(actionId = action.id.toString(), reportId = local,
+        action = ReportAction.CREATE, deviceTime = action.deviceTime.toString(), snapshotJson = json))
+    if (submit != null) dao.enqueue(submit.copy(sequence = 0, snapshotJson = json))
+
+    // Перенесённый отчёт должен снова попасть из ленты на свою смену,
+    // даже если его прежний id совпадал с локальным ключом очереди.
+    if (review.remoteId == local)
+        delivery.save(FieldDeliveryState(reportId = UUID.randomUUID().toString(), remoteId = local))
+    delivery.save(FieldDeliveryState(reportId = local, remoteId = UUID.randomUUID().toString()))
+
+    val draft = review.resumeDraft(lines, hours) ?: return null
+    val resumed = draft.copy(lines = draft.lines.map(::copyLine), repair = false,
+        detachedLineIds = draft.detachedLineIds.mapTo(mutableSetOf(), ::newId),
+        assignmentOrigins = draft.assignmentOrigins.values.map(::copyLine).associateBy { it.id })
+    NonProjectSync(this).changeDraft(resumed.key, resumed)
+    return resumed
 }
 
 // Верхняя граница ReportRules.MaxVolume на сервере Work.

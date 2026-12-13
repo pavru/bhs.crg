@@ -28,7 +28,10 @@ internal sealed class SummaryQuery(
         var access = await readers.ResolveAsync(reader, ct);
         var viewer = access.Viewer;
         var now = clock.UtcNow();
-        var known = await constructions.ListAsync(ct);
+        // Право на внепроектную приёмку открывает сводку, но не чтение строек.
+        // Расширять охват по work.sites.all можно лишь после проверки этого чтения.
+        var canReadSites = reader.Allows(WorkModule.ReportReview) || reader.Allows(WorkModule.ReportRead);
+        var known = canReadSites ? await constructions.ListAsync(ct) : [];
         var managed = known.Where(site => viewer.Reach.Covers(site.Id, own: false)).Select(site => site.Id).ToHashSet();
         var from = days[0];
         var to = days[^1];
@@ -100,8 +103,8 @@ internal sealed class SummaryQuery(
                     onSite, nonProject, onSite + nonProject);
             })
             .OrderBy(x => x.EmployeeName, StringComparer.CurrentCulture).ThenBy(x => x.EmployeeId).ToArray();
-        return new(days, rows, choices, Boundary(outcome), outcome.Code, outcome.Reason, visiblePairs.Length, offset, limit,
-            employeeHours);
+        return new(days, rows, choices, canReadSites ? Boundary(outcome) : "внепроектные отчёты",
+            canReadSites ? outcome.Code : "nonproject", outcome.Reason, visiblePairs.Length, offset, limit, employeeHours);
     }
 
     private async Task<Dictionary<Guid, DateTimeOffset>> ContactsAsync(Guid[] ids, CancellationToken ct)

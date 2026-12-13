@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import type { NonProjectLine, NonProjectReport } from '@/shared/api/nonProjectWork';
 import type { ReportShift } from '@/shared/api/workReports';
+import { formatDatePrecise } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
 import { Checkbox } from '@/shared/ui/Checkbox';
 import { StatusText } from '@/shared/ui/StatusText';
-import { reportStatuses } from '../entry/reportPresentation';
+import { reportShifts, reportStatuses } from '../entry/reportPresentation';
 
 function same(a?: NonProjectLine, b?: NonProjectLine) {
   if (!a || !b) return a === b;
@@ -21,13 +22,18 @@ function describe(line?: NonProjectLine) {
     line.dailyAssignmentId && 'По заданию'].filter(Boolean).join(' · ');
 }
 
-export function ReportComparison({ remote, base, day, shift, lines, hours, compareAll, onApply }: {
+export function ReportComparison({ remote, base, day, shift, lines, hours, compareAll, onKeepShift, onApply }: {
   remote: NonProjectReport; base?: NonProjectReport; compareAll?: boolean; day: string; shift: ReportShift;
+  onKeepShift?: () => void;
   lines: NonProjectLine[]; hours: string; onApply: (lines: NonProjectLine[], hours: string) => void;
 }) {
   const [choices, choose] = useState<Record<string, boolean>>({});
   if (remote.date !== day || remote.shift !== shift) {
-    return <Banner tone="warning">В отчёте изменились дата или смена. Введённые данные сохранены в форме.</Banner>;
+    return <Banner tone="warning" actions={onKeepShift
+      ? [{ label: 'Оставить ввод на исходной смене', onClick: onKeepShift }] : undefined}>
+      Отчёт перенесли на {formatDatePrecise(remote.date)} · {reportShifts[remote.shift]}.
+      Можно скопировать ввод в новый черновик исходной смены. Перенесённый отчёт останется без изменений.
+    </Banner>;
   }
 
   const original = new Map(base?.lines.map(line => [line.id, line]));

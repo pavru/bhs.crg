@@ -10,6 +10,7 @@ import { TextField } from '@/shared/ui/TextField';
 import { StatusText } from '@/shared/ui/StatusText';
 import { newUuid } from '@/shared/utils/localId';
 import { apiError } from '@/shared/utils/apiError';
+import { reviewMarkStyle } from '../review/reviewMarks';
 import { reportShifts } from '../entry/reportPresentation';
 
 export function NonProjectReview() {
@@ -29,7 +30,7 @@ export function NonProjectReview() {
         ? <ReviewReport key={report.id} report={report} title={title} close={() => open('')} />
         : <Card key={report.id} title={title} actions={
           <Button variant="tonal" aria-expanded={false} onClick={() => open(report.id)}>Открыть отчёт</Button>
-        } />;
+        }><ReviewMarks report={report} /></Card>;
     })}
     {query.data && !query.data.items.length && <p>{offset ? 'На этой странице больше нет отчётов.' :
       'Нет внепроектных отчётов на приёмке.'}</p>}
@@ -38,6 +39,11 @@ export function NonProjectReview() {
       <IconButton icon={ChevronRight} label="Следующая страница" disabled={!query.data?.more} onClick={() => goTo(offset + limit)} />
     </div>}
   </section>;
+}
+
+function ReviewMarks({ report }: { report: NonProjectReport }) {
+  return report.marks?.map(mark =>
+    <StatusText key={mark.code} {...reviewMarkStyle(mark.code)}>{mark.text}</StatusText>);
 }
 
 function ReviewReport({ report, title, close }: {
@@ -66,6 +72,7 @@ function ReviewReport({ report, title, close }: {
       </>}
     </div>
   }>
+    <ReviewMarks report={report} />
     {report.lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
       {line.workTypeId && <p>Объём · {line.volume ?? 'без объёма'}</p>}
       {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}

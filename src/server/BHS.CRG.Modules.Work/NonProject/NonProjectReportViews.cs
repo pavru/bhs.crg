@@ -10,7 +10,8 @@ internal sealed record NonProjectReportView(
     Guid Id, Guid EmployeeId, DateOnly Date, string Shift, decimal? Hours, string? Note, string Status,
     string Version, DateTimeOffset WindowEndsAt, DateTimeOffset? SubmittedAt, int CurrentVersion,
     IReadOnlyList<NonProjectReportLineView> Lines, long Seq, DateTimeOffset UpdatedAt, string? EmployeeName,
-    bool PeriodClosed, string? ReturnComment, bool IsNonProject = true, bool Replayed = false, string? AppliedVersion = null);
+    bool PeriodClosed, string? ReturnComment, IReadOnlyList<ReviewMarkDto> Marks,
+    bool IsNonProject = true, bool Replayed = false, string? AppliedVersion = null);
 
 internal sealed record NonProjectReportLineView(
     Guid Id, Guid? WorkTypeId, Guid? UnitId, string? Description, decimal? Volume, string? Comment, Guid? DailyAssignmentId,
@@ -33,7 +34,10 @@ internal sealed class NonProjectReportViews(WorkDbContext db, IModuleEmployees e
         var boundaries = await periods.CurrentAsync(ct);
         var returnIds = reports.Where(r => r.Status == ReportStatus.Returned).Select(r => r.Id).ToArray();
         // Идентификаторы уже прошли проверку охвата в пути чтения или записи.
-        var returns = await reads.LastReturnsAsync(ReportViewer.Of(ModuleReach.All) with { IsNonProject = true }, returnIds, null, ct);
+        var viewer = ReportViewer.Of(ModuleReach.All) with { IsNonProject = true };
+        var returns = await reads.LastReturnsAsync(viewer, returnIds, null, ct);
+        var submitted = reports.Where(r => r.Status == ReportStatus.Submitted).Select(r => r.Id).ToArray();
+        HashSet<Guid> changed = submitted.Length == 0 ? [] : await reads.NonProjectChangedIdsAsync(viewer, submitted, ct);
         return reports.Select(r => new NonProjectReportView(
             r.Id, r.EmployeeId, r.Date, Report.ShiftCode(r.Shift), r.Hours, r.Note, Report.StatusCode(r.Status),
             versions?.GetValueOrDefault(r.Id) ?? db.VersionOf(r), r.WindowEndsAt, r.SubmittedAt, r.CurrentVersion,
@@ -42,6 +46,7 @@ internal sealed class NonProjectReportViews(WorkDbContext db, IModuleEmployees e
                 l.DailyAssignmentId is { } id && cancelled.Contains(id),
                 l.WorkTypeId is { } type ? names.GetValueOrDefault(type) : null)).ToArray(),
             r.Seq, r.UpdatedAt, people.GetValueOrDefault(r.EmployeeId), ReportPeriods.IsClosed(boundaries, r),
-            returns.GetValueOrDefault(r.Id)?.Comment)).ToArray();
+            returns.GetValueOrDefault(r.Id)?.Comment,
+            changed.Contains(r.Id) ? [ReviewMarks.Of(ReviewMarks.AcceptedChanged)!.Dto] : [])).ToArray();
     }
 }
