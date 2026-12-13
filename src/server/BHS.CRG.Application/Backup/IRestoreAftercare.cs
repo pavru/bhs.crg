@@ -1,3 +1,5 @@
+using BHS.CRG.Application.Documents;
+
 namespace BHS.CRG.Application.Backup;
 
 /// <summary>
@@ -13,6 +15,9 @@ namespace BHS.CRG.Application.Backup;
 /// </summary>
 public interface IRestoreAftercare
 {
+    /// <summary>Объявления типов включённых модулей, которые проекция может воссоздать.</summary>
+    IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes { get; }
+
     /// <summary>
     /// Выполнить шаги ПОСЛЕ фиксации восстановления.
     /// </summary>

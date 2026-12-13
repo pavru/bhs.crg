@@ -45,7 +45,7 @@ public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) :
         await types.SaveChangesAsync();
         var now = DateTimeOffset.UtcNow;
         var row = DomainObject.Restore(Guid.NewGuid(), child.Id, "Анкер", JsonDocument.Parse(
-            """{"Подпись":"Анкер","СтарыйАртикул":"A-1","Примечание":"сохранить"}"""),
+            """{"Подпись":"Анкер","СтарыйАртикул":"A-1","Примечание":"сохранить","КлючВ1С":"1c-anchor","СтароеПоле":"лишнее"}"""),
             CatalogScope.System, null, now, now, ["Крепёж"], now);
         await records.AddAsync(row);
         await records.SaveChangesAsync();
@@ -93,6 +93,16 @@ public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) :
         await Assert.ThrowsAsync<ConflictException>(() => m.Send(new CreateDocumentTypeCommand(
             "Вид с дубликатом", "DuplicateCoreCatalogField", DocumentTypeKind.Composite, saved.Id,
             JsonDocument.Parse("""{"fields":[{"key":"СтарыйАртикул","type":"string"}]}"""))).AsTask());
+
+        await Assert.ThrowsAsync<ConflictException>(() => m.Send(new MigrateFieldKeyCommand(
+            child.Id, CoreRecordTypes.OnecKey, "ДругойКлюч")).AsTask());
+        var audit = await m.Send(new ApplyAuditFixesCommand(
+            [new(row.Id, "remove", CoreRecordTypes.OnecKey), new(row.Id, "remove", "СтароеПоле")]));
+        Assert.Equal(1, audit.Applied);
+        Assert.Equal(1, audit.Skipped);
+        var repaired = (await records.GetByIdAsync(row.Id))!.Data.RootElement;
+        Assert.Equal("1c-anchor", repaired.GetProperty(CoreRecordTypes.OnecKey).GetString());
+        Assert.False(repaired.TryGetProperty("СтароеПоле", out _));
     }
 
     [Fact]
@@ -101,12 +111,15 @@ public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) :
         using var scope = fixture.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
         var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
-        var units = CreateType(CoreRecordTypes.UnitCode, null, """
-            {"fields":[{"key":"Наименование","type":"string","tags":["identity",null,15]}]}
-            """);
-        await types.AddAsync(units);
-        await types.SaveChangesAsync();
+        var units = await m.Send(new CreateDocumentTypeCommand("Единица измерения", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse("""
+                {"fields":[{"key":"Наименование","title":17,"type":"string","tags":["identity",null,15]},
+                            {"key":"Пометка","type":"string","origin":42}]}
+                """)));
         Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit))).Reason);
+        var inventory = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()),
+            catalog => catalog.Catalog == CoreRecordTypes.UnitCode);
+        Assert.Contains("Пометка", Assert.Single(inventory.Types).ExtensionFields);
 
         var works = CreateType(CoreRecordTypes.WorkTypeCode, null, $$"""
             {"fields":[{"key":"КодЗаказчика","type":"string","tags":["identity:1"]},

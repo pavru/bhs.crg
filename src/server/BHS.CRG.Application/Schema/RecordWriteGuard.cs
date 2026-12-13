@@ -122,6 +122,14 @@ public static class RecordWriteGuard
         return level;
     }
 
+    internal static AuditIssue? FirstLockedChange(JsonNode stored, JsonNode incoming, Guid typeId,
+        IReadOnlyDictionary<Guid, DocumentType> byId)
+    {
+        var refusals = new List<AuditIssue>();
+        CheckLocks(stored, incoming, typeId, byId, "", refusals);
+        return refusals.FirstOrDefault();
+    }
+
     /// <summary>
     /// Запертые поля типа на этом уровне вложенности. Рекурсия — только в ОДИНОЧНОЕ составное поле:
     /// у строки таблицы личности нет (по индексу её не опознать после вставки), и запертые поля

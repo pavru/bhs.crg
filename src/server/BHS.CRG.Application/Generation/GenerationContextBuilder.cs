@@ -68,7 +68,7 @@ public class GenerationContextBuilder(
         // Документы качества по идентичности материала (issue #585): без этого шага проверка не увидела
         // бы ни привязанных сертификатов, ни их отсутствия.
         await qualityLinkResolver.InjectAsync(context, view, ct);
-        if (needsProvenance) RefProvenance.Clear(context);
+        var referenceAddresses = needsProvenance ? RefProvenance.Clear(context) : null;
         // Наборы данных могли добавить ссылки на каталог ($ref) — второй проход (идемпотентно).
         await entityResolver.ResolveContextRefsAsync(context, view.DocumentSetId, ct);
         // Расчётные поля (issue #368): ПОСЛЕ финализации входов, ДО проверок полноты. Цикл — ошибка,
@@ -87,7 +87,7 @@ public class GenerationContextBuilder(
         ValueTypeScanner.Scan(context, fields, schemas.DocumentTypes, schemas.Primitives, checks);
         // Материалы без документа качества (issue #585) — предупреждениями: выпуск не блокируем, но и
         // молчать нельзя.
-        QualityLinkScanner.Scan(context, view.DocumentTypeId, schemas.AllTypes, checks);
+        QualityLinkScanner.Scan(context, view.DocumentTypeId, schemas.AllTypes, checks, referenceAddresses);
 
         return new BuiltGenerationContext(context, resolution, checks);
     }

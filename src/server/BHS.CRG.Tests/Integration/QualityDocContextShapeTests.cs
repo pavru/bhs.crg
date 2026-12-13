@@ -124,22 +124,25 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
         var material = (await types.GetByIdAsync(seed.MaterialTypeId))!;
         var child = DocumentType.Create("Подтип материала", "MatSubtype", DocumentTypeKind.Composite, material.Id,
             J("{'fields':[]}"), TypeOwner.Core, TypeVisibility.Shared);
+        var legacy = DocumentType.Create("Материал с текстовой единицей", "LegacyMat", DocumentTypeKind.Composite, null,
+            J("{'fields':[{'key':'Артикул','type':'string','tags':['identity']},{'key':'Качество','tags':['material.qualityDocLink']}]}"),
+            TypeOwner.Core, TypeVisibility.Shared);
         await types.AddAsync(child);
+        await types.AddAsync(legacy);
         await types.SaveChangesAsync();
         var firstUnit = DomainObject.Create(unitType.Id, "Штука", J("{'Наименование':'Штука'}"), CatalogScope.System, null);
         var secondUnit = DomainObject.Create(unitType.Id, "Упаковка", J("{'Наименование':'Упаковка'}"), CatalogScope.System, null);
+        var missingUnit = DomainObject.Create(unitType.Id, "Комплект", J("{'Наименование':'Комплект'}"), CatalogScope.System, null);
         var first = DomainObject.Create(material.Id, "Муфта", J("{'Артикул':'шт.'}"), CatalogScope.System, null);
         var second = DomainObject.Create(child.Id, "Муфта", J("{'Артикул':'уп.'}"), CatalogScope.System, null);
-        foreach (var row in new[] { firstUnit, secondUnit, first, second }) await records.AddAsync(row);
+        foreach (var row in new[] { firstUnit, secondUnit, missingUnit, first, second }) await records.AddAsync(row);
         await records.SaveChangesAsync();
         var cert1 = await AddCertAsync(scope, seed.CertTypeId, "QA-FIRST");
         var cert2 = await AddCertAsync(scope, seed.CertTypeId, "QA-SECOND");
         await SetLinksAsync();
 
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
-        await m.Send(new UpdateRequisitesCommand(act.Id, JsonDocument.Parse($$"""
-            {"Материалы":[{"$ref":"catalog","entryId":"{{first.Id}}"},{"$ref":"catalog","entryId":"{{second.Id}}"}]}
-            """)));
+        await m.Send(new UpdateRequisitesCommand(act.Id, Requisites(first.Data, J("{'Артикул':'компл.'}"))));
         var before = await PrintAsync(act.Id);
 
         var draft = JsonDocument.Parse($$"""
@@ -148,8 +151,9 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
             """);
         var newFirst = DataWithUnit(firstUnit.Id);
         var newSecond = DataWithUnit(secondUnit.Id);
+        var newRequisites = Requisites(newFirst, DataWithUnit(missingUnit.Id));
         var impact = await m.Send(new IdentityImpactQuery(material.Id, draft,
-            [new(first.Id, newFirst.RootElement), new(second.Id, newSecond.RootElement)]));
+            [new(first.Id, newFirst.RootElement), new(second.Id, newSecond.RootElement), new(act.Id, newRequisites.RootElement)]));
         Assert.Equal(0, impact.ConflictingLinks);
         Assert.Equal(0, impact.LostLinks);
         Assert.Equal(2, impact.AffectedLinks);
@@ -159,12 +163,17 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
         first.SetData(newFirst);
         second.SetData(newSecond);
         await types.SaveChangesAsync();
+        await m.Send(new UpdateRequisitesCommand(act.Id, newRequisites));
         await SetLinksAsync();
         var after = await PrintAsync(act.Id);
         Assert.Equal(before, after);
 
         static JsonDocument DataWithUnit(Guid unit) =>
             JsonDocument.Parse($$"""{"Артикул":{"$ref":"catalog","entryId":"{{unit}}"} }""");
+
+        JsonDocument Requisites(JsonDocument inline, JsonDocument unlinked) => JsonDocument.Parse($$"""
+            {"Материалы":[{{inline.RootElement.GetRawText()}},{"$ref":"catalog","entryId":"{{second.Id}}"},{{unlinked.RootElement.GetRawText()}}]}
+            """);
 
         async Task SetLinksAsync()
         {
@@ -182,6 +191,8 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
             var schemas = await builder.LoadSchemasAsync(default);
             var built = await builder.BuildAsync(DocumentView.From(instance), TestAccess.All, schemas, default);
             Assert.DoesNotContain(RefProvenance.EntryIdKey, JsonSerializer.Serialize(built.Context.Data));
+            var warning = Assert.Single(built.Checks, entry => entry.Code == QualityLinkScanner.Code);
+            Assert.Equal("Материалы[2].Качество", warning.Path);
             var generator = scope.ServiceProvider.GetRequiredService<IDocumentGeneratorFactory>().Create(OutputFormat.Pdf);
             var bytes = await generator.GenerateAsync(new("""
                 #let rows = json("data.json").at("Материалы")

@@ -25,15 +25,26 @@ public static class MaterialIdentity
 {
     /// <summary>Один ключ для сырой карточки и для ссылки, уже развёрнутой при генерации.</summary>
     public static string KeyOf(JsonElement row, IReadOnlyList<string> fields,
-        IReadOnlySet<string>? referenceFields = null) => IdentityKey.From(fields, field =>
+        IReadOnlySet<string>? referenceFields = null, Func<string, Guid?>? resolvedReference = null) => IdentityKey.From(fields, field =>
     {
         if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty(field, out var value)) return null;
         if (value.ValueKind == JsonValueKind.String) return value.GetString();
         if (referenceFields?.Contains(field) != true) return null;
-        if (CatalogRefs.EntryId(value) is { } id) return id.ToString();
-        return value.ValueKind == JsonValueKind.Object && value.TryGetProperty(RefProvenance.EntryIdKey, out var entry)
-            && entry.ValueKind == JsonValueKind.String && entry.TryGetGuid(out var resolved) ? resolved.ToString() : null;
+        return (ReferenceOf(value) ?? resolvedReference?.Invoke(field))?.ToString();
     });
+
+    internal static Guid? ReferenceOf(JsonElement value) => CatalogRefs.EntryId(value)
+        ?? (value.ValueKind == JsonValueKind.Object && value.TryGetProperty(RefProvenance.EntryIdKey, out var entry)
+            && entry.ValueKind == JsonValueKind.String && entry.TryGetGuid(out var id) ? id : null);
+
+    internal static MaterialMatchKeys MatchKeysOf(JsonElement row, IReadOnlyList<string> fields,
+        IReadOnlySet<string>? referenceFields)
+    {
+        var current = KeyOf(row, fields, referenceFields);
+        // Редактор прежних связей оставлял ссылочные компоненты пустыми.
+        var legacy = referenceFields is { Count: > 0 } ? KeyOf(row, fields) : current;
+        return new(current, legacy);
+    }
 
     public static IReadOnlyDictionary<Guid, IReadOnlySet<string>> ReferenceFieldsOf(IReadOnlyList<DocumentType> types)
     {
@@ -48,23 +59,6 @@ public static class MaterialIdentity
 
     public static bool NeedsReferenceProvenance(IReadOnlyList<DocumentType> types) =>
         ReferenceFieldsOf(types).Values.Any(fields => fields.Count > 0);
-
-    public static Func<JsonElement, IReadOnlySet<string>?> ReferenceFieldSelector(IReadOnlyList<DocumentType> types)
-    {
-        var fields = ReferenceFieldsOf(types);
-        // В строке набора может не быть штампа типа. Тогда ссылка входит в ключ только при
-        // однозначном назначении поля у всех известных типов материалов, в которых оно есть.
-        var byId = types.ToDictionary(type => type.Id);
-        var untyped = fields.Keys.SelectMany(id => DocumentTypeSchemaReader.EffectiveFields(id, byId)
-                .Select(field => (field.Key, ReferenceIdentity: fields[id].Contains(field.Key))))
-            .GroupBy(field => field.Key)
-            .Where(group => group.All(field => field.ReferenceIdentity))
-            .Select(group => group.Key).ToHashSet();
-
-        return row => row.TryGetProperty(TypeStamper.TypeIdKey, out var stamp) &&
-            stamp.ValueKind == JsonValueKind.String && stamp.TryGetGuid(out var id)
-                ? fields.GetValueOrDefault(id) : untyped;
-    }
 
     /// <summary>
     /// Тип-материал: несёт поле документа качества сам или унаследовал его.
@@ -143,4 +137,13 @@ public static class MaterialIdentity
             .Where(f => f.Tag == FunctionalTag.MaterialQualityDocLink)
             .Select(f => f.Key)
             .FirstOrDefault();
+}
+
+internal readonly record struct MaterialMatchKeys(string Current, string Legacy)
+{
+    public IEnumerable<string> InPriorityOrder()
+    {
+        if (!IdentityKey.IsEmpty(Current)) yield return Current;
+        if (Legacy != Current && !IdentityKey.IsEmpty(Legacy)) yield return Legacy;
+    }
 }

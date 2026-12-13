@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BHS.CRG.Application.QualityDocs;
 
 namespace BHS.CRG.Application.Generation;
 
@@ -21,31 +22,35 @@ public static class RefProvenance
     /// <summary>Идентификатор документа, развёрнутого на этом месте.</summary>
     public const string InstanceIdKey = "_instanceId";
 
-    /// <summary>Убирает служебные адреса перед передачей контекста шаблону и расчётным полям.</summary>
-    internal static void Clear(GenerationContext context)
+    /// <summary>Оставляет адреса для диагностики, убирая их из данных шаблона и расчётных полей.</summary>
+    internal static IReadOnlyDictionary<string, Guid> Clear(GenerationContext context)
     {
+        var addresses = new Dictionary<string, Guid>(StringComparer.Ordinal);
         foreach (var (key, value) in context.Data.ToArray())
-            if (value is JsonElement element && WithoutProvenance(element) is { } cleaned)
+            if (value is JsonElement element && WithoutProvenance(element, key, addresses) is { } cleaned)
                 context.Set(key, cleaned);
+        return addresses;
     }
 
-    private static JsonElement? WithoutProvenance(JsonElement element)
+    private static JsonElement? WithoutProvenance(JsonElement element, string path, Dictionary<string, Guid> addresses)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
+            if (MaterialIdentity.ReferenceOf(element) is { } entry) addresses[path] = entry;
             var changed = false;
             var properties = new Dictionary<string, JsonElement>();
             foreach (var property in element.EnumerateObject())
             {
                 if (property.Name is EntryIdKey or InstanceIdKey) { changed = true; continue; }
-                var nested = WithoutProvenance(property.Value);
+                var nested = WithoutProvenance(property.Value, $"{path}.{property.Name}", addresses);
                 changed |= nested.HasValue;
                 properties[property.Name] = nested ?? property.Value;
             }
             return changed ? JsonSerializer.SerializeToElement(properties) : null;
         }
         if (element.ValueKind != JsonValueKind.Array) return null;
-        var items = element.EnumerateArray().Select(value => (Value: value, Cleaned: WithoutProvenance(value))).ToArray();
+        var items = element.EnumerateArray()
+            .Select((value, i) => (Value: value, Cleaned: WithoutProvenance(value, $"{path}[{i}]", addresses))).ToArray();
         return items.Any(item => item.Cleaned.HasValue)
             ? JsonSerializer.SerializeToElement(items.Select(item => item.Cleaned ?? item.Value)) : null;
     }

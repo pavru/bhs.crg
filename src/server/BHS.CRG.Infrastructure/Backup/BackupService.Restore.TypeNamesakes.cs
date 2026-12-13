@@ -61,6 +61,7 @@ public partial class BackupService
         BackupDocumentType[] items, HashSet<Guid> copyIds, List<string> warnings, CancellationToken ct)
     {
         var all = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+        var byId = all.ToDictionary(type => type.Id);
         var catalogSpecs = CoreRecordTypes.All.Where(spec => CoreCatalogProjectionHandler.Handles(spec)
             || spec == CoreRecordTypes.WorkVariant).ToArray();
         var importedCodes = items.Select(item => item.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -71,32 +72,45 @@ public partial class BackupService
             && tags.EnumerateArray().Any(tag => tag.ValueKind == JsonValueKind.String
                 && TagCode.CodeOf(tag.GetString()) == FunctionalTag.RoleNomenclature)).Take(2).ToArray();
 
-        var removed = new List<DocumentType>();
-        foreach (var spec in catalogSpecs)
+        var pristine = new Dictionary<Guid, (DocumentType Type, bool Catalog, HashSet<Guid> Targets)>();
+        foreach (var spec in catalogSpecs.Concat(aftercare.ProjectedModuleTypes))
         {
             var factory = all.FirstOrDefault(type => type.Code == spec.Code && !copyIds.Contains(type.Id));
-            if (factory is null || !CoreRecordTypes.IsInitialCatalog(factory, spec, all)) continue;
-            var replacesRole = spec == CoreRecordTypes.Nomenclature && role.Length == 1;
-            if (!replacesRole && !replaced.Contains(factory.Id)
-                && !TypeOwnershipRules.SupportsOf(factory).Any(support => replaced.Contains(support.TypeId)))
-                continue;
-            replaced.Add(factory.Id);
-            removed.Add(factory);
+            if (factory is null || !ModuleTypeProjectionHandler.IsInitialType(factory, spec, all)) continue;
+            var targets = DocumentTypeSchemaReader.EffectiveFields(factory.Id, byId)
+                .Select(field => field.TypeId).OfType<Guid>().ToHashSet();
+            pristine.Add(factory.Id, (factory, catalogSpecs.Contains(spec), targets));
         }
 
+        var removed = new HashSet<Guid>();
+        foreach (var (factory, catalog, targets) in pristine.Values)
+            if (catalog && (replaced.Contains(factory.Id) || targets.Overlaps(replaced)
+                || factory.Code == CoreRecordTypes.NomenclatureCode && role.Length == 1))
+                removed.Add(factory.Id);
+        // Модульный тип может держать заменяемый справочник даже в копии без этого модуля.
+        while (pristine.Values.FirstOrDefault(entry => !removed.Contains(entry.Type.Id)
+            && entry.Targets.Overlaps(removed)).Type is { } dependent)
+            removed.Add(dependent.Id);
+
         if (role.Length == 1 && all.FirstOrDefault(type => !copyIds.Contains(type.Id)
-            && !importedCodes.Contains(type.Code) && !removed.Contains(type)
+            && !importedCodes.Contains(type.Code) && !removed.Contains(type.Id)
             && SchemaTags.SchemaHasTypeTag(type.Schema, FunctionalTag.RoleNomenclature)) is { } existing)
             throw new ConflictException(
                 $"В копии и на этой системе разные справочники номенклатуры. " +
                 $"Существующий тип «{existing.Code}» уже несёт эту роль.");
 
-        foreach (var factory in removed.AsEnumerable().Reverse())
+        while (removed.Count > 0)
         {
+            var leaf = removed.FirstOrDefault(id => !removed.Any(other => pristine[other].Targets.Contains(id)));
+            if (leaf == Guid.Empty)
+                throw new ConflictException("Заводские определения ссылаются друг на друга. Восстановление остановлено.");
+            var factory = pristine[leaf].Type;
+            await RemoveUnusedFactoryTemplateAsync(factory.Id, ct);
             if (await HolderOfAsync(holders, factory.Id, ct) is { } holder)
                 throw new ConflictException(
                     $"Системный справочник «{factory.Name}» нельзя заменить определением из копии: его держит {holder}.");
             await db.DocumentTypes.Where(type => type.Id == factory.Id).ExecuteDeleteAsync(ct);
+            removed.Remove(leaf);
             warnings.Add($"Пустое системное определение «{factory.Name}» уступило место справочникам из копии.");
         }
     }

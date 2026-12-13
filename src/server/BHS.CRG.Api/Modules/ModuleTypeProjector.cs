@@ -64,19 +64,16 @@ public static class ModuleTypeProjector
                 await LogSkipAsync(services, core, ct);
         }
 
-        foreach (var module in registry.Enabled)
-            foreach (var declared in module.RecordTypes)
-            {
-                var spec = Translate(module.Code, declared);
-
-                // Пропуск типа МОДУЛЯ тоже называется вслух (issue #1076). Прежде здесь ответ команды
-                // не смотрели вовсе: у модулей не было ни одного типа с послаблением, и пропуск был
-                // недостижим. С первым же таким типом молчание означало бы «модуль включён, а его
-                // записей в системе нет», и объяснения этому не нашлось бы ни в журнале, ни на экране.
-                if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
-                    await LogSkipAsync(services, spec, ct);
-            }
+        foreach (var spec in ModuleTypes(registry))
+        {
+            // Пропуск типа модуля получает то же объяснение, что пропуск типа ядра (issue #1076).
+            if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
+                await LogSkipAsync(services, spec, ct);
+        }
     }
+
+    internal static IReadOnlyList<ModuleTypeSpec> ModuleTypes(ModuleRegistry registry) =>
+        [.. registry.Enabled.SelectMany(module => module.RecordTypes.Select(type => Translate(module.Code, type)))];
 
     /// <summary>
     /// Почему тип не завёлся — словами и по фактам из базы.

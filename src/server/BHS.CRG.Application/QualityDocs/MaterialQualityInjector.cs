@@ -25,8 +25,6 @@ namespace BHS.CRG.Application.QualityDocs;
 public static class MaterialQualityInjector
 {
     /// <summary>Предел глубины: защита от патологических данных, а не от нормальной вложенности.</summary>
-    private const int MaxDepth = 8;
-
     /// <param name="value">Значение ключа контекста генерации.</param>
     /// <param name="identityFields">Поля идентичности материала, в порядке компонентов ключа.</param>
     /// <param name="targetField">Ключ поля, в которое кладётся документ качества.</param>
@@ -41,19 +39,21 @@ public static class MaterialQualityInjector
         IReadOnlyDictionary<string, Guid> byKey,
         IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
         out JsonElement injected,
-        Func<JsonElement, IReadOnlySet<string>?>? referenceFields = null)
+        MaterialKeySchema? schema = null, Guid? declaredType = null)
     {
-        injected = Walk(value, identityFields, targetField, byKey, reqByDoc, referenceFields, 0, out var changed);
+        injected = Walk(value, identityFields, targetField, byKey, reqByDoc,
+            schema, declaredType, 0, out var changed);
         return changed;
     }
 
     private static JsonElement Walk(
         JsonElement value, string[] identityFields, string targetField,
         IReadOnlyDictionary<string, Guid> byKey, IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
-        Func<JsonElement, IReadOnlySet<string>?>? referenceFields, int depth, out bool changed)
+        MaterialKeySchema? schema, Guid? declaredType,
+        int depth, out bool changed)
     {
         changed = false;
-        if (depth >= MaxDepth) return value;
+        if (depth >= MaterialKeySchema.MaxDepth) return value;
 
         switch (value.ValueKind)
         {
@@ -62,7 +62,8 @@ public static class MaterialQualityInjector
                 var items = new List<JsonElement>();
                 foreach (var item in value.EnumerateArray())
                 {
-                    items.Add(Walk(item, identityFields, targetField, byKey, reqByDoc, referenceFields, depth + 1, out var itemChanged));
+                    items.Add(Walk(item, identityFields, targetField, byKey, reqByDoc,
+                        schema, declaredType, depth + 1, out var itemChanged));
                     changed |= itemChanged;
                 }
                 return changed ? JsonSerializer.SerializeToElement(items) : value;
@@ -70,6 +71,7 @@ public static class MaterialQualityInjector
 
             case JsonValueKind.Object:
             {
+                var type = schema?.TypeOf(value, declaredType);
                 // Сначала вглубь, потом сопоставление: подмешанные реквизиты сертификата — уже
                 // результат, и обходить их как данные материала незачем.
                 var props = new Dictionary<string, JsonElement>();
@@ -78,11 +80,14 @@ public static class MaterialQualityInjector
                     // Внутрь уже стоящего документа качества не идём: его реквизиты — не данные
                     // материала, и искать в них материалы значит подмешивать сертификат в сертификат.
                     if (p.Name == targetField) { props[p.Name] = p.Value.Clone(); continue; }
-                    props[p.Name] = Walk(p.Value, identityFields, targetField, byKey, reqByDoc, referenceFields, depth + 1, out var propChanged);
+                    props[p.Name] = Walk(p.Value, identityFields, targetField, byKey, reqByDoc,
+                        schema, schema?.FieldType(type, p.Name), depth + 1, out var propChanged);
                     changed |= propChanged;
                 }
 
-                if (TryMatch(value, identityFields, byKey, referenceFields?.Invoke(value), out var docId)
+                var keys = MaterialIdentity.MatchKeysOf(value, identityFields,
+                    schema?.ReferenceFields(type));
+                if (TryMatch(keys, byKey, out var docId)
                     && reqByDoc.TryGetValue(docId, out var reqs)
                     && !MaterialIdentity.HasQualityDoc(value, targetField)) // не перетираем заданное вручную
                 {
@@ -98,22 +103,10 @@ public static class MaterialQualityInjector
         }
     }
 
-    // Ключ материала СОСТАВНОЙ: все поля идентичности разом, в порядке параметра тэга (#582).
-    // Прежний перебор «совпало любое поле» допускал две связки на один материал с разными
-    // сертификатами и выбирал между ними по порядку полей — то есть молча и не в пользу более
-    // точной привязки. Здесь выбирать не из чего: у материала ровно один ключ.
-    private static bool TryMatch(JsonElement elem, string[] identityFields,
-        IReadOnlyDictionary<string, Guid> byKey, IReadOnlySet<string>? referenceFields, out Guid docId)
+    private static bool TryMatch(MaterialMatchKeys keys, IReadOnlyDictionary<string, Guid> byKey, out Guid docId)
     {
-        var key = MaterialIdentity.KeyOf(elem, identityFields, referenceFields);
-        if (!IdentityKey.IsEmpty(key) && byKey.TryGetValue(key, out docId)) return true;
-        // Привязка, сохранённая старым редактором, содержит пустые слоты ссылок.
-        // Пока у материала нет привязки по ссылочному ключу, она сохраняет действие.
-        if (referenceFields is { Count: > 0 })
-        {
-            var legacy = MaterialIdentity.KeyOf(elem, identityFields);
-            if (legacy != key && !IdentityKey.IsEmpty(legacy) && byKey.TryGetValue(legacy, out docId)) return true;
-        }
+        foreach (var key in keys.InPriorityOrder())
+            if (byKey.TryGetValue(key, out docId)) return true;
         docId = default;
         return false;
     }

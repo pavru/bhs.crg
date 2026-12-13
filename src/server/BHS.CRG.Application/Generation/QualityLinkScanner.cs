@@ -1,6 +1,5 @@
 using System.Text.Json;
 using BHS.CRG.Application.QualityDocs;
-using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Generation;
@@ -24,9 +23,6 @@ public static class QualityLinkScanner
 
     /// <summary>Документ есть, но материал не упоминается в его области продукции (issue #586).</summary>
     public const string ImplausibleCode = "quality-doc-implausible";
-
-    /// <summary>Предел глубины обхода — тот же, что у подмешивания: от патологических данных.</summary>
-    private const int MaxDepth = 8;
 
     /// <summary>
     /// Ищет объекты-материалы с пустым полем документа качества.
@@ -58,94 +54,64 @@ public static class QualityLinkScanner
         GenerationContext ctx,
         Guid documentTypeId,
         IReadOnlyList<DocumentType> allTypes,
-        List<ResolutionDiagnostic> diagnostics)
+        List<ResolutionDiagnostic> diagnostics,
+        IReadOnlyDictionary<string, Guid>? referenceAddresses = null)
     {
         var identityFields = MaterialIdentity.KeysOf(allTypes);
         var targetField = MaterialIdentity.QualityDocFieldOf(allTypes);
         if (identityFields.Length == 0 || string.IsNullOrEmpty(targetField)) return; // тэги не настроены
 
-        var byId = allTypes.ToDictionary(t => t.Id);
-        if (!byId.ContainsKey(documentTypeId)) return;
-
-        // Схему одного типа разрешаем один раз на документ, а не на каждую строку: у реестра их 151,
-        // и IsMaterial сам по себе обходит всю цепочку наследования.
-        var schema = new SchemaMemo(byId, allTypes);
-
-        foreach (var f in schema.InlineComposites(documentTypeId))
+        var schema = new MaterialKeySchema(allTypes);
+        foreach (var (key, typeId) in schema.InlineFields(documentTypeId))
         {
-            if (!ctx.Data.TryGetValue(f.Key, out var raw) || raw is not JsonElement value) continue;
-            Walk(value, f.Key, f.TypeId!.Value, schema, identityFields, targetField, diagnostics, 0);
+            if (!ctx.Data.TryGetValue(key, out var raw) || raw is not JsonElement value) continue;
+            Walk(value, key, typeId, schema, identityFields, targetField, diagnostics, referenceAddresses, 0);
         }
     }
 
     private static void Walk(
-        JsonElement value, string path, Guid typeId, SchemaMemo schema,
+        JsonElement value, string path, Guid typeId, MaterialKeySchema schema,
         string[] identityFields, string targetField,
-        List<ResolutionDiagnostic> diagnostics, int depth)
+        List<ResolutionDiagnostic> diagnostics, IReadOnlyDictionary<string, Guid>? referenceAddresses, int depth)
     {
-        if (depth >= MaxDepth) return;
+        if (depth >= MaterialKeySchema.MaxDepth) return;
 
         if (value.ValueKind == JsonValueKind.Array)
         {
             var index = -1;
             foreach (var item in value.EnumerateArray())
-                Walk(item, $"{path}[{++index}]", typeId, schema, identityFields, targetField, diagnostics, depth + 1);
+                Walk(item, $"{path}[{++index}]", typeId, schema, identityFields, targetField,
+                    diagnostics, referenceAddresses, depth + 1);
             return;
         }
         if (value.ValueKind != JsonValueKind.Object) return;
 
+        typeId = schema.TypeOf(value, typeId) ?? typeId;
         if (schema.IsMaterial(typeId))
         {
-            Check(value, path, identityFields, targetField, diagnostics);
+            Check(value, path, identityFields, targetField, diagnostics, schema.ReferenceFields(typeId), referenceAddresses);
             return; // внутрь материала не идём: сертификат в его подполях искать нечего
         }
 
         // Обёртка (в том числе union): материалы могут лежать глубже.
-        foreach (var inner in schema.InlineComposites(typeId))
+        foreach (var (key, childType) in schema.InlineFields(typeId))
         {
-            if (!value.TryGetProperty(inner.Key, out var innerValue)) continue;
-            Walk(innerValue, $"{path}.{inner.Key}", inner.TypeId!.Value, schema, identityFields, targetField, diagnostics, depth + 1);
-        }
-    }
-
-    /// <summary>
-    /// Ответы схемы, посчитанные один раз на тип: «этот тип — материал?» и «какие у него инлайн-
-    /// составные поля». Оба зависят только от типа, а спрашивают их на каждый узел данных.
-    /// </summary>
-    private sealed class SchemaMemo(IReadOnlyDictionary<Guid, DocumentType> byId, IReadOnlyList<DocumentType> allTypes)
-    {
-        private readonly Dictionary<Guid, bool> _material = [];
-        private readonly Dictionary<Guid, SchemaFieldInfo[]> _composites = [];
-
-        public bool IsMaterial(Guid typeId)
-        {
-            if (_material.TryGetValue(typeId, out var known)) return known;
-            var result = byId.TryGetValue(typeId, out var t) && MaterialIdentity.IsMaterial(t, allTypes);
-            _material[typeId] = result;
-            return result;
-        }
-
-        /// <summary>Поля-составные, лежащие В САМОМ документе: complex/array с известным типом.</summary>
-        public SchemaFieldInfo[] InlineComposites(Guid typeId)
-        {
-            if (_composites.TryGetValue(typeId, out var known)) return known;
-            var result = byId.ContainsKey(typeId)
-                ? [.. DocumentTypeSchemaReader.EffectiveFields(typeId, byId)
-                    .Where(f => f.Type is "complex" or "array" && f.TypeId is { } id && byId.ContainsKey(id))]
-                : Array.Empty<SchemaFieldInfo>();
-            _composites[typeId] = result;
-            return result;
+            if (!value.TryGetProperty(key, out var innerValue)) continue;
+            Walk(innerValue, $"{path}.{key}", childType, schema, identityFields, targetField,
+                diagnostics, referenceAddresses, depth + 1);
         }
     }
 
     private static void Check(
         JsonElement item, string path, string[] identityFields, string targetField,
-        List<ResolutionDiagnostic> diagnostics)
+        List<ResolutionDiagnostic> diagnostics, IReadOnlySet<string>? referenceFields,
+        IReadOnlyDictionary<string, Guid>? referenceAddresses)
     {
         // Материал ли это: у элемента есть хоть одно непустое поле идентичности. Тот же признак, по
         // которому строка получает ключ, — иначе предупреждение доставалось бы строкам, которые
         // сопоставлять и не собирались.
-        var identity = MaterialIdentity.KeyOf(item, identityFields);
+        var identity = MaterialIdentity.KeyOf(item, identityFields, referenceFields,
+            key => referenceAddresses is not null && referenceAddresses.TryGetValue($"{path}.{key}", out var id) ? id : null);
         if (IdentityKey.IsEmpty(identity)) return;
 
         if (!MaterialIdentity.HasQualityDoc(item, targetField))

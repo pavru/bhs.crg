@@ -105,7 +105,7 @@ public class MaterialQualityInjectorTests
             """).RootElement;
         var links = new Dictionary<string, Guid> { ["проверка | "] = DocId };
         Assert.True(MaterialQualityInjector.TryInject(row, MaterialIdentity.KeysOf(types), Target, links, Reqs,
-            out var result, MaterialIdentity.ReferenceFieldSelector(types)));
+            out var result, new MaterialKeySchema(types)));
         Assert.Equal("ЕАЭС-1", CertNumberAt(result));
     }
 
@@ -122,7 +122,7 @@ public class MaterialQualityInjectorTests
             """).RootElement;
         var links = new Dictionary<string, Guid> { ["проверка | "] = DocId };
         Assert.True(MaterialQualityInjector.TryInject(row, IdentityFields, Target, links, Reqs,
-            out var result, MaterialIdentity.ReferenceFieldSelector([type])));
+            out var result, new MaterialKeySchema([type])));
         Assert.Equal("ЕАЭС-1", CertNumberAt(result));
     }
 

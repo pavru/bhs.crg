@@ -99,7 +99,7 @@ public sealed class CoreCatalogProjectionHandler(
             var members = readableFamily.Select(type => new CoreCatalogFamilyMember(type.Id, type.Name, type.UpdatedAt,
                 [.. LocalFields(type.Schema.RootElement).Where(field =>
                         !field.TryGetProperty(SchemaFieldOrigin.Property, out var origin)
-                        || origin.GetString() != SchemaFieldOrigin.Module)
+                        || origin.ValueKind != JsonValueKind.String || origin.GetString() != SchemaFieldOrigin.Module)
                     .Select(field => field.GetProperty("key").GetString()!)],
                 counts[type.Id].Count(row => !row.IsArchived), counts[type.Id].Count(row => row.IsArchived))).ToArray();
             var schemaTypes = all.ToDictionary(type => type.Id);
@@ -216,7 +216,8 @@ public sealed class CoreCatalogProjectionHandler(
             if (existing?.Title is { } title) updated["title"] = title;
             var index = -1;
             for (var i = 0; i < projectedFields.Count; i++)
-                if (projectedFields[i]?["key"]?.GetValue<string>() == key) { index = i; break; }
+                if (projectedFields[i] is JsonObject entry && entry["key"] is JsonValue entryKey
+                    && entryKey.TryGetValue<string>(out var value) && value == key) { index = i; break; }
             if (index >= 0) projectedFields[index] = updated; else projectedFields.Add(updated);
         }
 

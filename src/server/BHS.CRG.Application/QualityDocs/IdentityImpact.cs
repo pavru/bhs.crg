@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -47,31 +48,92 @@ public class IdentityImpactHandler(
         var after = MaterialIdentity.KeysOf(proposed);
         var beforeTypes = MaterialTypes(types);
         var afterTypes = MaterialTypes(proposed);
-        var beforeReferences = MaterialIdentity.ReferenceFieldsOf(types);
-        var afterReferences = MaterialIdentity.ReferenceFieldsOf(proposed);
         var afterQualityField = MaterialIdentity.QualityDocFieldOf(proposed);
-        var schemaChanged = !before.SequenceEqual(after) || beforeTypes.Count != afterTypes.Count
-            || MaterialIdentity.QualityDocFieldOf(types) != afterQualityField
+        var keyShapeChanged = !before.SequenceEqual(after) || MaterialIdentity.QualityDocFieldOf(types) != afterQualityField;
+        var schemaChanged = keyShapeChanged || beforeTypes.Count != afterTypes.Count
             || beforeTypes.Any(pair => !afterTypes.TryGetValue(pair.Key, out var fields)
                 || !pair.Value.SequenceEqual(fields));
+        var oldSchema = new MaterialKeySchema(types);
+        var nextSchema = new MaterialKeySchema(proposed);
+        var containers = oldSchema.MaterialContainers();
+        var nextContainers = nextSchema.MaterialContainers();
+        schemaChanged |= !containers.SetEquals(nextContainers) || !oldSchema.SameMaterialPaths(nextSchema, containers);
         if (!schemaChanged && q.Changes is not { Count: > 0 }) return new(false, before, after, 0);
 
         var replacements = (q.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
-        var ids = beforeTypes.Keys.Concat(afterTypes.Keys).Distinct().ToArray();
-        var rows = await objectRepo.FindAsync(row => row.Facet == null && ids.Contains(row.CompositeTypeId), ct);
-        var candidates = rows.Select(row =>
+        containers.UnionWith(nextContainers);
+        var ids = containers.ToArray();
+        var rows = await objectRepo.FindAsync(row => ids.Contains(row.CompositeTypeId), ct);
+        var objects = rows.ToDictionary(row => row.Id);
+        var pending = rows;
+        for (var depth = 0; depth < BaseRefReader.MaxDepth && pending.Count > 0; depth++)
         {
-            var old = beforeTypes.ContainsKey(row.CompositeTypeId)
-                ? MaterialIdentity.KeyOf(row.Data.RootElement, before, beforeReferences.GetValueOrDefault(row.CompositeTypeId)) : "";
-            var next = afterTypes.ContainsKey(row.CompositeTypeId)
-                ? MaterialIdentity.KeyOf(replacements.GetValueOrDefault(row.Id, row.Data.RootElement), after,
-                    afterReferences.GetValueOrDefault(row.CompositeTypeId)) : "";
-            return new KeyChange(old, next, row.ScopeLevel, row.ScopeId);
-        }).ToArray();
+            var baseIds = pending.SelectMany(row => new[] { BaseRefReader.GetBaseRefId(row.Data.RootElement),
+                    BaseRefReader.GetBaseRefId(replacements.GetValueOrDefault(row.Id)) })
+                .OfType<Guid>().Where(id => !objects.ContainsKey(id)).Distinct().ToArray();
+            if (baseIds.Length == 0) break;
+            pending = await objectRepo.FindAsync(row => baseIds.Contains(row.Id), ct);
+            foreach (var row in pending) objects[row.Id] = row;
+        }
+
+        var scopes = new MaterialScopes(subtree, ct);
+        var candidates = new List<KeyChange>();
+        foreach (var row in rows)
+        {
+            var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
+            var oldData = await EffectiveDataAsync(row, scope, objects, null, scopes);
+            var nextData = await EffectiveDataAsync(row, scope, objects, replacements, scopes);
+            var old = MaterialRows(oldData, row.CompositeTypeId, before, oldSchema).ToDictionary();
+            var next = MaterialRows(nextData, row.CompositeTypeId, after, nextSchema).ToDictionary();
+            foreach (var key in old.Keys.Union(next.Keys))
+                candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
+        }
         var links = await linkRepo.GetAllAsync(ct);
-        var effects = await AssessAsync(links, candidates, schemaChanged, afterQualityField is not null, ct);
+        var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes);
         return new(schemaChanged || candidates.Any(row => row.Before != row.After), before, after,
             effects.Affected, effects.Lost, effects.Conflicting);
+    }
+
+    private static readonly MaterialMatchKeys EmptyKeys = new("", "");
+
+    private static async Task<JsonElement> EffectiveDataAsync(DomainObject row, MaterialScope scope,
+        IReadOnlyDictionary<Guid, DomainObject> objects, IReadOnlyDictionary<Guid, JsonElement>? replacements,
+        MaterialScopes scopes)
+    {
+        var chain = new List<JsonElement>();
+        var visited = new HashSet<Guid>();
+        var current = row;
+        while (chain.Count < BaseRefReader.MaxDepth && visited.Add(current.Id))
+        {
+            var data = replacements?.GetValueOrDefault(current.Id, current.Data.RootElement) ?? current.Data.RootElement;
+            chain.Add(data);
+            if (BaseRefReader.GetBaseRefId(data) is not { } id || !objects.TryGetValue(id, out var parent)
+                || !await scopes.VisibleAsync(new(parent.ScopeLevel, parent.ScopeId), scope)) break;
+            current = parent;
+        }
+        chain.Reverse();
+        return chain.Aggregate(BaseRefReader.MergeObjects);
+    }
+
+    private static IEnumerable<KeyValuePair<string, MaterialMatchKeys>> MaterialRows(JsonElement value, Guid type,
+        string[] fields, MaterialKeySchema schema, string path = "", int depth = -1)
+    {
+        if (depth >= MaterialKeySchema.MaxDepth) yield break;
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            var index = 0;
+            foreach (var item in value.EnumerateArray())
+                foreach (var material in MaterialRows(item, type, fields, schema, $"{path}[{index++}]", depth + 1))
+                    yield return material;
+            yield break;
+        }
+        if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) yield break;
+        if (schema.IsMaterial(type))
+            yield return new(path, MaterialIdentity.MatchKeysOf(value, fields, schema.ReferenceFields(type)));
+        foreach (var (key, child) in schema.InlineFields(type))
+            if (value.TryGetProperty(key, out var item))
+                foreach (var material in MaterialRows(item, child, fields, schema, $"{path}.{key}", depth + 1))
+                    yield return material;
     }
 
     private static Dictionary<Guid, (string Key, string Type, Guid? Target)[]> MaterialTypes(
@@ -86,86 +148,125 @@ public class IdentityImpactHandler(
         });
     }
 
-    private sealed record KeyChange(string Before, string After, CatalogScope Scope, Guid? ScopeId);
-
-    private async Task<(int Affected, int Lost, int Conflicting)> AssessAsync(
-        IReadOnlyList<MaterialQualityLink> links, KeyChange[] candidates, bool schemaChanged,
-        bool hasQualityField, CancellationToken ct)
+    private sealed record KeyChange(MaterialMatchKeys Before, MaterialMatchKeys After, MaterialScope Scope);
+    private readonly record struct MaterialScope(CatalogScope Level, Guid? Id)
     {
-        var byOldKey = candidates.Where(row => !IdentityKey.IsEmpty(row.Before)).ToLookup(row => row.Before);
-        var oldLinks = links.ToLookup(link => IdentityKey.Canonicalize(link.MaterialKey));
-        var moved = new List<(MaterialQualityLink Link, string Old, string Key)>();
+        public static MaterialScope Of(MaterialQualityLink link) => new(link.Scope, link.ScopeId);
+    }
+
+    private static async Task<(int Affected, int Lost, int Conflicting)> AssessAsync(
+        IReadOnlyList<MaterialQualityLink> links, IReadOnlyList<KeyChange> candidates, bool keyShapeChanged,
+        bool hasQualityField, MaterialScopes scopes)
+    {
+        if (!hasQualityField) return (links.Count, links.Count, 0);
+        var oldKeys = links.ToDictionary(link => link.Id, link => IdentityKey.Canonicalize(link.MaterialKey));
+        var oldLinks = links.OrderBy(link => link.Scope).ToLookup(link => oldKeys[link.Id]);
+        var linkScopes = links.Select(MaterialScope.Of).Distinct().ToArray();
+        var viewingScopes = new Dictionary<MaterialScope, IReadOnlyList<MaterialScope>>();
+        var covered = new HashSet<Guid>();
+        var expected = new HashSet<(MaterialQualityLink Link, MaterialMatchKeys Keys, MaterialScope View)>();
+        var destinations = new Dictionary<Guid, HashSet<string>>();
         var affected = new HashSet<Guid>();
         var lost = new HashSet<Guid>();
         var conflicting = new HashSet<Guid>();
-        var setCache = new Dictionary<(CatalogScope, Guid?), IReadOnlyList<Guid>>();
 
-        async Task<IReadOnlyList<Guid>> SetsAsync(CatalogScope scope, Guid? id)
+        foreach (var row in candidates)
         {
-            if (!setCache.TryGetValue((scope, id), out var sets))
-                setCache[(scope, id)] = sets = await subtree.SetIdsUnderAsync(scope, id, ct);
-            return sets;
+            var matches = row.Before.InPriorityOrder().SelectMany(key => oldLinks[key]).ToArray();
+            if (matches.Length == 0) continue;
+            if (!viewingScopes.TryGetValue(row.Scope, out var views))
+            {
+                var visible = new List<MaterialScope>();
+                foreach (var scope in linkScopes.Append(row.Scope).Distinct())
+                    if (await scopes.VisibleAsync(row.Scope, scope)) visible.Add(scope);
+                viewingScopes[row.Scope] = views = visible;
+            }
+            foreach (var view in views)
+            {
+                MaterialQualityLink? winner = null;
+                // Кандидаты уже в порядке ключей и областей, таком же, как при генерации.
+                foreach (var link in matches)
+                {
+                    if (!await scopes.VisibleAsync(MaterialScope.Of(link), view)) continue;
+                    covered.Add(link.Id);
+                    winner ??= link;
+                }
+                if (winner is null) continue;
+                expected.Add((winner, row.After, view));
+                var old = oldKeys[winner.Id];
+                var key = row.After.InPriorityOrder().Contains(old) ? old : row.After.Current;
+                if (IdentityKey.IsEmpty(key)) lost.Add(winner.Id);
+                if (!destinations.TryGetValue(winner.Id, out var keys)) destinations[winner.Id] = keys = [];
+                keys.Add(key);
+            }
         }
 
-        async Task<bool> OverlapsAsync(CatalogScope first, Guid? firstId, CatalogScope second, Guid? secondId)
-        {
-            if (first == CatalogScope.System || second == CatalogScope.System) return true;
-            if (first == second) return firstId == secondId;
-            var sets = await SetsAsync(first, firstId);
-            return (await SetsAsync(second, secondId)).Any(sets.Contains);
-        }
-
-        Task<bool> VisibleFromAsync(MaterialQualityLink link, CatalogScope scope, Guid? scopeId) =>
-            link.Scope < scope ? Task.FromResult(false) : OverlapsAsync(link.Scope, link.ScopeId, scope, scopeId);
-
+        var moved = new List<(MaterialQualityLink Link, string Key)>();
         foreach (var link in links)
         {
-            var old = IdentityKey.Canonicalize(link.MaterialKey);
-            var keys = new HashSet<string>();
-            foreach (var row in byOldKey[old])
-                if (await OverlapsAsync(row.Scope, row.ScopeId, link.Scope, link.ScopeId))
-                    keys.Add(row.After);
-            if (!hasQualityField || keys.Count == 0 && schemaChanged || keys.Any(IdentityKey.IsEmpty))
-                lost.Add(link.Id);
+            var old = oldKeys[link.Id];
+            if (!destinations.TryGetValue(link.Id, out var keys))
+            {
+                if (keyShapeChanged && !covered.Contains(link.Id)) lost.Add(link.Id);
+                moved.Add((link, old)); // связь пока существует, в том числе когда её перекрывает более узкая
+                continue;
+            }
             if (keys.Count > 1) conflicting.Add(link.Id);
-            if (keys.Count == 0 && hasQualityField && !schemaChanged) keys.Add(old);
             foreach (var key in keys.Where(key => !IdentityKey.IsEmpty(key)))
             {
                 if (key != old) affected.Add(link.Id);
-                moved.Add((link, old, key));
+                moved.Add((link, key));
             }
         }
 
         foreach (var group in moved.GroupBy(row => (row.Link.Scope, row.Link.ScopeId, row.Key)))
             if (group.Select(row => row.Link.QualityDocumentId).Distinct().Skip(1).Any())
                 conflicting.UnionWith(group.Select(row => row.Link.Id));
-        foreach (var group in moved.GroupBy(row => row.Key).Where(group =>
-                     group.Select(row => row.Old).Distinct().Skip(1).Any()
-                     && group.Select(row => row.Link.QualityDocumentId).Distinct().Skip(1).Any()))
+        var movedByKey = moved.OrderBy(row => row.Link.Scope).ToLookup(row => row.Key, row => row.Link);
+        foreach (var (before, keys, view) in expected)
         {
-            foreach (var (scope, scopeId) in group.Select(row => (row.Link.Scope, row.Link.ScopeId)).Distinct())
+            MaterialQualityLink? winner = null;
+            foreach (var link in keys.InPriorityOrder().SelectMany(key => movedByKey[key]))
             {
-                var visible = new List<(MaterialQualityLink Link, string Old, string Key)>();
-                foreach (var row in group)
-                    if (await VisibleFromAsync(row.Link, scope, scopeId)) visible.Add(row);
-                var winner = visible.MinBy(row => row.Link.Scope).Link;
-                foreach (var old in visible.Select(row => row.Old).Distinct())
-                {
-                    foreach (var previous in oldLinks[old].OrderBy(link => link.Scope))
-                    {
-                        if (!await VisibleFromAsync(previous, scope, scopeId)) continue;
-                        if (previous.QualityDocumentId != winner.QualityDocumentId)
-                        {
-                            conflicting.Add(previous.Id);
-                            conflicting.Add(winner.Id);
-                        }
-                        break;
-                    }
-                }
+                if (!await scopes.VisibleAsync(MaterialScope.Of(link), view)) continue;
+                winner = link;
+                break;
+            }
+            if (winner is null) lost.Add(before.Id);
+            else if (winner.QualityDocumentId != before.QualityDocumentId)
+            {
+                conflicting.Add(before.Id);
+                conflicting.Add(winner.Id);
             }
         }
         affected.UnionWith(lost);
         affected.UnionWith(conflicting);
         return (affected.Count, lost.Count, conflicting.Count);
+    }
+
+    private sealed class MaterialScopes(IScopeSubtree subtree, CancellationToken ct)
+    {
+        private readonly Dictionary<MaterialScope, IReadOnlyList<Guid>> sets = [];
+        private readonly Dictionary<(MaterialScope, MaterialScope), bool> visibility = [];
+
+        public async ValueTask<bool> VisibleAsync(MaterialScope source, MaterialScope view)
+        {
+            if (source.Level == CatalogScope.System) return true;
+            if (source.Level < view.Level) return false;
+            if (source.Level == view.Level) return source.Id == view.Id;
+            if (!visibility.TryGetValue((source, view), out var result))
+            {
+                var inside = await SetsAsync(source);
+                visibility[(source, view)] = result = (await SetsAsync(view)).Any(inside.Contains);
+            }
+            return result;
+        }
+
+        private async Task<IReadOnlyList<Guid>> SetsAsync(MaterialScope scope)
+        {
+            if (!sets.TryGetValue(scope, out var ids))
+                sets[scope] = ids = await subtree.SetIdsUnderAsync(scope.Level, scope.Id, ct);
+            return ids;
+        }
     }
 }

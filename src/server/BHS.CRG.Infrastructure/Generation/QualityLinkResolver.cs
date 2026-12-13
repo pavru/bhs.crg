@@ -24,10 +24,10 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         // единица измерения, и организация, а сопоставление по «шт» приклеило бы один сертификат
         // ко всем материалам с этой единицей.
         var identityFields = MaterialIdentity.KeysOf(allTypes);
-        var referenceFields = MaterialIdentity.ReferenceFieldSelector(allTypes);
         var targetField = MaterialIdentity.QualityDocFieldOf(allTypes);
 
         if (identityFields.Length == 0 || targetField is null) return; // тэги не настроены — нечего подмешивать
+        var schema = new MaterialKeySchema(allTypes);
 
         // 1-2) связи по всей цепочке комплекта, где узкий уровень побеждает широкий. Алгоритм общий
         //      (issue #624): тот же ответ обязан показывать срез для внешнего агента и системный
@@ -61,7 +61,8 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         foreach (var key in ctx.Data.Keys.ToList())
         {
             if (ctx.Data[key] is not JsonElement el) continue;
-            if (MaterialQualityInjector.TryInject(el, identityFields, targetField, byKey, reqByDoc, out var injected, referenceFields))
+            if (MaterialQualityInjector.TryInject(el, identityFields, targetField, byKey, reqByDoc, out var injected,
+                schema: schema, declaredType: schema.FieldType(instance.DocumentTypeId, key)))
                 ctx.Set(key, injected);
         }
     }

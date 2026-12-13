@@ -237,24 +237,4 @@ public static class CoreRecordTypes
 
     public static IReadOnlyList<ModuleTypeSpec> All { get; } =
         [Employee, ClassificationGroup, Unit, Nomenclature, WorkType, WorkVariant];
-
-    /// <summary>Проверка пустого заводского определения при восстановлении копии.</summary>
-    public static bool IsInitialCatalog(DocumentType type, ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
-    {
-        if (type.Code != spec.Code || type.Name != spec.Name || type.Kind != spec.Kind
-            || !TypeOwner.IsCore(type.Module) || type.Storage != spec.Storage || type.EditLevel != spec.Level
-            || type.Visibility != TypeVisibility.Shared || type.ReadChannels.Count != 0
-            || type.ParentId is not null || type.Group != spec.Group || type.IsAbstract || type.AllowsProxy
-            || type.PluginBindings.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array
-            || type.PluginBindings.RootElement.GetArrayLength() != 0)
-            return false;
-        var targets = new Dictionary<string, Guid>(StringComparer.Ordinal);
-        foreach (var field in spec.Fields.Where(field => field.Target is not null))
-        {
-            var target = all.FirstOrDefault(value => value.Code == field.Target);
-            if (target is null) return false;
-            targets[field.Key] = target.Id;
-        }
-        return ModuleTypeProjectionHandler.MatchesInitialSchema(type, spec, targets);
-    }
 }

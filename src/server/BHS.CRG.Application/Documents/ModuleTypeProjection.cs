@@ -316,9 +316,24 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         return root;
     }
 
-    internal static bool MatchesInitialSchema(DocumentType type, ModuleTypeSpec spec,
-        IReadOnlyDictionary<string, Guid> targets) =>
-        JsonNode.DeepEquals(JsonNode.Parse(type.Schema.RootElement.GetRawText()), Schema(spec, null, targets));
+    /// <summary>Неизменённое заводское определение, которое проекция может воссоздать.</summary>
+    public static bool IsInitialType(DocumentType type, ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
+    {
+        if (type.Code != spec.Code || type.Name != spec.Name || type.Kind != spec.Kind
+            || type.Module != spec.Module || type.Storage != spec.Storage || type.EditLevel != spec.Level
+            || spec.CanonicalId is not null || type.Visibility != TypeVisibility.Shared || type.ReadChannels.Count != 0
+            || spec.Parent is not null || type.ParentId is not null || type.Group != spec.Group
+            || type.IsAbstract || type.AllowsProxy || type.PluginBindings.RootElement.ValueKind != JsonValueKind.Array
+            || type.PluginBindings.RootElement.GetArrayLength() != 0)
+            return false;
+        var targets = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (var field in spec.Fields.Where(field => field.Target is not null || field.TargetRole is not null))
+        {
+            if (TargetOf(field, all) is not { } target) return false;
+            targets[field.Key] = target.Id;
+        }
+        return JsonNode.DeepEquals(JsonNode.Parse(type.Schema.RootElement.GetRawText()), Schema(spec, null, targets));
+    }
 
     public static JsonDocument ClassificationSchema() => JsonDocument.Parse(Schema(
         CoreRecordTypes.ClassificationGroup, null, new Dictionary<string, Guid>
@@ -374,12 +389,14 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// </summary>
     private static string MergedTitle(ModuleFieldSpec f, JsonObject node)
     {
-        if (node["title"]?.GetValue<string>() is not { Length: > 0 } shown) return f.Title;
+        if (node["title"] is not JsonValue title || !title.TryGetValue<string>(out var shown)
+            || string.IsNullOrEmpty(shown)) return f.Title;
 
         // Метки нет — поле легло до того, как она появилась. Отличить правку человека от прошлого
         // объявления уже нечем, и выбор здесь в пользу человека: его работа дороже одной подписи.
         // Метку ставим сейчас, и со следующего старта поле живёт по общему правилу.
-        if (node[SchemaFieldModuleTitle.Property]?.GetValue<string>() is not { } declared) return shown;
+        if (node[SchemaFieldModuleTitle.Property] is not JsonValue moduleTitle
+            || !moduleTitle.TryGetValue<string>(out var declared) || declared is null) return shown;
 
         return string.Equals(shown, declared, StringComparison.Ordinal) ? f.Title : shown;
     }

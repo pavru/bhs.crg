@@ -179,4 +179,90 @@ public class IdentityImpactHandlerTests
         Assert.Equal(0, impact.LostLinks);
         Assert.Equal(conflicts, impact.ConflictingLinks);
     }
+
+    [Fact]
+    public async Task SchemaEdit_NoticesInlineMaterialThatDiffersFromCatalogCard()
+    {
+        var type = Material("""
+            {"fields":[{"key":"Наименование","tags":["identity"]},{"key":"Артикул"},
+              {"key":"Кач","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        using var draft = JsonDocument.Parse("""
+            {"fields":[{"key":"Наименование"},{"key":"Артикул","tags":["identity"]},
+              {"key":"Кач","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        var document = DocumentType.Create("Акт", "Act", DocumentTypeKind.Document, null, JsonDocument.Parse($$"""
+            {"fields":[{"key":"Материалы","type":"array","typeId":"{{type.Id}}"}]}
+            """), TypeOwner.Core, TypeVisibility.Shared);
+        var catalogRow = DomainObject.Create(type.Id, "Муфта", JsonDocument.Parse(
+            """{"Наименование":"муфта","Артикул":"муфта"}"""), CatalogScope.System, null);
+        var documentRow = DomainObject.Create(document.Id, "Акт", JsonDocument.Parse(
+            """{"Материалы":[{"Наименование":"муфта","Артикул":"другая"}]}"""), CatalogScope.Set, Guid.NewGuid());
+        var link = MaterialQualityLink.Create(CatalogScope.System, null, "муфта", Guid.NewGuid());
+        var handler = new IdentityImpactHandler(new FakeRepo<DocumentType>([type, document]),
+            new FakeRepo<MaterialQualityLink>([link]), new FakeRepo<DomainObject>([catalogRow, documentRow]), new EmptyScopeSubtree());
+
+        var impact = await handler.Handle(new(type.Id, draft), default);
+
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(1, impact.ConflictingLinks);
+    }
+
+    [Fact]
+    public async Task LegacyLink_StaysSelectedUntilItsTextComponentChanges()
+    {
+        var type = ReferenceMaterial();
+        var unit = Guid.NewGuid();
+        var row = DomainObject.Create(type.Id, "Муфта", ReferenceData("муфта", unit), CatalogScope.System, null);
+        var key = MaterialIdentity.KeyOf(row.Data.RootElement, ["Наименование", "ЕдИзм"]);
+        var link = MaterialQualityLink.Create(CatalogScope.System, null, key, Guid.NewGuid());
+        var handler = new IdentityImpactHandler(new FakeRepo<DocumentType>([type]),
+            new FakeRepo<MaterialQualityLink>([link]), new FakeRepo<DomainObject>([row]), new EmptyScopeSubtree());
+        using var draft = JsonDocument.Parse(type.Schema.RootElement.GetRawText().Replace("\"string\"", "\"text\"", StringComparison.Ordinal));
+
+        var unchanged = await handler.Handle(new(type.Id, draft), default);
+        var changed = await handler.Handle(new(type.Id, type.Schema, [new(row.Id, ReferenceData("фланец", unit).RootElement)]), default);
+
+        Assert.Equal(0, unchanged.AffectedLinks);
+        Assert.Equal(0, unchanged.LostLinks);
+        Assert.Equal(1, changed.AffectedLinks);
+        Assert.Equal(0, changed.ConflictingLinks);
+    }
+
+    [Fact]
+    public async Task DifferentSets_PreserveTheLocalAndGlobalWinners()
+    {
+        var type = ReferenceMaterial();
+        var firstSet = Guid.NewGuid();
+        var secondSet = Guid.NewGuid();
+        var initial = ReferenceData("муфта", Guid.NewGuid());
+        var first = DomainObject.Create(type.Id, "Муфта", initial, CatalogScope.Set, firstSet);
+        var second = DomainObject.Create(type.Id, "Муфта", initial, CatalogScope.Set, secondSet);
+        var old = MaterialIdentity.KeyOf(initial.RootElement, ["Наименование", "ЕдИзм"], new HashSet<string> { "ЕдИзм" });
+        var local = MaterialQualityLink.Create(CatalogScope.Set, firstSet, old, Guid.NewGuid());
+        var global = MaterialQualityLink.Create(CatalogScope.System, null, old, Guid.NewGuid());
+        var handler = new IdentityImpactHandler(new FakeRepo<DocumentType>([type]),
+            new FakeRepo<MaterialQualityLink>([local, global]), new FakeRepo<DomainObject>([first, second]), new EmptyScopeSubtree());
+
+        var impact = await handler.Handle(new(type.Id, type.Schema,
+            [new(first.Id, ReferenceData("муфта", Guid.NewGuid()).RootElement),
+                new(second.Id, ReferenceData("муфта", Guid.NewGuid()).RootElement)]), default);
+
+        Assert.Equal(2, impact.AffectedLinks);
+        Assert.Equal(0, impact.ConflictingLinks);
+        Assert.Equal(0, impact.LostLinks);
+    }
+
+    private static DocumentType ReferenceMaterial() => Material("""
+        {"fields":[{"key":"Наименование","type":"string","tags":["identity:1"]},
+          {"key":"ЕдИзм","type":"complex","tags":["identity:2"]},
+          {"key":"Кач","type":"complex","tags":["material.qualityDocLink"]}]}
+        """);
+
+    private static JsonDocument ReferenceData(string name, Guid unit) => JsonSerializer.SerializeToDocument(new
+    {
+        Наименование = name,
+        ЕдИзм = new Dictionary<string, object> { ["$ref"] = "catalog", ["entryId"] = unit },
+    });
 }

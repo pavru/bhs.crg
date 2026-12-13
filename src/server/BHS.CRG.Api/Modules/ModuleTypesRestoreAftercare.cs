@@ -1,4 +1,5 @@
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Modules;
 
 namespace BHS.CRG.Api.Modules;
@@ -13,9 +14,12 @@ namespace BHS.CRG.Api.Modules;
 /// уже зафиксировано, и отказ после фиксации отменил бы только сообщение о нём. Расхождение называется
 /// в отчёте, а остановит его следующий старт — с тем же текстом.</para>
 /// </summary>
-public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ILogger<ModuleTypesRestoreAftercare> log)
+public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ModuleRegistry modules,
+    ILogger<ModuleTypesRestoreAftercare> log)
     : IRestoreAftercare
 {
+    public IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes => ModuleTypeProjector.ModuleTypes(modules);
+
     public async Task RunAsync(List<string> warnings, CancellationToken ct = default)
     {
         await using var scope = scopes.CreateAsyncScope();
