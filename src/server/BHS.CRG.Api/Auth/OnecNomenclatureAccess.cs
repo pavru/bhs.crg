@@ -1,9 +1,7 @@
 using System.Security.Claims;
 using BHS.CRG.Infrastructure.Onec;
-using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
 
 namespace BHS.CRG.Api.Auth;
 
@@ -34,19 +32,17 @@ internal sealed class OnecNomenclatureAccess(IServiceScopeFactory scopes) : IOne
         return true;
     }
 
-    public Task<bool> CanRefreshAsync(Guid userId) => SatisfiesCurrentAsync(userId, RefreshPolicies);
-
-    internal Task<bool> CanMatchAsync(Guid userId) =>
-        SatisfiesCurrentAsync(userId, ReadPolicies.Concat(MatchPolicies));
-
-    private async Task<bool> SatisfiesCurrentAsync(Guid userId, IEnumerable<string> policies)
+    public async Task<bool> CanRefreshAsync(Guid userId)
     {
-        // Пока операция ждала, роли могли измениться. Читаем их в свежем контексте, минуя кэш токена.
         using var scope = scopes.CreateScope();
-        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var user = await users.FindByIdAsync(userId.ToString());
-        if (user is null) return false;
-        var rights = await scope.ServiceProvider.GetRequiredService<EffectivePermissions>().OfAsync(user);
-        return policies.All(policy => AppPolicies.PermissionCodes(policy)!.Any(rights.Contains));
+        var effective = scope.ServiceProvider.GetRequiredService<EffectivePermissions>();
+        return SatisfiesPolicies(await effective.OfAsync(userId), RefreshPolicies);
     }
+
+    // Identity в scope запроса использует тот же AppDbContext, что открытая транзакция.
+    internal static async Task<bool> CanMatchAsync(Guid userId, EffectivePermissions effective) =>
+        SatisfiesPolicies(await effective.OfAsync(userId), ReadPolicies.Concat(MatchPolicies));
+
+    private static bool SatisfiesPolicies(IReadOnlyCollection<string> rights, IEnumerable<string> policies) =>
+        policies.All(policy => AppPolicies.PermissionCodes(policy)!.Any(rights.Contains));
 }

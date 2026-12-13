@@ -71,19 +71,19 @@ internal static class OnecMatchEndpoints
     }
 
     private static Task<IResult> PutAsync(Guid sourceId, Guid refKey, Guid generationId, Assignment body,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, OnecNomenclatureAccess access,
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, EffectivePermissions effective,
         TimeProvider time, CancellationToken ct) =>
         body.LocalPositionId == Guid.Empty
             ? Task.FromResult<IResult>(Results.BadRequest(new { code = "invalid-target" }))
-            : WriteAsync(sourceId, refKey, generationId, body.LocalPositionId, request, db, records, access, time, ct);
+            : WriteAsync(sourceId, refKey, generationId, body.LocalPositionId, request, db, records, effective, time, ct);
 
     private static Task<IResult> DeleteAsync(Guid sourceId, Guid refKey, Guid generationId,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, OnecNomenclatureAccess access,
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, EffectivePermissions effective,
         TimeProvider time, CancellationToken ct) =>
-        WriteAsync(sourceId, refKey, generationId, null, request, db, records, access, time, ct);
+        WriteAsync(sourceId, refKey, generationId, null, request, db, records, effective, time, ct);
 
     private static async Task<IResult> WriteAsync(Guid sourceId, Guid refKey, Guid generationId, Guid? targetId,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, OnecNomenclatureAccess access,
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, EffectivePermissions effective,
         TimeProvider time, CancellationToken ct)
     {
         if (refKey == Guid.Empty) return Results.BadRequest(new { code = "invalid-key" });
@@ -92,7 +92,7 @@ internal static class OnecMatchEndpoints
         var author = Guid.Parse(request.HttpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? request.HttpContext.User.FindFirstValue("sub")!);
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var setting = await OnecRefreshState.LockSettingsAsync(db, ct);
         if (await RefuseContextAsync(db, setting, sourceId, generationId, ct) is { } refusal) return refusal;
         var context = new Context(setting, sourceId, generationId, refKey);
@@ -108,7 +108,7 @@ internal static class OnecMatchEndpoints
         }
         else if (match?.LocalPositionId is null) return Conflict("match-absent");
 
-        if (!await access.CanMatchAsync(author)) return Results.Forbid();
+        if (!await OnecNomenclatureAccess.CanMatchAsync(author, effective)) return Results.Forbid();
         if (match?.LocalPositionId != targetId)
         {
             if (match is null)

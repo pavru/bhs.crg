@@ -28,6 +28,12 @@ namespace BHS.CRG.Api.Auth;
 public sealed class EffectivePermissions(
     UserManager<ApplicationUser> users, RoleManager<IdentityRole<Guid>> roles, PermissionCatalog catalog)
 {
+    internal async Task<IReadOnlyCollection<string>> OfAsync(Guid userId)
+    {
+        var user = await users.FindByIdAsync(userId.ToString());
+        return user is null ? [] : await OfAsync(user);
+    }
+
     public async Task<IReadOnlyCollection<string>> OfAsync(ApplicationUser user)
     {
         // Без учёта регистра: на это сравнение опирается и раскрытие составного права.

@@ -4,8 +4,12 @@ using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Tests.Integration;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace BHS.CRG.Tests.Onec;
 
@@ -109,6 +113,46 @@ public sealed partial class OnecNomenclatureApiTests
         Assert.Equal(seen, VersionOf(detail));
         Assert.Equal(delete, detail.GetProperty("hasMatch").GetBoolean());
         if (delete) Assert.Equal(card.Id, TargetIdOf(detail));
+    }
+
+    [Fact]
+    public async Task Matching_can_assign_and_remove_a_link_with_one_pooled_connection()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(IntegrationTestFixture.TestConnectionString)
+        {
+            Pooling = true, MaxPoolSize = 1, Timeout = 5
+        }.ConnectionString;
+        using var host = fixture.WithWebHostBuilder(builder =>
+        {
+            const string connectionSetting = "ConnectionStrings:Postgres";
+            builder.UseSetting(connectionSetting, connection);
+            builder.ConfigureAppConfiguration((_, config) =>
+                config.AddInMemoryCollection(new Dictionary<string, string?> { [connectionSetting] = connection }));
+        });
+        using var client = await MatchOperatorAsync(host);
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var actual = new NpgsqlConnectionStringBuilder(db.Database.GetConnectionString());
+        Assert.True(actual.Pooling);
+        Assert.Equal(1, actual.MaxPoolSize);
+
+        var source = Guid.NewGuid();
+        var key = Guid.NewGuid();
+        var card = await SeedMatchCardAsync(db, "Карточка для проверки пула");
+        var generation = await PublishMatchesAsync(db, source, new OnecNode { RefKey = key });
+        await SelectMatchSourceAsync(db, source);
+        var path = MatchPath(source, generation, key);
+        var initial = await client.GetFromJsonAsync<JsonElement>(path);
+
+        using var put = await ChangeMatchAsync(client, path, card.Id, VersionOf(initial));
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var linked = await put.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(card.Id, TargetIdOf(linked));
+        using var delete = await ChangeMatchAsync(client, path, null, VersionOf(linked));
+        Assert.Equal(HttpStatusCode.OK, delete.StatusCode);
+        var cleared = await delete.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(cleared.GetProperty("hasMatch").GetBoolean());
+        Assert.NotEqual(VersionOf(linked), VersionOf(cleared));
     }
 
     private static async Task WaitForMatchLockAsync(AppDbContext db, Task<HttpResponseMessage> request)
