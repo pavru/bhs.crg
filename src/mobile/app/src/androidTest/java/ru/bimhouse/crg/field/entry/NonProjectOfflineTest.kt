@@ -252,6 +252,122 @@ class NonProjectOfflineTest {
     }
 
     @Test
+    fun comparesPhoneVolumeToTheMovedAssignmentAndKeepsOfficeWork() = runBlocking {
+        val id = UUID.randomUUID()
+        val originalId = UUID.randomUUID().toString()
+        val movedId = UUID.randomUUID().toString()
+        val task = UUID.randomUUID().toString()
+        val work = UUID.randomUUID().toString()
+        val unit = UUID.randomUUID().toString()
+        val profile = FieldSession(owner, "Work", "", zone, emptyList(), emptyList(), emptyList())
+        fun report(version: Int, moved: Boolean, volume: Int) = buildJsonObject {
+            put("id", id.toString())
+            put("isNonProject", true)
+            put("status", "draft")
+            put("date", day.toString())
+            put("shift", "day")
+            put("hours", 2)
+            put("seq", version)
+            put("version", version.toString())
+            put("lines", JsonArray(buildList {
+                if (moved) add(buildJsonObject {
+                    put("id", originalId)
+                    put("description", "Самостоятельная работа")
+                })
+                add(buildJsonObject {
+                    put("id", if (moved) movedId else originalId)
+                    put("dailyAssignmentId", task)
+                    put("workTypeId", work)
+                    put("unitId", unit)
+                    put("volume", volume)
+                })
+            }))
+        }
+        val db = OfflineDatabase.open(context, owner)
+        OfflineReportStore(db).use { store ->
+            val delivery = FieldDeliveryStore(db)
+            delivery.refreshRepairSource(report(1, false, 1))
+            store.reconcileReports(profile)
+            val original = requireNotNull(store.report(id))
+            val mine = original.lines.single().copy(volume = "3")
+            store.edit(id, original.report.revision, original.input().copy(lines = listOf(mine)), LocalAction(UUID.randomUUID(), time))
+            val draft = NonProjectDraft(day.toString(), Shift.DAY, "2", listOf(mine.copy(volume = "4")))
+            store.persistNonProjectDraft(draft)
+            FieldOutbox(delivery, get = { report(2, true, 2).toString().encodeToByteArray() },
+                nonProjectReports = true, send = { throw FieldHttpFailure(409, "version-conflict") }).deliver()
+            val review = requireNotNull(store.repairReview(id.toString(), profile))
+            val choice = review.lineChoices.single()
+            assertEquals(RepairLineChoice(movedId, RepairLineField.VOLUME), choice)
+            val resumed = requireNotNull(store.confirmRepairReview(review, profile, LocalAction(UUID.randomUUID(), time),
+                selected = setOf(choice)))
+            assertEquals("4", resumed.lines.single { it.id == movedId }.volume)
+            assertEquals("Самостоятельная работа", resumed.lines.single { it.id == originalId }.customName)
+            FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+                assertEquals("2", request.version)
+                val lines = request.body.getValue("lines").jsonArray.map { it.jsonObject }
+                assertEquals(2, lines.size)
+                val linked = lines.single { it.fieldText("dailyAssignmentId") == task }
+                assertEquals(movedId, linked.fieldText("id"))
+                assertEquals("3", linked.fieldText("volume"))
+                assertEquals("Самостоятельная работа", lines.single { it.fieldText("id") == originalId }.fieldText("description"))
+                report(3, true, 3).toString().encodeToByteArray()
+            }).deliver()
+            assertTrue(store.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
+    fun rechecksClosedShiftWhenReopeningDoesNotChangeTheReportSequence() = runBlocking {
+        val id = UUID.randomUUID()
+        val profile = FieldSession(owner, "Work", "", zone, emptyList(), emptyList(), emptyList())
+        val line = UUID.randomUUID().toString()
+        fun report(closed: Boolean) = buildJsonObject {
+            put("id", id.toString())
+            put("isNonProject", true)
+            put("status", "accepted")
+            put("periodClosed", closed)
+            put("date", day.toString())
+            put("shift", "night")
+            put("hours", 2)
+            put("seq", 7)
+            put("version", "v7")
+            put("lines", JsonArray(listOf(buildJsonObject {
+                put("id", line)
+                put("description", "Инвентаризация")
+            })))
+        }
+        val db = OfflineDatabase.open(context, owner)
+        OfflineReportStore(db).use { store ->
+            val sync = NonProjectSync(db)
+            val paths = mutableListOf<String>()
+            suspend fun exchange() = sync.receive(true, "device", { path ->
+                paths += path
+                when (path) {
+                    "$FIELD_NON_PROJECT_REPORTS?since=0" -> fieldSyncJson.encodeToString(
+                        FieldReportPage(listOf(report(true)), emptyList(), 7, false))
+                    "$FIELD_NON_PROJECT_REPORTS?since=7" -> fieldSyncJson.encodeToString(
+                        FieldReportPage(emptyList(), emptyList(), 7, false))
+                    "$FIELD_NON_PROJECT_REPORTS/$id" -> report(false).toString()
+                    else -> fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(day.toString(), emptyList()))
+                }.encodeToByteArray()
+            }, { true })
+            exchange()
+            store.reconcileReports(profile)
+            assertTrue(id.toString() in store.knownClosedReports())
+            sync.request(day.toString())
+            exchange()
+            store.reconcileReports(profile)
+            assertFalse(id.toString() in store.knownClosedReports())
+            assertTrue(store.pendingActions().isEmpty())
+            assertTrue("$FIELD_NON_PROJECT_REPORTS?since=7" in paths)
+            assertEquals(1, paths.count { it == "$FIELD_NON_PROJECT_REPORTS/$id" })
+            val current = requireNotNull(store.report(id))
+            store.repairAccepted(current.copy(report = current.report.copy(hours = "3")), LocalAction(UUID.randomUUID(), time))
+            assertEquals("3", store.pendingActions().single().snapshot().report.hours)
+        }
+    }
+
+    @Test
     fun keepsPreparedRouteAndOperationWhenSupportTemporarilyDisappears() = runBlocking {
         val id = UUID.randomUUID()
         val action = LocalAction(UUID.randomUUID(), time)

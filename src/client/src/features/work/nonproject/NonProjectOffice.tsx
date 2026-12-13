@@ -39,14 +39,14 @@ export function NonProjectOffice({ date, onDate }: { date: string; onDate: (date
     {error && <Banner tone="error">{error}</Banner>}
     {editor && !editor.replacing && <IssueForm key={editor.id} id={editor.id} date={day}
       onClose={() => setEditor(undefined)} onIssued={() => setEditor(undefined)} />}
-    {query.data?.items.map(row => <Card key={row.id} title={row.name}>
+    {query.data?.items.map(row => <Card key={row.id} title={row.name}
+      actions={!row.cancelled && <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outlined" onClick={() => setEditor({ id: newUuid(), replacing: row })}>Перевыдать</Button>
+        <Button variant="text" onClick={() => setCancelling(row)}>Отменить задание</Button>
+      </div>}>
       <p>{row.employeeName ?? row.employeeId}</p>
       <StatusText tone={row.cancelled ? 'warning' : 'neutral'}>{row.cancelled ? 'Отменено' : 'Выдано'}</StatusText>
       <StatusText tone={row.acceptedFacts ? 'success' : 'quiet'}>{row.acceptedFacts ? `Выполнено · ${row.acceptedVolume ?? 'без объёма'}` : 'Принятого факта пока нет'}</StatusText>
-      {!row.cancelled && <div className="flex flex-wrap gap-2">
-        <Button variant="outlined" onClick={() => setEditor({ id: newUuid(), replacing: row })}>Перевыдать</Button>
-        <Button variant="text" onClick={() => setCancelling(row)}>Отменить задание</Button>
-      </div>}
       {editor?.replacing?.id === row.id && <IssueForm key={editor.id} id={editor.id} date={day} replacing={row}
         onClose={() => setEditor(undefined)} onIssued={() => setEditor(undefined)} />}
     </Card>)}

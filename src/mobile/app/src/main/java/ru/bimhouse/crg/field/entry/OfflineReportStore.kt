@@ -125,8 +125,13 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         }
         val removedPhotos = photos.filter { it.state == "removed" }.groupBy { it.lineId }
             .mapValues { (_, rows) -> rows.mapTo(mutableSetOf()) { it.id } }
+        val comparisonBase = when {
+            collision -> emptyList()
+            key.isNonProject -> alignNonProjectBase(base?.repairBase, pending.lines, aligned)
+            else -> base?.repairBase
+        }
         val lines = if (!compareInput) RepairLineReview(remote.lines, emptyList())
-            else reviewRepairLines(if (collision) emptyList() else base?.repairBase, local, remote.lines, removedPhotos,
+            else reviewRepairLines(comparisonBase, local, remote.lines, removedPhotos,
                 restoreDeleted = submitting && remote.report.status.keyEditable) {
                 if (key.isNonProject) null else profile.work(it)
             }

@@ -52,10 +52,12 @@ internal sealed class SummaryQuery(
 
         var pairs = reports.Select(r => (r.EmployeeId, r.ConstructionId))
             .Union(assignments.Select(a => (a.EmployeeId, a.ConstructionId))).ToArray();
+        // Полный охват строек не требует идентификатора сотрудника, но он нужен для своих часов вне проекта.
+        var outsideReach = reader.Allows(WorkModule.ReportRead) || reader.Allows(WorkModule.NonProjectReview)
+            ? ModuleReach.All : ModuleReach.Own;
+        var outsideOwner = reader.Allows(WorkModule.ReportOwn) ? access.EmployeeId : null;
         var acceptedOutside = filter is not null ? [] : await reads.NonProjectAcceptedHoursAsync(
-            (reader.Allows(WorkModule.ReportRead) || reader.Allows(WorkModule.NonProjectReview)
-                ? ReportViewer.Of(ModuleReach.All, own) : ReportViewer.Of(ModuleReach.Own, own)) with { IsNonProject = true },
-            from, to, ct);
+            ReportViewer.Of(outsideReach, outsideOwner) with { IsNonProject = true }, from, to, ct);
         var peopleIds = pairs.Select(p => p.EmployeeId).Union(acceptedOutside.Keys).ToArray();
         var people = peopleIds.Length == 0 ? [] : await employees.GetAsync(peopleIds, ct) ?? [];
         var personById = people.ToDictionary(p => p.Id);

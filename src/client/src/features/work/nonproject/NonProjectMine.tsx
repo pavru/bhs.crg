@@ -29,7 +29,7 @@ interface Draft {
   problem?: string;
   message?: string;
   conflictId?: string;
-  replayConflict?: boolean;
+  compareAll?: boolean;
   operation?: { content: string; id: string };
 }
 
@@ -40,14 +40,18 @@ function draftOf(saved?: NonProjectReport): Draft {
   };
 }
 
-export function NonProjectMine({ date = '', reportsOnly = false }: { date?: string; reportsOnly?: boolean }) {
+export function NonProjectMine({ date = '', reportsOnly = false, enabled = true }: {
+  date?: string; reportsOnly?: boolean; enabled?: boolean;
+}) {
   const [pickedDate, pickDate] = useState<string>();
   const [dateProblem, setDateProblem] = useState<string | null>(null);
   const chosenDate = reportsOnly ? pickedDate : date || undefined;
-  const offers = useNonProjectAssignments(true, chosenDate ?? '');
-  const reports = useNonProjectReports();
+  const offers = useNonProjectAssignments(true, chosenDate ?? '', enabled);
+  const reports = useNonProjectReports(enabled);
   const [opened, setOpened] = useState<{ date: string; shift: ReportShift; assignmentId?: string }>();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  // При смене даты ждём подтверждения связи с сотрудником, сохраняя ввод по другим сменам.
+  if (!enabled) return null;
   const day = chosenDate ?? offers.data?.date ?? '';
   const shown = opened?.date === day ? opened : undefined;
   const ownReports = reports.data?.filter(r => r.date === day) ?? [];
@@ -81,9 +85,10 @@ export function NonProjectMine({ date = '', reportsOnly = false }: { date?: stri
         onChange={value => { if (value !== day) { pickDate(value); setOpened(undefined); } }} />}
       {offers.isError && <Banner tone="error">{apiError(offers.error, 'Не удалось прочитать внепроектные задания.')}</Banner>}
       {reports.isError && <Banner tone="error">{apiError(reports.error, 'Не удалось прочитать внепроектные отчёты.')}</Banner>}
-      {!reportsOnly && offers.data?.items.filter(row => row.id).map(row => <Card title={row.name} key={row.id}>
-        {row.cancelled ? <StatusText tone="warning">Задание отменено</StatusText> : <Button variant="tonal" disabled={!reports.data} onClick={() =>
-          open(shown?.shift ?? 'day', row)}>В отчёт</Button>}
+      {!reportsOnly && offers.data?.items.filter(row => row.id).map(row => <Card title={row.name} key={row.id}
+        actions={!row.cancelled && <Button variant="tonal" disabled={!reports.data}
+          onClick={() => open(shown?.shift ?? 'day', row)}>В отчёт</Button>}>
+        {row.cancelled && <StatusText tone="warning">Задание отменено</StatusText>}
         {shown && selected?.id === row.id && editor(shown.shift)}
       </Card>)}
       {reportsOnly && ownReports.map(r => <Button variant="outlined" key={r.id} onClick={() => open(r.shift)}>
@@ -155,14 +160,20 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
       // При повторе сервер возвращает текущий отчёт, который мог измениться после записи.
       if (result.replayed && result.appliedVersion !== result.version) {
         update({
-          busy: false, conflictId: result.id, replayConflict: true, operation: undefined,
+          busy: false, conflictId: result.id, compareAll: true, operation: undefined,
           problem: 'Запись подтверждена. Перед продолжением сверьте отчёт с актуальной версией.',
         });
         return null;
       }
       update({ saved: result, lines: result.lines, operation: undefined });
       if (!submit) return result;
-      return actOnNonProjectReport(id, result.version, 'submit', newUuid());
+      try {
+        return await actOnNonProjectReport(id, result.version, 'submit', newUuid());
+      } catch (error) {
+        // PUT уже стал базой формы. При конфликте подачи даём восстановить и совпадавшие с ним значения.
+        if (isConflict(error)) update({ compareAll: true });
+        throw error;
+      }
     },
     onSuccess: async result => {
       if (!result) return;
@@ -222,7 +233,9 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
     {!readOnly && saved?.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
     <fieldset disabled={draft.busy} className="grid min-w-0 gap-3">
       {lines.map(line => <div key={line.id} ref={target === line ? focused : undefined}>
-        <Card title={line.description || line.workTypeName || 'Работа'}>
+        <Card title={line.description || line.workTypeName || 'Работа'}
+          actions={!readOnly && <Button variant="text"
+            onClick={() => update({ lines: lines.filter(item => item.id !== line.id) })}>Убрать строку</Button>}>
           {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
           {readOnly ? <p>{line.volume ?? 'Без объёма'}</p> : <>
             <NonProjectWorkChoice value={line} onChange={work => {
@@ -236,7 +249,6 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
             {line.workTypeId && <TextField type="number" step="0.0001" min="0.0001" label="Объём (необязательно)"
               value={line.volume ?? ''} onChange={event => changeLine(line.id,
                 { volume: event.target.value ? Number(event.target.value) : null })} />}
-            <Button variant="text" onClick={() => update({ lines: lines.filter(item => item.id !== line.id) })}>Убрать строку</Button>
           </>}
         </Card>
       </div>)}
@@ -252,11 +264,11 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
       onClick={() => compare.mutate(conflictId)}>Перечитать и сравнить</Button>}
     {compare.isError && <Banner tone="error">{apiError(compare.error, 'Не удалось перечитать отчёт.')}</Banner>}
     {conflictId && compare.data && <ReportComparison key={compare.data.version} remote={compare.data} base={saved} day={day} shift={shift}
-      compareAll={draft.replayConflict} lines={outgoing} hours={hours} onApply={(merged, nextHours) => {
+      compareAll={draft.compareAll} lines={outgoing} hours={hours} onApply={(merged, nextHours) => {
         const fresh = compare.data;
         if (!fresh) return;
         update({ ...draftOf(fresh), lines: merged, hours: nextHours, repair: fresh.status === 'accepted',
-          problem: undefined, conflictId: undefined, replayConflict: undefined, operation: undefined });
+          problem: undefined, conflictId: undefined, compareAll: undefined, operation: undefined });
         compare.reset();
       }} />}
     {message && <Banner tone="info">{message}</Banner>}

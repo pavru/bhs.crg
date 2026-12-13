@@ -165,7 +165,8 @@ export function SummaryPage() {
     {data && !!data.employeeHours?.length && <NonProjectHours rows={data.employeeHours} filtered={!!construction} />}
     {data && (data.rows.length > 0
       ? <SummaryGrid rows={data.rows} days={data.days} today={periods.data?.today} reportRoute={reportRoute} />
-      : <EmptyState icon={<Icon icon={TableChart} size={24} />} title={data.reason === 'not-assigned'
+      : <EmptyState icon={<Icon icon={TableChart} size={24} />} title={data.employeeHours?.length
+        ? 'За выбранный период нет строк по стройкам' : data.reason === 'not-assigned'
         ? 'Вы не назначены ни на одну стройку' : 'За выбранный период нет строк сводки'} />)}
     {data && (previous || next) && <div className="flex items-center justify-end gap-2 text-body-small text-on-surface-variant">
       <IconButton icon={ChevronLeft} label="Предыдущая страница" aria-disabled={!previous}

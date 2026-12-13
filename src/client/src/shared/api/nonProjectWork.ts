@@ -52,17 +52,19 @@ interface Assignments extends WithItems<NonProjectAssignment> { date: string }
 interface Feed extends WithItems<NonProjectReport> { cursor: number; more: boolean }
 export interface WorkChoice { id: string; name: string; unitId: string; unitName?: string }
 
-export function useNonProjectAssignments(own: boolean, date: string) {
+export function useNonProjectAssignments(own: boolean, date: string, enabled = true) {
   return useQuery({
     queryKey: [...NON_PROJECT_KEY, 'assignments', own, date],
+    enabled,
     queryFn: ({ signal }) => apiClient.get<Assignments>(root + '/assignments' + (own ? '/mine' : ''),
       { params: { date: date || undefined }, signal }).then(r => r.data),
   });
 }
 
-export function useNonProjectReports() {
+export function useNonProjectReports(enabled = true) {
   return useQuery({
     queryKey: [...NON_PROJECT_KEY, 'reports'],
+    enabled,
     queryFn: async ({ signal }) => {
       const reports: NonProjectReport[] = [];
       let cursor = 0;

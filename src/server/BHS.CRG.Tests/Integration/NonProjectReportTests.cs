@@ -102,6 +102,45 @@ public sealed class NonProjectReportTests(AssignmentHost host)
     }
 
     [Fact]
+    public async Task Все_стройки_сохраняют_свои_часы_вне_проекта_и_не_раскрывают_чужие()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (employee, manager) = await world.ManagerAsync("Монтажник и менеджер", world.SiteA,
+            WorkModule.SitesAll, WorkModule.ReportOwn, WorkModule.Assign);
+        var (_, other) = await world.InstallerAsync("Другой монтажник");
+        var (_, reviewer) = await world.ManagerAsync("Принимающий", world.SiteA, WorkModule.NonProjectReview);
+        await world.Assignments.AssignedAsync(employee, world.SiteB, AssignmentKind.Installer, Day16, Day16);
+        var (_, siteReviewer) = await world.ManagerAsync("Менеджер Б", world.SiteB);
+        var site = Guid.NewGuid();
+        var sitePath = $"/api/work/reports/{site}";
+        using var created = await manager.PostAsJsonAsync("/api/work/reports", world.Draft(site, world.SiteB, hours: 6));
+        using var submit = await PostAsync(manager, sitePath + "/submit", Version(await ReadAsync(created, HttpStatusCode.Created)), null);
+        using var accept = await PostAsync(siteReviewer, sitePath + "/accept", Version(await ReadAsync(submit, HttpStatusCode.OK)), null);
+        accept.EnsureSuccessStatusCode();
+
+        foreach (var (client, hours) in new[] { (manager, 2), (other, 3) })
+        {
+            var path = $"{Root}/reports/{Guid.NewGuid()}";
+            using var draft = await PutAsync(client, path, "0", new
+            {
+                date = Day16, shift = "day", hours, changeId = Guid.NewGuid(),
+                lines = new[] { new { id = Guid.NewGuid(), description = "Склад" } },
+            });
+            using var pending = await PostAsync(client, path + "/submit", Version(await ReadAsync(draft, HttpStatusCode.Created)), null);
+            using var accepted = await PostAsync(reviewer, path + "/accept", Version(await ReadAsync(pending, HttpStatusCode.OK)), null);
+            accepted.EnsureSuccessStatusCode();
+        }
+
+        var summary = await manager.GetFromJsonAsync<JsonElement>($"/api/work/summary?from={Day16}&to={Day16}");
+        var row = Assert.Single(summary.GetProperty("employeeHours").EnumerateArray());
+        Assert.Equal(employee, row.GetProperty("employeeId").GetGuid());
+        Assert.Equal(6m, row.GetProperty("constructionHours").GetDecimal());
+        Assert.Equal(2m, row.GetProperty("nonProjectHours").GetDecimal());
+        Assert.Equal(8m, row.GetProperty("totalHours").GetDecimal());
+    }
+
+    [Fact]
     public async Task Перевыдача_атомарна_и_повтор_не_создаёт_третье_задание()
     {
         var world = new ReportWorld(host);

@@ -199,6 +199,21 @@ it.each(['занятая смена', 'подача сразу после соз
   fireEvent.click(compare);
   await screen.findByRole('button', { name: 'Применить к форме' });
   expect(vi.mocked(apiClient.get).mock.calls.at(-1)?.[0]).toBe('/work/nonproject/reports/' + id);
+  if (reason === 'подача сразу после создания') {
+    fireEvent.click(screen.getByRole('checkbox', { name: /Взять введённые часы/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Взять из формы · Склад/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Применить к форме' }));
+    expect(screen.getByDisplayValue('Склад')).toBeTruthy();
+    expect(screen.getByDisplayValue('2')).toBeTruthy();
+    vi.mocked(apiClient.put).mockImplementationOnce(async (_, body) => ({
+      data: { ...body as object, id, status: 'draft', version: 'v3' },
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await screen.findByText('Отчёт сохранён.');
+    expect(apiClient.put).toHaveBeenLastCalledWith('/work/nonproject/reports/' + id,
+      expect.objectContaining({ hours: 2, lines: [expect.objectContaining({ description: 'Склад' })] }),
+      { headers: { 'If-Match': 'v2' } });
+  }
 });
 
 it('после 409 сохраняет правку и серверную строку только после сверки с текущей версией', async () => {

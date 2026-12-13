@@ -3,6 +3,7 @@ package ru.bimhouse.crg.field.entry
 import androidx.room.withTransaction
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.math.BigDecimal
@@ -51,19 +52,33 @@ internal data class NonProjectDraft(
         copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id)
 }
 
-// Уже сопоставленные по id строки имеют приоритет. Если работу отвязали и снова
-// перенесли задание, его прежняя строка теперь содержит самостоятельный факт.
+// После отвязки в офисе задание может находиться в новой строке. Переносим туда
+// его объём, но не занимаем id самостоятельной работы, уже имеющейся на телефоне.
 internal fun alignNonProjectLines(
     lines: List<WorkLine>, office: List<WorkLine>, remapped: Map<String, String> = emptyMap(),
 ): List<WorkLine> {
     val reserved = lines.mapTo(mutableSetOf()) { remapped[it.id] ?: it.id }
     val assigned = office.filter { it.dailyAssignmentId != null && it.id !in reserved }
         .associateBy { it.dailyAssignmentId }.toMutableMap()
-    val officeIds = office.mapTo(mutableSetOf()) { it.id }
     return lines.map { line ->
-        val id = remapped[line.id] ?: if (line.id in officeIds) line.id
-            else assigned.remove(line.dailyAssignmentId)?.id ?: line.id
+        val id = remapped[line.id] ?: assigned.remove(line.dailyAssignmentId)?.id ?: line.id
         if (id == line.id) line else line.copy(id = id)
+    }
+}
+
+// База должна следовать за той же связью, иначе самостоятельная работа из офиса
+// будет выглядеть как удалённая с телефона, а объём — как новая работа без базы.
+internal fun alignNonProjectBase(
+    base: List<WorkLine>?, pending: List<WorkLine>, aligned: List<WorkLine>,
+): List<WorkLine>? {
+    if (base == null) return null
+    val known = base.mapTo(mutableSetOf()) { it.id }
+    val moved = pending.zip(aligned).filter { (before, after) ->
+        before.id != after.id && after.id !in known && before.dailyAssignmentId != null
+    }.associate { (before, after) -> before.id to after }
+    return base.map { line ->
+        val target = moved[line.id]
+        if (target != null && target.dailyAssignmentId == line.dailyAssignmentId) line.copy(id = target.id) else line
     }
 }
 
@@ -171,8 +186,30 @@ internal class NonProjectSync(private val db: OfflineDatabase) {
                 dao.saveReferenceState(ReferenceSyncState(NON_PROJECT_FEED, page.cursor.toString(), true, deviceId, null))
                 true
             }
-            if (!saved || !page.more) return
+            if (!saved) return
+            if (!page.more) break
             cursor = page.cursor
+        }
+        if (desired != null && active()) refreshClosedReports(desired, get, active)
+    }
+
+    // Отмена закрытия компании не меняет Seq отчёта. Сверяем закрытые смены
+    // выбранного дня по id, не сбрасывая курсор и не трогая очередь правок.
+    private suspend fun refreshClosedReports(
+        date: String, get: suspend (String) -> ByteArray, active: suspend () -> Boolean,
+    ) {
+        for (shift in Shift.entries) {
+            val local = db.dao().nonProjectReport(nonProjectKey(date, shift)) ?: continue
+            val remoteId = db.deliveryDao().state(local.id)?.remoteId ?: local.id
+            val cached = dao.fieldReport(remoteId)?.body ?: continue
+            val body = fieldSyncJson.decodeFromString<JsonObject>(cached)
+            if (body.fieldText("periodClosed") != "true") continue
+            if (!active()) return
+            val latest = fieldSyncJson.decodeFromString<JsonObject>(get("$FIELD_NON_PROJECT_REPORTS/$remoteId").decodeToString())
+            check(latest.requiredFieldId() == remoteId && latest.fieldText("isNonProject") == "true")
+            db.withTransaction {
+                if (active()) ReportFeedCache(dao).save(latest)
+            }
         }
     }
 }

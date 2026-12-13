@@ -23,12 +23,14 @@ export function NonProjectReview() {
   }
   return <section aria-label="Приёмка внепроектных отчётов" className="grid gap-3">
     {query.isError && <Banner tone="error">{apiError(query.error, 'Не удалось загрузить очередь.')}</Banner>}
-    {query.data?.items.map(report => <Card key={report.id}
-      title={`${report.employeeName ?? report.employeeId} · ${formatDatePrecise(report.date)} · ${reportShifts[report.shift]}`}>
-      <Button variant="tonal" aria-expanded={reportId === report.id}
-        onClick={() => open(reportId === report.id ? '' : report.id)}>Открыть отчёт</Button>
-      {reportId === report.id && <ReviewReport report={report} />}
-    </Card>)}
+    {query.data?.items.map(report => {
+      const title = `${report.employeeName ?? report.employeeId} · ${formatDatePrecise(report.date)} · ${reportShifts[report.shift]}`;
+      return reportId === report.id
+        ? <ReviewReport key={report.id} report={report} title={title} close={() => open('')} />
+        : <Card key={report.id} title={title} actions={
+          <Button variant="tonal" aria-expanded={false} onClick={() => open(report.id)}>Открыть отчёт</Button>
+        } />;
+    })}
     {query.data && !query.data.items.length && <p>{offset ? 'На этой странице больше нет отчётов.' :
       'Нет внепроектных отчётов на приёмке.'}</p>}
     {(offset > 0 || query.data?.more) && <div className="flex gap-2" aria-label="Страницы очереди">
@@ -38,7 +40,9 @@ export function NonProjectReview() {
   </section>;
 }
 
-function ReviewReport({ report }: { report: NonProjectReport }) {
+function ReviewReport({ report, title, close }: {
+  report: NonProjectReport; title: string; close: () => void;
+}) {
   const [returning, setReturning] = useState(false);
   const [comment, setComment] = useState('');
   const cache = useQueryClient();
@@ -50,15 +54,9 @@ function ReviewReport({ report }: { report: NonProjectReport }) {
       await cache.invalidateQueries({ queryKey: ['work', 'summary'] });
     },
   });
-  return <div className="grid gap-2">
-    {report.lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
-      {line.workTypeId && <p>Объём · {line.volume ?? 'без объёма'}</p>}
-      {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
-    </Card>)}
-    <p>Часы за смену · {report.hours ?? 'не указаны'}</p>
-    {returning && <TextField label="Что исправить" value={comment} onChange={event => setComment(event.target.value)} />}
-    {decision.isError && <Banner tone="error">{apiError(decision.error, 'Не удалось сохранить решение.')}</Banner>}
-    <div className="flex flex-wrap gap-2">
+  return <Card title={title} actions={
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button variant="text" aria-expanded onClick={close}>Свернуть отчёт</Button>
       {returning ? <>
         <Button disabled={!comment.trim()} loading={decision.isPending} onClick={() => decision.mutate('return')}>Вернуть отчёт</Button>
         <Button variant="text" onClick={() => setReturning(false)}>Отмена</Button>
@@ -67,5 +65,13 @@ function ReviewReport({ report }: { report: NonProjectReport }) {
         <Button variant="outlined" onClick={() => setReturning(true)}>Вернуть</Button>
       </>}
     </div>
-  </div>;
+  }>
+    {report.lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
+      {line.workTypeId && <p>Объём · {line.volume ?? 'без объёма'}</p>}
+      {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
+    </Card>)}
+    <p>Часы за смену · {report.hours ?? 'не указаны'}</p>
+    {returning && <TextField label="Что исправить" value={comment} onChange={event => setComment(event.target.value)} />}
+    {decision.isError && <Banner tone="error">{apiError(decision.error, 'Не удалось сохранить решение.')}</Banner>}
+  </Card>;
 }

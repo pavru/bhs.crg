@@ -61,6 +61,7 @@ public sealed class ReportJournal(WorkDbContext db)
             [(null, "submittedAt")] = report.SubmittedAt?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
             [(null, "requiredMissing")] = report.RequiredMissing is { } missing ? JsonNode.Parse(missing) : null,
         };
+        if (report.IsNonProject) values[(null, "isNonProject")] = true;
         var lines = report.Lines.OrderBy(l => l.Position).ToList();
         foreach (var line in lines)
         {

@@ -81,7 +81,7 @@ internal static class NonProjectReportEndpoints
     {
         var viewer = await ReaderAsync(user, employees, ct);
         var version = await reads.VersionAsync(viewer, user.Id, id, number, ct) ?? throw NotFound();
-        return Results.Content(version.Content, "application/json");
+        return Results.Content(version.Content, System.Net.Mime.MediaTypeNames.Application.Json);
     }
 
     private static async Task<IResult> QueueAsync(int? offset, int? limit, IModuleUser user, ReportReads reads,

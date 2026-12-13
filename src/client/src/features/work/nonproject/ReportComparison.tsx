@@ -64,7 +64,9 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
   const oldHours = base?.hours == null ? '' : String(base.hours);
   const compareHours = (compareAll || hours !== oldHours) && hours !== remoteHours;
   const localHours = compareHours && (choices.hours ?? oldHours === remoteHours);
-  return <Card title="Сверка отчёта">
+  return <Card title="Сверка отчёта" actions={
+    <Button onClick={() => onApply(result, localHours ? hours : remoteHours)}>Применить к форме</Button>
+  }>
     <StatusText>На сервере · {reportStatuses[remote.status]}</StatusText>
     {compareHours && <Checkbox checked={localHours}
       label={'Взять введённые часы · ' + (hours || 'не указаны')}
@@ -76,6 +78,5 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
     <p>После сверки · {(localHours ? hours : remoteHours) || '—'} ч</p>
     {result.map(line => <p key={line.id}>{describe(line)}</p>)}
     {remote.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
-    <Button onClick={() => onApply(result, localHours ? hours : remoteHours)}>Применить к форме</Button>
   </Card>;
 }

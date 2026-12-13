@@ -56,9 +56,10 @@ internal sealed partial class WorkIsolationScenario
 
     internal async Task<SeedCheck> PrepareAsync()
     {
-        var readers = await SeedAsync();
+        var readers = await SeedAsync(outside: true);
         try
         {
+            await SeedOutsideAsync(readers);
             await CheckReportAsync(readers.Installer, reportA, lineA, HoursA, VolumeA, "Участок А");
             await CheckReportAsync(readers.Owner, reportB, lineB, HoursB, VolumeB, marker);
             var sources = await PublishSourcesAsync();

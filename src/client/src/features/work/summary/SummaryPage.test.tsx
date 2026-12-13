@@ -62,6 +62,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('сводка Work-23', () => {
+  it('показывает часы вне проекта и уточняет, что пусты только строки по стройкам', async () => {
+    answer.rows = [];
+    answer.total = 0;
+    answer.employeeHours = [{ employeeId: row.employeeId, employeeName: row.employeeName,
+      constructionHours: 0, nonProjectHours: 2, totalHours: 2 }];
+    mount();
+    const grid = await screen.findByRole('region', { name: 'Принятые часы' });
+    expect(within(grid).getByText(row.employeeName)).toBeTruthy();
+    expect(screen.getByText('За выбранный период нет строк по стройкам')).toBeTruthy();
+    expect(screen.queryByText('За выбранный период нет строк сводки')).toBeNull();
+  });
+
   it('показывает фактический контакт и отдельно отмечает отсутствие замеров и прежний ответ', async () => {
     answer.rows = [
       { ...row, contact: { state: 'known', lastContactAt: '2026-10-31T02:05:00Z' } },
