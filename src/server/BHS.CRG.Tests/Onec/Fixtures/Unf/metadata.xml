@@ -16,6 +16,7 @@
         <Property Name="ЕдиницаИзмерения_Key" Type="Edm.Guid" Nullable="true" />
         <Property Name="Артикул" Type="Edm.String" Nullable="true" />
         <Property Name="КатегорияНоменклатуры_Key" Type="Edm.Guid" Nullable="true" />
+        <Property Name="ТипНоменклатуры" Type="Edm.String" Nullable="true" />
         <NavigationProperty Name="ЕдиницаИзмерения" Relationship="StandardODATA.Catalog_Номенклатура_ЕдиницаИзмерения" FromRole="Begin" ToRole="End" />
         <NavigationProperty Name="КатегорияНоменклатуры" Relationship="StandardODATA.Catalog_Номенклатура_КатегорияНоменклатуры" FromRole="Begin" ToRole="End" />
       </EntityType>
@@ -41,7 +42,24 @@
         <Property Name="Description" Type="Edm.String" Nullable="true" />
         <Property Name="Code" Type="Edm.String" Nullable="true" />
         <Property Name="DeletionMark" Type="Edm.Boolean" Nullable="true" />
+        <Property Name="НаименованиеПолное" Type="Edm.String" Nullable="true" />
+        <Property Name="МеждународноеСокращение" Type="Edm.String" Nullable="true" />
       </EntityType>
+      <EntityType Name="Catalog_Проекты">
+        <Key>
+          <PropertyRef Name="Ref_Key" />
+        </Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false" />
+        <Property Name="Description" Type="Edm.String" Nullable="true" />
+        <Property Name="Code" Type="Edm.String" Nullable="true" />
+        <Property Name="DeletionMark" Type="Edm.Boolean" Nullable="true" />
+        <Property Name="Parent_Key" Type="Edm.Guid" Nullable="true" />
+        <NavigationProperty Name="Parent" Relationship="StandardODATA.Catalog_Проекты_Parent" FromRole="Begin" ToRole="End" />
+      </EntityType>
+      <Association Name="Catalog_Проекты_Parent">
+        <End Role="Begin" Type="StandardODATA.Catalog_Проекты" Multiplicity="*" />
+        <End Role="End" Type="StandardODATA.Catalog_Проекты" Multiplicity="0..1" />
+      </Association>
       <Association Name="Catalog_Номенклатура_ЕдиницаИзмерения">
         <End Role="Begin" Type="StandardODATA.Catalog_Номенклатура" Multiplicity="*" />
         <End Role="End" Type="StandardODATA.Catalog_КлассификаторЕдиницИзмерения" Multiplicity="0..1" />
@@ -58,6 +76,7 @@
         <EntitySet Name="Catalog_Номенклатура" EntityType="StandardODATA.Catalog_Номенклатура" />
         <EntitySet Name="Catalog_КатегорииНоменклатуры" EntityType="StandardODATA.Catalog_КатегорииНоменклатуры" />
         <EntitySet Name="Catalog_КлассификаторЕдиницИзмерения" EntityType="StandardODATA.Catalog_КлассификаторЕдиницИзмерения" />
+        <EntitySet Name="Catalog_Проекты" EntityType="StandardODATA.Catalog_Проекты" />
       </EntityContainer>
     </Schema>
   </edmx:DataServices>

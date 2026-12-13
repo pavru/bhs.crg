@@ -13,10 +13,13 @@ internal sealed class OnecODataClient(HttpClient client, OnecSourceConnection so
     internal Task<MemoryStream> GetMetadataAsync(CancellationToken ct) =>
         GetAsync(new Uri(source.Root, "$metadata"), "application/xml", MaxMetadataBytes, ct);
 
-    internal Task<MemoryStream> GetPageAsync(string set, string projection, int size, int offset, CancellationToken ct)
+    internal Task<MemoryStream> GetPageAsync(string set, string projection, int size, int offset, CancellationToken ct,
+        string? filter = null)
     {
         var query = FormattableString.Invariant(
             $"?$select={Uri.EscapeDataString(projection)}&$orderby=Ref_Key%20asc&$top={size}&$skip={offset}&$format=json");
+        if (filter is not null)
+            query += $"&$filter={Uri.EscapeDataString(filter)}";
         return GetJsonAsync(Uri.EscapeDataString(set) + query, ct);
     }
 

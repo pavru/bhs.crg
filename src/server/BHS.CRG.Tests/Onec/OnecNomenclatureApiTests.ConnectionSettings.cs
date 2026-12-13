@@ -40,8 +40,19 @@ public sealed partial class OnecNomenclatureApiTests
         Assert.Equal(0, remote.Requests);
 
         Assert.Equal(HttpStatusCode.OK, (await CheckAsync(admin, version, form)).StatusCode);
-        Assert.Equal(4, remote.Requests);
+        Assert.Equal(6, remote.Requests);
         Assert.Equal(initial.GetRawText(), (await ReadSettingsAsync(admin)).GetRawText());
+
+        remote.MissingItemType = true;
+        var incompatible = await CheckAsync(admin, version, form);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, incompatible.StatusCode);
+        var diagnostics = await incompatible.Content.ReadFromJsonAsync<JsonElement>();
+        var directions = diagnostics.GetProperty("directions");
+        Assert.Equal("incompatible-metadata", directions.GetProperty("stock").GetString());
+        Assert.Equal("incompatible-metadata", directions.GetProperty("work-types").GetString());
+        Assert.False(directions.TryGetProperty("projects", out _));
+        Assert.Equal(initial.GetRawText(), (await ReadSettingsAsync(admin)).GetRawText());
+        remote.MissingItemType = false;
 
         using var dbScope = fixture.Services.CreateScope();
         var db = dbScope.ServiceProvider.GetRequiredService<AppDbContext>();

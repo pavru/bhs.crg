@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.WebUtilities;
 
 namespace BHS.CRG.Tests.Onec;
 
-public sealed class OnecNomenclatureReaderTests
+public sealed partial class OnecNomenclatureReaderTests
 {
     private const string Root = "https://onec.example.invalid/odata/standard.odata/";
     private const string Nomenclature = "Catalog_Номенклатура";
