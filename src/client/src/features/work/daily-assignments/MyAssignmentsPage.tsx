@@ -50,7 +50,7 @@ export function MyAssignmentsPage() {
         {apiError(query.error, 'Не удалось загрузить задания.')}
       </Banner> : query.isPending ? <p role="status" className="text-body-medium">Загружаем задания…</p>
         : restriction ? <Banner tone="info">{restriction}</Banner>
-          : !visibleSites.length && <EmptyState icon={<Icon icon={Assignment} size={24} />} title="На эту дату заданий нет" />}
+          : !visibleSites.length && <EmptyState icon={<Icon icon={Assignment} size={24} />} title="На эту дату нет заданий по стройкам" />}
       <NonProjectMine date={date} />
       {visibleSites.map(site => {
         const rows = site.employees.flatMap(employee => employee.items);

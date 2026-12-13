@@ -89,6 +89,8 @@ internal fun RepairReview.requiredLineError(lines: List<WorkLine>, profile: Fiel
         if ((submitPending || !remoteStatus.keyEditable) && hours?.reportHoursOrNull() == null)
             return "Укажите часы за смену."
         if (submitPending && remoteStatus.keyEditable && lines.isEmpty()) return "Добавьте хотя бы одну работу."
+        val links = lines.mapNotNull { it.dailyAssignmentId }
+        if (links.distinct().size != links.size) return "Задание повторяется. Оставьте одну связанную строку."
         return lines.nonProjectLineError()
     }
     val officeLines = remote.associateBy { it.id }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,7 +65,8 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
         var selected by remember(review) { mutableStateOf(emptySet<RepairLineChoice>()) }
         var takeLocalHours by remember(review) { mutableStateOf(false) }
         val linesAfterReview = applyRepairLineChoices(review, selected)
-        val hoursAfterReview = if (takeLocalHours) review.localHours else review.hours
+        var enteredHours by remember(review) { mutableStateOf("") }
+        val hoursAfterReview = review.resolveHours(takeLocalHours, enteredHours)
         val alreadyAccepted = review.alreadyAccepted(linesAfterReview, hoursAfterReview)
         val requiredError = if (alreadyAccepted) null else review.requiredLineError(linesAfterReview, profile, hoursAfterReview)
         AlertDialog(onDismissRequest = { model.acceptedRepair.review = null },
@@ -75,8 +77,12 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                 else if (review.remoteAccepted) Text("Офис уже принял отчёт. Изменение состава вернёт его в приёмку.")
                 if (review.submitPending && !alreadyAccepted) {
                     Text("Подача отчёта сохранена в очереди.")
-                    if (!review.chooseHours) Text("Часы смены после сверки: ${review.hours ?: "Не указаны"}.")
+                    if (!review.chooseHours && !review.needsHoursInput) Text("Часы смены после сверки: ${review.hours ?: "Не указаны"}.")
                 }
+                if (review.needsHoursInput) OutlinedTextField(
+                    value = enteredHours, onValueChange = { enteredHours = it },
+                    label = { Text("Часы за смену") }, singleLine = true,
+                )
                 if (review.chooseHours) ReviewChoice(
                     "Часы смены. В офисе: ${review.remoteHours ?: "Не указаны"}. На телефоне: ${review.localHours ?: "Не указаны"}.",
                     takeLocalHours, { takeLocalHours = it })
@@ -118,7 +124,7 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
             } },
             dismissButton = { TextButton(onClick = { model.acceptedRepair.review = null }) { Text("Отмена") } },
             confirmButton = {
-                Button(onClick = { model.applyRepairConflict(selected, takeLocalHours) },
+                Button(onClick = { model.applyRepairConflict(selected, takeLocalHours, enteredHours) },
                     enabled = !model.saving && requiredError == null) {
                     Text("Сохранить этот состав")
                 }

@@ -4,10 +4,51 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import type { NonProjectReport } from '@/shared/api/nonProjectWork';
+import { ReportComparison } from './ReportComparison';
 import { NonProjectMine } from './NonProjectMine';
 
 vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn(), post: vi.fn() } }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+it('не записывает и не подаёт отчёт на старую дату при ошибке ввода', async () => {
+  const date = '2026-09-01';
+  const saved = { id: 'report', employeeId: 'employee', date, shift: 'day', status: 'draft', hours: 2,
+    version: 'v1', lines: [{ id: 'a', description: 'Склад' }] } satisfies NonProjectReport;
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/mine')
+    ? { data: { date, items: [] } } : { data: { items: [saved], cursor: 1, more: false } });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectMine reportsOnly /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть внепроектный отчёт' }));
+  const day = within(screen.getByRole('group', { name: /Дата начала смены/ })).getByPlaceholderText(/^(ДД|DD)$/);
+  const buttons = ['Сохранить', 'Подать на приёмку'].map(name => screen.getByRole<HTMLButtonElement>('button', { name }));
+  expect(buttons.every(button => !button.disabled)).toBe(true);
+  fireEvent.focus(day);
+  for (const value of ['3', '31']) {
+    fireEvent.change(day, { target: { value } });
+    for (const button of buttons) {
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+  }
+  expect(apiClient.put).not.toHaveBeenCalled();
+  expect(apiClient.post).not.toHaveBeenCalled();
+  fireEvent.change(day, { target: { value: '01' } });
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить' }).disabled).toBe(false);
+});
+
+it.each([false, true])('сверяет объём по новой строке задания после отвязки в Field (повтор %s)', compareAll => {
+  const line = { id: 'a', workTypeId: 'type', unitId: 'm', dailyAssignmentId: 'task', volume: 1 };
+  const base = { id: 'r', employeeId: 'e', date: '2026-09-01', shift: 'day', status: 'draft', hours: 2,
+    version: 'v1', lines: [line] } satisfies NonProjectReport;
+  const independent = { id: 'a', description: 'Склад' };
+  const moved = { ...line, id: 'b', volume: 2 };
+  const remote = { ...base, version: 'v2', lines: [independent, moved] };
+  const apply = vi.fn();
+  render(<ReportComparison remote={remote} base={base} day={base.date} shift="day" compareAll={compareAll}
+    lines={[{ ...line, volume: 3 }]} hours="2" onApply={apply} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: /Взять из формы/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Применить к форме' }));
+  expect(apply).toHaveBeenCalledWith([independent, { ...moved, volume: 3 }], '2');
+});
 
 it('открывает сохранённую строку задания без дубликата и отправляет версию отчёта', async () => {
   const date = '2026-12-13';

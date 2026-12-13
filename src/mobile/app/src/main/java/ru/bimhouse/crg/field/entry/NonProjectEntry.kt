@@ -33,18 +33,18 @@ import java.util.UUID
 
 @Composable
 internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: Boolean) {
-    val snapshot = model.nonProjectAssignments
     val opened = model.current?.report?.takeIf { it.isNonProject }
     val latestDraft = model.nonProjectDrafts.values.lastOrNull()
     var date by remember(opened?.id) {
-        val initial = opened?.date ?: latestDraft?.date ?: snapshot?.date
+        val initial = opened?.date ?: latestDraft?.date
         mutableStateOf(initial?.let(LocalDate::parse) ?: LocalDate.now(profile.companyZone))
     }
     var shift by remember(opened?.id) { mutableStateOf(opened?.shift ?: latestDraft?.shift ?: Shift.DAY) }
     var chooseDate by remember { mutableStateOf(false) }
     val key = nonProjectKey(date.toString(), shift)
     val local = model.reports.find { it.report.nonProjectKey == key }
-    val assignments = snapshot?.takeIf { it.date == date.toString() }?.items.orEmpty()
+    val snapshot = model.nonProjectAssignments[date.toString()]
+    val assignments = snapshot?.items.orEmpty()
     val stored = model.nonProjectDrafts[key]
     val saved = NonProjectDraft(date.toString(), shift, local?.report?.hours.orEmpty(), local?.lines.orEmpty())
     val status = local?.report?.status ?: ReportStatus.DRAFT

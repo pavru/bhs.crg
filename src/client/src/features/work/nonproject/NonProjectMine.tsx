@@ -41,13 +41,14 @@ function draftOf(saved?: NonProjectReport): Draft {
 }
 
 export function NonProjectMine({ date = '', reportsOnly = false }: { date?: string; reportsOnly?: boolean }) {
-  const [pickedDate, pickDate] = useState('');
-  const chosenDate = reportsOnly ? pickedDate : date;
-  const offers = useNonProjectAssignments(true, chosenDate);
+  const [pickedDate, pickDate] = useState<string>();
+  const [dateProblem, setDateProblem] = useState<string | null>(null);
+  const chosenDate = reportsOnly ? pickedDate : date || undefined;
+  const offers = useNonProjectAssignments(true, chosenDate ?? '');
   const reports = useNonProjectReports();
   const [opened, setOpened] = useState<{ date: string; shift: ReportShift; assignmentId?: string }>();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const day = chosenDate || offers.data?.date || '';
+  const day = chosenDate ?? offers.data?.date ?? '';
   const shown = opened?.date === day ? opened : undefined;
   const ownReports = reports.data?.filter(r => r.date === day) ?? [];
   const assignments = offers.data?.items ?? [];
@@ -65,14 +66,15 @@ export function NonProjectMine({ date = '', reportsOnly = false }: { date?: stri
 
   function editor(shift: ReportShift) {
     const key = day + '/' + shift;
-    return <Editor key={key} day={day} shift={shift} draft={drafts[key]} assignments={assignments}
+    return <Editor key={key} day={day} dateInvalid={!!dateProblem || !day} shift={shift} draft={drafts[key]} assignments={assignments}
       assignment={selected} onShift={next => open(next, selected)}
       update={patch => setDrafts(all => ({ ...all, [key]: { ...all[key], ...patch } }))} />;
   }
 
   return <section aria-label="Внепроектные работы" className="grid gap-3">
     <Card title={reportsOnly ? 'Внепроектные отчёты' : 'Внепроектные задания'}>
-      {reportsOnly && <DateField label="Дата начала смены" value={day} onChange={value => { pickDate(value); setOpened(undefined); }} />}
+      {reportsOnly && <DateField label="Дата начала смены" required value={day} onIncomplete={setDateProblem}
+        onChange={value => { if (value !== day) { pickDate(value); setOpened(undefined); } }} />}
       {offers.isError && <Banner tone="error">{apiError(offers.error, 'Не удалось прочитать внепроектные задания.')}</Banner>}
       {reports.isError && <Banner tone="error">{apiError(reports.error, 'Не удалось прочитать внепроектные отчёты.')}</Banner>}
       {!reportsOnly && offers.data?.items.filter(row => row.id).map(row => <Card title={row.name} key={row.id}>
@@ -109,8 +111,8 @@ function workMatches(line: NonProjectLine, original: {
     (line.workTypeId ? line.unitId === original.unitId : line.description?.trim() === original.description?.trim());
 }
 
-function Editor({ day, shift, draft, assignment, assignments, onShift, update }: {
-  day: string; shift: ReportShift; draft: Draft; assignment?: NonProjectAssignment;
+function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShift, update }: {
+  day: string; dateInvalid: boolean; shift: ReportShift; draft: Draft; assignment?: NonProjectAssignment;
   assignments: NonProjectAssignment[]; onShift: (shift: ReportShift) => void; update: (patch: Partial<Draft>) => void;
 }) {
   const { saved, id, lines, hours, repair, problem, message, conflictId } = draft;
@@ -131,10 +133,10 @@ function Editor({ day, shift, draft, assignment, assignments, onShift, update }:
       workTypeId: source.workTypeId, unitId: source.unitId, description: source.name,
     });
   }).map(line => line.id));
+  const outgoing = lines.map(line => detached.has(line.id) ? { ...line, dailyAssignmentId: null } : line);
   const cache = useQueryClient();
   const write = useMutation({
     mutationFn: async (submit: boolean) => {
-      const outgoing = lines.map(line => detached.has(line.id) ? { ...line, dailyAssignmentId: null } : line);
       if (outgoing.some(line => line.dailyAssignmentId &&
         assignments.some(row => row.id === line.dailyAssignmentId && row.cancelled) &&
         originalById.get(line.id)?.dailyAssignmentId !== line.dailyAssignmentId)) {
@@ -179,7 +181,7 @@ function Editor({ day, shift, draft, assignment, assignments, onShift, update }:
   }
 
   const needsHours = saved?.status === 'accepted' || saved?.status === 'submitted';
-  const valid = (!needsHours || hours !== '') && lines.every(l => l.workTypeId || l.description?.trim());
+  const valid = !dateInvalid && (!needsHours || hours !== '') && lines.every(l => l.workTypeId || l.description?.trim());
 
   function startRepair() {
     update({ lines: transfer(lines, assignment), repair: true });
@@ -238,7 +240,7 @@ function Editor({ day, shift, draft, assignment, assignments, onShift, update }:
       onClick={() => compare.mutate(conflictId)}>Перечитать и сравнить</Button>}
     {compare.isError && <Banner tone="error">{apiError(compare.error, 'Не удалось перечитать отчёт.')}</Banner>}
     {conflictId && compare.data && <ReportComparison key={compare.data.version} remote={compare.data} base={saved} day={day} shift={shift}
-      compareAll={draft.replayConflict} lines={lines} hours={hours} onApply={(merged, nextHours) => {
+      compareAll={draft.replayConflict} lines={outgoing} hours={hours} onApply={(merged, nextHours) => {
         const fresh = compare.data;
         if (!fresh) return;
         update({ ...draftOf(fresh), lines: merged, hours: nextHours, repair: fresh.status === 'accepted',

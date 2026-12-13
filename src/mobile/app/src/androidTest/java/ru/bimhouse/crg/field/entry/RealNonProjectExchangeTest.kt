@@ -58,7 +58,7 @@ class RealNonProjectExchangeTest {
             if (stage) {
                 sync.request(day.toString())
                 sync.receive(true, binding.credentials.deviceId, server::get, server::isActive)
-                val assigned = requireNotNull(sync.snapshot()).items.single()
+                val assigned = sync.snapshots().getValue(day.toString()).items.single()
                 assertTrue(assigned.canTransfer)
                 val line = WorkLine(UUID.randomUUID().toString(), workTypeId = assigned.workTypeId,
                     unitId = assigned.unitId, customName = assigned.name.takeIf { assigned.workTypeId == null },
@@ -92,7 +92,7 @@ class RealNonProjectExchangeTest {
                 val line = saved.lines.single()
                 assertNotNull(line.assignmentProof)
                 sync.receive(true, binding.credentials.deviceId, server::get, server::isActive)
-                assertFalse(requireNotNull(sync.snapshot()).items.single().canTransfer)
+                assertFalse(sync.snapshots().getValue(day.toString()).items.single().canTransfer)
 
                 val delivery = FieldDeliveryStore(db)
                 FieldOutbox(delivery, server::get, nonProjectReports = false, send = server::sendReport).deliver()

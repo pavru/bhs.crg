@@ -32,12 +32,24 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
 
   const original = new Map(base?.lines.map(line => [line.id, line]));
   const office = new Map(remote.lines.map(line => [line.id, line]));
-  const mine = new Map(lines.map(line => {
-    const linked = line.dailyAssignmentId && !office.has(line.id)
-      ? remote.lines.find(item => item.dailyAssignmentId === line.dailyAssignmentId) : undefined;
-    const id = linked?.id ?? line.id;
-    return [id, { ...line, id }];
-  }));
+  const mine = new Map(lines.map(line => [line.id, line]));
+  for (const line of lines) {
+    if (!line.dailyAssignmentId) continue;
+    const linked = remote.lines.find(item => item.dailyAssignmentId === line.dailyAssignmentId);
+    if (!linked || mine.has(linked.id)) continue;
+    const previous = original.get(line.id);
+    // В Field прежнюю строку могли сделать самостоятельной и заново перенести задание.
+    // Сверяем объём с новой связанной строкой, оставляя прежнюю работу из Field.
+    const independent = office.get(line.id);
+    if (independent) {
+      if (previous?.dailyAssignmentId !== line.dailyAssignmentId) continue;
+      mine.set(line.id, independent);
+    } else {
+      mine.delete(line.id);
+    }
+    if (previous && !original.has(linked.id)) original.set(linked.id, previous);
+    mine.set(linked.id, { ...line, id: linked.id });
+  }
   const ids = new Set([...office.keys(), ...mine.keys()]);
   const rows = [...ids].map(id => {
     const local = mine.get(id);

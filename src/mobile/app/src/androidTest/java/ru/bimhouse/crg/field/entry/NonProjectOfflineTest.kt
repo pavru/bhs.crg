@@ -37,6 +37,47 @@ class NonProjectOfflineTest {
     }
 
     @Test
+    fun keepsDaysAndProofsOfflineAcrossRestartAndRefreshesTodayAndSelection() = runBlocking {
+        val yesterday = day.minusDays(1).toString()
+        val legacy = day.minusDays(2).toString()
+        fun body(date: String, active: Boolean) = fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(date,
+            listOf(NonProjectAssignment(date, "Склад", canTransfer = active, assignmentProof = "proof".takeIf { active }))))
+        val requests = mutableListOf<String>()
+        suspend fun refresh(sync: NonProjectSync, today: String, active: Boolean) {
+            sync.receive(true, "device", { path ->
+                if (path.startsWith(FIELD_NON_PROJECT_REPORTS))
+                    fieldSyncJson.encodeToString(FieldReportPage(emptyList(), emptyList(), 0, false)).encodeToByteArray()
+                else {
+                    val date = path.substringAfter("?date=", today)
+                    requests += date
+                    body(date, active).encodeToByteArray()
+                }
+            }, { true })
+        }
+        val first = OfflineDatabase.open(context, owner)
+        OfflineReportStore(first).use {
+            first.syncDao().saveReferenceState(ReferenceSyncState("nonproject-assignments", legacy, true, "device", body(legacy, true)))
+            val sync = NonProjectSync(first)
+            refresh(sync, day.toString(), true)
+            sync.request(yesterday)
+            refresh(sync, day.toString(), true)
+        }
+        val reopened = OfflineDatabase.open(context, owner)
+        OfflineReportStore(reopened).use {
+            val sync = NonProjectSync(reopened)
+            val offline = sync.snapshots()
+            assertEquals(setOf(legacy, yesterday, day.toString()), offline.keys)
+            assertTrue(offline.values.all { it.items.single().assignmentProof == "proof" })
+            requests.clear()
+            val tomorrow = day.plusDays(1).toString()
+            refresh(sync, tomorrow, false)
+            assertEquals(listOf(tomorrow, yesterday), requests)
+            assertFalse(sync.snapshots().getValue(yesterday).items.single().canTransfer)
+            assertEquals("proof", sync.snapshots().getValue(day.toString()).items.single().assignmentProof)
+        }
+    }
+
+    @Test
     fun restoresTheSameDraftAndSeparateShiftAfterReopen() = runBlocking {
         val id = UUID.randomUUID()
         val night = UUID.randomUUID()

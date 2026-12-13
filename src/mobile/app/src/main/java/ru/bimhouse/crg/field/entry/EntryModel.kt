@@ -64,7 +64,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     var photoQueue by mutableStateOf(emptyList<QueuedPhoto>())
         private set
     val assignments = AssignmentEntryState()
-    var nonProjectAssignments by mutableStateOf<NonProjectAssignmentSnapshot?>(null)
+    var nonProjectAssignments by mutableStateOf(emptyMap<String, NonProjectAssignmentSnapshot>())
         private set
     var nonProjectDrafts by mutableStateOf(emptyMap<String, NonProjectDraft>())
         private set
@@ -169,7 +169,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
         store?.close()
         store = opened
-        nonProjectAssignments = opened?.nonProjectSnapshot()
+        nonProjectAssignments = opened?.nonProjectSnapshots().orEmpty()
         nonProjectDrafts = unsaved
         reports = saved
         pendingIds = queue
@@ -616,7 +616,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     }
 
     internal suspend fun refresh(currentStore: OfflineReportStore) {
-        nonProjectAssignments = currentStore.nonProjectSnapshot()
+        nonProjectAssignments = currentStore.nonProjectSnapshots()
         val previous = current?.report?.hours
         reports = currentStore.reports()
         hoursText = refreshedHours(hoursText, previous, current?.report?.hours)
@@ -650,12 +650,12 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     }
 
     internal suspend fun OfflineReportStore.applyReviewedDraft(review: RepairReview, profile: FieldSession,
-        selected: Set<RepairLineChoice>, takeLocalHours: Boolean) {
+        selected: Set<RepairLineChoice>, takeLocalHours: Boolean, enteredHours: String) {
         val key = review.queue.last().snapshot().report.nonProjectKey
         if (key != null) check(nonProjectDrafts[key] == review.unfinished) {
             "Ввод изменился. Перечитайте отчёт и повторите сверку."
         }
-        val resumed = confirmRepairReview(review, profile, action(), selected, takeLocalHours)
+        val resumed = confirmRepairReview(review, profile, action(), selected, takeLocalHours, enteredHours)
         if (resumed != null) nonProjectDrafts = nonProjectDrafts + (resumed.key to resumed)
     }
 

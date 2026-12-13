@@ -42,6 +42,15 @@ internal data class RepairReview(
     val submitPending: Boolean get() = queue.any { it.action == ReportAction.SUBMIT }
     val remoteAccepted: Boolean get() = remoteStatus == ReportStatus.ACCEPTED
 
+    val needsHoursInput: Boolean get() = nonProject && (submitPending || !remoteStatus.keyEditable) &&
+        localHours == null && remoteHours == null
+
+    fun resolveHours(takeLocal: Boolean, entered: String?): String? = when {
+        needsHoursInput -> entered?.reportHoursOrNull()?.toPlainString()
+        takeLocal -> localHours
+        else -> hours
+    }
+
     fun alreadyAccepted(lines: List<WorkLine>, reviewedHours: String?): Boolean =
         submitPending && remoteAccepted && lines == remote && sameReportHours(reviewedHours, remoteHours)
 }

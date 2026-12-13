@@ -58,7 +58,7 @@ internal fun AssignmentEntry(model: EntryModel, profile: FieldSession, online: B
         item(key = "header") {
             Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 EntryHeading("Мои задания")
-                if (model.nonProjectAssignments != null) OutlinedButton(onClick = { model.navigate(EntryPage.NON_PROJECT) }) {
+                if (model.nonProjectAssignments.isNotEmpty()) OutlinedButton(onClick = { model.navigate(EntryPage.NON_PROJECT) }) {
                     Text("Внепроектные задания")
                 }
                 Text(if (today) "Сегодня по местному времени стройки" else "Задания на ${shortDate(state.scope)}",

@@ -51,6 +51,22 @@ internal data class NonProjectDraft(
         copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id)
 }
 
+// Уже сопоставленные по id строки имеют приоритет. Если работу отвязали и снова
+// перенесли задание, его прежняя строка теперь содержит самостоятельный факт.
+internal fun alignNonProjectLines(
+    lines: List<WorkLine>, office: List<WorkLine>, remapped: Map<String, String> = emptyMap(),
+): List<WorkLine> {
+    val reserved = lines.mapTo(mutableSetOf()) { remapped[it.id] ?: it.id }
+    val assigned = office.filter { it.dailyAssignmentId != null && it.id !in reserved }
+        .associateBy { it.dailyAssignmentId }.toMutableMap()
+    val officeIds = office.mapTo(mutableSetOf()) { it.id }
+    return lines.map { line ->
+        val id = remapped[line.id] ?: if (line.id in officeIds) line.id
+            else assigned.remove(line.dailyAssignmentId)?.id ?: line.id
+        if (id == line.id) line else line.copy(id = id)
+    }
+}
+
 // Правки, начатые после постановки в очередь, остаются в форме до явного сохранения.
 // Переносим только отличия от снимка телефона, сохраняя добавленные в офисе работы.
 internal fun RepairReview.resumeDraft(confirmed: List<WorkLine>, confirmedHours: String?): NonProjectDraft? {
@@ -58,11 +74,7 @@ internal fun RepairReview.resumeDraft(confirmed: List<WorkLine>, confirmedHours:
     val source = queue.lastOrNull { it.action != ReportAction.SUBMIT } ?: queue.last()
     val original = source.snapshot().lines
     val remapped = original.zip(local).associate { (before, after) -> before.id to after.id }
-    val assigned = confirmed.filter { it.dailyAssignmentId != null }.associateBy { it.dailyAssignmentId }
-    val input = draft.lines.map { line ->
-        val id = remapped[line.id] ?: assigned[line.dailyAssignmentId]?.id ?: line.id
-        if (id == line.id) line else line.copy(id = id)
-    }
+    val input = alignNonProjectLines(draft.lines, confirmed, remapped)
     val review = reviewRepairLines(local, input, confirmed, emptyMap())
     val resumed = applyRepairLineChoices(input, review.merged, review.choices.toSet())
     val hours = if (sameReportHours(draft.hours.ifBlank { null }, localHours)) confirmedHours.orEmpty() else draft.hours
@@ -86,8 +98,24 @@ internal fun List<WorkLine>.nonProjectLineError(): String? {
 internal class NonProjectSync(private val db: OfflineDatabase) {
     private val dao = db.syncDao()
 
-    suspend fun snapshot(): NonProjectAssignmentSnapshot? =
-        dao.referenceState(NON_PROJECT_ASSIGNMENTS)?.metadataJson?.let { fieldSyncJson.decodeFromString(it) }
+    private suspend fun migrateSnapshot() {
+        // При первом чтении переносим единственный снимок предыдущей версии в кэш по датам.
+        dao.referenceState(NON_PROJECT_ASSIGNMENTS)?.metadataJson?.let { body ->
+            val old = fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(body)
+            saveDay(old.date, body)
+            dao.deleteReferenceState(NON_PROJECT_ASSIGNMENTS)
+        }
+    }
+
+    suspend fun snapshots(): Map<String, NonProjectAssignmentSnapshot> = db.withTransaction {
+        migrateSnapshot()
+        dao.publishedReferences(NON_PROJECT_ASSIGNMENTS).associate {
+            it.id to fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(it.body)
+        }
+    }
+
+    private suspend fun saveDay(date: String, body: String) =
+        dao.saveReferences(listOf(CachedReference(NON_PROJECT_ASSIGNMENTS, false, date, body)))
 
     suspend fun drafts(): List<NonProjectDraft> =
         dao.referenceState(NON_PROJECT_DRAFTS)?.metadataJson
@@ -109,12 +137,22 @@ internal class NonProjectSync(private val db: OfflineDatabase) {
     ) {
         if (!capable || !active()) return
         val desired = dao.referenceState(NON_PROJECT_REQUESTED_DATE)?.cursor
-        val path = if (desired == null) FIELD_NON_PROJECT_ASSIGNMENTS else "$FIELD_NON_PROJECT_ASSIGNMENTS?date=$desired"
-        val body = get(path).decodeToString()
-        val snapshot = fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(body)
-        db.withTransaction {
-            if (active()) dao.saveReferenceState(ReferenceSyncState(NON_PROJECT_ASSIGNMENTS, snapshot.date, true, deviceId, body))
+        suspend fun receiveDay(day: String?): String {
+            val path = if (day == null) FIELD_NON_PROJECT_ASSIGNMENTS else "$FIELD_NON_PROJECT_ASSIGNMENTS?date=$day"
+            val body = get(path).decodeToString()
+            val snapshot = fieldSyncJson.decodeFromString<NonProjectAssignmentSnapshot>(body)
+            check(day == null || snapshot.date == day)
+            db.withTransaction {
+                if (active()) {
+                    migrateSnapshot()
+                    saveDay(snapshot.date, body)
+                }
+            }
+            return snapshot.date
         }
+        // Текущий день компании обновляется и при просмотре другой даты.
+        val today = receiveDay(null)
+        if (desired != null && desired != today && active()) receiveDay(desired)
 
         val state = dao.referenceState(NON_PROJECT_FEED)
         var cursor = state?.takeIf { it.state == deviceId }?.cursor?.toLongOrNull() ?: 0L

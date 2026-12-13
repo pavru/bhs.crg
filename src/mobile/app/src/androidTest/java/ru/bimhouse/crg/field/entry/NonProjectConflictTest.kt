@@ -64,6 +64,7 @@ class NonProjectConflictTest {
                 buildJsonObject {
                     put("id", line.id)
                     put("description", line.customName)
+                    line.dailyAssignmentId?.let { put("dailyAssignmentId", it) }
                 }
             }))
         }
@@ -78,6 +79,76 @@ class NonProjectConflictTest {
             assertEquals("$FIELD_NON_PROJECT_REPORTS/${current.fieldText("id")}", url)
             current.bytes()
         }, nonProjectReports = true, send = { reply(it).bytes() }).deliver()
+    }
+
+    @Test
+    fun keepsDetachedAndTransferredRowsInQueuedEdit() = runBlocking {
+        checkTransferredRows(unfinished = false)
+    }
+
+    @Test
+    fun keepsDetachedAndTransferredRowsInUnfinishedForm() = runBlocking {
+        checkTransferredRows(unfinished = true)
+    }
+
+    private suspend fun checkTransferredRows(unfinished: Boolean) {
+        val linked = a.copy(dailyAssignmentId = UUID.randomUUID().toString())
+        delivery.refreshRepairSource(report(1, listOf(linked)))
+        store.reconcileReports(profile)
+        val local = requireNotNull(store.report(id))
+        val changed = NonProjectDraft(day.toString(), Shift.DAY, "3", listOf(linked))
+            .changeLine(linked.copy(customName = "Самостоятельная работа"))
+        val transferred = linked.copy(id = b.id, assignmentProof = "proof")
+        val draft = changed.copy(lines = changed.lines + transferred)
+        store.edit(id, local.report.revision,
+            input.copy(hours = "3", lines = if (unfinished) listOf(linked) else draft.lines), action())
+        if (unfinished) store.persistNonProjectDraft(draft)
+        val office = buildJsonObject {
+            report(2, listOf(linked)).forEach { (key, value) -> put(key, value) }
+            put("hours", 4)
+        }
+        send(office) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        store.confirmRepairReview(review, profile, action(), takeLocalHours = true)
+        val queued = store.pendingActions().single().snapshot().lines
+        if (unfinished) {
+            assertEquals(listOf(linked), queued)
+            assertEquals(draft, store.nonProjectDrafts().single())
+        } else {
+            assertEquals(draft.lines, queued)
+            assertEquals(draft.lines, requireNotNull(store.report(id)).lines)
+        }
+    }
+
+    @Test
+    fun restoresOfficeHoursWhenLocalDraftClearedThemBeforeWebSubmission() = runBlocking {
+        delivery.refreshRepairSource(report(1, listOf(a)))
+        store.reconcileReports(profile)
+        store.edit(id, requireNotNull(store.report(id)).report.revision, input.copy(hours = null), action())
+        send(report(2, listOf(a), "submitted")) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertTrue(review.chooseHours)
+        assertEquals("2", review.hours)
+        assertNull(review.requiredLineError(review.merged, profile))
+        store.confirmRepairReview(review, profile, action())
+        assertEquals("2", store.pendingActions().single().snapshot().report.hours)
+    }
+
+    @Test
+    fun entersMissingHoursAfterAutomaticSubmission() = runBlocking {
+        fun withoutHours(version: Int, status: String) = JsonObject(report(version, listOf(a), status) - "hours")
+        delivery.refreshRepairSource(withoutHours(1, "draft"))
+        store.reconcileReports(profile)
+        store.edit(id, requireNotNull(store.report(id)).report.revision,
+            input.copy(hours = null, lines = listOf(a, b)), action())
+        send(withoutHours(2, "submitted")) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertTrue(review.needsHoursInput)
+        assertTrue(runCatching { store.confirmRepairReview(review, profile, action(), enteredHours = "25") }.isFailure)
+        store.confirmRepairReview(review, profile, action(), enteredHours = "2,5")
+        val saved = store.pendingActions().single().snapshot()
+        assertEquals("2.5", saved.report.hours)
+        assertEquals(listOf(a, b), saved.lines)
     }
 
     private suspend fun interruptAfterSave(): LocalAction {

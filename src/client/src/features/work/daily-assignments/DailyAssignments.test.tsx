@@ -540,9 +540,18 @@ it.each([false, true])('после отмены удерживает откры�
   expect(screen.queryByRole('textbox', { name: 'Факт, м' })).toBeNull();
 });
 
+it('уточняет, что у монтажника нет заданий только по стройкам', async () => {
+  vi.mocked(apiClient.get).mockImplementation(async path => path === '/work/nonproject/assignments/mine'
+    ? { data: { date: site.date, items: [{ id: 'outside', name: 'Инвентаризация' }] } }
+    : { data: { items: [] } });
+  mount('own');
+  expect(await screen.findByText('Инвентаризация')).toBeTruthy();
+  expect(await screen.findByText('На эту дату нет заданий по стройкам')).toBeTruthy();
+});
+
 it('отличает отсутствие связи с сотрудником от пустого списка заданий', async () => {
   vi.mocked(apiClient.get).mockResolvedValue({ data: { reason: 'not-linked', items: [] } });
   mount('own');
   expect(await screen.findByText(/Учётная запись не связана с сотрудником/)).toBeTruthy();
-  expect(screen.queryByText('На эту дату заданий нет')).toBeNull();
+  expect(screen.queryByText('На эту дату нет заданий по стройкам')).toBeNull();
 });
