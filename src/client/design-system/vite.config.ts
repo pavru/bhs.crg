@@ -78,6 +78,7 @@ export default defineConfig({
       work63: resolve(root, 'work63.html'),
       onecSettings: resolve(root, 'onec-settings.html'),
       onec04: resolve(root, 'onec04.html'),
+      unf02: resolve(root, 'unf02.html'),
       nomenclatureGroups: resolve(root, 'nomenclature-groups.html'),
       classificationTrees: resolve(root, 'classification-trees.html'),
       systemManagedInstances: resolve(root, 'system-managed-instances.html'),
