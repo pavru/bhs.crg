@@ -5,16 +5,19 @@ using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Modules;
 using BHS.CRG.Tests.Support;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BHS.CRG.Tests.Onec;
 
 public sealed partial class OnecNomenclatureApiTests
 {
     [Fact]
-    public async Task Matching_snapshot_keeps_external_pages_and_hides_only_local_summaries()
+    public async Task Matching_requires_the_catalog_and_paginates_only_nomenclature_and_its_dependencies()
     {
         const string externalName = "Внешнее имя из УНФ";
         const string localName = "Закрытое имя локальной карточки";
@@ -23,14 +26,53 @@ public sealed partial class OnecNomenclatureApiTests
         var key = Guid.Parse("10000000-0000-0000-0000-000000000002");
         using var host = Host(source, new MetadataSource());
         using var client = await MatchOperatorAsync(host);
-        using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead);
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecRead, CorePermissions.CatalogRead);
+        using var workOnly = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecRead, CorePermissions.WorkTypesEdit);
+        using var legacyOnly = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead);
+        using var oldOperator = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead,
+            CorePermissions.OnecNomenclatureRefresh, CorePermissions.CatalogRead, CorePermissions.CatalogEdit,
+            CorePermissions.ConstructionsEdit, CorePermissions.WorkTypesEdit, CorePermissions.UnitsEdit);
+        using var historian = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecRead,
+            CorePermissions.CatalogRead, CorePermissions.OnecHistoryRead);
         using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await SynchronizeOldPermissionCatalogAsync(scope.ServiceProvider, db);
         var card = await SeedMatchCardAsync(db, localName);
-        var generation = await PublishMatchesAsync(db, source, new OnecNode { RefKey = firstKey },
-            new OnecNode { RefKey = key, Description = externalName, Article = "УНФ-42" });
+        var unit = Guid.NewGuid();
+        var generation = await PublishMatchesAsync(db, source, new OnecNode { RefKey = firstKey, UnitKey = unit },
+            new OnecNode { RefKey = key, Description = externalName, Article = "УНФ-42" },
+            new OnecNode { RefKey = unit, Kind = OnecEntityKind.Unit, Description = "м" },
+            new OnecNode { RefKey = Guid.NewGuid(), Kind = OnecEntityKind.Unit, Description = "Самостоятельная единица" });
         await SelectMatchSourceAsync(db, source);
+        db.OnecAttempts.Add(new OnecAttempt
+        {
+            Id = Guid.NewGuid(), SourceId = source, SettingsVersion = Guid.NewGuid(),
+            Status = OnecAttemptStatus.Succeeded, NomenclatureCount = 2, UnitCount = 257,
+            CreatedAt = DateTimeOffset.UtcNow, FinishedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
         var path = MatchPath(source, generation, key);
+        foreach (var restricted in new[] { workOnly, legacyOnly })
+        {
+            foreach (var address in new[] { path, Root + "/status", Root + "/attempts", Root + "/snapshot",
+                Root + "/match-targets", $"{Root}/matches/{source}/missing?generationId={generation}" })
+                Assert.Equal(HttpStatusCode.Forbidden, (await restricted.GetAsync(address)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await restricted.PostAsync(Root + "/refresh", null)).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await oldOperator.GetAsync(Root + "/attempts")).StatusCode);
+        var oldStatus = await oldOperator.GetFromJsonAsync<JsonElement>(Root + "/status");
+        Assert.Equal(JsonValueKind.Null, oldStatus.GetProperty("lastSuccess").ValueKind);
+        Assert.Equal(JsonValueKind.Null, oldStatus.GetProperty("lastAttempt").GetProperty("unitCount").ValueKind);
+        var attempts = await historian.GetFromJsonAsync<JsonElement>(Root + "/attempts");
+        var historic = Assert.Single(attempts.GetProperty("items").EnumerateArray());
+        Assert.Equal(2, historic.GetProperty("nomenclatureCount").GetInt32());
+        Assert.Equal(JsonValueKind.Null, historic.GetProperty("unitCount").ValueKind);
+        // Запуск прошёл ворота и остановился на выключенном источнике.
+        Assert.Equal(HttpStatusCode.Conflict, (await oldOperator.PostAsync(Root + "/refresh", null)).StatusCode);
+        var unitsPage = await oldOperator.GetFromJsonAsync<JsonElement>(Root + "/snapshot?kind=Unit&limit=1");
+        Assert.Equal(unit, Assert.Single(unitsPage.GetProperty("items").EnumerateArray()).GetProperty("refKey").GetGuid());
+        Assert.Equal(JsonValueKind.Null, unitsPage.GetProperty("nextOffset").ValueKind);
+
         var initial = await reader.GetFromJsonAsync<JsonElement>(path);
         Assert.False(initial.GetProperty("hasMatch").GetBoolean());
         using var assigned = await ChangeMatchAsync(client, path, card.Id, VersionOf(initial));
@@ -41,25 +83,35 @@ public sealed partial class OnecNomenclatureApiTests
         var offset = first.GetProperty("nextOffset").GetInt32();
         var page = $"{Root}/snapshot?generationId={generation}&offset={offset}&limit=1";
 
-        var hidden = await reader.GetFromJsonAsync<JsonElement>(page);
-        Assert.Equal(JsonValueKind.Null, hidden.GetProperty("nextOffset").ValueKind);
-        var row = Assert.Single(hidden.GetProperty("items").EnumerateArray());
+        var visible = await reader.GetFromJsonAsync<JsonElement>(page);
+        var row = Assert.Single(visible.GetProperty("items").EnumerateArray());
         Assert.Equal(key, row.GetProperty("refKey").GetGuid());
         Assert.Equal(externalName, row.GetProperty("description").GetString());
         Assert.Equal("УНФ-42", row.GetProperty("article").GetString());
         Assert.True(row.GetProperty("hasMatch").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, row.GetProperty("match").ValueKind);
-        Assert.DoesNotContain(card.Id.ToString(), hidden.GetRawText(), StringComparison.OrdinalIgnoreCase);
-        var visible = await client.GetFromJsonAsync<JsonElement>(page);
-        var summary = visible.GetProperty("items")[0].GetProperty("match");
+        var summary = row.GetProperty("match");
         Assert.Equal(card.Id, summary.GetProperty("localPositionId").GetGuid());
         Assert.Equal(localName, summary.GetProperty("name").GetString());
         Assert.Equal("eligible", summary.GetProperty("status").GetString());
 
         var detail = await reader.GetFromJsonAsync<JsonElement>(path);
         Assert.True(detail.GetProperty("hasMatch").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, detail.GetProperty("target").ValueKind);
-        Assert.Equal(VersionOf(await client.GetFromJsonAsync<JsonElement>(path)), VersionOf(detail));
+        Assert.Equal(card.Id, TargetIdOf(detail));
+    }
+
+    private static async Task SynchronizeOldPermissionCatalogAsync(IServiceProvider services, AppDbContext db)
+    {
+        var current = services.GetRequiredService<PermissionCatalog>();
+        // Схема БД не меняется. Старое состояние отличается отсутствием новых деклараций.
+        var added = current.Codes.Where(code =>
+            code.StartsWith("core.onec.", StringComparison.Ordinal) ||
+            (code.StartsWith("core.onec-", StringComparison.Ordinal) &&
+             !code.StartsWith("core.onec-nomenclature.", StringComparison.Ordinal)) ||
+            code == CorePermissions.UnitsEdit).ToArray();
+        await db.Permissions.Where(permission => added.Contains(permission.Code)).ExecuteDeleteAsync();
+        await PermissionSynchronizer.SyncAsync(db, current, NullLogger.Instance);
+        await RoleSynchronizer.SyncAsync(
+            services.GetRequiredService<RoleManager<IdentityRole<Guid>>>(), current, NullLogger.Instance);
     }
 
     [Fact]
@@ -76,19 +128,27 @@ public sealed partial class OnecNomenclatureApiTests
         var generation = await PublishMatchesAsync(db, source, new OnecNode { RefKey = key });
         await SelectMatchSourceAsync(db, source);
 
-        string[] retained = [CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch];
+        string[] integration = [CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch];
+        string[] editing = [CorePermissions.CatalogEdit, CorePermissions.CatalogRead];
         using var created = await admin.PostAsJsonAsync("/api/roles", new
         {
             title = $"Проверка прав 1С {Guid.NewGuid():N}",
-            permissions = retained.Append(CorePermissions.CatalogRead)
+            permissions = integration
         });
         created.EnsureSuccessStatusCode();
         var role = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("name").GetString();
+        using var catalog = await admin.PostAsJsonAsync("/api/roles", new
+        {
+            title = $"Проверка прав каталога {Guid.NewGuid():N}",
+            permissions = editing
+        });
+        catalog.EnsureSuccessStatusCode();
+        var catalogRole = (await catalog.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("name").GetString();
         var email = $"onec_access_{Guid.NewGuid():N}@test.local";
         const string password = "Passw0rd!Onec";
         using var account = await admin.PostAsJsonAsync("/api/users", new
         {
-            email, displayName = "Оператор 1С", password, roles = new[] { role }
+            email, displayName = "Оператор 1С", password, roles = new[] { role, catalogRole }
         });
         account.EnsureSuccessStatusCode();
         using var login = await client.PostAsJsonAsync("/api/auth/login", new { email, password });
@@ -108,7 +168,8 @@ public sealed partial class OnecNomenclatureApiTests
         Assert.Equal(card.Id, TargetIdOf(before));
         var seen = VersionOf(before);
 
-        using var revoke = await admin.PutAsJsonAsync($"/api/roles/{role}/permissions", new { permissions = retained });
+        using var revoke = await admin.PutAsJsonAsync($"/api/roles/{catalogRole}/permissions",
+            new { permissions = new[] { CorePermissions.CatalogEdit } });
         revoke.EnsureSuccessStatusCode();
         using var rejectedToken = await client.GetAsync(path);
         Assert.Equal(HttpStatusCode.Unauthorized, rejectedToken.StatusCode);
@@ -123,17 +184,11 @@ public sealed partial class OnecNomenclatureApiTests
         using var rejectedPut = await ChangeMatchAsync(client, path, card.Id, seen);
         Assert.Equal(HttpStatusCode.Forbidden, rejectedPut.StatusCode);
 
-        var hidden = await client.GetFromJsonAsync<JsonElement>(path);
-        Assert.True(hidden.GetProperty("hasMatch").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, hidden.GetProperty("target").ValueKind);
-        Assert.Equal(seen, VersionOf(hidden));
-        using var removed = await ChangeMatchAsync(client, path, null, VersionOf(hidden));
-        removed.EnsureSuccessStatusCode();
-        var empty = await removed.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.False(empty.GetProperty("hasMatch").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, empty.GetProperty("target").ValueKind);
-        Assert.Equal(UserIdOf(client), empty.GetProperty("changedBy").GetGuid());
-        Assert.NotEqual(seen, VersionOf(empty));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Root + "/snapshot")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ChangeMatchAsync(client, path, null, seen)).StatusCode);
+        var saved = await db.OnecMatches.AsNoTracking().SingleAsync();
+        Assert.Equal(card.Id, saved.LocalPositionId);
     }
 
     [Theory]

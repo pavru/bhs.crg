@@ -4,6 +4,9 @@ import { apiClient } from './client';
 const root = '/onec/nomenclature';
 const deskKey = ['onec-nomenclature'] as const;
 export const onecStatusKey = [...deskKey, 'status'] as const;
+export const ONEC_NOMENCLATURE_READ = ['core.onec.read', 'core.onec-nomenclature.read'];
+export const ONEC_NOMENCLATURE_REFRESH = ['core.onec.refresh', 'core.onec-nomenclature.refresh'];
+export const ONEC_NOMENCLATURE_MATCH = ['core.onec.match', 'core.onec-nomenclature.match'];
 
 export interface OnecContext {
   sourceId: string;

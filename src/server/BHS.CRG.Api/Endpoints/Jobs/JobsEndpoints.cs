@@ -1,7 +1,7 @@
 using System.Security.Claims;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Jobs;
-using BHS.CRG.Modules;
+using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 
 namespace BHS.CRG.Api.Endpoints.Jobs;
@@ -24,11 +24,11 @@ public static class JobsEndpoints
         // Задача по id — в любом статусе, включая завершившуюся (issue #898). 404 — нет такой или
         // чужая. Список активных отвечает на «что идёт сейчас», этот — на «чем кончилось»: у экрана
         // ответ приносит уведомление, а у того, кто запустил задачу снаружи, уведомлений нет.
-        g.MapGet("/{id:guid}", async (Guid id, IJobService svc, ClaimsPrincipal user,
+        g.MapGet("/{id:guid}", async (Guid id, IJobService svc, AppDbContext db, ClaimsPrincipal user,
             IAuthorizationService authorization, CancellationToken ct) =>
         {
             var job = await svc.GetAsync(id, UserId(user), ct);
-            return job is not null && await JobAccess.CanReadAsync(job, authorization, user)
+            return job is not null && await JobAccess.CanReadAsync(job, db, authorization, user, ct)
                 ? Results.Ok(job)
                 : Results.NotFound();
         });
@@ -40,7 +40,7 @@ public static class JobsEndpoints
             var userId = UserId(user);
             var job = await svc.GetAsync(id, userId, ct);
             var cancelled = job is not null && (!JobAccess.IsOnec(job) ||
-                (await authorization.AuthorizeAsync(user, AppPolicies.Permission(CorePermissions.OnecNomenclatureRefresh))).Succeeded) &&
+                await OnecNomenclatureAccess.CanRefreshAsync(authorization, user)) &&
                 await svc.CancelAsync(id, userId, ct);
             return cancelled
                 ? Results.NoContent()
