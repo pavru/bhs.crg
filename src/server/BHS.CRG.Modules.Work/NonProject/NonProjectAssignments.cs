@@ -9,7 +9,7 @@ namespace BHS.CRG.Modules.Work.NonProject;
 
 internal sealed record NonProjectAssignmentInput(
     Guid EmployeeId, DateOnly Date, Guid? WorkTypeId, string? Description,
-    Guid? ConstructionId = null, Guid? SectionId = null);
+    Guid? ConstructionId = null, Guid? SectionId = null, Guid? UnitId = null);
 
 internal sealed record NonProjectAssignmentReplacement(Guid Id, NonProjectAssignmentInput Assignment);
 
@@ -87,10 +87,9 @@ internal sealed class NonProjectAssignments(
             return (await ViewsAsync([saved], ct))[0];
         EnsureVersion(old, seen);
         if (old.Excluded || target is not null) throw Changed();
-        if (Matches(old, body.Assignment))
-            throw new InvalidRequestException("Для перевыдачи измените сотрудника, дату или работу.");
-
         var replacement = await BuildAsync(body.Id, Author(), body.Assignment, ct);
+        if (Matches(old, body.Assignment) && old.UnitId == replacement.UnitId)
+            throw new InvalidRequestException("Для перевыдачи измените сотрудника, дату или работу.");
         old.ReplaceWith(body.Id, clock.UtcNow());
         db.DailyAssignmentDecisions.Add(replacement);
         await db.SaveChangesAsync(ct);
@@ -128,6 +127,8 @@ internal sealed class NonProjectAssignments(
 
         if (input.WorkTypeId is not { } workType)
         {
+            if (input.UnitId is not null)
+                throw new InvalidRequestException("У работы со свободным описанием нет единицы измерения.");
             var description = NonProjectWork.Check(null, null, input.Description)!;
             return DailyAssignmentDecision.NonProject(id, input.EmployeeId, owner, input.Date, null, null, description);
         }
@@ -138,6 +139,8 @@ internal sealed class NonProjectAssignments(
             ?? throw new WorkDirectoryMissingException(IModuleWorkTypes.NotSetUp);
         if (known.SingleOrDefault() is not { Archived: false, UnitId: { } unit } kind)
             throw new InvalidRequestException("Выберите действующий вид работы с единицей измерения.");
+        if (input.UnitId is { } selected && selected != unit)
+            throw new ConflictException("Единица вида работы изменилась. Выберите вид с текущей единицей измерения.");
         return DailyAssignmentDecision.NonProject(id, input.EmployeeId, owner, input.Date, kind.Id, unit, kind.DisplayName);
     }
 
@@ -173,6 +176,7 @@ internal sealed class NonProjectAssignments(
     private static bool Matches(DailyAssignmentDecision row, NonProjectAssignmentInput request) =>
         row.EmployeeId == request.EmployeeId && row.Date == request.Date && row.WorkTypeId == request.WorkTypeId
         && request.ConstructionId is null && request.SectionId is null
+        && (request.UnitId is null || row.UnitId == request.UnitId)
         && (row.WorkTypeId is null ? row.Name == ReportRules.Text(request.Description) : ReportRules.Text(request.Description) is null);
 
     private static ConflictException Changed() => new("Задание тем временем изменили. Обновите список.");

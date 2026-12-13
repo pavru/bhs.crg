@@ -2,6 +2,7 @@ package ru.bimhouse.crg.field.entry
 
 import android.content.pm.ActivityInfo
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -107,6 +108,43 @@ class NonProjectNavigationTest {
             compose.onNodeWithText("Исправить отчёт").performScrollTo().performClick()
             compose.onNodeWithText("Сохранение изменений вернёт отчёт в приёмку.").assertExists()
             compose.onNode(hasText("Часы за смену") and hasText("3")).assertExists()
+        }
+    }
+
+    @Test
+    fun choosingTheSameWorkKeepsTheIssuedUnitAndVolumeAfterDirectoryChange() {
+        context.deleteDatabase(owner.databaseName())
+        val key = nonProjectKey(day.toString(), Shift.DAY)
+        val assignment = NonProjectAssignment(UUID.randomUUID().toString(), "Выданная маркировка",
+            workTypeId = UUID(0x2142, 32).toString(), unitId = UUID(0x2142, 40).toString(),
+            canTransfer = true, assignmentProof = "issued")
+        val issuedLine = WorkLine(UUID.randomUUID().toString(), workTypeId = assignment.workTypeId,
+            unitId = assignment.unitId, volume = "12", dailyAssignmentId = assignment.id,
+            assignmentProof = assignment.assignmentProof, assignmentName = assignment.name)
+        runBlocking {
+            withHistoryDatabase(context, owner) { db ->
+                val date = day.toString()
+                NonProjectSync(db).changeDraft(key, NonProjectDraft(date, Shift.DAY, "2", listOf(issuedLine)))
+                db.syncDao().saveReferenceState(ReferenceSyncState("nonproject-assignments", date, true, "device",
+                    fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(date, listOf(assignment)))))
+            }
+        }
+        ActivityScenario.launch(EntryActivity::class.java).use {
+            awaitTag("report-list")
+            compose.onNodeWithText("Внепроектные отчёты").performScrollTo().performClick()
+            val oldVolume = hasText("Объём (необязательно) · м") and hasText("12")
+            compose.onNode(oldVolume).assertExists()
+            compose.onNodeWithText("Справочник").performScrollTo().performClick()
+            // В демонстрационном справочнике этот же вид уже измеряется в штуках.
+            compose.onNode(hasText("Маркировка линий") and hasClickAction()).performScrollTo().performClick()
+            compose.onNode(oldVolume).assertExists()
+            val detached = "После сохранения изменённая работа будет записана без связи с заданием."
+            compose.onNodeWithText(detached).assertDoesNotExist()
+            compose.onNodeWithText("Справочник").performScrollTo().performClick()
+            compose.onNode(hasText("Проверка изоляции") and hasClickAction()).performScrollTo().performClick()
+            compose.onNodeWithText("Объём (необязательно) · линия").assertExists()
+            compose.onNode(hasText("Объём (необязательно) · линия") and hasText("12")).assertDoesNotExist()
+            compose.onNodeWithText(detached).assertExists()
         }
     }
 

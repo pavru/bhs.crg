@@ -117,7 +117,7 @@ export function useNonProjectWorkTypes(q: string, office: boolean, enabled: bool
 const version = (seen: string) => ({ headers: { 'If-Match': seen } });
 
 export const saveNonProjectAssignment = (id: string, assignment: {
-  employeeId: string; date: string; workTypeId?: string; description?: string;
+  employeeId: string; date: string; workTypeId?: string; unitId?: string; description?: string;
 }, replacing?: NonProjectAssignment) => replacing
   ? apiClient.post(root + '/assignments/' + replacing.id + '/replace', { id, assignment }, version(replacing.version))
   : apiClient.put(root + '/assignments/' + id, assignment, version('0'));

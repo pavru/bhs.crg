@@ -34,15 +34,26 @@ it('показывает принимающему единицу объёма и
     if (path === '/work/nonproject/reports/queue') return { data: { items: [report], more: false } };
     expect(path).toBe('/work/nonproject/reports/report/journal');
     return { data: { items: [{
-      seq: 3, kind: 'updated', author: { name: 'Иван' }, afterSubmission: true,
+      seq: 5, kind: 'updated', author: { name: 'Иван' }, afterSubmission: true,
       serverTime: '2026-12-13T10:00:00Z', changes: [
         { line: 'line', lineNumber: 1, lineTitle: 'Монтаж лотка', field: 'volume', before: 10, after: 12 },
         { line: 'line', lineNumber: 1, lineTitle: 'Монтаж лотка', field: 'workTypeId', before: 'cable', after: 'tray',
           beforeLabel: 'Прокладка кабеля', afterLabel: 'Монтаж лотка' },
       ],
     }, {
-      seq: 2, kind: 'updated', author: { name: 'Иван' }, afterSubmission: false,
+      seq: 4, kind: 'updated', author: { name: 'Иван' }, afterSubmission: false,
       serverTime: '2026-12-13T09:00:00Z', changes: [],
+    }, {
+      seq: 3, kind: 'submitted', author: { name: 'Иван' }, afterSubmission: false,
+      serverTime: '2026-12-13T08:30:00Z', changes: [],
+    }, {
+      seq: 2, kind: 'updated', author: { name: 'Иван' }, afterSubmission: false,
+      serverTime: '2026-12-13T08:15:00Z', changes: [
+        { line: 'line', lineNumber: 1, lineTitle: 'Прокладка кабеля', field: 'volume', before: 8, after: 10 },
+      ],
+    }, {
+      seq: 1, kind: 'returned', author: { name: 'Анна' }, afterSubmission: false,
+      serverTime: '2026-12-13T08:00:00Z', comment: 'Уточните объём', changes: [],
     }] } };
   });
   render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
@@ -53,6 +64,8 @@ it('показывает принимающему единицу объёма и
   const journal = screen.getByRole('region', { name: 'Журнал отчёта' });
   expect(await within(journal).findByText(/правка после подачи/)).toBeTruthy();
   expect(within(journal).getByText('Отчёт сохранён без изменений')).toBeTruthy();
+  expect(within(journal).getAllByText(/правка после подачи/)).toHaveLength(1);
+  expect(within(journal).getByText('Строка 1 · Прокладка кабеля · Объём · 8 → 10')).toBeTruthy();
   expect(within(journal).getByText('Строка 1 · Монтаж лотка · Объём · 10 → 12')).toBeTruthy();
   expect(within(journal).getByText('Строка 1 · Монтаж лотка · Вид работы · Прокладка кабеля → Монтаж лотка')).toBeTruthy();
 });
@@ -157,6 +170,37 @@ it('показывает выбранный вид работы при пере�
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
     '/work/nonproject/assignments/assignment/replace',
     expect.objectContaining({ assignment: expect.objectContaining({ workTypeId: 'new-work' }) }),
+    { headers: { 'If-Match': 'v1' } },
+  ));
+});
+
+it('позволяет перевыдать тот же вид работы с новой единицей справочника', async () => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  const date = '2026-12-13';
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path.endsWith('/candidates')) return { data: { items: [] } };
+    if (path.endsWith('/work-types')) return { data: { items: [
+      { id: 'cable', name: 'Прокладка кабеля', unitId: 'pcs', unitName: 'шт' },
+    ] } };
+    return { data: { date, items: [
+      { id: 'assignment', employeeId: 'employee', employeeName: 'Иван', name: 'Прокладка кабеля',
+        workTypeId: 'cable', unitId: 'm', unitName: 'м', date, version: 'v1' },
+    ] } };
+  });
+  vi.mocked(apiClient.post).mockResolvedValue({ data: {} });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectOffice date={date} onDate={vi.fn()} /></QueryClientProvider>);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Перевыдать' }));
+  const work = screen.getByRole('combobox', { name: 'Вид работы' });
+  expect(work.textContent).toContain('Прокладка кабеля · м');
+  fireEvent.keyDown(work, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Прокладка кабеля · шт' }));
+  expect(work.textContent).toContain('Прокладка кабеля · шт');
+  fireEvent.click(screen.getByRole('button', { name: 'Перевыдать задание' }));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+    '/work/nonproject/assignments/assignment/replace',
+    expect.objectContaining({ assignment: expect.objectContaining({ employeeId: 'employee', date, workTypeId: 'cable', unitId: 'pcs' }) }),
     { headers: { 'If-Match': 'v1' } },
   ));
 });

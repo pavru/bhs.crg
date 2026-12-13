@@ -14,7 +14,7 @@ import { SearchInput } from '@/shared/ui/SearchInput';
 import { StatusText } from '@/shared/ui/StatusText';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { newUuid } from '@/shared/utils/localId';
-import { apiError } from '@/shared/utils/apiError';
+import { apiError, isConflict } from '@/shared/utils/apiError';
 import { NonProjectWorkChoice, type WorkInput } from './NonProjectWorkChoice';
 
 export function NonProjectOffice({ date, onDate }: { date: string; onDate: (date: string) => void }) {
@@ -82,10 +82,14 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
   const [problem, setProblem] = useState('');
   const issue = useMutation({
     mutationFn: () => saveNonProjectAssignment(id, {
-      employeeId: person!.employeeId, date: day, workTypeId: work.workTypeId ?? undefined, description: work.description || undefined,
+      employeeId: person!.employeeId, date: day, workTypeId: work.workTypeId ?? undefined,
+      unitId: work.unitId || undefined, description: work.description || undefined,
     }, replacing),
     onSuccess: async () => { onIssued(); await cache.invalidateQueries({ queryKey: NON_PROJECT_KEY }); },
-    onError: e => setProblem(apiError(e, 'Не удалось сохранить задание.')),
+    onError: e => {
+      setProblem(apiError(e, 'Не удалось сохранить задание.'));
+      if (isConflict(e)) void cache.invalidateQueries({ queryKey: [...NON_PROJECT_KEY, 'catalog', true] });
+    },
   });
 
   return <Card title={replacing ? 'Перевыдача задания' : 'Новое внепроектное задание'} actions={<>

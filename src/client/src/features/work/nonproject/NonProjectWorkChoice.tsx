@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNonProjectWorkTypes } from '@/shared/api/nonProjectWork';
+import { useNonProjectWorkTypes, type WorkChoice } from '@/shared/api/nonProjectWork';
 import { useDebouncedValue } from '@/shared/hooks/useDebouncedValue';
 import { Banner } from '@/shared/ui/Banner';
 import { SegmentedButton } from '@/shared/ui/SegmentedButton';
@@ -31,7 +31,10 @@ export function NonProjectWorkChoice({ value, onChange, office = false }: {
   const selected = value.workTypeId ? [{
     id: value.workTypeId, name: current?.name ?? value.workTypeName ?? 'Выбранный вид работы',
     unitId: value.unitId ?? '', unitName: value.unitName ?? (current?.unitId === value.unitId ? current?.unitName : undefined),
-  }, ...options.filter(item => item.id !== value.workTypeId)] : options;
+  }, ...options.filter(item => item.id !== value.workTypeId || office && item.unitId !== value.unitId)] : options;
+  // При перевыдаче старая и текущая единицы одного вида — разные варианты работы.
+  const keyOf = (item: WorkChoice) => office ? `${item.id}/${item.unitId}` : item.id;
+  const chosenKey = value.workTypeId ? keyOf(selected[0]) : undefined;
 
   function switchMode(next: boolean) {
     if (custom === next) return;
@@ -45,12 +48,12 @@ export function NonProjectWorkChoice({ value, onChange, office = false }: {
       onChange={event => onChange({ ...value, description: event.target.value })} /> : <>
       <SearchInput ariaLabel="Поиск вида работы" value={search} onChange={setSearch} />
       {query.isError && <Banner tone="error">Не удалось загрузить виды работ.</Banner>}
-      <Select label="Вид работы" value={value.workTypeId ?? undefined} placeholder="Выберите вид работы"
-        onValueChange={id => {
-          const choice = selected.find(item => item.id === id);
-          if (choice) onChange({ workTypeId: id, unitId: choice.unitId, unitName: choice.unitName, workTypeName: choice.name });
+      <Select label="Вид работы" value={chosenKey} placeholder="Выберите вид работы"
+        onValueChange={key => {
+          const choice = selected.find(item => keyOf(item) === key);
+          if (choice) onChange({ workTypeId: choice.id, unitId: choice.unitId, unitName: choice.unitName, workTypeName: choice.name });
         }}>
-        {selected.map(item => <SelectItem key={item.id} value={item.id}>
+        {selected.map(item => <SelectItem key={keyOf(item)} value={keyOf(item)}>
           {item.name}{item.unitName ? ` · ${item.unitName}` : ''}
         </SelectItem>)}
       </Select>

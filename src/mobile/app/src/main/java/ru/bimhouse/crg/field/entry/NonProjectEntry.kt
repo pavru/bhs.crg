@@ -211,8 +211,9 @@ private fun NonProjectLineEditor(line: WorkLine, profile: FieldSession, onChange
         OutlinedTextField(search, { search = it }, label = { Text("Найти вид работы") }, singleLine = true)
         profile.works.filter { it.name.contains(search.trim(), ignoreCase = true) }.take(12).forEach { work ->
             TextButton(onClick = {
-                onChange(line.copy(workTypeId = work.id, unitId = work.unitId, customName = null,
-                    volume = line.volume.takeIf { work.id == line.workTypeId }))
+                // Повторный выбор сохраняет единицу строки, даже когда справочник уже обновился.
+                if (work.id != line.workTypeId)
+                    onChange(line.copy(workTypeId = work.id, unitId = work.unitId, customName = null, volume = null))
                 choosing = false
             }) { Text(work.name) }
         }

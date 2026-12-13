@@ -15,6 +15,8 @@ const titleByKind: Record<string, string> = {
   'unlisted-bound-hours-conflict': 'Отчёт без стройки привязан. Проверьте часы',
 };
 
+const editKinds = new Set(['updated', 'accepted-changed', 'corrected']);
+
 const fieldTitles: Record<string, string> = {
   hours: 'Часы', note: 'Примечание', volume: 'Объём', workDescription: 'Описание работы', comment: 'Комментарий',
   workTypeId: 'Вид работы', unitId: 'Единица измерения', dailyAssignmentId: 'Связь с заданием', position: 'Номер строки',
@@ -56,7 +58,7 @@ export function ReportJournal({ id, nonProjectVersion }: { id: string; nonProjec
         sequence: entry.seq, title: entry.afterSubmission ? `${title} · правка после подачи` : title,
         author: entry.author.name, executor: entry.enteredFor ? entry.executor.name : undefined,
         serverTime: entry.serverTime, deviceTime: entry.deviceTime,
-        note: nonProjectVersion !== undefined && entry.afterSubmission ? journalDetails(entry) : entry.comment,
+        note: nonProjectVersion !== undefined && editKinds.has(entry.kind) ? journalDetails(entry) : entry.comment,
       };
     })} />}
   </section>;

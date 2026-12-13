@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Objects;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
 using Microsoft.Extensions.DependencyInjection;
@@ -232,6 +235,62 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         var rows = listing.GetProperty("items").EnumerateArray().ToArray();
         Assert.Equal(2, rows.Length);
         Assert.Equal(old, Assert.Single(rows, r => r.GetProperty("cancelled").GetBoolean()).GetProperty("id").GetGuid());
+    }
+
+    [Fact]
+    public async Task Перевыдача_в_новой_единице_сохраняет_исходную_работу_и_повтор_после_смены_справочника()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (_, manager) = await world.ManagerAsync("Менеджер", world.SiteA, WorkModule.NonProjectAssign, CorePermissions.WorkTypesEdit);
+        var (employee, installer) = await world.InstallerAsync("Монтажник");
+        var old = Guid.NewGuid();
+        var path = $"{Root}/assignments/{old}";
+        using var created = await PutAsync(manager, path, "0", new { employeeId = employee, date = Day16, workTypeId = world.WorkType });
+        var original = await ReadAsync(created, HttpStatusCode.OK);
+        var seen = Version(original);
+        var seed = new WorkTypeSeed(host);
+        var previous = (await seed.SendAsync(new GetCommonDataEntryQuery(world.Unit)))!;
+        var next = await seed.RecordAsync(previous.CompositeTypeId, "шт");
+        async Task ChangeUnitAsync(DomainObject unit)
+        {
+            var work = (await seed.SendAsync(new GetCommonDataEntryQuery(world.WorkType)))!;
+            using var changed = await PutAsync(manager, $"/api/work-types/{work.Id}", work.Version, new
+            {
+                displayName = work.DisplayName,
+                data = WorkTypeSeed.WorkTypeData("01.02", work.DisplayName!, unit),
+            });
+            await ReadAsync(changed, HttpStatusCode.OK);
+        }
+
+        await ChangeUnitAsync(next);
+        var id = Guid.NewGuid();
+        object Replace(Guid unit) => new { id, assignment = new { employeeId = employee, date = Day16, workTypeId = world.WorkType, unitId = unit } };
+        using var staleUnit = await PostAsync(manager, path + "/replace", seen, Replace(previous.Id));
+        Assert.Equal(HttpStatusCode.Conflict, staleUnit.StatusCode);
+        var request = Replace(next.Id);
+        using var replaced = await PostAsync(manager, path + "/replace", seen, request);
+        var result = await ReadAsync(replaced, HttpStatusCode.OK);
+        Assert.Equal(id, result.GetProperty("id").GetGuid());
+        Assert.Equal(next.Id, result.GetProperty("unitId").GetGuid());
+
+        using var duplicate = await PostAsync(manager, $"{Root}/assignments/{id}/replace", Version(result),
+            new { id = Guid.NewGuid(), assignment = new { employeeId = employee, date = Day16, workTypeId = world.WorkType, unitId = next.Id } });
+        Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+
+        await ChangeUnitAsync(previous);
+        using var replayed = await PostAsync(manager, path + "/replace", seen, request);
+        var replay = await ReadAsync(replayed, HttpStatusCode.OK);
+        Assert.Equal(id, replay.GetProperty("id").GetGuid());
+        Assert.Equal(next.Id, replay.GetProperty("unitId").GetGuid());
+
+        var listing = await installer.GetFromJsonAsync<JsonElement>($"{Root}/assignments/mine?date={Day16}");
+        var rows = listing.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, rows.Length);
+        var cancelled = Assert.Single(rows, row => row.GetProperty("cancelled").GetBoolean());
+        Assert.Equal(old, cancelled.GetProperty("id").GetGuid());
+        Assert.Equal(previous.Id, cancelled.GetProperty("unitId").GetGuid());
+        Assert.Equal(id, cancelled.GetProperty("replacedById").GetGuid());
     }
 
     [Fact]
