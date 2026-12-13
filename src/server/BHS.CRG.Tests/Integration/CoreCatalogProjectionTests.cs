@@ -1,0 +1,160 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Common;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
+using BHS.CRG.Domain.Schema;
+using BHS.CRG.Modules;
+using Mediator;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+[Collection("Integration")]
+public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) : IAsyncLifetime
+{
+    public Task InitializeAsync() => fixture.ResetDatabaseAsync();
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task RoleUnderAnotherCode_IsProtectedInPlaceWithArchivedChild()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+        var units = await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
+        var root = CreateType("SkladItems", null, """
+            {"tags":["role.nomenclature"],"fields":[
+                {"key":"Подпись","title":"Подпись","type":"string","tags":["identity"]},
+                {"key":"СтарыйАртикул","title":"Артикул поставщика","type":"string","tags":["nomenclature.article"]},
+                {"key":"Примечание","title":"Примечание","type":"text"}]}
+            """);
+        root.SetAbstract(true);
+        var child = CreateType("SkladAnchors", root.Id, """{"fields":[]}""");
+        await types.AddAsync(root);
+        await types.AddAsync(child);
+        await types.SaveChangesAsync();
+        var now = DateTimeOffset.UtcNow;
+        var row = DomainObject.Restore(Guid.NewGuid(), child.Id, "Анкер", JsonDocument.Parse(
+            """{"Подпись":"Анкер","СтарыйАртикул":"A-1","Примечание":"сохранить"}"""),
+            CatalogScope.System, null, now, now, ["Крепёж"], now);
+        await records.AddAsync(row);
+        await records.SaveChangesAsync();
+
+        var projected = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
+        Assert.False(projected.NeedsCreation);
+        Assert.Null(projected.Reason);
+        var all = await types.GetAllAsync();
+        var saved = Assert.IsType<DocumentType>(RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Root);
+        Assert.Equal(root.Id, saved.Id);
+        Assert.Equal("SkladItems", saved.Code);
+        Assert.True(saved.IsAbstract);
+        Assert.DoesNotContain(all, type => type.Code == CoreRecordTypes.NomenclatureCode);
+        Assert.Equal(TypeOwner.Core, saved.Module);
+        Assert.Equal(SchemaEditLevel.Extendable, saved.EditLevel);
+        Assert.Contains(saved.Schema.RootElement.GetProperty("fields").EnumerateArray(), field =>
+            field.GetProperty("key").GetString() == "СтарыйАртикул"
+            && field.GetProperty("origin").GetString() == "module");
+        Assert.Equal(units!.Id, DocumentTypeSchemaReader.EffectiveFields(child.Id, all.ToDictionary(t => t.Id))
+            .Single(field => field.Key == CoreRecordTypes.UnitCode).TypeId);
+        var persisted = Assert.IsType<DomainObject>(await records.GetByIdAsync(row.Id));
+        Assert.True(persisted.IsArchived);
+        Assert.Equal("сохранить", persisted.Data.RootElement.GetProperty("Примечание").GetString());
+        Assert.Contains("Крепёж", persisted.Aliases);
+        var inventory = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()),
+            entry => entry.Catalog == CoreRecordTypes.NomenclatureCode);
+        Assert.Contains(inventory.Types, type => type.Id == root.Id && type.ExtensionFields.Contains("Примечание"));
+        Assert.Contains(inventory.Types, type => type.Id == child.Id && type.Archived == 1);
+        Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature))).Reason);
+
+        var editor = JsonNode.Parse(saved.Schema.RootElement.GetRawText())!.AsObject();
+        editor["tags"] = new JsonArray();
+        var roleRefusal = await Assert.ThrowsAsync<ConflictException>(() => m.Send(
+            new UpdateDocumentTypeSchemaCommand(saved.Id, JsonDocument.Parse(editor.ToJsonString()))).AsTask());
+        Assert.Contains("Роль системного справочника", roleRefusal.Message);
+        editor = JsonNode.Parse(saved.Schema.RootElement.GetRawText())!.AsObject();
+        var fields = editor["fields"]!.AsArray();
+        fields.Remove(fields.Single(node => node!["key"]!.GetValue<string>() == CoreRecordTypes.OnecKey));
+        var fieldRefusal = await Assert.ThrowsAsync<ConflictException>(() => m.Send(
+            new UpdateDocumentTypeSchemaCommand(saved.Id, JsonDocument.Parse(editor.ToJsonString()))).AsTask());
+        Assert.Contains("Ключ в 1С", fieldRefusal.Message);
+    }
+
+    [Fact]
+    public async Task TextUnits_LeaveLegacyDefinitionAvailableAndAppearInInventory()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+        await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
+        var root = CreateType("SkladItems", null, """
+            {"tags":["role.nomenclature"],"fields":[
+                {"key":"ЕдТекст","type":"string","tags":["nomenclature.unit"]}]}
+            """);
+        var before = root.Schema.RootElement.GetRawText();
+        await types.AddAsync(root);
+        await types.SaveChangesAsync();
+        var item = DomainObject.Create(root.Id, "Анкер", JsonDocument.Parse("""{"ЕдТекст":"шт."}"""),
+            CatalogScope.System, null);
+        await records.AddAsync(item);
+        await records.SaveChangesAsync();
+        // Ссылка из другой карточки семейства остаётся по исходному ID.
+        var holder = DomainObject.Create(root.Id, "Ссылка",
+            JsonDocument.Parse($$"""{"Материал":{"$ref":"catalog","entryId":"{{item.Id}}"} }"""),
+            CatalogScope.System, null);
+        await records.AddAsync(holder);
+        await records.SaveChangesAsync();
+
+        var projected = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
+        Assert.Contains("ЕдТекст", projected.Reason);
+        Assert.Equal(before, (await types.GetByIdAsync(root.Id))!.Schema.RootElement.GetRawText());
+        var inventory = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()),
+            entry => entry.Catalog == CoreRecordTypes.NomenclatureCode);
+        Assert.Equal(root.Id, inventory.RootId);
+        Assert.Contains(inventory.Units, group => group.Kind == "text" && group.Active == 1);
+        Assert.Equal(1, inventory.OutgoingReferences);
+    }
+
+    private static DocumentType CreateType(string code, Guid? parent, string schema) =>
+        DocumentType.Create(code, code, DocumentTypeKind.Composite, parent, JsonDocument.Parse(schema),
+            "id", TypeVisibility.Shared);
+}
+
+public sealed class CoreCatalogProjectionStartupTests
+{
+    private sealed class IdOnlyCatalogHost : ModuleOnlyHost
+    {
+        protected override string ModuleCode => "id";
+        protected override string DatabaseSuffix => "unf02";
+        protected override IReadOnlyList<string> SchemasDroppedBeforeStart => ["public"];
+    }
+
+    [Fact]
+    public async Task FreshInstallation_ProjectsCoreCatalogsBeforeDependents()
+    {
+        await using var host = new IdOnlyCatalogHost();
+        using var scope = host.Services.CreateScope();
+        Assert.True(host.SchemaDroppedBeforeStart);
+        Assert.Equal("id", Assert.Single(scope.ServiceProvider.GetRequiredService<ModuleRegistry>().Enabled).Code);
+        var all = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
+        var units = Assert.Single(all, type => type.Code == CoreRecordTypes.UnitCode);
+        var work = Assert.Single(all, type => type.Code == CoreRecordTypes.WorkTypeCode);
+        var variant = Assert.Single(all, type => type.Code == CoreRecordTypes.WorkVariantCode);
+        var nomenclature = Assert.IsType<DocumentType>(RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Root);
+        Assert.All(new[] { units, work, variant, nomenclature }, type => Assert.Equal(TypeOwner.Core, type.Module));
+        var byId = all.ToDictionary(type => type.Id);
+        Assert.All(new[] { work, nomenclature }, type => Assert.Contains(
+            DocumentTypeSchemaReader.EffectiveFields(type.Id, byId),
+            field => field.ReferenceOnly && field.TypeId == units.Id));
+        Assert.Contains(DocumentTypeSchemaReader.EffectiveFields(variant.Id, byId), field => field.TypeId == work.Id);
+        Assert.All(new[] { units, work, nomenclature }, type => Assert.Contains(
+            DocumentTypeSchemaReader.EffectiveFields(type.Id, byId),
+            field => field.Key == CoreRecordTypes.OnecKey && field.Locked));
+    }
+}

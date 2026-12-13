@@ -20,6 +20,15 @@ public partial class ArchiveReadInventoryTests
         reads.Add(
             "BHS.CRG.Infrastructure/Backup/BackupService.OnecNomenclature.cs|var found = await db.DomainObjects.CountAsync(row => batch.Contains(row.Id), ct);",
             Service("для восстановления проверяется существование цели, включая архивные записи"));
+        reads.Add(
+            "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && unitIds.Contains(row.CompositeTypeId)",
+            Service("цели уже стоящих ссылок на единицы проверяются вместе с архивными"));
+        reads.Add(
+            "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|return objects.FindAsync(row => ids.Contains(row.CompositeTypeId) && row.Facet == null, ct);",
+            Service("предварительная инвентаризация охватывает все карточки семейства, включая архив"));
+        reads.Add(
+            "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var rows = await objectRepo.FindAsync(row => row.Facet == null && ids.Contains(row.CompositeTypeId), ct);",
+            Service("влияние на подбор документов качества считают и по архивным материалам"));
         return reads;
     }
 }

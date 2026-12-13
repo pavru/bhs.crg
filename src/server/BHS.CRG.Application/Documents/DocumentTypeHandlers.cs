@@ -455,6 +455,11 @@ public class DocumentTypeHandlers(
     private void EnsureSchemaEdit(DocumentType type, System.Text.Json.JsonDocument before, System.Text.Json.JsonDocument after)
     {
         TypstRenderSchema.EnsureValid(after.RootElement, type.Name);
+        if (capabilities.IsSystemManaged(type)
+            && SchemaTags.SchemaHasTypeTag(before, FunctionalTag.RoleNomenclature)
+            && !SchemaTags.SchemaHasTypeTag(after, FunctionalTag.RoleNomenclature))
+            throw new ConflictException("Роль системного справочника номенклатуры удалить нельзя.");
+
         if (SchemaEditPolicy.Refusals(before, after, type.EditLevel,
                 capabilities.SupportsAcceptance(type)) is { Count: > 0 } refusals)
             throw new ConflictException(

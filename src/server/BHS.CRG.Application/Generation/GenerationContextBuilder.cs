@@ -1,5 +1,6 @@
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -56,7 +57,8 @@ public class GenerationContextBuilder(
         DocumentView view, DataAccess access, SchemaCatalog schemas, CancellationToken ct)
     {
         var resolution = new List<ResolutionDiagnostic>();
-        var context = await entityResolver.ResolveAsync(view, ct: ct);
+        var needsProvenance = MaterialIdentity.NeedsReferenceProvenance(schemas.AllTypes);
+        var context = await entityResolver.ResolveAsync(view, keepRefProvenance: needsProvenance, ct: ct);
         await dataSetResolver.InjectAsync(context, view, access, resolution, ct);
         // Значения по умолчанию из схемы типа (issue #53) — для полей, оставшихся без значения
         // после реквизитов и привязок (самый низкий приоритет).
@@ -66,6 +68,7 @@ public class GenerationContextBuilder(
         // Документы качества по идентичности материала (issue #585): без этого шага проверка не увидела
         // бы ни привязанных сертификатов, ни их отсутствия.
         await qualityLinkResolver.InjectAsync(context, view, ct);
+        if (needsProvenance) RefProvenance.Clear(context);
         // Наборы данных могли добавить ссылки на каталог ($ref) — второй проход (идемпотентно).
         await entityResolver.ResolveContextRefsAsync(context, view.DocumentSetId, ct);
         // Расчётные поля (issue #368): ПОСЛЕ финализации входов, ДО проверок полноты. Цикл — ошибка,

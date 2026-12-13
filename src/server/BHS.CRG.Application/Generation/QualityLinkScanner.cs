@@ -145,7 +145,7 @@ public static class QualityLinkScanner
         // Материал ли это: у элемента есть хоть одно непустое поле идентичности. Тот же признак, по
         // которому строка получает ключ, — иначе предупреждение доставалось бы строкам, которые
         // сопоставлять и не собирались.
-        var identity = IdentityKey.From(identityFields, f => Text(item, f));
+        var identity = MaterialIdentity.KeyOf(item, identityFields);
         if (IdentityKey.IsEmpty(identity)) return;
 
         if (!MaterialIdentity.HasQualityDoc(item, targetField))

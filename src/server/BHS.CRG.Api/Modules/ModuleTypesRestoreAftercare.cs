@@ -21,7 +21,7 @@ public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ILo
         await using var scope = scopes.CreateAsyncScope();
         try
         {
-            await scope.ServiceProvider.ProjectModuleTypesAsync(ct);
+            await scope.ServiceProvider.ProjectModuleTypesAsync(ct, warnings);
             await scope.ServiceProvider.SeedModulePrintTemplatesAsync(ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

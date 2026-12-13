@@ -6,7 +6,10 @@ using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Costs;
@@ -43,11 +46,13 @@ public class RestoreModuleTypesTests(RestoreModuleTypesHost host) : IClassFixtur
     {
         // Исходная система — без модуля, со справочниками ядра по прежним именам (как 1.0.0).
         await TypeAsync(TestDirectories.OrganizationCode, "Организация");
-        await TypeAsync(TestDirectories.NomenclatureCode, "Номенклатура");
         var source = await ExportAsync();
         var copy = source with
         {
-            DocumentTypes = source.DocumentTypes.Where(t => t.Module != CostsModule.ModuleCode).ToArray(),
+            DocumentTypes = source.DocumentTypes.Where(t => t.Module != CostsModule.ModuleCode)
+                .Select(t => t.Code == TestDirectories.NomenclatureCode
+                    ? t with { Schema = JsonSerializer.SerializeToElement(new { fields = Array.Empty<object>() }), EditLevel = "Open" }
+                    : t).ToArray(),
             KnowsDirectoryRoles = null,
         };
         Assert.DoesNotContain(copy.DocumentTypes, t => t.Code == CostsRecordTypes.InvoiceCode);
@@ -76,6 +81,36 @@ public class RestoreModuleTypesTests(RestoreModuleTypesHost host) : IClassFixtur
         // Один тип с кодом — и под идентификатором КОПИИ: на него ссылаются её данные.
         Assert.Equal(copiedId, await TypeIdAsync(CostsRecordTypes.ArticleCode));
         Assert.Contains(report.Warnings, w => w.Contains("заменён одноимённым из копии"));
+    }
+
+    [Fact]
+    public async Task Backup_CoreCatalogsReplaceOnlyFactoryDefinitionsOnFreshInstance()
+    {
+        var source = await ExportAsync();
+        var units = Assert.Single(source.DocumentTypes, type => type.Code == CoreRecordTypes.UnitCode);
+        var nomenclature = Assert.Single(source.DocumentTypes, type => type.Code == CoreRecordTypes.NomenclatureCode);
+        var copy = source with
+        {
+            DocumentTypes = source.DocumentTypes
+                .Where(type => type.Code != CoreRecordTypes.WorkTypeCode && type.Code != CoreRecordTypes.WorkVariantCode)
+                .Select(type => type.Id == nomenclature.Id
+                    ? type with { Code = "LegacyMaterials", Name = "Номенклатура заказчика" } : type).ToArray(),
+        };
+        await FreshSystemAsync();
+        Assert.NotEqual(units.Id, await TypeIdAsync(CoreRecordTypes.UnitCode));
+        var report = await ImportAsync(copy);
+        Assert.True(report.Success, string.Join("; ", report.Warnings));
+
+        using var scope = host.Services.CreateScope();
+        var all = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
+        var byId = all.ToDictionary(type => type.Id);
+        var role = RoleResolution.Role(FunctionalTag.RoleNomenclature, all);
+        Assert.Equal(nomenclature.Id, role.Root!.Id);
+        Assert.Equal("LegacyMaterials", role.Root.Code);
+        Assert.DoesNotContain(all, type => type.Code == CoreRecordTypes.NomenclatureCode);
+        var work = Assert.Single(all, type => type.Code == CoreRecordTypes.WorkTypeCode);
+        Assert.Contains(DocumentTypeSchemaReader.EffectiveFields(work.Id, byId),
+            field => field.ReferenceOnly && field.TypeId == units.Id);
     }
 
     [Fact]

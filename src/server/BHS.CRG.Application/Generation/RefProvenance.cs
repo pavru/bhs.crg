@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace BHS.CRG.Application.Generation;
 
 /// <summary>
@@ -18,6 +20,35 @@ public static class RefProvenance
 
     /// <summary>Идентификатор документа, развёрнутого на этом месте.</summary>
     public const string InstanceIdKey = "_instanceId";
+
+    /// <summary>Убирает служебные адреса перед передачей контекста шаблону и расчётным полям.</summary>
+    internal static void Clear(GenerationContext context)
+    {
+        foreach (var (key, value) in context.Data.ToArray())
+            if (value is JsonElement element && WithoutProvenance(element) is { } cleaned)
+                context.Set(key, cleaned);
+    }
+
+    private static JsonElement? WithoutProvenance(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            var changed = false;
+            var properties = new Dictionary<string, JsonElement>();
+            foreach (var property in element.EnumerateObject())
+            {
+                if (property.Name is EntryIdKey or InstanceIdKey) { changed = true; continue; }
+                var nested = WithoutProvenance(property.Value);
+                changed |= nested.HasValue;
+                properties[property.Name] = nested ?? property.Value;
+            }
+            return changed ? JsonSerializer.SerializeToElement(properties) : null;
+        }
+        if (element.ValueKind != JsonValueKind.Array) return null;
+        var items = element.EnumerateArray().Select(value => (Value: value, Cleaned: WithoutProvenance(value))).ToArray();
+        return items.Any(item => item.Cleaned.HasValue)
+            ? JsonSerializer.SerializeToElement(items.Select(item => item.Cleaned ?? item.Value)) : null;
+    }
 }
 
 /// <summary>

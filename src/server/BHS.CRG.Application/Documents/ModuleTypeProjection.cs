@@ -316,6 +316,10 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         return root;
     }
 
+    internal static bool MatchesInitialSchema(DocumentType type, ModuleTypeSpec spec,
+        IReadOnlyDictionary<string, Guid> targets) =>
+        JsonNode.DeepEquals(JsonNode.Parse(type.Schema.RootElement.GetRawText()), Schema(spec, null, targets));
+
     public static JsonDocument ClassificationSchema() => JsonDocument.Parse(Schema(
         CoreRecordTypes.ClassificationGroup, null, new Dictionary<string, Guid>
         {
@@ -334,7 +338,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// класс ошибки стоил дефекта в #1004 и ещё одного в #1008; лечится он не памятью, а тем, что
     /// умолчание здесь — «сохранить», а не «забыть».</para>
     /// </summary>
-    private static JsonObject Field(
+    internal static JsonObject Field(
         ModuleFieldSpec f, JsonObject? existing, IReadOnlyDictionary<string, Guid> targets)
     {
         var node = existing ?? [];

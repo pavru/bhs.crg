@@ -1,4 +1,6 @@
 using System.Text.Json;
+using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
@@ -21,6 +23,27 @@ namespace BHS.CRG.Application.QualityDocs;
 /// </summary>
 public static class MaterialIdentity
 {
+    /// <summary>Один ключ для сырой карточки и для ссылки, уже развёрнутой при генерации.</summary>
+    public static string KeyOf(JsonElement row, IReadOnlyList<string> fields) => IdentityKey.From(fields, field =>
+    {
+        if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty(field, out var value)) return null;
+        if (value.ValueKind == JsonValueKind.String) return value.GetString();
+        if (CatalogRefs.EntryId(value) is { } id) return id.ToString();
+        return value.ValueKind == JsonValueKind.Object && value.TryGetProperty(RefProvenance.EntryIdKey, out var entry)
+            && entry.ValueKind == JsonValueKind.String && entry.TryGetGuid(out var resolved) ? resolved.ToString() : null;
+    });
+
+    public static bool NeedsReferenceProvenance(IReadOnlyList<DocumentType> types)
+    {
+        var byId = types.ToDictionary(type => type.Id);
+        return types.Where(type => IsMaterial(type, types)).Any(type =>
+        {
+            var keys = SchemaTags.OrderedKeysWithTag(type, types, FunctionalTag.Identity).ToHashSet();
+            return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
+                .Any(field => keys.Contains(field.Key) && DocumentTypeSchemaReader.IsSingleComposite(field.Type));
+        });
+    }
+
     /// <summary>
     /// Тип-материал: несёт поле документа качества сам или унаследовал его.
     ///

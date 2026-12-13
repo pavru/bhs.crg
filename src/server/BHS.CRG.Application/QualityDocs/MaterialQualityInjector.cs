@@ -104,10 +104,7 @@ public static class MaterialQualityInjector
     private static bool TryMatch(JsonElement elem, string[] identityFields,
         IReadOnlyDictionary<string, Guid> byKey, out Guid docId)
     {
-        var key = IdentityKey.From(identityFields, field =>
-            elem.TryGetProperty(field, out var v) && v.ValueKind == JsonValueKind.String
-                ? v.GetString()
-                : null);
+        var key = MaterialIdentity.KeyOf(elem, identityFields);
 
         if (!IdentityKey.IsEmpty(key) && byKey.TryGetValue(key, out docId)) return true;
 

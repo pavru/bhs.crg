@@ -24,7 +24,7 @@ public static class CoreDirectories
     /// </summary>
     public static IReadOnlyDictionary<Guid, DocumentType>? Family(IReadOnlyList<DocumentType> all, string code)
     {
-        var root = all.FirstOrDefault(t => t.Code == code);
+        var root = all.FirstOrDefault(t => string.Equals(t.Code, code, StringComparison.OrdinalIgnoreCase));
         if (root is null) return null;
         var byId = all.ToDictionary(t => t.Id);
         return all.Where(t => DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, root.Id, byId))

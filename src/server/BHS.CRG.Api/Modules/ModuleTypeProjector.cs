@@ -27,7 +27,8 @@ namespace BHS.CRG.Api.Modules;
 /// </summary>
 public static class ModuleTypeProjector
 {
-    public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default)
+    public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default,
+        ICollection<string>? catalogWarnings = null)
     {
         var registry = services.GetRequiredService<ModuleRegistry>();
         var mediator = services.GetRequiredService<IMediator>();
@@ -41,11 +42,27 @@ public static class ModuleTypeProjector
         // зависимости не бывает — ядро о модулях не знает (CORE-2), — поэтому порядок здесь
         // односторонний и спорить с ним нечему.
         foreach (var core in CoreRecordTypes.All)
+        {
+            if (CoreCatalogProjectionHandler.Handles(core))
+            {
+                var preparation = await mediator.Send(new ProjectCoreCatalogCommand(core), ct);
+                if (!preparation.NeedsCreation)
+                {
+                    if (preparation.Reason is { } reason)
+                    {
+                        services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector))
+                            .LogWarning("Справочник «{Code}» ожидает предварительной сверки: {Reason}", core.Code, reason);
+                        catalogWarnings?.Add($"Справочник «{core.Code}» ожидает предварительной сверки: {reason}");
+                    }
+                    continue;
+                }
+            }
             if (await mediator.Send(new ProjectModuleTypeCommand(core), ct) is null)
                 // Не завели — и об этом надо сказать вслух, назвав ПРИЧИНУ. Молчание означало бы,
                 // что типа в системе нет, а почему — не знает никто: администратор ищет его
                 // в списке типов и не находит, а в журнале запуска ровно ничего.
                 await LogSkipAsync(services, core, ct);
+        }
 
         foreach (var module in registry.Enabled)
             foreach (var declared in module.RecordTypes)

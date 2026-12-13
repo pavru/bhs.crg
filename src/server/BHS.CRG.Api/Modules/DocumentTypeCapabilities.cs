@@ -1,5 +1,7 @@
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 using BHS.CRG.Modules;
 
 namespace BHS.CRG.Api.Modules;
@@ -8,6 +10,10 @@ public sealed class DocumentTypeCapabilities(ModuleRegistry modules) : IDocument
 {
     public bool IsSystemManaged(DocumentType type)
     {
+        if (TypeOwner.IsCore(type.Module) && type.EditLevel == SchemaEditLevel.Extendable
+            && RoleResolution.IsDirectory(type) && SchemaTags.SchemaHasTypeTag(type.Schema, FunctionalTag.RoleNomenclature))
+            return true;
+
         if (CoreRecordTypes.All.Any(spec => (spec.CanonicalId is null || spec.CanonicalId == type.Id)
             && Matches(type, spec.Module, spec.Code, spec.Kind, spec.Storage, spec.Level)))
             return true;

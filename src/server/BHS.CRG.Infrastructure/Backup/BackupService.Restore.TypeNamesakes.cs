@@ -1,7 +1,12 @@
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Objects;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Common;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 
 namespace BHS.CRG.Infrastructure.Backup;
 
@@ -25,6 +30,7 @@ public partial class BackupService
         BackupDocumentType[] items, List<string> warnings, CancellationToken ct)
     {
         var copyIds = items.Select(i => i.Id).ToHashSet();
+        await RemoveUnoccupiedCatalogShellsAsync(items, copyIds, warnings, ct);
         var here = await db.DocumentTypes.AsNoTracking()
             .Select(t => new { t.Id, t.Code, t.Name })
             .ToListAsync(ct);
@@ -44,6 +50,54 @@ public partial class BackupService
             await db.DocumentTypes.Where(t => t.Id == namesake.Id).ExecuteDeleteAsync(ct);
             warnings.Add($"Тип «{namesake.Name}» этой системы заменён одноимённым из копии (код {item.Code}): " +
                          "данных у здешнего не было.");
+        }
+    }
+
+    /// <summary>
+    /// Свежее ядро уже ставит ссылки между системными справочниками. Перед заменой целей из копии
+    /// разбираем эту цепь с листьев, но только для неизменённых заводских определений без держателей.
+    /// </summary>
+    private async Task RemoveUnoccupiedCatalogShellsAsync(
+        BackupDocumentType[] items, HashSet<Guid> copyIds, List<string> warnings, CancellationToken ct)
+    {
+        var all = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+        var catalogSpecs = CoreRecordTypes.All.Where(spec => CoreCatalogProjectionHandler.Handles(spec)
+            || spec == CoreRecordTypes.WorkVariant).ToArray();
+        var importedCodes = items.Select(item => item.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var replaced = all.Where(type => importedCodes.Contains(type.Code) && !copyIds.Contains(type.Id))
+            .Select(type => type.Id).ToHashSet();
+        var role = items.Where(item => item.Schema.ValueKind == JsonValueKind.Object
+            && item.Schema.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
+            && tags.EnumerateArray().Any(tag => tag.ValueKind == JsonValueKind.String
+                && TagCode.CodeOf(tag.GetString()) == FunctionalTag.RoleNomenclature)).Take(2).ToArray();
+
+        var removed = new List<DocumentType>();
+        foreach (var spec in catalogSpecs)
+        {
+            var factory = all.FirstOrDefault(type => type.Code == spec.Code && !copyIds.Contains(type.Id));
+            if (factory is null || !CoreRecordTypes.IsInitialCatalog(factory, spec, all)) continue;
+            var replacesRole = spec == CoreRecordTypes.Nomenclature && role.Length == 1;
+            if (!replacesRole && !replaced.Contains(factory.Id)
+                && !TypeOwnershipRules.SupportsOf(factory).Any(support => replaced.Contains(support.TypeId)))
+                continue;
+            replaced.Add(factory.Id);
+            removed.Add(factory);
+        }
+
+        if (role.Length == 1 && all.FirstOrDefault(type => !copyIds.Contains(type.Id)
+            && !importedCodes.Contains(type.Code) && !removed.Contains(type)
+            && SchemaTags.SchemaHasTypeTag(type.Schema, FunctionalTag.RoleNomenclature)) is { } existing)
+            throw new ConflictException(
+                $"В копии и на этой системе разные справочники номенклатуры. " +
+                $"Существующий тип «{existing.Code}» уже несёт эту роль.");
+
+        foreach (var factory in removed.AsEnumerable().Reverse())
+        {
+            if (await HolderOfAsync(holders, factory.Id, ct) is { } holder)
+                throw new ConflictException(
+                    $"Системный справочник «{factory.Name}» нельзя заменить определением из копии: его держит {holder}.");
+            await db.DocumentTypes.Where(type => type.Id == factory.Id).ExecuteDeleteAsync(ct);
+            warnings.Add($"Пустое системное определение «{factory.Name}» уступило место справочникам из копии.");
         }
     }
 
