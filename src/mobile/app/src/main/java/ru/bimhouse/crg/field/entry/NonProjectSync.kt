@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.math.BigDecimal
 
 internal const val FIELD_NON_PROJECT_REPORTS = "/api/field/v1/nonproject/reports"
 private const val FIELD_NON_PROJECT_ASSIGNMENTS = "/api/field/v1/nonproject/assignments"
@@ -50,11 +51,14 @@ internal data class NonProjectDraft(
         copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id)
 }
 
+// Верхняя граница ReportRules.MaxVolume на сервере Work.
+private val maxNonProjectVolume = BigDecimal("99999999999999")
+
 internal fun List<WorkLine>.nonProjectLineError(): String? {
     val invalid = any { line ->
         if (line.workTypeId == null) line.customName.isNullOrBlank() || line.unitId != null || line.volume != null
         else line.unitId.isNullOrBlank() || (line.volume != null && line.volume.decimalOrNull()?.let { volume ->
-            volume.signum() > 0 && volume.stripTrailingZeros().scale() <= 4
+            volume.signum() > 0 && volume <= maxNonProjectVolume && volume.stripTrailingZeros().scale() <= 4
         } != true)
     }
     return "Проверьте вид работы, описание и необязательный объём.".takeIf { invalid }

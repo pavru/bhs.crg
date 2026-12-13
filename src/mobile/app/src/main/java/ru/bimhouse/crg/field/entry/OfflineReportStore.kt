@@ -386,14 +386,18 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             check((current.status == ReportStatus.ACCEPTED) == acceptedRepair) { "Откройте исправление принятого отчёта." }
             val delivery = db.deliveryDao().state(key)
             check(delivery?.refusal != "period-closed" && remoteReport(delivery?.remoteId ?: key)?.fieldText("periodClosed") != "true") { "Период закрыт." }
+            // Для отвергнутой правки основанием остаётся последняя принятая версия, включая её часы.
+            val pending = if (acceptedRepair) dao.pendingAfter(key, 0) else emptyList()
+            val rejected = if (current.isNonProject && delivery?.canCorrectRejection == true &&
+                pending.all { it.action == ReportAction.EDIT }) pending.firstOrNull()?.snapshot() else null
             val repairBase = if (acceptedRepair) {
                 check(input.placement.constructionId == null || input.lines.none(WorkLine::needsCatalogMapping)) {
                     "Перед сохранением выберите вид работы и материалы из справочников."
                 }
-                check(dao.pendingAfter(key, 0).isEmpty() && delivery?.version != null) {
+                check((pending.isEmpty() || rejected != null) && delivery?.version != null) {
                     "Проверьте очередь или синхронизируйте отчёт."
                 }
-                load(current).lines
+                if (rejected != null) rejected.repairBase else load(current).lines
             } else if ((current.constructionId != null || current.isNonProject) && delivery?.bindingJson == null &&
                 (current.status == ReportStatus.SUBMITTED || delivery?.version != null)) {
                 load(current).lines
@@ -435,7 +439,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             replaceLines(key, lines)
             if (added != null) db.photoDao().add(added)
             if (removed != null) db.photoDao().remove(removed)
-            LocalReport(report, lines, repairBase = repairBase, repairBaseHeader = repairBase?.let { ReportEditBaseHeader(current.hours) })
+            val baseHeader = if (rejected != null) rejected.repairBaseHeader else repairBase?.let { ReportEditBaseHeader(current.hours) }
+            LocalReport(report, lines, repairBase = repairBase, repairBaseHeader = baseHeader)
         }
 
     suspend fun submit(id: UUID, revision: Long, action: LocalAction): LocalReport =

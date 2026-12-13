@@ -29,6 +29,7 @@ interface Draft {
   problem?: string;
   message?: string;
   conflictId?: string;
+  replayConflict?: boolean;
   operation?: { content: string; id: string };
 }
 
@@ -144,11 +145,20 @@ function Editor({ day, shift, draft, assignment, assignments, onShift, update }:
       const operation = draft.operation?.content === content ? draft.operation : { content, id: newUuid() };
       update({ operation, busy: true });
       const result = await saveNonProjectReport(id, saved?.version ?? '0', { ...body, changeId: operation.id });
+      // При повторе сервер возвращает текущий отчёт, который мог измениться после записи.
+      if (result.replayed && result.appliedVersion !== result.version) {
+        update({
+          busy: false, conflictId: result.id, replayConflict: true, operation: undefined,
+          problem: 'Запись подтверждена. Перед продолжением сверьте отчёт с актуальной версией.',
+        });
+        return null;
+      }
       update({ saved: result, lines: result.lines, operation: undefined });
       if (!submit) return result;
       return actOnNonProjectReport(id, result.version, 'submit', newUuid());
     },
     onSuccess: async result => {
+      if (!result) return;
       update({ ...draftOf(result), busy: false, message: result.status === 'submitted' ? 'Отчёт подан на приёмку.' : 'Отчёт сохранён.' });
       await cache.invalidateQueries({ queryKey: NON_PROJECT_KEY });
       await cache.invalidateQueries({ queryKey: ['work', 'summary'] });
@@ -228,11 +238,11 @@ function Editor({ day, shift, draft, assignment, assignments, onShift, update }:
       onClick={() => compare.mutate(conflictId)}>Перечитать и сравнить</Button>}
     {compare.isError && <Banner tone="error">{apiError(compare.error, 'Не удалось перечитать отчёт.')}</Banner>}
     {conflictId && compare.data && <ReportComparison key={compare.data.version} remote={compare.data} base={saved} day={day} shift={shift}
-      lines={lines} hours={hours} onApply={(merged, nextHours) => {
+      compareAll={draft.replayConflict} lines={lines} hours={hours} onApply={(merged, nextHours) => {
         const fresh = compare.data;
         if (!fresh) return;
         update({ ...draftOf(fresh), lines: merged, hours: nextHours, repair: fresh.status === 'accepted',
-          problem: undefined, conflictId: undefined, operation: undefined });
+          problem: undefined, conflictId: undefined, replayConflict: undefined, operation: undefined });
         compare.reset();
       }} />}
     {message && <Banner tone="info">{message}</Banner>}

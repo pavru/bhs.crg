@@ -44,7 +44,7 @@ internal class FieldOutbox(
                         prepare(current, outstanding)?.takeIf { it.assignmentLineIds.isNotEmpty() } else null
                     if (repairManagerLink && repaired == null && current.refusal == "report-conflict") break
 
-                    val rejected = prepared?.takeIf { current.refusal in editableRefusals }
+                    val rejected = prepared?.takeIf { current.canCorrectRejection }
                     val request = repaired ?: if (rejected != null) {
                         if (snapshot.report.isNonProject && outstanding.last().action == ReportAction.EDIT &&
                             outstanding.last().sequence > rejected.sequence) {
@@ -237,7 +237,6 @@ internal class FieldOutbox(
 
     private companion object {
         val explicitChoices = setOf("manager-report-conflict", "version-conflict", "report-key-taken")
-        val editableRefusals = setOf("invalid-request", "assignment-link-invalid")
         val recoverableManagerLinks = setOf("report-conflict", "assignment-entry-unavailable")
     }
 }

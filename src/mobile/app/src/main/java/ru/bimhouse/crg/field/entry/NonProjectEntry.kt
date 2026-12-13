@@ -51,12 +51,14 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
     val reportId = local?.report?.id
     val pending = reportId in model.pendingIds
     val closed = reportId in model.acceptedRepair.closedIds
-    val reason = reportId?.let { model.deliveries[it]?.refusal }
+    val delivery = reportId?.let { model.deliveries[it] }
+    val reason = delivery?.refusal
+    val canRepair = status == ReportStatus.ACCEPTED && !closed && (!pending || delivery?.canCorrectRejection == true)
     val conflict = reason == "version-conflict" || reason == "report-key-taken"
     var createOpen by remember(key) { mutableStateOf(false) }
     var repairOpen by remember(key) { mutableStateOf(false) }
     var confirmDiscard by remember(key) { mutableStateOf(false) }
-    val repair = status == ReportStatus.ACCEPTED && !pending && (repairOpen || stored?.repair == true)
+    val repair = canRepair && (repairOpen || stored?.repair == true)
     val canEdit = !closed && !conflict && (status != ReportStatus.ACCEPTED || repair)
     val draft = if (canEdit) (stored ?: saved).copy(repair = repair) else saved
     val lines = draft.lines
@@ -117,7 +119,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
             EntryHeading("Внепроектный отчёт")
             LifeStatus(status)
             local?.report?.returnNote?.let { Text(it) }
-            if (status == ReportStatus.ACCEPTED && !repair && !pending && !closed) {
+            if (canRepair && !repair) {
                 OutlinedButton(onClick = { repairOpen = true }) { Text("Исправить отчёт") }
             }
             if (closed) EntryError("Период закрыт. Обычная правка недоступна.")

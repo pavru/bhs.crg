@@ -21,8 +21,8 @@ function describe(line?: NonProjectLine) {
     line.dailyAssignmentId && 'По заданию'].filter(Boolean).join(' · ');
 }
 
-export function ReportComparison({ remote, base, day, shift, lines, hours, onApply }: {
-  remote: NonProjectReport; base?: NonProjectReport; day: string; shift: ReportShift;
+export function ReportComparison({ remote, base, day, shift, lines, hours, compareAll, onApply }: {
+  remote: NonProjectReport; base?: NonProjectReport; compareAll?: boolean; day: string; shift: ReportShift;
   lines: NonProjectLine[]; hours: string; onApply: (lines: NonProjectLine[], hours: string) => void;
 }) {
   const [choices, choose] = useState<Record<string, boolean>>({});
@@ -43,17 +43,18 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, onApp
     const local = mine.get(id);
     const server = office.get(id);
     const initial = original.get(id);
-    const changed = !same(local, initial);
+    const changed = compareAll || !same(local, initial);
     const takeLocal = changed && (choices[id] ?? same(server, initial));
     return { id, local, server, takeLocal, choice: changed && !same(local, server) };
   });
   const result = rows.flatMap(row => (row.takeLocal ? row.local : row.server) ?? []);
   const remoteHours = remote.hours == null ? '' : String(remote.hours);
   const oldHours = base?.hours == null ? '' : String(base.hours);
-  const localHours = hours !== oldHours && (choices.hours ?? oldHours === remoteHours);
+  const compareHours = (compareAll || hours !== oldHours) && hours !== remoteHours;
+  const localHours = compareHours && (choices.hours ?? oldHours === remoteHours);
   return <Card title="Сверка отчёта">
     <StatusText>На сервере · {reportStatuses[remote.status]}</StatusText>
-    {hours !== oldHours && hours !== remoteHours && <Checkbox checked={localHours}
+    {compareHours && <Checkbox checked={localHours}
       label={'Взять введённые часы · ' + (hours || 'не указаны')}
       description={'На сервере · ' + (remoteHours || 'не указаны')}
       onChange={value => choose({ ...choices, hours: value })} />}

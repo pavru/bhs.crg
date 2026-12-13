@@ -22,6 +22,9 @@ internal data class FieldDeliveryState(
 ) {
     fun request(): FieldOutboxRequest? = inFlightJson?.let { fieldSyncJson.decodeFromString(it) }
 
+    val canCorrectRejection: Boolean
+        get() = refusal == "invalid-request" || refusal == "assignment-link-invalid"
+
     fun reviewTarget(): String? = when (refusal) {
         "version-conflict" -> remoteId
         "report-key-taken" -> refusalJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it).fieldText("existingId") }

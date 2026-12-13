@@ -11,6 +11,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -162,6 +165,77 @@ class NonProjectConflictTest {
             report(3, listOf(a, b, c), "returned")
         }
         assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun canCorrectRejectedAcceptedRepairAndRetainTheAcceptedBase() = runBlocking {
+        delivery.refreshRepairSource(report(1, listOf(a), "accepted"))
+        store.reconcileReports(profile)
+        val accepted = requireNotNull(store.report(id))
+        val added = WorkLine(UUID.randomUUID().toString(), workTypeId = UUID.randomUUID().toString(),
+            unitId = UUID.randomUUID().toString(), volume = "1")
+        val first = store.repairAccepted(accepted.copy(report = accepted.report.copy(hours = "3"),
+            lines = listOf(a, added)), action())
+        assertTrue(runCatching { store.repairAccepted(first, action()) }.isFailure)
+        assertTrue(runCatching { send { throw IOException("Связь потеряна") } }.exceptionOrNull() is IOException)
+        assertFalse(delivery.state(id.toString()).canCorrectRejection)
+        assertTrue(runCatching { store.repairAccepted(first, action()) }.isFailure)
+
+        send { throw FieldHttpFailure(400, "invalid-request") }
+        val refusal = delivery.state(id.toString())
+        assertTrue(refusal.canCorrectRejection)
+        assertEquals(ReportStatus.ACCEPTED, requireNotNull(store.report(id)).report.status)
+        val second = store.repairAccepted(first.copy(lines = listOf(a, b)), action())
+        assertEquals(accepted.lines, second.repairBase)
+        assertEquals("2", second.repairBaseHeader?.hours)
+        send { throw FieldHttpFailure(400, "assignment-link-invalid") }
+        assertTrue(delivery.state(id.toString()).canCorrectRejection)
+
+        val correction = action()
+        store.repairAccepted(second.copy(lines = listOf(a, c)), correction)
+        val sent = mutableListOf<FieldOutboxRequest>()
+        send { request ->
+            sent += request
+            report(2, listOf(a, c), "submitted")
+        }
+        val request = sent.single()
+        assertEquals(path, request.path)
+        assertEquals("1", request.version)
+        assertEquals(correction.id.toString(), request.body.fieldText("changeId"))
+        assertEquals(setOf(a.customName, c.customName), request.names())
+        assertEquals("3", request.body.fieldText("hours"))
+        assertTrue(store.pendingActions().isEmpty())
+        assertNull(delivery.state(id.toString()).refusal)
+        store.reconcileReports(profile)
+        assertEquals(ReportStatus.SUBMITTED, requireNotNull(store.report(id)).report.status)
+    }
+
+    @Test
+    fun rejectedAcceptedRepairStillComparesConcurrentChanges() = runBlocking {
+        delivery.refreshRepairSource(report(1, listOf(a), "accepted"))
+        store.reconcileReports(profile)
+        val original = requireNotNull(store.report(id))
+        val refused = store.repairAccepted(original.copy(lines = listOf(a, work("Ошибка"))), action())
+        send { throw FieldHttpFailure(400, "invalid-request") }
+        store.repairAccepted(refused.copy(lines = listOf(a, b)), action())
+        send(report(2, listOf(a, c), "submitted")) { throw FieldHttpFailure(409, "version-conflict") }
+        assertFalse(delivery.state(id.toString()).canCorrectRejection)
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertEquals(setOf(a, b, c), review.merged.toSet())
+        store.confirmRepairReview(review, profile, action())
+        send { request ->
+            assertEquals("2", request.version)
+            assertEquals(setOf(a.customName, b.customName, c.customName), request.names())
+            report(3, listOf(a, b, c), "submitted")
+        }
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun validatesCatalogVolumeAgainstWorkLimit() {
+        val line = WorkLine(UUID.randomUUID().toString(), workTypeId = "work", unitId = "pcs")
+        assertNull(listOf(line.copy(volume = "99999999999999")).nonProjectLineError())
+        assertNotNull(listOf(line.copy(volume = "100000000000000")).nonProjectLineError())
     }
 
     @Test

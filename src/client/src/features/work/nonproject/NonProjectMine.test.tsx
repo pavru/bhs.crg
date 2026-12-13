@@ -130,3 +130,61 @@ it('после 409 сохраняет правку и серверную стр�
     expect.objectContaining({ hours: 4, lines: [{ id: 'existing', description: 'Моя правка' }, remote.lines[1]] }),
     { headers: { 'If-Match': 'v2' } }));
 });
+
+it('после потери ответа сверяет новую редакцию до подачи, сохраняя исходные часы и строки', async () => {
+  const date = '2026-12-13';
+  const base = {
+    id: 'report', employeeId: 'employee', date, shift: 'day', status: 'draft', hours: 2, version: 'v1',
+    lines: [{ id: 'existing', description: 'Склад' }],
+  } satisfies NonProjectReport;
+  const remote = { ...base, hours: 4, version: 'v3', lines: [{ id: 'existing', description: 'Из Field' }] };
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path.endsWith('/mine')) return { data: { date, items: [] } };
+    if (path.endsWith('/report')) return { data: remote };
+    return { data: { items: [base], cursor: 1, more: false } };
+  });
+  vi.mocked(apiClient.put).mockRejectedValueOnce(new Error('Связь потеряна'))
+    .mockResolvedValueOnce({ data: { ...remote, replayed: true, appliedVersion: 'v2' } })
+    .mockResolvedValueOnce({ data: { ...remote, hours: 2, version: 'v4' } });
+  vi.mocked(apiClient.post).mockResolvedValue({ data: { ...remote, hours: 2, status: 'submitted', version: 'v5' } });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectMine date={date} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть внепроектный отчёт' }));
+  const submit = screen.getByRole('button', { name: 'Подать на приёмку' });
+  fireEvent.click(submit);
+  await screen.findByText('Связь потеряна');
+  fireEvent.click(submit);
+  const compare = await screen.findByRole('button', { name: 'Перечитать и сравнить' });
+  expect(vi.mocked(apiClient.put).mock.calls[1][1]).toEqual(vi.mocked(apiClient.put).mock.calls[0][1]);
+  expect(apiClient.post).not.toHaveBeenCalled();
+  expect(screen.getByDisplayValue('2')).toBeTruthy();
+  expect(screen.getByDisplayValue('Склад')).toBeTruthy();
+  fireEvent.click(compare);
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Взять введённые часы/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Применить к форме' }));
+  expect(screen.getByDisplayValue('Из Field')).toBeTruthy();
+  expect(apiClient.post).not.toHaveBeenCalled();
+  fireEvent.click(submit);
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+    '/work/nonproject/reports/report/submit', expect.anything(), { headers: { 'If-Match': 'v4' } },
+  ));
+  expect(apiClient.put).toHaveBeenLastCalledWith('/work/nonproject/reports/report',
+    expect.objectContaining({ hours: 2, lines: remote.lines }), { headers: { 'If-Match': 'v3' } });
+});
+
+it('при совпадении версии повтора подаёт именно подтверждённый отчёт', async () => {
+  const date = '2026-12-13';
+  const saved = {
+    id: 'report', employeeId: 'employee', date, shift: 'day', status: 'draft', hours: 2, version: 'v1',
+    lines: [{ id: 'existing', description: 'Склад' }],
+  } satisfies NonProjectReport;
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/mine')
+    ? { data: { date, items: [] } } : { data: { items: [saved], cursor: 1, more: false } });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { ...saved, replayed: true, appliedVersion: 'v2', version: 'v2' } });
+  vi.mocked(apiClient.post).mockResolvedValue({ data: { ...saved, status: 'submitted', version: 'v3' } });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectMine date={date} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть внепроектный отчёт' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Подать на приёмку' }));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+    '/work/nonproject/reports/report/submit', expect.anything(), { headers: { 'If-Match': 'v2' } },
+  ));
+});
