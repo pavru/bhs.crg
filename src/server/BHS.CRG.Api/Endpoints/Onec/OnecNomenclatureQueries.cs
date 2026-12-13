@@ -19,7 +19,7 @@ internal static class OnecNomenclatureQueries
         DateTimeOffset? FinishedAt, string? ErrorCode, int? NomenclatureCount, int? CategoryCount, int? UnitCount);
 
     private static IQueryable<AttemptDto> NewestFirst(IQueryable<OnecAttempt> attempts)
-        => attempts.OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
+        => OnecRefreshState.NewestAttempts(attempts)
             .Select(row => new AttemptDto(row.Id, row.Status, row.CreatedAt, row.StartedAt,
                 row.FinishedAt, row.ErrorCode, row.NomenclatureCount, row.CategoryCount, null));
 

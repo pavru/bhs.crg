@@ -224,7 +224,8 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
     [Fact]
     public async Task McpGetJob_hides_Onec_status_after_read_permission_is_revoked()
     {
-        using var owner = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.OnecRead, CorePermissions.CatalogRead);
+        using var owner = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.OnecRead, CorePermissions.CatalogRead, CorePermissions.OnecHistoryRead);
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var userId = UserIdOf(owner);

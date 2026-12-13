@@ -34,14 +34,19 @@ internal sealed class OnecNomenclatureAccess(IServiceScopeFactory scopes) : IOne
         return true;
     }
 
-    public async Task<bool> CanRefreshAsync(Guid userId)
+    public Task<bool> CanRefreshAsync(Guid userId) => SatisfiesCurrentAsync(userId, RefreshPolicies);
+
+    internal Task<bool> CanMatchAsync(Guid userId) =>
+        SatisfiesCurrentAsync(userId, ReadPolicies.Concat(MatchPolicies));
+
+    private async Task<bool> SatisfiesCurrentAsync(Guid userId, IEnumerable<string> policies)
     {
-        // Отложенный запуск живёт дольше токена и кэша. Читаем роли в отдельном свежем контексте.
+        // Пока операция ждала, роли могли измениться. Читаем их в свежем контексте, минуя кэш токена.
         using var scope = scopes.CreateScope();
         var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var user = await users.FindByIdAsync(userId.ToString());
         if (user is null) return false;
         var rights = await scope.ServiceProvider.GetRequiredService<EffectivePermissions>().OfAsync(user);
-        return RefreshPolicies.All(policy => AppPolicies.PermissionCodes(policy)!.Any(rights.Contains));
+        return policies.All(policy => AppPolicies.PermissionCodes(policy)!.Any(rights.Contains));
     }
 }

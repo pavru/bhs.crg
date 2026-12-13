@@ -71,17 +71,20 @@ internal static class OnecMatchEndpoints
     }
 
     private static Task<IResult> PutAsync(Guid sourceId, Guid refKey, Guid generationId, Assignment body,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, TimeProvider time, CancellationToken ct) =>
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, OnecNomenclatureAccess access,
+        TimeProvider time, CancellationToken ct) =>
         body.LocalPositionId == Guid.Empty
             ? Task.FromResult<IResult>(Results.BadRequest(new { code = "invalid-target" }))
-            : WriteAsync(sourceId, refKey, generationId, body.LocalPositionId, request, db, records, time, ct);
+            : WriteAsync(sourceId, refKey, generationId, body.LocalPositionId, request, db, records, access, time, ct);
 
     private static Task<IResult> DeleteAsync(Guid sourceId, Guid refKey, Guid generationId,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, TimeProvider time, CancellationToken ct) =>
-        WriteAsync(sourceId, refKey, generationId, null, request, db, records, time, ct);
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, OnecNomenclatureAccess access,
+        TimeProvider time, CancellationToken ct) =>
+        WriteAsync(sourceId, refKey, generationId, null, request, db, records, access, time, ct);
 
     private static async Task<IResult> WriteAsync(Guid sourceId, Guid refKey, Guid generationId, Guid? targetId,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, TimeProvider time, CancellationToken ct)
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, OnecNomenclatureAccess access,
+        TimeProvider time, CancellationToken ct)
     {
         if (refKey == Guid.Empty) return Results.BadRequest(new { code = "invalid-key" });
         if (!SeenVersion.TryRead(request, out var seen) || seen is null)
@@ -105,6 +108,7 @@ internal static class OnecMatchEndpoints
         }
         else if (match?.LocalPositionId is null) return Conflict("match-absent");
 
+        if (!await access.CanMatchAsync(author)) return Results.Forbid();
         if (match?.LocalPositionId != targetId)
         {
             if (match is null)

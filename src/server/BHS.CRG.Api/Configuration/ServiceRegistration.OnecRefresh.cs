@@ -11,7 +11,8 @@ internal static class OnecRefreshRegistration
         services.AddScoped<JobService>();
         services.AddScoped<OnecRefreshService>();
         services.AddScoped<OnecRefreshWorker>();
-        services.AddSingleton<IOnecRefreshAccess, OnecNomenclatureAccess>();
+        services.AddSingleton<OnecNomenclatureAccess>();
+        services.AddSingleton<IOnecRefreshAccess>(services => services.GetRequiredService<OnecNomenclatureAccess>());
         services.AddScoped<OnecRefreshRecovery>();
         services.AddHostedService<OnecRefreshRecoveryLoop>();
         return services;
