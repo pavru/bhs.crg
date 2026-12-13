@@ -6,8 +6,10 @@ using Microsoft.Extensions.Logging;
 namespace BHS.CRG.Infrastructure.Onec;
 
 public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolver, OnecNomenclatureReader reader,
-    TimeProvider time, ILogger<OnecRefreshWorker> logger, OnecPasswordProtector protector)
+    TimeProvider time, ILogger<OnecRefreshWorker> logger, OnecPasswordProtector protector, IOnecRefreshAccess access)
 {
+    private const string AccessRevoked = "access-revoked";
+
     public async Task RunAsync(Guid jobId, CancellationToken ct)
     {
         await using var lease = await OnecRefreshLease.TryAcquireAsync(db, ct);
@@ -80,6 +82,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
 
         var now = time.GetUtcNow();
         var error = QueueRefusal(setting, attempt, now);
+        if (error is null && !await access.CanRefreshAsync(job.UserId)) error = AccessRevoked;
         if (error is not null)
         {
             OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, error, now);
@@ -118,6 +121,10 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         if (!OnecRefreshState.IsCurrent(setting, attempt))
         {
             OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, OnecRefreshState.StaleSettings, now);
+        }
+        else if (!await access.CanRefreshAsync(job.UserId))
+        {
+            OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, AccessRevoked, now);
         }
         else
         {

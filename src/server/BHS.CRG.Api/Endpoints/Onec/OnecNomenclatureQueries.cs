@@ -1,7 +1,9 @@
 using System.Data;
 using System.Security.Claims;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Modules;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 
@@ -19,16 +21,19 @@ internal static class OnecNomenclatureQueries
     private static IQueryable<AttemptDto> NewestFirst(IQueryable<OnecAttempt> attempts)
         => attempts.OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
             .Select(row => new AttemptDto(row.Id, row.Status, row.CreatedAt, row.StartedAt,
-                row.FinishedAt, row.ErrorCode, row.NomenclatureCount, row.CategoryCount, row.UnitCount));
+                row.FinishedAt, row.ErrorCode, row.NomenclatureCount, row.CategoryCount, null));
 
-    internal static async Task<IResult> StatusAsync(AppDbContext db, CancellationToken ct)
+    internal static async Task<IResult> StatusAsync(AppDbContext db, ClaimsPrincipal user,
+        IAuthorizationService authorization, CancellationToken ct)
     {
+        var canReadHistory = (await authorization.AuthorizeAsync(user,
+            AppPolicies.Permission(CorePermissions.OnecHistoryRead))).Succeeded;
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var setting = await db.OnecSettings.AsNoTracking().SingleAsync(ct);
         var generation = await CurrentGenerationAsync(db, setting.SourceId, ct);
         var attempts = db.OnecAttempts.AsNoTracking().Where(row => row.SourceId == setting.SourceId);
         var latestAttempt = await NewestFirst(attempts).FirstOrDefaultAsync(ct);
-        var success = generation is null ? null :
+        var success = generation is null || !canReadHistory ? null :
             await NewestFirst(attempts.Where(row => row.Status == OnecAttemptStatus.Succeeded)).FirstOrDefaultAsync(ct);
 
         return Results.Ok(new
@@ -53,8 +58,7 @@ internal static class OnecNomenclatureQueries
     }
 
     internal static async Task<IResult> SnapshotAsync(
-        Guid? generationId, OnecEntityKind? kind, int? offset, int? limit, AppDbContext db,
-        ClaimsPrincipal user, IAuthorizationService authorization, CancellationToken ct)
+        Guid? generationId, OnecEntityKind? kind, int? offset, int? limit, AppDbContext db, CancellationToken ct)
     {
         if (!PageIsValid(offset, limit) || kind is { } selected && !Enum.IsDefined(selected))
             return InvalidPage();
@@ -75,7 +79,12 @@ internal static class OnecNomenclatureQueries
         int? nextOffset = null;
         if (generation is not null)
         {
-            var nodes = db.OnecNodes.AsNoTracking().Where(row => row.GenerationId == generation.Id);
+            var generationNodes = db.OnecNodes.AsNoTracking().Where(row => row.GenerationId == generation.Id);
+            // Единицы здесь отображаются лишь как зависимости позиций номенклатуры.
+            var nodes = generationNodes.Where(row =>
+                row.Kind == OnecEntityKind.Nomenclature || row.Kind == OnecEntityKind.Category ||
+                (row.Kind == OnecEntityKind.Unit && generationNodes.Any(position =>
+                    position.Kind == OnecEntityKind.Nomenclature && position.UnitKey == row.RefKey)));
             if (kind is { } requestedKind) nodes = nodes.Where(row => row.Kind == requestedKind);
             var page = await nodes.OrderBy(row => row.Kind).ThenBy(row => row.RefKey)
                 .Skip(offset ?? 0).Take((limit ?? DefaultPageSize) + 1)
@@ -89,8 +98,7 @@ internal static class OnecNomenclatureQueries
                 var matches = await db.OnecMatches.AsNoTracking().Where(row => row.SourceId == sourceId &&
                     row.Kind == OnecEntityKind.Nomenclature && row.LocalPositionId != null &&
                     keys.Contains(row.RefKey)).ToListAsync(ct);
-                var canReadTargets = await OnecMatchEndpoints.CanReadTargetsAsync(user, authorization);
-                var targets = await OnecMatchEndpoints.SummariesAsync(db, matches, canReadTargets, ct);
+                var targets = await OnecMatchEndpoints.SummariesAsync(db, matches, ct);
                 var byKey = matches.ToDictionary(match => match.RefKey, match => match.LocalPositionId);
                 items = [.. items.Select(row => row.Kind == OnecEntityKind.Nomenclature &&
                     byKey.TryGetValue(row.RefKey, out var positionId)

@@ -18,15 +18,14 @@ internal static class OnecNomenclatureEndpoints
         admin.MapPut("", OnecNomenclatureSettings.PutAsync);
         admin.MapPost("/check", OnecNomenclatureSettings.CheckAsync);
 
-        var read = routes.MapGroup("").RequireAuthorization(AppPolicies.Permission(CorePermissions.OnecNomenclatureRead));
+        var read = routes.MapGroup("").RequireAuthorization(OnecNomenclatureAccess.ReadPolicies);
         read.MapGet("/status", OnecNomenclatureQueries.StatusAsync);
-        read.MapGet("/attempts", OnecNomenclatureQueries.AttemptsAsync);
+        read.MapGet("/attempts", OnecNomenclatureQueries.AttemptsAsync)
+            .RequireAuthorization(AppPolicies.Permission(CorePermissions.OnecHistoryRead));
         read.MapGet("/snapshot", OnecNomenclatureQueries.SnapshotAsync);
         OnecMatchEndpoints.Map(read);
 
-        routes.MapPost("/refresh", RefreshAsync).RequireAuthorization(
-            AppPolicies.Permission(CorePermissions.OnecNomenclatureRefresh),
-            AppPolicies.Permission(CorePermissions.OnecNomenclatureRead));
+        routes.MapPost("/refresh", RefreshAsync).RequireAuthorization(OnecNomenclatureAccess.RefreshPolicies);
     }
 
     private static async Task<IResult> RefreshAsync(

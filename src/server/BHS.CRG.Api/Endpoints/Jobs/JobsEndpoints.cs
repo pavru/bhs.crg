@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Jobs;
-using BHS.CRG.Modules;
 using Microsoft.AspNetCore.Authorization;
 
 namespace BHS.CRG.Api.Endpoints.Jobs;
@@ -40,7 +39,7 @@ public static class JobsEndpoints
             var userId = UserId(user);
             var job = await svc.GetAsync(id, userId, ct);
             var cancelled = job is not null && (!JobAccess.IsOnec(job) ||
-                (await authorization.AuthorizeAsync(user, AppPolicies.Permission(CorePermissions.OnecNomenclatureRefresh))).Succeeded) &&
+                await OnecNomenclatureAccess.CanRefreshAsync(authorization, user)) &&
                 await svc.CancelAsync(id, userId, ct);
             return cancelled
                 ? Results.NoContent()

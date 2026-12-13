@@ -1,4 +1,5 @@
 ﻿using BHS.CRG.Modules;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Tests.Support;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -268,6 +269,11 @@ public class EndpointGateInventoryTests(IntegrationTestFixture fixture)
     /// </summary>
     private static readonly Dictionary<string, string> NotYetUsed = new()
     {
+        [CorePermissions.OnecBulk] = "массовая запись появится при обработке сверки 1С",
+        [CorePermissions.OnecCategoriesEdit] = "правила назначения типов появятся с классификацией 1С",
+        [CorePermissions.OnecClassifiersExport] = "экспорт появится с пакетами классификаторов",
+        [CorePermissions.OnecClassifiersImport] = "импорт появится с пакетами классификаторов",
+        [CorePermissions.UnitsEdit] = "отдельная правка единиц появится с системными справочниками",
         ["core.views.share"] = "общие представления таблиц — отдельной группы адресов пока нет",
         ["*.read.all"] = "составное право: на дверях стоят права, в которые оно раскрывается "
             + "(AUTH-5.2, issue #1074), — само оно воротами не бывает",

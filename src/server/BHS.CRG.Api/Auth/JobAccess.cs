@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using BHS.CRG.Application.Jobs;
 using BHS.CRG.Domain.Jobs;
-using BHS.CRG.Modules;
 using Microsoft.AspNetCore.Authorization;
 
 namespace BHS.CRG.Api.Auth;
@@ -14,6 +13,6 @@ internal static class JobAccess
     internal static async Task<bool> CanReadAsync(JobDto job, IAuthorizationService authorization, ClaimsPrincipal user)
         => !IsOnec(job) || await CanReadOnecAsync(authorization, user);
 
-    internal static async Task<bool> CanReadOnecAsync(IAuthorizationService authorization, ClaimsPrincipal user)
-        => (await authorization.AuthorizeAsync(user, AppPolicies.Permission(CorePermissions.OnecNomenclatureRead))).Succeeded;
+    internal static Task<bool> CanReadOnecAsync(IAuthorizationService authorization, ClaimsPrincipal user)
+        => OnecNomenclatureAccess.CanReadAsync(authorization, user);
 }

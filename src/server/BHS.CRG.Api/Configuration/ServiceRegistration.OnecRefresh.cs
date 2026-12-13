@@ -1,3 +1,4 @@
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Jobs;
 
@@ -10,6 +11,7 @@ internal static class OnecRefreshRegistration
         services.AddScoped<JobService>();
         services.AddScoped<OnecRefreshService>();
         services.AddScoped<OnecRefreshWorker>();
+        services.AddSingleton<IOnecRefreshAccess, OnecNomenclatureAccess>();
         services.AddScoped<OnecRefreshRecovery>();
         services.AddHostedService<OnecRefreshRecoveryLoop>();
         return services;
