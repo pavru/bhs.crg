@@ -36,7 +36,7 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
         var remote = new MetadataSource();
         using var host = Host(sourceId, remote);
         using var anonymous = host.CreateClient();
-        using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead);
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead, CorePermissions.CatalogRead);
         using var admin = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.SystemManage);
 
         var body = new { enabled = true, sourceId, profile = Profile };
@@ -88,9 +88,10 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
         var now = DateTimeOffset.UtcNow;
         using var host = Host(secondSource, new MetadataSource());
         using var admin = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.SystemManage);
-        using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead);
+        using var reader = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead, CorePermissions.CatalogRead);
         using var writer = await GrantedSignIn.WithPermissionsAsync(host,
-            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh);
+            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit);
         Assert.False(host.Services.GetRequiredService<BHS.CRG.Modules.ModuleRegistry>().IsEnabled("costs"));
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(Root + "/status")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(Root + "/attempts")).StatusCode);
@@ -153,7 +154,8 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
         using var host = Host(sourceId, remote);
         using var admin = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.SystemManage);
         using var operatorOne = await GrantedSignIn.WithPermissionsAsync(host,
-            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh);
+            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit);
         var settings = await admin.GetFromJsonAsync<JsonElement>(Root + "/settings");
         using var put = await PutAsync(admin, settings.GetProperty("version").GetGuid(),
             new { enabled = true, sourceId, profile = Profile });
@@ -167,7 +169,8 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
             using var secondRemote = new MetadataSource();
             using var secondApi = Host(sourceId, secondRemote);
             using var operatorTwo = await GrantedSignIn.WithPermissionsAsync(secondApi,
-                CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh);
+                CorePermissions.OnecRead, CorePermissions.OnecRefresh,
+                CorePermissions.CatalogRead, CorePermissions.CatalogEdit);
             using var second = await operatorTwo.PostAsync(Root + "/refresh", null);
             Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
             var firstBody = await first.Content.ReadFromJsonAsync<JsonElement>();
@@ -187,8 +190,7 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
             Assert.Equal(HttpStatusCode.NotFound, (await operatorTwo.GetAsync(jobPath)).StatusCode);
             Assert.Single((await operatorOne.GetFromJsonAsync<JsonElement>("/api/jobs/active")).EnumerateArray());
 
-            await RevokePermissionsAsync(scope.ServiceProvider, operatorOne,
-                CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh);
+            await RevokePermissionsAsync(scope.ServiceProvider, operatorOne, CorePermissions.CatalogRead);
 
             Assert.Equal(HttpStatusCode.NotFound, (await operatorOne.GetAsync(jobPath)).StatusCode);
             Assert.Empty((await operatorOne.GetFromJsonAsync<JsonElement>("/api/jobs/active")).EnumerateArray());
@@ -202,9 +204,13 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
                 await Task.Delay(TimeSpan.FromMilliseconds(50), wait.Token);
                 finished = await operatorTwo.GetFromJsonAsync<JsonElement>(Root + "/status", wait.Token);
             }
-            Assert.Equal("Succeeded", finished.GetProperty("lastAttempt").GetProperty("status").GetString());
+            Assert.Equal("Failed", finished.GetProperty("lastAttempt").GetProperty("status").GetString());
+            Assert.Equal("access-revoked", finished.GetProperty("lastAttempt").GetProperty("errorCode").GetString());
+            var notifications = await operatorOne.GetFromJsonAsync<JsonElement>("/api/notifications", wait.Token);
+            Assert.DoesNotContain(attemptId.ToString(), notifications.GetRawText(), StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(job.Id.ToString(), notifications.GetRawText(), StringComparison.OrdinalIgnoreCase);
             Assert.Equal(0, secondRemote.Requests);
-            Assert.Equal(1, await db.OnecGenerations.CountAsync());
+            Assert.Equal(0, await db.OnecGenerations.CountAsync());
         }
         finally
         {
@@ -218,7 +224,8 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
     [Fact]
     public async Task McpGetJob_hides_Onec_status_after_read_permission_is_revoked()
     {
-        using var owner = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.OnecNomenclatureRead);
+        using var owner = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.OnecRead, CorePermissions.CatalogRead, CorePermissions.OnecHistoryRead);
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var userId = UserIdOf(owner);
@@ -235,7 +242,7 @@ public sealed partial class OnecNomenclatureApiTests(IntegrationTestFixture fixt
         var visible = await GetJobAsync(onecJob.Id);
         Assert.Contains("synthetic-source-failure", visible.GetRawText());
 
-        await RevokePermissionsAsync(scope.ServiceProvider, owner, CorePermissions.OnecNomenclatureRead);
+        await RevokePermissionsAsync(scope.ServiceProvider, owner, CorePermissions.CatalogRead);
 
         var hidden = await GetJobAsync(onecJob.Id);
         var unknown = await GetJobAsync(Guid.NewGuid());

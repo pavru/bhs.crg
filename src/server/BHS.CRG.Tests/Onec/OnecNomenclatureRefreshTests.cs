@@ -271,8 +271,14 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
     {
         using var scope = fixture.Services.CreateScope();
         var worker = new OnecRefreshWorker(Db(scope), _resolver, new OnecNomenclatureReader(source),
-            _clock, NullLogger<OnecRefreshWorker>.Instance, scope.ServiceProvider.GetRequiredService<OnecPasswordProtector>());
+            _clock, NullLogger<OnecRefreshWorker>.Instance, scope.ServiceProvider.GetRequiredService<OnecPasswordProtector>(),
+            new RefreshAllowed());
         await worker.RunAsync(jobId, ct);
+    }
+
+    private sealed class RefreshAllowed : IOnecRefreshAccess
+    {
+        public Task<bool> CanRefreshAsync(Guid userId) => Task.FromResult(true);
     }
 
     private async Task RecoverAsync(JobQueue? queue = null)

@@ -30,6 +30,15 @@ public static class CorePermissions
     public const string OnecNomenclatureRead = "core.onec-nomenclature.read";
     public const string OnecNomenclatureMatch = "core.onec-nomenclature.match";
     public const string OnecNomenclatureRefresh = "core.onec-nomenclature.refresh";
+    public const string OnecRead = "core.onec.read";
+    public const string OnecRefresh = "core.onec.refresh";
+    public const string OnecMatch = "core.onec.match";
+    public const string OnecBulk = "core.onec.bulk";
+    public const string OnecCategoriesEdit = "core.onec-categories.edit";
+    public const string OnecHistoryRead = "core.onec-history.read";
+    public const string OnecClassifiersExport = "core.onec-classifiers.export";
+    public const string OnecClassifiersImport = "core.onec-classifiers.import";
+    public const string UnitsEdit = "core.units.edit";
 
     /// <summary>
     /// Работа с файлами хранилища (ТЗ CORE-37.2).
@@ -241,18 +250,45 @@ public static class CorePermissions
 
         new(OnecNomenclatureRead,
             "читать внешний снимок номенклатуры 1С",
-            "опубликованные позиции, категории, единицы измерения и история попыток для выбранного источника",
-            []),
+            "опубликованные позиции, категории и единицы, на которые ссылается номенклатура",
+            [CatalogRead]),
 
         new(OnecNomenclatureMatch,
             "сопоставлять номенклатуру 1С",
             "назначать, изменять и снимать связь с существующей карточкой",
-            [OnecNomenclatureRead]),
+            [OnecNomenclatureRead, CatalogRead, CatalogEdit]),
 
         new(OnecNomenclatureRefresh,
             "запускать обновление номенклатуры 1С",
             "ручное чтение с настроенного источника 1С",
-            [OnecNomenclatureRead]),
+            [OnecNomenclatureRead, CatalogRead, CatalogEdit]),
+
+        new(OnecRead, "читать данные 1С", "снимки и состояние обмена по доступным справочникам",
+            [CatalogRead, ConstructionsRead]),
+
+        new(OnecRefresh, "запускать синхронизацию 1С", "ручной запуск по доступным для правки справочникам",
+            [OnecRead]),
+
+        new(OnecMatch, "управлять связями с 1С", "создавать, назначать и снимать связи в доступных справочниках",
+            [OnecRead]),
+
+        new(OnecBulk, "массово создавать и связывать карточки 1С", "массовая запись в доступных справочниках",
+            [OnecRead, OnecMatch]),
+
+        new(OnecCategoriesEdit, "настраивать соответствия категорий и типов 1С",
+            "правила назначения локальных типов для категорий 1С", [TypesEdit]),
+
+        new(OnecHistoryRead, "читать журнал синхронизации 1С", "попытки и историю доступных справочников",
+            [OnecRead]),
+
+        new(OnecClassifiersExport, "экспортировать классификаторы", "пакеты с доступными для чтения данными",
+            [CatalogRead]),
+
+        new(OnecClassifiersImport, "импортировать классификаторы", "пакеты для доступных для правки справочников",
+            [OnecRead, OnecMatch, TypesEdit]),
+
+        new(UnitsEdit, "вести справочник единиц измерения", "создавать и редактировать единицы измерения",
+            [CatalogRead]),
 
         new(FilesUse,
             "загружать вложения и получать файлы из хранилища",

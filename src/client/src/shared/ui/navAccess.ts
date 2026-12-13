@@ -22,11 +22,12 @@ export function visibleNav(items: NavItem[], access: AccessInfo): NavItem[] {
 }
 
 /** Пункт или панель карточки стройки (`constructionPanels.ts`) — правило у них одно. */
-export type Gated = Pick<NavItem, 'module' | 'permission'>;
+export type Gated = Pick<NavItem, 'module' | 'permission' | 'requiredPermission'>;
 
 export function allowed(item: Gated, access: AccessInfo): boolean {
   if (item.module && !hasModule(access, item.module)) return false;
   if (item.permission !== undefined && !grantsAny(item, access)) return false;
+  if (item.requiredPermission !== undefined && !hasPermission(access, item.requiredPermission)) return false;
   return true;
 }
 
@@ -71,6 +72,8 @@ export function missingFor(item: Gated, access: AccessInfo): MissingAccess {
     const issuable = permissionsOf(item).filter(code => onInstance(code, access));
     return issuable.length ? { kind: 'permission', codes: issuable } : null;
   }
+  if (item.requiredPermission !== undefined && !hasPermission(access, item.requiredPermission))
+    return { kind: 'permission', codes: [item.requiredPermission] };
   return null;
 }
 

@@ -20,7 +20,7 @@ public partial class OnecNomenclatureApiTests
         using var host = Host(source, new MetadataSource());
         Assert.False(host.Services.GetRequiredService<ModuleRegistry>().IsEnabled("costs"));
         using var client = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.OnecNomenclatureRead,
-            CorePermissions.OnecNomenclatureMatch, CorePermissions.CatalogRead, "core.nomenclature.edit");
+            CorePermissions.OnecNomenclatureMatch, CorePermissions.CatalogRead, CorePermissions.CatalogEdit, "core.nomenclature.edit");
         using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var folder = Guid.NewGuid();

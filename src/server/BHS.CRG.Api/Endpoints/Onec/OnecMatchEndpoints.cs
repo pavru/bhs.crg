@@ -9,7 +9,6 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Infrastructure.Onec;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Api.Endpoints.Onec;
@@ -17,7 +16,6 @@ namespace BHS.CRG.Api.Endpoints.Onec;
 internal static class OnecMatchEndpoints
 {
     private const OnecEntityKind Kind = OnecEntityKind.Nomenclature;
-    private static readonly string CatalogReadPolicy = AppPolicies.Permission(CorePermissions.CatalogRead);
     internal sealed record Assignment(Guid LocalPositionId);
     private sealed record Context(OnecSetting Setting, Guid SourceId, Guid GenerationId, Guid RefKey);
     private sealed record Detail(Guid SourceId, Guid GenerationId, Guid RefKey, string ExternalStatus,
@@ -25,19 +23,19 @@ internal static class OnecMatchEndpoints
 
     internal static void Map(RouteGroupBuilder read)
     {
-        read.MapGet("/match-targets", OnecMatchTargets.SearchAsync).RequireAuthorization(CatalogReadPolicy);
+        read.MapGet("/match-targets", OnecMatchTargets.SearchAsync);
         read.MapGet("/matches/{sourceId:guid}/missing", MissingAsync);
         const string position = "/matches/{sourceId:guid}/positions/{refKey:guid}";
         read.MapGet(position, GetAsync);
-        var write = read.MapGroup("").RequireAuthorization(AppPolicies.Permission(CorePermissions.OnecNomenclatureMatch));
-        write.MapPut(position, PutAsync).RequireAuthorization(CatalogReadPolicy);
+        var write = read.MapGroup("").RequireAuthorization(OnecNomenclatureAccess.MatchPolicies);
+        write.MapPut(position, PutAsync);
         write.MapDelete(position, DeleteAsync);
     }
 
     internal static IResult Conflict(string code) => Results.Conflict(new { code });
 
     private static async Task<IResult> GetAsync(Guid sourceId, Guid refKey, Guid generationId,
-        AppDbContext db, ClaimsPrincipal user, IAuthorizationService authorization, CancellationToken ct)
+        AppDbContext db, CancellationToken ct)
     {
         if (refKey == Guid.Empty) return Results.BadRequest(new { code = "invalid-key" });
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -48,12 +46,11 @@ internal static class OnecMatchEndpoints
         var match = await db.OnecMatches.AsNoTracking().SingleOrDefaultAsync(m =>
             m.SourceId == sourceId && m.Kind == Kind && m.RefKey == refKey, ct);
         if (node is null && match?.LocalPositionId is null) return Results.NotFound();
-        var canReadTargets = await CanReadTargetsAsync(user, authorization);
-        return Results.Ok(await DescribeAsync(db, context, node, match, canReadTargets, ct));
+        return Results.Ok(await DescribeAsync(db, context, node, match, ct));
     }
 
     private static async Task<IResult> MissingAsync(Guid sourceId, Guid generationId, int? offset, int? limit,
-        AppDbContext db, ClaimsPrincipal user, IAuthorizationService authorization, CancellationToken ct)
+        AppDbContext db, CancellationToken ct)
     {
         if (!OnecNomenclatureQueries.PageIsValid(offset, limit)) return OnecNomenclatureQueries.InvalidPage();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -65,8 +62,7 @@ internal static class OnecMatchEndpoints
             .OrderBy(m => m.RefKey).Skip(offset ?? 0).Take((limit ?? OnecNomenclatureQueries.DefaultPageSize) + 1)
             .ToListAsync(ct);
         var items = OnecNomenclatureQueries.TrimPage(page, offset, limit, out var nextOffset);
-        var canReadTargets = await CanReadTargetsAsync(user, authorization);
-        var summaries = await SummariesAsync(db, items, canReadTargets, ct);
+        var summaries = await SummariesAsync(db, items, ct);
         return Results.Ok(new
         {
             sourceId, generationId, nextOffset,
@@ -75,17 +71,20 @@ internal static class OnecMatchEndpoints
     }
 
     private static Task<IResult> PutAsync(Guid sourceId, Guid refKey, Guid generationId, Assignment body,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, TimeProvider time, CancellationToken ct) =>
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, EffectivePermissions effective,
+        TimeProvider time, CancellationToken ct) =>
         body.LocalPositionId == Guid.Empty
             ? Task.FromResult<IResult>(Results.BadRequest(new { code = "invalid-target" }))
-            : WriteAsync(sourceId, refKey, generationId, body.LocalPositionId, request, db, records, time, ct);
+            : WriteAsync(sourceId, refKey, generationId, body.LocalPositionId, request, db, records, effective, time, ct);
 
     private static Task<IResult> DeleteAsync(Guid sourceId, Guid refKey, Guid generationId,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, TimeProvider time, CancellationToken ct) =>
-        WriteAsync(sourceId, refKey, generationId, null, request, db, records, time, ct);
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, EffectivePermissions effective,
+        TimeProvider time, CancellationToken ct) =>
+        WriteAsync(sourceId, refKey, generationId, null, request, db, records, effective, time, ct);
 
     private static async Task<IResult> WriteAsync(Guid sourceId, Guid refKey, Guid generationId, Guid? targetId,
-        HttpRequest request, AppDbContext db, IDomainObjectRepository records, TimeProvider time, CancellationToken ct)
+        HttpRequest request, AppDbContext db, IDomainObjectRepository records, EffectivePermissions effective,
+        TimeProvider time, CancellationToken ct)
     {
         if (refKey == Guid.Empty) return Results.BadRequest(new { code = "invalid-key" });
         if (!SeenVersion.TryRead(request, out var seen) || seen is null)
@@ -93,7 +92,7 @@ internal static class OnecMatchEndpoints
         var author = Guid.Parse(request.HttpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? request.HttpContext.User.FindFirstValue("sub")!);
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var setting = await OnecRefreshState.LockSettingsAsync(db, ct);
         if (await RefuseContextAsync(db, setting, sourceId, generationId, ct) is { } refusal) return refusal;
         var context = new Context(setting, sourceId, generationId, refKey);
@@ -109,6 +108,7 @@ internal static class OnecMatchEndpoints
         }
         else if (match?.LocalPositionId is null) return Conflict("match-absent");
 
+        if (!await OnecNomenclatureAccess.CanMatchAsync(author, effective)) return Results.Forbid();
         if (match?.LocalPositionId != targetId)
         {
             if (match is null)
@@ -127,8 +127,7 @@ internal static class OnecMatchEndpoints
             }
         }
 
-        // PUT уже прошёл ворота каталога. У успешного DELETE цель пуста.
-        var result = await DescribeAsync(db, context, node, match, targetId.HasValue, ct);
+        var result = await DescribeAsync(db, context, node, match, ct);
         await tx.CommitAsync(ct);
         return Results.Ok(result);
     }
@@ -145,17 +144,13 @@ internal static class OnecMatchEndpoints
         db.OnecNodes.AsNoTracking().SingleOrDefaultAsync(n =>
             n.GenerationId == context.GenerationId && n.Kind == Kind && n.RefKey == context.RefKey, ct);
 
-    internal static async Task<bool> CanReadTargetsAsync(ClaimsPrincipal user, IAuthorizationService authorization) =>
-        (await authorization.AuthorizeAsync(user, CatalogReadPolicy)).Succeeded;
-
     private static async Task<Detail> DescribeAsync(AppDbContext db, Context context,
-        OnecNode? node, OnecMatch? match, bool canReadTargets, CancellationToken ct) =>
-        Describe(context, node, match, await SummariesAsync(db, match is null ? [] : [match], canReadTargets, ct));
+        OnecNode? node, OnecMatch? match, CancellationToken ct) =>
+        Describe(context, node, match, await SummariesAsync(db, match is null ? [] : [match], ct));
 
-    internal static async Task<Dictionary<Guid, OnecMatchTargets.Summary>?> SummariesAsync(
-        AppDbContext db, IReadOnlyCollection<OnecMatch> matches, bool canReadTargets, CancellationToken ct)
+    internal static async Task<Dictionary<Guid, OnecMatchTargets.Summary>> SummariesAsync(
+        AppDbContext db, IReadOnlyCollection<OnecMatch> matches, CancellationToken ct)
     {
-        if (!canReadTargets) return null;
         var ids = matches.Select(match => match.LocalPositionId).OfType<Guid>().Distinct().ToArray();
         if (ids.Length == 0) return [];
         var targets = await OnecMatchTargets.LoadAsync(db, ct);
@@ -163,7 +158,7 @@ internal static class OnecMatchEndpoints
     }
 
     private static Detail Describe(Context c, OnecNode? node, OnecMatch? match,
-        Dictionary<Guid, OnecMatchTargets.Summary>? summaries) =>
+        Dictionary<Guid, OnecMatchTargets.Summary> summaries) =>
         new(c.SourceId, c.GenerationId, c.RefKey, node switch
         {
             null => "missing",

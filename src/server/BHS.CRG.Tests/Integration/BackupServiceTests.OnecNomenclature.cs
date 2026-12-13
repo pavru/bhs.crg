@@ -145,7 +145,8 @@ public partial class BackupServiceTests
         Assert.False(await target.Jobs.AnyAsync(j => j.Kind == JobKind.OnecNomenclatureRefresh));
 
         using var client = await Support.GrantedSignIn.WithPermissionsAsync(fixture,
-            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh);
+            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.OnecHistoryRead);
         const string root = "/api/onec/nomenclature";
         var status = await client.GetFromJsonAsync<JsonElement>(root + "/status");
         Assert.False(status.GetProperty("enabled").GetBoolean());
