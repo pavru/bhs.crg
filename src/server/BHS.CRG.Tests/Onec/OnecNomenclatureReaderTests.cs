@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.WebUtilities;
 
 namespace BHS.CRG.Tests.Onec;
 
-public sealed class OnecNomenclatureReaderTests
+public sealed partial class OnecNomenclatureReaderTests
 {
     private const string Root = "https://onec.example.invalid/odata/standard.odata/";
     private const string Nomenclature = "Catalog_Номенклатура";
@@ -290,7 +290,7 @@ public sealed class OnecNomenclatureReaderTests
         public string Skip => Query.GetValueOrDefault("$skip").ToString();
     }
 
-    private sealed class OnecStub(Func<OnecRequest, HttpResponseMessage?>? handler = null)
+    private sealed class OnecStub(Func<OnecRequest, HttpResponseMessage?>? handler = null, TimeSpan? responseDelay = null)
         : HttpMessageHandler, IHttpClientFactory
     {
         public List<OnecRequest> Requests { get; } = [];
@@ -301,7 +301,7 @@ public sealed class OnecNomenclatureReaderTests
             return new HttpClient(this, disposeHandler: false);
         }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken cancellationToken)
         {
             Assert.Equal(HttpMethod.Get, message.Method);
             var uri = Assert.IsType<Uri>(message.RequestUri);
@@ -311,11 +311,14 @@ public sealed class OnecNomenclatureReaderTests
             var request = new OnecRequest(path, QueryHelpers.ParseQuery(uri.Query));
             Requests.Add(request);
 
+            if (responseDelay is { } delay)
+                await Task.Delay(delay, cancellationToken);
+
             var response = handler?.Invoke(request);
             if (response is not null)
-                return Task.FromResult(response);
+                return response;
 
-            return Task.FromResult((request.Path, request.Skip) switch
+            return (request.Path, request.Skip) switch
             {
                 ("$metadata", _) => Xml(Fixture("metadata.xml")),
                 (Nomenclature, "0") => Json(Fixture("nomenclature-page-1.json")),
@@ -325,7 +328,7 @@ public sealed class OnecNomenclatureReaderTests
                 (Categories, "2") => Json(Empty),
                 var (unit, _) when unit == $"{Units}(guid'{UnitKey}')" => Json(Fixture("unit-by-key.json")),
                 _ => throw new InvalidOperationException("Неожиданный синтетический запрос.")
-            });
+            };
         }
     }
 }

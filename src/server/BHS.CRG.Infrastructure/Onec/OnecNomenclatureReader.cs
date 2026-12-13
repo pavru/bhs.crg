@@ -6,7 +6,7 @@ public sealed record OnecNomenclatureRow(
     OnecEntityKind Kind, Guid RefKey, Guid? ParentKey, Guid? UnitKey, Guid? CategoryKey,
     string? Code, string? Description, string? Article, string? DataVersion, bool IsFolder, bool DeletionMark);
 
-public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
+public sealed partial class OnecNomenclatureReader(IHttpClientFactory factory)
 {
     private const int PageSize = 50;
     private const int MaxCollectionRows = 200_000;
@@ -30,30 +30,11 @@ public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
 
     public async Task CheckConnectionAsync(OnecSourceConnection source, CancellationToken ct)
     {
-        using var http = CreateClient(source);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(15));
-        var client = new OnecODataClient(http, source);
-        try
-        {
-            await CheckMetadataAsync(client, deadline.Token);
-            foreach (var catalog in new[] { UnfODataProfile.Nomenclature, UnfODataProfile.Category, UnfODataProfile.Unit })
-            {
-                using var body = await client.GetPageAsync(catalog.Name, catalog.Projection, 1, 0, deadline.Token);
-                using var document = await ParseJsonAsync(body, deadline.Token);
-                var root = document.RootElement;
-                RequireObject(root);
-                if (!root.TryGetProperty("value", out var page) || page.ValueKind != JsonValueKind.Array
-                    || page.GetArrayLength() > 1)
-                    throw InvalidSelection();
-                foreach (var row in page.EnumerateArray())
-                    ParseRow(row, catalog.Kind);
-            }
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            throw new OnecODataException("source-timeout");
-        }
+        var checks = await CheckConnectionAsync(source, UnfODataProfile.Standard, ct);
+        var failures = checks.Where(check => check.Error is not null)
+            .ToDictionary(check => check.Direction, check => check.Error!);
+        if (failures.Count != 0)
+            throw new OnecODataException(failures.Values.First(), failures);
     }
 
     private HttpClient CreateClient(OnecSourceConnection source)
@@ -83,8 +64,8 @@ public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
     private static async Task<IReadOnlyList<OnecNomenclatureRow>> ReadFullAsync(OnecODataClient client, CancellationToken ct)
     {
         await CheckMetadataAsync(client, ct);
-        var nomenclature = await ReadTreeAsync(client, UnfODataProfile.Nomenclature, ct);
-        var categories = await ReadTreeAsync(client, UnfODataProfile.Category, ct);
+        var nomenclature = await ReadTreeAsync(client, UnfODataProfile.Nomenclature, OnecEntityKind.Nomenclature, ct);
+        var categories = await ReadTreeAsync(client, UnfODataProfile.Category, OnecEntityKind.Category, ct);
         if (nomenclature.Values.Any(row => row.CategoryKey is { } key && !categories.ContainsKey(key)))
             throw new OnecODataException("unresolved-category");
 
@@ -96,7 +77,7 @@ public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
     }
 
     private static async Task<Dictionary<Guid, OnecNomenclatureRow>> ReadTreeAsync(
-        OnecODataClient client, UnfODataProfile.Catalog catalog, CancellationToken ct)
+        OnecODataClient client, UnfODataProfile.Catalog catalog, OnecEntityKind kind, CancellationToken ct)
     {
         var rows = new Dictionary<Guid, OnecNomenclatureRow>();
         var projection = catalog.Projection;
@@ -116,7 +97,7 @@ public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
 
             foreach (var element in page.EnumerateArray())
             {
-                var row = ParseRow(element, catalog.Kind);
+                var row = ParseRow(element, kind);
                 if (!rows.TryAdd(row.RefKey, row))
                     throw new OnecODataException("duplicate-source-key");
             }
@@ -133,7 +114,7 @@ public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
             var unit = UnfODataProfile.Unit;
             using var body = await client.GetByKeyAsync(unit.Name, unit.Projection, key, ct);
             using var document = await ParseJsonAsync(body, ct);
-            var parsed = ParseRow(document.RootElement, unit.Kind);
+            var parsed = ParseRow(document.RootElement, OnecEntityKind.Unit);
             if (parsed.RefKey != key)
                 throw new OnecODataException("unresolved-unit");
             return parsed;
@@ -205,6 +186,16 @@ public sealed class OnecNomenclatureReader(IHttpClientFactory factory)
         if (element.ValueKind != JsonValueKind.Object || element.TryGetProperty("odata.nextLink", out _)
             || element.TryGetProperty("@odata.nextLink", out _))
             throw InvalidSelection();
+    }
+
+    private static JsonElement ReadPage(JsonDocument document, int limit)
+    {
+        var root = document.RootElement;
+        RequireObject(root);
+        if (!root.TryGetProperty("value", out var page) || page.ValueKind != JsonValueKind.Array
+            || page.GetArrayLength() > limit)
+            throw InvalidSelection();
+        return page;
     }
 
     private static JsonElement Property(JsonElement row, string name) =>

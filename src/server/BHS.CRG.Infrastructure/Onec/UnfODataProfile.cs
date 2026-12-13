@@ -6,9 +6,45 @@ namespace BHS.CRG.Infrastructure.Onec;
 internal static class UnfODataProfile
 {
     internal sealed record Catalog(
-        string Name, OnecEntityKind Kind, (string Name, string Type)[] Fields, (string Name, string Target)[] Navigation)
+        string Name, (string Name, string Type)[] Fields, (string Name, string Target)[] Navigation)
     {
         internal string Projection => string.Join(',', Fields.Select(property => property.Name));
+    }
+
+    internal sealed record Direction(string Name, Catalog Catalog, string[] OptionalStrings,
+        string? TypeField = null, string? TypeValue = null);
+
+    internal enum ProjectHierarchy { Flat, Parents, Folders }
+
+    internal sealed record Publication(string Projects, string ItemType,
+        string StockValue, string WorkValue, string[] OptionalUnitStrings)
+    {
+        internal Direction[] Directions(ProjectHierarchy observedHierarchy) =>
+        [
+            new("projects", ProjectCatalog(observedHierarchy), []),
+            new("stock", Nomenclature with { Fields = [.. Nomenclature.Fields, (ItemType, "Edm.String")] },
+                [], ItemType, StockValue),
+            new("work-types", Nomenclature with { Fields = [.. Tree, (CategoryKey, "Edm.Guid"), (ItemType, "Edm.String")] },
+                [], ItemType, WorkValue),
+            new("units", Unit, OptionalUnitStrings)
+        ];
+
+        private Catalog ProjectCatalog(ProjectHierarchy hierarchy)
+        {
+            (string Name, string Type)[] fields = hierarchy switch
+            {
+                ProjectHierarchy.Flat => Common,
+                ProjectHierarchy.Parents => [.. Common, ("Parent_Key", "Edm.Guid")],
+                _ => [.. Common, ("Parent_Key", "Edm.Guid"), ("IsFolder", "Edm.Boolean")]
+            };
+            return new(Projects, fields, hierarchy == ProjectHierarchy.Flat ? [] : [("Parent", Projects)]);
+        }
+    }
+
+    internal sealed record Selection(Direction Direction, string[] OptionalStrings)
+    {
+        internal string Projection => string.Join(',', Direction.Catalog.Fields.Select(property => property.Name)
+            .Concat(OptionalStrings));
     }
 
     private const string NomenclatureName = "Catalog_Номенклатура";
@@ -29,18 +65,52 @@ internal static class UnfODataProfile
         ("Parent_Key", "Edm.Guid"), (UnitKey, "Edm.Guid")
     ];
 
-    internal static readonly Catalog Nomenclature = new(NomenclatureName, OnecEntityKind.Nomenclature,
+    internal static readonly Catalog Nomenclature = new(NomenclatureName,
         [.. Tree, (Article, "Edm.String"), (CategoryKey, "Edm.Guid")],
         [("ЕдиницаИзмерения", UnitName), ("КатегорияНоменклатуры", CategoryName)]);
-    internal static readonly Catalog Category = new(CategoryName, OnecEntityKind.Category,
+    internal static readonly Catalog Category = new(CategoryName,
         Tree, [("ЕдиницаИзмерения", UnitName)]);
-    internal static readonly Catalog Unit = new(UnitName, OnecEntityKind.Unit, Common, []);
+    internal static readonly Catalog Unit = new(UnitName, Common, []);
+    internal static readonly Publication Standard = new("Catalog_Проекты", "ТипНоменклатуры",
+        "Запас", "ВидРабот", ["НаименованиеПолное", "МеждународноеСокращение"]);
 
     private static readonly XNamespace Edmx = "http://schemas.microsoft.com/ado/2007/06/edmx";
     private static readonly XNamespace Edm = "http://schemas.microsoft.com/ado/2009/11/edm";
     private static readonly XNamespace Metadata = "http://schemas.microsoft.com/ado/2007/08/dataservices/metadata";
 
     internal static async Task ValidateAsync(Stream stream, CancellationToken ct)
+    {
+        var (schema, container) = await ReadMetadataAsync(stream, ct);
+        if (!ValidateCatalog(schema, container, Nomenclature)
+            || !ValidateCatalog(schema, container, Category)
+            || !ValidateCatalog(schema, container, Unit))
+            throw new OnecODataException("incompatible-metadata");
+    }
+
+    internal static async Task<(Direction Direction, Selection? Selection)[]> InspectAsync(
+        Stream stream, Publication publication, CancellationToken ct)
+    {
+        var (schema, container) = await ReadMetadataAsync(stream, ct);
+        var categoriesAvailable = ValidateCatalog(schema, container, Category);
+        var unitsAvailable = ValidateCatalog(schema, container, Unit);
+        var project = Find(schema, "EntityType", "Name", publication.Projects);
+        var hierarchy = Find(project, "Property", "Name", "IsFolder") is not null ? ProjectHierarchy.Folders
+            : Find(project, "Property", "Name", "Parent_Key") is not null ? ProjectHierarchy.Parents
+            : ProjectHierarchy.Flat;
+        return publication.Directions(hierarchy).Select(direction =>
+        {
+            var catalog = direction.Catalog;
+            if (!ValidateCatalog(schema, container, catalog)
+                || direction.TypeField is not null && (!categoriesAvailable || !unitsAvailable))
+                return (direction, (Selection?)null);
+            var type = Find(schema, "EntityType", "Name", catalog.Name);
+            var optional = direction.OptionalStrings.Where(name =>
+                (string?)Find(type, "Property", "Name", name)?.Attribute("Type") == "Edm.String");
+            return (direction, (Selection?)new Selection(direction, optional.ToArray()));
+        }).ToArray();
+    }
+
+    private static async Task<(XElement Schema, XElement Container)> ReadMetadataAsync(Stream stream, CancellationToken ct)
     {
         var settings = new XmlReaderSettings
         {
@@ -65,11 +135,9 @@ internal static class UnfODataProfile
         var schema = Find(services, "Schema", "Namespace", StandardOData);
         var container = FindContainer(schema);
         if ((string?)services?.Attribute(Metadata + "DataServiceVersion") != "3.0"
-            || schema is null || container is null
-            || !ValidateCatalog(schema, container, Nomenclature)
-            || !ValidateCatalog(schema, container, Category)
-            || !ValidateCatalog(schema, container, Unit))
+            || schema is null || container is null)
             throw new OnecODataException("incompatible-metadata");
+        return (schema, container);
     }
 
     private static bool ValidateCatalog(XElement schema, XElement container, Catalog catalog)
