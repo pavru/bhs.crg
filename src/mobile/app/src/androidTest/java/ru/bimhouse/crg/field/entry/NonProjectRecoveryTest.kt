@@ -1,0 +1,193 @@
+package ru.bimhouse.crg.field.entry
+
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.bimhouse.crg.field.join.FieldHttpFailure
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+
+class NonProjectRecoveryTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val owner = ReportOwner("work65-recovery", UUID.randomUUID())
+    private val db = OfflineDatabase.open(context, owner)
+    private val store = OfflineReportStore(db)
+    private val delivery = FieldDeliveryStore(db)
+    private val zone = ZoneId.of("Asia/Vladivostok")
+    private val profile = FieldSession(owner, "Work", "", zone, emptyList(), emptyList(), emptyList())
+    private val day = LocalDate.parse("2026-12-13")
+    private val id = UUID.randomUUID()
+    private val line = WorkLine(UUID.randomUUID().toString(), customName = "Склад")
+    private val input = ReportInput(ReportPlacement(zone, nonProject = true), day, hours = "2", lines = listOf(line))
+
+    @After
+    fun cleanUp() {
+        store.close()
+        context.deleteDatabase(owner.databaseName())
+    }
+
+    private fun action() = LocalAction(UUID.randomUUID(), Instant.parse("2026-12-13T04:30:00Z"))
+
+    private fun report(target: UUID, version: Int, status: String, empty: Boolean = false) = buildJsonObject {
+        put("id", target.toString())
+        put("date", day.toString())
+        put("shift", "day")
+        put("isNonProject", true)
+        put("status", status)
+        if (!empty) put("hours", 2)
+        if (status != "draft") put("submittedAt", "2026-12-13T04:00:00Z")
+        put("seq", version)
+        put("version", version.toString())
+        put("lines", JsonArray(if (empty) emptyList() else listOf(buildJsonObject {
+            put("id", line.id)
+            put("description", line.customName)
+        })))
+    }
+
+    private fun JsonObject.bytes() = toString().encodeToByteArray()
+
+    @Test
+    fun explicitlyRestoresDeletedWorkFromPendingSubmissionOnKeyCollision() = runBlocking {
+        val target = UUID.randomUUID()
+        val path = "$FIELD_NON_PROJECT_REPORTS/$target"
+        val submission = action()
+        val draft = store.create(id, input, action())
+        val submitted = store.submit(id, draft.report.revision, submission)
+        store.edit(id, submitted.report.revision, input.copy(lines = emptyList()), action())
+        FieldOutbox(delivery, get = {
+            assertEquals(path, it)
+            report(target, 1, "draft", empty = true).bytes()
+        }, nonProjectReports = true, send = {
+            throw FieldHttpFailure(409, "report-key-taken", buildJsonObject { put("existingId", target.toString()) }.bytes())
+        }).deliver()
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertTrue(review.restoreSubmission)
+        assertTrue(review.merged.isEmpty())
+        assertEquals(listOf(line), review.choiceLines)
+        assertTrue(review.chooseHours)
+        assertEquals("2", review.localHours)
+        assertEquals("Добавьте хотя бы одну работу.", review.requiredLineError(review.merged, profile, review.localHours))
+        assertTrue(runCatching { store.confirmRepairReview(review, profile, action(), takeLocalHours = true) }.isFailure)
+        val restore = review.lineChoices.single()
+        assertEquals(listOf(line), applyRepairLineChoices(review, setOf(restore)))
+        store.confirmRepairReview(review, profile, action(), selected = setOf(restore), takeLocalHours = true)
+        val sent = mutableListOf<String>()
+        FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+            sent += request.path
+            if (request.method == "PUT") {
+                assertEquals("1", request.version)
+                assertEquals("2", request.body.fieldText("hours"))
+                assertEquals(line.id, request.body.getValue("lines").jsonArray.single().jsonObject.fieldText("id"))
+                report(target, 2, "draft").bytes()
+            } else {
+                assertEquals("2", request.version)
+                assertEquals(submission.id.toString(), request.body.fieldText("changeId"))
+                report(target, 3, "submitted").bytes()
+            }
+        }).deliver()
+        assertEquals(listOf(path, "$path/submit"), sent)
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun acceptsMatchingEditWithoutSubmitAndRetainsLaterInputAcrossRestart() = runBlocking {
+        delivery.refreshRepairSource(buildJsonObject {
+            report(id, 1, "draft").forEach { (key, value) -> put(key, value) }
+            put("hours", 1)
+        })
+        store.reconcileReports(profile)
+        store.edit(id, requireNotNull(store.report(id)).report.revision, input, action())
+        val draft = NonProjectDraft(day.toString(), Shift.DAY, "3", listOf(line))
+        store.persistNonProjectDraft(draft)
+        FieldOutbox(delivery, get = { report(id, 2, "accepted").bytes() }, nonProjectReports = true,
+            send = { throw FieldHttpFailure(409, "version-conflict") }).deliver()
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertFalse(review.submitPending)
+        assertTrue(review.alreadyAccepted(review.merged, review.hours))
+        assertFalse(review.alreadyAccepted(review.merged, "3"))
+        store.confirmRepairReview(review, profile, action())
+        store.close()
+        OfflineReportStore.open(context, owner).use { reopened ->
+            reopened.reconcileReports(profile)
+            val record = requireNotNull(reopened.report(id)).report
+            assertEquals(ReportStatus.ACCEPTED, record.status)
+            assertEquals("2", record.hours)
+            assertEquals("2026-12-13T04:00:00Z", record.submittedAt)
+            assertEquals(draft, reopened.nonProjectDrafts().single())
+            assertTrue(reopened.pendingActions().isEmpty())
+        }
+    }
+
+    @Test
+    fun missingOptionalRoutesDoNotBlockSiteReportFeedOrChangePendingRequest() = runBlocking {
+        store.create(id, input, action())
+        FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true,
+            send = { throw FieldHttpFailure(404, null) }).deliver()
+        val paused = delivery.state(id.toString())
+        assertEquals("nonproject-unavailable", paused.refusal)
+        val prepared = requireNotNull(paused.request())
+        val sync = NonProjectSync(db)
+        val data = FieldSyncStore(db)
+        for ((index, missing) in listOf("assignments", "reports").withIndex()) {
+            val siteId = UUID.randomUUID().toString()
+            val seq = index + 1
+            val siteReport = buildJsonObject {
+                put("id", siteId)
+                put("seq", seq)
+                put("version", seq.toString())
+                put("status", "returned")
+                put("returnComment", "Исправьте объём")
+            }
+            val reader = FieldReferenceSync(data) { path ->
+                when {
+                    path.startsWith("/api/field/v1/nonproject/$missing") -> throw FieldHttpFailure(404, null)
+                    path.startsWith("/api/field/v1/nonproject/assignments") ->
+                        fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(day.toString(), emptyList())).encodeToByteArray()
+                    path.startsWith("$FIELD_REPORTS?since=") ->
+                        fieldSyncJson.encodeToString(FieldReportPage(listOf(siteReport), emptyList(), seq.toLong(), false))
+                            .encodeToByteArray()
+                    else -> error(path)
+                }
+            }
+            val result = reader.receiveReportFeeds(sync, true, "device") { true }
+            assertTrue(result.reportsRead)
+            assertEquals("nonproject-read-unavailable", result.warning)
+            assertEquals(siteReport, data.fieldReport(siteId))
+            assertEquals(prepared, delivery.state(id.toString()).request())
+        }
+        val recovered = FieldReferenceSync(data) { path ->
+            if (path.endsWith("assignments"))
+                fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(day.toString(), emptyList())).encodeToByteArray()
+            else fieldSyncJson.encodeToString(FieldReportPage(emptyList(), emptyList(), 3L, false)).encodeToByteArray()
+        }
+        assertNull(recovered.receiveReportFeeds(sync, true, "device") { true }.warning)
+        FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = {
+            assertEquals(prepared, it)
+            report(id, 4, "draft").bytes()
+        }).deliver()
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun doesNotSuppressAccessDenialOrMissingOrdinaryRoute() = runBlocking {
+        val sync = NonProjectSync(db)
+        for ((capable, status) in listOf(true to 403, false to 404)) {
+            val reader = FieldReferenceSync(FieldSyncStore(db)) { throw FieldHttpFailure(status, null) }
+            val error = runCatching { reader.receiveReportFeeds(sync, capable, "device") { true } }.exceptionOrNull()
+            assertEquals(status, (error as FieldHttpFailure).status)
+        }
+    }
+}

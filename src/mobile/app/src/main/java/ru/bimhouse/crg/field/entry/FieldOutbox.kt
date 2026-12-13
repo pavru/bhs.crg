@@ -97,8 +97,12 @@ internal class FieldOutbox(
                         continue
                     }
                     val attempted = inFlight.request()
-                    val reason = if (attempted?.assignmentWrite == true && error.status == 404 &&
-                        error.reason != "report-not-found") "assignment-entry-unavailable" else error.reason ?: "http-${error.status}"
+                    val unavailable = error.status == 404 && error.reason != "report-not-found"
+                    val reason = when {
+                        unavailable && snapshot.report.isNonProject -> "nonproject-unavailable"
+                        unavailable && attempted?.assignmentWrite == true -> "assignment-entry-unavailable"
+                        else -> error.reason ?: "http-${error.status}"
+                    }
                     val refused = inFlight.copy(refusal = reason, refusalJson = details?.toString())
                     store.save(refused)
                     if (canReview && (reason == "version-conflict" ||

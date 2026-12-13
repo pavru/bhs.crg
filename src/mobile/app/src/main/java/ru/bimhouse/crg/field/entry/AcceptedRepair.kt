@@ -28,19 +28,27 @@ internal data class RepairReview(
     val remoteHours: String?,
     val remoteNote: String?,
     val merged: List<WorkLine>,
-    val remoteStatus: ReportStatus,
+    val remoteReport: ReportRecord,
     val queue: List<PendingReportAction>,
     val localHours: String?,
     val hours: String?,
     val chooseHours: Boolean,
-    val lineChoices: List<RepairLineChoice>,
+    private val differences: List<RepairLineChoice>,
     val hasLineBase: Boolean,
     val nonProject: Boolean,
     val remoteId: String,
     val unfinished: NonProjectDraft?,
 ) {
     val submitPending: Boolean get() = queue.any { it.action == ReportAction.SUBMIT }
+    val remoteStatus: ReportStatus get() = remoteReport.status
     val remoteAccepted: Boolean get() = remoteStatus == ReportStatus.ACCEPTED
+
+    // После подачи могли удалить все строки. Для подтверждения пустого черновика
+    // предлагаем восстановить работу из SUBMIT, но не возвращаем её без выбора.
+    val restoreSubmission = nonProject && submitPending && remoteStatus.keyEditable &&
+        local.isEmpty() && merged.isEmpty()
+    val choiceLines = if (restoreSubmission) queue.single { it.action == ReportAction.SUBMIT }.snapshot().lines else local
+    val lineChoices = if (restoreSubmission) choiceLines.map { RepairLineChoice(it.id, RepairLineField.ROW) } else differences
 
     val needsHoursInput: Boolean get() = nonProject && (submitPending || !remoteStatus.keyEditable) &&
         localHours == null && remoteHours == null
@@ -52,7 +60,7 @@ internal data class RepairReview(
     }
 
     fun alreadyAccepted(lines: List<WorkLine>, reviewedHours: String?): Boolean =
-        submitPending && remoteAccepted && lines == remote && sameReportHours(reviewedHours, remoteHours)
+        (nonProject || submitPending) && remoteAccepted && lines == remote && sameReportHours(reviewedHours, remoteHours)
 }
 
 internal fun sameReportHours(a: String?, b: String?): Boolean {

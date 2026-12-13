@@ -41,6 +41,7 @@ export interface NonProjectReport {
   note?: string | null;
   status: ReportStatus;
   returnComment?: string | null;
+  seq?: number;
   version: string;
   replayed?: boolean;
   appliedVersion?: string | null;

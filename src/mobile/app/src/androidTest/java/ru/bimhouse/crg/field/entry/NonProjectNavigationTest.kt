@@ -84,6 +84,33 @@ class NonProjectNavigationTest {
     }
 
     @Test
+    fun acceptedReportExposesUnfinishedHoursOnlyAfterExplicitRepair() {
+        context.deleteDatabase(owner.databaseName())
+        val id = UUID(0x2142, 3).toString()
+        val key = nonProjectKey(day.toString(), Shift.DAY)
+        runBlocking {
+            withHistoryDatabase(context, owner) { db ->
+                val row = ReportRecord(id, null, null, zone.id, null, zone.id, day.toString(), Shift.DAY,
+                    SubmissionWindow.endsAt(zone, day, Shift.DAY).toString(), "2", null, ReportStatus.ACCEPTED,
+                    null, 1, nonProjectKey = key)
+                db.dao().insert(row)
+                val line = WorkLine(UUID.randomUUID().toString(), customName = "Склад")
+                db.dao().insertLines(listOf(ReportLineRecord(id, 0, line)))
+                NonProjectSync(db).changeDraft(key, NonProjectDraft(day.toString(), Shift.DAY, "3", listOf(line)))
+            }
+        }
+        ActivityScenario.launch(EntryActivity::class.java).use {
+            awaitTag("report-row-$id")
+            compose.onNodeWithTag("report-row-$id").performScrollTo().performClick()
+            compose.onNodeWithText("Часы за смену · 2").assertExists()
+            compose.onNodeWithText("Сохранить").assertDoesNotExist()
+            compose.onNodeWithText("Исправить отчёт").performScrollTo().performClick()
+            compose.onNodeWithText("Сохранение изменений вернёт отчёт в приёмку.").assertExists()
+            compose.onNode(hasText("Часы за смену") and hasText("3")).assertExists()
+        }
+    }
+
+    @Test
     fun requestsDateOfRestoredDraftInsteadOfLastCalendarSelection() {
         context.deleteDatabase(owner.databaseName())
         runBlocking {

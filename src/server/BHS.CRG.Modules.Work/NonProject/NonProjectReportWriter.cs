@@ -97,22 +97,19 @@ internal sealed partial class NonProjectReportWriter(
             return (report, true, applied.Version);
         }
         ReportPeriods.EnsureOpen(boundaries, report);
+        // Только подтверждённый выше changeId разрешает повтор со старой версией.
+        EnsureVersion(report, seen);
         if (report.Status == ReportStatus.Submitted)
         {
-            if (viewer.FieldDelivery is not null)
+            if (viewer.FieldDelivery is not null && report.SubmittedBy == ReportSubmitter.Auto
+                && body?.DeviceTime is { } actedAt && actedAt <= report.WindowEndsAt && !await reads.HasFieldReceiptAsync(id, ct))
             {
-                EnsureVersion(report, seen);
-                if (report.SubmittedBy == ReportSubmitter.Auto && body?.DeviceTime is { } actedAt
-                    && actedAt <= report.WindowEndsAt && !await reads.HasFieldReceiptAsync(id, ct))
-                {
-                    await submission.RecordFieldReceiptAsync(report, actor, await people.ExecutorAsync(report.EmployeeId, ct),
-                        body.ChangeId ?? Guid.NewGuid(), actedAt, clock.UtcNow(), ct);
-                    await tx.CommitAsync(ct);
-                }
+                await submission.RecordFieldReceiptAsync(report, actor, await people.ExecutorAsync(report.EmployeeId, ct),
+                    body.ChangeId ?? Guid.NewGuid(), actedAt, clock.UtcNow(), ct);
+                await tx.CommitAsync(ct);
             }
             return (report, true, db.VersionOf(report));
         }
-        EnsureVersion(report, seen);
         if (report.Hours is null || report.Lines.Count == 0)
             throw new InvalidRequestException("Укажите часы и добавьте хотя бы одну работу.");
         var now = clock.UtcNow();

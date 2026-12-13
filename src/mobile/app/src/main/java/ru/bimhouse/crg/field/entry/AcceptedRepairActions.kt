@@ -87,13 +87,15 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                     "Часы смены. В офисе: ${review.remoteHours ?: "Не указаны"}. На телефоне: ${review.localHours ?: "Не указаны"}.",
                     takeLocalHours, { takeLocalHours = it })
                 if (review.lineChoices.isNotEmpty()) {
-                    if (review.nonProject && review.remoteId != review.reportId)
+                    if (review.restoreSubmission)
+                        Text("После подачи все строки убраны. Выберите работы из сохранённой подачи, которые нужно восстановить.")
+                    else if (review.nonProject && review.remoteId != review.reportId)
                         Text("На эту смену уже есть отчёт. Сверьте состав и выберите значения для спорных строк.")
                     else if (review.nonProject || review.hasLineBase)
                         Text("Отметьте, какие значения взять с телефона. Связанные реквизиты показаны вместе.")
                     else Text("У старой правки нет исходного снимка. Отметьте, что перенести с телефона. Остальное сохранится в офисной версии.")
                     val office = review.remote.associateBy { it.id }
-                    val phone = review.local.associateBy { it.id }
+                    val phone = review.choiceLines.associateBy { it.id }
                     val site = profile.siteForReport(report)
                     review.lineChoices.groupBy { it.lineId }.forEach { (id, changes) ->
                         val remote = office[id]

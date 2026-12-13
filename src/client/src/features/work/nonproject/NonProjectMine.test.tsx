@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
-import type { NonProjectReport } from '@/shared/api/nonProjectWork';
+import { NON_PROJECT_KEY, type NonProjectReport } from '@/shared/api/nonProjectWork';
 import { ReportComparison } from './ReportComparison';
 import { NonProjectMine } from './NonProjectMine';
 
@@ -53,7 +53,7 @@ it.each([false, true])('сверяет объём по новой строке �
 it('открывает сохранённую строку задания без дубликата и отправляет версию отчёта', async () => {
   const date = '2026-12-13';
   const lines = [{ id: 'existing-line', dailyAssignmentId: 'assignment', description: 'Склад' }];
-  const saved = { id: 'report', employeeId: 'employee', date, shift: 'day', status: 'draft', hours: 2, version: 'v1', lines } satisfies NonProjectReport;
+  const saved = { id: 'report', employeeId: 'employee', date, shift: 'day', status: 'draft', hours: 2, seq: 1, version: 'v1', lines } satisfies NonProjectReport;
   vi.mocked(apiClient.get).mockImplementation(async path => {
     if (path.endsWith('/mine')) return { data: { date, items: [
       { id: 'assignment', name: 'Склад', date },
@@ -61,7 +61,7 @@ it('открывает сохранённую строку задания без
     ] } };
     return { data: { items: [saved], cursor: 1, more: false } };
   });
-  vi.mocked(apiClient.put).mockResolvedValue({ data: { ...saved, version: 'v2' } });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { ...saved, seq: 2, version: 'v2' } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><NonProjectMine date={date} /></QueryClientProvider>);
 
@@ -95,6 +95,36 @@ it('открывает сохранённую строку задания без
     2, '/work/nonproject/reports/report',
     expect.objectContaining({ lines: [changed] }),
     { headers: { 'If-Match': 'v2' } },
+  ));
+});
+
+it.each([false, true])('обновляет возвращённый отчёт с учётом локальных правок (правки %s)', async dirty => {
+  const date = '2026-12-13';
+  const base: NonProjectReport = {
+    id: 'report', employeeId: 'employee', date, shift: 'day', status: 'submitted', hours: 2,
+    version: 'v1', seq: 1, lines: [{ id: 'line', description: 'Склад' }],
+  };
+  const returned: NonProjectReport = {
+    ...base, status: 'returned', version: 'v2', seq: 2, returnComment: 'Уточните время', hours: 3,
+  };
+  const client = new QueryClient();
+  vi.mocked(apiClient.get).mockImplementation(async path => path.endsWith('/mine')
+    ? { data: { date, items: [] } } : { data: { items: [base], cursor: 1, more: false } });
+  render(<QueryClientProvider client={client}><NonProjectMine reportsOnly /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'день · Подан' }));
+  if (dirty) fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '4' } });
+  act(() => { client.setQueryData([...NON_PROJECT_KEY, 'reports'], [returned]); });
+  fireEvent.click(await screen.findByRole('button', { name: 'день · Возвращён' }));
+  if (!dirty) {
+    expect(screen.getByText('Уточните время')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Подать на приёмку' })).toBeTruthy();
+  }
+  expect(screen.getByDisplayValue(dirty ? '4' : '3')).toBeTruthy();
+  vi.mocked(apiClient.put).mockRejectedValueOnce({ response: { status: 409, data: { error: 'Конфликт' } } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith(
+    '/work/nonproject/reports/report', expect.objectContaining({ hours: dirty ? 4 : 3 }),
+    { headers: { 'If-Match': dirty ? 'v1' : 'v2' } },
   ));
 });
 

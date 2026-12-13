@@ -158,7 +158,7 @@ internal fun reviewRepairLines(base: List<WorkLine>?, local: List<WorkLine>, rem
 }
 
 internal fun applyRepairLineChoices(review: RepairReview, selected: Set<RepairLineChoice>): List<WorkLine> =
-    applyRepairLineChoices(review.local, review.merged, selected)
+    applyRepairLineChoices(review.choiceLines, review.merged, selected)
 
 internal fun applyRepairLineChoices(local: List<WorkLine>, suggested: List<WorkLine>,
     selected: Set<RepairLineChoice>): List<WorkLine> {

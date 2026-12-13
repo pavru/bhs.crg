@@ -137,7 +137,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             }
         val unfinished = key.nonProjectKey?.let { shiftKey -> nonProjectDrafts().find { it.key == shiftKey } }
         RepairReview(id, version, local, remote.lines, remoteHours, remote.report.note, lines.merged,
-            remote.report.status, queue, localHours,
+            remote.report, queue, localHours,
             if (localChangedHours && !chooseHours) localHours else remoteHours, chooseHours, lines.choices,
             base?.repairBase != null, nonProject = key.isNonProject, remoteId = target, unfinished = unfinished)
     }
@@ -154,7 +154,9 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile, hours)
         check(requiredError == null) { requireNotNull(requiredError) }
         val status = if (alreadyAccepted) ReportStatus.ACCEPTED else current.status
-        val report = current.copy(hours = hours, note = review.remoteNote, status = status, revision = current.revision + 1)
+        val header = if (alreadyAccepted && review.nonProject) review.remoteReport else current
+        val report = header.copy(id = current.id, hours = hours, note = review.remoteNote, status = status,
+            revision = current.revision + 1)
         dao.update(report)
         for (row in dao.lines(report.id)) {
             if (lines.none { it.id == row.value.id }) db.photoDao().removeLine(report.id, row.value.id)
@@ -168,7 +170,11 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         }
         db.deliveryDao().save(state.copy(remoteId = review.remoteId, version = review.version,
             inFlightJson = null, refusal = null, refusalJson = null))
-        review.resumeDraft(lines, hours)?.also { persistNonProjectDraft(it) }
+        review.resumeDraft(lines, hours)?.let { draft ->
+            val resumed = if (alreadyAccepted) draft.copy(repair = false) else draft
+            persistNonProjectDraft(resumed)
+            resumed
+        }
     }
 
     private suspend fun queueReviewedReport(review: RepairReview, result: LocalReport, action: LocalAction) {

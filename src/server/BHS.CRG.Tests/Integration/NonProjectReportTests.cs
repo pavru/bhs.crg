@@ -102,6 +102,33 @@ public sealed class NonProjectReportTests(AssignmentHost host)
     }
 
     [Fact]
+    public async Task Подача_устаревшей_версии_после_чужой_подачи_отличается_от_повтора()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (_, installer) = await world.InstallerAsync("Монтажник");
+        var path = $"{Root}/reports/{Guid.NewGuid()}";
+        var lines = new[] { new { id = Guid.NewGuid(), description = "Склад" } };
+        object Draft(int hours) => new { date = Day16, shift = "day", hours, lines, changeId = Guid.NewGuid() };
+
+        using var first = await PutAsync(installer, path, "0", Draft(2));
+        var original = Version(await ReadAsync(first, HttpStatusCode.Created));
+        using var second = await PutAsync(installer, path, original, Draft(3));
+        var edited = Version(await ReadAsync(second, HttpStatusCode.OK));
+        var action = new { changeId = Guid.NewGuid() };
+        using var sent = await PostAsync(installer, path + "/submit", edited, action);
+        var submitted = await ReadAsync(sent, HttpStatusCode.OK);
+
+        using var stale = await PostAsync(installer, path + "/submit", original, new { changeId = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var retry = await PostAsync(installer, path + "/submit", edited, action);
+        var replay = await ReadAsync(retry, HttpStatusCode.OK);
+        Assert.True(replay.GetProperty("replayed").GetBoolean());
+        Assert.Equal(Version(submitted), Version(replay));
+        Assert.Equal(3m, replay.GetProperty("hours").GetDecimal());
+    }
+
+    [Fact]
     public async Task Все_стройки_сохраняют_свои_часы_вне_проекта_и_не_раскрывают_чужие()
     {
         var world = new ReportWorld(host);

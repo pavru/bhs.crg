@@ -40,6 +40,19 @@ function draftOf(saved?: NonProjectReport): Draft {
   };
 }
 
+// Версия записи непрозрачна. Порядок снимков задаёт seq, в том числе пока
+// обновляется список после успешного сохранения.
+function currentDraft(draft: Draft | undefined, latest: NonProjectReport | undefined): Draft {
+  if (!draft) return draftOf(latest);
+  const saved = draft.saved;
+  if (!latest || saved?.version === latest.version || draft.busy || draft.repair || draft.operation ||
+    draft.conflictId || draft.problem) return draft;
+  if (saved?.seq != null && latest.seq != null && latest.seq < saved.seq) return draft;
+  const unchanged = draft.hours === String(saved?.hours ?? '') &&
+    (draft.lines === saved?.lines || JSON.stringify(draft.lines) === JSON.stringify(saved?.lines ?? []));
+  return unchanged ? draftOf(latest) : draft;
+}
+
 export function NonProjectMine({ date = '', reportsOnly = false, enabled = true }: {
   date?: string; reportsOnly?: boolean; enabled?: boolean;
 }) {
@@ -60,7 +73,7 @@ export function NonProjectMine({ date = '', reportsOnly = false, enabled = true 
 
   function open(shift: ReportShift, assignment?: NonProjectAssignment) {
     const key = day + '/' + shift;
-    const draft = drafts[key] ?? draftOf(ownReports.find(row => row.shift === shift));
+    const draft = currentDraft(drafts[key], ownReports.find(row => row.shift === shift));
     if (draft.busy) return;
     const readOnly = draft.saved?.status === 'accepted' && !draft.repair;
     const lines = readOnly ? draft.lines : transfer(draft.lines, assignment);
@@ -70,10 +83,14 @@ export function NonProjectMine({ date = '', reportsOnly = false, enabled = true 
 
   function editor(shift: ReportShift) {
     const key = day + '/' + shift;
-    return <Editor key={key} day={day} dateInvalid={!!dateProblem || !day} shift={shift} draft={drafts[key]} assignments={assignments}
+    const stored = drafts[key];
+    const latest = ownReports.find(row => row.shift === shift);
+    const draft = currentDraft(stored, latest);
+    return <Editor key={key} day={day} dateInvalid={!!dateProblem || !day} shift={shift} draft={draft} assignments={assignments}
       assignment={selected} onShift={next => open(next, selected)}
       update={patch => setDrafts(all => {
-        const current = all[key];
+        // Первое изменение после обновления списка должно опираться на показанную версию.
+        const current = all[key] === stored ? draft : all[key];
         const changes = typeof patch === 'function' ? patch(current) : patch;
         return { ...all, [key]: { ...current, ...changes } };
       })} />;

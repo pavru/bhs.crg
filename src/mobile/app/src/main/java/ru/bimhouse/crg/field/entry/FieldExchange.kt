@@ -149,7 +149,7 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
 
                     notices.publish(notifications, setOf(FieldNoticeKind.ASSIGNMENTS), server::isActive)
                 else notices.publish(notifications, emptySet(), server::isActive)
-                val readReports = try {
+                val feeds = try {
                     try {
                         FieldOutbox(delivery, server::get, server.dailyAssignmentEntry,
                             extraSiteAssignments = info.extraSiteAssignments, nonProjectReports = info.nonProjectReports,
@@ -159,13 +159,13 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                     } catch (error: FieldHttpFailure) {
                         if (error.status != 409 || error.reason != "client-outdated") throw error
                     }
-                    NonProjectSync(db).receive(info.nonProjectReports, binding.credentials.deviceId, server::get, server::isActive)
-                    reader.receiveReports(binding.credentials.deviceId, server::isActive)
+                    reader.receiveReportFeeds(NonProjectSync(db), info.nonProjectReports,
+                        binding.credentials.deviceId, server::isActive)
                 } finally {
                     if (db.photoDao().hasPending())
                         FieldExchangeSchedule(applicationContext, binding.usesOfficeNetwork).requestPhotos(owner)
                 }
-                if (readReports) {
+                if (feeds.reportsRead) {
                     notices.publish(notifications, setOf(FieldNoticeKind.RETURN), server::isActive)
                     checkFieldUpdate(applicationContext, binding, info, notices, notifications, server::isActive)
                 }
@@ -177,7 +177,7 @@ class FieldExchangeWorker(context: Context, params: WorkerParameters) : Coroutin
                 }
                 if (limits != null) db.photoDao().saveLimits(fieldSyncJson.decodeFromString(limits.decodeToString()))
                 reader.receiveDirectory(now, binding.credentials.deviceId)
-                val snapshot = delivery.snapshot(Instant.now().toString(), null, null)
+                val snapshot = delivery.snapshot(Instant.now().toString(), null, feeds.warning)
                 val response = server.exchange("/api/field/v1/device/observation", "PUT", buildJsonObject {
                     put("apkVersionCode", versionCode)
                     put("pendingReports", snapshot.reportCount)
