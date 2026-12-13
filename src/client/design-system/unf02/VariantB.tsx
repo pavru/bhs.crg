@@ -59,17 +59,18 @@ export default function VariantB() {
     setReview(false);
     requestAnimationFrame(() => heading.current?.focus());
   }
-  function verifyFamily(confirm = false) {
+  function verifyFamily(onUnchanged: () => void) {
     check(() => {
       if (data.sourceChanged && !data.revised) {
         save({ revised: true }, 'М-103 изменена в архиве, К-207 добавлена в подтип. Решения по остальным карточкам сохранены.');
         open('archive');
-      } else if (confirm) {
-        save({ complete: true }, 'Переход семейства записан в журнал.');
       } else {
-        setReview(true);
+        onUnchanged();
       }
     });
+  }
+  function refreshFamily() {
+    verifyFamily(() => setNotice('Состав семейства сверен, решения восстановлены.'));
   }
   const count = data.revised ? 7 : 6;
   const groups: Topic[] = ['batch', 'choice', 'missing', 'cert', ...(data.revised ? ['archive', 'new'] as const : [])];
@@ -84,12 +85,12 @@ export default function VariantB() {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h2 className="text-headline-small">Сверка семейства</h2>
         <p className="text-body-medium text-on-surface-variant">Номенклатура · переход на единицы справочника</p></div>
-      {view === 'ready' && !data.complete && <Button variant="outlined" onClick={() => check(() => setNotice('Состав семейства сверен, решения восстановлены.'))}>Повторить проверку</Button>}
+      {view === 'ready' && !data.complete && <Button variant="outlined" onClick={refreshFamily}>Повторить проверку</Button>}
     </div>
     <div role="status" className="text-body-medium text-on-surface-variant">{view === 'ready' && notice}</div>
     {view === 'loading' && <Card><div role="status" className="flex items-center gap-3"><CircularProgress />Сверяем типы, архив и связи сертификатов…</div></Card>}
     {view === 'error' && <Card invalid title="Проверка прервана"><p role="alert">Истекло время чтения архивных карточек. Состав семейства не подтверждён.</p>
-      <Button variant="tonal" onClick={() => check()}>Повторить чтение</Button></Card>}
+      <Button variant="tonal" onClick={refreshFamily}>Повторить чтение</Button></Card>}
     {view === 'empty' && <Card title="Карточек для перехода нет"><p>В этом примере семейство пусто, включая архив и подтипы.</p>
       <Button variant="tonal" onClick={() => check()}>Вернуться к семейству</Button></Card>}
     {view === 'ready' && data.complete && <Card title="Переход завершён"><p>Все {count} карточек используют ссылки на единицы. Обе связи сертификатов сохранены.</p>
@@ -122,9 +123,11 @@ export default function VariantB() {
             <Button variant="tonal" disabled={data.new} onClick={() => save({ new: true }, 'Новая карточка сверена.')}>Подтвердить замену на метр</Button></>}
           {topic === 'cert' && <>
             <p>Стройка «Северная» · М-101 и М-102</p>
-            <p>После замены «шт.» и «шт» на ЕИ-001 у двух материалов «Зажим» совпадёт ключ. В этой области для них подобраны разные сертификаты.</p>
+            <p>{data.cert
+              ? 'После уточнения марки ключи материалов различаются. Для каждого материала подбирается прежний сертификат.'
+              : 'После замены «шт.» и «шт» на ЕИ-001 у двух материалов «Зажим» совпадёт ключ. В этой области для них подобраны разные сертификаты.'}</p>
             <p className="text-on-surface">М-101 → СТ-041<br />М-102 → СТ-072</p>
-            {data.cert ? <p>Проверено по исправленным данным. Для каждого материала подбирается прежний сертификат.</p> : <>
+            {!data.cert && <>
               <Button variant="outlined" onClick={() => setShowSources(!showSources)}>{showSources ? 'Скрыть исходные карточки' : 'Сверить исходные карточки'}</Button>
               {showSources && <><p>По карточкам поставки различаются исполнения зажима. В идентифицирующем поле «Марка» у М-102 пропущен индекс Б.</p>
                 <Button variant="tonal" disabled={data.sourceFixed} onClick={() => save({ sourceFixed: true }, 'В примере исправлена марка М-102. Требуется повторная проверка подбора.')}>
@@ -137,8 +140,8 @@ export default function VariantB() {
         </Card>
         <Card title="Переход всего семейства"><p>{pending ? `Осталось разобрать групп: ${pending}.` : `Все решения готовы. Будут повторно проверены все ${count} карточек.`}</p>
           {review ? <><p>Повторная сверка завершена. Схема, значения и связи сертификатов готовы к одновременному применению.</p>
-            <Button variant="filled" onClick={() => verifyFamily(true)}>Подтвердить переход</Button></>
-            : <Button variant="filled" disabled={pending > 0} onClick={() => verifyFamily()}>Сверить всё семейство</Button>}
+            <Button variant="filled" onClick={() => verifyFamily(() => save({ complete: true }, 'Переход семейства записан в журнал.'))}>Подтвердить переход</Button></>
+            : <Button variant="filled" disabled={pending > 0} onClick={() => verifyFamily(() => setReview(true))}>Сверить всё семейство</Button>}
         </Card>
       </div>
     </div>}
