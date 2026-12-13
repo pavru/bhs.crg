@@ -4,6 +4,8 @@ namespace BHS.CRG.Infrastructure.Onec;
 
 public sealed partial class OnecNomenclatureReader
 {
+    private static readonly TimeSpan ConnectionCheckTimeout = TimeSpan.FromSeconds(60);
+
     internal enum OptionalFieldState { Unavailable, Unsampled, Missing, Null, Empty, Present }
 
     internal sealed record DirectionCheck(string Direction, string? Error, bool SampleRead,
@@ -14,7 +16,7 @@ public sealed partial class OnecNomenclatureReader
     {
         using var http = CreateClient(source);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        deadline.CancelAfter(ConnectionCheckTimeout);
         var client = new OnecODataClient(http, source);
         try
         {

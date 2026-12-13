@@ -69,6 +69,21 @@ public sealed partial class OnecNomenclatureReaderTests
     }
 
     [Fact]
+    public async Task Connection_check_accepts_slow_valid_responses_across_directions()
+    {
+        using var remote = PublicationStub(true, responseDelay: TimeSpan.FromSeconds(2));
+        var result = await new OnecNomenclatureReader(remote).CheckConnectionAsync(
+            Connection(), SyntheticPublication, default);
+
+        Assert.All(result, check =>
+        {
+            Assert.Null(check.Error);
+            Assert.True(check.SampleRead);
+        });
+        Assert.Equal(10, remote.Requests.Count);
+    }
+
+    [Fact]
     public async Task Missing_article_only_blocks_stock()
     {
         using var remote = PublicationStub(true, publishArticle: false);
@@ -129,7 +144,8 @@ public sealed partial class OnecNomenclatureReaderTests
     }
 
     private static OnecStub PublicationStub(bool publishItemType, string returnedWorkType = "ВидРабот",
-        string? unitFullName = null, bool publishArticle = true, bool publishProjectParents = false, bool emptyUnits = false)
+        string? unitFullName = null, bool publishArticle = true, bool publishProjectParents = false,
+        bool emptyUnits = false, TimeSpan? responseDelay = null)
     {
         var stock = Row("11000000-0000-4000-8000-000000000001");
         var work = Row("12000000-0000-4000-8000-000000000001");
@@ -163,7 +179,7 @@ public sealed partial class OnecNomenclatureReaderTests
             _ when request.Path == KeyPath(Nomenclature, stock) => Json(stock.ToJsonString()),
             _ when request.Path == KeyPath(Nomenclature, work) => Json(work.ToJsonString()),
             _ => null
-        });
+        }, responseDelay);
     }
 
     private static JsonObject Row(string key) => new()
