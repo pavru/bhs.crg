@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
-from build import CHANGE, MOBILE_CHANGE, change_dirs, read_tasks
+from build import CHANGE, MOBILE_CHANGE, UNF_CHANGE, change_dirs, read_tasks
 from milestones import attach_milestones, select
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +26,37 @@ def tasks(changes, name):
 
 
 class RoadmapTests(unittest.TestCase):
+    def test_unf_parallel_start_and_cross_change_gates(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        self.assertEqual(set(changes) - {'unf-00-epic'}, set(definitions))
+        for name, change in changes.items():
+            change['archived'] = False
+            for task in tasks(changes, name):
+                task['done'] = False
+
+        def ready():
+            attach_milestones(changes, definitions)
+            parts = [part for change in changes.values() for part in change.get('milestones', [])]
+            for name, config in definitions.items():
+                self.assertEqual(set(config['parts']), {str(p['number']) for p in changes[name]['milestones']})
+            return {part['id'] for part in parts if part['state'] == 'ready'}
+
+        self.assertEqual(ready(), {'unf-01-odata-contract#1', 'unf-02-system-catalogs#1', 'unf-04-access#1'})
+        for task in tasks(changes, 'unf-02-system-catalogs'):
+            task['done'] = task['n'].startswith(('1.', '2.'))
+        self.assertNotIn('unf-02-system-catalogs#3', ready())
+        changes['unf-04-access']['archived'] = True
+        self.assertIn('unf-02-system-catalogs#3', ready())
+
+        changes['unf-10-apply-refresh']['archived'] = True
+        for task in tasks(changes, 'unf-14-operator-desk'):
+            task['done'] = task['n'].startswith('1.')
+        changes['unf-11-schedule']['archived'] = True
+        self.assertNotIn('unf-14-operator-desk#2', ready())
+        changes['unf-12-history']['archived'] = True
+        self.assertIn('unf-14-operator-desk#2', ready())
+
     def test_mobile_release_gate_and_independent_first_milestones(self):
         mobile = load(MOBILE_CHANGE)
         definitions = json.loads((HERE / 'milestones-5.json').read_text(encoding='utf-8'))['changes']

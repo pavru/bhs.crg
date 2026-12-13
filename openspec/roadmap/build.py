@@ -13,6 +13,7 @@ from milestones import attach_milestones
 CHANGES = HERE.parent / "changes"
 CHANGE = re.compile(r"(?:plan|work)-\d{2}-[a-z0-9-]+|core-attachment-owner")
 MOBILE_CHANGE = re.compile(r"mob-\d{2}-[a-z0-9-]+")
+UNF_CHANGE = re.compile(r"unf-\d{2}-[a-z0-9-]+")
 ARCHIVE = re.compile(r"\d{4}-\d{2}-\d{2}-(.+)")
 TASK = re.compile(r"^- \[([ xX])\] (\d+(?:\.\d+)*[a-zа-я]?)\.? (.+)$", re.IGNORECASE)
 
@@ -95,6 +96,9 @@ def build_page(stage, pattern, epics, conditions, title, lead, example, history)
             "archived": archived,
             "path": path.relative_to(HERE.parents[1]).as_posix(),
         }
+        if stage == "unf":
+            proposal = (path / "proposal.md").read_text(encoding="utf-8-sig")
+            changes[change_id]["requirements"] = re.findall(r"\[(ONEC-Q?\d+)\]", proposal)
     if missing := epics - changes.keys():
         raise SystemExit(f"Для карты {stage} нужны tasks.md зонтиков: {', '.join(sorted(missing))}")
 
@@ -130,6 +134,11 @@ def main():
                "Дорожная карта этапа 5",
                "Полевой API и приложение Android. История поставки, зависимости и результаты приёмки этапа.",
                "MOB-21", {})
+    build_page("unf", UNF_CHANGE, {"unf-00-epic"}, "milestones-unf.json",
+               "Синхронизация справочников с 1С УНФ",
+               "Волны показывают параллельные работы. Фильтр готовности выводит все доступные PR. "
+               "Для старта каждой вехи действуют её собственные условия.",
+               "ONEC-31", {})
 
 
 if __name__ == "__main__":

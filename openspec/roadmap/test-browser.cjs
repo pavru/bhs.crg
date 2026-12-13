@@ -106,6 +106,18 @@ const assert = require('node:assert/strict');
  assert.equal(await page.locator('[data-milestone]').count(),
    mobileParts.filter(part => ['waiting','unknown','partial'].includes(part.state)).length);
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'stage 5 overflows mobile');
+ await page.goto(pathToFileURL(process.cwd()+'/openspec/roadmap/dist/roadmap-unf.html').href);
+ const unfData = await page.locator('#data').textContent().then(JSON.parse);
+ const unfParts = Object.values(unfData.changes).flatMap(change => change.milestones || []);
+ assert.equal(await page.locator('[data-milestone]').count(), unfParts.length);
+ await page.locator('#f-ready').click();
+ assert.equal(await page.locator('[data-milestone]').count(),
+   unfParts.filter(part => ['ready','partial'].includes(part.state)).length);
+ await page.locator('#f-all').click();
+ await page.locator('#q').fill('ONEC-31');
+ assert.equal(await page.locator('[data-milestone="unf-09-local-create#2"]').count(), 1);
+ assert.equal(await page.locator('[data-milestone="unf-11-schedule#1"]').count(), 0);
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'UNF roadmap overflows mobile');
  assert.deepEqual(errors,[]);
  await browser.close();
  console.log('PASS: PR milestones match OpenSpec; original dates preserved; readiness filters, dependency navigation, disclosure persistence, dark theme and mobile width');

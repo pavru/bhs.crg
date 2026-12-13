@@ -1,0 +1,240 @@
+{
+  "changes": {
+    "unf-01-odata-contract": {
+      "after": [],
+      "parts": {
+        "1": {
+          "title": "Паспорт и чтение УНФ",
+          "after": []
+        }
+      }
+    },
+    "unf-02-system-catalogs": {
+      "after": [],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Проекция типов и контроль ключей",
+          "after": [
+            "unf-02-system-catalogs#1"
+          ]
+        },
+        "3": {
+          "title": "Мастер миграции и управление единицами",
+          "after": [
+            "unf-02-system-catalogs#2",
+            "unf-04-access"
+          ]
+        }
+      }
+    },
+    "unf-03-construction-profile": {
+      "after": [
+        "unf-02-system-catalogs"
+      ],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Системный профиль и переход старых строек",
+          "after": [
+            "unf-03-construction-profile#1"
+          ]
+        }
+      }
+    },
+    "unf-04-access": {
+      "after": [],
+      "parts": {
+        "1": {
+          "title": "Операции и защита прежних путей",
+          "after": []
+        }
+      }
+    },
+    "unf-05-snapshots": {
+      "after": [
+        "unf-01-odata-contract",
+        "unf-04-access"
+      ],
+      "parts": {
+        "1": {
+          "title": "Поколения, выборки и резервное восстановление",
+          "after": []
+        }
+      }
+    },
+    "unf-06-links": {
+      "after": [
+        "unf-03-construction-profile",
+        "unf-05-snapshots"
+      ],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Инварианты и общая запись",
+          "after": [
+            "unf-06-links#1"
+          ]
+        },
+        "3": {
+          "title": "Переход прежних соответствий",
+          "after": [
+            "unf-06-links#2"
+          ]
+        }
+      }
+    },
+    "unf-07-classification": {
+      "after": [
+        "unf-02-system-catalogs",
+        "unf-05-snapshots"
+      ],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Ветви и назначение типов",
+          "after": [
+            "unf-07-classification#1"
+          ]
+        }
+      }
+    },
+    "unf-08-reconciliation": {
+      "after": [
+        "unf-06-links",
+        "unf-07-classification"
+      ],
+      "parts": {
+        "1": {
+          "title": "Сохранённая сверка и применение строк",
+          "after": []
+        }
+      }
+    },
+    "unf-09-local-create": {
+      "after": [
+        "unf-08-reconciliation"
+      ],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Подбор во всех точках создания",
+          "after": [
+            "unf-09-local-create#1"
+          ]
+        }
+      }
+    },
+    "unf-10-apply-refresh": {
+      "after": [
+        "unf-08-reconciliation"
+      ],
+      "parts": {
+        "1": {
+          "title": "Обработчик обновления и восстановление связи",
+          "after": []
+        }
+      }
+    },
+    "unf-11-schedule": {
+      "after": [
+        "unf-10-apply-refresh"
+      ],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Сроки и восстановление ожиданий",
+          "after": [
+            "unf-11-schedule#1"
+          ]
+        }
+      }
+    },
+    "unf-12-history": {
+      "after": [
+        "unf-10-apply-refresh"
+      ],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Просмотр истории и уведомления",
+          "after": [
+            "unf-12-history#1"
+          ]
+        }
+      }
+    },
+    "unf-13-packages": {
+      "after": [
+        "unf-10-apply-refresh"
+      ],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Формат и сверка пакета",
+          "after": [
+            "unf-13-packages#1"
+          ]
+        },
+        "3": {
+          "title": "Подтверждение и применение пакета",
+          "after": [
+            "unf-13-packages#2"
+          ]
+        }
+      }
+    },
+    "unf-14-operator-desk": {
+      "after": [
+        "unf-10-apply-refresh"
+      ],
+      "parts": {
+        "1": {
+          "title": "Макеты и решение владельца",
+          "after": [],
+          "note": "До продуктовой правки требуется выбор владельца."
+        },
+        "2": {
+          "title": "Рабочее место и карточки",
+          "after": [
+            "unf-14-operator-desk#1",
+            "unf-11-schedule",
+            "unf-12-history"
+          ]
+        }
+      }
+    }
+  }
+}
