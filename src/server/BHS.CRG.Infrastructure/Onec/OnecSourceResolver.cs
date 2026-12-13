@@ -171,7 +171,13 @@ public sealed class OnecSourceResolver(OnecODataOptions options)
 
 public sealed class OnecODataException : Exception
 {
-    public OnecODataException(string code) : base($"Ошибка чтения OData 1С ({code}).") => Code = code;
+    public OnecODataException(string code, IReadOnlyDictionary<string, string>? directions = null)
+        : base($"Ошибка чтения OData 1С ({code}).")
+    {
+        Code = code;
+        Directions = directions;
+    }
 
     public string Code { get; }
+    public IReadOnlyDictionary<string, string>? Directions { get; }
 }
