@@ -38,17 +38,24 @@ public sealed class ReportPeople(IModuleUser user, IModuleEmployees employees)
 /// Дубль действий над отчётом в журнал ядра (ТЗ CORE-28) — после фиксации, без токена отмены и без права на отказ:
 /// изменение состоялось, и оборванный запрос или сбой журнала не вправе ответить «сбой» про него (как удаление счёта).
 /// </summary>
-public sealed class ReportActivity(IModuleConstructions constructions, IModuleActivityLog log, ILogger<ReportActivity> logger)
+public sealed class ReportActivity(
+    IModuleConstructions constructions, IModuleActivityLog log, IModuleDeferredActivityLog deferred, ILogger<ReportActivity> logger)
 {
     /// <param name="site">Имя стройки, если вызывающий его уже знает; иначе — читается здесь.</param>
     public async Task RecordAsync(
-        ModuleActivityAction action, Report report, string executor, string? before, string after, string? site = null)
+        ModuleActivityAction action, Report report, string executor, string? before, string after, string? site = null,
+        ReportJournalEntry? saved = null)
     {
         try
         {
-            site ??= await SiteNameAsync(report.ConstructionId!.Value);
-            await log.RecordAsync(action, report.Id.ToString(), ReportActions.Label(executor, site, report),
-                before, after, CancellationToken.None);
+            site ??= report.ConstructionId is { } id ? await SiteNameAsync(id) : "Вне проекта";
+            var target = report.Id.ToString();
+            var label = ReportActions.Label(executor, site, report);
+            if (saved is not null)
+                await deferred.RecordDeferredAsync(action,
+                    new(saved.Id, saved.AuthorId, saved.AuthorName, saved.ServerTime, target, label, after), CancellationToken.None);
+            else
+                await log.RecordAsync(action, target, label, before, after, CancellationToken.None);
         }
         catch (Exception lost)
         {

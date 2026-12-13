@@ -46,7 +46,9 @@ export function NonProjectOffice({ date, onDate }: { date: string; onDate: (date
       </div>}>
       <p>{row.employeeName ?? row.employeeId}</p>
       <StatusText tone={row.cancelled ? 'warning' : 'neutral'}>{row.cancelled ? 'Отменено' : 'Выдано'}</StatusText>
-      <StatusText tone={row.acceptedFacts ? 'success' : 'quiet'}>{row.acceptedFacts ? `Выполнено · ${row.acceptedVolume ?? 'без объёма'}` : 'Принятого факта пока нет'}</StatusText>
+      <StatusText tone={row.acceptedFacts ? 'success' : 'quiet'}>{row.acceptedFacts
+        ? `Выполнено · ${row.acceptedVolume == null ? 'без объёма' : [row.acceptedVolume, row.unitName].filter(value => value != null).join(' ')}`
+        : 'Принятого факта пока нет'}</StatusText>
       {editor?.replacing?.id === row.id && <IssueForm key={editor.id} id={editor.id} date={day} replacing={row}
         onClose={() => setEditor(undefined)} onIssued={() => setEditor(undefined)} />}
     </Card>)}
@@ -68,7 +70,7 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
   });
   const [search, setSearch] = useState('');
   const [work, changeWork] = useState<WorkInput>(replacing ? {
-    workTypeId: replacing.workTypeId, unitId: replacing.unitId,
+    workTypeId: replacing.workTypeId, unitId: replacing.unitId, unitName: replacing.unitName,
     workTypeName: replacing.workTypeId ? replacing.name : undefined,
     description: replacing.workTypeId ? undefined : replacing.name,
   } : {});

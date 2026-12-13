@@ -14,14 +14,44 @@ vi.mock('@/shared/hooks/useLocale', async importOriginal => ({
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 it('показывает пометку изменения принятого в очереди и раскрытой карточке', async () => {
-  const report = { id: 'report', employeeName: 'Иван', shift: 'day', date: '2026-12-13', hours: 2,
+  const report = { id: 'report', employeeName: 'Иван', shift: 'day', date: '2026-12-13', hours: 2, version: 'v1',
     marks: [{ code: 'accepted-changed', text: 'изменение принятого' }], lines: [] };
-  vi.mocked(apiClient.get).mockResolvedValue({ data: { items: [report], more: false } });
+  vi.mocked(apiClient.get).mockImplementation(async path => ({ data: { items: path.endsWith('/queue') ? [report] : [], more: false } }));
   render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
   expect(await screen.findByText('изменение принятого')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Открыть отчёт' }));
   expect(screen.getByText('изменение принятого')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Принять отчёт' })).toBeTruthy();
+});
+
+it('показывает принимающему единицу объёма и журнал правок после подачи', async () => {
+  const report = { id: 'report', employeeName: 'Иван', shift: 'day', date: '2026-12-13', hours: 2, version: 'v2',
+    lines: [{ id: 'line', workTypeId: 'cable', workTypeName: 'Прокладка кабеля', volume: 12, unitName: 'м' }] };
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path === '/work/nonproject/reports/queue') return { data: { items: [report], more: false } };
+    expect(path).toBe('/work/nonproject/reports/report/journal');
+    return { data: { items: [{
+      seq: 3, kind: 'updated', author: { name: 'Иван' }, afterSubmission: true,
+      serverTime: '2026-12-13T10:00:00Z', changes: [{ line: 'line', field: 'volume', before: 10, after: 12 }],
+    }] } };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
+  expect(screen.getByText('Объём · 12 м')).toBeTruthy();
+  const journal = screen.getByRole('region', { name: 'Журнал отчёта' });
+  expect(await within(journal).findByText(/правка после подачи/)).toBeTruthy();
+  expect(within(journal).getByText('Объём · 10 → 12')).toBeTruthy();
+});
+
+it('показывает менеджеру принятый объём с единицей задания', async () => {
+  const date = '2026-12-13';
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { date, items: [
+    { id: 'task', name: 'Прокладка кабеля', acceptedFacts: 1, acceptedVolume: 12, unitName: 'м' },
+    { id: 'other', name: 'Склад', acceptedFacts: 1, acceptedVolume: null },
+  ] } });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectOffice date={date} onDate={vi.fn()} /></QueryClientProvider>);
+  expect(await screen.findByText('Выполнено · 12 м')).toBeTruthy();
+  expect(screen.getByText('Выполнено · без объёма')).toBeTruthy();
 });
 
 it('поясняет усечение списка монтажников и снимает подсказку после уточнения поиска', async () => {

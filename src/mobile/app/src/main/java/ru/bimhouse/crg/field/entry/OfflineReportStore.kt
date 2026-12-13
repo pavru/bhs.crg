@@ -87,7 +87,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val target = state.reviewTarget() ?: return@withTransaction null
         val queue = dao.pendingAfter(id, 0)
         val collision = state.refusal == "report-key-taken"
-        if (collision && queue.firstOrNull()?.snapshot()?.report?.isNonProject != true) return@withTransaction null
+        if (collision && (!state.collisionSourceRead || queue.firstOrNull()?.snapshot()?.report?.isNonProject != true))
+            return@withTransaction null
         check(queue.canReviewReportConflict() && state.bindingJson == null) {
             "В очереди есть действия, которые нельзя сверить вместе. Они сохранены на телефоне."
         }
@@ -96,7 +97,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val base = edits.firstOrNull()?.snapshot()
         val fresh = remoteReport(target) ?: return@withTransaction null
         if (pending.report.isNonProject && fresh.fieldText("isNonProject") != "true") return@withTransaction null
-        val version = fresh.fieldText("version")?.takeUnless { it == (state.request()?.version ?: state.version) }
+        val version = fresh.fieldText("version")?.takeUnless { !collision && it == (state.request()?.version ?: state.version) }
             ?: return@withTransaction null
         val remote = fresh.toLocalReport(profile, pending, emptyMap()) ?: return@withTransaction null
         val key = pending.report

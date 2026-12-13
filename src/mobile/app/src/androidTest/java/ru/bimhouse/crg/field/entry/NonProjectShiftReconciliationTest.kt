@@ -115,18 +115,30 @@ class NonProjectShiftReconciliationTest {
         store.create(nightId, input, LocalAction(UUID.randomUUID(), time))
         val moved = report(dayId, Shift.NIGHT, 2, 2)
         val delivery = FieldDeliveryStore(db)
-        FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+        val pending = store.pendingActions()
+        var reads = 0
+        FieldOutbox(delivery, get = { path ->
+            assertEquals("$FIELD_NON_PROJECT_REPORTS/$dayId", path)
+            reads++
+            throw FieldHttpFailure(404, "report-not-found", byteArrayOf())
+        }, nonProjectReports = true, send = { request ->
             assertEquals("0", request.version)
             assertEquals("$FIELD_NON_PROJECT_REPORTS/$nightId", request.path)
             val conflict = buildJsonObject { put("existingId", dayId.toString()) }
             throw FieldHttpFailure(409, "report-key-taken", conflict.toString().encodeToByteArray())
         }).deliver()
-        // Лента приходит после отказа в доставке. Пока ночь занята локальной
-        // очередью, исходный отчёт ещё остаётся на прежней смене.
-        cache.save(moved)
+        assertEquals(1, reads)
+        assertNull(store.repairReview(nightId.toString(), profile))
+        assertEquals(pending, store.pendingActions())
+
+        FieldOutbox(delivery, get = { path ->
+            assertEquals("$FIELD_NON_PROJECT_REPORTS/$dayId", path)
+            moved.toString().encodeToByteArray()
+        }, nonProjectReports = true, send = { error("Запись ждёт сверки: $it") }).deliver()
         store.reconcileReports(profile)
         assertShift(Shift.DAY, dayId, "2", "1")
         val review = requireNotNull(store.repairReview(nightId.toString(), profile))
+        assertNull(review.movedTo)
         store.confirmRepairReview(review, profile, LocalAction(UUID.randomUUID(), time), takeLocalHours = true)
 
         assertNull(store.report(dayId))

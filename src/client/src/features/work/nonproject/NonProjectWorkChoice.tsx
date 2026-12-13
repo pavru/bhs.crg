@@ -10,6 +10,7 @@ import { TextField } from '@/shared/ui/TextField';
 export interface WorkInput {
   workTypeId?: string | null;
   unitId?: string | null;
+  unitName?: string | null;
   workTypeName?: string | null;
   description?: string | null;
 }
@@ -26,12 +27,15 @@ export function NonProjectWorkChoice({ value, onChange, office = false }: {
   const [search, setSearch] = useState('');
   const query = useNonProjectWorkTypes(useDebouncedValue(search.trim(), 250), office, !custom);
   const options = query.data?.items ?? [];
-  const selected = value.workTypeId && !options.some(o => o.id === value.workTypeId)
-    ? [{ id: value.workTypeId, name: value.workTypeName ?? 'Выбранный вид работы', unitId: value.unitId ?? '' }, ...options] : options;
+  const current = options.find(o => o.id === value.workTypeId);
+  const selected = value.workTypeId ? [{
+    id: value.workTypeId, name: current?.name ?? value.workTypeName ?? 'Выбранный вид работы',
+    unitId: value.unitId ?? '', unitName: value.unitName ?? (current?.unitId === value.unitId ? current?.unitName : undefined),
+  }, ...options.filter(item => item.id !== value.workTypeId)] : options;
 
   function switchMode(next: boolean) {
     if (custom === next) return;
-    onChange({ description: next ? '' : undefined, workTypeId: null, unitId: null, workTypeName: null });
+    onChange({ description: next ? '' : undefined, workTypeId: null, unitId: null, unitName: null, workTypeName: null });
   }
 
   return <div className="grid gap-2">
@@ -44,7 +48,7 @@ export function NonProjectWorkChoice({ value, onChange, office = false }: {
       <Select label="Вид работы" value={value.workTypeId ?? undefined} placeholder="Выберите вид работы"
         onValueChange={id => {
           const choice = selected.find(item => item.id === id);
-          if (choice) onChange({ workTypeId: id, unitId: choice.unitId, workTypeName: choice.name });
+          if (choice) onChange({ workTypeId: id, unitId: choice.unitId, unitName: choice.unitName, workTypeName: choice.name });
         }}>
         {selected.map(item => <SelectItem key={item.id} value={item.id}>
           {item.name}{item.unitName ? ` · ${item.unitName}` : ''}

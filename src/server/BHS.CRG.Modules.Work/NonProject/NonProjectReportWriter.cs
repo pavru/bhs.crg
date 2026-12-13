@@ -14,7 +14,7 @@ namespace BHS.CRG.Modules.Work.NonProject;
 internal sealed partial class NonProjectReportWriter(
     WorkDbContext db, ReportReads reads, ReportPeriods periods, ReportJournal journal, ReportPeople people,
     ReportSubmission submission, NonProjectReportInputs inputs, IModuleConstructions constructions, IModuleClock clock,
-    NonProjectReportViews views)
+    NonProjectReportViews views, ReportActivity activity)
 {
     internal async Task<(Report Report, bool Created, ReportChange? Replay)> SaveAsync(
         ReportViewer viewer, Guid id, NonProjectReportRequest body, string seen, CancellationToken ct)
@@ -74,9 +74,12 @@ internal sealed partial class NonProjectReportWriter(
         ApplyLines(report, lines);
         var journalKind = before is null ? ReportJournalKinds.Created
             : ReportJournal.AfterOwnEdit(viewer, report, before, now, ReportJournalKinds.Updated);
-        await RecordAsync(report, before, created ? ReportChangeKind.Created : ReportChangeKind.Updated, journalKind,
+        var entry = await RecordAsync(report, before, created ? ReportChangeKind.Created : ReportChangeKind.Updated, journalKind,
             actor, executor, body.ChangeId, body.DeviceTime, now, ct);
         await tx.CommitAsync(ct);
+        if (entry.AfterSubmission)
+            await activity.RecordAsync(ReportActions.EditedAfterSubmission, report, executor, before: null,
+                after: "изменено: " + ReportJournal.FieldsOf(entry), saved: entry);
         return (report, created, null);
     }
 
@@ -168,7 +171,7 @@ internal sealed partial class NonProjectReportWriter(
         }
     }
 
-    private async Task RecordAsync(Report report, ReportSnapshot? before, ReportChangeKind kind, string journalKind,
+    private async Task<ReportJournalEntry> RecordAsync(Report report, ReportSnapshot? before, ReportChangeKind kind, string journalKind,
         ReportJournalActor actor, string executor, Guid changeId, DateTimeOffset? deviceTime, DateTimeOffset now,
         CancellationToken ct, string? comment = null)
     {
@@ -179,8 +182,9 @@ internal sealed partial class NonProjectReportWriter(
             throw new ConflictException("Идентификатор строки уже занят другим отчётом.");
         }
         db.Add(ReportChange.Of(report.Seq, report, changeId, kind, deviceTime, now, db.VersionOf(report)));
-        journal.Append(journalKind, report, before, actor, executor, changeId, report.Seq, deviceTime, now, comment);
+        var entry = journal.Append(journalKind, report, before, actor, executor, changeId, report.Seq, deviceTime, now, comment);
         await db.SaveChangesAsync(ct);
+        return entry;
     }
 
     private async Task<Report> RequiredAsync(ReportViewer viewer, Guid id, CancellationToken ct) =>

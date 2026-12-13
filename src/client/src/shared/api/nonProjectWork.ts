@@ -14,6 +14,7 @@ export interface NonProjectAssignment {
   name: string;
   workTypeId?: string | null;
   unitId?: string | null;
+  unitName?: string | null;
   cancelled: boolean;
   version: string;
   acceptedFacts: number;
@@ -24,6 +25,7 @@ export interface NonProjectLine {
   id: string;
   workTypeId?: string | null;
   unitId?: string | null;
+  unitName?: string | null;
   workTypeName?: string | null;
   description?: string | null;
   volume?: number | null;

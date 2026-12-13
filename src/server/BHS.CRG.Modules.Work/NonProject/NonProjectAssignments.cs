@@ -15,11 +15,11 @@ internal sealed record NonProjectAssignmentReplacement(Guid Id, NonProjectAssign
 
 internal sealed record NonProjectAssignmentView(
     Guid Id, Guid EmployeeId, DateOnly Date, Guid? WorkTypeId, Guid? UnitId, string Name, bool Cancelled,
-    string Version, Guid? ReplacedById, int AcceptedFacts, decimal? AcceptedVolume, string? EmployeeName = null);
+    string Version, Guid? ReplacedById, int AcceptedFacts, decimal? AcceptedVolume, string? EmployeeName, string? UnitName);
 
 internal sealed class NonProjectAssignments(
     WorkDbContext db, ReportReads reports, IModuleUser user, IModuleEmployees employees,
-    IModuleWorkTypes workTypes, IModuleClock clock)
+    IModuleWorkTypes workTypes, IModuleUnits units, IModuleClock clock)
 {
     internal async Task<NonProjectAssignmentView[]> OfficeAsync(DateOnly date, CancellationToken ct)
     {
@@ -57,7 +57,7 @@ internal sealed class NonProjectAssignments(
         db.DailyAssignmentDecisions.Add(issued);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return View(issued, default);
+        return (await ViewsAsync([issued], ct))[0];
     }
 
     internal async Task<NonProjectAssignmentView> CancelAsync(Guid id, string seen, CancellationToken ct)
@@ -95,7 +95,7 @@ internal sealed class NonProjectAssignments(
         db.DailyAssignmentDecisions.Add(replacement);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return View(replacement, default);
+        return (await ViewsAsync([replacement], ct))[0];
     }
 
     internal Task LockAsync(Guid id, CancellationToken ct)
@@ -147,13 +147,16 @@ internal sealed class NonProjectAssignments(
         var facts = await reports.NonProjectAssignmentFactsAsync(rows.Select(a => a.Id).ToArray(), ct);
         var ids = rows.Select(a => a.EmployeeId).Distinct().ToArray();
         var names = (await employees.GetAsync(ids, ct) ?? []).ToDictionary(x => x.Id, x => x.FullName);
-        return rows.Select(a => View(a, facts.GetValueOrDefault(a.Id)) with { EmployeeName = names.GetValueOrDefault(a.EmployeeId) })
-            .ToArray();
+        var unitIds = rows.Select(a => a.UnitId).OfType<Guid>().Distinct().ToArray();
+        var unitNames = (unitIds.Length == 0 ? [] : await units.GetAsync(unitIds, ct) ?? []).ToDictionary(x => x.Id, x => x.Name);
+        return rows.Select(a =>
+        {
+            var (count, volume) = facts.GetValueOrDefault(a.Id);
+            return new NonProjectAssignmentView(a.Id, a.EmployeeId, a.Date, a.WorkTypeId, a.UnitId, a.Name, a.Excluded,
+                db.VersionOf(a), a.ReplacedById, count, volume, names.GetValueOrDefault(a.EmployeeId),
+                a.UnitId is { } unit ? unitNames.GetValueOrDefault(unit) : null);
+        }).ToArray();
     }
-
-    private NonProjectAssignmentView View(DailyAssignmentDecision row, (int Count, decimal? Volume) facts) =>
-        new(row.Id, row.EmployeeId, row.Date, row.WorkTypeId, row.UnitId, row.Name, row.Excluded,
-            db.VersionOf(row), row.ReplacedById, facts.Count, facts.Volume);
 
     private Guid Author() => user.Id ?? throw new NotFoundException("Учётная запись не найдена.");
 

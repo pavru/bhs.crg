@@ -15,9 +15,10 @@ internal sealed record NonProjectReportView(
 
 internal sealed record NonProjectReportLineView(
     Guid Id, Guid? WorkTypeId, Guid? UnitId, string? Description, decimal? Volume, string? Comment, Guid? DailyAssignmentId,
-    bool AssignmentCancelled, string? WorkTypeName);
+    bool AssignmentCancelled, string? WorkTypeName, string? UnitName);
 
-internal sealed class NonProjectReportViews(WorkDbContext db, IModuleEmployees employees, IModuleWorkTypes workTypes, ReportPeriods periods, ReportReads reads)
+internal sealed class NonProjectReportViews(
+    WorkDbContext db, IModuleEmployees employees, IModuleWorkTypes workTypes, IModuleUnits units, ReportPeriods periods, ReportReads reads)
 {
     internal async Task<NonProjectReportView[]> ManyAsync(
         IReadOnlyList<Report> reports, CancellationToken ct, IReadOnlyDictionary<Guid, string>? versions = null)
@@ -31,22 +32,29 @@ internal sealed class NonProjectReportViews(WorkDbContext db, IModuleEmployees e
         var people = (await employees.GetAsync(personIds, ct) ?? []).ToDictionary(x => x.Id, x => x.FullName);
         var types = typeIds.Length == 0 ? [] : await workTypes.GetAsync(typeIds, ct) ?? [];
         var names = types.ToDictionary(x => x.Id, x => x.DisplayName);
+        var unitIds = reports.SelectMany(r => r.Lines).Select(l => l.UnitId).OfType<Guid>().Distinct().ToArray();
+        var unitNames = (unitIds.Length == 0 ? [] : await units.GetAsync(unitIds, ct) ?? []).ToDictionary(x => x.Id, x => x.Name);
         var boundaries = await periods.CurrentAsync(ct);
         var returnIds = reports.Where(r => r.Status == ReportStatus.Returned).Select(r => r.Id).ToArray();
         // Идентификаторы уже прошли проверку охвата в пути чтения или записи.
         var viewer = ReportViewer.Of(ModuleReach.All) with { IsNonProject = true };
         var returns = await reads.LastReturnsAsync(viewer, returnIds, null, ct);
         var submitted = reports.Where(r => r.Status == ReportStatus.Submitted).Select(r => r.Id).ToArray();
-        HashSet<Guid> changed = submitted.Length == 0 ? [] : await reads.NonProjectChangedIdsAsync(viewer, submitted, ct);
+        var editedMark = ReviewMarks.Of(ReviewMarks.EditedAfterSubmit)!;
+        var changedMark = ReviewMarks.Of(ReviewMarks.AcceptedChanged)!;
+        HashSet<Guid> edited = submitted.Length == 0 ? [] : await reads.NonProjectMarkedIdsAsync(viewer, submitted, editedMark, ct);
+        HashSet<Guid> changed = submitted.Length == 0 ? [] : await reads.NonProjectMarkedIdsAsync(viewer, submitted, changedMark, ct);
         return reports.Select(r => new NonProjectReportView(
             r.Id, r.EmployeeId, r.Date, Report.ShiftCode(r.Shift), r.Hours, r.Note, Report.StatusCode(r.Status),
             versions?.GetValueOrDefault(r.Id) ?? db.VersionOf(r), r.WindowEndsAt, r.SubmittedAt, r.CurrentVersion,
             r.Lines.OrderBy(l => l.Position).Select(l => new NonProjectReportLineView(
                 l.Id, l.WorkTypeId, l.UnitId, l.WorkDescription, l.Volume, l.Comment, l.DailyAssignmentId,
                 l.DailyAssignmentId is { } id && cancelled.Contains(id),
-                l.WorkTypeId is { } type ? names.GetValueOrDefault(type) : null)).ToArray(),
+                l.WorkTypeId is { } type ? names.GetValueOrDefault(type) : null,
+                l.UnitId is { } unit ? unitNames.GetValueOrDefault(unit) : null)).ToArray(),
             r.Seq, r.UpdatedAt, people.GetValueOrDefault(r.EmployeeId), ReportPeriods.IsClosed(boundaries, r),
             returns.GetValueOrDefault(r.Id)?.Comment,
-            changed.Contains(r.Id) ? [ReviewMarks.Of(ReviewMarks.AcceptedChanged)!.Dto] : [])).ToArray();
+            [.. edited.Contains(r.Id) ? new[] { editedMark.Dto } : [],
+             .. changed.Contains(r.Id) ? new[] { changedMark.Dto } : []])).ToArray();
     }
 }

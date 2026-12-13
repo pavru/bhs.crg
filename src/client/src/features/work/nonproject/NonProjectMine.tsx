@@ -131,7 +131,7 @@ function transfer(lines: NonProjectLine[], assignment?: NonProjectAssignment): N
   if (!assignment || assignment.cancelled || lines.some(line => line.dailyAssignmentId === assignment.id)) return lines;
   return [...lines, {
     id: newUuid(), dailyAssignmentId: assignment.id, workTypeId: assignment.workTypeId,
-    unitId: assignment.unitId, description: assignment.workTypeId ? null : assignment.name,
+    unitId: assignment.unitId, unitName: assignment.unitName, description: assignment.workTypeId ? null : assignment.name,
     workTypeName: assignment.workTypeId ? assignment.name : null,
   }];
 }
@@ -285,7 +285,7 @@ function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assi
           actions={!readOnly && <Button variant="text"
             onClick={() => update({ lines: lines.filter(item => item.id !== line.id) })}>Убрать строку</Button>}>
           {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
-          {readOnly ? <p>{line.volume ?? 'Без объёма'}</p> : <>
+          {readOnly ? line.workTypeId && <p>{line.volume == null ? 'Без объёма' : [line.volume, line.unitName].filter(value => value != null).join(' ')}</p> : <>
             <NonProjectWorkChoice value={line} onChange={work => {
               const sameUnit = (work.workTypeId ?? null) === (line.workTypeId ?? null) &&
                 (work.unitId ?? null) === (line.unitId ?? null);
@@ -294,7 +294,8 @@ function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assi
             {detached.has(line.id) && <StatusText tone="warning">
               После сохранения работа потеряет связь с заданием.
             </StatusText>}
-            {line.workTypeId && <TextField type="number" step="0.0001" min="0.0001" label="Объём (необязательно)"
+            {line.workTypeId && <TextField type="number" step="0.0001" min="0.0001"
+              label={line.unitName ? `Объём (необязательно), ${line.unitName}` : 'Объём (необязательно)'}
               value={line.volume ?? ''} onChange={event => changeLine(line.id,
                 { volume: event.target.value ? Number(event.target.value) : null })} />}
           </>}

@@ -1,8 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
+using BHS.CRG.Modules.Work.Endpoints;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using static BHS.CRG.Tests.Integration.FieldReportClient;
 using static BHS.CRG.Tests.Integration.ReportWorld;
 using static BHS.CRG.Tests.Integration.ReviewWorld;
@@ -11,6 +15,66 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class FieldReportExchangeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NonProject_edits_after_submission_are_marked_and_audited_once(bool field)
+    {
+        await World.SeedAsync();
+        var (_, reviewer) = await World.ManagerAsync("Руководитель", World.SiteA,
+            WorkModule.DevicesManage, WorkModule.NonProjectReview, WorkModule.SitesAll);
+        var (employee, installer) = await World.InstallerAsync("Монтажник");
+        using var phone = host.CreateClient();
+
+        var id = Guid.NewGuid();
+        var line = Guid.NewGuid();
+        var web = $"/api/work/nonproject/reports/{id}";
+        var path = field ? $"/api/field/v1/nonproject/reports/{id}" : web;
+        var client = field ? phone : installer;
+        object Draft(decimal volume) => new
+        {
+            date = Day16, shift = "day", hours = 2m, changeId = Guid.NewGuid(),
+            lines = new[] { new { id = line, workTypeId = World.WorkType, volume } },
+        };
+
+        var time = new DateTimeOffset(2026, 11, 17, 1, 0, 0, TimeSpan.Zero);
+        host.ModuleTime = time;
+        try
+        {
+            if (field) await ConnectAsync(reviewer, phone, employee);
+            using var created = await SendAsync(client, HttpMethod.Put, path, "0", Draft(10));
+            var draft = await ReadAsync(created, HttpStatusCode.Created);
+            using var submitted = await SendAsync(client, HttpMethod.Post, path + "/submit", Version(draft),
+                new { changeId = Guid.NewGuid() });
+            var pending = await ReadAsync(submitted, HttpStatusCode.OK);
+            host.ModuleTime = time.AddMinutes(1);
+            var edit = Draft(12);
+            using var edited = await SendAsync(client, HttpMethod.Put, path, Version(pending), edit);
+            var saved = await ReadAsync(edited, HttpStatusCode.OK);
+            using var retried = await SendAsync(client, HttpMethod.Put, path, Version(pending), edit);
+            Assert.True((await ReadAsync(retried, HttpStatusCode.OK)).GetProperty("replayed").GetBoolean());
+
+            Assert.Equal("м", Assert.Single(saved.GetProperty("lines").EnumerateArray()).GetProperty("unitName").GetString());
+            var queue = await reviewer.GetFromJsonAsync<JsonElement>("/api/work/nonproject/reports/queue");
+            var report = Assert.Single(queue.GetProperty("items").EnumerateArray());
+            Assert.Contains(report.GetProperty("marks").EnumerateArray(), m => m.GetProperty("code").GetString() == "edited-after-submit");
+            var journal = await reviewer.GetFromJsonAsync<JsonElement>(web + "/journal");
+            Assert.Single(journal.GetProperty("items").EnumerateArray(), item => item.GetProperty("afterSubmission").GetBoolean());
+
+            using var scope = host.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var target = id.ToString();
+            var entries = await db.ActivityRecords.AsNoTracking().Where(r => r.TargetId == target).ToListAsync();
+            var entry = Assert.Single(entries);
+            Assert.Equal(ReportActions.EditedAfterSubmission.Code, entry.Action);
+            Assert.Equal("Монтажник", entry.ActorName);
+            Assert.Equal(time.AddMinutes(1), entry.OccurredAt);
+            Assert.Equal("изменено: volume", entry.After);
+            Assert.Contains("Вне проекта", entry.TargetLabel);
+        }
+        finally { host.ModuleTime = null; }
+    }
+
     [Fact]
     public async Task NonProject_restoring_a_line_deleted_in_web_requires_its_assignment_proof()
     {

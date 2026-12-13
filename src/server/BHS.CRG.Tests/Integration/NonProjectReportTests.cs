@@ -80,6 +80,7 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         var result = Assert.Single(listing.GetProperty("items").EnumerateArray());
         Assert.Equal(firstId, result.GetProperty("id").GetGuid());
         Assert.Equal(1, result.GetProperty("acceptedFacts").GetInt32());
+        Assert.Equal("м", result.GetProperty("unitName").GetString());
         Assert.Equal(JsonValueKind.Null, result.GetProperty("acceptedVolume").ValueKind);
         Assert.False(result.TryGetProperty("hours", out _));
 

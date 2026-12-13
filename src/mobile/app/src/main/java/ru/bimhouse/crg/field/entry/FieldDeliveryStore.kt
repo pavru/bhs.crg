@@ -8,6 +8,7 @@ import androidx.room.Upsert
 import androidx.room.withTransaction
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Entity(tableName = "field_delivery")
 internal data class FieldDeliveryState(
@@ -25,9 +26,14 @@ internal data class FieldDeliveryState(
     val canCorrectRejection: Boolean
         get() = refusal == "invalid-request" || refusal == "assignment-link-invalid"
 
+    val collisionSourceRead: Boolean
+        get() = refusalDetails()?.fieldText("collisionSourceRead") == "true"
+
+    private fun refusalDetails() = refusalJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+
     fun reviewTarget(): String? = when (refusal) {
         "version-conflict" -> remoteId
-        "report-key-taken" -> refusalJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it).fieldText("existingId") }
+        "report-key-taken" -> refusalDetails()?.fieldText("existingId")
         else -> null
     }
 
@@ -97,8 +103,14 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
         offline.moveNonProjectSubmitLast(offline.pendingAfter(state.reportId, 0))
     }
 
-    suspend fun refreshRepairSource(body: JsonObject) = db.withTransaction {
-        ReportFeedCache(db.syncDao()).save(body)
+    suspend fun refreshRepairSource(body: JsonObject, collision: FieldDeliveryState? = null) = db.withTransaction {
+        val cached = ReportFeedCache(db.syncDao()).save(body)
+        if (collision != null && cached != null && dao.state(collision.reportId) == collision &&
+            body.requiredFieldId() == collision.reviewTarget() && body.fieldText("isNonProject") == "true") {
+            val details = fieldSyncJson.decodeFromString<JsonObject>(requireNotNull(collision.refusalJson))
+            dao.save(collision.copy(refusalJson = JsonObject(details + ("collisionSourceRead" to JsonPrimitive(true))).toString()))
+        }
+        cached
     }
     suspend fun removedPhotos(reportId: String): Map<String, List<QueuedPhoto>> = db.photoDao().all()
         .filter { it.reportId == reportId && it.state == "removed" }.groupBy { it.lineId }

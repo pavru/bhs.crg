@@ -11,6 +11,7 @@ import { StatusText } from '@/shared/ui/StatusText';
 import { newUuid } from '@/shared/utils/localId';
 import { apiError } from '@/shared/utils/apiError';
 import { reviewMarkStyle } from '../review/reviewMarks';
+import { ReportJournal } from '../review/ReportJournal';
 import { reportShifts } from '../entry/reportPresentation';
 
 export function NonProjectReview() {
@@ -74,10 +75,11 @@ function ReviewReport({ report, title, close }: {
   }>
     <ReviewMarks report={report} />
     {report.lines.map(line => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
-      {line.workTypeId && <p>Объём · {line.volume ?? 'без объёма'}</p>}
+      {line.workTypeId && <p>Объём · {line.volume == null ? 'без объёма' : [line.volume, line.unitName].filter(value => value != null).join(' ')}</p>}
       {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
     </Card>)}
     <p>Часы за смену · {report.hours ?? 'не указаны'}</p>
+    <ReportJournal id={report.id} nonProjectVersion={report.version} />
     {returning && <TextField label="Что исправить" value={comment} onChange={event => setComment(event.target.value)} />}
     {decision.isError && <Banner tone="error">{apiError(decision.error, 'Не удалось сохранить решение.')}</Banner>}
   </Card>;

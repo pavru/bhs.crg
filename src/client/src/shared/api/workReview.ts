@@ -183,17 +183,21 @@ export interface ReviewJournalEntry {
   deviceTime: string | null;
   serverTime: string;
   comment: string | null;
+  afterSubmission: boolean;
+  changes?: { line: string | null; field: string; before: unknown; after: unknown }[];
 }
 
-export function readReviewJournal(id: string, signal?: AbortSignal) {
-  return apiClient.get<{ items: ReviewJournalEntry[] }>(`/work/reports/${id}/journal`, { signal })
+export function readReviewJournal(id: string, signal?: AbortSignal, nonProject = false) {
+  const root = nonProject ? '/work/nonproject/reports' : '/work/reports';
+  return apiClient.get<{ items: ReviewJournalEntry[] }>(`${root}/${encodeURIComponent(id)}/journal`, { signal })
     .then(response => response.data.items);
 }
 
-export function useReviewJournal(id: string) {
+export function useReviewJournal(id: string, nonProjectVersion?: string) {
+  const nonProject = nonProjectVersion !== undefined;
   return useQuery({
-    queryKey: [...REVIEW_JOURNAL_KEY, id],
-    queryFn: ({ signal }) => readReviewJournal(id, signal),
+    queryKey: nonProject ? [...REVIEW_JOURNAL_KEY, 'nonproject', id, nonProjectVersion] : [...REVIEW_JOURNAL_KEY, id],
+    queryFn: ({ signal }) => readReviewJournal(id, signal, nonProject),
   });
 }
 

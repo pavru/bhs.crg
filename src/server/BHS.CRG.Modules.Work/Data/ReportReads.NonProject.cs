@@ -42,8 +42,8 @@ public sealed partial class ReportReads
     internal Task<int> NonProjectChangedCountAsync(ReportViewer viewer, Guid? userId, DateOnly? closedThrough, CancellationToken ct) =>
         ChangedAccepted(NonProjectQueue(viewer, userId, closedThrough)).CountAsync(ct);
 
-    internal Task<HashSet<Guid>> NonProjectChangedIdsAsync(ReportViewer viewer, Guid[] ids, CancellationToken ct) =>
-        ChangedAccepted(Visible(viewer).Where(r => ids.Contains(r.Id))).Select(r => r.Id).ToHashSetAsync(ct);
+    internal Task<HashSet<Guid>> NonProjectMarkedIdsAsync(ReportViewer viewer, Guid[] ids, ReviewMark mark, CancellationToken ct) =>
+        Visible(viewer).Where(r => ids.Contains(r.Id)).Where(mark.Has!(Sources(null))).Select(r => r.Id).ToHashSetAsync(ct);
 
     internal Task<List<Report>> NonProjectQueueAsync(ReportViewer viewer, Guid? userId, DateOnly? closedThrough,
         int offset, int limit, CancellationToken ct)

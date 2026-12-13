@@ -117,7 +117,10 @@ internal class FieldOutbox(
         val target = state.reviewTarget() ?: return
         val expected = state.request()?.version ?: state.version
         val cached = store.cache(target)
-        if (cached?.fieldText("version")?.let { it != expected } == true && cached.fieldText("periodClosed") != "true") return
+        val collision = state.takeIf { it.refusal == "report-key-taken" }
+        // При занятом ключе версия запроса относится к другому отчёту.
+        val known = if (collision != null) state.collisionSourceRead else cached?.fieldText("version")?.let { it != expected } == true
+        if (known && cached != null && cached.fieldText("periodClosed") != "true") return
         val base = if (state.request()?.path?.startsWith("$FIELD_NON_PROJECT_REPORTS/") == true) FIELD_NON_PROJECT_REPORTS else FIELD_REPORTS
         val latest = try {
             fieldSyncJson.decodeFromString<JsonObject>(get("$base/$target").decodeToString())
@@ -125,7 +128,7 @@ internal class FieldOutbox(
             if (error.status == 403 || error.status == 404) return
             throw error
         }
-        store.refreshRepairSource(latest)
+        store.refreshRepairSource(latest, collision)
     }
 
     private suspend fun canRetryPausedRepair(remoteId: String, prepared: FieldOutboxRequest?): Boolean {

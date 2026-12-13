@@ -18,7 +18,8 @@ function same(a?: NonProjectLine, b?: NonProjectLine) {
 
 function describe(line?: NonProjectLine) {
   if (!line) return 'Строка удалена';
-  return [line.workTypeName || line.description || 'Работа', line.volume, line.comment,
+  const volume = line.volume == null ? null : [line.volume, line.unitName].filter(value => value != null).join(' ');
+  return [line.workTypeName || line.description || 'Работа', volume, line.comment,
     line.dailyAssignmentId && 'По заданию'].filter(Boolean).join(' · ');
 }
 
