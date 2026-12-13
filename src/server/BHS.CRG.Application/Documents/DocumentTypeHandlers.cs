@@ -493,6 +493,7 @@ public class DocumentTypeHandlers(
             .Concat(RoleResolution.UnfitBearerProblems(tags, saving))
             // Пятая — два справочника с общими записями: роли на одном типе либо на типе и его предке.
             .Concat(RoleResolution.OverlapProblems(tags, saving, all))
+            .Concat(CoreCatalogProjectionHandler.InheritanceProblems(saving, all))
             .ToList();
         if (messages.Count > 0) throw new ConflictException(string.Join(" ", messages));
     }

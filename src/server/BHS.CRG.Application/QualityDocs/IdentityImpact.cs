@@ -47,6 +47,8 @@ public class IdentityImpactHandler(
         var after = MaterialIdentity.KeysOf(proposed);
         var beforeTypes = MaterialTypes(types);
         var afterTypes = MaterialTypes(proposed);
+        var beforeReferences = MaterialIdentity.ReferenceFieldsOf(types);
+        var afterReferences = MaterialIdentity.ReferenceFieldsOf(proposed);
         var afterQualityField = MaterialIdentity.QualityDocFieldOf(proposed);
         var schemaChanged = !before.SequenceEqual(after) || beforeTypes.Count != afterTypes.Count
             || MaterialIdentity.QualityDocFieldOf(types) != afterQualityField
@@ -60,9 +62,10 @@ public class IdentityImpactHandler(
         var candidates = rows.Select(row =>
         {
             var old = beforeTypes.ContainsKey(row.CompositeTypeId)
-                ? MaterialIdentity.KeyOf(row.Data.RootElement, before) : "";
+                ? MaterialIdentity.KeyOf(row.Data.RootElement, before, beforeReferences.GetValueOrDefault(row.CompositeTypeId)) : "";
             var next = afterTypes.ContainsKey(row.CompositeTypeId)
-                ? MaterialIdentity.KeyOf(replacements.GetValueOrDefault(row.Id, row.Data.RootElement), after) : "";
+                ? MaterialIdentity.KeyOf(replacements.GetValueOrDefault(row.Id, row.Data.RootElement), after,
+                    afterReferences.GetValueOrDefault(row.CompositeTypeId)) : "";
             return new KeyChange(old, next, row.ScopeLevel, row.ScopeId);
         }).ToArray();
         var links = await linkRepo.GetAllAsync(ct);

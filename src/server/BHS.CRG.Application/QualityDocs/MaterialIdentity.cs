@@ -24,24 +24,46 @@ namespace BHS.CRG.Application.QualityDocs;
 public static class MaterialIdentity
 {
     /// <summary>Один ключ для сырой карточки и для ссылки, уже развёрнутой при генерации.</summary>
-    public static string KeyOf(JsonElement row, IReadOnlyList<string> fields) => IdentityKey.From(fields, field =>
+    public static string KeyOf(JsonElement row, IReadOnlyList<string> fields,
+        IReadOnlySet<string>? referenceFields = null) => IdentityKey.From(fields, field =>
     {
         if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty(field, out var value)) return null;
         if (value.ValueKind == JsonValueKind.String) return value.GetString();
+        if (referenceFields?.Contains(field) != true) return null;
         if (CatalogRefs.EntryId(value) is { } id) return id.ToString();
         return value.ValueKind == JsonValueKind.Object && value.TryGetProperty(RefProvenance.EntryIdKey, out var entry)
             && entry.ValueKind == JsonValueKind.String && entry.TryGetGuid(out var resolved) ? resolved.ToString() : null;
     });
 
-    public static bool NeedsReferenceProvenance(IReadOnlyList<DocumentType> types)
+    public static IReadOnlyDictionary<Guid, IReadOnlySet<string>> ReferenceFieldsOf(IReadOnlyList<DocumentType> types)
     {
         var byId = types.ToDictionary(type => type.Id);
-        return types.Where(type => IsMaterial(type, types)).Any(type =>
+        return types.Where(type => IsMaterial(type, types)).ToDictionary(type => type.Id, type =>
         {
             var keys = SchemaTags.OrderedKeysWithTag(type, types, FunctionalTag.Identity).ToHashSet();
-            return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
-                .Any(field => keys.Contains(field.Key) && DocumentTypeSchemaReader.IsSingleComposite(field.Type));
+            return (IReadOnlySet<string>)DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
+                .Where(field => keys.Contains(field.Key) && field.Type == "complex").Select(field => field.Key).ToHashSet();
         });
+    }
+
+    public static bool NeedsReferenceProvenance(IReadOnlyList<DocumentType> types) =>
+        ReferenceFieldsOf(types).Values.Any(fields => fields.Count > 0);
+
+    public static Func<JsonElement, IReadOnlySet<string>?> ReferenceFieldSelector(IReadOnlyList<DocumentType> types)
+    {
+        var fields = ReferenceFieldsOf(types);
+        // В строке набора может не быть штампа типа. Тогда ссылка входит в ключ только при
+        // однозначном назначении поля у всех известных типов материалов, в которых оно есть.
+        var byId = types.ToDictionary(type => type.Id);
+        var untyped = fields.Keys.SelectMany(id => DocumentTypeSchemaReader.EffectiveFields(id, byId)
+                .Select(field => (field.Key, ReferenceIdentity: fields[id].Contains(field.Key))))
+            .GroupBy(field => field.Key)
+            .Where(group => group.All(field => field.ReferenceIdentity))
+            .Select(group => group.Key).ToHashSet();
+
+        return row => row.TryGetProperty(TypeStamper.TypeIdKey, out var stamp) &&
+            stamp.ValueKind == JsonValueKind.String && stamp.TryGetGuid(out var id)
+                ? fields.GetValueOrDefault(id) : untyped;
     }
 
     /// <summary>

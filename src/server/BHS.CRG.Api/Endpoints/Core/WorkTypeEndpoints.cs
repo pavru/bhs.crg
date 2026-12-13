@@ -89,7 +89,8 @@ public static class WorkTypeEndpoints
                 return DirectoryMissingResult(all);
             // Тип — сам классификатор либо его подтип; иной тип дверь не заводит, иначе право на
             // классификатор открывало бы заведение записей любого справочника.
-            var typeId = req.CompositeTypeId ?? family.Values.First(t => t.Code == CoreRecordTypes.WorkTypeCode).Id;
+            var typeId = req.CompositeTypeId ?? family.Values.First(t =>
+                string.Equals(t.Code, CoreRecordTypes.WorkTypeCode, StringComparison.OrdinalIgnoreCase)).Id;
             if (!family.ContainsKey(typeId)) return Results.BadRequest(new { error = NotAWorkType });
             if (RecordRequests.ParseData(req.Data) is not { } data) return Results.BadRequest(new { error = RecordRequests.DataNotJson });
 

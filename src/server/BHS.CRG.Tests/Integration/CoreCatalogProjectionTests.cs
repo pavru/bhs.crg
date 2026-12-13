@@ -1,5 +1,8 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
@@ -9,6 +12,7 @@ using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Domain.Schema;
 using BHS.CRG.Modules;
+using BHS.CRG.Tests.Support;
 using Mediator;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -83,6 +87,81 @@ public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) :
         var fieldRefusal = await Assert.ThrowsAsync<ConflictException>(() => m.Send(
             new UpdateDocumentTypeSchemaCommand(saved.Id, JsonDocument.Parse(editor.ToJsonString()))).AsTask());
         Assert.Contains("Ключ в 1С", fieldRefusal.Message);
+
+        await Assert.ThrowsAsync<ConflictException>(() => m.Send(new UpdateDocumentTypeSchemaCommand(
+            child.Id, JsonDocument.Parse("""{"fields":[],"excludedFields":["КлючВ1С"]}"""))).AsTask());
+        await Assert.ThrowsAsync<ConflictException>(() => m.Send(new CreateDocumentTypeCommand(
+            "Вид с дубликатом", "DuplicateCoreCatalogField", DocumentTypeKind.Composite, saved.Id,
+            JsonDocument.Parse("""{"fields":[{"key":"СтарыйАртикул","type":"string"}]}"""))).AsTask());
+    }
+
+    [Fact]
+    public async Task LegacyTagsAndWorkIdentities_AreAdoptedWithoutDuplicateKeys()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var units = CreateType(CoreRecordTypes.UnitCode, null, """
+            {"fields":[{"key":"Наименование","type":"string","tags":["identity",null,15]}]}
+            """);
+        await types.AddAsync(units);
+        await types.SaveChangesAsync();
+        Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit))).Reason);
+
+        var works = CreateType(CoreRecordTypes.WorkTypeCode, null, $$"""
+            {"fields":[{"key":"КодЗаказчика","type":"string","tags":["identity:1"]},
+              {"key":"ИмяЗаказчика","type":"string","tags":["identity:2"]},
+              {"key":"ЕдЗаказчика","type":"complex","typeId":"{{units.Id}}"}]}
+            """);
+        await types.AddAsync(works);
+        await types.SaveChangesAsync();
+        Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
+        var all = await types.GetAllAsync();
+        var saved = Assert.Single(all, type => type.Id == works.Id);
+        var keys = WorkTypeKeys.Of(saved, all, [units.Id]);
+        Assert.Equal("КодЗаказчика", keys.Code);
+        Assert.Equal("ИмяЗаказчика", keys.Name);
+        Assert.Equal("ЕдЗаказчика", keys.Unit);
+    }
+
+    [Fact]
+    public async Task InventoryRequiresCatalogReadAndFiltersTheIncomingSummary()
+    {
+        const string url = "/api/document-types/core-catalog-inventory";
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+            var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+            var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+            var holder = CreateType("CatalogHolder", null, """{"fields":[]}""");
+            await types.AddAsync(holder);
+            await types.SaveChangesAsync();
+            var rows = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+            var unit = DomainObject.Create(units.Id, "Штука", JsonDocument.Parse("{}"), CatalogScope.System, null);
+            await rows.AddAsync(unit);
+            await rows.AddAsync(DomainObject.Create(holder.Id, "Ссылка",
+                JsonDocument.Parse($$"""{"Единица":{"$ref":"catalog","entryId":"{{unit.Id}}"} }"""),
+                CatalogScope.System, null));
+            await rows.SaveChangesAsync();
+        }
+
+        using var schemaEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        Assert.Equal(HttpStatusCode.Forbidden, (await schemaEditor.GetAsync(url)).StatusCode);
+
+        using var catalogEditor = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.TypesEdit, CorePermissions.CatalogRead);
+        using var response = await catalogEditor.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var data = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.All(data.EnumerateArray(), item => Assert.True(
+            !item.TryGetProperty("incomingReferrers", out var incoming) || incoming.ValueKind == JsonValueKind.Null));
+
+        using var documentReader = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.TypesEdit, CorePermissions.CatalogRead, "id.document.read");
+        var detailed = await documentReader.GetFromJsonAsync<JsonElement>(url);
+        var unitInventory = Assert.Single(detailed.EnumerateArray(),
+            item => item.GetProperty("catalog").GetString() == CoreRecordTypes.UnitCode);
+        Assert.Equal(1, unitInventory.GetProperty("incomingReferrers").GetInt32());
     }
 
     [Fact]

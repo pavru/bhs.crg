@@ -165,7 +165,13 @@ public class IdentityImpactHandlerTests
             new FakeRepo<MaterialQualityLink>([firstDoc, secondDoc]), new FakeRepo<DomainObject>([first, second]),
             new EmptyScopeSubtree());
 
-        var impact = await handler.Handle(new(type.Id, type.Schema, [new(first.Id, unit), new(second.Id, unit)]), default);
+        using var draft = JsonDocument.Parse("""
+            { "fields": [
+              { "key": "Наименование", "type": "string", "tags": ["identity"] },
+              { "key": "ЕдИзм", "type": "complex", "tags": ["identity"] },
+              { "key": "Кач", "type": "complex", "tags": ["material.qualityDocLink"] } ] }
+            """);
+        var impact = await handler.Handle(new(type.Id, draft, [new(first.Id, unit), new(second.Id, unit)]), default);
 
         Assert.True(impact.Changed);
         Assert.Equal(impact.Before, impact.After);

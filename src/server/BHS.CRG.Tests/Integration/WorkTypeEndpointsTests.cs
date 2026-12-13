@@ -290,6 +290,23 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         Assert.Equal(0, (await read.Content.ReadFromJsonAsync<JsonElement>()).GetArrayLength());
     }
 
+    [Fact]
+    public async Task Создание_без_явного_типа_находит_код_классификатора_в_другом_регистре()
+    {
+        var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var metre = await seed.RecordAsync(units.Id, "м");
+        var workType = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.WorkType with
+        {
+            Code = CoreRecordTypes.WorkTypeCode.ToLowerInvariant(),
+        })))!;
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.CatalogRead, CorePermissions.WorkTypesEdit);
+        using var created = await editor.PostAsJsonAsync("/api/work-types",
+            new { displayName = "Монтаж", data = WorkTypeSeed.WorkTypeData("11", "Монтаж", metre) });
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        Assert.Equal(workType.Id, (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("compositeTypeId").GetGuid());
+    }
+
     /// <summary>
     /// Порядок отказов — право, назначение, справочник: состояние справочника не открывается тому, кому
     /// он не виден, а неправильный запрос остаётся неправильным и без справочника.

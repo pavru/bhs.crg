@@ -89,7 +89,11 @@ public static class RecordWriteGuard
         foreach (var issue in SchemaDataAuditor.Audit(incoming, typeId, byId, primitivesById))
         {
             if (issue.Code == SchemaDataAuditor.OrphanKey) continue;
-            var raw = incomingNode is null ? null : JsonPathEditor.ValueAt(incomingNode, issue.Path)?.ToJsonString();
+            var value = incomingNode is null ? null : JsonPathEditor.ValueAt(incomingNode, issue.Path);
+            if (value is JsonObject or JsonArray && storedNode is not null
+                && JsonNode.DeepEquals(value, JsonPathEditor.ValueAt(storedNode, issue.Path)))
+                continue; // прежнее составное значение остаётся на том же месте
+            var raw = value?.ToJsonString();
             if (raw is not null && already.TryGetValue(LeafKey(issue.Path), out var seen) && seen.Contains(raw))
                 continue; // значение не ново — с ним запись жила и дальше живёт, это забота аудита
             refusals.Add(issue with { Severity = AuditSeverity.Error });

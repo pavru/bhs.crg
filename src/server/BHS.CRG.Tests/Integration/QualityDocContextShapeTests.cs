@@ -168,10 +168,11 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
 
         async Task SetLinksAsync()
         {
+            var referenceFields = new HashSet<string> { "Артикул" };
             await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null,
-                [new(MaterialIdentity.KeyOf(first.Data.RootElement, ["Артикул"]))], cert1.Id));
+                [new(MaterialIdentity.KeyOf(first.Data.RootElement, ["Артикул"], referenceFields))], cert1.Id));
             await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
-                [new(MaterialIdentity.KeyOf(second.Data.RootElement, ["Артикул"]))], cert2.Id));
+                [new(MaterialIdentity.KeyOf(second.Data.RootElement, ["Артикул"], referenceFields))], cert2.Id));
         }
 
         async Task<string> PrintAsync(Guid actId)

@@ -90,6 +90,17 @@ public class RecordWriteGuardTests
         Assert.Empty(refusals);
     }
 
+    [Theory]
+    [InlineData("{\"старое\":1}", "{\"старое\":2}")]
+    [InlineData("[1,2]", "[1,3]")]
+    public void Прежнее_составное_значение_не_мешает_изменить_соседнее_поле(string oldValue, string newValue)
+    {
+        var stored = $$"""{"Табельный":{{oldValue}},"Кол":1}""";
+        Assert.Empty(Guard(stored, $$"""{"Табельный":{{oldValue}},"Кол":2}"""));
+        Assert.Contains(Guard(stored, $$"""{"Табельный":{{newValue}},"Кол":2}"""),
+            issue => issue.Code == SchemaDataAuditor.TypeMismatch && issue.Path == "Табельный");
+    }
+
     /// <summary>
     /// Та же запись, но кривое значение ПОПРАВИЛИ на другое кривое — это уже вклад записи, и она
     /// отказывает. Без этой половины предыдущий тест доказывал бы только то, что охрана молчит.

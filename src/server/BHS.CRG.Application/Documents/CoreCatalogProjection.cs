@@ -17,11 +17,12 @@ public sealed record ProjectCoreCatalogCommand(ModuleTypeSpec Spec) : IRequest<C
 
 public sealed record CoreCatalogProjectionResult(bool NeedsCreation, string? Reason = null);
 
-public sealed record CoreCatalogInventoryQuery : IRequest<IReadOnlyList<CoreCatalogInventory>>;
+public sealed record CoreCatalogInventoryQuery(bool IncludeIncomingReferrers = false)
+    : IRequest<IReadOnlyList<CoreCatalogInventory>>;
 
 public sealed record CoreCatalogInventory(
     string Catalog, Guid? RootId, string? Reason, IReadOnlyList<CoreCatalogFamilyMember> Types,
-    IReadOnlyList<CoreCatalogUnitValue> Units, int OutgoingReferences, int IncomingReferrers);
+    IReadOnlyList<CoreCatalogUnitValue> Units, int OutgoingReferences, int? IncomingReferrers);
 
 public sealed record CoreCatalogFamilyMember(Guid Id, string Name, DateTimeOffset SchemaVersion,
     IReadOnlyList<string> ExtensionFields, int Active, int Archived);
@@ -80,18 +81,22 @@ public sealed class CoreCatalogProjectionHandler(
             {
                 if (reason is null && spec != CoreRecordTypes.Unit && SystemUnits(all) is null)
                     reason = "Системный справочник единиц ещё не готов.";
-                result.Add(new(spec.Code, null, reason, [], [], 0, 0));
+                result.Add(new(spec.Code, null, reason, [], [], 0, query.IncludeIncomingReferrers ? 0 : null));
                 continue;
             }
 
             var family = Family(root, all);
-            var rows = await ReadRowsAsync(family, ct);
+            var readableFamily = root.Visibility == TypeVisibility.Shared
+                ? family.Where(type => type.Visibility == TypeVisibility.Shared).ToArray() : [];
+            var rows = await ReadRowsAsync(readableFamily, ct);
             var (draft, unitKey, problem) = Plan(spec, root, all);
-            if (reason is null && problem is null && draft is not null)
+            if (family.Length != readableFamily.Length)
+                problem ??= "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам.";
+            else if (reason is null && problem is null && draft is not null)
                 problem = await CheckDataAsync(spec, root, draft, all, rows, ct);
 
             var counts = rows.ToLookup(row => row.CompositeTypeId);
-            var members = family.Select(type => new CoreCatalogFamilyMember(type.Id, type.Name, type.UpdatedAt,
+            var members = readableFamily.Select(type => new CoreCatalogFamilyMember(type.Id, type.Name, type.UpdatedAt,
                 [.. LocalFields(type.Schema.RootElement).Where(field =>
                         !field.TryGetProperty(SchemaFieldOrigin.Property, out var origin)
                         || origin.GetString() != SchemaFieldOrigin.Module)
@@ -106,10 +111,11 @@ public sealed class CoreCatalogProjectionHandler(
                 .GroupBy(row => UnitKind(row.Data.RootElement, unitKeys[row.CompositeTypeId]))
                 .Select(g => new CoreCatalogUnitValue(g.Key, g.Count(row => !row.IsArchived),
                     g.Count(row => row.IsArchived))).ToArray();
-            var incoming = await DomainObjectReferences.FindReferrersAsync(objects, quality, references,
-                rows.Select(row => row.Id).ToHashSet(), ct);
+            var incoming = query.IncludeIncomingReferrers
+                ? (await DomainObjectReferences.FindReferrersAsync(objects, quality, references,
+                    rows.Select(row => row.Id).ToHashSet(), ct)).Count : (int?)null;
             result.Add(new(spec.Code, root.Id, reason ?? problem, members, unitValues,
-                rows.Sum(row => CatalogRefs.PlacedIn(row.Data.RootElement).Count), incoming.Count));
+                rows.Sum(row => CatalogRefs.PlacedIn(row.Data.RootElement).Count), incoming));
         }
         return result;
     }
@@ -154,13 +160,23 @@ public sealed class CoreCatalogProjectionHandler(
         if (schema["fields"] is null) schema["fields"] = projectedFields;
         var claimed = new HashSet<string>();
         string? unitKey = null;
+        var workIdentity = spec == CoreRecordTypes.WorkType
+            ? SchemaTags.OrderedKeysWithTag(root, all, FunctionalTag.Identity) : [];
+        if (workIdentity.Count == 1)
+            return (null, null, "У вида работы найден только один компонент ключа. Нужно сопоставить код и наименование.");
         foreach (var declared in spec.Fields)
         {
+            var workKey = spec == CoreRecordTypes.WorkType ? declared.Key switch
+            {
+                "Код" => workIdentity.ElementAtOrDefault(0),
+                "Наименование" => workIdentity.ElementAtOrDefault(1),
+                _ => null,
+            } : null;
             var fallbackName = declared.Key == "Наименование" && spec != CoreRecordTypes.WorkType
                 && !effective.Any(field => field.Key == declared.Key)
                 ? tagged.Where(tag => tag.Tag.Code == FunctionalTag.Identity).Select(tag => tag.Key)
                     .Distinct().Take(2).ToArray() : [];
-            var candidates = effective.Where(field => field.Key == declared.Key
+            var candidates = effective.Where(field => field.Key == declared.Key || field.Key == workKey
                 || fallbackName.Length == 1 && field.Key == fallbackName[0]
                 || tagged.Any(tag => tag.Key == field.Key && declared.Tags.Contains(tag.Tag.Code)
                     && tag.Tag.Code != FunctionalTag.Identity)
@@ -184,7 +200,8 @@ public sealed class CoreCatalogProjectionHandler(
             var old = fields.GetValueOrDefault(key);
             var node = old.ValueKind == JsonValueKind.Object ? JsonNode.Parse(old.GetRawText())!.AsObject() : null;
             var oldTags = (node?["tags"] as JsonArray ?? [])
-                .Select(tag => tag!.GetValue<string>()).ToArray();
+                .OfType<JsonValue>().Select(tag => tag.TryGetValue<string>(out var value) ? value : null)
+                .OfType<string>().ToArray();
             var system = declared with
             {
                 Key = key,
@@ -206,7 +223,7 @@ public sealed class CoreCatalogProjectionHandler(
         if (spec.TypeTags is { } typeTags)
         {
             var oldTags = schema["tags"] as JsonArray ?? [];
-            if (schema["tags"] is null) schema["tags"] = oldTags;
+            if (schema["tags"] is not JsonArray) schema["tags"] = oldTags;
             foreach (var tag in typeTags.Where(tag => !SchemaTags.SchemaHasTypeTag(root.Schema, tag)))
                 oldTags.Add(tag);
         }
@@ -296,4 +313,29 @@ public sealed class CoreCatalogProjectionHandler(
             ? fields.EnumerateArray().Where(field => field.ValueKind == JsonValueKind.Object
                 && field.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String)
             : [];
+
+    internal static IEnumerable<string> InheritanceProblems(DocumentType saving, IReadOnlyList<DocumentType> all)
+    {
+        var after = all.Where(type => type.Id != saving.Id).Append(saving).ToArray();
+        var byId = after.ToDictionary(type => type.Id);
+        foreach (var member in Family(saving, after))
+        {
+            var own = LocalFields(member.Schema.RootElement)
+                .Select(field => field.GetProperty("key").GetString()!).ToHashSet();
+            var effective = DocumentTypeSchemaReader.EffectiveFields(member.Id, byId).Select(field => field.Key).ToHashSet();
+            var visited = new HashSet<Guid>();
+            for (var current = member.ParentId; current is { } id && visited.Add(id) && byId.TryGetValue(id, out var ancestor);
+                current = ancestor.ParentId)
+            {
+                if (!TypeOwner.IsCore(ancestor.Module) || ancestor.EditLevel != SchemaEditLevel.Extendable) continue;
+                var declared = LocalFields(ancestor.Schema.RootElement)
+                    .Where(field => field.TryGetProperty(SchemaFieldOrigin.Property, out var origin)
+                        && origin.ValueKind == JsonValueKind.String && origin.GetString() == SchemaFieldOrigin.Module)
+                    .Select(field => field.GetProperty("key").GetString()!).ToArray();
+                if (!declared.Contains(CoreRecordTypes.OnecKey)) continue;
+                foreach (var key in declared.Where(key => own.Contains(key) || !effective.Contains(key)))
+                    yield return $"Подтип «{member.Name}» не может переопределять или исключать системное поле «{key}».";
+            }
+        }
+    }
 }
