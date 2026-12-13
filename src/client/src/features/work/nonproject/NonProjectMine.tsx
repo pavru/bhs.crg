@@ -40,6 +40,11 @@ function draftOf(saved?: NonProjectReport): Draft {
   };
 }
 
+function hasChanges({ saved, hours, lines }: Draft) {
+  return hours !== String(saved?.hours ?? '') ||
+    (lines !== saved?.lines && JSON.stringify(lines) !== JSON.stringify(saved?.lines ?? []));
+}
+
 // Версия записи непрозрачна. Порядок снимков задаёт seq, в том числе пока
 // обновляется список после успешного сохранения.
 function currentDraft(draft: Draft | undefined, latest: NonProjectReport | undefined): Draft {
@@ -48,9 +53,7 @@ function currentDraft(draft: Draft | undefined, latest: NonProjectReport | undef
   if (!latest || saved?.version === latest.version || draft.busy || draft.repair || draft.operation ||
     draft.conflictId || draft.problem) return draft;
   if (saved?.seq != null && latest.seq != null && latest.seq < saved.seq) return draft;
-  const unchanged = draft.hours === String(saved?.hours ?? '') &&
-    (draft.lines === saved?.lines || JSON.stringify(draft.lines) === JSON.stringify(saved?.lines ?? []));
-  return unchanged ? draftOf(latest) : draft;
+  return hasChanges(draft) ? draft : draftOf(latest);
 }
 
 export function NonProjectMine({ date = '', reportsOnly = false, enabled = true }: {
@@ -68,6 +71,8 @@ export function NonProjectMine({ date = '', reportsOnly = false, enabled = true 
   const day = chosenDate ?? offers.data?.date ?? '';
   const shown = opened?.date === day ? opened : undefined;
   const ownReports = reports.data?.filter(r => r.date === day) ?? [];
+  // Закрытие действует на обе смены и не меняет версию отчёта.
+  const periodClosed = ownReports.some(row => row.periodClosed);
   const assignments = offers.data?.items ?? [];
   const selected = assignments.find(row => row.id === shown?.assignmentId);
 
@@ -75,7 +80,7 @@ export function NonProjectMine({ date = '', reportsOnly = false, enabled = true 
     const key = day + '/' + shift;
     const draft = currentDraft(drafts[key], ownReports.find(row => row.shift === shift));
     if (draft.busy) return;
-    const readOnly = draft.saved?.status === 'accepted' && !draft.repair;
+    const readOnly = periodClosed || (draft.saved?.status === 'accepted' && !draft.repair);
     const lines = readOnly ? draft.lines : transfer(draft.lines, assignment);
     setDrafts(all => ({ ...all, [key]: { ...draft, lines, message: undefined } }));
     setOpened({ date: day, shift, assignmentId: assignment?.id });
@@ -87,7 +92,7 @@ export function NonProjectMine({ date = '', reportsOnly = false, enabled = true 
     const latest = ownReports.find(row => row.shift === shift);
     const draft = currentDraft(stored, latest);
     return <Editor key={key} day={day} dateInvalid={!!dateProblem || !day} shift={shift} draft={draft} assignments={assignments}
-      assignment={selected} onShift={next => open(next, selected)}
+      periodClosed={periodClosed} assignment={selected} onShift={next => open(next, selected)}
       update={patch => setDrafts(all => {
         // Первое изменение после обновления списка должно опираться на показанную версию.
         const current = all[key] === stored ? draft : all[key];
@@ -103,7 +108,7 @@ export function NonProjectMine({ date = '', reportsOnly = false, enabled = true 
       {offers.isError && <Banner tone="error">{apiError(offers.error, 'Не удалось прочитать внепроектные задания.')}</Banner>}
       {reports.isError && <Banner tone="error">{apiError(reports.error, 'Не удалось прочитать внепроектные отчёты.')}</Banner>}
       {!reportsOnly && offers.data?.items.filter(row => row.id).map(row => <Card title={row.name} key={row.id}
-        actions={!row.cancelled && <Button variant="tonal" disabled={!reports.data}
+        actions={!periodClosed && !row.cancelled && <Button variant="tonal" disabled={!reports.data}
           onClick={() => open(shown?.shift ?? 'day', row)}>В отчёт</Button>}>
         {row.cancelled && <StatusText tone="warning">Задание отменено</StatusText>}
         {shown && selected?.id === row.id && editor(shown.shift)}
@@ -137,8 +142,8 @@ function workMatches(line: NonProjectLine, original: {
     (line.workTypeId ? line.unitId === original.unitId : line.description?.trim() === original.description?.trim());
 }
 
-function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShift, update }: {
-  day: string; dateInvalid: boolean; shift: ReportShift; draft: Draft; assignment?: NonProjectAssignment;
+function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assignments, onShift, update }: {
+  day: string; dateInvalid: boolean; shift: ReportShift; periodClosed: boolean; draft: Draft; assignment?: NonProjectAssignment;
   assignments: NonProjectAssignment[]; onShift: (shift: ReportShift) => void;
   update: (patch: Partial<Draft> | ((current: Draft) => Partial<Draft>)) => void;
 }) {
@@ -149,7 +154,16 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
     focused.current?.scrollIntoView?.({ block: 'nearest' });
   }, [target?.id, repair]);
   const status = saved?.status ?? 'draft';
-  const readOnly = status === 'accepted' && !repair;
+  const cache = useQueryClient();
+  const compare = useMutation({
+    mutationFn: readNonProjectReport,
+    onSuccess: fresh => {
+      if (fresh.date === day && fresh.periodClosed !== undefined && fresh.periodClosed !== periodClosed)
+        void cache.invalidateQueries({ queryKey: [...NON_PROJECT_KEY, 'reports'] });
+    },
+  });
+  const closed = periodClosed || (compare.data?.date === day && compare.data.periodClosed);
+  const readOnly = closed || (status === 'accepted' && !repair);
   const originalById = new Map(saved?.lines.map(line => [line.id, line]));
   const detached = new Set(lines.filter(line => {
     if (!line.dailyAssignmentId) return false;
@@ -161,7 +175,6 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
     });
   }).map(line => line.id));
   const outgoing = lines.map(line => detached.has(line.id) ? { ...line, dailyAssignmentId: null } : line);
-  const cache = useQueryClient();
   const write = useMutation({
     mutationFn: async (submit: boolean) => {
       // Потерянный ответ мог уже закрепить связь. Повтор и проверку версии
@@ -215,8 +228,6 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
     },
   });
 
-  const compare = useMutation({ mutationFn: readNonProjectReport });
-
   function changeLine(id: string, patch: Partial<NonProjectLine>) {
     update({ lines: lines.map(line => line.id === id ? { ...line, ...patch } : line) });
   }
@@ -233,7 +244,7 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
     write.mutate(submit);
   }
 
-  const actions = readOnly
+  const actions = closed ? null : readOnly
     ? <Button variant="outlined" onClick={startRepair}>Исправить отчёт</Button>
     : <div className="flex flex-wrap justify-end gap-2">
       <Button variant="outlined" loading={write.isPending} disabled={draft.busy || !!conflictId || !valid}
@@ -251,6 +262,14 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
       {reportStatuses[status]}
     </StatusText>
     {saved?.returnComment && <Banner tone="warning">{saved.returnComment}</Banner>}
+    {closed && <Banner tone="info">
+      Период компании закрыт. Исправление оформляет принимающий отдельной версией с указанием причины.
+    </Banner>}
+    {closed && hasChanges(draft) &&
+      <Banner tone="warning">В форме остался несохранённый ввод.</Banner>}
+    {!readOnly && status === 'submitted' && <Banner tone="info">
+      Принимающий увидит изменения в журнале отчёта с пометкой «правка после подачи».
+    </Banner>}
     {!readOnly && saved?.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
     <fieldset disabled={draft.busy} className="grid min-w-0 gap-3">
       {lines.map(line => <div key={line.id} ref={target === line ? focused : undefined}>
@@ -284,7 +303,7 @@ function Editor({ day, dateInvalid, shift, draft, assignment, assignments, onShi
     {conflictId && <Button variant="outlined" loading={compare.isPending}
       onClick={() => compare.mutate(conflictId)}>Перечитать и сравнить</Button>}
     {compare.isError && <Banner tone="error">{apiError(compare.error, 'Не удалось перечитать отчёт.')}</Banner>}
-    {conflictId && compare.data && <ReportComparison key={compare.data.version} remote={compare.data} base={saved} day={day} shift={shift}
+    {conflictId && compare.data && !closed && <ReportComparison key={compare.data.version} remote={compare.data} base={saved} day={day} shift={shift}
       compareAll={draft.compareAll} lines={outgoing} hours={hours} onKeepShift={() => {
         // У перенесённого отчёта остаются его id и строки. Запись новой смены
         // потребует отдельного сохранения и обычной проверки занятого ключа.

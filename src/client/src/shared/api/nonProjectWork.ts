@@ -41,6 +41,7 @@ export interface NonProjectReport {
   hours?: number | null;
   note?: string | null;
   status: ReportStatus;
+  periodClosed?: boolean;
   returnComment?: string | null;
   marks?: WorkMark[];
   seq?: number;
@@ -96,8 +97,9 @@ export function useNonProjectCandidates(date: string, q: string, enabled: boolea
   return useQuery({
     queryKey: [...NON_PROJECT_KEY, 'candidates', date, q],
     enabled: enabled && !!date,
-    queryFn: ({ signal }) => apiClient.get<WithItems<{ employeeId: string; name: string }>>(root + '/assignments/candidates',
-      { params: { date, q }, signal }).then(r => r.data),
+    queryFn: ({ signal }) => apiClient.get<WithItems<{ employeeId: string; name: string }> & { more: boolean }>(
+      root + '/assignments/candidates', { params: { date, q }, signal },
+    ).then(r => r.data),
   });
 }
 

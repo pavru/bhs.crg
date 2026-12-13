@@ -99,6 +99,9 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
       onValueChange={value => pickPerson(options.find(candidate => candidate.employeeId === value))}>
       {options.map(candidate => <SelectItem key={candidate.employeeId} value={candidate.employeeId}>{candidate.name}</SelectItem>)}
     </Select>
+    {query.data?.more && <p className="text-body-small">
+      Показаны не все монтажники. Уточните имя или табельный номер.
+    </p>}
     <NonProjectWorkChoice value={work} office onChange={changeWork} />
     {problem && <Banner tone="error">{problem}</Banner>}
   </Card>;

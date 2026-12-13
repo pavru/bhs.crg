@@ -24,6 +24,25 @@ it('показывает пометку изменения принятого в
   expect(screen.getByRole('button', { name: 'Принять отчёт' })).toBeTruthy();
 });
 
+it('поясняет усечение списка монтажников и снимает подсказку после уточнения поиска', async () => {
+  const date = '2026-12-13';
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path.endsWith('/candidates')) return { data: { more: !config?.params?.q, items: [
+      { employeeId: 'employee', name: 'Иван' },
+    ] } };
+    return { data: { date, items: [] } };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectOffice date={date} onDate={vi.fn()} /></QueryClientProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Выдать задание' }));
+  const hint = /Показаны не все монтажники. Уточните имя или табельный номер/;
+  expect(await screen.findByText(hint)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Поиск монтажника'), { target: { value: 'Иван' } });
+  await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(
+    '/work/nonproject/assignments/candidates', expect.objectContaining({ params: { date, q: 'Иван' } }),
+  ));
+  await waitFor(() => expect(screen.queryByText(hint)).toBeNull());
+});
+
 it('сохраняет имя выбранного монтажника при смене результатов поиска', async () => {
   Element.prototype.hasPointerCapture ??= () => false;
   Element.prototype.scrollIntoView ??= () => undefined;
