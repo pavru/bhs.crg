@@ -87,14 +87,27 @@ private fun WorkLine.withAssignmentProof(active: Map<String, NonProjectAssignmen
     return copy(assignmentProof = task.assignmentProof)
 }
 
+internal fun WorkLine.withSavedAssignmentProof(previous: WorkLine?): WorkLine {
+    if (previous == null || dailyAssignmentId == null || dailyAssignmentId != previous.dailyAssignmentId ||
+        !assignmentProof.isNullOrBlank() || previous.assignmentProof.isNullOrBlank() ||
+        !sameAssignmentDetails(previous) ||
+        (workTypeId == null && customName?.trim() != previous.customName?.trim())) return this
+    return copy(assignmentProof = previous.assignmentProof)
+}
+
 internal suspend fun OfflineDatabase.withNonProjectProofs(
     report: ReportRecord, lines: List<WorkLine>, remote: List<WorkLine> = emptyList(),
+    saved: List<WorkLine> = emptyList(),
 ): List<WorkLine> {
     if (!report.isNonProject || lines.none { it.dailyAssignmentId != null && it.assignmentProof.isNullOrBlank() }) return lines
+    // При повторной сверке задание уже может быть отменено, а подтверждение
+    // всё ещё принадлежит сохранённому на телефоне факту.
+    val previous = saved.associateBy { it.id }
+    val retained = if (saved.isEmpty()) lines else lines.map { it.withSavedAssignmentProof(previous[it.id]) }
     val active = activeNonProjectAssignments(report.date)
-    if (active.isEmpty()) return lines
+    if (active.isEmpty()) return retained
     val existing = remote.associate { it.id to it.dailyAssignmentId }
-    return lines.map { line ->
+    return retained.map { line ->
         if (existing[line.id] == line.dailyAssignmentId) line else line.withAssignmentProof(active)
     }
 }

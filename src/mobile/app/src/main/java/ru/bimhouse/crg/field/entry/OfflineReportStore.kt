@@ -23,11 +23,11 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
     private val assignments = db.assignmentDao()
 
     suspend fun report(id: UUID): LocalReport? = db.withTransaction {
-        dao.report(id.toString())?.let { load(it) }
+        dao.report(id.toString())?.let { dao.loadReport(it) }
     }
 
     suspend fun reports(): List<LocalReport> = db.withTransaction {
-        dao.reports().map { load(it) }
+        dao.reports().map { dao.loadReport(it) }
     }
 
     suspend fun pendingActions(): List<PendingReportAction> = dao.pending()
@@ -155,7 +155,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val state = requireNotNull(db.deliveryDao().state(review.reportId))
         val current = requireNotNull(dao.report(review.reportId))
         val chosen = applyRepairLineChoices(review, selected)
-        val lines = db.withNonProjectProofs(current, chosen, review.remote)
+        val lines = db.withNonProjectProofs(current, chosen, review.remote, saved = review.local)
         val hours = review.resolveHours(takeLocalHours, enteredHours)
         val alreadyAccepted = review.alreadyAccepted(lines, hours)
         val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile, hours)
@@ -170,7 +170,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         for (row in dao.lines(report.id)) {
             if (lines.none { it.id == row.value.id }) db.photoDao().removeLine(report.id, row.value.id)
         }
-        replaceLines(report.id, lines)
+        dao.replaceLines(report.id, lines)
         if (alreadyAccepted) {
             // Монтажник подтвердил совпадающий состав уже принятого отчёта.
             dao.acknowledge(report.id, review.queue.last().sequence)
@@ -189,7 +189,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
     private suspend fun queueReviewedReport(review: RepairReview, result: LocalReport, action: LocalAction) {
         val queue = if (review.nonProject) dao.moveNonProjectSubmitLast(review.queue) else review.queue
         val edit = queue.lastOrNull { it.action != ReportAction.SUBMIT }
-        val changed = result.lines != review.remote || !sameReportHours(result.report.hours, review.remoteHours)
+        val changed = !review.matchesRemote(result.lines, result.report.hours)
         val restore = edit == null && review.nonProject && changed
         if (edit != null || restore) {
             val slot = edit ?: queue.single()
@@ -221,7 +221,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             val current = requireNotNull(dao.report(reportId)) { "Отчёт не найден." }
             val updated = current.copy(revision = current.revision + 1)
             dao.update(updated)
-            replaceLines(reportId, lines)
+            dao.replaceLines(reportId, lines)
             dao.updateAction(action.copy(snapshotJson = Json.encodeToString(snapshot.copy(report = updated, lines = lines))))
             true
         }
@@ -229,65 +229,14 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
     internal suspend fun confirmManagerEdit(reportId: String, managerId: String) =
         FieldDeliveryStore(db).confirmManagerEdit(reportId, managerId)
 
-    internal suspend fun reconcileReports(profile: FieldSession) = db.withTransaction {
-        val queued = dao.pending().mapTo(mutableSetOf()) { it.reportId }
-        val nonProjectDraftKeys = nonProjectDrafts().mapTo(mutableSetOf()) { it.key }
-        val deliveries = db.deliveryDao().states().groupBy { it.remoteId }
-        val local = dao.reports(includeBoundSources = true).associateBy { it.id }.toMutableMap()
-        for (cached in db.syncDao().fieldReports()) {
-            val records = deliveries[cached.id].orEmpty()
-            val alias = records.firstOrNull { it.reportId != cached.id }
-            val id = if (alias?.bindingJson != null && cached.id in local) cached.id else alias?.reportId ?: cached.id
-            val owner = records.firstOrNull { it.reportId == id }
-            if (id in queued || alias?.reportId in queued ||
-                local[id]?.nonProjectKey in nonProjectDraftKeys) continue
-            val json = cached.body
-            if (json == null) {
-                if (owner?.version != null && local.remove(id) != null) {
-                    dao.deleteAcknowledged(id)
-                    dao.deleteReport(id)
-                }
-                continue
-            }
-            val body = fieldSyncJson.decodeFromString<JsonObject>(json)
-            val previous = local[id]?.let { load(it) }
-            val binding = alias?.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
-            val lineIds = binding?.get("lines")?.jsonArray.orEmpty().associate {
-                requireNotNull(it.jsonObject.fieldText("targetId")) to requireNotNull(it.jsonObject.fieldText("sourceId"))
-            }
-            val sourceLines = alias?.reportId?.takeIf { it != id }?.let { sourceId -> dao.lines(sourceId).map { it.value } }
-            val received = body.toLocalReport(profile, previous, lineIds, sourceLines.orEmpty()) ?: continue
-            // До первого чтения перенесённого отчёта локального снимка ещё нет.
-            // Используем выделенный ему id даже при совпадении серверного id с другой сменой.
-            val record = if (received.report.isNonProject) received.report.copy(id = id) else received.report
-            // Черновик продолжает работу с прежней версией. Новый ответ остаётся в кэше до разбора конфликта.
-            if (record.nonProjectKey in nonProjectDraftKeys) continue
-            if (record.isNonProject && local.values.any { it.id != id && it.nonProjectKey == record.nonProjectKey }) continue
-            // Черновик с тем же ключом остаётся отдельным до разбора конфликта.
-            if (record.constructionId != null && local.values.any {
-                    it.id != id && it.constructionId == record.constructionId && it.date == record.date && it.shift == record.shift
-                }) continue
-            if (received != previous) {
-                if (previous == null) dao.insert(record) else dao.update(record.copy(revision = record.revision + 1))
-                local[id] = record
-                replaceLines(id, received.lines)
-            }
-            val linked = received.lines.mapNotNull(WorkLine::assignmentIdentity).toSet()
-            if (linked.isNotEmpty()) for (draft in activeDrafts(record)) {
-                if (draft.content().line.assignmentIdentity() in linked) assignments.deleteDraft(id, draft.identity)
-            }
-            val version = body.fieldText("version")
-            val state = owner ?: FieldDeliveryState(id)
-            if (version != null && state.version != version) db.deliveryDao().save(state.copy(version = version))
-        }
-    }
+    internal suspend fun reconcileReports(profile: FieldSession) = db.reconcileReportFeed(profile)
 
     internal data class AssignmentTarget(val report: LocalReport, val line: WorkLine?, val pending: Boolean = false)
 
     internal suspend fun prepareAssignment(
         site: FieldAssignmentSite, work: FieldAssignmentWork, companyZone: ZoneId, shift: Shift, action: LocalAction,
     ): AssignmentTarget = db.withTransaction {
-        val saved = dao.reportForAssignment(site.constructionId, site.date, shift)?.let { load(it) }
+        val saved = dao.reportForAssignment(site.constructionId, site.date, shift)?.let { dao.loadReport(it) }
         val existing = saved?.lines?.firstOrNull { it.assignmentIdentity() == work.identity }
         if (existing != null || saved?.report?.status?.keyEditable == false)
             return@withTransaction AssignmentTarget(requireNotNull(saved), existing)
@@ -338,7 +287,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 "Этого задания больше нет в актуальной выдаче."
             }
         }
-        val current = load(report)
+        val current = dao.loadReport(report)
         val input = current.input()
         edit(UUID.fromString(id), report.revision, input.copy(lines = input.lines + line), action)
         assignments.deleteDraft(id, unfinished.identity)
@@ -388,12 +337,12 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 nonProjectKey = nonProjectKey(input.date.toString(), input.shift).takeIf { placement.nonProject },
             )
             dao.insert(report)
-            replaceLines(key, input.lines)
+            dao.replaceLines(key, input.lines)
             LocalReport(report, input.lines)
         }
 
     internal suspend fun nonProjectReport(day: String, shift: Shift): LocalReport? =
-        dao.nonProjectReport(nonProjectKey(day, shift))?.let { load(it) }
+        dao.nonProjectReport(nonProjectKey(day, shift))?.let { dao.loadReport(it) }
 
     internal suspend fun nonProjectSnapshots() = NonProjectSync(db).snapshots()
 
@@ -434,10 +383,10 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 check((pending.isEmpty() || rejected != null) && delivery?.version != null) {
                     "Проверьте очередь или синхронизируйте отчёт."
                 }
-                if (rejected != null) rejected.repairBase else load(current).lines
+                if (rejected != null) rejected.repairBase else dao.loadReport(current).lines
             } else if ((current.constructionId != null || current.isNonProject) && delivery?.bindingJson == null &&
                 (current.status == ReportStatus.SUBMITTED || delivery?.version != null)) {
-                load(current).lines
+                dao.loadReport(current).lines
             } else null
             val placement = input.placement
             check(placement.nonProject == current.isNonProject)
@@ -474,7 +423,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 else db.withNonProjectProofs(report, input.lines)
             val removedLines = dao.lines(key).filter { old -> lines.none { it.id == old.value.id } }
             for (row in removedLines) db.photoDao().removeLine(key, row.value.id)
-            replaceLines(key, lines)
+            dao.replaceLines(key, lines)
             if (added != null) db.photoDao().add(added)
             if (removed != null) db.photoDao().remove(removed)
             val baseHeader = if (rejected != null) rejected.repairBaseHeader else repairBase?.let { ReportEditBaseHeader(current.hours) }
@@ -494,7 +443,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 status = ReportStatus.SUBMITTED, submittedAt = submittedAt.toString(), revision = current.revision + 1,
             )
             dao.update(report)
-            load(report)
+            dao.loadReport(report)
         }
 
     /** Подтверждённая привязка этого отчёта сохраняет исходные дату, смену, пояс и окно. */
@@ -505,7 +454,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
             check(!current.isNonProject) { "Внепроектный отчёт нельзя привязать к стройке." }
             val targetId = constructionId.toString()
             check(current.constructionId == null || current.constructionId == targetId)
-            if (current.constructionId == targetId) return@withTransaction load(current)
+            if (current.constructionId == targetId) return@withTransaction dao.loadReport(current)
             val report = current.copy(
                 constructionId = targetId,
                 unlistedSiteName = null,
@@ -513,7 +462,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 revision = current.revision + 1,
             )
             dao.update(report)
-            load(report)
+            dao.loadReport(report)
         }
 
     private suspend fun change(
@@ -544,14 +493,6 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         check(report.revision == revision) { "Отчёт уже изменён." }
         return report
     }
-
-    private suspend fun replaceLines(reportId: String, lines: List<WorkLine>) {
-        dao.deleteLines(reportId)
-        dao.insertLines(lines.mapIndexed { index, line -> ReportLineRecord(reportId, index, line) })
-    }
-
-    private suspend fun load(report: ReportRecord): LocalReport =
-        LocalReport(report, dao.lines(report.id).map { it.value })
 
     override fun close() = db.close()
 

@@ -30,7 +30,10 @@ internal fun JsonObject.toLocalReport(
         ?: previous?.report?.siteZoneId?.let(ZoneId::of)
         ?: fieldText("timeZoneId")?.let(ZoneId::of)
     val zone = previous?.report?.windowZoneId?.let(ZoneId::of) ?: siteZone ?: companyZone
-    val ends = previous?.report?.windowEndsAt ?: fieldText("windowEndsAt")
+    val previousWindow = previous?.report?.takeUnless {
+        isNonProject && (it.date != date.toString() || it.shift != shift)
+    }?.windowEndsAt
+    val ends = previousWindow ?: fieldText("windowEndsAt")
         ?: fieldText("autoSubmitAt") ?: SubmissionWindow.endsAt(zone, date, shift).toString()
     val id = previous?.report?.id ?: requireNotNull(fieldText("id"))
     val lastReturn = get("lastReturn") as? JsonObject
@@ -59,7 +62,7 @@ internal fun JsonObject.toLocalReport(
         val compatible = old?.takeIf { it.workTypeId == line.fieldText("workTypeId") &&
             it.sectionId == line.fieldText("sectionId") && it.unitId == line.fieldText("unitId") }
         val legacy = compatible?.takeIf { sameAssignmentScope && "assignment" !in line }
-        WorkLine(
+        val received = WorkLine(
             id = lineId, workTypeId = line.fieldText("workTypeId"), variantId = line.fieldText("variantId"),
             volume = line.fieldText("volume"), unitId = line.fieldText("unitId"), sectionId = line.fieldText("sectionId"),
             location = line.fieldText("location"), comment = line.fieldText("comment"),
@@ -85,6 +88,7 @@ internal fun JsonObject.toLocalReport(
                 )
             },
         )
+        if (isNonProject && sameAssignmentScope) received.withSavedAssignmentProof(old) else received
     }
     return LocalReport(row, lines)
 }

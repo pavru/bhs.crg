@@ -69,7 +69,12 @@ class NonProjectRecoveryTest {
         restoreWebAssignment(proofBeforeEdit = true)
     }
 
-    private suspend fun restoreWebAssignment(proofBeforeEdit: Boolean) {
+    @Test
+    fun keepsCancelledAssignmentProofAcrossTwoConsecutiveReviews() = runBlocking {
+        restoreWebAssignment(proofBeforeEdit = true, twoConflicts = true)
+    }
+
+    private suspend fun restoreWebAssignment(proofBeforeEdit: Boolean, twoConflicts: Boolean = false) {
         val task = NonProjectAssignment(UUID.randomUUID().toString(), "Кабель", "cable", "m", true, "day-proof")
         val rowId = UUID.randomUUID().toString()
         val path = "$FIELD_NON_PROJECT_REPORTS/$id"
@@ -106,10 +111,28 @@ class NonProjectRecoveryTest {
             assertEquals("day-proof", edited.lines.single { it.id == rowId }.assignmentProof)
             receive(active = false)
         }
-        FieldOutbox(delivery, get = { report(id, 2, "draft").bytes() }, nonProjectReports = true, send = {
-            assertEquals("1", it.version)
-            throw FieldHttpFailure(409, "version-conflict")
-        }).deliver()
+        suspend fun conflict(seen: String, latest: JsonObject) {
+            FieldOutbox(delivery, get = { assertEquals(path, it); latest.bytes() }, nonProjectReports = true, send = {
+                assertEquals(seen, it.version)
+                throw FieldHttpFailure(409, "version-conflict")
+            }).deliver()
+        }
+        val officeHours = if (twoConflicts) 4 else 2
+        fun changedHours(body: JsonObject) = buildJsonObject {
+            body.forEach { (key, value) -> put(key, value) }
+            put("hours", officeHours)
+        }
+        if (twoConflicts) {
+            conflict("1", changedHours(office(2, 1)))
+            val first = requireNotNull(store.repairReview(id.toString(), profile))
+            assertTrue(first.lineChoices.isEmpty())
+            store.confirmRepairReview(first, profile, action())
+            val queued = store.pendingActions().single().snapshot()
+            assertEquals("4", queued.report.hours)
+            assertEquals("day-proof", queued.lines.single { it.id == rowId }.assignmentProof)
+        }
+        val officeVersion = if (twoConflicts) 3 else 2
+        conflict((officeVersion - 1).toString(), changedHours(report(id, officeVersion, "draft")))
         if (!proofBeforeEdit) receive(active = true)
         val review = requireNotNull(store.repairReview(id.toString(), profile))
         val restore = review.lineChoices.single { it.lineId == rowId }
@@ -127,7 +150,8 @@ class NonProjectRecoveryTest {
             val calls = mutableListOf<String>()
             FieldOutbox(FieldDeliveryStore(reopened), get = { error(it) }, nonProjectReports = true, send = { request ->
                 calls += request.path
-                assertEquals("2", request.version)
+                assertEquals(officeVersion.toString(), request.version)
+                assertEquals(officeHours.toString(), request.body.fieldText("hours"))
                 assertEquals(correction.id.toString(), request.body.fieldText("changeId"))
                 val sent = request.body.getValue("lines").jsonArray.map { it.jsonObject }
                 assertEquals(2, sent.size)
@@ -136,10 +160,12 @@ class NonProjectRecoveryTest {
                 assertEquals(task.id, linked.fieldText("dailyAssignmentId"))
                 assertEquals("3", linked.fieldText("volume"))
                 assertEquals("day-proof", linked.fieldText("assignmentProof"))
-                office(3, 3).bytes()
+                changedHours(office(officeVersion + 1, 3)).bytes()
             }).deliver()
             assertEquals(listOf(path), calls)
             assertTrue(fresh.pendingActions().isEmpty())
+            fresh.reconcileReports(profile)
+            assertEquals("day-proof", fresh.report(id)?.lines?.single { it.id == rowId }?.assignmentProof)
         }
     }
 

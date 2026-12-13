@@ -66,8 +66,15 @@ internal data class RepairReview(
         else -> hours
     }
 
+    fun matchesRemote(lines: List<WorkLine>, reviewedHours: String?): Boolean {
+        if (!sameReportHours(reviewedHours, remoteHours) || lines.size != remote.size) return false
+        if (!nonProject) return lines == remote
+        // Подтверждение хранится на телефоне и не меняет состав работ на сервере.
+        return lines.indices.all { i -> lines[i].copy(assignmentProof = remote[i].assignmentProof) == remote[i] }
+    }
+
     fun alreadyAccepted(lines: List<WorkLine>, reviewedHours: String?): Boolean =
-        (nonProject || submitPending) && remoteAccepted && lines == remote && sameReportHours(reviewedHours, remoteHours)
+        (nonProject || submitPending) && remoteAccepted && matchesRemote(lines, reviewedHours)
 }
 
 internal fun sameReportHours(a: String?, b: String?): Boolean {

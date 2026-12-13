@@ -109,6 +109,9 @@ internal interface OfflineDao {
     @Update
     suspend fun update(report: ReportRecord)
 
+    @Query("UPDATE reports SET nonProjectKey = :key WHERE id = :id")
+    suspend fun setNonProjectKey(id: String, key: String?)
+
     @Query("DELETE FROM report_lines WHERE reportId = :id")
     suspend fun deleteLines(id: String)
 
