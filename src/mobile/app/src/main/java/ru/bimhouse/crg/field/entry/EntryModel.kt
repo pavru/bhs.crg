@@ -649,6 +649,16 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    internal suspend fun OfflineReportStore.applyReviewedDraft(review: RepairReview, profile: FieldSession,
+        selected: Set<RepairLineChoice>, takeLocalHours: Boolean) {
+        val key = review.queue.last().snapshot().report.nonProjectKey
+        if (key != null) check(nonProjectDrafts[key] == review.unfinished) {
+            "Ввод изменился. Перечитайте отчёт и повторите сверку."
+        }
+        val resumed = confirmRepairReview(review, profile, action(), selected, takeLocalHours)
+        if (resumed != null) nonProjectDrafts = nonProjectDrafts + (resumed.key to resumed)
+    }
+
     fun discardNonProjectDraft(key: String) {
         val profile = session ?: return
         runWrite {

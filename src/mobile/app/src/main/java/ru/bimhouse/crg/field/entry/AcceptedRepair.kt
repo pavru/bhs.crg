@@ -37,6 +37,7 @@ internal data class RepairReview(
     val hasLineBase: Boolean,
     val nonProject: Boolean,
     val remoteId: String,
+    val unfinished: NonProjectDraft?,
 ) {
     val submitPending: Boolean get() = queue.any { it.action == ReportAction.SUBMIT }
     val remoteAccepted: Boolean get() = remoteStatus == ReportStatus.ACCEPTED

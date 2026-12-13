@@ -62,6 +62,7 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
   id: string; date: string; replacing?: NonProjectAssignment; onClose: () => void; onIssued: () => void;
 }) {
   const [day, chooseDate] = useState(date);
+  const [dateProblem, setDateProblem] = useState<string | null>(null);
   const [person, pickPerson] = useState(() => replacing && {
     employeeId: replacing.employeeId, name: replacing.employeeName ?? replacing.employeeId,
   });
@@ -86,7 +87,8 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
   });
 
   return <Card variant="filled" title={replacing ? 'Перевыдача задания' : 'Новое внепроектное задание'}>
-    <DateField label="Дата выдачи задания" value={day} onChange={chooseDate} />
+    <DateField label="Дата выдачи задания" value={day} onChange={chooseDate} onIncomplete={setDateProblem}
+      required disabled={issue.isPending} />
     <SearchInput ariaLabel="Поиск монтажника" value={search} onChange={setSearch} />
     {query.isError && <Banner tone="error">Не удалось загрузить монтажников.</Banner>}
     <Select label="Монтажник" value={person?.employeeId}
@@ -96,7 +98,7 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
     <NonProjectWorkChoice value={work} office onChange={changeWork} />
     {problem && <Banner tone="error">{problem}</Banner>}
     <div className="flex flex-wrap gap-2">
-      <Button loading={issue.isPending} disabled={!person || !day || !(work.workTypeId || work.description?.trim())}
+      <Button loading={issue.isPending} disabled={!person || !day || !!dateProblem || !(work.workTypeId || work.description?.trim())}
         onClick={() => issue.mutate()}>{replacing ? 'Перевыдать задание' : 'Выдать задание'}</Button>
       <Button variant="text" onClick={onClose}>Закрыть</Button>
     </div>

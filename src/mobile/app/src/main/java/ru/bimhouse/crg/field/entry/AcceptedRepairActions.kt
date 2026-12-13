@@ -110,6 +110,11 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                     if (rows.isEmpty()) Text("Нет строк")
                     rows.forEach { row -> Text("${profile.lineName(row)} · ${row.volume.orEmpty()}") }
                 }
+                review.resumeDraft(linesAfterReview, hoursAfterReview)?.let { draft ->
+                    Text("В форме до отдельного сохранения останется незавершённый ввод.")
+                    Text("Часы в форме · ${draft.hours.ifBlank { "не указаны" }}")
+                    draft.lines.forEach { Text("${profile.lineName(it)} · ${it.volume.orEmpty()}") }
+                }
             } },
             dismissButton = { TextButton(onClick = { model.acceptedRepair.review = null }) { Text("Отмена") } },
             confirmButton = {

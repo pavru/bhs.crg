@@ -96,6 +96,126 @@ class NonProjectConflictTest {
     }
 
     @Test
+    fun keepsOfficeAdditionWhenSavingUnfinishedInputAfterReview() = runBlocking {
+        delivery.refreshRepairSource(report(1, listOf(a)))
+        store.reconcileReports(profile)
+        val local = requireNotNull(store.report(id))
+        val changed = a.copy(customName = "Факт со склада")
+        store.edit(id, local.report.revision, input.copy(lines = listOf(changed)), action())
+        val draft = NonProjectDraft(day.toString(), Shift.DAY, "2", listOf(changed, b))
+        store.persistNonProjectDraft(draft)
+        val night = NonProjectDraft(day.toString(), Shift.NIGHT, "1,", emptyList())
+        store.persistNonProjectDraft(night)
+        val office = buildJsonObject {
+            report(2, listOf(a, c)).forEach { (key, value) -> put(key, value) }
+            put("hours", 4)
+        }
+        send(office) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertEquals(draft, review.unfinished)
+        val resumed = requireNotNull(store.confirmRepairReview(review, profile, action()))
+        assertEquals(setOf(changed, b, c), resumed.lines.toSet())
+        assertEquals("4", resumed.hours)
+        assertEquals(setOf(night, resumed), store.nonProjectDrafts().toSet())
+        send { request ->
+            assertEquals("2", request.version)
+            assertEquals(setOf(changed.customName, c.customName), request.names())
+            assertEquals("4", request.body.fieldText("hours"))
+            buildJsonObject {
+                report(3, listOf(changed, c)).forEach { (key, value) -> put(key, value) }
+                put("hours", 4)
+            }
+        }
+        store.reconcileReports(profile)
+        val restored = store.nonProjectDrafts().single { it.key == draft.key }
+        store.finishNonProjectDraft(restored.key) {
+            val current = requireNotNull(store.report(id))
+            store.edit(id, current.report.revision, input.copy(lines = restored.lines, hours = restored.hours), action())
+        }
+        send { request ->
+            assertEquals("3", request.version)
+            assertEquals(setOf(changed.customName, b.customName, c.customName), request.names())
+            assertEquals("4", request.body.fieldText("hours"))
+            report(4, restored.lines)
+        }
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun refusesStaleReviewAndPreservesIncompleteFormSeparately() = runBlocking {
+        delivery.refreshRepairSource(report(1, listOf(a)))
+        store.reconcileReports(profile)
+        val current = requireNotNull(store.report(id))
+        store.edit(id, current.report.revision, input.copy(hours = "3"), action())
+        send(report(2, listOf(a, c))) { throw FieldHttpFailure(409, "version-conflict") }
+        val stale = requireNotNull(store.repairReview(id.toString(), profile))
+        val partial = NonProjectDraft(day.toString(), Shift.DAY, "1,", listOf(a, b.copy(customName = "")))
+        store.persistNonProjectDraft(partial)
+        val before = store.pendingActions()
+        assertTrue(runCatching { store.confirmRepairReview(stale, profile, action()) }.isFailure)
+        assertEquals(before, store.pendingActions())
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        val resumed = requireNotNull(store.confirmRepairReview(review, profile, action()))
+        assertEquals("1,", resumed.hours)
+        assertEquals(setOf(a, c, b.copy(customName = "")), resumed.lines.toSet())
+        val queued = store.pendingActions().single().snapshot()
+        assertEquals("3", queued.report.hours)
+        assertEquals(listOf(a, c), queued.lines)
+    }
+
+    @Test
+    fun restoresUnchangedHoursWhenEditAndSubmitConflictWithClearedHours() = runBlocking {
+        delivery.refreshRepairSource(report(1, listOf(a)))
+        store.reconcileReports(profile)
+        val original = requireNotNull(store.report(id))
+        val changed = a.copy(customName = "Работа в цехе")
+        val edited = store.edit(id, original.report.revision, input.copy(lines = listOf(changed)), action())
+        val submit = action()
+        store.submit(id, edited.report.revision, submit)
+        send(JsonObject(report(2, listOf(a)) - "hours")) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertTrue(review.chooseHours)
+        assertNotNull(review.requiredLineError(review.merged, profile))
+        store.confirmRepairReview(review, profile, action(), takeLocalHours = true)
+        verifyRestoredSubmission(submit, changed, "2")
+    }
+
+    @Test
+    fun restoresUnchangedLineWhenEditAndSubmitConflictWithDeletedWork() = runBlocking {
+        delivery.refreshRepairSource(report(1, listOf(a)))
+        store.reconcileReports(profile)
+        val original = requireNotNull(store.report(id))
+        val edited = store.edit(id, original.report.revision, input.copy(hours = "3"), action())
+        val submit = action()
+        store.submit(id, edited.report.revision, submit)
+        send(report(2, emptyList())) { throw FieldHttpFailure(409, "version-conflict") }
+        val review = requireNotNull(store.repairReview(id.toString(), profile))
+        assertNotNull(review.requiredLineError(review.merged, profile))
+        val restore = review.lineChoices.single { it.lineId == a.id && it.field == RepairLineField.ROW }
+        store.confirmRepairReview(review, profile, action(), selected = setOf(restore))
+        verifyRestoredSubmission(submit, a, "3")
+    }
+
+    private suspend fun verifyRestoredSubmission(submit: LocalAction, line: WorkLine, hours: String) {
+        val sent = mutableListOf<String>()
+        send { request ->
+            sent += request.method
+            if (request.method == "PUT") {
+                assertEquals("2", request.version)
+                assertEquals(setOf(line.customName), request.names())
+                assertEquals(hours, request.body.fieldText("hours"))
+                report(3, listOf(line))
+            } else {
+                assertEquals(submit.id.toString(), request.body.fieldText("changeId"))
+                assertEquals("3", request.version)
+                report(4, listOf(line), "submitted")
+            }
+        }
+        assertEquals(listOf("PUT", "POST"), sent)
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
     fun restoresPhoneHoursAndWorkBeforeRetryingOnlyPendingSubmit() = runBlocking {
         val submit = interruptAfterSave()
         val empty = JsonObject(report(2, emptyList()) - "hours")

@@ -29,7 +29,7 @@ internal fun EntryModel.applyRepairConflict(selected: Set<RepairLineChoice>, tak
     val review = acceptedRepair.review ?: return
     val profile = session ?: return
     runWrite(scheduleExchange = true) {
-        confirmRepairReview(review, profile, action(), selected, takeLocalHours)
+        applyReviewedDraft(review, profile, selected, takeLocalHours)
         acceptedRepair.reset()
     }
 }

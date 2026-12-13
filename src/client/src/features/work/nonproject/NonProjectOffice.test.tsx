@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import { NonProjectOffice } from './NonProjectOffice';
 
-vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
+vi.mock('@/shared/hooks/useLocale', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/shared/hooks/useLocale')>()),
+  useLocale: () => ['ru-RU', () => {}, 'idle'],
+}));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 it('сохраняет имя выбранного монтажника при смене результатов поиска', async () => {
@@ -80,4 +84,46 @@ it('показывает выбранный вид работы при пере�
     expect.objectContaining({ assignment: expect.objectContaining({ workTypeId: 'new-work' }) }),
     { headers: { 'If-Match': 'v1' } },
   ));
+});
+
+it.each(['Выдать задание', 'Перевыдать задание'])('%s блокируется при ошибке в дате', async action => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  const date = '2026-03-31';
+  const replacing = action === 'Перевыдать задание';
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path.endsWith('/candidates')) return { data: { items: [{ employeeId: 'e', name: 'Иван' }] } };
+    if (path.endsWith('/work-types')) return { data: { items: [] } };
+    return { data: { date, items: [
+      { id: 'a', employeeId: 'e', employeeName: 'Иван', name: 'Склад', date, version: 'v1' },
+    ] } };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><NonProjectOffice date={date} onDate={vi.fn()} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: replacing ? 'Перевыдать' : 'Выдать задание' }));
+  if (!replacing) {
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Монтажник' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иван' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Свободное описание' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Описание работы' }), { target: { value: 'Склад' } });
+  }
+  const submit = screen.getAllByRole<HTMLButtonElement>('button', { name: action }).at(-1)!;
+  const field = within(screen.getByRole('group', { name: /Дата выдачи задания/ }));
+  const month = field.getByPlaceholderText('ММ');
+  expect(submit.disabled).toBe(false);
+  fireEvent.focus(month);
+  for (const value of ['0', '02']) {
+    fireEvent.change(month, { target: { value } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(submit);
+    expect(apiClient.put).not.toHaveBeenCalled();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  }
+  fireEvent.change(month, { target: { value: '05' } });
+  expect(submit.disabled).toBe(false);
+  fireEvent.click(submit);
+  const request = replacing ? apiClient.post : apiClient.put;
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  const body = vi.mocked(request).mock.calls[0][1] as { date?: string; assignment?: { date: string } };
+  expect(replacing ? body.assignment?.date : body.date).toBe('2026-05-31');
 });

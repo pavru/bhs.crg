@@ -51,6 +51,25 @@ internal data class NonProjectDraft(
         copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id)
 }
 
+// Правки, начатые после постановки в очередь, остаются в форме до явного сохранения.
+// Переносим только отличия от снимка телефона, сохраняя добавленные в офисе работы.
+internal fun RepairReview.resumeDraft(confirmed: List<WorkLine>, confirmedHours: String?): NonProjectDraft? {
+    val draft = unfinished ?: return null
+    val source = queue.lastOrNull { it.action != ReportAction.SUBMIT } ?: queue.last()
+    val original = source.snapshot().lines
+    val remapped = original.zip(local).associate { (before, after) -> before.id to after.id }
+    val assigned = confirmed.filter { it.dailyAssignmentId != null }.associateBy { it.dailyAssignmentId }
+    val input = draft.lines.map { line ->
+        val id = remapped[line.id] ?: assigned[line.dailyAssignmentId]?.id ?: line.id
+        if (id == line.id) line else line.copy(id = id)
+    }
+    val review = reviewRepairLines(local, input, confirmed, emptyMap())
+    val resumed = applyRepairLineChoices(input, review.merged, review.choices.toSet())
+    val hours = if (sameReportHours(draft.hours.ifBlank { null }, localHours)) confirmedHours.orEmpty() else draft.hours
+    val detached = draft.detachedLineIds.mapTo(mutableSetOf()) { remapped[it] ?: it }
+    return draft.copy(lines = resumed, hours = hours, detachedLineIds = detached)
+}
+
 // Верхняя граница ReportRules.MaxVolume на сервере Work.
 private val maxNonProjectVolume = BigDecimal("99999999999999")
 
