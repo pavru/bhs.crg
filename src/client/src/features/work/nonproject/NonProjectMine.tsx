@@ -30,13 +30,14 @@ interface Draft {
   message?: string;
   conflictId?: string;
   compareAll?: boolean;
+  saveUnconfirmed?: boolean;
   operation?: { content: string; id: string; lines: NonProjectLine[] };
 }
 
 function draftOf(saved?: NonProjectReport): Draft {
   return {
     saved, id: saved?.id ?? newUuid(), lines: saved?.lines ?? [],
-    hours: saved?.hours == null ? '' : String(saved.hours), repair: false,
+    hours: saved?.hours == null ? '' : String(saved.hours), repair: false, saveUnconfirmed: undefined,
   };
 }
 
@@ -189,16 +190,21 @@ function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assi
       const content = JSON.stringify(body);
       const operation = draft.operation?.content === content ? draft.operation : { content, id: newUuid(), lines: outgoing };
       update({ operation, busy: true });
-      const result = await saveNonProjectReport(id, saved?.version ?? '0', { ...body, changeId: operation.id });
+      const result = await saveNonProjectReport(id, saved?.version ?? '0', { ...body, changeId: operation.id }).catch(error => {
+        const status = (error as { response?: { status?: number } })?.response?.status;
+        // Потеря ответа или ошибка сервера не подтверждают, что записи не было.
+        if (status === undefined || status >= 500) update({ saveUnconfirmed: true });
+        throw error;
+      });
       // При повторе сервер возвращает текущий отчёт, который мог измениться после записи.
       if (result.replayed && result.appliedVersion !== result.version) {
         update({
-          busy: false, conflictId: result.id, compareAll: true, operation: undefined,
+          busy: false, conflictId: result.id, compareAll: true, operation: undefined, saveUnconfirmed: undefined,
           problem: 'Запись подтверждена. Перед продолжением сверьте отчёт с актуальной версией.',
         });
         return null;
       }
-      update({ saved: result, lines: result.lines, operation: undefined });
+      update({ saved: result, lines: result.lines, operation: undefined, saveUnconfirmed: undefined });
       if (!submit) return result;
       try {
         return await actOnNonProjectReport(id, result.version, 'submit', newUuid());
@@ -216,15 +222,17 @@ function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assi
     },
     onError: error => {
       const data = (error as { response?: { data?: { existingId?: string; code?: string } } }).response?.data;
-      // Если ответ создания потерян, сервер подтвердит существование отчёта по его id.
-      // Без исходной версии нужно сверить и удалённые строки, и очищенные часы.
-      update(current => ({
-        busy: false,
-        compareAll: current.compareAll || (!current.saved && data?.existingId === current.id),
-        conflictId: isConflict(error) && data?.code !== 'directory-missing'
-          ? data?.existingId ?? current.saved?.id : undefined,
-        problem: apiError(error, error instanceof Error ? error.message : 'Не удалось сохранить отчёт.'),
-      }));
+      update(current => {
+        const conflictId = isConflict(error) && data?.code !== 'directory-missing'
+          ? data?.existingId ?? current.saved?.id : undefined;
+        // При неопределённом исходе PUT значения из исходной версии тоже
+        // могли быть перезаписаны сервером. Даём выбрать их явно.
+        return {
+          busy: false, conflictId,
+          compareAll: current.compareAll || (conflictId === current.id && (!current.saved || current.saveUnconfirmed)),
+          problem: apiError(error, error instanceof Error ? error.message : 'Не удалось сохранить отчёт.'),
+        };
+      });
     },
   });
 

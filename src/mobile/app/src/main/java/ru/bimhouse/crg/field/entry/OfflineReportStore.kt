@@ -179,6 +179,11 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         }
         db.deliveryDao().save(state.copy(remoteId = review.remoteId, version = review.version,
             inFlightJson = null, refusal = null, refusalJson = null))
+        if (review.nonProject && state.remoteId != review.remoteId) {
+            val copies = db.deliveryDao().states().filter { it.remoteId == review.remoteId }
+            db.removeCleanNonProjectCopies(report.id, copies,
+                dao.pending().mapTo(mutableSetOf()) { it.reportId }, nonProjectDrafts().mapTo(mutableSetOf()) { it.key })
+        }
         review.resumeDraft(lines, hours)?.let { draft ->
             val resumed = if (alreadyAccepted) draft.copy(repair = false) else draft
             persistNonProjectDraft(resumed)

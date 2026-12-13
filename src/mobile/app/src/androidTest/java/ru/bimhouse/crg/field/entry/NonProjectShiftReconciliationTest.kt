@@ -4,11 +4,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.bimhouse.crg.field.join.FieldHttpFailure
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -99,6 +103,79 @@ class NonProjectShiftReconciliationTest {
         assertShift(Shift.DAY, dayId, "4", "1")
         assertShift(Shift.NIGHT, nightId, "5", "2")
         assertEquals(pending, store.pendingActions())
+    }
+
+    @Test
+    fun freesOldShiftWhenQueuedReportIsMergedWithMovedServerReport() = runBlocking {
+        cache.save(report(dayId, Shift.DAY, 1, 2))
+        store.reconcileReports(profile)
+        val input = ReportInput(ReportPlacement(zone, nonProject = true), day, Shift.NIGHT,
+            hours = "3", lines = listOf(WorkLine(nightId.toString(), customName = "На телефоне")))
+        val time = Instant.parse("2026-12-13T04:30:00Z")
+        store.create(nightId, input, LocalAction(UUID.randomUUID(), time))
+        val moved = report(dayId, Shift.NIGHT, 2, 2)
+        val delivery = FieldDeliveryStore(db)
+        FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+            assertEquals("0", request.version)
+            assertEquals("$FIELD_NON_PROJECT_REPORTS/$nightId", request.path)
+            val conflict = buildJsonObject { put("existingId", dayId.toString()) }
+            throw FieldHttpFailure(409, "report-key-taken", conflict.toString().encodeToByteArray())
+        }).deliver()
+        // Лента приходит после отказа в доставке. Пока ночь занята локальной
+        // очередью, исходный отчёт ещё остаётся на прежней смене.
+        cache.save(moved)
+        store.reconcileReports(profile)
+        assertShift(Shift.DAY, dayId, "2", "1")
+        val review = requireNotNull(store.repairReview(nightId.toString(), profile))
+        store.confirmRepairReview(review, profile, LocalAction(UUID.randomUUID(), time), takeLocalHours = true)
+
+        assertNull(store.report(dayId))
+        assertEquals(dayId.toString(), delivery.state(nightId.toString()).remoteId)
+        FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+            assertEquals("$FIELD_NON_PROJECT_REPORTS/$dayId", request.path)
+            assertEquals("2", request.version)
+            val ids = request.body.getValue("lines").jsonArray.map { it.jsonObject.requiredFieldId() }
+            assertEquals(setOf(dayId.toString(), nightId.toString()), ids.toSet())
+            val stored = report(dayId, Shift.NIGHT, 3, 3)
+            buildJsonObject {
+                stored.forEach { (key, value) -> put(key, value) }
+                put("lines", request.body.getValue("lines"))
+            }.toString().encodeToByteArray()
+        }).deliver()
+        val newDay = UUID.randomUUID()
+        cache.save(report(newDay, Shift.DAY, 4, 5))
+        store.reconcileReports(profile)
+        assertShift(Shift.DAY, newDay, "5", "4")
+        assertEquals(nightId.toString(), store.nonProjectReport(day.toString(), Shift.NIGHT)?.report?.id)
+        assertEquals(2, store.reports().size)
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
+    fun repairsOldDuplicateDuringExchangeAfterUnfinishedInputIsDiscarded() = runBlocking {
+        cache.save(report(dayId, Shift.DAY, 1, 2))
+        store.reconcileReports(profile)
+        val local = ReportInput(ReportPlacement(zone, nonProject = true), day, Shift.NIGHT,
+            hours = "2", lines = listOf(WorkLine(nightId.toString(), customName = "На телефоне")))
+        store.create(nightId, local, LocalAction(UUID.randomUUID(), Instant.parse("2026-12-13T04:30:00Z")))
+        db.dao().acknowledge(nightId.toString(), store.pendingActions().single().sequence)
+        val draft = NonProjectDraft(day.toString(), Shift.DAY, "4", emptyList())
+        store.persistNonProjectDraft(draft)
+        // Состояние, записанное старой версией Field после объединения.
+        db.deliveryDao().save(FieldDeliveryState(nightId.toString(), remoteId = dayId.toString(), version = "2"))
+        cache.save(report(dayId, Shift.NIGHT, 3, 3))
+        val replacement = UUID.randomUUID()
+        cache.save(report(replacement, Shift.DAY, 4, 6))
+
+        store.reconcileReports(profile)
+        assertShift(Shift.DAY, dayId, "2", "1")
+        assertEquals(listOf(draft), store.nonProjectDrafts())
+        assertEquals(nightId.toString(), store.nonProjectReport(day.toString(), Shift.NIGHT)?.report?.id)
+
+        store.discardNonProjectDraft(draft.key, profile)
+        assertNull(store.report(dayId))
+        assertShift(Shift.DAY, replacement, "6", "4")
+        assertEquals("3", store.nonProjectReport(day.toString(), Shift.NIGHT)?.report?.hours)
     }
 
     private suspend fun assertShift(shift: Shift, id: UUID, hours: String, version: String) {

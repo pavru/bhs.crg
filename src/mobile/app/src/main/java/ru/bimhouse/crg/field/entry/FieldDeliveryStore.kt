@@ -58,6 +58,9 @@ internal interface FieldDeliveryDao {
     @Upsert
     suspend fun save(state: FieldDeliveryState)
 
+    @Query("DELETE FROM field_delivery WHERE reportId = :reportId")
+    suspend fun deleteState(reportId: String)
+
     @Query("SELECT * FROM field_exchange WHERE id = 0")
     suspend fun exchange(): FieldExchangeState?
 

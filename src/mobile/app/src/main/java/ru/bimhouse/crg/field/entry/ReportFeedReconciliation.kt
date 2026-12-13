@@ -21,6 +21,26 @@ private data class ReportFeedChange(
     val body: JsonObject?,
 )
 
+// Вызывается внутри транзакции. Все кандидаты представляют один серверный отчёт.
+internal suspend fun OfflineDatabase.removeCleanNonProjectCopies(
+    keeper: String, copies: List<FieldDeliveryState>, queued: Set<String>, draftKeys: Set<String>,
+): List<String> {
+    val dao = dao()
+    val delivery = deliveryDao()
+    return buildList {
+        for (copy in copies) {
+            val id = copy.reportId
+            if (id == keeper || id in queued || copy.bindingJson != null || copy.inFlightJson != null) continue
+            val key = dao.report(id)?.nonProjectKey ?: continue
+            if (key in draftKeys) continue
+            dao.deleteAcknowledged(id)
+            dao.deleteReport(id)
+            delivery.deleteState(id)
+            add(id)
+        }
+    }
+}
+
 internal suspend fun OfflineDatabase.reconcileReportFeed(profile: FieldSession) = withTransaction {
     val dao = dao()
     val delivery = deliveryDao()
@@ -32,10 +52,22 @@ internal suspend fun OfflineDatabase.reconcileReportFeed(profile: FieldSession) 
     val changes = syncDao().fieldReports().mapNotNull { cached ->
         val records = deliveries[cached.id].orEmpty()
         val alias = records.firstOrNull { it.reportId != cached.id }
-        val id = if (alias?.bindingJson != null && cached.id in local) cached.id else alias?.reportId ?: cached.id
-        if (id in queued || alias?.reportId in queued || local[id]?.nonProjectKey in draftKeys) return@mapNotNull null
-        ReportFeedChange(id, records.firstOrNull { it.reportId == id }, alias,
-            cached.body?.let { fieldSyncJson.decodeFromString<JsonObject>(it) })
+        val body = cached.body?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+        // После объединения главным считаем экземпляр, который занимает смену
+        // из ленты. Так освобождаются и копии от прежних версий приложения.
+        val targetKey = if (records.size > 1) body?.nonProjectShiftKey() else null
+        val keeper = targetKey?.let { key -> records.find { local[it.reportId]?.nonProjectKey == key } }
+        if (keeper != null) {
+            removeCleanNonProjectCopies(keeper.reportId, records, queued, draftKeys).forEach { local.remove(it) }
+        }
+        val id = when {
+            keeper != null -> keeper.reportId
+            alias?.bindingJson != null && cached.id in local -> cached.id
+            else -> alias?.reportId ?: cached.id
+        }
+        val binding = if (keeper == null) alias else null
+        if (id in queued || binding?.reportId in queued || local[id]?.nonProjectKey in draftKeys) return@mapNotNull null
+        ReportFeedChange(id, records.firstOrNull { it.reportId == id }, binding, body)
     }
     dao.prepareNonProjectMoves(changes, local, draftKeys)
     for ((id, owner, alias, body) in changes) {
