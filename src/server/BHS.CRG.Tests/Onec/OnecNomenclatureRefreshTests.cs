@@ -278,6 +278,45 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
     }
 
     [Fact]
+    public async Task Running_attempt_can_only_be_shared_for_directions_still_being_read()
+    {
+        const OnecSnapshotScope requested = OnecSnapshotScope.Stock | OnecSnapshotScope.Projects;
+        var first = await EnqueueAsync(_userId, requested);
+        var jobId = (await LoadAttemptAsync(first)).JobId!.Value;
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var remote = new SyntheticSource(async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/$metadata", StringComparison.Ordinal))
+            {
+                reading.TrySetResult();
+                await resume.Task.WaitAsync(ct);
+            }
+            return SyntheticSource.EmptyOrMetadata(request);
+        });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var running = RunAsync(jobId, remote, deadline.Token, scope: OnecSnapshotScope.Projects);
+        var otherOperator = Guid.NewGuid();
+        try
+        {
+            await reading.Task.WaitAsync(deadline.Token);
+            var current = await LoadAttemptAsync(first);
+            Assert.Equal(OnecAttemptStatus.Running, current.Status);
+            Assert.Equal(OnecSnapshotScope.Stock, current.RevokedScope);
+            var conflict = await Assert.ThrowsAsync<OnecODataException>(() => EnqueueAsync(otherOperator));
+            Assert.Equal("refresh-in-progress", conflict.Code);
+            Assert.Equal(first, await EnqueueAsync(otherOperator, OnecSnapshotScope.Projects));
+        }
+        finally
+        {
+            resume.TrySetResult();
+            await running;
+        }
+
+        Assert.NotEqual(first, await EnqueueAsync(otherOperator));
+    }
+
+    [Fact]
     public async Task Recovery_resignals_queued_jobs_but_expires_cancels_and_recovers_orphans()
     {
         var lostSignal = await EnqueueAsync(_userId);

@@ -62,6 +62,8 @@ public partial class BackupServiceTests
         var project = Guid.NewGuid();
         var success = Guid.NewGuid();
         var failed = Guid.NewGuid();
+        var partial = Guid.NewGuid();
+        var failedProjects = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
         var version = Guid.NewGuid();
         var node = Guid.NewGuid();
@@ -99,8 +101,15 @@ public partial class BackupServiceTests
                 new OnecAttempt { Id = failed, SourceId = source, SettingsVersion = version, CreatedAt = now.AddMinutes(1),
                     FinishedAt = now.AddMinutes(1), Status = OnecAttemptStatus.Failed, ErrorCode = "source-access-denied",
                     Scope = OnecSnapshotScope.Stock | OnecSnapshotScope.Units, RevokedScope = OnecSnapshotScope.Units },
+                new OnecAttempt { Id = partial, SourceId = source, SettingsVersion = version, CreatedAt = now.AddMinutes(2),
+                    FinishedAt = now.AddMinutes(2), Status = OnecAttemptStatus.Failed, ErrorCode = "direction-failed",
+                    Scope = OnecSnapshotScope.Stock | OnecSnapshotScope.Projects, NomenclatureCount = 1,
+                    ProjectsError = "invalid-source-tree" },
+                new OnecAttempt { Id = failedProjects, SourceId = source, SettingsVersion = version, CreatedAt = now.AddMinutes(3),
+                    FinishedAt = now.AddMinutes(3), Status = OnecAttemptStatus.Failed, ErrorCode = "source-timeout",
+                    Scope = OnecSnapshotScope.Projects, ProjectsError = "source-timeout" },
                 new OnecAttempt { Id = Guid.NewGuid(), JobId = Guid.NewGuid(), SourceId = source,
-                    SettingsVersion = version, CreatedAt = now.AddMinutes(2), Status = OnecAttemptStatus.Running });
+                    SettingsVersion = version, CreatedAt = now.AddMinutes(4), Status = OnecAttemptStatus.Running });
             await db.SaveChangesAsync();
             var setting = await db.OnecSettings.SingleAsync();
             setting.SourceId = source;
@@ -139,7 +148,12 @@ public partial class BackupServiceTests
         }
         Assert.DoesNotContain(previous.ToString(), section.GetRawText());
         Assert.DoesNotContain("JobId", section.GetRawText());
-        Assert.Equal(2, section.GetProperty(nameof(BackupOnecNomenclature.Attempts)).GetArrayLength());
+        var legacyAttempts = section.GetProperty(nameof(BackupOnecNomenclature.Attempts)).EnumerateArray().ToArray();
+        Assert.Equal([success, failed, partial], legacyAttempts.Select(row => row.GetProperty(nameof(BackupOnecAttempt.Id)).GetGuid()));
+        Assert.Equal("source-access-denied", legacyAttempts[1].GetProperty(nameof(BackupOnecAttempt.ErrorCode)).GetString());
+        Assert.Equal(nameof(OnecAttemptStatus.Succeeded), legacyAttempts[2].GetProperty(nameof(BackupOnecAttempt.Status)).GetString());
+        Assert.Null(legacyAttempts[2].GetProperty(nameof(BackupOnecAttempt.ErrorCode)).GetString());
+        Assert.Equal(4, section.GetProperty(nameof(BackupOnecNomenclature.DirectionalAttempts)).GetArrayLength());
         await lease.CloseAsync();
 
         var report = await ImportManifestZipAsync(full.Deserialize<BackupManifest>()!);
@@ -176,27 +190,33 @@ public partial class BackupServiceTests
         Assert.Equal("", (await target.OnecNodes.SingleAsync(n => n.RefKey == unusedUnit)).FullDescription);
         Assert.True(await target.OnecNodes.AnyAsync(n => n.GenerationId == projects && n.RefKey == project));
         var attempts = await target.OnecAttempts.OrderBy(a => a.CreatedAt).ToArrayAsync();
-        Assert.Equal([success, failed], attempts.Select(a => a.Id));
+        Assert.Equal([success, failed, partial, failedProjects], attempts.Select(a => a.Id));
         Assert.All(attempts, a => Assert.Null(a.JobId));
         Assert.Equal("source-access-denied", attempts[1].ErrorCode);
         Assert.Equal(OnecSnapshotScope.Units, attempts[1].RevokedScope);
+        Assert.Equal(OnecAttemptStatus.Failed, attempts[2].Status);
+        Assert.Equal("invalid-source-tree", attempts[2].ProjectsError);
+        Assert.Equal(OnecSnapshotScope.Projects, attempts[3].Scope);
         Assert.False(await target.Jobs.AnyAsync(j => j.Kind == JobKind.OnecNomenclatureRefresh));
 
         using var client = await Support.GrantedSignIn.WithPermissionsAsync(fixture,
             CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureRefresh,
-            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.OnecHistoryRead);
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.OnecHistoryRead,
+            CorePermissions.OnecRead, CorePermissions.ConstructionsRead);
         const string root = "/api/onec/nomenclature";
         var status = await client.GetFromJsonAsync<JsonElement>(root + "/status");
         Assert.False(status.GetProperty("enabled").GetBoolean());
-        Assert.Equal(failed, status.GetProperty("lastAttempt").GetProperty("id").GetGuid());
-        Assert.Equal(success, status.GetProperty("lastSuccess").GetProperty("id").GetGuid());
+        Assert.Equal(partial, status.GetProperty("lastAttempt").GetProperty("id").GetGuid());
+        Assert.Equal(partial, status.GetProperty("lastSuccess").GetProperty("id").GetGuid());
+        var projectStatus = await client.GetFromJsonAsync<JsonElement>(root + "/status?direction=projects");
+        Assert.Equal(failedProjects, projectStatus.GetProperty("lastAttempt").GetProperty("id").GetGuid());
         var snapshot = await client.GetFromJsonAsync<JsonElement>(root + "/snapshot");
         Assert.Equal(current, snapshot.GetProperty("generationId").GetGuid());
         Assert.Equal("complete", snapshot.GetProperty("coverage").GetString());
         Assert.Equal(node, snapshot.GetProperty("items")[0].GetProperty("refKey").GetGuid());
         using var refresh = await client.PostAsync(root + "/refresh", null);
         Assert.Equal(HttpStatusCode.Conflict, refresh.StatusCode);
-        Assert.Equal(2, await target.OnecAttempts.CountAsync());
+        Assert.Equal(4, await target.OnecAttempts.CountAsync());
         Assert.False(await target.Jobs.AnyAsync(j => j.Kind == JobKind.OnecNomenclatureRefresh));
     }
 

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Domain.Jobs;
@@ -71,6 +72,64 @@ public sealed partial class OnecNomenclatureApiTests
                 Status = OnecAttemptStatus.Failed, ErrorCode = error, CreatedAt = created, FinishedAt = created
             });
             return job.Id;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Jobs_and_Mcp_keep_the_current_project_attempt_visible_after_a_stock_refresh(bool includeStock)
+    {
+        var source = Guid.NewGuid();
+        using var host = Host(source, new MetadataSource());
+        string[] projectPermissions = [CorePermissions.OnecRead, CorePermissions.ConstructionsRead];
+        if (includeStock) projectPermissions = [.. projectPermissions, CorePermissions.CatalogRead];
+        using var projects = await GrantedSignIn.WithPermissionsAsync(host, projectPermissions);
+        using var stock = await GrantedSignIn.WithPermissionsAsync(host,
+            CorePermissions.OnecRead, CorePermissions.CatalogRead);
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await PublishMatchesAsync(db, source);
+        await SelectMatchSourceAsync(db, source);
+        var settingsVersion = await db.OnecSettings.Select(row => row.Version).SingleAsync();
+        var now = DateTimeOffset.UtcNow;
+        var directions = includeStock ? OnecSnapshotScope.Projects | OnecSnapshotScope.Stock : OnecSnapshotScope.Projects;
+        var project = AddCompletedAttempt(projects, directions, now);
+        var other = AddCompletedAttempt(stock, OnecSnapshotScope.Stock, now.AddMinutes(1));
+        await db.SaveChangesAsync();
+
+        var state = await projects.GetFromJsonAsync<JsonElement>(Root + "/status?direction=projects");
+        Assert.Equal(project.Id, state.GetProperty("lastAttempt").GetProperty("id").GetGuid());
+        using var current = await projects.GetAsync($"/api/jobs/{project.JobId}");
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        Assert.Contains(project.JobId!.Value.ToString(), (await GetJobAsync(project)).GetRawText());
+        using var foreign = await projects.GetAsync($"/api/jobs/{other.JobId}");
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.True((await GetJobAsync(other)).GetProperty("isError").GetBoolean());
+
+        var newer = AddCompletedAttempt(projects, OnecSnapshotScope.Projects, now.AddMinutes(2));
+        await db.SaveChangesAsync();
+        using var hidden = await projects.GetAsync($"/api/jobs/{project.JobId}");
+        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+        Assert.True((await GetJobAsync(project)).GetProperty("isError").GetBoolean());
+        using var replaced = await projects.GetAsync($"/api/jobs/{newer.JobId}");
+        Assert.Equal(HttpStatusCode.OK, replaced.StatusCode);
+
+        Task<JsonElement> GetJobAsync(OnecAttempt attempt) => McpTestClient.CallAsync(projects,
+            "tools/call", new { name = "get_job", arguments = new { jobId = attempt.JobId } });
+
+        OnecAttempt AddCompletedAttempt(HttpClient owner, OnecSnapshotScope direction, DateTimeOffset created)
+        {
+            var job = Job.Create(JobKind.OnecNomenclatureRefresh, UserIdOf(owner), source, "Обмен с 1С");
+            job.Succeed();
+            db.Jobs.Add(job);
+            var attempt = new OnecAttempt
+            {
+                Id = Guid.NewGuid(), JobId = job.Id, SourceId = source, SettingsVersion = settingsVersion,
+                Status = OnecAttemptStatus.Succeeded, Scope = direction, CreatedAt = created, FinishedAt = created,
+            };
+            db.OnecAttempts.Add(attempt);
+            return attempt;
         }
     }
 }

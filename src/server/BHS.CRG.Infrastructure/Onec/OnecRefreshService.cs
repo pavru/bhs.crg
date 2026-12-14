@@ -42,7 +42,8 @@ public sealed class OnecRefreshService(
             {
                 if (pending.SourceId != sourceId || pending.SettingsVersion != setting.Version)
                     throw new ConflictException("Завершается попытка для прежней настройки подключения 1С.");
-                if ((pending.Scope & scope) != scope)
+                var activeScope = pending.Scope & ~pending.RevokedScope;
+                if ((activeScope & scope) != scope)
                     throw new OnecODataException("refresh-in-progress");
 
                 return pending.Id;

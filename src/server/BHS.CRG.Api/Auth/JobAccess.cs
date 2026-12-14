@@ -25,11 +25,16 @@ internal static class JobAccess
         if ((await authorization.AuthorizeAsync(user, AppPolicies.Permission(CorePermissions.OnecHistoryRead))).Succeeded)
             return true;
 
-        var currentAttempts = db.OnecAttempts.Where(attempt =>
-            db.OnecSettings.Any(setting => setting.SourceId == attempt.SourceId));
-        var latestJobId = await OnecRefreshState.NewestAttempts(currentAttempts)
-            .Select(attempt => attempt.JobId).FirstOrDefaultAsync(ct);
-        return job.Id == latestJobId;
+        var currentAttempts = OnecRefreshState.NewestAttempts(db.OnecAttempts.Where(attempt =>
+            db.OnecSettings.Any(setting => setting.SourceId == attempt.SourceId)));
+        foreach (var direction in Enum.GetValues<OnecSnapshotScope>())
+        {
+            if ((scope & direction) == 0) continue;
+            var latestJobId = await currentAttempts.Where(attempt => (attempt.Scope & direction) != 0)
+                .Select(attempt => attempt.JobId).FirstOrDefaultAsync(ct);
+            if (job.Id == latestJobId) return true;
+        }
+        return false;
     }
 
     internal static async Task<OnecSnapshotScope> OnecJobScopeAsync(Guid id, AppDbContext db, CancellationToken ct)

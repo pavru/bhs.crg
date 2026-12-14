@@ -28,7 +28,15 @@ public partial class BackupService
                 (int)n.VisibleIn));
         var attempts = await db.OnecAttempts.AsNoTracking()
             .Where(a => a.FinishedAt != null && a.Status != OnecAttemptStatus.Queued && a.Status != OnecAttemptStatus.Running)
-            .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).ToListAsync(ct);
+            .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id)
+            .Select(a => new BackupOnecAttempt(a.Id, a.SourceId, a.SettingsVersion,
+                a.Status.ToString(), a.CreatedAt, a.StartedAt, a.FinishedAt!.Value, a.ErrorCode,
+                a.NomenclatureCount, a.CategoryCount, a.UnitCount, a.ProjectCount, (int)a.Scope,
+                a.NomenclatureError, a.ProjectsError, a.UnitsError, a.UnknownTypeCount, (int)a.RevokedScope))
+            .ToArrayAsync(ct);
+        var stockAttempts = attempts.Where(a => (a.Scope & (int)OnecSnapshotScope.Stock) != 0)
+            .Select(ExportStockAttempt).ToArray();
+        var directionalAttempts = attempts.SequenceEqual(stockAttempts) ? null : attempts;
 
         var matches = await db.OnecMatches.AsNoTracking().OrderBy(row => row.SourceId).ThenBy(row => row.RefKey)
             .Select(row => new BackupOnecMatch(row.SourceId, row.Kind.ToString(), row.RefKey,
@@ -50,10 +58,28 @@ public partial class BackupService
             return new BackupOnecSource(s.Id, s.Profile, stock,
                 s.WorkTypesGenerationId, s.ProjectsGenerationId, s.UnitsGenerationId,
                 [.. snapshots.Where(g => g.Id != s.CurrentGenerationId)], otherNodes);
-        }).ToArray(), attempts.Select(a => new BackupOnecAttempt(a.Id, a.SourceId, a.SettingsVersion,
-            a.Status.ToString(), a.CreatedAt, a.StartedAt, a.FinishedAt!.Value, a.ErrorCode,
-            a.NomenclatureCount, a.CategoryCount, a.UnitCount, a.ProjectCount, (int)a.Scope,
-            a.NomenclatureError, a.ProjectsError, a.UnitsError, a.UnknownTypeCount, (int)a.RevokedScope)).ToArray(), matches);
+        }).ToArray(), stockAttempts, matches, directionalAttempts);
+    }
+
+    // Прежний импорт считает все записи Attempts историей номенклатуры.
+    private static BackupOnecAttempt ExportStockAttempt(BackupOnecAttempt attempt)
+    {
+        const int stock = (int)OnecSnapshotScope.Stock;
+        var revoked = (attempt.RevokedScope & stock) != 0;
+        var published = attempt.NomenclatureCount is not null;
+        return attempt with
+        {
+            Status = revoked ? nameof(OnecAttemptStatus.Failed) : published ? nameof(OnecAttemptStatus.Succeeded) : attempt.Status,
+            ErrorCode = revoked ? OnecRefreshState.AccessRevoked : published ? null : attempt.NomenclatureError ?? attempt.ErrorCode,
+            NomenclatureCount = revoked ? null : attempt.NomenclatureCount,
+            CategoryCount = revoked ? null : attempt.CategoryCount,
+            UnitCount = attempt.Scope == stock ? attempt.UnitCount : null,
+            ProjectCount = null,
+            Scope = stock,
+            ProjectsError = null,
+            UnitsError = null,
+            RevokedScope = attempt.RevokedScope & stock,
+        };
     }
 
     // Только полная секция заменяет локальные данные. Транзакцией владеет вызывающий.
@@ -102,7 +128,7 @@ public partial class BackupService
                 });
             }
         }
-        db.OnecAttempts.AddRange(section.Attempts.Select(RestoreOnecAttempt));
+        db.OnecAttempts.AddRange((section.DirectionalAttempts ?? section.Attempts).Select(RestoreOnecAttempt));
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
 
@@ -169,7 +195,7 @@ public partial class BackupService
         if (sourceIds.Count != section.Sources.Length || sourceIds.Contains(Guid.Empty)
             || section.Sources.Any(s => string.IsNullOrWhiteSpace(s.Profile))
             || section.SelectedSourceId is { } selected && !sourceIds.Contains(selected)
-            || section.Attempts.Any(a => !sourceIds.Contains(a.SourceId)))
+            || (section.DirectionalAttempts ?? section.Attempts).Any(a => !sourceIds.Contains(a.SourceId)))
             throw new ConflictException("Копия содержит несогласованные идентификаторы источников 1С.");
         return sourceIds;
     }
