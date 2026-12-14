@@ -73,6 +73,12 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
         if (!canEdit && lines.any { it.id == focus }) linePosition.bringIntoView()
     }
 
+    val savedById = saved.lines.associateBy { it.id }
+    fun originalLine(line: WorkLine): WorkLine? =
+        savedById[line.id] ?: draft.assignmentOrigins[line.id]?.takeUnless { origin ->
+            lines.any { it.id != line.id && it.dailyAssignmentId == origin.dailyAssignmentId }
+        }
+
     fun add(assignment: NonProjectAssignment) {
         val existing = lines.find { it.dailyAssignmentId == assignment.id }
         if (existing != null) {
@@ -110,7 +116,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                     }
                 }
                 if (edit && existing != null && focus == existing.id && canEdit) {
-                    NonProjectLineEditor(existing, profile,
+                    NonProjectLineEditor(existing, originalLine(existing), profile,
                         onChange = { model.changeNonProjectDraft(draft.changeLine(it)) },
                         onRemove = { model.changeNonProjectDraft(draft.removeLine(existing.id)); focus = null })
                 }
@@ -134,7 +140,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                 OutlinedCard(Modifier.fillMaxWidth().then(position)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(profile.lineName(line), style = MaterialTheme.typography.titleMedium)
-                        if (canEdit) NonProjectLineEditor(line, profile,
+                        if (canEdit) NonProjectLineEditor(line, originalLine(line), profile,
                             onChange = { model.changeNonProjectDraft(draft.changeLine(it)) },
                             onRemove = { model.changeNonProjectDraft(draft.removeLine(line.id)) })
                         else if (line.workTypeId != null) Text("Объём · ${line.volume ?: "без объёма"}")
@@ -197,7 +203,9 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
 }
 
 @Composable
-private fun NonProjectLineEditor(line: WorkLine, profile: FieldSession, onChange: (WorkLine) -> Unit, onRemove: () -> Unit) {
+private fun NonProjectLineEditor(
+    line: WorkLine, original: WorkLine?, profile: FieldSession, onChange: (WorkLine) -> Unit, onRemove: () -> Unit,
+) {
     var choosing by remember(line.id) { mutableStateOf(false) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { choosing = !choosing }) { Text("Справочник") }
@@ -212,8 +220,10 @@ private fun NonProjectLineEditor(line: WorkLine, profile: FieldSession, onChange
         profile.works.filter { it.name.contains(search.trim(), ignoreCase = true) }.take(12).forEach { work ->
             TextButton(onClick = {
                 // Повторный выбор сохраняет единицу строки, даже когда справочник уже обновился.
-                if (work.id != line.workTypeId)
-                    onChange(line.copy(workTypeId = work.id, unitId = work.unitId, customName = null, volume = null))
+                if (work.id != line.workTypeId) {
+                    val unitId = original?.takeIf { it.workTypeId == work.id }?.unitId ?: work.unitId
+                    onChange(line.copy(workTypeId = work.id, unitId = unitId, customName = null, volume = null))
+                }
                 choosing = false
             }) { Text(work.name) }
         }

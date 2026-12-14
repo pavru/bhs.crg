@@ -20,13 +20,19 @@ const modes = [
   { value: 'description', label: 'Свободное описание' },
 ] as const;
 
-export function NonProjectWorkChoice({ value, onChange, office = false }: {
-  value: WorkInput; onChange: (value: WorkInput) => void; office?: boolean;
+export function NonProjectWorkChoice({ value, original, onChange, office = false }: {
+  value: WorkInput; original?: WorkInput; onChange: (value: WorkInput) => void; office?: boolean;
 }) {
   const custom = !value.workTypeId && value.description !== undefined;
   const [search, setSearch] = useState('');
   const query = useNonProjectWorkTypes(useDebouncedValue(search.trim(), 250), office, !custom);
-  const options = query.data?.items ?? [];
+  const catalogue = query.data?.items ?? [];
+  // При возврате к исходному виду редактор отчёта предлагает единицу из строки или задания.
+  const originalChoice = original?.workTypeId && original.unitId ? {
+    id: original.workTypeId, name: original.workTypeName ?? 'Исходный вид работы',
+    unitId: original.unitId, unitName: original.unitName ?? undefined,
+  } : undefined;
+  const options = originalChoice ? [originalChoice, ...catalogue.filter(item => item.id !== originalChoice.id)] : catalogue;
   const current = options.find(o => o.id === value.workTypeId);
   const selected = value.workTypeId ? [{
     id: value.workTypeId, name: current?.name ?? value.workTypeName ?? 'Выбранный вид работы',

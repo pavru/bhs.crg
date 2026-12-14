@@ -30,6 +30,10 @@ export function NonProjectOffice({ date, onDate }: { date: string; onDate: (date
     onError: e => setError(apiError(e, 'Не удалось отменить задание.')),
   });
 
+  function closeEditor(id: string) {
+    setEditor(current => current?.id === id ? undefined : current);
+  }
+
   return <section aria-label="Внепроектные задания" className="grid gap-3">
     <div className="flex flex-wrap items-end gap-3">
       <DateField label="Дата задания" value={day} onChange={value => { setEditor(undefined); onDate(value); }} />
@@ -38,7 +42,7 @@ export function NonProjectOffice({ date, onDate }: { date: string; onDate: (date
     {query.isError && <Banner tone="error">{apiError(query.error, 'Не удалось загрузить задания.')}</Banner>}
     {error && <Banner tone="error">{error}</Banner>}
     {editor && !editor.replacing && <IssueForm key={editor.id} id={editor.id} date={day}
-      onClose={() => setEditor(undefined)} onIssued={() => setEditor(undefined)} />}
+      onClose={closeEditor} />}
     {query.data?.items.map(row => <Card key={row.id} title={row.name}
       actions={!row.cancelled && <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outlined" onClick={() => setEditor({ id: newUuid(), replacing: row })}>Перевыдать</Button>
@@ -50,7 +54,7 @@ export function NonProjectOffice({ date, onDate }: { date: string; onDate: (date
         ? `Выполнено · ${row.acceptedVolume == null ? 'без объёма' : [row.acceptedVolume, row.unitName].filter(value => value != null).join(' ')}`
         : 'Принятого факта пока нет'}</StatusText>
       {editor?.replacing?.id === row.id && <IssueForm key={editor.id} id={editor.id} date={day} replacing={row}
-        onClose={() => setEditor(undefined)} onIssued={() => setEditor(undefined)} />}
+        onClose={closeEditor} />}
     </Card>)}
     {query.data && !query.data.items.length && <p>На эту дату внепроектных заданий нет.</p>}
     <ConfirmDialog open={!!cancelling} onOpenChange={open => { if (!open) setCancelling(undefined); }}
@@ -60,8 +64,8 @@ export function NonProjectOffice({ date, onDate }: { date: string; onDate: (date
   </section>;
 }
 
-function IssueForm({ id, date, replacing, onClose, onIssued }: {
-  id: string; date: string; replacing?: NonProjectAssignment; onClose: () => void; onIssued: () => void;
+function IssueForm({ id, date, replacing, onClose }: {
+  id: string; date: string; replacing?: NonProjectAssignment; onClose: (id: string) => void;
 }) {
   const [day, chooseDate] = useState(date);
   const [dateProblem, setDateProblem] = useState<string | null>(null);
@@ -85,7 +89,7 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
       employeeId: person!.employeeId, date: day, workTypeId: work.workTypeId ?? undefined,
       unitId: work.unitId || undefined, description: work.description || undefined,
     }, replacing),
-    onSuccess: async () => { onIssued(); await cache.invalidateQueries({ queryKey: NON_PROJECT_KEY }); },
+    onSuccess: async () => { onClose(id); await cache.invalidateQueries({ queryKey: NON_PROJECT_KEY }); },
     onError: e => {
       setProblem(apiError(e, 'Не удалось сохранить задание.'));
       if (isConflict(e)) void cache.invalidateQueries({ queryKey: [...NON_PROJECT_KEY, 'catalog', true] });
@@ -93,7 +97,7 @@ function IssueForm({ id, date, replacing, onClose, onIssued }: {
   });
 
   return <Card title={replacing ? 'Перевыдача задания' : 'Новое внепроектное задание'} actions={<>
-    <Button variant="text" onClick={onClose}>Закрыть</Button>
+    <Button variant="text" onClick={() => onClose(id)}>Закрыть</Button>
     <Button loading={issue.isPending} disabled={!person || !day || !!dateProblem || !(work.workTypeId || work.description?.trim())}
       onClick={() => issue.mutate()}>{replacing ? 'Перевыдать задание' : 'Выдать задание'}</Button>
   </>}>

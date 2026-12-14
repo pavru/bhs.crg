@@ -112,9 +112,17 @@ class NonProjectNavigationTest {
     }
 
     @Test
-    fun choosingTheSameWorkKeepsTheIssuedUnitAndVolumeAfterDirectoryChange() {
+    fun changingAnUnsentLineAndReturningToItsWorkRestoresTheIssuedUnitAndLink() =
+        restoresOriginalWorkAfterDirectoryChange(saved = false)
+
+    @Test
+    fun changingASavedLineAndReturningToItsWorkPreservesTheHistoricalUnit() =
+        restoresOriginalWorkAfterDirectoryChange(saved = true)
+
+    private fun restoresOriginalWorkAfterDirectoryChange(saved: Boolean) {
         context.deleteDatabase(owner.databaseName())
         val key = nonProjectKey(day.toString(), Shift.DAY)
+        val savedId = UUID(0x2142, 3).toString()
         val assignment = NonProjectAssignment(UUID.randomUUID().toString(), "Выданная маркировка",
             workTypeId = UUID(0x2142, 32).toString(), unitId = UUID(0x2142, 40).toString(),
             canTransfer = true, assignmentProof = "issued")
@@ -124,14 +132,29 @@ class NonProjectNavigationTest {
         runBlocking {
             withHistoryDatabase(context, owner) { db ->
                 val date = day.toString()
-                NonProjectSync(db).changeDraft(key, NonProjectDraft(date, Shift.DAY, "2", listOf(issuedLine)))
+                if (saved) {
+                    val report = ReportRecord(savedId, null, null, zone.id, null, zone.id, date, Shift.DAY,
+                        SubmissionWindow.endsAt(zone, day, Shift.DAY).toString(), "2", null, ReportStatus.DRAFT,
+                        null, 1, nonProjectKey = key)
+                    db.dao().insert(report)
+                    db.dao().insertLines(listOf(ReportLineRecord(report.id, 0, issuedLine)))
+                    db.deliveryDao().save(FieldDeliveryState(report.id, version = "1"))
+                } else {
+                    NonProjectSync(db).changeDraft(key, NonProjectDraft(date, Shift.DAY, "2", listOf(issuedLine)))
+                }
                 db.syncDao().saveReferenceState(ReferenceSyncState("nonproject-assignments", date, true, "device",
                     fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(date, listOf(assignment)))))
             }
         }
         ActivityScenario.launch(EntryActivity::class.java).use {
-            awaitTag("report-list")
-            compose.onNodeWithText("Внепроектные отчёты").performScrollTo().performClick()
+            if (saved) {
+                val tag = "report-row-$savedId"
+                awaitTag(tag)
+                compose.onNodeWithTag(tag).performScrollTo().performClick()
+            } else {
+                awaitTag("report-list")
+                compose.onNodeWithText("Внепроектные отчёты").performScrollTo().performClick()
+            }
             val oldVolume = hasText("Объём (необязательно) · м") and hasText("12")
             compose.onNode(oldVolume).assertExists()
             compose.onNodeWithText("Справочник").performScrollTo().performClick()
@@ -145,6 +168,21 @@ class NonProjectNavigationTest {
             compose.onNodeWithText("Объём (необязательно) · линия").assertExists()
             compose.onNode(hasText("Объём (необязательно) · линия") and hasText("12")).assertDoesNotExist()
             compose.onNodeWithText(detached).assertExists()
+            compose.onNodeWithText("Справочник").performScrollTo().performClick()
+            compose.onNode(hasText("Маркировка линий") and hasClickAction()).performScrollTo().performClick()
+            compose.onNodeWithText("Объём (необязательно) · м").assertExists()
+            compose.onNodeWithText(detached).assertDoesNotExist()
+            compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("На телефоне · в очереди доставки")).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        runBlocking {
+            withHistoryDatabase(context, owner) { db ->
+                val report = db.dao().reports().single { it.nonProjectKey == key }
+                val line = db.dao().lines(report.id).single().value
+                org.junit.Assert.assertEquals(issuedLine.copy(volume = null), line)
+            }
         }
     }
 

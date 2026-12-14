@@ -166,11 +166,20 @@ function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assi
   const closed = periodClosed || (compare.data?.date === day && compare.data.periodClosed);
   const readOnly = closed || (status === 'accepted' && !repair);
   const originalById = new Map(saved?.lines.map(line => [line.id, line]));
+  const assignmentById = new Map(assignments.map(row => [row.id, row]));
+
+  function originalWork(line: NonProjectLine) {
+    const savedLine = originalById.get(line.id);
+    if (savedLine) return savedLine;
+    const source = line.dailyAssignmentId ? assignmentById.get(line.dailyAssignmentId) : undefined;
+    return source && { workTypeId: source.workTypeId, unitId: source.unitId, unitName: source.unitName, workTypeName: source.name };
+  }
+
   const detached = new Set(lines.filter(line => {
     if (!line.dailyAssignmentId) return false;
     const original = originalById.get(line.id);
     if (original?.dailyAssignmentId === line.dailyAssignmentId) return !workMatches(line, original);
-    const source = assignments.find(row => row.id === line.dailyAssignmentId);
+    const source = assignmentById.get(line.dailyAssignmentId);
     return source && !workMatches(line, {
       workTypeId: source.workTypeId, unitId: source.unitId, description: source.name,
     });
@@ -286,7 +295,7 @@ function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assi
             onClick={() => update({ lines: lines.filter(item => item.id !== line.id) })}>Убрать строку</Button>}>
           {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
           {readOnly ? line.workTypeId && <p>{line.volume == null ? 'Без объёма' : [line.volume, line.unitName].filter(value => value != null).join(' ')}</p> : <>
-            <NonProjectWorkChoice value={line} onChange={work => {
+            <NonProjectWorkChoice value={line} original={originalWork(line)} onChange={work => {
               const sameUnit = (work.workTypeId ?? null) === (line.workTypeId ?? null) &&
                 (work.unitId ?? null) === (line.unitId ?? null);
               changeLine(line.id, { ...work, volume: sameUnit ? line.volume : null });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import { NonProjectReview } from './NonProjectReview';
@@ -172,6 +172,40 @@ it('показывает выбранный вид работы при пере�
     expect.objectContaining({ assignment: expect.objectContaining({ workTypeId: 'new-work' }) }),
     { headers: { 'If-Match': 'v1' } },
   ));
+});
+
+it('ответ на выдачу сохраняет открытый позже редактор другого задания', async () => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  const date = '2026-12-13';
+  const path = '/work/nonproject/assignments';
+  vi.mocked(apiClient.get).mockImplementation(async url => {
+    if (url.endsWith('/candidates')) return { data: { items: [{ employeeId: 'employee', name: 'Иван' }] } };
+    if (url.endsWith('/work-types')) return { data: { items: [] } };
+    return { data: { date, items: [
+      { id: 'another-task', employeeId: 'employee', employeeName: 'Иван', name: 'Инструмент', date, version: 'v1' },
+    ] } };
+  });
+  let complete!: (reply: { data: object }) => void;
+  const pending = new Promise<{ data: object }>(resolve => { complete = resolve; });
+  vi.mocked(apiClient.put).mockReturnValueOnce(pending);
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectOffice date={date} onDate={vi.fn()} /></QueryClientProvider>);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Выдать задание' }));
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Монтажник' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Иван' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Свободное описание' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Описание работы' }), { target: { value: 'Склад' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Выдать задание' }).at(-1)!);
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Перевыдать' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Описание работы' }), { target: { value: 'Ремонт инструмента' } });
+  const reads = vi.mocked(apiClient.get).mock.calls.filter(([url]) => url === path).length;
+  await act(async () => { complete({ data: {} }); await pending; });
+  await waitFor(() => expect(vi.mocked(apiClient.get).mock.calls.filter(([url]) => url === path).length).toBeGreaterThan(reads));
+  expect(screen.getByDisplayValue('Ремонт инструмента')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Перевыдать задание' })).toBeTruthy();
 });
 
 it('позволяет перевыдать тот же вид работы с новой единицей справочника', async () => {

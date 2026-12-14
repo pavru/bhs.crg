@@ -98,6 +98,49 @@ it('открывает сохранённую строку задания без
   ));
 });
 
+it.each([false, true])('при возврате к выданному виду сохраняет исходную единицу и связь (строка сохранена %s)', async stored => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  const date = '2026-12-13';
+  const work = { workTypeId: 'cable', workTypeName: 'Кабель', unitId: 'm', unitName: 'м', dailyAssignmentId: 'task' };
+  const saved = { id: 'report', employeeId: 'employee', date, shift: 'day', status: 'draft', hours: 2,
+    version: 'v1', lines: [{ id: 'old-line', ...work, volume: 12 }] } satisfies NonProjectReport;
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path.endsWith('/mine')) return { data: { date, items: [
+      { id: 'task', date, name: 'Кабель', ...work, cancelled: stored },
+    ] } };
+    if (path.endsWith('/work-types')) return { data: { items: [
+      { id: 'cable', name: 'Кабель', unitId: 'pcs', unitName: 'шт' },
+      { id: 'tray', name: 'Лоток', unitId: 'set', unitName: 'компл' },
+    ] } };
+    return { data: { items: stored ? [saved] : [], cursor: 1, more: false } };
+  });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { ...saved, version: 'v2' } });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectMine date={date} /></QueryClientProvider>);
+
+  const open = await screen.findByRole<HTMLButtonElement>('button', { name: stored ? 'Открыть внепроектный отчёт' : 'В отчёт' });
+  await waitFor(() => expect(open.disabled).toBe(false));
+  fireEvent.click(open);
+  const choice = screen.getByRole('combobox', { name: 'Вид работы' });
+  fireEvent.keyDown(choice, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Лоток · компл' }));
+  expect(screen.getByText('После сохранения работа потеряет связь с заданием.')).toBeTruthy();
+
+  fireEvent.keyDown(choice, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Кабель · м' }));
+  expect(screen.queryByText('После сохранения работа потеряет связь с заданием.')).toBeNull();
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Объём (необязательно), м' }), { target: { value: '5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith(
+    stored ? '/work/nonproject/reports/report' : expect.stringMatching(/^\/work\/nonproject\/reports\//),
+    expect.objectContaining({ lines: [expect.objectContaining({
+      ...(stored ? { id: 'old-line' } : {}), workTypeId: 'cable', unitId: 'm', dailyAssignmentId: 'task', volume: 5,
+    })] }),
+    { headers: { 'If-Match': stored ? 'v1' : '0' } },
+  ));
+});
+
 it.each([false, true])('обновляет возвращённый отчёт с учётом локальных правок (правки %s)', async dirty => {
   const date = '2026-12-13';
   const base: NonProjectReport = {
