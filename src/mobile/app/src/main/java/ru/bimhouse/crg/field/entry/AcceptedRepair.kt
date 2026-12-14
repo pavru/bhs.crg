@@ -28,19 +28,53 @@ internal data class RepairReview(
     val remoteHours: String?,
     val remoteNote: String?,
     val merged: List<WorkLine>,
-    val remoteStatus: ReportStatus,
+    val remoteReport: ReportRecord,
     val queue: List<PendingReportAction>,
     val localHours: String?,
     val hours: String?,
     val chooseHours: Boolean,
-    val lineChoices: List<RepairLineChoice>,
+    private val differences: List<RepairLineChoice>,
     val hasLineBase: Boolean,
+    val nonProject: Boolean,
+    val remoteId: String,
+    val unfinished: NonProjectDraft?,
+    val movedTo: ReportRecord? = null,
 ) {
-    val submitPending: Boolean get() = queue.lastOrNull()?.action == ReportAction.SUBMIT
+    val submitPending: Boolean get() = queue.any { it.action == ReportAction.SUBMIT }
+    val remoteStatus: ReportStatus get() = remoteReport.status
     val remoteAccepted: Boolean get() = remoteStatus == ReportStatus.ACCEPTED
 
+    // После подачи могли удалить все строки. Для подтверждения пустого черновика
+    // предлагаем восстановить работу из SUBMIT, но не возвращаем её без выбора.
+    val restoreSubmission = nonProject && submitPending && remoteStatus.keyEditable &&
+        local.isEmpty() && merged.isEmpty()
+    val choiceLines = if (!restoreSubmission) local else {
+        val submitted = queue.single { it.action == ReportAction.SUBMIT }.snapshot().lines
+        // Старый клиент мог заменить снимок подачи пустой правкой до ответа сервера.
+        submitted.ifEmpty { queue.asReversed().firstNotNullOfOrNull { action ->
+            action.snapshot().lines.takeIf { it.isNotEmpty() }
+        }.orEmpty() }
+    }
+    val lineChoices = if (restoreSubmission) choiceLines.map { RepairLineChoice(it.id, RepairLineField.ROW) } else differences
+
+    val needsHoursInput: Boolean get() = nonProject && (submitPending || !remoteStatus.keyEditable) &&
+        localHours == null && remoteHours == null
+
+    fun resolveHours(takeLocal: Boolean, entered: String?): String? = when {
+        needsHoursInput -> entered?.reportHoursOrNull()?.toPlainString()
+        takeLocal -> localHours
+        else -> hours
+    }
+
+    fun matchesRemote(lines: List<WorkLine>, reviewedHours: String?): Boolean {
+        if (!sameReportHours(reviewedHours, remoteHours) || lines.size != remote.size) return false
+        if (!nonProject) return lines == remote
+        // Подтверждение хранится на телефоне и не меняет состав работ на сервере.
+        return lines.indices.all { i -> lines[i].copy(assignmentProof = remote[i].assignmentProof) == remote[i] }
+    }
+
     fun alreadyAccepted(lines: List<WorkLine>, reviewedHours: String?): Boolean =
-        submitPending && remoteAccepted && lines == remote && sameReportHours(reviewedHours, remoteHours)
+        (nonProject || submitPending) && remoteAccepted && matchesRemote(lines, reviewedHours)
 }
 
 internal fun sameReportHours(a: String?, b: String?): Boolean {
@@ -49,7 +83,9 @@ internal fun sameReportHours(a: String?, b: String?): Boolean {
     return first.compareTo(second) == 0
 }
 
-internal fun List<PendingReportAction>.canReviewReportConflict(): Boolean =
-    isNotEmpty() && last().snapshot().report.let {
-        it.constructionId != null && it.status in setOf(ReportStatus.ACCEPTED, ReportStatus.SUBMITTED)
-    } && dropLast(1).all { it.action == ReportAction.EDIT } && last().action != ReportAction.CREATE
+internal fun List<PendingReportAction>.canReviewReportConflict(): Boolean {
+    val report = lastOrNull()?.snapshot()?.report ?: return false
+    if (report.isNonProject) return count { it.action == ReportAction.SUBMIT } <= 1
+    return report.constructionId != null && report.status in setOf(ReportStatus.ACCEPTED, ReportStatus.SUBMITTED) &&
+        dropLast(1).all { it.action == ReportAction.EDIT } && last().action != ReportAction.CREATE
+}

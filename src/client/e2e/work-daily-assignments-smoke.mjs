@@ -197,7 +197,7 @@ try {
     await login(page, data.manager.email, PASSWORD);
     const date = data.day;
     await open(`/work-daily-assignments?site=${data.site.id}&date=${date}`);
-    await page.getByRole('button', { name: 'Дополнительные задания', exact: true }).click();
+    await page.getByRole('tab', { name: 'Дополнительные задания', exact: true }).click();
     for (const work of [workName, secondWorkName]) {
       await page.getByRole('button', { name: 'Новое задание' }).click();
       await page.getByRole('textbox', { name: 'Поиск монтажника' }).fill(data.extraInstaller.displayName);

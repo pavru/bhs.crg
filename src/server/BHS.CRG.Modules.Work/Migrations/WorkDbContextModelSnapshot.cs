@@ -144,7 +144,7 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("cancelled_at");
 
-                    b.Property<Guid>("ConstructionId")
+                    b.Property<Guid?>("ConstructionId")
                         .HasColumnType("uuid")
                         .HasColumnName("construction_id");
 
@@ -164,6 +164,16 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_extra");
 
+                    b.Property<bool>("IsNonProject")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_non_project");
+
+                    b.Property<Guid?>("IssuedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("issued_by_user_id");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("text")
@@ -180,6 +190,10 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("xid")
                         .HasColumnName("xmin");
 
+                    b.Property<Guid?>("ReplacedById")
+                        .HasColumnType("uuid")
+                        .HasColumnName("replaced_by_id");
+
                     b.Property<Guid?>("ScheduleWorkId")
                         .HasColumnType("uuid")
                         .HasColumnName("schedule_work_id");
@@ -188,11 +202,11 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("section_id");
 
-                    b.Property<Guid>("UnitId")
+                    b.Property<Guid?>("UnitId")
                         .HasColumnType("uuid")
                         .HasColumnName("unit_id");
 
-                    b.Property<Guid>("WorkTypeId")
+                    b.Property<Guid?>("WorkTypeId")
                         .HasColumnType("uuid")
                         .HasColumnName("work_type_id");
 
@@ -221,6 +235,8 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.ToTable("daily_assignment_decisions", "work", t =>
                         {
                             t.HasCheckConstraint("ck_daily_assignment_planned_volume", "planned_volume IS NULL OR planned_volume > 0");
+
+                            t.HasCheckConstraint("ck_daily_assignment_scope", "(NOT is_non_project AND construction_id IS NOT NULL AND issued_by_user_id IS NULL AND work_type_id IS NOT NULL AND unit_id IS NOT NULL) OR (is_non_project AND construction_id IS NULL AND issued_by_user_id IS NOT NULL AND schedule_work_id IS NULL AND section_id IS NULL AND NOT is_extra AND planned_volume IS NULL AND ((work_type_id IS NOT NULL AND unit_id IS NOT NULL) OR (work_type_id IS NULL AND unit_id IS NULL AND btrim(name) <> '')))");
                         });
                 });
 
@@ -435,7 +451,7 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
-                    b.Property<Guid>("ConstructionId")
+                    b.Property<Guid?>("ConstructionId")
                         .HasColumnType("uuid")
                         .HasColumnName("construction_id");
 
@@ -474,6 +490,12 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasPrecision(5, 2)
                         .HasColumnType("numeric(5,2)")
                         .HasColumnName("hours");
+
+                    b.Property<bool>("IsNonProject")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_non_project");
 
                     b.Property<string>("Note")
                         .HasColumnType("text")
@@ -533,13 +555,21 @@ namespace BHS.CRG.Modules.Work.Migrations
                     b.HasIndex("Status", "WindowEndsAt")
                         .HasDatabaseName("ix_reports_window");
 
+                    b.HasIndex("EmployeeId", "Date", "Shift")
+                        .IsUnique()
+                        .HasDatabaseName("ux_reports_non_project_key")
+                        .HasFilter("is_non_project");
+
                     b.HasIndex("EmployeeId", "ConstructionId", "Date", "Shift")
                         .IsUnique()
-                        .HasDatabaseName("ux_reports_key");
+                        .HasDatabaseName("ux_reports_key")
+                        .HasFilter("NOT is_non_project");
 
                     b.ToTable("reports", "work", t =>
                         {
                             t.HasCheckConstraint("ck_reports_hours", "hours IS NULL OR (hours >= 0 AND hours <= 24)");
+
+                            t.HasCheckConstraint("ck_reports_scope", "(is_non_project AND construction_id IS NULL AND NOT has_extra_assignment_scope) OR (NOT is_non_project AND construction_id IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_reports_shift", "shift IN ('day', 'night')");
                         });
@@ -555,7 +585,7 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("change_id");
 
-                    b.Property<Guid>("ConstructionId")
+                    b.Property<Guid?>("ConstructionId")
                         .HasColumnType("uuid")
                         .HasColumnName("construction_id");
 
@@ -708,6 +738,12 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_crew");
 
+                    b.Property<bool>("IsNonProject")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_non_project");
+
                     b.Property<string>("Location")
                         .HasColumnType("text")
                         .HasColumnName("location");
@@ -724,7 +760,7 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("section_id");
 
-                    b.Property<Guid>("UnitId")
+                    b.Property<Guid?>("UnitId")
                         .HasColumnType("uuid")
                         .HasColumnName("unit_id");
 
@@ -732,16 +768,20 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("variant_id");
 
-                    b.Property<decimal>("Volume")
+                    b.Property<decimal?>("Volume")
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)")
                         .HasColumnName("volume");
 
-                    b.Property<Guid>("WorkPlanItemId")
+                    b.Property<string>("WorkDescription")
+                        .HasColumnType("text")
+                        .HasColumnName("work_description");
+
+                    b.Property<Guid?>("WorkPlanItemId")
                         .HasColumnType("uuid")
                         .HasColumnName("work_plan_item_id");
 
-                    b.Property<Guid>("WorkTypeId")
+                    b.Property<Guid?>("WorkTypeId")
                         .HasColumnType("uuid")
                         .HasColumnName("work_type_id");
 
@@ -767,12 +807,16 @@ namespace BHS.CRG.Modules.Work.Migrations
                         .HasDatabaseName("ux_report_lines_daily_assignment")
                         .HasFilter("daily_assignment_id IS NOT NULL");
 
+                    b.HasIndex("ReportId", "IsNonProject");
+
                     b.HasIndex("ReportId", "Position")
                         .HasDatabaseName("ix_report_lines_report");
 
                     b.ToTable("report_lines", "work", t =>
                         {
                             t.HasCheckConstraint("ck_report_lines_crew_role", "(is_crew AND crew_role IS NOT NULL AND crew_role IN ('lead', 'member')) OR (NOT is_crew AND crew_role IS NULL)");
+
+                            t.HasCheckConstraint("ck_report_lines_scope", "(NOT is_non_project AND work_type_id IS NOT NULL AND unit_id IS NOT NULL AND volume IS NOT NULL AND work_plan_item_id IS NOT NULL AND work_description IS NULL) OR (is_non_project AND work_plan_item_id IS NULL AND section_id IS NULL AND variant_id IS NULL AND NOT is_crew AND ((work_type_id IS NOT NULL AND unit_id IS NOT NULL AND work_description IS NULL AND (volume IS NULL OR volume > 0)) OR (work_type_id IS NULL AND unit_id IS NULL AND volume IS NULL AND work_description IS NOT NULL AND btrim(work_description) <> '')))");
                         });
                 });
 
@@ -1348,7 +1392,8 @@ namespace BHS.CRG.Modules.Work.Migrations
 
                     b.HasOne("BHS.CRG.Modules.Work.Data.Report", null)
                         .WithMany("Lines")
-                        .HasForeignKey("ReportId")
+                        .HasForeignKey("ReportId", "IsNonProject")
+                        .HasPrincipalKey("Id", "IsNonProject")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

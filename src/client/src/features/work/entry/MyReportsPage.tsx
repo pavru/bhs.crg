@@ -13,6 +13,7 @@ import { PrimaryActionButton } from '@/shared/ui/PrimaryActionButton';
 import { StatusText } from '@/shared/ui/StatusText';
 import { usePaletteIntent } from '@/shared/ui/usePaletteIntent';
 import { apiError } from '@/shared/utils/apiError';
+import { NonProjectMine } from '../nonproject/NonProjectMine';
 import { assignmentReason, automaticSubmission, reportShifts, reportStatuses } from './reportPresentation';
 
 const columns: DataGridColumn<WorkReport>[] = [
@@ -29,7 +30,8 @@ export function MyReportsPage() {
   const go = useGuardedNavigate();
   const sites = useQuery(entrySitesQuery('own'));
   const reason = sites.data?.boundary.reason;
-  const reports = useOwnReports(!!sites.data && reason !== 'not-linked' && reason !== 'directory-missing');
+  const linked = !!sites.data && reason !== 'not-linked' && reason !== 'directory-missing';
+  const reports = useOwnReports(linked);
   const recommended = sites.data?.items[0]?.suggested;
   const create = () => go('/my-reports/new');
   usePaletteIntent(PALETTE_ACTIONS.workReportNew, create);
@@ -39,6 +41,7 @@ export function MyReportsPage() {
     <PageHeader title="Мои отчёты" subtitle={sites.data?.boundary.text}
       actions={recommended && <PrimaryActionButton action={PALETTE_ACTIONS.workReportNew} label={recommended.label} onClick={create} />} />
     {problem && <Banner tone="info">{problem}</Banner>}
+    {linked && <NonProjectMine reportsOnly />}
     {sites.isError && <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void sites.refetch() }]}>
       {apiError(sites.error, 'Не удалось загрузить стройки.')}
     </Banner>}
@@ -49,6 +52,6 @@ export function MyReportsPage() {
     {reports.data && (reports.data.length > 0
       ? <DataGrid rows={reports.data} columns={columns} rowKey={row => row.id}
         onRowOpen={row => go(`/my-reports/${row.id}`)} density="compact" />
-      : !problem && <EmptyState icon={<Icon icon={Assignment} size={24} />} title="У вас пока нет отчётов" />)}
+      : !problem && <EmptyState icon={<Icon icon={Assignment} size={24} />} title="У вас пока нет отчётов по стройкам" />)}
   </div>;
 }

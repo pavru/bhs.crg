@@ -83,7 +83,7 @@ internal static class DailyAssignmentEndpoints
 
         var sites = await db.Assignments.AsNoTracking().Where(a => a.EmployeeId == employee.Id
                 && a.Kind == AssignmentKind.Installer).Select(a => a.ConstructionId)
-            .Union(db.DailyAssignmentDecisions.Where(d => d.EmployeeId == employee.Id).Select(d => d.ConstructionId))
+            .Union(db.DailyAssignmentDecisions.Where(d => d.EmployeeId == employee.Id && !d.IsNonProject).Select(d => d.ConstructionId!.Value))
             .ToListAsync(ct);
         var actor = await readers.ForRequestAsync(ct);
         var items = new List<DailyAssignmentSiteView>();

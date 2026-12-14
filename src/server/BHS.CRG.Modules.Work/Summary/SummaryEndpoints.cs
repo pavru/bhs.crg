@@ -13,7 +13,7 @@ public static class SummaryEndpoints
 
     public static void Map(IEndpointRouteBuilder endpoints) =>
         endpoints.MapGet(Path, GetAsync).WithTags("Отчёты")
-            .RequireAuthorization(AppPolicies.AnyPermission(WorkModule.ReportReview, WorkModule.ReportRead));
+            .RequireAuthorization(AppPolicies.AnyPermission(WorkModule.ReportReview, WorkModule.ReportRead, WorkModule.NonProjectReview));
 
     private static async Task<IResult> GetAsync(
         DateOnly from, DateOnly to, Guid? construction, int? offset, int? limit, IModuleReaders readers,

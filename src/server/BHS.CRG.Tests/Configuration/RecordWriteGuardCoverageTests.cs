@@ -124,6 +124,10 @@ public class RecordWriteGuardCoverageTests
         ["BHS.CRG.Modules.Work/Data/ReportWriter.cs|Report.Create(id, employeeId, h.ConstructionId, h.Date, h.Shift, h.Hours, h.Note, seq, now,"] =
             (Free, "шапка отчёта — колонки закрытого типа «Отчёт монтажника»: данных по схеме у неё нет, охране сверять " +
                    "нечего; новые ссылки на архив проверяет ReportReferenceCheck"),
+        ["BHS.CRG.Modules.Work/NonProject/NonProjectReportWriter.cs|else report.ChangeHeader(null, body.Date, shift, body.Hours, body.Note, seq, now, window);"] =
+            (Free, "фиксированные колонки внепроектной шапки без данных по схеме и ссылки на стройку, период проверен перед правкой"),
+        ["BHS.CRG.Modules.Work/NonProject/NonProjectReportWriter.Correction.cs|report.ChangeHeader(null, report.Date, report.Shift, body.Hours, body.Note, seq, now, report.WindowEndsAt);"] =
+            (Free, "исправление фиксированных часов и примечания закрытого внепроектного отчёта без изменения ключа и данных по схеме"),
         ["BHS.CRG.Modules.Work/Data/ReportWriter.cs|report.ChangeHeader(h.ConstructionId, h.Date, h.Shift, h.Hours, h.Note, seq, now,"] =
             (Free, "правка шапки отчёта — те же колонки закрытого типа, данных по схеме нет; окно подачи (work-15) — " +
                    "производное даты, смены и пояса стройки"),

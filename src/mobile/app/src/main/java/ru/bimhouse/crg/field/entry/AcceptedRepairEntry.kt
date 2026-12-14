@@ -10,26 +10,28 @@ internal fun EntryModel.saveAcceptedRepair() {
     val draft = acceptedRepair.draft ?: return
     if (draft.lines == current?.lines) return
     runWrite(scheduleExchange = true) {
-        repairAccepted(draft, action())
+        repairAccepted(draft, newEntryAction())
         acceptedRepair.reset()
     }
 }
 
-internal fun EntryModel.readRepairConflict() {
-    val report = current?.report ?: return
+internal fun EntryModel.readRepairConflict(reportId: String? = current?.report?.id) {
+    val id = reportId ?: return
     val profile = session ?: return
     runWrite {
-        acceptedRepair.review = checkNotNull(repairReview(report.id, profile)) {
+        acceptedRepair.review = checkNotNull(repairReview(id, profile)) {
             "Свежая версия ещё не получена или период уже закрыт. Синхронизируйте отчёты."
         }
     }
 }
 
-internal fun EntryModel.applyRepairConflict(selected: Set<RepairLineChoice>, takeLocalHours: Boolean) {
+internal fun EntryModel.applyRepairConflict(
+    selected: Set<RepairLineChoice>, takeLocalHours: Boolean, enteredHours: String, fixes: NonProjectReviewFixes,
+) {
     val review = acceptedRepair.review ?: return
     val profile = session ?: return
     runWrite(scheduleExchange = true) {
-        confirmRepairReview(review, profile, action(), selected, takeLocalHours)
+        applyReviewedDraft(review, profile, selected, takeLocalHours, enteredHours, fixes)
         acceptedRepair.reset()
     }
 }

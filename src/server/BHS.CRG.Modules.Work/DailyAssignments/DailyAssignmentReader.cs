@@ -170,7 +170,7 @@ public sealed class DailyAssignmentReader(
     }
 
     internal DailyAssignmentRow View(DailyAssignmentDecision row) =>
-        new(row.Id, row.ScheduleWorkId, row.WorkTypeId, row.SectionId, row.UnitId, row.Name,
+        new(row.Id, row.ScheduleWorkId, row.WorkTypeId!.Value, row.SectionId, row.UnitId!.Value, row.Name,
             row.PlannedVolume, row.Excluded, db.VersionOf(row), row.Excluded ? "excluded" : "assigned", IsExtra: row.IsExtra);
 
     private static DailyAssignmentWorkBalance Balance(DailyAssignmentScheduleWork work, DailyAssignmentFacts facts)

@@ -54,7 +54,9 @@ public class RecordVersionInventoryTests
         ["ReportVersion"] = new Dictionary<string, string>
         {
             ["BHS.CRG.Modules.Work/Endpoints/ReportCorrection.cs"] =
-                "единственная запись снимка закрытого отчёта, вместе с новым содержимым и журналом",
+                "снимок закрытого отчёта стройки вместе с новым содержимым и журналом",
+            ["BHS.CRG.Modules.Work/NonProject/NonProjectReportWriter.Correction.cs"] =
+                "снимок внепроектного отчёта в транзакции исправления закрытого периода компании",
             ["BHS.CRG.Modules.Work/Data/ReportReads.Versions.cs"] =
                 "чтение снимков и метаданных под изоляцией отчёта",
         },

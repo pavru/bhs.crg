@@ -140,7 +140,7 @@ public static class ReviewQueue
     {
         var r = item.Report;
         return new ReviewQueueRowDto(
-            r.Id, r.EmployeeId, r.ConstructionId, r.Date, Report.ShiftCode(r.Shift), r.Hours, Report.StatusCode(r.Status),
+            r.Id, r.EmployeeId, r.ConstructionId!.Value, r.Date, Report.ShiftCode(r.Shift), r.Hours, Report.StatusCode(r.Status),
             item.Version, r.SubmittedAt, r.SubmittedBy is { } by ? Report.SubmitterCode(by) : null,
             r.EnteredByUserId is { } author ? new ReportEnteredByDto(author, r.EnteredByName ?? author.ToString()) : null,
             item.Lines,

@@ -68,6 +68,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
     download: () -> Unit = {}, retryUpdate: () -> Unit = {}) {
     val split = LocalConfiguration.current.usesSplitFieldReports()
     val profile = model.session
+    val siteReport = model.current?.takeUnless { it.report.isNonProject }
     BackHandler(enabled = model.editor != null || model.showReport || model.page != EntryPage.REPORTS) {
         when {
             model.editor != null -> model.backFromLine()
@@ -99,7 +100,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                     icon = { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Отчёты") },
                 )
                 if (model.assignmentsVisible) NavigationBarItem(
-                    selected = model.page == EntryPage.ASSIGNMENTS || model.assignments.fromAssignment,
+                    selected = model.page == EntryPage.ASSIGNMENTS || model.page == EntryPage.NON_PROJECT || model.assignments.fromAssignment,
                     onClick = { model.navigate(EntryPage.ASSIGNMENTS) },
                     icon = { Icon(Icons.Filled.DateRange, null) }, label = { Text("Задания") },
                 )
@@ -122,6 +123,7 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                 profile == null -> Text(model.message ?: "Подключите устройство", Modifier.padding(20.dp))
                 model.page == EntryPage.ASSIGNMENTS -> if (model.assignmentsVisible) AssignmentEntry(model, profile, online)
                     else Text("Доступ к заданиям закрыт.", Modifier.padding(20.dp))
+                model.page == EntryPage.NON_PROJECT -> NonProjectEntry(model, profile, online)
                 model.page == EntryPage.CONNECTION ->
                     FieldConnectionPage(model, profile, online, binding != null, update, compatibility, download, retryUpdate)
                 model.page == EntryPage.PROFILE -> Column(
@@ -140,18 +142,18 @@ internal fun FieldEntry(model: EntryModel, online: Boolean, join: JoinModel, bin
                         join.message?.let { EntryError(it) }
                     }
                 }
-                model.assignments.fromAssignment && model.showReport -> model.current?.let { ReportPanel(it, model, profile, split = false) }
+                model.assignments.fromAssignment && model.showReport -> siteReport?.let { ReportPanel(it, model, profile, split = false) }
                 split -> Row(Modifier.fillMaxSize()) {
                     ReportList(model, profile, Modifier.weight(0.36f)) {
                         if (!model.showReport && model.editor == null)
                             FieldUpdateCard(update, compatibility, online, download = download, retry = retryUpdate)
                     }
                     Box(Modifier.weight(0.64f).testTag("report-panel")) {
-                        model.current?.let { ReportPanel(it, model, profile, split = true) }
+                        siteReport?.let { ReportPanel(it, model, profile, split = true) }
                             ?: Text("Откройте отчёт", Modifier.padding(20.dp))
                     }
                 }
-                model.showReport -> model.current?.let { ReportPanel(it, model, profile, split = false) }
+                model.showReport -> siteReport?.let { ReportPanel(it, model, profile, split = false) }
                 else -> ReportList(model, profile, Modifier.fillMaxSize()) {
                     FieldUpdateCard(update, compatibility, online, download = download, retry = retryUpdate)
                 }
@@ -189,8 +191,12 @@ private fun ReportList(model: EntryModel, profile: FieldSession, modifier: Modif
             }
         }
         OutlinedButton(onClick = { model.startReport(true) }, modifier = Modifier.fillMaxWidth()) { Text("Новый отчёт") }
-        val returned = model.reports.filter { it.report.status == ReportStatus.RETURNED }
-        val others = model.reports.filter { it.report.status != ReportStatus.RETURNED }
+        if (model.nonProjectAssignments.isNotEmpty() || model.reports.any { it.report.isNonProject }) {
+            OutlinedButton(onClick = { model.navigate(EntryPage.NON_PROJECT) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Внепроектные отчёты")
+            }
+        }
+        val (returned, others) = model.reports.partition { it.report.status == ReportStatus.RETURNED }
         if (returned.isNotEmpty()) {
             Text("На доработке", style = MaterialTheme.typography.labelLarge)
             returned.forEach { local -> ReportListItem(local, model, profile) }
@@ -212,7 +218,7 @@ private fun ReportListItem(local: LocalReport, model: EntryModel, profile: Field
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DeliveryIcon(report.id in model.pendingIds)
             Column(Modifier.weight(1f)) {
-                Text(profile.siteName(report), color = MaterialTheme.colorScheme.onSurface)
+                Text(if (report.isNonProject) "Вне проекта" else profile.siteName(report), color = MaterialTheme.colorScheme.onSurface)
                 Text(shiftTitle(report), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             }
             LifeStatus(report.status)

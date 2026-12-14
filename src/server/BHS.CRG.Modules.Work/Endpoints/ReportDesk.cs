@@ -207,7 +207,7 @@ public sealed class ReportDesk(
         if (seen != db.VersionOf(report)) throw VersionConflict(viewer);
         delivery?.EnsureOwnReportEdit(report, body.ConfirmManagerEdit);
         var header = binding is null ? body.Header()
-            : new ReportHeaderValues(report.ConstructionId, report.Date, report.Shift, report.Hours, report.Note);
+            : new ReportHeaderValues(report.ConstructionId!.Value, report.Date, report.Shift, report.Hours, report.Note);
         var lines = binding is null ? body.LineValues() : BoundFieldEdit.Merge(report, binding, body.Lines);
         if (delivery is not null) lines = WithWebDetails(lines, report.Lines);
         if (delivery is { AssignmentWrite: true })
@@ -387,7 +387,7 @@ public sealed class ReportDesk(
     /// бы как «адреса нет».
     /// </summary>
     private async Task<IResult> ReplayedOrTakenAsync(
-        ReportViewer viewer, Guid id, Guid employeeId, (Guid EmployeeId, Guid ConstructionId) holder,
+        ReportViewer viewer, Guid id, Guid employeeId, (Guid EmployeeId, Guid? ConstructionId) holder,
         PeriodBoundaries boundaries, CancellationToken ct)
     {
         if (holder.EmployeeId == employeeId && viewer.Covers(holder.ConstructionId, employeeId)

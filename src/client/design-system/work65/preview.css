@@ -1,0 +1,21 @@
+.w65-link { display:inline-flex; min-height:40px; min-width:44px; align-items:center; justify-content:center; padding-inline:1rem; border-radius:var(--md-sys-shape-corner-full); background:var(--md-sys-color-primary); color:var(--md-sys-color-on-primary); text-decoration:none; font-weight:500; font-size:var(--md-sys-typescale-label-large-size) }
+.w65-link.secondary { background:var(--md-sys-color-secondary-container); color:var(--md-sys-color-on-secondary-container) }
+.w65-link:hover { box-shadow:var(--md-sys-elevation-level2) }
+.w65-map,.w65-steps { display:flex; gap:.5rem; align-items:stretch; font-size:var(--md-sys-typescale-label-large-size); font-weight:500 }
+.w65-map {height:8rem;background:var(--md-sys-color-surface-container-low);padding:.75rem;border-radius:var(--md-sys-shape-corner-medium)}
+.w65-map span,.w65-steps span { flex:1; display:grid;place-items:center; padding:.5rem; background:var(--md-sys-color-surface-container-high);border-radius:var(--md-sys-shape-corner-small) }
+.w65-map span:last-child,.w65-steps [aria-current] { background:var(--md-sys-color-primary-container);color:var(--md-sys-color-on-primary-container) }
+.map-b { flex-direction:column }
+.map-c { align-items:center }
+.w65-note {min-block-size:6rem}
+.w65-line { border-block-start:1px solid var(--md-sys-color-outline-variant); padding-block-start:.5rem }
+.w65-active { border-block-start:2px solid var(--md-sys-color-primary) }
+.w63-stack,.w63-list,.w63-stage,.w63-app { min-width:0; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere }
+.w63-field { height:min(46rem,calc(100dvh - 9rem));min-height:32rem }
+.w63-field .w63-nav button {font-size:var(--md-sys-typescale-label-medium-size)}
+.w63-field .w63-fields {grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:.5rem}
+.w63-app button {white-space:normal;height:auto;min-block-size:2.5rem}
+.w63-field button {min-block-size:2.75rem}
+@media(max-width:48rem){.w65-note{min-block-size:0}.w63-field{height:80dvh}.w63-top{margin-bottom:.75rem}.w63-controls{gap:.5rem}.w63-fields{grid-template-columns:1fr}}
+
+@media(max-width:390px){.w63-field .w63-fields{grid-template-columns:1fr}}

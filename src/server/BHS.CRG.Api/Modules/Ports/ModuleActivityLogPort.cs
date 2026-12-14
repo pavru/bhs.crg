@@ -17,7 +17,8 @@ namespace BHS.CRG.Api.Modules.Ports;
 /// доезжало бы до человека вовсе (поймано ревью PR #1106). Форму кода и префикс модуля каталог
 /// проверяет при старте.</para>
 /// </summary>
-public sealed class ModuleActivityLogPort(IActivityLog log, IDeferredActivityLog deferred, ActivityActionCatalog catalog)
+public sealed class ModuleActivityLogPort(
+    IActivityLog log, IDeferredActivityLog deferred, ActivityActionCatalog catalog, IActivityActor actor)
     : IModuleActivityLog, IModuleDeferredActivityLog
 {
     public Task RecordAsync(ModuleActivityAction action, string? targetId = null, string? targetLabel = null,
@@ -29,8 +30,9 @@ public sealed class ModuleActivityLogPort(IActivityLog log, IDeferredActivityLog
         var declared = Declared(action);
         if (declared.Fold is not null)
             throw new InvalidOperationException("Отложенное событие записывается отдельной строкой журнала.");
+        var channel = saved.UseRequestChannel ? actor.Current.Channel : null;
         return deferred.AppendOnceAsync(ActivityRecord.Create(declared.Code, saved.AuthorId, saved.AuthorName,
-            saved.TargetId, saved.TargetLabel, after: saved.After, id: saved.EventId, occurredAt: saved.OccurredAt), ct);
+            saved.TargetId, saved.TargetLabel, after: saved.After, id: saved.EventId, occurredAt: saved.OccurredAt, channel: channel), ct);
     }
 
     private ActivityAction Declared(ModuleActivityAction action)

@@ -19,6 +19,7 @@ internal fun JsonObject.toLocalReport(
         ?: return null
     val date = LocalDate.parse(requireNotNull(fieldText("date")))
     val shift = Shift.valueOf(requireNotNull(fieldText("shift")).uppercase())
+    val isNonProject = fieldText("isNonProject") == "true" || previous?.report?.isNonProject == true
     val constructionId = fieldText("constructionId")
     val sameAssignmentScope = previous?.report?.let {
         it.constructionId == constructionId && it.date == date.toString()
@@ -29,7 +30,10 @@ internal fun JsonObject.toLocalReport(
         ?: previous?.report?.siteZoneId?.let(ZoneId::of)
         ?: fieldText("timeZoneId")?.let(ZoneId::of)
     val zone = previous?.report?.windowZoneId?.let(ZoneId::of) ?: siteZone ?: companyZone
-    val ends = previous?.report?.windowEndsAt ?: fieldText("windowEndsAt")
+    val previousWindow = previous?.report?.takeUnless {
+        isNonProject && (it.date != date.toString() || it.shift != shift)
+    }?.windowEndsAt
+    val ends = previousWindow ?: fieldText("windowEndsAt")
         ?: fieldText("autoSubmitAt") ?: SubmissionWindow.endsAt(zone, date, shift).toString()
     val id = previous?.report?.id ?: requireNotNull(fieldText("id"))
     val lastReturn = get("lastReturn") as? JsonObject
@@ -46,6 +50,7 @@ internal fun JsonObject.toLocalReport(
         hasExtraAssignmentScope = fieldText("hasExtraAssignmentScope")?.toBooleanStrictOrNull()
             ?: previous?.report?.hasExtraAssignmentScope ?: false,
         assignmentSiteName = previous?.report?.assignmentSiteName ?: fieldText("constructionName"),
+        nonProjectKey = nonProjectKey(date.toString(), shift).takeIf { isNonProject },
     )
     val lines = get("lines")?.jsonArray.orEmpty().map { entry ->
         val line = entry.jsonObject
@@ -57,7 +62,7 @@ internal fun JsonObject.toLocalReport(
         val compatible = old?.takeIf { it.workTypeId == line.fieldText("workTypeId") &&
             it.sectionId == line.fieldText("sectionId") && it.unitId == line.fieldText("unitId") }
         val legacy = compatible?.takeIf { sameAssignmentScope && "assignment" !in line }
-        WorkLine(
+        val received = WorkLine(
             id = lineId, workTypeId = line.fieldText("workTypeId"), variantId = line.fieldText("variantId"),
             volume = line.fieldText("volume"), unitId = line.fieldText("unitId"), sectionId = line.fieldText("sectionId"),
             location = line.fieldText("location"), comment = line.fieldText("comment"),
@@ -69,8 +74,9 @@ internal fun JsonObject.toLocalReport(
                 WorkMaterial(nomenclature, material.fieldText("note"), original?.originalNote)
             },
             participants = line["participants"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content },
-            customName = old?.customName ?: line.fieldText("customName"),
-            dailyAssignmentId = assignment?.fieldText("dailyAssignmentId") ?: legacy?.dailyAssignmentId,
+            customName = if (isNonProject) line.fieldText("description") else old?.customName ?: line.fieldText("customName"),
+            dailyAssignmentId = if (isNonProject) line.fieldText("dailyAssignmentId")
+                else assignment?.fieldText("dailyAssignmentId") ?: legacy?.dailyAssignmentId,
             assignmentScheduleWorkId = assignment?.fieldText("scheduleWorkId") ?: legacy?.assignmentScheduleWorkId,
             assignmentName = compatible?.assignmentName?.takeIf { assignment != null || legacy != null },
             extraAssignment = assignment?.fieldText("isExtra")?.toBooleanStrictOrNull() ?: legacy?.extraAssignment ?: false,
@@ -82,6 +88,7 @@ internal fun JsonObject.toLocalReport(
                 )
             },
         )
+        if (isNonProject && sameAssignmentScope) received.withSavedAssignmentProof(old) else received
     }
     return LocalReport(row, lines)
 }
