@@ -209,7 +209,7 @@ merge», которое на имя не указывает ничем (наст
 `ci.yml` (`OPENSPEC_VERSION`); локально — та же:
 
 ```bash
-npm install -g @fission-ai/openspec@2.0.0
+npm install -g @fission-ai/openspec@2.4.1
 openspec validate --all --strict --no-interactive
 ```
 
