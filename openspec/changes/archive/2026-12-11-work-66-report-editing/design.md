@@ -2,7 +2,7 @@
 
 ## Context
 
-Границы описаны в [зонтике](../../work-00-assignment-reports/design.md) и [proposal.md](proposal.md).
+Границы описаны в [зонтике](../2026-12-14-work-00-assignment-reports/design.md) и [proposal.md](proposal.md).
 Сервер уже меняет состав отчёта, проверяет версию и период, пишет журнал и возвращает изменённый
 принятый отчёт в приёмку через `ReportDesk` и `ReportJournal.AfterOwnEdit`. Веб поддерживает удаление
 и выбор вида, но `ReportForm` блокирует принятый отчёт. Field редактирует параметры выбранного вида,

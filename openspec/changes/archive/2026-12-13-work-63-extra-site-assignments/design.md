@@ -2,7 +2,7 @@
 
 ## Context
 
-Договор проекта задаёт [зонтик](../../work-00-assignment-reports/design.md). В Work ручная строка
+Договор проекта задаёт [зонтик](../2026-12-14-work-00-assignment-reports/design.md). В Work ручная строка
 хранится в `DailyAssignmentDecision`. `DailyAssignmentWriter` требует обычного назначения
 для её создания, `FieldDailyAssignments` перечисляет стройки по назначениям. Снимок Field
 уже выдаёт защищённые подтверждения, а `DailyAssignmentReportLinks` привязывает отчётный факт
