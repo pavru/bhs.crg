@@ -93,7 +93,9 @@ export function useOnecAttempts(sourceId: string | null, enabled: boolean) {
   });
 }
 
-export const refreshOnec = () => apiClient.post(root + '/refresh');
+export const refreshOnec = () => apiClient.post(root + '/refresh', undefined, {
+  params: { direction: 'stock' },
+});
 
 export class OnecContextChanged extends Error {}
 
