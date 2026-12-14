@@ -62,10 +62,12 @@ export function snapshotIndex(nodes: OnecNode[]) {
 }
 
 export const externalStatus = (node: OnecNode): ExternalStatus =>
-  node.isFolder ? 'folder' : node.deletionMark ? 'markedForDeletion' : 'eligible';
+  node.isFolder ? 'folder' : node.deletionMark ? 'markedForDeletion' :
+    node.itemType === null ? 'ineligibleType' : 'eligible';
 export const externalIssue = (status: ExternalStatus) => ({
   eligible: '', missing: 'Позиция отсутствует в полном снимке',
   folder: 'Позиция стала папкой', markedForDeletion: 'Позиция помечена на удаление в 1С',
+  ineligibleType: 'Тип позиции не подтверждён для номенклатуры',
 })[status];
 
 export function targetIssue(hasMatch: boolean, target: OnecSummary | null) {

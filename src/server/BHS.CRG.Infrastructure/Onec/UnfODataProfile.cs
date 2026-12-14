@@ -53,6 +53,8 @@ internal static class UnfODataProfile
     internal const string UnitKey = "ЕдиницаИзмерения_Key";
     internal const string CategoryKey = "КатегорияНоменклатуры_Key";
     internal const string Article = "Артикул";
+    internal const string UnitFullDescription = "НаименованиеПолное";
+    internal const string UnitInternationalAbbreviation = "МеждународноеСокращение";
     private const string StandardOData = "StandardODATA";
 
     private static readonly (string Name, string Type)[] Common =
@@ -72,7 +74,7 @@ internal static class UnfODataProfile
         Tree, [("ЕдиницаИзмерения", UnitName)]);
     internal static readonly Catalog Unit = new(UnitName, Common, []);
     internal static readonly Publication Standard = new("Catalog_Проекты", "ТипНоменклатуры",
-        "Запас", "ВидРабот", ["НаименованиеПолное", "МеждународноеСокращение"]);
+        "Запас", "ВидРабот", [UnitFullDescription, UnitInternationalAbbreviation]);
 
     private static readonly XNamespace Edmx = "http://schemas.microsoft.com/ado/2007/06/edmx";
     private static readonly XNamespace Edm = "http://schemas.microsoft.com/ado/2009/11/edm";

@@ -11,5 +11,5 @@ export const workNonProjectReportsMockup: LiveMockup = {
     { path: 'c', title: 'В · По шагам', width: 1440 },
   ],
   aliases: [],
-  reference: 'openspec/changes/work-65-non-project-reports/design.md · D1–D4',
+  reference: 'openspec/changes/archive/2026-12-14-work-65-non-project-reports/design.md · D1–D4',
 };

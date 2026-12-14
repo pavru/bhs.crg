@@ -17,7 +17,7 @@ internal static class OnecMatchEndpoints
 {
     private const OnecEntityKind Kind = OnecEntityKind.Nomenclature;
     internal sealed record Assignment(Guid LocalPositionId);
-    private sealed record Context(OnecSetting Setting, Guid SourceId, Guid GenerationId, Guid RefKey);
+    private sealed record Context(OnecSetting Setting, Guid SourceId, Guid GenerationId, Guid RefKey, bool Incomplete);
     private sealed record Detail(Guid SourceId, Guid GenerationId, Guid RefKey, string ExternalStatus,
         bool HasMatch, OnecMatchTargets.Summary? Target, Guid? ChangedBy, DateTimeOffset? ChangedAt, string Version);
 
@@ -41,11 +41,13 @@ internal static class OnecMatchEndpoints
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var setting = await db.OnecSettings.AsNoTracking().SingleAsync(ct);
         if (await RefuseContextAsync(db, setting, sourceId, generationId, ct) is { } refusal) return refusal;
-        var context = new Context(setting, sourceId, generationId, refKey);
+        var context = new Context(setting, sourceId, generationId, refKey, await IsIncompleteAsync(db, generationId, ct));
         var node = await NodeAsync(db, context, ct);
         var match = await db.OnecMatches.AsNoTracking().SingleOrDefaultAsync(m =>
             m.SourceId == sourceId && m.Kind == Kind && m.RefKey == refKey, ct);
-        if (node is null && match?.LocalPositionId is null) return Results.NotFound();
+        if (match?.LocalPositionId is null && (node is null ||
+            !context.Incomplete && (node.VisibleIn & OnecSnapshotScope.Stock) == 0))
+            return Results.NotFound();
         return Results.Ok(await DescribeAsync(db, context, node, match, ct));
     }
 
@@ -56,17 +58,23 @@ internal static class OnecMatchEndpoints
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var setting = await db.OnecSettings.AsNoTracking().SingleAsync(ct);
         if (await RefuseContextAsync(db, setting, sourceId, generationId, ct) is { } refusal) return refusal;
+        var incomplete = await IsIncompleteAsync(db, generationId, ct);
         var page = await db.OnecMatches.AsNoTracking()
             .Where(m => m.SourceId == sourceId && m.Kind == Kind && m.LocalPositionId != null &&
-                !db.OnecNodes.Any(n => n.GenerationId == generationId && n.Kind == Kind && n.RefKey == m.RefKey))
+                !db.OnecNodes.Any(n => n.GenerationId == generationId && n.Kind == Kind && n.RefKey == m.RefKey &&
+                    (incomplete || (n.VisibleIn & OnecSnapshotScope.Stock) != 0)))
             .OrderBy(m => m.RefKey).Skip(offset ?? 0).Take((limit ?? OnecNomenclatureQueries.DefaultPageSize) + 1)
             .ToListAsync(ct);
         var items = OnecNomenclatureQueries.TrimPage(page, offset, limit, out var nextOffset);
         var summaries = await SummariesAsync(db, items, ct);
+        var keys = items.Select(match => match.RefKey).ToArray();
+        var nodes = await db.OnecNodes.AsNoTracking().Where(node => node.GenerationId == generationId &&
+            node.Kind == Kind && keys.Contains(node.RefKey)).ToDictionaryAsync(node => node.RefKey, ct);
         return Results.Ok(new
         {
             sourceId, generationId, nextOffset,
-            items = items.Select(m => Describe(new(setting, sourceId, generationId, m.RefKey), null, m, summaries))
+            items = items.Select(m => Describe(new(setting, sourceId, generationId, m.RefKey, incomplete),
+                nodes.GetValueOrDefault(m.RefKey), m, summaries))
         });
     }
 
@@ -95,14 +103,15 @@ internal static class OnecMatchEndpoints
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var setting = await OnecRefreshState.LockSettingsAsync(db, ct);
         if (await RefuseContextAsync(db, setting, sourceId, generationId, ct) is { } refusal) return refusal;
-        var context = new Context(setting, sourceId, generationId, refKey);
+        var context = new Context(setting, sourceId, generationId, refKey, await IsIncompleteAsync(db, generationId, ct));
         var match = await db.OnecMatches.FindAsync([sourceId, Kind, refKey], ct);
         if (!string.Equals(seen, Version(context, match), StringComparison.Ordinal)) return Conflict("match-changed");
         var node = await NodeAsync(db, context, ct);
         await using var targetLock = targetId is { } id ? await records.ReadForUpdateAsync([id], ct) : null;
         if (targetId is { } candidate)
         {
-            if (node is not { IsFolder: false, DeletionMark: false }) return Conflict("external-ineligible");
+            if (context.Incomplete || node is not { IsFolder: false, DeletionMark: false, ItemType: "Запас" } ||
+                (node.VisibleIn & OnecSnapshotScope.Stock) == 0) return Conflict("external-ineligible");
             var targets = await OnecMatchTargets.LoadAsync(db, ct);
             if (await targets.RefuseTargetAsync(candidate, ct) is { } invalid) return invalid;
         }
@@ -161,12 +170,16 @@ internal static class OnecMatchEndpoints
         Dictionary<Guid, OnecMatchTargets.Summary> summaries) =>
         new(c.SourceId, c.GenerationId, c.RefKey, node switch
         {
-            null => "missing",
+            null => c.Incomplete ? "ineligibleType" : "missing",
             { IsFolder: true } => "folder",
             { DeletionMark: true } => "markedForDeletion",
+            { VisibleIn: var scope } when (scope & OnecSnapshotScope.Stock) == 0 => "ineligibleType",
             _ => "eligible"
         }, match?.LocalPositionId is not null, OnecMatchTargets.GetSummary(summaries, match?.LocalPositionId),
             match?.ChangedBy, match?.ChangedAt, Version(c, match));
+
+    private static Task<bool> IsIncompleteAsync(AppDbContext db, Guid id, CancellationToken ct) =>
+        db.OnecGenerations.AnyAsync(row => row.Id == id && row.Kind == OnecSnapshotKind.Legacy, ct);
 
     // SeenVersion принимает десятичные токены. Полный хеш сохраняет привязку к контексту.
     private static string Version(Context c, OnecMatch? match)
