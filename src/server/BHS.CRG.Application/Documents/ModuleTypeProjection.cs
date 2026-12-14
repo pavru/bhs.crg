@@ -157,6 +157,8 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
             || all.Any(existing => existing.Id == id && existing != type)))
             throw new ConflictException($"Код или идентификатор системного типа «{spec.Code}» занят чужим определением.");
 
+        if (type is not null && IncompatibleOpenDefinition(spec, type)) return null;
+
         var parentId = ResolveParent(spec, all, typeExists: type is not null);
         // Родителя нет, наследника тоже — заводить нечего (см. SkipWhenBlocked).
         if (parentId is null && spec.Parent is { Length: > 0 } && type is null) return null;
@@ -631,6 +633,10 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     public static DocumentType? ForeignCodeHolder(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
         all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase)
                                 && !string.Equals(t.Module, spec.Module, StringComparison.OrdinalIgnoreCase));
+
+    public static bool IncompatibleOpenDefinition(ModuleTypeSpec spec, DocumentType type) =>
+        spec.SkipWhenBlocked && type.EditLevel == SchemaEditLevel.Open
+        && (type.Storage != spec.Storage || type.Kind != spec.Kind);
 
     private static ConflictException ForeignCodeRefusal(DocumentType type, ModuleTypeSpec spec) =>
         new(

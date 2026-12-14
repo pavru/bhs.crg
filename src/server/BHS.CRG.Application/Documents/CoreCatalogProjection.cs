@@ -201,7 +201,7 @@ public sealed class CoreCatalogProjectionHandler(
             if (existing is not null && (existing.Computed || !Compatible(existing, declared, targetFamily)))
                 return (null, unitKey, $"Поле «{key}» имеет несовместимый вид или цель ссылки.");
 
-            if (spec == CoreRecordTypes.Nomenclature && existing?.Required != true
+            if (spec == CoreRecordTypes.Nomenclature
                 && !tagged.Any(tag => tag.Key == key && declared.Tags.Contains(tag.Tag.Code))
                 && LegacyIntakeField(family, byId, declared, key, targetFamily) is { } legacy)
                 return (null, unitKey, $"Сопоставьте поле «{legacy.Field}» у типа «{legacy.Type}» с назначением «{declared.Title}».");
@@ -265,17 +265,31 @@ public sealed class CoreCatalogProjectionHandler(
         if (!article && !unit) return null;
         foreach (var type in family.Where(type => !type.IsAbstract))
         {
-            var legacy = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).FirstOrDefault(field =>
-                field.Key != key && field.Required && !field.Locked && !field.Computed
-                && (article ? LooksLikeArticle(field) : field is { Type: "complex", TypeId: { } id } && units.Contains(id)));
-            if (legacy is not null) return (type.Name, legacy.Title ?? legacy.Key);
+            var intake = NomenclatureIntakeLayout.Describe(type, byId);
+            if (intake.Refusals.Count > 0) continue;
+            if (article)
+            {
+                // Короткая форма берёт первый подходящий артикул среди своих полей, кроме поля названия.
+                // Необязательные компоненты identity тоже входят в эту форму.
+                var name = intake.Fields.FirstOrDefault(field => field.Identity && field.TargetTypeId is null);
+                var legacy = intake.Fields.FirstOrDefault(field => field.TargetTypeId is null && field != name
+                    && LooksLikeArticle(field.Key, field.Title));
+                if (legacy is not null && legacy.Key != key) return (type.Name, legacy.Title);
+            }
+            else if (intake.Fields.FirstOrDefault(field => field.Key != key && field.TargetTypeId is { } id
+                         && units.Contains(id)) is { } legacy)
+            {
+                return (type.Name, legacy.Title);
+            }
         }
         return null;
     }
 
     private static bool LooksLikeArticle(SchemaFieldInfo field) => field.Type is "string" or "text"
-        && !field.Locked && !field.Computed && (field.Key.Contains("артикул", StringComparison.OrdinalIgnoreCase)
-            || field.Title?.Contains("артикул", StringComparison.OrdinalIgnoreCase) == true);
+        && !field.Locked && !field.Computed && LooksLikeArticle(field.Key, field.Title);
+
+    private static bool LooksLikeArticle(string key, string? title) => key.Contains("артикул", StringComparison.OrdinalIgnoreCase)
+        || title?.Contains("артикул", StringComparison.OrdinalIgnoreCase) == true;
 
     private async Task<string?> CheckDataAsync(ModuleTypeSpec spec, DocumentType root, JsonDocument draft, string? unitKey,
         IReadOnlyList<DocumentType> all, IReadOnlyList<DomainObject> rows, CancellationToken ct)

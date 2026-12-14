@@ -102,6 +102,15 @@ public static class ModuleTypeProjector
             return;
         }
 
+        var existing = all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null && ModuleTypeProjectionHandler.IncompatibleOpenDefinition(spec, existing))
+        {
+            log.LogWarning("Проекция типа «{Code}» отложена: этот код занят пользовательским типом «{Name}» " +
+                "(вид {Kind}, носитель {Storage}). Переименуйте его в редакторе типов.",
+                spec.Code, existing.Name, existing.Kind, existing.Storage);
+            return;
+        }
+
         if (ModuleTypeProjectionHandler.NameTakenBy(spec, all) is { } taken)
         {
             log.LogWarning(

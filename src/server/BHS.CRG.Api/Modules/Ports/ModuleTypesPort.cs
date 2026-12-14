@@ -1,5 +1,7 @@
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Modules;
 using BHS.CRG.Modules.Ports;
 
 namespace BHS.CRG.Api.Modules.Ports;
@@ -16,11 +18,15 @@ namespace BHS.CRG.Api.Modules.Ports;
 /// <para>⚠️ Ищем по КОДУ, а не по имени: имя администратор переименовывает («Счёт на оплату» → «Счёт
 /// поставщика»), а код постоянен — им же адресуются печатные блоки (ТЗ TYPE-6).</para>
 /// </summary>
-public sealed class ModuleTypesPort(IRepository<DocumentType> types) : IModuleTypes
+public sealed class ModuleTypesPort(IRepository<DocumentType> types, ModuleRegistry modules,
+    IDocumentTypeCapabilities capabilities) : IModuleTypes
 {
     public async Task<Guid?> FindAsync(string code, CancellationToken ct = default)
     {
-        var found = await types.FindAsync(t => t.Code == code, ct);
-        return found.Count > 0 ? found[0].Id : null;
+        var type = (await types.FindAsync(t => t.Code == code, ct)).SingleOrDefault();
+        if (type is null) return null;
+        var declared = modules.Enabled.SelectMany(module => module.RecordTypes)
+            .Any(spec => string.Equals(spec.Code, code, StringComparison.OrdinalIgnoreCase));
+        return declared && !capabilities.IsSystemManaged(type) ? null : type.Id;
     }
 }

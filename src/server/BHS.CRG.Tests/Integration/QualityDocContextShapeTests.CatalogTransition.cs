@@ -51,12 +51,16 @@ public partial class QualityDocContextShapeTests
         var exactKey = $"flange | {unit.Id}";
         await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("coupling | ", null)], textCert.Id));
         await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new(exactKey, null)], exactCert.Id));
+        await m.Send(new SetRecordArchiveCommand(unit.Id, true));
 
         using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", CorePermissions.DataSetsRead);
         var path = $"/api/quality-docs/materials/{act.Id}";
         var rows = (await reader.GetFromJsonAsync<QualityMaterialRow[]>(path))!;
         Assert.Contains(rows, row => row.Key == "coupling | ");
-        Assert.Contains(rows, row => row.Key == exactKey && row.LegacyKey == "flange | ");
+        var exact = Assert.Single(rows, row => row.Key == exactKey);
+        Assert.Equal("flange | ", exact.LegacyKey);
+        Assert.Equal("flange · Штука", exact.Label);
+        Assert.Equal(["flange", "Штука"], exact.IdValues);
         using var withoutSourceAccess = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read");
         Assert.Empty((await withoutSourceAccess.GetFromJsonAsync<QualityMaterialRow[]>(path))!);
 
@@ -70,6 +74,44 @@ public partial class QualityDocContextShapeTests
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(bytes);
         Assert.Contains("QA-TEXT", pdf.GetPage(1).Text);
         Assert.Contains("QA-SUBTYPE", pdf.GetPage(1).Text);
+    }
+
+    [Fact]
+    public async Task IdentityImpact_WarnsForUntypedCsvEvenWhenCatalogRowKeepsItsKey()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J("""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity']},
+              {'key':'Марка','type':'string'},{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var csvType = await m.Send(new CreateDocumentTypeCommand("Акт из CSV", "UntypedCsvQualityAct",
+            DocumentTypeKind.Document, null, J("{'fields':[{'key':'Строки','type':'array'}]}")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, csvType.Id));
+        await BindAsync(scope, act.Id, "Строки", "A,B\ncoupling,other\n", new() { ["Артикул"] = "A", ["Марка"] = "B" });
+        var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+        await records.AddAsync(DomainObject.Create(seed.MaterialTypeId, "Муфта", J("{'Артикул':'coupling','Марка':'coupling'}"),
+            CatalogScope.System, null));
+        await records.SaveChangesAsync();
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-UNTYPED-IMPACT");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("coupling", null)], cert.Id));
+        Assert.True(((JsonElement)(await BuildAsync(scope, act.Id)).Context.Data["Строки"]!).EnumerateArray().Single()
+            .TryGetProperty("Качество", out _));
+
+        using var draft = J("""
+            {'fields':[{'key':'Артикул','type':'string'},
+              {'key':'Марка','type':'string','tags':['identity']},{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        using var response = await reader.PostAsJsonAsync($"/api/document-types/{seed.MaterialTypeId}/identity-impact",
+            new { schema = draft.RootElement.GetRawText() });
+        response.EnsureSuccessStatusCode();
+        var impact = (await response.Content.ReadFromJsonAsync<IdentityImpact>())!;
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(1, impact.UnverifiedLinks);
+        Assert.Equal(0, impact.LostLinks);
     }
 
     [Fact]

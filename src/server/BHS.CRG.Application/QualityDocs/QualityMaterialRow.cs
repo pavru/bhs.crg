@@ -8,7 +8,7 @@ namespace BHS.CRG.Application.QualityDocs;
 public sealed record QualityMaterialRow(string Key, string? LegacyKey, string Label, IReadOnlyList<string> IdValues)
 {
     public static IReadOnlyList<QualityMaterialRow> Collect(GenerationContext context, Guid documentTypeId,
-        IReadOnlyList<DocumentType> allTypes)
+        IReadOnlyList<DocumentType> allTypes, IReadOnlyDictionary<Guid, string>? referenceNames = null)
     {
         var fields = MaterialIdentity.KeysOf(allTypes);
         var schema = new MaterialKeySchema(allTypes);
@@ -43,7 +43,7 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                 var keys = MaterialIdentity.MatchKeysOf(value, fields, referenceFields, context.QualityReferenceKey);
                 if (!IdentityKey.IsEmpty(keys.Current) && !unique.ContainsKey(keys.Current))
                 {
-                    var values = fields.Select(key => LabelComponent(value, key, referenceFields, context.QualityReferenceKey))
+                    var values = fields.Select(key => LabelComponent(value, key, referenceFields, context.QualityReferenceKey, referenceNames))
                         .OfType<string>().ToArray();
                     unique.Add(keys.Current, new(keys.Current, keys.Legacy == keys.Current || IdentityKey.IsEmpty(keys.Legacy)
                         ? null : keys.Legacy, string.Join(" · ", values), values));
@@ -55,7 +55,8 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         }
     }
 
-    private static string? LabelComponent(JsonElement row, string key, IReadOnlySet<string>? referenceFields, string? marker)
+    private static string? LabelComponent(JsonElement row, string key, IReadOnlySet<string>? referenceFields, string? marker,
+        IReadOnlyDictionary<Guid, string>? referenceNames)
     {
         if (!row.TryGetProperty(key, out var value)) return null;
         if (value.ValueKind == JsonValueKind.String)
@@ -65,6 +66,6 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         }
         if (referenceFields?.Contains(key) != true || MaterialIdentity.ReferenceOf(value, marker) is not { } id) return null;
         return value.TryGetProperty("Наименование", out var name) && name.ValueKind == JsonValueKind.String
-            && !string.IsNullOrWhiteSpace(name.GetString()) ? name.GetString() : id.ToString();
+            && !string.IsNullOrWhiteSpace(name.GetString()) ? name.GetString() : referenceNames?.GetValueOrDefault(id) ?? id.ToString();
     }
 }

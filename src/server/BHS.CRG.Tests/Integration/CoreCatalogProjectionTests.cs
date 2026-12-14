@@ -328,6 +328,34 @@ public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) :
         Assert.DoesNotContain(FunctionalTag.NomenclatureArticle, form.Mapped ?? []);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyConcreteNomenclature_KeepsOptionalArticleInIntakeKey(bool canonicalRequired)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
+        var root = CreateType("LegacyInvoiceMaterials", null, $$"""
+            {"tags":["role.nomenclature"],"fields":[
+                {"key":"Наименование","tags":["identity:1"]},
+                {"key":"Артикул","type":"string","required":{{JsonSerializer.Serialize(canonicalRequired)}}},
+                {"key":"АртикулПоставщика","type":"string","tags":["identity:2"]}]}
+            """);
+        await types.AddAsync(root);
+        await types.SaveChangesAsync();
+
+        var result = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
+        Assert.Contains("АртикулПоставщика", result.Reason);
+        using var read = fixture.Services.CreateScope();
+        var intake = read.ServiceProvider.GetRequiredService<INomenclatureIntake>();
+        var form = Assert.Single(await intake.DescribeAsync(), kind => kind.TypeId == root.Id);
+        Assert.Empty(form.Refusals);
+        Assert.Contains(form.Fields, field => field.Key == "АртикулПоставщика" && field.Identity && !field.Required);
+        Assert.DoesNotContain(FunctionalTag.NomenclatureArticle, form.Mapped ?? []);
+    }
+
     private static DocumentType CreateType(string code, Guid? parent, string schema) =>
         DocumentType.Create(code, code, DocumentTypeKind.Composite, parent, JsonDocument.Parse(schema),
             "id", TypeVisibility.Shared);
@@ -349,9 +377,14 @@ public sealed class CoreCatalogProjectionStartupTests
         protected override bool UseConnectionPooling => false;
     }
 
-    [Fact]
-    public async Task RestartWithWork_SkipsDependentTypeWhenLegacyVariantIsADocument()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestartWithWork_PreservesIncompatibleLegacyDefinition(bool legacyWorkLine)
     {
+        var lineCode = BHS.CRG.Modules.Work.WorkRecordTypes.LineDetailsCode;
+        var code = legacyWorkLine ? lineCode : CoreRecordTypes.WorkVariantCode;
+        var kind = legacyWorkLine ? DocumentTypeKind.Composite : DocumentTypeKind.Document;
         Guid legacyId;
         await using (var first = new LegacyWorkCatalogHost())
         {
@@ -359,8 +392,9 @@ public sealed class CoreCatalogProjectionStartupTests
             await first.ResetDatabaseAsync();
             using var seed = first.Services.CreateScope();
             var m = seed.ServiceProvider.GetRequiredService<IMediator>();
-            var legacy = await m.Send(new CreateDocumentTypeCommand("Старый вариант", CoreRecordTypes.WorkVariantCode,
-                DocumentTypeKind.Document, null, JsonDocument.Parse("""{"fields":[{"key":"Наименование","type":"string"}]}""")));
+            var legacy = await m.Send(new CreateDocumentTypeCommand("Старый тип", code, kind, null,
+                JsonDocument.Parse("""{"fields":[{"key":"Наименование","type":"string"}]}"""),
+                legacyWorkLine ? "work" : TypeOwner.Core));
             legacyId = legacy.Id;
         }
 
@@ -369,8 +403,10 @@ public sealed class CoreCatalogProjectionStartupTests
         Assert.Equal("work", Assert.Single(restarted.ServiceProvider.GetRequiredService<ModuleRegistry>().Enabled).Code);
         var all = await restarted.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
         Assert.Contains(all, type => type.Code == CoreRecordTypes.WorkTypeCode);
-        Assert.Contains(all, type => type.Id == legacyId && type.Kind == DocumentTypeKind.Document);
-        Assert.DoesNotContain(all, type => type.Code == BHS.CRG.Modules.Work.WorkRecordTypes.LineDetails.Code);
+        Assert.Contains(all, type => type.Id == legacyId && type.Kind == kind
+            && type.Storage == TypeStorage.SharedObject && type.EditLevel == SchemaEditLevel.Open);
+        var moduleTypes = restarted.ServiceProvider.GetRequiredService<BHS.CRG.Modules.Ports.IModuleTypes>();
+        Assert.Null(await moduleTypes.FindAsync(lineCode));
     }
 
     [Fact]

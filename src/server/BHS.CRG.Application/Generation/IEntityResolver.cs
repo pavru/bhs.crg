@@ -24,6 +24,10 @@ public interface IEntityResolver
     Task<GenerationContext> ResolveForQualityLinksAsync(DocumentView instance, CancellationToken ct = default)
         => ResolveAsync(instance, ct: ct);
 
+    /// <summary>Названия уже выбранных ссылок для списка материалов. Ключи подбора и данные PDF не меняются.</summary>
+    Task<IReadOnlyDictionary<Guid, string>> ReadQualityReferenceNamesAsync(Guid setId, Guid[] ids, CancellationToken ct)
+        => Task.FromResult<IReadOnlyDictionary<Guid, string>>(new Dictionary<Guid, string>());
+
     /// <summary>
     /// Повторно разрешает $ref-ссылки в уже собранном контексте. Применяется после
     /// инъекции наборов данных, которые могут добавить ссылки на каталог ($ref) —

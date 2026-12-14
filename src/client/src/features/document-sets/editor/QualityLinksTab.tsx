@@ -205,6 +205,10 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // были разные — побеждала именная, потому что «Наименование» стоит в схеме раньше «Артикула».
   const findLink = (m: MaterialRow) => materialLinkFor(m, key => linkByKey.get(key));
   const materialsByKey = new Map(materials.map(row => [row.key, row]));
+  const otherBreakingRows = breaking ? materials.filter(row => row.key !== breaking.row.key
+    && findLink(row)?.id === breaking.link.id) : [];
+  const breaksLegacyLink = breaking !== null && [breaking.row, ...otherBreakingRows]
+    .some(row => row.legacyKey === breaking.link.materialKey);
 
   // Авто-подсказки: лучший непросроченный документ из библиотеки (правило — в bestSuggestion, там
   // же и порог, общий с ручной проверкой: до issue #682 их было два, и совпадали они случайно).
@@ -436,6 +440,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
         setSingleTarget={setSingleTarget} linkChosen={linkChosen} />
 
       <BreakLinkDialog breaking={breaking} setBreaking={setBreaking} shadowedBy={shadowedBy}
+        otherMaterials={otherBreakingRows.map(row => row.label)} sharedLegacy={breaksLegacyLink}
         removeLink={id => removeLink.mutateAsync(id)} />
 
       {/* Область здесь — только про показ библиотеки и создание нового документа. Куда ляжет

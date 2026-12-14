@@ -34,6 +34,15 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
         return context;
     }
 
+    public async Task<IReadOnlyDictionary<Guid, string>> ReadQualityReferenceNamesAsync(Guid setId, Guid[] ids, CancellationToken ct)
+    {
+        var scope = await ScopeChains.LoadAsync(db, setId, ct);
+        var names = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)
+            .Select(row => new { row.Id, row.DisplayName, row.ScopeLevel, row.ScopeId }).ToListAsync(ct);
+        return names.Where(row => scope.Contains(row.ScopeLevel, row.ScopeId) && !string.IsNullOrWhiteSpace(row.DisplayName))
+            .ToDictionary(row => row.Id, row => row.DisplayName!);
+    }
+
     private async Task<GenerationContext> ResolveAsync(DocumentView instance, string? entryProvenanceKey,
         CancellationToken ct)
     {

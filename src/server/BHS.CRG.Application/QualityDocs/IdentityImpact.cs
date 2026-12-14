@@ -97,25 +97,26 @@ public class IdentityImpactHandler(
         }
         var links = await linkRepo.GetAllAsync(ct);
         var unverified = schemaChanged && links.Count > 0
-            ? await UnverifiedLinksAsync(rows, types, links, scopes, ct) : [];
+            ? await UnverifiedLinksAsync(types, links, scopes, ct) : [];
         var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes, unverified);
         return new(schemaChanged || candidates.Any(row => row.Before != row.After), before, after,
             effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
     }
 
-    private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlyList<DomainObject> rows,
-        IReadOnlyList<DocumentType> types, IReadOnlyList<MaterialQualityLink> links, MaterialScopes scopes, CancellationToken ct)
+    private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlyList<DocumentType> types,
+        IReadOnlyList<MaterialQualityLink> links, MaterialScopes scopes, CancellationToken ct)
     {
         // Реквизиты не содержат подставленных строк набора. Результат генерации зависит от входных
-        // данных и прав на источники, поэтому показываем, какие связи требуют отдельной сверки.
-        var documentTypes = types.Where(type => type.Kind == DocumentTypeKind.Document).Select(type => type.Id).ToHashSet();
-        var documents = rows.Where(row => row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId))
-            .ToDictionary(row => row.Id, row => row.ScopeId);
-        if (documents.Count == 0) return [];
-        var owners = documents.Keys.ToArray();
-        var bindings = await bindingRepo.FindAsync(binding => owners.Contains(binding.OwnerId), ct);
+        // данных и прав на источники. Маппинг может передать ключ и в массив без типа материала,
+        // поэтому владельцев ищем по самим привязкам, вне графа типизированных реквизитов.
+        var bindings = await bindingRepo.GetAllAsync(ct);
+        if (bindings.Count == 0) return [];
+        var owners = bindings.Select(binding => binding.OwnerId).Distinct().ToArray();
+        var documentTypes = types.Where(type => type.Kind == DocumentTypeKind.Document).Select(type => type.Id).ToArray();
+        var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set
+            && documentTypes.Contains(row.CompositeTypeId), ct);
         var unverified = new HashSet<Guid>();
-        foreach (var set in bindings.Select(binding => documents[binding.OwnerId]).Distinct())
+        foreach (var set in documents.Select(row => row.ScopeId).Distinct())
             foreach (var link in links)
                 if (await scopes.VisibleAsync(MaterialScope.Of(link), new(CatalogScope.Set, set)))
                     unverified.Add(link.Id);
