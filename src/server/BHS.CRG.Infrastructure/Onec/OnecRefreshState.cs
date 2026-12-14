@@ -6,6 +6,7 @@ namespace BHS.CRG.Infrastructure.Onec;
 
 public static class OnecRefreshState
 {
+    public const string AccessRevoked = "access-revoked";
     internal static readonly TimeSpan QueueLifetime = TimeSpan.FromMinutes(15);
     internal const string StaleSettings = "settings-changed";
     internal const string Interrupted = "interrupted";

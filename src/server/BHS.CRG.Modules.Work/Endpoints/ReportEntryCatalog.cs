@@ -75,7 +75,7 @@ internal static class ReportEntryCatalog
     private static async Task<IResult> WorkTypesAsync(IModuleWorkTypes types, string? q, ReportLine[] lines, CancellationToken ct)
     {
         var found = await types.SearchAsync(q, Limit + 1, ct);
-        var ids = lines.Select(l => l.WorkTypeId).Distinct().ToArray();
+        var ids = lines.Select(l => l.WorkTypeId!.Value).Distinct().ToArray();
         var selected = ids.Length == 0 ? [] : await types.GetAsync(ids, ct) ?? [];
         return Choice(found?.Items.Select(t => t with { Variants = t.Variants.Where(v => !v.Archived).ToArray() }), selected,
             found is null ? IModuleWorkTypes.NotSetUp : null);
@@ -84,7 +84,7 @@ internal static class ReportEntryCatalog
     private static async Task<IResult> UnitsAsync(IModuleUnits units, string? q, ReportLine[] lines, CancellationToken ct)
     {
         var found = await units.SearchAsync(q, Limit + 1, ct);
-        var ids = lines.Select(l => l.UnitId).Distinct().ToArray();
+        var ids = lines.Select(l => l.UnitId!.Value).Distinct().ToArray();
         var selected = ids.Length == 0 ? [] : await units.GetAsync(ids, ct) ?? [];
         return Choice(found?.Items, selected, found is null ? IModuleUnits.NotSetUp : null);
     }

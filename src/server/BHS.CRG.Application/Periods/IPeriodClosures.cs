@@ -20,6 +20,8 @@ public interface IPeriodClosures
 
     Task<(Guid Id, DateTimeOffset At)?> ClosingAsync(Guid constructionId, DateOnly date, CancellationToken ct = default);
 
+    Task<(Guid Id, DateTimeOffset At)?> CompanyClosingAsync(DateOnly date, CancellationToken ct = default);
+
     /// <summary>
     /// Стройки, которые можно закрыть, — все существующие. Только идентификаторы: названия открывает
     /// своё право, а границы периода читает любой вошедший.

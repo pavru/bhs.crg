@@ -160,7 +160,7 @@ public sealed class AutoSubmitJob(
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var boundaries = await periods.UnderWriteLockAsync(ct);
             if (await reads.ExpiredDraftAsync(reader, id, now, ct) is not { } report) return Outcome.Skipped;
-            if (ReportPeriods.IsClosed(boundaries, report.ConstructionId, report.Date)) return Outcome.Skipped;
+            if (ReportPeriods.IsClosed(boundaries, report)) return Outcome.Skipped;
             var found = await required.OfAsync(report, ct);
             await submission.ApplyAsync(report, report.WindowEndsAt, ReportSubmitter.Auto, RequiredFields.Json(found),
                 new ReportJournalActor(null, SystemAuthor, null), executor, Guid.NewGuid(), deviceTime: null, now, ct);

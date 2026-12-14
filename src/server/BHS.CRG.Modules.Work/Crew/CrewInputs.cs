@@ -14,10 +14,10 @@ internal sealed record CrewSubmittedEmployee(CrewShiftKey Shift, Guid EmployeeId
 public sealed class CrewInputs(WorkDbContext db, ReportReads reads)
 {
     internal Task LockAsync(Report report, CancellationToken ct) =>
-        db.LockCrewShiftAsync(report.ConstructionId, report.Date, report.Shift, ct);
+        db.LockCrewShiftAsync(report.ConstructionId!.Value, report.Date, report.Shift, ct);
 
     internal Task SubmissionChangedAsync(Report report, CancellationToken ct) =>
-        TouchAsync(report, report.Lines.Where(l => l.IsCrew).Select(l => l.WorkTypeId), ct);
+        TouchAsync(report, report.Lines.Where(l => l.IsCrew).Select(l => l.WorkTypeId!.Value), ct);
 
     internal Task LinesChangedAsync(Report report, ReportSnapshot before, CancellationToken ct)
     {

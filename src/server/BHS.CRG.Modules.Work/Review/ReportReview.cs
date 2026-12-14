@@ -120,7 +120,7 @@ public sealed class ReportReview(
         }
 
         // Имя стройки — одно на журнал ядра и уведомление.
-        var site = await activity.SiteNameAsync(report.ConstructionId);
+        var site = await activity.SiteNameAsync(report.ConstructionId!.Value);
         if (accept)
             await activity.RecordAsync(ReportActions.Accepted, report, executor, before: "подан", after: "принят", site);
         else

@@ -83,8 +83,8 @@ internal static class UnlistedBindingLines
                 yield return $"Строка {index + 1}, исходный текст материала {position}: «{text}».";
     }
 
-    internal static ReportLineValues Copy(ReportLine line) => new(line.Id, line.WorkTypeId, line.VariantId, line.Volume,
-        line.UnitId, line.SectionId, line.Location, line.Comment, line.IsCrew, line.Details,
+    internal static ReportLineValues Copy(ReportLine line) => new(line.Id, line.WorkTypeId!.Value, line.VariantId, line.Volume!.Value,
+        line.UnitId!.Value, line.SectionId, line.Location, line.Comment, line.IsCrew, line.Details,
         [.. line.Materials.OrderBy(m => m.Position).Select(m => new ReportMaterialValues(m.NomenclatureId, m.Note))],
         [.. line.Participants.Select(p => p.EmployeeId)], CrewRole: line.CrewRole);
 }

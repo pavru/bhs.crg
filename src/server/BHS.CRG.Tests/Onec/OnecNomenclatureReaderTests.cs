@@ -19,19 +19,20 @@ public sealed partial class OnecNomenclatureReaderTests
     private static readonly Guid SourceId = Guid.Parse("989a2563-ec8b-4976-aaf1-e56f1ce655e7");
 
     [Fact]
-    public async Task Reads_both_trees_until_empty_page_and_resolves_shared_unit_once()
+    public async Task Reads_both_trees_and_full_classifier_until_empty_page()
     {
         using var remote = new OnecStub();
-        var rows = await new OnecNomenclatureReader(remote).ReadAsync(Connection(), default);
+        var rows = await ReadNomenclatureAsync(remote);
 
-        Assert.Collection(remote.Requests,
+        Assert.Collection(remote.Requests.Where(r => r.Path == "$metadata" || r.Query["$top"] == "50"),
             request => Assert.Equal("$metadata", request.Path),
+            request => AssertPage(request, Units, 0),
+            request => AssertPage(request, Units, 1),
             request => AssertPage(request, Nomenclature, 0),
             request => AssertPage(request, Nomenclature, 2),
             request => AssertPage(request, Nomenclature, 3),
             request => AssertPage(request, Categories, 0),
-            request => AssertPage(request, Categories, 2),
-            request => Assert.Equal($"{Units}(guid'{UnitKey}')", request.Path));
+            request => AssertPage(request, Categories, 2));
 
         var positions = rows.Where(row => row.Kind == OnecEntityKind.Nomenclature).ToArray();
         Assert.Equal(3, positions.Length);
@@ -55,10 +56,10 @@ public sealed partial class OnecNomenclatureReaderTests
     {
         using var remote = new OnecStub(request =>
             request.Path == Nomenclature ? Json(Fixture("empty-filter.json")) :
-            request.Path == Categories ? Json(Empty) : null);
+            request.Path is Categories or Units ? Json(Empty) : null);
 
-        Assert.Empty(await new OnecNomenclatureReader(remote).ReadAsync(Connection(), default));
-        Assert.Equal(3, remote.Requests.Count);
+        Assert.Empty(await ReadNomenclatureAsync(remote));
+        Assert.Equal(8, remote.Requests.Count);
     }
 
     [Theory]
@@ -78,11 +79,11 @@ public sealed partial class OnecNomenclatureReaderTests
             : null);
 
         var error = await Assert.ThrowsAsync<OnecODataException>(() =>
-            new OnecNomenclatureReader(remote).ReadAsync(Connection(), default));
+            ReadNomenclatureAsync(remote));
 
         Assert.Equal("incompatible-metadata", error.Code);
         Assert.DoesNotContain("example.invalid", error.Message);
-        Assert.Single(remote.Requests);
+        Assert.DoesNotContain(remote.Requests, request => request.Path == Nomenclature);
     }
 
     [Theory]
@@ -118,12 +119,12 @@ public sealed partial class OnecNomenclatureReaderTests
         var index = field == "Parent_Key" && value.EndsWith("0002", StringComparison.Ordinal) ? 0 : 1;
         var page = JsonNode.Parse(Fixture("nomenclature-page-1.json"))!;
         page["value"]![index]![field] = value;
-        using var remote = new OnecStub(request => request.Path == Nomenclature && request.Skip == "0"
+        using var remote = new OnecStub(request => request.Path == Nomenclature && request.Skip == "0" && request.Query["$top"] == "50"
             ? Json(page.ToJsonString())
             : null);
 
         var error = await Assert.ThrowsAsync<OnecODataException>(() =>
-            new OnecNomenclatureReader(remote).ReadAsync(Connection(), default));
+            ReadNomenclatureAsync(remote));
 
         Assert.Equal(failure, error.Code);
     }
@@ -135,12 +136,12 @@ public sealed partial class OnecNomenclatureReaderTests
         var rows = page["value"]!;
         rows[0]!["Parent_Key"] = "10000000-0000-4000-8000-000000000002";
         rows[1]!["IsFolder"] = true;
-        using var remote = new OnecStub(request => request.Path == Nomenclature && request.Skip == "0"
+        using var remote = new OnecStub(request => request.Path == Nomenclature && request.Skip == "0" && request.Query["$top"] == "50"
             ? Json(page.ToJsonString())
             : null);
 
         var error = await Assert.ThrowsAsync<OnecODataException>(() =>
-            new OnecNomenclatureReader(remote).ReadAsync(Connection(), default));
+            ReadNomenclatureAsync(remote));
 
         Assert.Equal("invalid-source-tree", error.Code);
     }
@@ -154,11 +155,11 @@ public sealed partial class OnecNomenclatureReaderTests
         folder["ЕдиницаИзмерения_Key"] = null;
         folder["КатегорияНоменклатуры_Key"] = null;
         folder["Артикул"] = null;
-        using var remote = new OnecStub(request => request.Path == Nomenclature && request.Skip == "0"
+        using var remote = new OnecStub(request => request.Path == Nomenclature && request.Skip == "0" && request.Query["$top"] == "50"
             ? Json(page.ToJsonString())
             : null);
 
-        var rows = await new OnecNomenclatureReader(remote).ReadAsync(Connection(), default);
+        var rows = await ReadNomenclatureAsync(remote);
 
         var first = rows[0];
         Assert.Null(first.ParentKey);
@@ -170,11 +171,10 @@ public sealed partial class OnecNomenclatureReaderTests
     [Fact]
     public async Task Rejects_missing_referenced_unit()
     {
-        using var remote = new OnecStub(request => request.Path.StartsWith(Units, StringComparison.Ordinal)
-            ? new HttpResponseMessage(HttpStatusCode.NotFound) : null);
+        using var remote = new OnecStub(request => request.Path == Units ? Json(Empty) : null);
 
         var error = await Assert.ThrowsAsync<OnecODataException>(() =>
-            new OnecNomenclatureReader(remote).ReadAsync(Connection(), default));
+            ReadNomenclatureAsync(remote));
 
         Assert.Equal("unresolved-unit", error.Code);
     }
@@ -186,10 +186,10 @@ public sealed partial class OnecNomenclatureReaderTests
             ? Json("""{"value":[],"odata.nextLink":"https://other.invalid/private"}""") : null);
 
         var error = await Assert.ThrowsAsync<OnecODataException>(() =>
-            new OnecNomenclatureReader(remote).ReadAsync(Connection(), default));
+            ReadNomenclatureAsync(remote));
 
         Assert.Equal("invalid-selection", error.Code);
-        Assert.Equal(2, remote.Requests.Count);
+        Assert.Contains(remote.Requests, request => request.Path == Nomenclature);
     }
 
     [Theory]
@@ -250,10 +250,18 @@ public sealed partial class OnecNomenclatureReaderTests
             : null);
 
         var error = await Assert.ThrowsAsync<OnecODataException>(() =>
-            new OnecNomenclatureReader(remote).ReadAsync(Connection(), default));
+            ReadNomenclatureAsync(remote));
 
         Assert.Equal("source-response-limit", error.Code);
-        Assert.Equal(2, remote.Requests.Count);
+        Assert.Contains(remote.Requests, request => request.Path == Nomenclature);
+    }
+
+    private static async Task<IReadOnlyList<OnecNomenclatureRow>> ReadNomenclatureAsync(OnecStub remote)
+    {
+        var results = await new OnecNomenclatureReader(remote).ReadSnapshotsAsync(Connection(), OnecSnapshotScope.Stock, default);
+        var result = Assert.Single(results);
+        if (result.Error is { } error) throw new OnecODataException(error);
+        return result.Rows;
     }
 
     private static void AssertPage(OnecRequest request, string set, int offset)
@@ -318,6 +326,8 @@ public sealed partial class OnecNomenclatureReaderTests
             if (response is not null)
                 return response;
 
+            if (request.Query.GetValueOrDefault("$top") == "1") return Json(Empty);
+
             return (request.Path, request.Skip) switch
             {
                 ("$metadata", _) => Xml(Fixture("metadata.xml")),
@@ -326,7 +336,8 @@ public sealed partial class OnecNomenclatureReaderTests
                 (Nomenclature, "3") => Json(Fixture("nomenclature-page-3.json")),
                 (Categories, "0") => Json(Fixture("categories.json")),
                 (Categories, "2") => Json(Empty),
-                var (unit, _) when unit == $"{Units}(guid'{UnitKey}')" => Json(Fixture("unit-by-key.json")),
+                (Units, "0") => Json("{\"value\":[" + Fixture("unit-by-key.json") + "]}"),
+                (Units, "1") => Json(Empty),
                 _ => throw new InvalidOperationException("Неожиданный синтетический запрос.")
             };
         }

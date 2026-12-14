@@ -94,7 +94,7 @@ class EntryActivity : ComponentActivity() {
                     val notifications = FieldNotifications(applicationContext)
                     notifications.cancelOtherScopes(current?.compatibilityIdentity())
                     current?.let { notifications.cancelInstalledUpdate(it.compatibilityIdentity(), installedFieldVersion()) }
-                    model.applyBinding(ready)
+                    model.openBinding(ready)
                 }
                 val splitReports = LocalConfiguration.current.usesSplitFieldReports()
                 val navigationBusy = model.notificationNavigationBusy(splitReports)

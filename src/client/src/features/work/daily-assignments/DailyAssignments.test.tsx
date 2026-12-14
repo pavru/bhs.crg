@@ -42,6 +42,7 @@ function mount(page: 'office' | 'own', path = '/',
 
 function setupOffice(read: (date?: string) => DailyAssignment = () => site) {
   vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path === '/account/access') return { data: { permissions: ['work.assignment.edit'], modules: [] } };
     if (path.endsWith('/catalog/work-types')) return { data: { items: [{ id: 'type', name: 'Монтаж лотка', unitName: 'м' }] } };
     if (path.endsWith('/sites/a')) return { data: read(config?.params?.date) };
     return { data: { items: [{ id: 'a', name: 'Маяк', today: '2026-12-07' }] } };
@@ -493,9 +494,22 @@ it.each([false, true])('после отмены удерживает откры�
   expect(screen.queryByRole('textbox', { name: 'Факт, м' })).toBeNull();
 });
 
-it('отличает отсутствие связи с сотрудником от пустого списка заданий', async () => {
-  vi.mocked(apiClient.get).mockResolvedValue({ data: { reason: 'not-linked', items: [] } });
+it('уточняет, что у монтажника нет заданий только по стройкам', async () => {
+  vi.mocked(apiClient.get).mockImplementation(async path => path === '/work/nonproject/assignments/mine'
+    ? { data: { date: site.date, items: [{ id: 'outside', name: 'Инвентаризация' }] } }
+    : { data: { items: [] } });
   mount('own');
-  expect(await screen.findByText(/Учётная запись не связана с сотрудником/)).toBeTruthy();
-  expect(screen.queryByText('На эту дату заданий нет')).toBeNull();
+  expect(await screen.findByText('Инвентаризация')).toBeTruthy();
+  expect(await screen.findByText('На эту дату нет заданий по стройкам')).toBeTruthy();
+});
+
+it.each([
+  ['not-linked', /Учётная запись не связана с сотрудником/],
+  ['directory-missing', /Справочник сотрудников не заведён/],
+] as const)('не запрашивает личные данные до проверки связи и при отказе %s', async (reason, message) => {
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { reason, items: [] } });
+  mount('own');
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('На эту дату нет заданий по стройкам')).toBeNull();
+  expect(vi.mocked(apiClient.get).mock.calls.map(([url]) => url)).toEqual(['/work/daily-assignments/mine']);
 });

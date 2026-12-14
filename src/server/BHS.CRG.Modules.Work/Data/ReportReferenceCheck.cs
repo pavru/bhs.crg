@@ -68,14 +68,14 @@ public sealed class ReportReferenceCheck(IModuleReferenceTargets targets)
             line.Materials.OrderBy(m => m.Position).Select(m => m.NomenclatureId), line.Participants.Select(p => p.EmployeeId));
 
     private static IEnumerable<ReportReference> Line(
-        Guid lineId, int position, Guid workTypeId, Guid? variantId, Guid unitId, Guid? sectionId,
+        Guid lineId, int position, Guid? workTypeId, Guid? variantId, Guid? unitId, Guid? sectionId,
         IEnumerable<Guid> materials, IEnumerable<Guid> participants)
     {
         var at = $"строка {lineId}";
         var shown = $"строка {position + 1}";
-        yield return new(at, "вид работы", ReferenceTarget.Record, workTypeId, shown);
+        if (workTypeId is { } type) yield return new(at, "вид работы", ReferenceTarget.Record, type, shown);
         if (variantId is { } variant) yield return new(at, "вариант", ReferenceTarget.Record, variant, shown);
-        yield return new(at, "единица", ReferenceTarget.Record, unitId, shown);
+        if (unitId is { } unit) yield return new(at, "единица", ReferenceTarget.Record, unit, shown);
         if (sectionId is { } section) yield return new(at, "раздел", ReferenceTarget.Section, section, shown);
         // Материал и участник сравниваются по строке, а не по порядку: перестановка материалов — не новая ссылка.
         foreach (var material in materials) yield return new(at, "материал", ReferenceTarget.Record, material, shown);

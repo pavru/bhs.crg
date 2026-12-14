@@ -15,12 +15,24 @@ internal static class DailyAssignmentModel
         source.Property<uint>(WorkDbContext.RowVersion).IsRowVersion();
 
         var decision = builder.Entity<DailyAssignmentDecision>();
-        decision.ToTable("daily_assignment_decisions", table => table.HasCheckConstraint(
-            "ck_daily_assignment_planned_volume", "planned_volume IS NULL OR planned_volume > 0"));
+        decision.ToTable("daily_assignment_decisions", table =>
+        {
+            table.HasCheckConstraint("ck_daily_assignment_planned_volume", "planned_volume IS NULL OR planned_volume > 0");
+            table.HasCheckConstraint("ck_daily_assignment_scope",
+                "(NOT is_non_project AND construction_id IS NOT NULL AND issued_by_user_id IS NULL"
+                + " AND work_type_id IS NOT NULL AND unit_id IS NOT NULL)"
+                + " OR (is_non_project AND construction_id IS NULL AND issued_by_user_id IS NOT NULL"
+                + " AND schedule_work_id IS NULL AND section_id IS NULL AND NOT is_extra AND planned_volume IS NULL"
+                + " AND ((work_type_id IS NOT NULL AND unit_id IS NOT NULL)"
+                + " OR (work_type_id IS NULL AND unit_id IS NULL AND btrim(name) <> '')))");
+        });
         decision.HasKey(d => d.Id);
         decision.Property(d => d.Id).HasColumnName("id").ValueGeneratedNever();
         decision.Property(d => d.EmployeeId).HasColumnName("employee_id");
         decision.Property(d => d.ConstructionId).HasColumnName("construction_id");
+        decision.Property(d => d.IsNonProject).HasColumnName("is_non_project").HasDefaultValue(false);
+        decision.Property(d => d.IssuedByUserId).HasColumnName("issued_by_user_id");
+        decision.Property(d => d.ReplacedById).HasColumnName("replaced_by_id");
         decision.Property(d => d.Date).HasColumnName("date");
         decision.Property(d => d.ScheduleWorkId).HasColumnName("schedule_work_id");
         decision.Property(d => d.WorkTypeId).HasColumnName("work_type_id");

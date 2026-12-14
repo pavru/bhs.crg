@@ -43,6 +43,7 @@ internal sealed partial class WorkIsolationScenario
         var span = $"from={Day}&to={Day}";
         Probe[] probes =
         [
+            .. NonProjectProbes(date),
             new(own, Ok, Closed, Closed, Signal: "items[].id, note", Control: ControlReader.Owner, Expanded: ExpandedReader.Installer),
             new(own + "/{id:guid}", Missing, Closed, Closed, Signal: "id, note", Control: ControlReader.Owner, Expanded: ExpandedReader.Installer),
             new(own + "/{id:guid}/journal", Missing, Missing, Ok, Signal: "items[].changes[note].after", Expanded: ExpandedReader.Installer),
@@ -208,6 +209,9 @@ internal sealed partial class WorkIsolationScenario
     {
         switch (template)
         {
+            case var outside when outside.StartsWith(OutsideRoot + "/", StringComparison.Ordinal):
+                CheckOutsidePayload(body, template, positive);
+                break;
             case "/api/work/reports":
                 CheckOwnFeed(body, includesA, includesB: positive);
                 break;
@@ -414,6 +418,9 @@ internal sealed partial class WorkIsolationScenario
                 "id" when template.StartsWith(UnlistedPath + "/", StringComparison.Ordinal) => unlistedReport.ToString(),
                 "id" when template.StartsWith("/api/work/constructions/", StringComparison.Ordinal)
                       || template.StartsWith("/api/work/entry/sites/", StringComparison.Ordinal) => world.SiteB.ToString(),
+                "id" when template.StartsWith(OutsideReport + "/versions", StringComparison.Ordinal) => archivedOutside.ToString(),
+                "id" when template.StartsWith(OutsideReport, StringComparison.Ordinal) => pendingOutside.ToString(),
+                "number" when template == OutsideReport + "/versions/{number:int}" => "1",
                 "id" => reportB.ToString(),
                 "employeeId" => employeeB.ToString(),
                 "assignment" => assignmentB.ToString(),
@@ -460,6 +467,8 @@ internal sealed partial class WorkIsolationScenario
     private void AssertReportNotDisclosed(string content, string path)
     {
         Assert.False(content.Contains(marker, StringComparison.Ordinal), $"{path}: в ответе есть метка отчёта Б.");
+        Assert.False(content.Contains(pendingOutside.ToString(), StringComparison.OrdinalIgnoreCase)
+            || content.Contains(archivedOutside.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: выдан внепроектный отчёт Б.");
         Assert.False(content.Contains(reportB.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть отчёт Б.");
         Assert.False(content.Contains(unlistedReport.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть отчёт без стройки.");
         Assert.False(content.Contains(lineB.ToString(), StringComparison.OrdinalIgnoreCase), $"{path}: в ответе есть строка отчёта Б.");

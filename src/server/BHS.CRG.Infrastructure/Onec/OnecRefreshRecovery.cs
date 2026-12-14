@@ -82,7 +82,9 @@ public sealed class OnecRefreshRecovery(AppDbContext db, JobQueue queue, TimePro
 
     private IQueryable<OnecGeneration> ObsoleteGenerations() =>
         db.OnecGenerations.Where(g =>
-            !db.OnecSources.Any(source => source.Id == g.SourceId && source.CurrentGenerationId == g.Id));
+            !db.OnecSources.Any(source => source.Id == g.SourceId &&
+                (source.CurrentGenerationId == g.Id || source.WorkTypesGenerationId == g.Id ||
+                 source.ProjectsGenerationId == g.Id || source.UnitsGenerationId == g.Id)));
 }
 
 public sealed class OnecRefreshRecoveryLoop(IServiceScopeFactory scopeFactory, ILogger<OnecRefreshRecoveryLoop> logger)

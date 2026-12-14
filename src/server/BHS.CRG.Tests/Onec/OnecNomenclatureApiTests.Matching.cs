@@ -371,10 +371,18 @@ public sealed partial class OnecNomenclatureApiTests
             db.OnecSources.Add(source);
         }
         source.CurrentGenerationId = id;
-        db.OnecGenerations.Add(new OnecGeneration { Id = id, SourceId = sourceId, PublishedAt = DateTimeOffset.UtcNow });
+        db.OnecGenerations.Add(new OnecGeneration
+            { Id = id, SourceId = sourceId, PublishedAt = DateTimeOffset.UtcNow, Kind = OnecSnapshotKind.Nomenclature });
         foreach (var node in nodes)
         {
             node.GenerationId = id;
+            if (node.Kind == OnecEntityKind.Nomenclature)
+            {
+                node.ItemType = node.IsFolder ? null : "Запас";
+                node.VisibleIn = OnecSnapshotScope.Stock;
+            }
+            if (node.Kind == OnecEntityKind.Unit && nodes.Any(position => position.UnitKey == node.RefKey))
+                node.VisibleIn = OnecSnapshotScope.Stock;
             db.OnecNodes.Add(node);
         }
         await db.SaveChangesAsync();

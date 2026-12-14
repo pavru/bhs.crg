@@ -25,6 +25,9 @@ public interface IModulePeriods
 
     /// <summary>Запись, с которой день стройки остаётся закрытым. После открытия и нового закрытия — новая запись.</summary>
     Task<(Guid Id, DateTimeOffset At)?> ClosingAsync(Guid constructionId, DateOnly date, CancellationToken ct = default);
+
+    /// <summary>Запись, с которой день закрыт по компании.</summary>
+    Task<(Guid Id, DateTimeOffset At)?> CompanyClosingAsync(DateOnly date, CancellationToken ct = default);
 }
 
 /// <summary>

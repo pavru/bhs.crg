@@ -50,7 +50,7 @@ public sealed class ReportJournal(WorkDbContext db)
     {
         var values = new Dictionary<(Guid? Line, string Field), JsonNode?>
         {
-            [(null, "constructionId")] = report.ConstructionId.ToString(),
+            [(null, "constructionId")] = report.ConstructionId?.ToString(),
             [(null, "date")] = report.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             [(null, "shift")] = Report.ShiftCode(report.Shift),
             [(null, "hours")] = Number(report.Hours),
@@ -61,15 +61,17 @@ public sealed class ReportJournal(WorkDbContext db)
             [(null, "submittedAt")] = report.SubmittedAt?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
             [(null, "requiredMissing")] = report.RequiredMissing is { } missing ? JsonNode.Parse(missing) : null,
         };
+        if (report.IsNonProject) values[(null, "isNonProject")] = true;
         var lines = report.Lines.OrderBy(l => l.Position).ToList();
         foreach (var line in lines)
         {
             Guid? id = line.Id;
             values[(id, "position")] = line.Position;
-            values[(id, "workTypeId")] = line.WorkTypeId.ToString();
+            values[(id, "workTypeId")] = line.WorkTypeId?.ToString();
+            if (line.IsNonProject) values[(id, "workDescription")] = line.WorkDescription;
             values[(id, "variantId")] = line.VariantId?.ToString();
             values[(id, "volume")] = Number(line.Volume);
-            values[(id, "unitId")] = line.UnitId.ToString();
+            values[(id, "unitId")] = line.UnitId?.ToString();
             values[(id, "sectionId")] = line.SectionId?.ToString();
             values[(id, "location")] = line.Location;
             values[(id, "comment")] = line.Comment;
@@ -106,11 +108,13 @@ public sealed class ReportJournal(WorkDbContext db)
     {
         var after = kind == ReportJournalKinds.Deleted ? null : Capture(report);
         var actedAt = deviceTime ?? serverTime;
+        var changes = Diff(before, after);
         var entry = ReportJournalEntry.Of(report.Id, report.EmployeeId, kind, changeId, seq, author, executorName, deviceTime, serverTime,
             // Правкой после подачи бывает только правка содержимого: подача, приёмка и возврат — переходы статуса. У
             // возвращённого — нет (work-16): его исправляют по просьбе менеджера, а момент подачи у него прежний.
-            afterSubmission: ReportJournalKinds.IsEdit(kind) && before?.SubmittedAtForEdit is { } submitted && actedAt > submitted,
-            changes: Diff(before, after).ToJsonString(), comment: comment);
+            afterSubmission: changes.Count != 0 && ReportJournalKinds.IsEdit(kind)
+                && before?.SubmittedAtForEdit is { } submitted && actedAt > submitted,
+            changes: changes.ToJsonString(), comment: comment);
         db.Add(entry);
         return entry;
     }
@@ -186,13 +190,15 @@ public static class ReportJournalView
     public static object Of(ReportJournalEntry e)
     {
         using var changes = JsonDocument.Parse(e.Changes);
-        return new
-        {
-            seq = e.Seq, kind = e.Kind, changeId = e.ChangeId,
-            author = new { id = e.AuthorId, name = e.AuthorName },
-            executor = new { employeeId = e.ExecutorEmployeeId, name = e.ExecutorName },
-            enteredFor = e.EnteredFor, deviceTime = e.DeviceTime, serverTime = e.ServerTime,
-            afterSubmission = e.AfterSubmission, changes = changes.RootElement.Clone(), comment = e.Comment,
-        };
+        return Of(e, changes.RootElement.Clone(), changes.RootElement.GetArrayLength() != 0);
     }
+
+    internal static object Of(ReportJournalEntry e, object changes, bool hasChanges) => new
+    {
+        seq = e.Seq, kind = e.Kind, changeId = e.ChangeId,
+        author = new { id = e.AuthorId, name = e.AuthorName },
+        executor = new { employeeId = e.ExecutorEmployeeId, name = e.ExecutorName },
+        enteredFor = e.EnteredFor, deviceTime = e.DeviceTime, serverTime = e.ServerTime,
+        afterSubmission = e.AfterSubmission && hasChanges, changes, comment = e.Comment,
+    };
 }

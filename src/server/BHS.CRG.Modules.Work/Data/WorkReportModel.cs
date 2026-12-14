@@ -26,6 +26,7 @@ internal static class WorkReportModel
         report.Property(r => r.Id).HasColumnName("id").ValueGeneratedNever();
         report.Property(r => r.EmployeeId).HasColumnName("employee_id");
         report.Property(r => r.ConstructionId).HasColumnName("construction_id");
+        report.Property(r => r.IsNonProject).HasColumnName("is_non_project").HasDefaultValue(false);
         report.Property(r => r.HasExtraAssignmentScope).HasColumnName("has_extra_assignment_scope");
         report.Property(r => r.Date).HasColumnName("date");
         report.Property(r => r.Shift).HasColumnName("shift").HasMaxLength(8)
@@ -51,12 +52,19 @@ internal static class WorkReportModel
         {
             t.HasCheckConstraint("ck_reports_hours", $"hours IS NULL OR (hours >= 0 AND hours <= {Report.MaxHours:0})");
             t.HasCheckConstraint("ck_reports_shift", "shift IN ('day', 'night')");
+            t.HasCheckConstraint("ck_reports_scope",
+                "(is_non_project AND construction_id IS NULL AND NOT has_extra_assignment_scope)"
+                + " OR (NOT is_non_project AND construction_id IS NOT NULL)");
         });
-        report.HasMany(r => r.Lines).WithOne().HasForeignKey(l => l.ReportId).OnDelete(DeleteBehavior.Cascade);
+        report.HasMany(r => r.Lines).WithOne().HasForeignKey(l => new { l.ReportId, l.IsNonProject })
+            .HasPrincipalKey(r => new { r.Id, r.IsNonProject }).OnDelete(DeleteBehavior.Cascade);
 
         // Ключ отчёта (ТЗ WORK-4, MOB-35): без смены ночная работа затирала бы дневную. Сотрудник первым — он же
         // держащая колонка, и «кто держит сотрудника» идёт по этому индексу.
-        report.HasIndex(r => new { r.EmployeeId, r.ConstructionId, r.Date, r.Shift }).IsUnique().HasDatabaseName("ux_reports_key");
+        report.HasIndex(r => new { r.EmployeeId, r.ConstructionId, r.Date, r.Shift }).IsUnique()
+            .HasFilter("NOT is_non_project").HasDatabaseName("ux_reports_key");
+        report.HasIndex(r => new { r.EmployeeId, r.Date, r.Shift }).IsUnique()
+            .HasFilter("is_non_project").HasDatabaseName("ux_reports_non_project_key");
         // Черновики с истёкшим окном — запрос автоподачи (work-15, ТЗ WORK-10).
         report.HasIndex(r => new { r.Status, r.WindowEndsAt }).HasDatabaseName("ix_reports_window");
         // Отчёты стройки по дате — приёмка и «кто держит стройку».
@@ -64,11 +72,24 @@ internal static class WorkReportModel
         report.HasIndex(r => new { r.EmployeeId, r.Date }).HasDatabaseName("ix_reports_employee_date");
 
         var line = builder.Entity<ReportLine>();
-        line.ToTable("report_lines", t => t.HasCheckConstraint("ck_report_lines_crew_role",
-            "(is_crew AND crew_role IS NOT NULL AND crew_role IN ('lead', 'member')) OR (NOT is_crew AND crew_role IS NULL)"));
+        line.ToTable("report_lines", t =>
+        {
+            t.HasCheckConstraint("ck_report_lines_crew_role",
+                "(is_crew AND crew_role IS NOT NULL AND crew_role IN ('lead', 'member')) OR (NOT is_crew AND crew_role IS NULL)");
+            t.HasCheckConstraint("ck_report_lines_scope",
+                "(NOT is_non_project AND work_type_id IS NOT NULL AND unit_id IS NOT NULL AND volume IS NOT NULL"
+                + " AND work_plan_item_id IS NOT NULL AND work_description IS NULL)"
+                + " OR (is_non_project AND work_plan_item_id IS NULL AND section_id IS NULL AND variant_id IS NULL"
+                + " AND NOT is_crew AND ((work_type_id IS NOT NULL AND unit_id IS NOT NULL"
+                + " AND work_description IS NULL AND (volume IS NULL OR volume > 0))"
+                + " OR (work_type_id IS NULL AND unit_id IS NULL AND volume IS NULL"
+                + " AND work_description IS NOT NULL AND btrim(work_description) <> '')))");
+        });
         line.HasKey(l => l.Id);
         line.Property(l => l.Id).HasColumnName("id").ValueGeneratedNever();
         line.Property(l => l.ReportId).HasColumnName("report_id");
+        line.Property(l => l.IsNonProject).HasColumnName("is_non_project").HasDefaultValue(false);
+        line.Property(l => l.WorkDescription).HasColumnName("work_description");
         line.Property(l => l.Position).HasColumnName("position");
         line.Property(l => l.WorkTypeId).HasColumnName("work_type_id");
         line.Property(l => l.VariantId).HasColumnName("variant_id");

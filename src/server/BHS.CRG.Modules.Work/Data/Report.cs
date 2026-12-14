@@ -60,8 +60,10 @@ public sealed class Report : IIsolatedRecord
     /// <summary>Сотрудник — запись справочника ядра «Сотрудник» (держащая ссылка, CORE-34.1).</summary>
     public Guid EmployeeId { get; private set; }
 
-    /// <summary>Стройка ядра (держащая ссылка, CORE-34.1). Обязательна (ТЗ WORK-58).</summary>
-    public Guid ConstructionId { get; private set; }
+    /// <summary>Стройка ядра (CORE-34.1), обязательная для отчёта по стройке.</summary>
+    public Guid? ConstructionId { get; private set; }
+
+    public bool IsNonProject { get; private set; }
 
     internal bool HasExtraAssignmentScope { get; private set; }
     internal void MarkExtraAssignmentScope() => HasExtraAssignmentScope = true;
@@ -132,12 +134,25 @@ public sealed class Report : IIsolatedRecord
         Guid id, Guid employeeId, Guid constructionId, DateOnly date, ReportShift shift, decimal? hours,
         string? note, long seq, DateTimeOffset now, DateTimeOffset windowEndsAt)
     {
-        if (id == Guid.Empty) throw new InvalidRequestException("Не назван идентификатор отчёта (id): его создаёт клиент.");
         if (constructionId == Guid.Empty) throw new InvalidRequestException(ReportRules.NoSite);
+        return CreateInScope(id, employeeId, constructionId, date, shift, hours, note, seq, now, windowEndsAt);
+    }
+
+    internal static Report CreateNonProject(
+        Guid id, Guid employeeId, DateOnly date, ReportShift shift, decimal? hours,
+        string? note, long seq, DateTimeOffset now, DateTimeOffset windowEndsAt) =>
+        CreateInScope(id, employeeId, null, date, shift, hours, note, seq, now, windowEndsAt);
+
+    private static Report CreateInScope(
+        Guid id, Guid employeeId, Guid? constructionId, DateOnly date, ReportShift shift, decimal? hours,
+        string? note, long seq, DateTimeOffset now, DateTimeOffset windowEndsAt)
+    {
+        if (id == Guid.Empty) throw new InvalidRequestException("Не назван идентификатор отчёта (id): его создаёт клиент.");
         ReportRules.EnsureHours(hours);
         return new Report
         {
-            Id = id, EmployeeId = employeeId, ConstructionId = constructionId, Date = date, Shift = shift,
+            Id = id, EmployeeId = employeeId, ConstructionId = constructionId, IsNonProject = constructionId is null,
+            Date = date, Shift = shift,
             Hours = hours, Status = ReportStatus.Draft, Note = ReportRules.Text(note), Seq = seq, CreatedAt = now, UpdatedAt = now,
             WindowEndsAt = windowEndsAt.ToUniversalTime(),
         };
@@ -155,7 +170,7 @@ public sealed class Report : IIsolatedRecord
         "Дату, смену и стройку поданного отчёта меняет только возврат на правку: после подачи ключ отчёта не меняется.";
 
     /// <summary>Сменятся ли этой правкой дата, смена или стройка — ключ отчёта и основа окна подачи.</summary>
-    public bool KeyChanges(Guid constructionId, DateOnly date, ReportShift shift) =>
+    public bool KeyChanges(Guid? constructionId, DateOnly date, ReportShift shift) =>
         constructionId != ConstructionId || date != Date || shift != Shift;
 
     /// <summary>Ключ отчёта меняется только у черновика и возвращённого (ТЗ MOB-35, WORK-9).</summary>
@@ -167,10 +182,13 @@ public sealed class Report : IIsolatedRecord
     /// часов окна не трогает, и пояс, исправленный задним числом, тоже (ТЗ WORK-52).
     /// </summary>
     public void ChangeHeader(
-        Guid constructionId, DateOnly date, ReportShift shift, decimal? hours, string? note, long seq, DateTimeOffset now,
+        Guid? constructionId, DateOnly date, ReportShift shift, decimal? hours, string? note, long seq, DateTimeOffset now,
         DateTimeOffset windowEndsAt)
     {
-        if (constructionId == Guid.Empty) throw new InvalidRequestException(ReportRules.NoSite);
+        if (constructionId == Guid.Empty || (!IsNonProject && constructionId is null))
+            throw new InvalidRequestException(ReportRules.NoSite);
+        if (IsNonProject && constructionId is not null)
+            throw new InvalidRequestException("У внепроектного отчёта нет стройки.");
         ReportRules.EnsureHours(hours);
         if (KeyChanges(constructionId, date, shift))
         {

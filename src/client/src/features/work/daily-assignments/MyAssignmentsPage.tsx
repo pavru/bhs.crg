@@ -13,6 +13,7 @@ import { PageHeader } from '@/shared/ui/PageHeader';
 import { apiError } from '@/shared/utils/apiError';
 import { AssignmentRows } from './AssignmentRows';
 import { AssignmentFact } from './AssignmentFact';
+import { NonProjectMine } from '../nonproject/NonProjectMine';
 
 const siteKey = (site: DailyAssignment) => `${site.constructionId}/${site.date}`;
 
@@ -49,7 +50,8 @@ export function MyAssignmentsPage() {
         {apiError(query.error, 'Не удалось загрузить задания.')}
       </Banner> : query.isPending ? <p role="status" className="text-body-medium">Загружаем задания…</p>
         : restriction ? <Banner tone="info">{restriction}</Banner>
-          : !visibleSites.length && <EmptyState icon={<Icon icon={Assignment} size={24} />} title="На эту дату заданий нет" />}
+          : !visibleSites.length && <EmptyState icon={<Icon icon={Assignment} size={24} />} title="На эту дату нет заданий по стройкам" />}
+      <NonProjectMine date={date} enabled={query.isSuccess && !restriction} />
       {visibleSites.map(site => {
         const rows = site.employees.flatMap(employee => employee.items);
         const ordinary = rows.filter(row => !row.isExtra);

@@ -204,7 +204,7 @@ public sealed class LinePhotos(
     internal async Task<Guid?> DeliveryClosingAsync(
         PeriodBoundaries boundaries, Report report, LinePhoto? photo, CancellationToken ct)
     {
-        if (!ReportPeriods.IsClosed(boundaries, report.ConstructionId, report.Date)) return null;
+        if (!ReportPeriods.IsClosed(boundaries, report)) return null;
         var closing = photo is null ? null : await periods.ClosingAsync(report, ct);
         if (photo is not null && ReportPeriods.DeliveryAllowed(photo, closed: true, closing)) return closing?.Id;
 

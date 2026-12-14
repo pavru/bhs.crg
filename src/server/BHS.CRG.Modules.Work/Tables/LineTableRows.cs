@@ -63,8 +63,8 @@ internal sealed class LineTableRows(ReportReads reads, WorkTableReaders readers,
             .SelectMany(r => r.Lines, (r, line) => new Cells
             {
                 Id = line.Id, Position = line.Position, ReportId = r.Id, Date = r.Date, Shift = r.Shift,
-                EmployeeId = r.EmployeeId, SiteId = r.ConstructionId, Status = r.Status, SectionId = line.SectionId,
-                WorkTypeId = line.WorkTypeId, VariantId = line.VariantId, Volume = line.Volume, UnitId = line.UnitId,
+                EmployeeId = r.EmployeeId, SiteId = r.ConstructionId!.Value, Status = r.Status, SectionId = line.SectionId,
+                WorkTypeId = line.WorkTypeId!.Value, VariantId = line.VariantId, Volume = line.Volume!.Value, UnitId = line.UnitId!.Value,
                 Location = line.Location, IsCrew = line.IsCrew,
             });
 

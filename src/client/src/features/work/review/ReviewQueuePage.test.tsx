@@ -51,6 +51,8 @@ function queueCalls() {
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
 });
 
 beforeEach(() => {
@@ -87,6 +89,38 @@ describe('очередь приёмки', () => {
     expect(await screen.findByRole('tab', { name: 'Отчёты' })).toBeTruthy();
     expect(screen.queryByRole('tab', { name: 'Без стройки' })).toBeNull();
     expect(vi.mocked(apiClient.get).mock.calls.some(([url]) => url === '/work/review/unlisted')).toBe(false);
+  });
+
+  it.each([false, true])('открывает сохранённую версию с общим правом чтения (период закрыт: %s)', async periodClosed => {
+    permissions = ['work.report.read'];
+    const id = 'd13081c1-8c57-49be-9371-bd1f1558f361';
+    const path = '/work/nonproject/reports/' + id;
+    const current = { ...row, id, lines: [], employeeName: 'Максим Крылов', hours: 3, currentVersion: 3,
+      status: periodClosed ? 'accepted' : 'submitted', periodClosed };
+    vi.mocked(apiClient.get).mockImplementation(async (url, config) => {
+      if (url === '/account/access') return { data: { permissions, modules: [] } };
+      if (url === path && config?.params?.includeVersions) return { data: { report: current, history: {
+        items: [{ number: 2, reason: 'Исправлено время', author: { name: 'Анна' }, at: '2026-12-14T01:00:00Z' }],
+        atClosingVersion: null,
+      } } };
+      if (url === path + '/versions/2') return { data: { ...current, hours: 2, currentVersion: 2 } };
+      if (url === path + '/journal') return { data: { items: [] } };
+      throw new Error('Неожиданный адрес ' + url);
+    });
+    mount('?tab=nonproject&nonProjectReport=' + id + '&version=2');
+    expect(await screen.findByText('Часы за смену · 2')).toBeTruthy();
+    expect(screen.getByText('Причина исправления · Исправлено время')).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Версия отчёта' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Версия 3 · действующая' }));
+    expect(await screen.findByText('Часы за смену · 3')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^(Принять отчёт|Вернуть|Исправить отчёт)$/ })).toBeNull();
+    expect(vi.mocked(apiClient.get).mock.calls.some(([url]) => url.endsWith('/queue'))).toBe(false);
+  });
+
+  it('ссылка не открывает внепроектную карточку принимающему по стройкам без права чтения', async () => {
+    mount('?tab=nonproject&nonProjectReport=d13081c1-8c57-49be-9371-bd1f1558f361&version=2');
+    expect(await screen.findByRole('row', { name: /Максим Крылов/ })).toBeTruthy();
+    expect(vi.mocked(apiClient.get).mock.calls.some(([url]) => url.startsWith('/work/nonproject/'))).toBe(false);
   });
 
   it('при возврате из карточки восстанавливает прокрутку очереди с прежним отбором', async () => {

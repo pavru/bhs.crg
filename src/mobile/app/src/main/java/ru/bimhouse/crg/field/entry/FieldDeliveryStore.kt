@@ -8,6 +8,7 @@ import androidx.room.Upsert
 import androidx.room.withTransaction
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Entity(tableName = "field_delivery")
 internal data class FieldDeliveryState(
@@ -21,6 +22,20 @@ internal data class FieldDeliveryState(
     val confirmedManagerId: String? = null,
 ) {
     fun request(): FieldOutboxRequest? = inFlightJson?.let { fieldSyncJson.decodeFromString(it) }
+
+    val canCorrectRejection: Boolean
+        get() = refusal == "invalid-request" || refusal == "assignment-link-invalid"
+
+    val collisionSourceRead: Boolean
+        get() = refusalDetails()?.fieldText("collisionSourceRead") == "true"
+
+    private fun refusalDetails() = refusalJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
+
+    fun reviewTarget(): String? = when (refusal) {
+        "version-conflict" -> remoteId
+        "report-key-taken" -> refusalDetails()?.fieldText("existingId")
+        else -> null
+    }
 
     fun managerId(): String? = if (refusal == "manager-report-conflict") {
         refusalJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it).fieldText("existingId") } ?: remoteId
@@ -49,6 +64,9 @@ internal interface FieldDeliveryDao {
     @Upsert
     suspend fun save(state: FieldDeliveryState)
 
+    @Query("DELETE FROM field_delivery WHERE reportId = :reportId")
+    suspend fun deleteState(reportId: String)
+
     @Query("SELECT * FROM field_exchange WHERE id = 0")
     suspend fun exchange(): FieldExchangeState?
 
@@ -67,6 +85,15 @@ internal data class FieldOutboxRequest(
     val extraAssignmentWrite: Boolean = false,
 )
 
+internal data class ReportQueueState(
+    val pendingIds: Set<String> = emptySet(),
+    val deliveries: Map<String, FieldDeliveryState> = emptyMap(),
+    val nonProjectBases: Map<String, NonProjectEditBase> = emptyMap(),
+)
+
+internal fun List<LocalReport>.nonProjectIds(): Set<String> =
+    filter { it.report.isNonProject }.mapTo(mutableSetOf()) { it.report.id }
+
 internal class FieldDeliveryStore(private val db: OfflineDatabase) {
     private val dao = db.deliveryDao()
     private val offline = db.dao()
@@ -80,8 +107,27 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
     suspend fun cache(id: String) = FieldSyncStore(db).fieldReport(id)
     suspend fun save(state: FieldDeliveryState) = dao.save(state)
 
-    suspend fun refreshRepairSource(body: JsonObject) = db.withTransaction {
-        ReportFeedCache(db.syncDao()).save(body)
+    suspend fun freezeNonProjectRequest(
+        expected: FieldDeliveryState, actions: List<PendingReportAction>, prepared: FieldDeliveryState,
+    ): Boolean = db.withTransaction {
+        if (state(expected.reportId) != expected || offline.pendingAfter(expected.reportId, 0) != actions) return@withTransaction false
+        save(prepared)
+        true
+    }
+
+    suspend fun correctedQueue(state: FieldDeliveryState): List<PendingReportAction> = db.withTransaction {
+        check(dao.state(state.reportId) == state) { "Состояние доставки изменилось." }
+        offline.moveNonProjectSubmitLast(offline.pendingAfter(state.reportId, 0))
+    }
+
+    suspend fun refreshRepairSource(body: JsonObject, collision: FieldDeliveryState? = null) = db.withTransaction {
+        val cached = ReportFeedCache(db.syncDao()).save(body)
+        if (collision != null && cached != null && dao.state(collision.reportId) == collision &&
+            body.requiredFieldId() == collision.reviewTarget() && body.fieldText("isNonProject") == "true") {
+            val details = fieldSyncJson.decodeFromString<JsonObject>(requireNotNull(collision.refusalJson))
+            dao.save(collision.copy(refusalJson = JsonObject(details + ("collisionSourceRead" to JsonPrimitive(true))).toString()))
+        }
+        cached
     }
     suspend fun removedPhotos(reportId: String): Map<String, List<QueuedPhoto>> = db.photoDao().all()
         .filter { it.reportId == reportId && it.state == "removed" }.groupBy { it.lineId }
@@ -107,7 +153,12 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
             val cached = if (binding == null) ReportFeedCache(db.syncDao()).save(reply) else null
             val pendingAfter = offline.pendingAfter(state.reportId, request.sequence)
             // Следующая локальная правка построена до ответа: более новая лента не подтверждает её запись.
-            val version = requireNotNull(binding?.fieldText("version")
+            val replay = request.path.startsWith("$FIELD_NON_PROJECT_REPORTS/") && reply.fieldText("replayed") == "true"
+            // Повтор может вернуть тело более новой веб-правки. Следующая операция построена на исходном снимке.
+            // Когда старый сервер не сообщает версию квитанции, прежний If-Match приведёт к безопасной сверке.
+            val version = if (replay) {
+                requireNotNull(reply.fieldText("appliedVersion") ?: request.version)
+            } else requireNotNull(binding?.fieldText("version")
                 ?: cached?.fieldText("version").takeIf { pendingAfter.isEmpty() } ?: reply.fieldText("version"))
             if (request.assignmentLineIds.isNotEmpty()) remapAssignmentLines(state.reportId, request)
             val photoMap = binding ?: state.bindingJson?.let { fieldSyncJson.decodeFromString<JsonObject>(it) }
