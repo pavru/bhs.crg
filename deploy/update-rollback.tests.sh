@@ -13,13 +13,37 @@ drop_left_converter() { :; }
 wait_for_version() { [ ! -e wait-fails ]; }
 network_of() { [ -n "$1" ] && echo fixture_network; }
 compose() {
-    local env=.env
+    local env=.env compose_file=docker-compose.yml override=0
     while [[ "$1" == -* ]]; do
-        [ "$1" != --env-file ] || env="$2"
+        case "$1" in
+            --env-file) env="$2" ;;
+            -f)
+                if [ "$2" = docker-compose.override.yml ]; then override=1; else compose_file="$2"; fi ;;
+        esac
         shift 2
     done
+    if [ "$compose_file" = docker-compose.yml ] && [ -f docker-compose.override.yml ]; then override=1; fi
     case "$1 ${2-}" in
         'logs --tail=50') : ;;
+        'config --format')
+            [ ! -e config-fails ] || return 1
+            local version kind endpoint db password extra=''
+            version="$(env_get APP_VERSION "$env")"
+            [ ! -e wrong-images ] || version=9.9.9
+            kind="$(storage_kind_of "$compose_file")"
+            case "$kind" in minio) endpoint=minio:9000 ;; *) endpoint=garage:3900 ;; esac
+            db="$(env_get POSTGRES_DB "$env")"; db="${db:-bhs_crg}"
+            password="$(env_get POSTGRES_PASSWORD "$env")"; password="${password:-correct}"
+            [ "$override" -eq 0 ] || extra="$(cat docker-compose.override.yml)"
+            jq -cn --arg version "$version" --arg endpoint "$endpoint" --arg db "$db" --arg password "$password" --arg extra "$extra" \
+                --arg pg "$(pg_major_of "$compose_file")" --arg actual "${EFFECTIVE_API_DB:-$db}" --arg secret "$(env_get GARAGE_SECRET "$env")" \
+                '{name:"test-deploy",services:{
+                    postgres:{image:("postgres:"+$pg+"-alpine"),environment:{POSTGRES_USER:"postgres", POSTGRES_DB:$db, POSTGRES_PASSWORD:$password}},
+                    api:{image:("ghcr.io/pavru/bhs.crg-api:"+$version),extra:$extra,environment:{
+                        ConnectionStrings__Postgres:("Host=postgres;Port=5432;Database="+$actual+";Username=postgres;Password="+$password),
+                        BlobStorage__Endpoint:$endpoint, BlobStorage__AccessKey:"key",BlobStorage__SecretKey:($secret|if length>0 then . else "secret" end), BlobStorage__Bucket:"test-objects"}},
+                    web:{image:("ghcr.io/pavru/bhs.crg-web:"+$version)}}}'
+            ;;
         'config '*)
             [ ! -e config-fails ] || return 1
             local version
@@ -29,13 +53,14 @@ compose() {
             printf '  web:\n    image: ghcr.io/pavru/bhs.crg-web:%s\n' "$version"
             ;;
         'exec -T')
-            if [[ "$*" != *ON_ERROR_STOP=1* ]]; then
-                [ ! -e unavailable-storage ]; return
-            fi
-            if [[ "$*" == *'SELECT 1'* ]]; then
+            local supplied sql
+            IFS= read -r supplied
+            sql="$(cat)"
+            if [ "$supplied" != correct ]; then return 1; fi
+            if [[ "$sql" == 'SELECT 1;' ]]; then
                 [ ! -e unavailable-db ] && echo 1; return
             fi
-            cat > snapshot.sql
+            printf '%s\n' "$sql" > snapshot.sql
             cat current.history
             [ ! -e psql-fails ] ;;
         'stop -t')
@@ -49,7 +74,7 @@ compose() {
         'ps ') : ;;
         'up -d')
             if [[ "$*" == *'--no-deps minio' ]]; then return 0; fi
-            : > api-started
+            printf '%s\n' "$override" > api-started
             if [ ! -e up-fails ]; then
                 cp .env old-container
                 rm -f target-container
@@ -74,6 +99,9 @@ docker() {
                 target-api) echo "ghcr.io/pavru/bhs.crg-api:$(env_get APP_VERSION target-container)" ;;
                 *) return 1 ;;
             esac ;;
+        image) return 0 ;;
+        run)
+            [ ! -e unavailable-storage ] && [[ "$*" != *S3_SECRET=wrong* ]] ;;
         *) return 99 ;;
     esac
 }
@@ -81,6 +109,15 @@ mirror_blobs() {
     [ -e stopped ] && [ ! -e target-container ] || return 1
     printf '%s\n' "${9}" >> copies
     if [ -f garage-objects ]; then cp garage-objects minio-objects; fi
+}
+
+garage_inventory() {
+    [ ! -e inventory-unreadable ] || return 1
+    if [ -e garage-objects ]; then
+        file_hash garage-objects
+    else
+        sha256sum </dev/null | cut -d' ' -f1
+    fi
 }
 
 prepare_release() {
@@ -95,6 +132,7 @@ prepare_release() {
 }
 
 new_transition() {
+    compose_overrides
     # Эта функция запускает те же операции переключения, что и do_update.
     replace_config docker-compose.yml "docker-compose.yml.prev-$STAMP"
     replace_config .env ".env.prev-$STAMP"
@@ -196,7 +234,7 @@ done
 installed_case postgres-major
 sed -i 's/postgres:18/postgres:16/' "docker-compose.yml.prev-$STAMP"
 # Подменяем валидную запись перехода, как если бы предыдущий выпуск действительно использовал 16.
-old_contents="$(head -n 10 ".update-transition-$STAMP" | sed "5s/.*/$(file_hash "docker-compose.yml.prev-$STAMP")/")"
+old_contents="$(head -n 12 ".update-transition-$STAMP" | sed "5s/.*/$(file_hash "docker-compose.yml.prev-$STAMP")/")"
 write_checksums ".update-transition-$STAMP" "$old_contents"
 check 'переход между мажорами PG блокируется' 1 "$(run_e do_rollback)"
 check 'диагностика называет мажор PostgreSQL' да "$(said 'Мажорная версия PostgreSQL')"
@@ -206,7 +244,7 @@ for case_name in legacy format invalid wrong-release absent; do
     installed_case "$case_name"
     case "$case_name" in
         legacy) rm "$ACTIVE_TRANSITION"; printf '%s\n' 20261123202931_DataSetRecognitionRevision > "migrations.prev-$STAMP" ;;
-        format) sed -i 's/^format|1/format|2/' "migrations.prev-$STAMP" ;;
+        format) sed -i 's/^format|2/format|99/' "migrations.prev-$STAMP" ;;
         invalid) sed -i '/^costs/d' "migrations.prev-$STAMP" ;;
         wrong-release) sed -i 's/^to|.*/to|3.8.0/' "migrations.prev-$STAMP" ;;
         absent) mv "migrations.prev-$STAMP" migrations.prev-earlier ;;
@@ -302,6 +340,15 @@ printf '%s\n' first second > garage-objects
 check 'пуск целевого API инвалидировал отметку' 0 "$(run_e do_rollback)"
 check 'при повторе доставлены новые объекты' 0 "$(cmp -s garage-objects minio-objects; echo $?)"
 check 'выполнены два переноса' 2 "$(wc -l < copies | tr -d ' ')"
+installed_case storage-recopy-removed minio
+echo first > garage-objects
+touch compose-write-fails
+check 'перенос сохранён перед сбоем' 1 "$(run_e do_rollback)"
+rm compose-write-fails
+printf '%s\n' first after-restart > garage-objects
+rm -f target-container
+check 'повтор распознаёт новые объекты и без контейнера API' 0 "$(run_e do_rollback)"
+check 'в MinIO появились новые объекты' 0 "$(cmp -s garage-objects minio-objects; echo $?)"
 unset -f mv
 
 installed_case storage-diverged minio
@@ -313,6 +360,32 @@ check 'копирование поверх MinIO запрещено при по�
 check 'в отказе указана ручная сверка' да "$(said 'Сверьте оба хранилища вручную')"
 check 'прежний API не перезапустился' 0 "$([ ! -e api-started ]; echo $?)"
 check 'перенос поверх MinIO не повторился' 1 "$(wc -l < copies | tr -d ' ')"
+
+installed_case storage-diverged-removed minio
+echo initial > garage-objects
+touch wait-fails
+check 'старый API уже мог запуститься' 1 "$(run_e do_rollback)"
+printf '%s\n' initial after-restart > garage-objects
+rm -f target-container wait-fails api-started
+check 'исчезновение контейнера не разрешает затереть MinIO' 1 "$(run_e do_rollback)"
+check 'прежний API снова не запустился' 0 "$([ ! -e api-started ]; echo $?)"
+
+begin_case effective-db-mismatch
+EFFECTIVE_API_DB=api_database
+new_transition
+use_target_files
+activate_transition "$STAMP"
+check 'не записывается снимок другой файловой базы' 0 "$([ ! -e "migrations.prev-$STAMP" ]; echo $?)"
+check 'выпуск не откатывается по журналам чужой БД' 1 "$(run_e do_rollback)"
+unset EFFECTIVE_API_DB
+
+begin_case rollback-with-override
+printf '%s\n' 'настройки локального прокси' > docker-compose.override.yml
+new_transition
+use_target_files
+activate_transition "$STAMP"
+check 'откат с действительным Compose override разрешён' 0 "$(run_e do_rollback)"
+check 'при запуске прежнего API override на месте' 1 "$(cat api-started)"
 
 echo
 echo '── прекращение отката и новый эталон Compose ──'
@@ -341,6 +414,12 @@ for issue in migration damaged; do
     touch fail-clean
     check 'сбой удаления эталона оставляет операцию открытой' 1 "$(run_e abort_rollback)"
     check 'запись операции сохранена' 0 "$([ -e "$ROLLBACK_STATE" ]; echo $?)"
+    for env_line in 'POSTGRES_PASSWORD=wrong' 'GARAGE_SECRET=wrong'; do
+        printf '%s\n' "$env_line" >> .env
+        check "прекращение запрещено с неверным секретом: ${env_line%%=*}" 1 "$(run_e abort_rollback)"
+        check 'запись сохранена при неуспешной аутентификации' 0 "$([ -f "$ROLLBACK_STATE" ]; echo $?)"
+        cp expected-env .env
+    done
     rm fail-clean
     mv() { [[ "${*: -1}" != .update-rollback.aborted.* ]] || [ ! -e fail-close ]; [ "$?" -eq 0 ] && command mv "$@"; }
     touch fail-close
@@ -440,7 +519,7 @@ for asset in missing empty mismatched matching; do
             missing) return 22 ;;
             empty) : > "${*: -1}" ;;
             mismatched) printf '# no marker\n' > "${*: -1}" ;;
-            matching) printf '#!/usr/bin/env bash\nMIGRATION_SNAPSHOT_FORMAT=1\nprintf "new" > ran\n' > "${*: -1}" ;;
+            matching) printf '#!/usr/bin/env bash\nMIGRATION_SNAPSHOT_FORMAT=2\nprintf "new" > ran\n' > "${*: -1}" ;;
         esac
     }
     if [ "$asset" = matching ]; then

@@ -20,7 +20,7 @@
 set -euo pipefail
 
 # Маркер проверяется процедурой установки и check_self_update.
-MIGRATION_SNAPSHOT_FORMAT=1
+MIGRATION_SNAPSHOT_FORMAT=2
 
 REPO="pavru/bhs.crg"
 RELEASE_URL="https://github.com/$REPO/releases/download"
@@ -317,10 +317,63 @@ valid_migration_history() {
     '
 }
 
+
+compose_model() { compose "$@" config --format json; }
+model_hash() { jq -cS . <<< "$1" | sha256sum | cut -d' ' -f1; }
+
+# Compose ищет override автоматически только без -f. При чтении сохранённых
+# файлов добавляем тот же слой явно; хеши эффективных моделей защищают от его правки.
+compose_overrides() {
+    local file
+    OVERRIDE_ARGS=()
+    for file in compose.override.yml compose.override.yaml docker-compose.override.yml docker-compose.override.yaml; do
+        [ -f "$file" ] || continue
+        [ "${#OVERRIDE_ARGS[@]}" -eq 0 ] || stop "Найдено несколько override-файлов Compose. Оставьте один используемый файл."
+        OVERRIDE_ARGS=(-f "$file")
+    done
+}
+
+database_settings() {
+    # Поддерживаем DSN поставки и отклоняем неизвестный вариант, прежде чем
+    # читать историю из базы, которой API может вообще не пользоваться.
+    jq -ce '
+        .services.postgres.environment as $db |
+        [$db.POSTGRES_DB, $db.POSTGRES_USER, $db.POSTGRES_PASSWORD] as $values |
+        select(all($values[]; type == "string" and length > 0 and
+            (test("[;\\r\\n]") | not) and (. == gsub("^\\s+|\\s+$"; "")))) |
+        select(.services.api.environment.ConnectionStrings__Postgres ==
+            ("Host=postgres;Port=5432;Database=" + $values[0] +
+             ";Username=" + $values[1] + ";Password=" + $values[2])) |
+        {database: $values[0], user: $values[1], password: $values[2],
+         volumes: [.services.postgres.volumes[]? as $mount |
+            $mount + { volume_name: (.volumes[$mount.source].name // null) }], project: .name}
+    ' <<< "$1"
+}
+
+database_identity() { jq -cS 'del(.password)' <<< "$1"; }
+
+database_psql() {
+    local settings="$1" database user password; shift
+    database="$(jq -er .database <<< "$settings")" &&
+        user="$(jq -er .user <<< "$settings")" &&
+        password="$(jq -er .password <<< "$settings")" || return 1
+    # Пароль передаётся по stdin. Запрос идёт по тому же TCP-адресу, что и API.
+    { printf '%s\n' "$password"; cat; } | compose "$@" exec -T -e PGCONNECT_TIMEOUT=10 postgres \
+        sh -ec 'IFS= read -r PGPASSWORD; export PGPASSWORD
+                exec psql -X -qAt -w -v ON_ERROR_STOP=1 -h postgres -p 5432 -U "$1" -d "$2"' sh "$user" "$database"
+}
+
+model_pg_major() {
+    jq -er '.services.postgres.image | capture("(^|/)postgres:(?<major>[0-9]+)([.-]|$)").major' <<< "$1"
+}
+
 migrations_snapshot() {
-    local history mode="$1"; shift
-    if ! history="$(migration_history_sql "$mode" | compose "$@" exec -T -e PGCONNECT_TIMEOUT=10 postgres \
-        psql -X -qAt -v ON_ERROR_STOP=1 -U "$PGUSER" -d "$PGDB")"; then
+    local history mode="$1" model settings; shift
+    if ! model="$(compose_model "$@")" || ! settings="$(database_settings "$model")"; then
+        warn "Не удалось подтвердить, что API использует PostgreSQL этой поставки."
+        return 1
+    fi
+    if ! history="$(migration_history_sql "$mode" | database_psql "$settings" "$@")"; then
         warn "PostgreSQL не завершила чтение журналов EF."
         return 1
     fi
@@ -349,6 +402,7 @@ save_migrations_snapshot() {
 
 # ── Состояние переключения ──────────────────────────────────────────────────────
 lock_installation() {
+    command -v jq >/dev/null || stop "Для обновления и отката нужен jq."
     command -v flock >/dev/null || stop "Для обновления и отката нужен flock (пакет util-linux)."
     exec 9>> .update.lock || stop "Не удалось открыть блокировку каталога установки."
     flock -n 9 || stop "В этом каталоге уже выполняется обновление или откат."
@@ -403,11 +457,11 @@ read_transition() {
     attempt_id "$id" || return 1
     path=".update-transition-$id"
     mapfile -t entry < "$path" || return 1
-    [ "${#entry[@]}" -eq 11 ] && [ "${entry[0]}" = transition-v1 ] &&
+    [ "${#entry[@]}" -eq 13 ] && [ "${entry[0]}" = transition-v2 ] &&
         [ "${entry[1]}" = "$id" ] && version_id "${entry[2]}" && version_id "${entry[3]}" &&
         [[ "${entry[8]}" =~ ^[a-z0-9][a-z0-9_-]*$ ]] &&
         { [ "${entry[9]}" = none ] || [[ "${entry[9]}" =~ ^[a-f0-9]{64}$ ]]; } &&
-        [ "${entry[10]}" = "$(head -n 10 "$path" | sha256sum | cut -d' ' -f1)" ] || return 1
+        [ "${entry[12]}" = "$(head -n 12 "$path" | sha256sum | cut -d' ' -f1)" ] || return 1
 
     FROM_VERSION="${entry[2]}"
     TO_VERSION="${entry[3]}"
@@ -418,6 +472,8 @@ read_transition() {
     TRANSITION_PROJECT="${entry[8]}"
     SNAP_HASH="${entry[9]}"
     SNAPSHOT="migrations.prev-$id"
+    FROM_MODEL_HASH="${entry[10]}"
+    TO_MODEL_HASH="${entry[11]}"
     TRANSITION_HASH="$(file_hash "$path")" || return 1
     i=4
     for path in "$FROM_COMPOSE" "$FROM_ENV" "$TO_COMPOSE" "$TO_ENV"; do
@@ -430,9 +486,16 @@ read_transition() {
 
 write_transition() {
     local env_new="$1" source_project target_project content hash path snapshot_hash=none
-    source_project="$(project_of)" && [ -n "$source_project" ] || stop "Не определено имя рабочего проекта Compose."
-    target_project="$(project_of --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" --env-file "$env_new")" ||
-        stop "Не определено имя целевого проекта Compose."
+    local source_model explicit_source target_model source_hash target_hash explicit_hash
+    source_model="$(compose_model)" &&
+        explicit_source="$(compose_model -f docker-compose.yml "${OVERRIDE_ARGS[@]}" --env-file .env)" &&
+        source_hash="$(model_hash "$source_model")" && explicit_hash="$(model_hash "$explicit_source")" &&
+        [ "$source_hash" = "$explicit_hash" ] ||
+        stop "Не удалось зафиксировать эффективную конфигурацию Compose. Проверьте COMPOSE_FILE и override."
+    target_model="$(compose_model --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new")" &&
+        target_hash="$(model_hash "$target_model")" || stop "Не удалось зафиксировать целевой Compose."
+    source_project="$(jq -er .name <<< "$source_model")" &&
+        target_project="$(jq -er .name <<< "$target_model")" || stop "Не определено имя проекта Compose."
     [ "$source_project" = "$target_project" ] || stop "Целевой Compose меняет имя проекта с $source_project на $target_project."
     # Снимок публикуется до переключения. Признак none исключает подстановку другого снимка.
     if [ -f "migrations.prev-$STAMP" ]; then
@@ -440,12 +503,12 @@ write_transition() {
     fi
     replace_config "$NEW_DIR/docker-compose.yml" ".update-compose-$STAMP"
     replace_config "$env_new" ".update-env-$STAMP"
-    content="$(printf '%s\n' transition-v1 "$STAMP" "$CURRENT" "$TARGET")"
+    content="$(printf '%s\n' transition-v2 "$STAMP" "$CURRENT" "$TARGET")"
     for path in "docker-compose.yml.prev-$STAMP" ".env.prev-$STAMP" ".update-compose-$STAMP" ".update-env-$STAMP"; do
         hash="$(file_hash "$path")" || stop "Не удалось проверить сохранённый файл $path."
         content+=$'\n'"$hash"
     done
-    content+=$'\n'"$source_project"$'\n'"$snapshot_hash"
+    content+=$'\n'"$source_project"$'\n'"$snapshot_hash"$'\n'"$source_hash"$'\n'"$target_hash"
     write_checksums .update-transition-"$STAMP" "$content" || stop "Не удалось записать переход $STAMP."
     printf '%s\n' "$STAMP" | atomic_write "$PENDING_TRANSITION" ||
         stop "Не удалось записать начало переключения $STAMP."
@@ -502,23 +565,29 @@ read_expected_history() {
 }
 
 write_rollback_state() {
-    local phase="$1" content
-    content="$(printf '%s\n' rollback-v1 "$ROLLBACK_ID" "$TRANSITION_HASH" "$phase")"
+    local phase="$1" garage_hash="${2:-$ROLLBACK_GARAGE_HASH}" content
+    content="$(printf '%s\n' rollback-v2 "$ROLLBACK_ID" "$TRANSITION_HASH" "$phase" "$garage_hash")"
     write_checksums "$ROLLBACK_STATE" "$content" || stop "Не удалось сохранить состояние отката. API оставлен остановленным."
     ROLLBACK_PHASE="$phase"
+    ROLLBACK_GARAGE_HASH="$garage_hash"
 }
 
 load_rollback_state() {
     local -a entry
     mapfile -t entry < "$ROLLBACK_STATE" || return 1
-    [ "${#entry[@]}" -eq 5 ] && [ "${entry[0]}" = rollback-v1 ] &&
-        [ "${entry[4]}" = "$(head -n 4 "$ROLLBACK_STATE" | sha256sum | cut -d' ' -f1)" ] &&
+    [ "${#entry[@]}" -eq 6 ] && [ "${entry[0]}" = rollback-v2 ] &&
+        [ "${entry[5]}" = "$(head -n 5 "$ROLLBACK_STATE" | sha256sum | cut -d' ' -f1)" ] &&
         read_transition "${entry[1]}" && [ "$TRANSITION_HASH" = "${entry[2]}" ] || return 1
     ROLLBACK_ID="${entry[1]}"
     [ -f "$ACTIVE_TRANSITION" ] && [ "$(cat "$ACTIVE_TRANSITION")" = "$ROLLBACK_ID" ] || return 1
     case "${entry[3]}" in
         prepared|mirrored|starting|starting-mirrored) ROLLBACK_PHASE="${entry[3]}" ;;
         *) return 1 ;;
+    esac
+    ROLLBACK_GARAGE_HASH="${entry[4]}"
+    case "$ROLLBACK_PHASE" in
+        mirrored|starting-mirrored) [[ "$ROLLBACK_GARAGE_HASH" =~ ^[a-f0-9]{64}$ ]] || return 1 ;;
+        *) [ "$ROLLBACK_GARAGE_HASH" = none ] || return 1 ;;
     esac
     { cmp -s .env "$FROM_ENV" || cmp -s .env "$TO_ENV"; } &&
         { cmp -s docker-compose.yml "$FROM_COMPOSE" || cmp -s docker-compose.yml "$TO_COMPOSE"; }
@@ -533,7 +602,7 @@ project_api_ids() {
 stop_project_api() {
     local project="$1" remaining
     say "Останавливаем API перед финальной сверкой журналов."
-    compose -p "$project" -f "$TO_COMPOSE" --env-file "$TO_ENV" stop -t 30 api ||
+    compose -p "$project" -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV" stop -t 30 api ||
         rollback_refused "Не удалось остановить API проекта $project."
     remaining="$(project_api_ids "$project" -a --filter status=running --filter status=restarting --filter status=paused --filter status=removing)" &&
         [ -z "$remaining" ] || rollback_refused "Не удалось подтвердить остановку всех контейнеров API проекта $project."
@@ -552,8 +621,10 @@ invalidate_transition() {
 
 do_rollback() {
     preflight_common
-    local now pg_prev pg_target
+    local now pg_prev pg_target from_model to_model from_db to_db current_model
+    compose_overrides
     ROLLBACK_PHASE=""
+    ROLLBACK_GARAGE_HASH=none
     if [ -e "$ROLLBACK_STATE" ]; then
         load_rollback_state ||
             rollback_refused "Запись начатого отката или рабочая конфигурация повреждена. Восстановите установку и выполните --abort-rollback ВЕРСИЯ."
@@ -572,15 +643,24 @@ do_rollback() {
     pg_target="$(pg_major_of "$TO_COMPOSE")"
     [ -n "$pg_prev" ] && [ "$pg_prev" = "$pg_target" ] ||
         rollback_refused "Мажорная версия PostgreSQL меняется или неизвестна: $pg_target → $pg_prev (§8.6 DEPLOYMENT.md)."
-    [ "$(project_of -f "$FROM_COMPOSE" --env-file "$FROM_ENV")" = "$TRANSITION_PROJECT" ] &&
-        [ "$(project_of -f "$TO_COMPOSE" --env-file "$TO_ENV")" = "$TRANSITION_PROJECT" ] ||
-        rollback_refused "Не удалось подтвердить единый проект Compose."
-    # Оба набора файлов ссылаются на одну БД. Текущий .env на повторе может быть любым из двух.
-    [ "$(env_get POSTGRES_USER "$FROM_ENV")" = "$(env_get POSTGRES_USER "$TO_ENV")" ] &&
-        [ "$(env_get POSTGRES_DB "$FROM_ENV")" = "$(env_get POSTGRES_DB "$TO_ENV")" ] ||
-        rollback_refused "Параметры подключения к PostgreSQL отличаются между выпусками."
+    from_model="$(compose_model -f "$FROM_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$FROM_ENV")" &&
+        to_model="$(compose_model -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV")" &&
+        [ "$(model_hash "$from_model")" = "$FROM_MODEL_HASH" ] &&
+        [ "$(model_hash "$to_model")" = "$TO_MODEL_HASH" ] ||
+        rollback_refused "Эффективный Compose отличается от записанного перехода. Проверьте окружение и override."
+    pg_prev="$(model_pg_major "$from_model")" && pg_target="$(model_pg_major "$to_model")" &&
+        [ "$pg_prev" = "$pg_target" ] ||
+        rollback_refused "Эффективный мажор PostgreSQL меняется или неизвестен (§8.6 DEPLOYMENT.md)."
+    from_db="$(database_settings "$from_model")" && to_db="$(database_settings "$to_model")" &&
+        [ "$(database_identity "$from_db")" = "$(database_identity "$to_db")" ] ||
+        rollback_refused "Нельзя подтвердить, что оба выпуска используют одну PostgreSQL."
+    # Проверяем набор файлов запуска до остановки, пока рабочая пара ещё целиком целевая.
+    if [ -z "$ROLLBACK_PHASE" ]; then
+        current_model="$(compose_model)" && [ "$(model_hash "$current_model")" = "$TO_MODEL_HASH" ] ||
+            rollback_refused "Рабочий Compose не указывает на записанный переход. Проверьте COMPOSE_FILE и override."
+    fi
     stop_project_api "$TRANSITION_PROJECT"
-    now="$(migrations_snapshot drain -p "$TRANSITION_PROJECT" -f "$TO_COMPOSE" --env-file "$TO_ENV")" ||
+    now="$(migrations_snapshot drain -p "$TRANSITION_PROJECT" -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV")" ||
         rollback_refused "Не удалось дождаться завершения миграций или прочитать все журналы EF. API оставлен остановленным."
     if [ "$now" != "$EXPECTED_HISTORY" ]; then
         rollback_refused "$(printf 'Журналы EF изменились. API оставлен остановленным:\n%s' \
@@ -592,16 +672,18 @@ do_rollback() {
         write_rollback_state prepared
     fi
     if [ "$(storage_kind_of "$TO_COMPOSE")" = garage ] && [ "$(storage_kind_of "$FROM_COMPOSE")" = minio ]; then
-        rollback_storage
+        rollback_storage "$from_model" "$to_model"
     fi
     replace_config "$FROM_COMPOSE" docker-compose.yml
     replace_config "$FROM_ENV" .env
     clear_release_reference
+    current_model="$(compose_model)" && [ "$(model_hash "$current_model")" = "$FROM_MODEL_HASH" ] ||
+        stop "Рабочий Compose не восстанавливает прежнюю эффективную конфигурацию. Проверьте COMPOSE_FILE и override."
     case "$ROLLBACK_PHASE" in
         mirrored|starting-mirrored) write_rollback_state starting-mirrored ;;
         *) write_rollback_state starting ;;
     esac
-    compose -p "$TRANSITION_PROJECT" -f docker-compose.yml --env-file .env up -d || stop "Не удалось запустить прежний выпуск. Проверьте docker compose logs и повторите --rollback."
+    compose up -d || stop "Не удалось запустить прежний выпуск. Проверьте docker compose logs и повторите --rollback."
     drop_left_converter
     WEB_PORT="$(env_get WEB_PORT)"; WEB_PORT="${WEB_PORT:-8080}"
     wait_for_version "$FROM_VERSION" || stop \
@@ -611,72 +693,124 @@ do_rollback() {
     say "Откат завершён: система работает на $FROM_VERSION."
 }
 
+
+storage_settings() {
+    jq -ce --arg endpoint "$1" '
+        .services.api.environment as $api |
+        select($api.BlobStorage__Endpoint == $endpoint and
+               (($api.BlobStorage__UseSSL // "false") | ascii_downcase) == "false") |
+        [$api.BlobStorage__AccessKey, $api.BlobStorage__SecretKey, $api.BlobStorage__Bucket] |
+        select(all(.[]; type == "string" and length > 0 and (test("[\\r\\n]") | not))) |
+        select(.[2] | test("^[a-z0-9][a-z0-9.-]*$"))
+    ' <<< "$2"
+}
+
+mc_image_of() {
+    grep -oE 'image:[[:space:]]*[^[:space:]]*mc:[^[:space:]]+' "$1" | sed -nE '1s/^image:[[:space:]]*//p'
+}
+
+garage_inventory() {
+    local net="$1" mc_image="$2" settings="$3"
+    local -a s3
+    mapfile -t s3 < <(jq -r '.[]' <<< "$settings")
+    docker run --rm --pull never --network "$net" --entrypoint /bin/sh \
+        -e S3_KEY="${s3[0]}" -e S3_SECRET="${s3[1]}" -e S3_BUCKET="${s3[2]}" "$mc_image" -ec '
+        mc alias set garage http://garage:3900 "$S3_KEY" "$S3_SECRET" >/dev/null
+        mc ls --recursive --json "garage/$S3_BUCKET"
+    ' | jq -cSe -s '
+        if all(.[]; .status == "success" and .type == "file" and
+            (.key | type == "string") and (.etag | type == "string" and length > 0) and
+            (.lastModified | type == "string" and length > 0) and (.size | type == "number"))
+        then map({key, etag, lastModified, size}) | sort_by(.key)
+        else error("Проверка состава Garage не завершилась") end
+    ' | sha256sum | cut -d' ' -f1
+}
+
 rollback_storage() {
-    # После сверки целевой контейнер удалён. Любой контейнер API с другим образом или
-    # неподтверждённым образом означает, что Garage мог снова принимать записи.
-    local ids image previous_image target_image cid mc_image net
-    previous_image="$(service_images -f "$FROM_COMPOSE" --env-file "$FROM_ENV" | awk '$1 == "api" {print $2}')" || previous_image=""
-    target_image="$(service_images -f "$TO_COMPOSE" --env-file "$TO_ENV" | awk '$1 == "api" {print $2}')" || target_image=""
-    [ -n "$previous_image" ] && [ -n "$target_image" ] && [ "$previous_image" != "$target_image" ] ||
+    local from_model="$1" to_model="$2"
+    local ids image previous_image target_image cid mc_image net minio garage inventory checked=""
+    local valid=1 old_container=0
+    previous_image="$(jq -er .services.api.image <<< "$from_model")" &&
+        target_image="$(jq -er .services.api.image <<< "$to_model")" &&
+        [ "$previous_image" != "$target_image" ] ||
         stop "Не удалось различить образы двух выпусков. API остановлен. Сверьте Garage и MinIO вручную (§8.7)."
     ids="$(project_api_ids "$TRANSITION_PROJECT" -a)" || stop "Не удалось установить состояние контейнеров API. Повторите --rollback."
-    local valid=1 old_container=0
     for cid in $ids; do
         image="$(docker inspect -f '{{.Config.Image}}' "$cid")" || image=""
         if [ "$image" = "$previous_image" ]; then old_container=1; else valid=0; fi
     done
-    case "$ROLLBACK_PHASE" in
-        mirrored|starting-mirrored)
-            if [ "$valid" -eq 1 ]; then
-                say "Перенос Garage → MinIO уже сверён."
-                return
-            fi ;;
-    esac
+    mc_image="$(mc_image_of "$FROM_COMPOSE")" && [ -n "$mc_image" ] ||
+        stop "В $FROM_COMPOSE нет образа mc. Сверьте хранилища вручную (§8.7)."
+    net="$(network_of "$(compose -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV" ps -q garage)")" && [ -n "$net" ] ||
+        stop "Garage недоступен. Запустите только garage без API и повторите --rollback."
+    garage="$(storage_settings garage:3900 "$to_model")" && minio="$(storage_settings minio:9000 "$from_model")" ||
+        stop "Не удалось подтвердить параметры Garage и MinIO из конфигураций API. Сверьте хранилища вручную (§8.7)."
+    if [ "$ROLLBACK_GARAGE_HASH" != none ] && [ "$valid" -eq 1 ] &&
+        checked="$(garage_inventory "$net" "$mc_image" "$garage")" && [ "$checked" = "$ROLLBACK_GARAGE_HASH" ]; then
+        say "Перенос Garage → MinIO уже сверён, состав Garage совпадает."
+        return
+    fi
     case "$ROLLBACK_PHASE" in
         starting*)
             stop "Garage мог измениться, а прежний API уже мог писать в MinIO. API оставлен остановленным. Сверьте оба хранилища вручную (§8.7) и выполните --abort-rollback ВЕРСИЯ." ;;
     esac
     [ "$old_container" -eq 0 ] || stop "Найден контейнер прежнего API: MinIO мог измениться. Сверьте хранилища вручную (§8.7)."
-    write_rollback_state prepared
-    # Удаляем остановленные контейнеры API до копирования. Данные API живут в PostgreSQL и S3.
-    compose -p "$TRANSITION_PROJECT" -f "$TO_COMPOSE" --env-file "$TO_ENV" rm -f api ||
+    write_rollback_state prepared none
+    compose -p "$TRANSITION_PROJECT" -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV" rm -f api ||
         stop "Не удалось удалить остановленные контейнеры API. Повторите --rollback."
     ids="$(project_api_ids "$TRANSITION_PROJECT" -a)" && [ -z "$ids" ] ||
         stop "После удаления остались контейнеры API. Проверьте проект и повторите --rollback."
     head2 "Возвращаем файлы в MinIO при остановленном API"
-    mc_image="$(grep -oE 'image:[[:space:]]*[^[:space:]]*mc:[^[:space:]]+' "$FROM_COMPOSE" | sed -E 's/^image:[[:space:]]*//' | head -1 || true)"
-    [ -n "$mc_image" ] || stop "В $FROM_COMPOSE нет образа mc. Сверьте хранилища вручную (§8.7)."
-    compose -f "$FROM_COMPOSE" --env-file "$FROM_ENV" up -d --no-deps minio ||
+    compose -f "$FROM_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$FROM_ENV" up -d --no-deps minio ||
         stop "Не удалось поднять MinIO. API оставлен остановленным. Повторите --rollback."
-    net="$(network_of "$(compose -f "$TO_COMPOSE" --env-file "$TO_ENV" ps -q garage)")" || net=""
-    [ -n "$net" ] || stop "Garage недоступен. Запустите только garage без API и повторите --rollback."
-    mirror_blobs "$net" "$mc_image" \
-        "$(env_get MINIO_ROOT_USER "$FROM_ENV")" "$(env_get MINIO_ROOT_PASSWORD "$FROM_ENV")" "$(env_get MINIO_BUCKET "$FROM_ENV")" \
-        "$(env_get GARAGE_KEY_ID "$TO_ENV")" "$(env_get GARAGE_SECRET "$TO_ENV")" "$(env_get GARAGE_BUCKET "$TO_ENV")" back ||
+    local -a source destination
+    mapfile -t source < <(jq -r '.[]' <<< "$garage")
+    mapfile -t destination < <(jq -r '.[]' <<< "$minio")
+
+    # mirror_blobs загружает mc при необходимости; до сверки отдельно фиксируем
+    # поколения объектов Garage, чтобы при продолжении обнаружить даже удалённый API.
+    docker image inspect "$mc_image" >/dev/null 2>&1 || docker pull "$mc_image" ||
+        stop "Не удалось получить образ mc для сверки Garage."
+    inventory="$(garage_inventory "$net" "$mc_image" "$garage")" ||
+        stop "Не удалось прочитать состав Garage. Проверьте хранилище и повторите --rollback."
+    mirror_blobs "$net" "$mc_image" "${destination[@]}" "${source[@]}" back &&
+        checked="$(garage_inventory "$net" "$mc_image" "$garage")" && [ "$inventory" = "$checked" ] ||
         stop "Перенос Garage → MinIO не сверился. API оставлен остановленным. Устраните причину и повторите --rollback (§8.7)."
-    write_rollback_state mirrored
+    write_rollback_state mirrored "$checked"
 }
 
-
 probe_minio() {
-    local cid net image key secret bucket
+    local model="$1" cid net image settings
+    local -a s3
     cid="$(compose ps -q minio)" && net="$(network_of "$cid")" && [ -n "$net" ] || return 1
-    image="$(grep -oE 'image:[[:space:]]*[^[:space:]]*mc:[^[:space:]]+' docker-compose.yml | sed -E 's/^image:[[:space:]]*//' | head -1)" ||
-        return 1
-    key="$(env_get MINIO_ROOT_USER)"
-    secret="$(env_get MINIO_ROOT_PASSWORD)"
-    bucket="$(env_get MINIO_BUCKET)"
-    [ -n "$key" ] && [ -n "$secret" ] && [ -n "$bucket" ] || return 1
+    image="$(mc_image_of docker-compose.yml)" && [ -n "$image" ] &&
+        settings="$(storage_settings minio:9000 "$model")" || return 1
+    mapfile -t s3 < <(jq -r '.[]' <<< "$settings")
     docker run --rm --pull never --network "$net" --entrypoint /bin/sh \
-        -e MINIO_KEY="$key" -e MINIO_SECRET="$secret" -e MINIO_BUCKET="$bucket" "$image" -ec '
+        -e MINIO_KEY="${s3[0]}" -e MINIO_SECRET="${s3[1]}" -e MINIO_BUCKET="${s3[2]}" "$image" -ec '
         mc alias set minio http://minio:9000 "$MINIO_KEY" "$MINIO_SECRET" >/dev/null
         mc ls "minio/$MINIO_BUCKET" >/dev/null
     '
 }
 
+probe_garage() {
+    local model="$1" cid net image settings
+    local -a s3
+    cid="$(compose ps -q garage)" && net="$(network_of "$cid")" && [ -n "$net" ] &&
+        image="$(jq -er .services.web.image <<< "$model")" &&
+        settings="$(storage_settings garage:3900 "$model")" || return 1
+    mapfile -t s3 < <(jq -r '.[]' <<< "$settings")
+    docker run --rm --pull never --network "$net" --entrypoint /bin/sh \
+        -e S3_KEY="${s3[0]}" -e S3_SECRET="${s3[1]}" -e S3_BUCKET="${s3[2]}" "$image" -ec '
+        curl --noproxy "*" --fail --silent --show-error --max-time 15 \
+            --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_KEY:$S3_SECRET" \
+            "http://garage:3900/$S3_BUCKET?list-type=2&max-keys=1" >/dev/null
+    '
+}
+
 abort_rollback() {
     preflight_common
-    local project running images storage archive key bucket
+    local project running images storage archive model db
     if [ ! -e "$ROLLBACK_STATE" ] && [ ! -e "$PENDING_TRANSITION" ]; then
         stop "Нет незавершённого отката или переключения."
     fi
@@ -689,23 +823,13 @@ abort_rollback() {
         grep -Fxq "api ghcr.io/$REPO-api:$TARGET" <<< "$images" &&
         grep -Fxq "web ghcr.io/$REPO-web:$TARGET" <<< "$images" ||
         stop "Эффективный Compose не указывает на образы API и web выпуска $TARGET."
-    compose exec -T -e PGCONNECT_TIMEOUT=10 postgres psql -X -qAt -v ON_ERROR_STOP=1 \
-        -U "$PGUSER" -d "$PGDB" -c 'SELECT 1' | grep -Fx 1 >/dev/null ||
-        stop "Восстановленная PostgreSQL недоступна с настройками установки."
+    model="$(compose_model)" && db="$(database_settings "$model")" &&
+        printf 'SELECT 1;\n' | database_psql "$db" | grep -Fx 1 >/dev/null ||
+        stop "Восстановленная PostgreSQL недоступна с настройками API."
     storage="$(storage_kind_of docker-compose.yml)"
     case "$storage" in
-        garage)
-            key="$(env_get GARAGE_KEY_ID)"
-            bucket="$(env_get GARAGE_BUCKET)"
-            [ -n "$key" ] && [ -n "$bucket" ] &&
-                compose exec -T garage /garage status >/dev/null &&
-                compose exec -T garage /garage key info "$key" >/dev/null &&
-                compose exec -T garage /garage bucket info "$bucket" >/dev/null ||
-                stop "Garage, настроенный ключ или бакет недоступен. Сверьте хранилище по §8.7."
-            ;;
-        minio)
-            probe_minio || stop "MinIO или настроенный бакет недоступен. Сверьте хранилище по §8.7."
-            ;;
+        garage) probe_garage "$model" || stop "Garage недоступен с настройками API. Сверьте ключ, секрет и бакет по §8.7." ;;
+        minio) probe_minio "$model" || stop "MinIO недоступен с настройками API. Сверьте ключ, секрет и бакет по §8.7." ;;
         *) stop "Не удалось определить хранилище восстановленного выпуска." ;;
     esac
     clear_release_reference
@@ -1498,14 +1622,14 @@ migrate_blobs() {
     compose stop api web >/dev/null 2>&1 || true
 
     say "Поднимаем новое хранилище…"
-    compose -f "$NEW_DIR/docker-compose.yml" --env-file "$env_new" up -d garage-init >/dev/null 2>&1 || true
+    compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" up -d garage-init >/dev/null 2>&1 || true
     # Код инициализации берём через `docker wait`, а НЕ `docker compose wait`: последняя команда
     # появилась только в Compose 2.22, а инструкция объявляет нижней границей Docker Engine 24 —
     # он приезжает с Compose 2.18–2.21. Там `compose wait` отвечает «unknown docker command», и
     # обновление вставало бы с диагнозом «инициализация завершилась с ошибкой» — при исправной
     # инициализации (найдено ревью). `docker wait` есть везде.
     local init_cid init_code
-    init_cid="$(compose -f "$NEW_DIR/docker-compose.yml" --env-file "$env_new" ps -aq garage-init 2>/dev/null | head -1)"
+    init_cid="$(compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" ps -aq garage-init 2>/dev/null | head -1)"
     init_code="$([ -n "$init_cid" ] && docker wait "$init_cid" 2>/dev/null || echo 1)"
     if [ "${init_code:-1}" != 0 ]; then
         compose up -d >/dev/null 2>&1 || true
@@ -1519,7 +1643,7 @@ EOF
     fi
 
     # Контейнер хранилища ищем по ФАЙЛУ ЦЕЛЕВОЙ ВЕРСИИ: только он знает про сервис garage.
-    net="$(network_of "$(compose -f "$NEW_DIR/docker-compose.yml" --env-file "$env_new" ps -q garage 2>/dev/null | head -1)")" || net=""
+    net="$(network_of "$(compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" ps -q garage 2>/dev/null | head -1)")" || net=""
     [ -n "$net" ] || {
         compose up -d >/dev/null 2>&1 || true
         stop "Не удалось определить сеть Compose — переносить файлы некуда. Система поднята обратно на $CURRENT."
@@ -1533,7 +1657,7 @@ EOF
     if ! out="$(mirror_blobs "$net" "$mc_image" "$src_key" "$src_secret" "$src_bucket" \
                       "$dst_key" "$dst_secret" "$dst_bucket" mirror 2>&1)"; then
         printf '%s\n' "$out" | tail -20 >&2
-        compose -f "$NEW_DIR/docker-compose.yml" --env-file "$env_new" stop garage >/dev/null 2>&1 || true
+        compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" stop garage >/dev/null 2>&1 || true
         compose up -d >/dev/null 2>&1 || true
         stop "$(cat <<EOF
 Перенос файлов не сошёлся — число объектов или их содержимое различаются. Обновление остановлено
@@ -1557,7 +1681,7 @@ EOF
 pull_images() {
     local env_new="$1" attempt=1
     while :; do
-        compose -f "$NEW_DIR/docker-compose.yml" --env-file "$env_new" pull && return 0
+        compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" pull && return 0
         [ "$attempt" -ge 3 ] && return 1
         warn "Загрузка образов оборвалась (попытка $attempt из 3). Повторяем через 15 с…"
         sleep 15
@@ -1572,6 +1696,7 @@ do_update() {
 
     version_id "$TARGET" && version_id "$CURRENT" || stop "Укажите номер выпуска в формате X.Y.Z."
     [ ! -e "$ROLLBACK_STATE" ] || stop "Откат не завершён. Повторите --rollback или восстановите установку и выполните --abort-rollback ВЕРСИЯ."
+    compose_overrides
     resolve_pending_transition
 
     head2 "Обновление $CURRENT → $TARGET"
@@ -1619,7 +1744,7 @@ EOF
     apply_autofill "$env_new"
     generate_secrets "$env_new"
 
-    compose -f "$NEW_DIR/docker-compose.yml" --env-file "$env_new" config -q || {
+    compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" config -q || {
         rm -f "$env_new"
         stop "Compose-файл версии $TARGET не разбирается с вашим .env. Система работает на $CURRENT."
     }
