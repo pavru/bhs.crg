@@ -62,7 +62,8 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         {
             if (ctx.Data[key] is not JsonElement el) continue;
             if (MaterialQualityInjector.TryInject(el, identityFields, targetField, byKey, reqByDoc, out var injected,
-                schema: schema, declaredType: schema.FieldType(instance.DocumentTypeId, key),
+                schema: schema, declaredType: ctx.TabularBindingTypes.GetValueOrDefault(key)
+                    ?? schema.FieldType(instance.DocumentTypeId, key),
                 referenceMarker: ctx.QualityReferenceKey))
                 ctx.Set(key, injected);
         }

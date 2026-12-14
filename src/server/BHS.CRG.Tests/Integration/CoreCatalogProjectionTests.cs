@@ -302,6 +302,32 @@ public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) :
         Assert.Equal(originalSchema, (await types.GetByIdAsync(root.Id))!.Schema.RootElement.GetRawText());
     }
 
+    [Fact]
+    public async Task LegacyConcreteNomenclature_KeepsInvoiceIntakeOnRequiredArticle()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
+        var root = CreateType("LegacyInvoiceMaterials", null, """
+            {"tags":["role.nomenclature"],"fields":[
+                {"key":"Наименование","tags":["identity"]},
+                {"key":"Артикул","type":"string"},
+                {"key":"АртикулПоставщика","type":"string","required":true}]}
+            """);
+        await types.AddAsync(root);
+        await types.SaveChangesAsync();
+
+        var result = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
+        Assert.Contains("АртикулПоставщика", result.Reason);
+        using var read = fixture.Services.CreateScope();
+        var intake = read.ServiceProvider.GetRequiredService<INomenclatureIntake>();
+        var form = Assert.Single(await intake.DescribeAsync(), kind => kind.TypeId == root.Id);
+        Assert.Empty(form.Refusals);
+        Assert.Contains(form.Fields, field => field.Key == "АртикулПоставщика" && field.Required);
+        Assert.DoesNotContain(FunctionalTag.NomenclatureArticle, form.Mapped ?? []);
+    }
+
     private static DocumentType CreateType(string code, Guid? parent, string schema) =>
         DocumentType.Create(code, code, DocumentTypeKind.Composite, parent, JsonDocument.Parse(schema),
             "id", TypeVisibility.Shared);
@@ -314,6 +340,37 @@ public sealed class CoreCatalogProjectionStartupTests
         protected override string ModuleCode => "id";
         protected override string DatabaseSuffix => "unf02";
         protected override IReadOnlyList<string> SchemasDroppedBeforeStart => ["public"];
+    }
+
+    private sealed class LegacyWorkCatalogHost : ModuleOnlyHost
+    {
+        protected override string ModuleCode => "work";
+        protected override string DatabaseSuffix => "unflegacywork";
+        protected override bool UseConnectionPooling => false;
+    }
+
+    [Fact]
+    public async Task RestartWithWork_SkipsDependentTypeWhenLegacyVariantIsADocument()
+    {
+        Guid legacyId;
+        await using (var first = new LegacyWorkCatalogHost())
+        {
+            await first.InitializeAsync();
+            await first.ResetDatabaseAsync();
+            using var seed = first.Services.CreateScope();
+            var m = seed.ServiceProvider.GetRequiredService<IMediator>();
+            var legacy = await m.Send(new CreateDocumentTypeCommand("Старый вариант", CoreRecordTypes.WorkVariantCode,
+                DocumentTypeKind.Document, null, JsonDocument.Parse("""{"fields":[{"key":"Наименование","type":"string"}]}""")));
+            legacyId = legacy.Id;
+        }
+
+        await using var restart = new LegacyWorkCatalogHost();
+        using var restarted = restart.Services.CreateScope();
+        Assert.Equal("work", Assert.Single(restarted.ServiceProvider.GetRequiredService<ModuleRegistry>().Enabled).Code);
+        var all = await restarted.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
+        Assert.Contains(all, type => type.Code == CoreRecordTypes.WorkTypeCode);
+        Assert.Contains(all, type => type.Id == legacyId && type.Kind == DocumentTypeKind.Document);
+        Assert.DoesNotContain(all, type => type.Code == BHS.CRG.Modules.Work.WorkRecordTypes.LineDetails.Code);
     }
 
     [Fact]

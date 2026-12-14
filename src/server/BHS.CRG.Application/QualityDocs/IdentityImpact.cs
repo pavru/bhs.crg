@@ -78,16 +78,20 @@ public class IdentityImpactHandler(
             pending = await objectRepo.FindAsync(row => baseIds.Contains(row.Id), ct);
             foreach (var row in pending) objects[row.Id] = row;
         }
+        await MaterialDocumentFields.LoadSourcesAsync(objects, replacements, objectRepo, ct);
 
         var scopes = new MaterialScopes(subtree, ct);
         var candidates = new List<KeyChange>();
         foreach (var row in rows)
         {
             var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
+            var setId = scope.Level == CatalogScope.Set ? scope.Id : null;
             var oldData = await EffectiveDataAsync(row, scope, objects, null, scopes);
             var nextData = await EffectiveDataAsync(row, scope, objects, replacements, scopes);
-            var old = MaterialRows(oldData, row.CompositeTypeId, before, oldSchema).ToDictionary();
-            var next = MaterialRows(nextData, row.CompositeTypeId, after, nextSchema).ToDictionary();
+            var old = MaterialRows(oldData, row.CompositeTypeId, before, oldSchema,
+                value => MaterialDocumentFields.Resolve(value, setId, objects, null)).ToDictionary();
+            var next = MaterialRows(nextData, row.CompositeTypeId, after, nextSchema,
+                value => MaterialDocumentFields.Resolve(value, setId, objects, replacements)).ToDictionary();
             foreach (var key in old.Keys.Union(next.Keys))
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
@@ -140,23 +144,25 @@ public class IdentityImpactHandler(
     }
 
     private static IEnumerable<KeyValuePair<string, MaterialMatchKeys>> MaterialRows(JsonElement value, Guid type,
-        string[] fields, MaterialKeySchema schema, string path = "", int depth = -1)
+        string[] fields, MaterialKeySchema schema, Func<JsonElement, JsonElement> resolveValue,
+        string path = "", int depth = -1)
     {
         if (depth >= MaterialKeySchema.MaxDepth) yield break;
+        value = resolveValue(value);
         if (value.ValueKind == JsonValueKind.Array)
         {
             var index = 0;
             foreach (var item in value.EnumerateArray())
-                foreach (var material in MaterialRows(item, type, fields, schema, $"{path}[{index++}]", depth + 1))
+                foreach (var material in MaterialRows(item, type, fields, schema, resolveValue, $"{path}[{index++}]", depth + 1))
                     yield return material;
             yield break;
         }
         if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) yield break;
         if (schema.IsMaterial(type))
-            yield return new(path, MaterialIdentity.MatchKeysOf(value, fields, schema.ReferenceFields(type)));
+            yield return new(path, MaterialIdentity.MatchKeysOf(value, fields, schema.ReferenceFields(type), resolveValue: resolveValue));
         foreach (var (key, child) in schema.InlineFields(type))
             if (value.TryGetProperty(key, out var item))
-                foreach (var material in MaterialRows(item, child, fields, schema, $"{path}.{key}", depth + 1))
+                foreach (var material in MaterialRows(item, child, fields, schema, resolveValue, $"{path}.{key}", depth + 1))
                     yield return material;
     }
 

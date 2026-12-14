@@ -65,7 +65,8 @@ public static class QualityLinkScanner
         foreach (var (key, typeId) in schema.InlineFields(documentTypeId))
         {
             if (!ctx.Data.TryGetValue(key, out var raw) || raw is not JsonElement value) continue;
-            Walk(value, key, typeId, schema, identityFields, targetField, diagnostics, referenceAddresses, 0);
+            Walk(value, key, ctx.TabularBindingTypes.GetValueOrDefault(key) ?? typeId,
+                schema, identityFields, targetField, diagnostics, referenceAddresses, 0);
         }
     }
 

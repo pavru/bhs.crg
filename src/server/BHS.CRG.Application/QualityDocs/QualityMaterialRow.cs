@@ -16,24 +16,30 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         var target = MaterialIdentity.QualityDocFieldOf(allTypes);
         var unique = new Dictionary<string, QualityMaterialRow>(StringComparer.Ordinal);
         foreach (var (key, type) in schema.InlineFields(documentTypeId))
-            if (context.Data.TryGetValue(key, out var value) && value is JsonElement json)
-                Walk(json, type, 0);
+            if (!context.TabularBindingTypes.ContainsKey(key)) CollectField(key, type, tabular: false);
+        foreach (var (key, rowType) in context.TabularBindingTypes)
+            CollectField(key, rowType ?? schema.FieldType(documentTypeId, key), tabular: true);
         return [.. unique.Values];
 
-        void Walk(JsonElement value, Guid? declared, int depth)
+        void CollectField(string key, Guid? type, bool tabular)
+        {
+            if (context.Data.TryGetValue(key, out var value) && value is JsonElement json)
+                Walk(json, type, tabular, 0);
+        }
+
+        void Walk(JsonElement value, Guid? declared, bool tabular, int depth)
         {
             if (depth >= MaterialKeySchema.MaxDepth) return;
             if (value.ValueKind == JsonValueKind.Array)
             {
-                foreach (var row in value.EnumerateArray()) Walk(row, declared, depth + 1);
+                foreach (var row in value.EnumerateArray()) Walk(row, declared, tabular, depth + 1);
                 return;
             }
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
             var type = schema.TypeOf(value, declared);
-            if (type is not { } id) return;
-            if (materialTypes.Contains(id))
+            if (tabular || type is { } id && materialTypes.Contains(id))
             {
-                var referenceFields = schema.ReferenceFields(id);
+                var referenceFields = schema.ReferenceFields(type);
                 var keys = MaterialIdentity.MatchKeysOf(value, fields, referenceFields, context.QualityReferenceKey);
                 if (!IdentityKey.IsEmpty(keys.Current) && !unique.ContainsKey(keys.Current))
                 {
@@ -43,8 +49,9 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                         ? null : keys.Legacy, string.Join(" · ", values), values));
                 }
             }
-            foreach (var (key, child) in schema.InlineFields(id))
-                if (key != target && value.TryGetProperty(key, out var nested)) Walk(nested, child, depth + 1);
+            if (type is not { } known) return;
+            foreach (var (key, child) in schema.InlineFields(known))
+                if (key != target && value.TryGetProperty(key, out var nested)) Walk(nested, child, tabular: false, depth + 1);
         }
     }
 

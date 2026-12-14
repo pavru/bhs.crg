@@ -25,12 +25,18 @@ public static class MaterialIdentity
 {
     /// <summary>Один ключ для сырой карточки и для ссылки, уже развёрнутой при генерации.</summary>
     public static string KeyOf(JsonElement row, IReadOnlyList<string> fields,
-        IReadOnlySet<string>? referenceFields = null, Func<string, Guid?>? resolvedReference = null) => IdentityKey.From(fields, field =>
+        IReadOnlySet<string>? referenceFields = null, Func<string, Guid?>? resolvedReference = null) =>
+        ReadKey(row, fields, referenceFields, (_, field) => resolvedReference?.Invoke(field));
+
+    private static string ReadKey(JsonElement row, IReadOnlyList<string> fields, IReadOnlySet<string>? referenceFields,
+        Func<JsonElement, string, Guid?>? resolvedReference = null, Func<JsonElement, JsonElement>? resolveValue = null) =>
+        IdentityKey.From(fields, field =>
     {
         if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty(field, out var value)) return null;
+        if (resolveValue is not null) value = resolveValue(value);
         if (value.ValueKind == JsonValueKind.String) return value.GetString();
         if (referenceFields?.Contains(field) != true) return null;
-        return (ReferenceOf(value) ?? resolvedReference?.Invoke(field))?.ToString();
+        return (ReferenceOf(value) ?? resolvedReference?.Invoke(value, field))?.ToString();
     });
 
     internal static Guid? ReferenceOf(JsonElement value, string? marker = null) => CatalogRefs.EntryId(value)
@@ -38,11 +44,11 @@ public static class MaterialIdentity
             && entry.ValueKind == JsonValueKind.String && entry.TryGetGuid(out var id) ? id : null);
 
     internal static MaterialMatchKeys MatchKeysOf(JsonElement row, IReadOnlyList<string> fields,
-        IReadOnlySet<string>? referenceFields, string? marker = null)
+        IReadOnlySet<string>? referenceFields, string? marker = null, Func<JsonElement, JsonElement>? resolveValue = null)
     {
-        var current = KeyOf(row, fields, referenceFields, field => ReferenceOf(row.GetProperty(field), marker));
+        var current = ReadKey(row, fields, referenceFields, (value, _) => ReferenceOf(value, marker), resolveValue);
         // Редактор прежних связей оставлял ссылочные компоненты пустыми.
-        var legacy = referenceFields is { Count: > 0 } ? KeyOf(row, fields) : current;
+        var legacy = referenceFields is { Count: > 0 } ? ReadKey(row, fields, null, resolveValue: resolveValue) : current;
         return new(current, legacy);
     }
 

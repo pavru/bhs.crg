@@ -149,7 +149,7 @@ public sealed class CoreCatalogProjectionHandler(
         var target = TargetCatalog(spec, all);
         var byId = all.ToDictionary(type => type.Id);
         var targetFamily = target is null ? [] : Family(target, all).Select(type => type.Id).ToHashSet();
-        var children = Family(root, all).Where(type => type.Id != root.Id).ToArray();
+        var family = Family(root, all);
         var effective = DocumentTypeSchemaReader.EffectiveFields(root.Id, byId);
         var tagged = SchemaTags.TaggedFieldsInSchemaOrder(root, all);
         var local = LocalFields(root.Schema.RootElement).GroupBy(field => field.GetProperty("key").GetString()!).ToArray();
@@ -203,8 +203,8 @@ public sealed class CoreCatalogProjectionHandler(
 
             if (spec == CoreRecordTypes.Nomenclature && existing?.Required != true
                 && !tagged.Any(tag => tag.Key == key && declared.Tags.Contains(tag.Tag.Code))
-                && LegacyIntakeField(children, byId, declared, key, targetFamily) is { } legacy)
-                return (null, unitKey, $"Сопоставьте поле «{legacy.Field}» у подтипа «{legacy.Type}» с назначением «{declared.Title}».");
+                && LegacyIntakeField(family, byId, declared, key, targetFamily) is { } legacy)
+                return (null, unitKey, $"Сопоставьте поле «{legacy.Field}» у типа «{legacy.Type}» с назначением «{declared.Title}».");
 
             var old = fields.GetValueOrDefault(key);
             var node = old.ValueKind == JsonValueKind.Object ? JsonNode.Parse(old.GetRawText())!.AsObject() : null;
@@ -247,7 +247,7 @@ public sealed class CoreCatalogProjectionHandler(
             .Concat(TypeOwnershipRules.Violations(projected, byId)).ToArray();
         if (conflicts.Length > 0) return (null, unitKey, string.Join(" ", conflicts));
 
-        foreach (var child in children)
+        foreach (var child in family.Where(type => type.Id != root.Id))
         {
             var own = LocalFields(child.Schema.RootElement).Any(field => claimed.Contains(field.GetProperty("key").GetString()!));
             var effectiveKeys = DocumentTypeSchemaReader.EffectiveFields(child.Id, byId).Select(field => field.Key).ToHashSet();
@@ -257,18 +257,18 @@ public sealed class CoreCatalogProjectionHandler(
         return (draft, unitKey, null);
     }
 
-    private static (string Type, string Field)? LegacyIntakeField(IReadOnlyList<DocumentType> children,
+    private static (string Type, string Field)? LegacyIntakeField(IReadOnlyList<DocumentType> family,
         IReadOnlyDictionary<Guid, DocumentType> byId, ModuleFieldSpec declared, string key, IReadOnlySet<Guid> units)
     {
         var article = declared.Tags.Contains(FunctionalTag.NomenclatureArticle);
         var unit = declared.Tags.Contains(FunctionalTag.NomenclatureUnit);
         if (!article && !unit) return null;
-        foreach (var child in children.Where(type => !type.IsAbstract))
+        foreach (var type in family.Where(type => !type.IsAbstract))
         {
-            var legacy = DocumentTypeSchemaReader.EffectiveFields(child.Id, byId).FirstOrDefault(field =>
+            var legacy = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).FirstOrDefault(field =>
                 field.Key != key && field.Required && !field.Locked && !field.Computed
                 && (article ? LooksLikeArticle(field) : field is { Type: "complex", TypeId: { } id } && units.Contains(id)));
-            if (legacy is not null) return (child.Name, legacy.Title ?? legacy.Key);
+            if (legacy is not null) return (type.Name, legacy.Title ?? legacy.Key);
         }
         return null;
     }

@@ -513,8 +513,9 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
 
             var target = TargetOf(f, all);
 
-            // Цели нет — пропуск, а не отказ, и для уже заведённого типа тоже (см. ниже).
-            if (target is null && spec.SkipWhenBlocked) return null;
+            // Зависимость может быть занята старым пользовательским определением. Для
+            // отложенной проекции непригодная цель равнозначна отсутствующей.
+            if (spec.SkipWhenBlocked && (target is null || !CanUseTarget(spec, target))) return null;
 
             if (target is null)
                 throw new ConflictException(f.TargetRole is { Length: > 0 } role
@@ -574,6 +575,15 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
                   "либо типу, который справочником быть не может)"
                 : $"типа «{f.Target}»")
             .FirstOrDefault();
+
+    /// <summary>Занятая цель отложенной проекции, которую объявление не может использовать.</summary>
+    public static string? IncompatibleTargetOf(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
+        spec.Fields.Where(f => f.Target is { Length: > 0 } || f.TargetRole is { Length: > 0 })
+            .Select(f => TargetOf(f, all))
+            .FirstOrDefault(target => target is not null && !CanUseTarget(spec, target))?.Name;
+
+    private static bool CanUseTarget(ModuleTypeSpec spec, DocumentType target) =>
+        target.Kind == DocumentTypeKind.Composite && TypeOwnershipRules.Allows(spec.Module, target.Module);
 
     /// <summary>
     /// Цель поля: по коду типа либо по роли (issue #1101). Роль разрешает тот же расчёт, которым

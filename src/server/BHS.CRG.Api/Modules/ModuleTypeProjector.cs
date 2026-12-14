@@ -142,6 +142,13 @@ public static class ModuleTypeProjector
             return;
         }
 
+        if (ModuleTypeProjectionHandler.IncompatibleTargetOf(spec, all) is { } incompatible)
+        {
+            log.LogWarning("Проекция типа «{Code}» отложена: «{Target}» имеет несовместимый вид или владельца.",
+                spec.Code, incompatible);
+            return;
+        }
+
         // Сюда дорога есть: команда вернула «не завёл», а по базе причина не воспроизвелась —
         // значит она успела измениться либо пропуск случился по причине, о которой здесь не знают.
         // Молчать нельзя: типа в системе нет, и это единственное место, где это заметно.

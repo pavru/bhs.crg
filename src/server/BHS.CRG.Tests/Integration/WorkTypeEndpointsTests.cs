@@ -6,6 +6,8 @@ using BHS.CRG.Api.Endpoints.Core;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
+using IModuleWorkTypes = BHS.CRG.Modules.Ports.IModuleWorkTypes;
 
 namespace BHS.CRG.Tests.Integration;
 
@@ -43,6 +45,41 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         Assert.False(string.IsNullOrEmpty(body.GetProperty("version").GetString()));
         var stored = await seed.SendAsync(new GetCommonDataEntryQuery(body.GetProperty("id").GetGuid()));
         Assert.Equal("01.02", stored!.Data.RootElement.GetProperty("Код").GetString());
+    }
+
+    [Fact]
+    public async Task EstimateQuickCreate_UsesProjectedLegacyFieldsInBothEndpointsAndModulePort()
+    {
+        var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
+            {"fields":[{"key":"Шифр","type":"string","tags":["identity:1"]},
+                {"key":"Работа","type":"string","tags":["identity:2"]},
+                {"key":"Ед","type":"complex","typeId":"{{units.Id}}"}]}
+            """);
+        Assert.Null((await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
+        var metre = await seed.RecordAsync(units.Id, "м");
+        using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
+        var created = await estimator.PostAsJsonAsync("/api/work-types", new
+        {
+            displayName = "03 Прокладка кабеля",
+            workType = new { code = "03", name = "Прокладка кабеля", unitId = metre.Id, unitName = "м" },
+        });
+        created.EnsureSuccessStatusCode();
+        var body = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var id = body.GetProperty("id").GetGuid();
+        Assert.Equal(type.Id, body.GetProperty("compositeTypeId").GetGuid());
+        var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=03")).EnumerateArray());
+        foreach (var answer in new[] { body, choice })
+        {
+            Assert.Equal("Шифр", answer.GetProperty("workTypeFields").GetProperty("code").GetString());
+            Assert.Equal("Ед", answer.GetProperty("workTypeFields").GetProperty("unit").GetString());
+            Assert.Equal(metre.Id, answer.GetProperty("data").GetProperty("Ед").GetProperty("entryId").GetGuid());
+            Assert.False(answer.GetProperty("data").TryGetProperty("Код", out _));
+        }
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        var read = Assert.Single((await port.GetAsync([id]))!);
+        Assert.Equal(("03", "Прокладка кабеля", (Guid?)metre.Id), (read.Code, read.Name, read.UnitId));
     }
 
     /// <summary>

@@ -371,11 +371,11 @@ public class DataSetResolver(
                     if (field is not null && DocumentTypeSchemaReader.IsSingleComposite(field.Type))
                     {
                         if (mapped.Count > 0)
-                            ctx.Set(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped[0]));
+                            ctx.SetTabularBinding(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped[0]), rowTypeId);
                     }
                     else
                     {
-                        ctx.Set(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped));
+                        ctx.SetTabularBinding(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped), rowTypeId);
                     }
                 }
 

@@ -9,10 +9,20 @@ namespace BHS.CRG.Application.Generation;
 public class GenerationContext
 {
     private readonly Dictionary<string, object?> _data = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Guid?> _tabularBindingTypes = new(StringComparer.OrdinalIgnoreCase);
 
     public void Set(string key, object? value) => _data[key] = value;
 
     public IReadOnlyDictionary<string, object?> Data => _data;
+
+    /// <summary>Фактические типы строк привязанных наборов. Эти сведения не входят в данные шаблона.</summary>
+    public IReadOnlyDictionary<string, Guid?> TabularBindingTypes => _tabularBindingTypes;
+
+    public void SetTabularBinding(string key, JsonElement value, Guid? rowTypeId)
+    {
+        Set(key, value);
+        _tabularBindingTypes[key] = rowTypeId;
+    }
 
     /// <summary>Временный маркер ID ссылок в процессе сборки контекста.</summary>
     public string? QualityReferenceKey { get; set; }
@@ -26,6 +36,8 @@ public class GenerationContext
     {
         var copy = new GenerationContext();
         foreach (var (k, v) in _data) copy._data[k] = v;
+        foreach (var (k, v) in _tabularBindingTypes)
+            if (!StringComparer.OrdinalIgnoreCase.Equals(k, key)) copy._tabularBindingTypes[k] = v;
         copy._data[key] = value;
         return copy;
     }

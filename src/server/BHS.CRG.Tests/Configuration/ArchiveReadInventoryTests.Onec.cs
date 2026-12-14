@@ -32,6 +32,9 @@ public partial class ArchiveReadInventoryTests
         reads.Add(
             "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|pending = await objectRepo.FindAsync(row => baseIds.Contains(row.Id), ct);",
             Service("базовые карточки из архива продолжают давать унаследованные значения ключа"));
+        reads.Add(
+            "BHS.CRG.Application/QualityDocs/MaterialDocumentFields.cs|pending = await objectRepo.FindAsync(row => ids.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set, ct);",
+            Service("сохранённая ссылка получает поле документа того же комплекта, включая архивные записи"));
         return reads;
     }
 }

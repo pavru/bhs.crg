@@ -1,0 +1,151 @@
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
+using BHS.CRG.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+public partial class QualityDocContextShapeTests
+{
+    [Fact]
+    public async Task CertificateRows_IncludeUntypedCsvAndMatchReferenceInMaterializedSubtype()
+    {
+        TypstRequired.Ensure();
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var unit = await CreateUnitAsync(scope, units.Id, "Штука");
+        var plain = await m.Send(new CreateDocumentTypeCommand("Основа строки", "CSVBase", DocumentTypeKind.Composite,
+            null, J("{'fields':[]}")));
+        var subtype = await m.Send(new CreateDocumentTypeCommand("Подтип материала", "CSVMaterial", DocumentTypeKind.Composite,
+            plain.Id, J($$"""
+                {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                  {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+                  {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                """)));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с CSV", "CSVAct", DocumentTypeKind.Document,
+            null, J($$"""
+                {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+                  {'key':'ПростойCSV','type':'array'},{'key':'ТипизированныйCSV','type':'array','typeId':'{{plain.Id}}'}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        await BindAsync(scope, act.Id, "ПростойCSV", "A\ncoupling\n", new() { ["Артикул"] = "A" });
+        await BindAsync(scope, act.Id, "ТипизированныйCSV", "A,U\nflange,Штука\n", new()
+        {
+            ["Артикул"] = "A",
+            ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
+        }, subtype.Id);
+        var textCert = await AddCertAsync(scope, seed.CertTypeId, "QA-TEXT");
+        var exactCert = await AddCertAsync(scope, seed.CertTypeId, "QA-SUBTYPE");
+        var exactKey = $"flange | {unit.Id}";
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("coupling | ", null)], textCert.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new(exactKey, null)], exactCert.Id));
+
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", CorePermissions.DataSetsRead);
+        var path = $"/api/quality-docs/materials/{act.Id}";
+        var rows = (await reader.GetFromJsonAsync<QualityMaterialRow[]>(path))!;
+        Assert.Contains(rows, row => row.Key == "coupling | ");
+        Assert.Contains(rows, row => row.Key == exactKey && row.LegacyKey == "flange | ");
+        using var withoutSourceAccess = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read");
+        Assert.Empty((await withoutSourceAccess.GetFromJsonAsync<QualityMaterialRow[]>(path))!);
+
+        var built = await BuildAsync(scope, act.Id);
+        var generator = scope.ServiceProvider.GetRequiredService<IDocumentGeneratorFactory>().Create(OutputFormat.Pdf);
+        var bytes = await generator.GenerateAsync(new("""
+            #let d = json("data.json")
+            #d.at("ПростойCSV").at(0).at("Качество").at("displayName") /
+            #d.at("ТипизированныйCSV").at(0).at("Качество").at("displayName")
+            """, OutputFormat.Pdf, built.Context));
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(bytes);
+        Assert.Contains("QA-TEXT", pdf.GetPage(1).Text);
+        Assert.Contains("QA-SUBTYPE", pdf.GetPage(1).Text);
+    }
+
+    [Fact]
+    public async Task IdentityImpact_UsesCurrentAndProposedFieldsOfReferencedDocuments()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var firstUnit = await CreateUnitAsync(scope, units.Id, "Штука");
+        var nextUnit = await CreateUnitAsync(scope, units.Id, "Комплект");
+        using var referenceSchema = J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+                {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, referenceSchema));
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник единицы", "UnitSource",
+            DocumentTypeKind.Document, null, J($$"""{'fields':[{'key':'Единица','type':'complex','typeId':'{{units.Id}}'}]}""")));
+        var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(source.Id, UnitData(firstUnit.Id)));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+            {'Материалы':[{'Артикул':'Муфта','Единица':{'$ref':'document','instanceId':'{{source.Id}}','fieldKey':'Единица'} }]}
+            """)));
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-DOCUMENT-FIELD");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new($"муфта | {firstUnit.Id}", null)], cert.Id));
+        Assert.True(await HasCertificateAsync());
+
+        using var textSchema = J("""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Единица','type':'string','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        using var proposedSource = UnitData(nextUnit.Id);
+        var schemaImpact = await m.Send(new IdentityImpactQuery(seed.MaterialTypeId, textSchema));
+        var dataImpact = await m.Send(new IdentityImpactQuery(seed.MaterialTypeId, referenceSchema,
+            [new(source.Id, proposedSource.RootElement)]));
+        Assert.True(schemaImpact.Changed);
+        Assert.Equal(1, schemaImpact.AffectedLinks);
+        Assert.True(dataImpact.Changed);
+        Assert.Equal(1, dataImpact.AffectedLinks);
+        Assert.True(await HasCertificateAsync());
+
+        async Task<bool> HasCertificateAsync() => ((JsonElement)(await BuildAsync(scope, act.Id)).Context.Data["Материалы"]!)
+            .EnumerateArray().Single().TryGetProperty("Качество", out _);
+    }
+
+    private static JsonDocument UnitData(Guid unitId) => J($$"""{'Единица':{'$ref':'catalog','entryId':'{{unitId}}'} }""");
+
+    private static async Task<DomainObject> CreateUnitAsync(IServiceScope scope, Guid unitType, string name)
+    {
+        var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+        var record = DomainObject.Create(unitType, name, JsonSerializer.SerializeToDocument(new { Наименование = name }), CatalogScope.System, null);
+        await records.AddAsync(record);
+        await records.SaveChangesAsync();
+        return record;
+    }
+
+    private static async Task<BuiltGenerationContext> BuildAsync(IServiceScope scope, Guid documentId)
+    {
+        var doc = (await M(scope).Send(new GetDocumentInstanceQuery(documentId)))!;
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        return await builder.BuildAsync(DocumentView.From(doc), TestAccess.All, await builder.LoadSchemasAsync(default), default);
+    }
+
+    private static async Task BindAsync(IServiceScope scope, Guid owner, string target, string csv,
+        Dictionary<string, string> mapping, Guid? materializedType = null)
+    {
+        var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
+        var upload = await data.UploadFileAsync(new UploadFileInput(Encoding.UTF8.GetBytes(csv),
+            target + ".csv", "text/csv", "Материалы", "System", null), default);
+        var detected = Assert.Single(await data.DetectSourceCandidatesAsync(upload.Id, TestAccess.All, default));
+        var source = await data.CreateSourceAsync(upload.Id, new CreateSourceInput(target, detected.SheetOrPath, null), TestAccess.All, default);
+        if (materializedType is { } type)
+            await data.SetMaterializationAsync(source.Id, type, mapping, null, null, default);
+        await data.CreateBindingAsync(new CreateBindingInput(owner, source.Id, target, materializedType is null ? mapping : null), default);
+    }
+}

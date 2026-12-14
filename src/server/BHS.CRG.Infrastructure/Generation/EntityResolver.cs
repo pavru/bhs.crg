@@ -17,14 +17,6 @@ namespace BHS.CRG.Infrastructure.Generation;
 /// </summary>
 public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEvaluator) : IEntityResolver
 {
-    // Предел ЦЕПОЧКИ ССЫЛОК: сколько переходов ref→ref разворачиваем подряд. Считается только на
-    // переходах, а не на вложенности JSON (issue #723): раньше счётчик был один на оба, и каждая
-    // развёрнутая ссылка съедала две единицы (заход внутрь резолвнутого объекта + обход его полей),
-    // из-за чего живая цепочка «строка источника → документ → персона → приказ → организация»
-    // упиралась в предел на последнем звене, а сканер выдавал обрыв за удалённую запись.
-    // Ортогонален allowInstanceRefs (защита от циклов по документам).
-    private const int MaxRefDepth = 8;
-
     // Предел вложенности САМОГО JSON — защита от патологически глубоких структур (рекурсия обхода).
     // Отдельный и с большим запасом: обычные реквизиты в него не упираются, и расходовать на него
     // бюджет ссылок незачем.
@@ -196,7 +188,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
             case JsonValueKind.Object when node.TryGetProperty("$ref", out var refTypeProp):
                 // Бюджет цепочки исчерпан — ссылку оставляем сырой, но помечаем ПОЧЕМУ: иначе сканер
                 // прочтёт её как ссылку на удалённую запись и пошлёт искать то, чего не терялось.
-                return refDepth >= MaxRefDepth
+                return refDepth >= RefReader.MaxReferenceDepth
                     ? MarkDepthLimited(node)
                     : await ResolveRefObject(node, refTypeProp.GetString(), scope, refDepth, nodeDepth,
                         allowInstanceRefs, entryProvenanceKey, ct);
@@ -277,12 +269,9 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
             //
             // Раньше здесь было «значение как есть, без рекурсии — сохраняем текущее поведение».
             // Цикл держит тот же бюджет цепочки (refDepth), что и остальные ветки: A→B→A упрётся в
-            // MaxRefDepth и будет помечен пределом, а не уйдёт в бесконечность.
-            case "document"
-                when node.TryGetProperty("instanceId", out var instIdProp) && Guid.TryParse(instIdProp.GetString(), out var instId)
-                     && node.TryGetProperty("fieldKey", out var fieldKeyProp):
+            // MaxReferenceDepth и будет помечен пределом, а не уйдёт в бесконечность.
+            case "document" when RefReader.TryDocumentField(node, out var instId, out var fieldKey):
             {
-                var fieldKey = fieldKeyProp.GetString() ?? string.Empty;
                 var refObj = await db.DomainObjects.AsNoTracking()
                     .FirstOrDefaultAsync(o => o.Id == instId && o.ScopeLevel == CatalogScope.Set && o.ScopeId == scope.SetId, ct);
                 // Документа нет — это и есть «цель не найдена», сырая ссылка без пометки.
