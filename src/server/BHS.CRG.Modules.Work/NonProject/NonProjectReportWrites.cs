@@ -24,7 +24,7 @@ internal static class NonProjectReportWrites
 
     private static Task<IResult> SaveOwnAsync(Guid id, NonProjectReportRequest body, HttpRequest http,
         IModuleUser user, IModuleEmployees employees, NonProjectReportWriter writer, NonProjectReportViews views,
-        CancellationToken ct) => ReportRefusals.RunAsync(async () =>
+        CancellationToken ct) => RunLineWriteAsync(async () =>
         {
             var owner = await NonProjectReportEndpoints.OwnerAsync(user, employees, ct);
             try
@@ -69,12 +69,24 @@ internal static class NonProjectReportWrites
 
     private static Task<IResult> CorrectAsync(Guid id, NonProjectCorrectionRequest body, HttpRequest http,
         NonProjectReportWriter writer, NonProjectReportViews views, CancellationToken ct) =>
-        ReportRefusals.RunAsync(async () =>
+        RunLineWriteAsync(async () =>
         {
             var viewer = ReportViewer.Of(ModuleReach.All) with { IsNonProject = true };
             var report = await writer.CorrectAsync(viewer, id, body, SeenVersions.Required(http, "отчёта"), ct);
             return Results.Ok((await views.ManyAsync([report], ct))[0]);
         });
+
+    private static Task<IResult> RunLineWriteAsync(Func<Task<IResult>> write) => ReportRefusals.RunAsync(async () =>
+    {
+        try
+        {
+            return await write();
+        }
+        catch (NonProjectAssignmentCancelledException cancelled)
+        {
+            return Results.BadRequest(new { code = "assignment-cancelled", error = cancelled.Message });
+        }
+    });
 
     private static Task<IResult> DecideAsync(Guid id, bool accept, string? comment, Guid? changeId, DateTimeOffset? deviceTime,
         HttpRequest http, NonProjectReportWriter writer, NonProjectReportViews views, CancellationToken ct) =>

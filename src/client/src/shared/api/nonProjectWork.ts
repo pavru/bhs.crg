@@ -127,20 +127,32 @@ export function useNonProjectWorkTypes(q: string, office: boolean, enabled: bool
   });
 }
 
+async function readNonProjectItemsById<T>(path: string, key: string, ids: string[], signal: AbortSignal) {
+  const items: T[] = [];
+  for (let start = 0; start < ids.length; start += 100) {
+    const params = new URLSearchParams(ids.slice(start, start + 100).map(id => [key, id]));
+    const { data } = await apiClient.get<WithItems<T>>(root + path, { params, signal });
+    items.push(...data.items);
+  }
+  return items;
+}
+
 export function useNonProjectWorkTypesById(ids: string[]) {
   return useQuery({
     queryKey: [...NON_PROJECT_KEY, 'catalog-by-id', ids],
     enabled: ids.length > 0,
     staleTime: 0,
-    queryFn: async ({ signal }) => {
-      const items: WorkChoice[] = [];
-      for (let start = 0; start < ids.length; start += 100) {
-        const params = new URLSearchParams(ids.slice(start, start + 100).map(id => ['id', id]));
-        const { data } = await apiClient.get<WithItems<WorkChoice>>(root + '/reports/catalog/work-types', { params, signal });
-        items.push(...data.items);
-      }
-      return items;
-    },
+    queryFn: ({ signal }) => readNonProjectItemsById<WorkChoice>('/reports/catalog/work-types', 'id', ids, signal),
+  });
+}
+
+export function useNonProjectAssignmentLinks(report: Pick<NonProjectReport, 'id' | 'version'>, ids: string[]) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, 'assignment-links', report.id, report.version, ids],
+    enabled: ids.length > 0,
+    staleTime: 0,
+    queryFn: ({ signal }) => readNonProjectItemsById<string>(
+      '/reports/' + encodeURIComponent(report.id) + '/assignment-links', 'assignmentId', ids, signal),
   });
 }
 

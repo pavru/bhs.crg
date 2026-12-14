@@ -36,6 +36,13 @@ internal sealed class NonProjectAssignments(
         return query.OrderBy(a => a.Date).ThenBy(a => a.Name).ThenBy(a => a.Id).ToArrayAsync(ct);
     }
 
+    internal IQueryable<DailyAssignmentDecision> ForReport(Guid employeeId, DateOnly date, Guid[] assignmentIds) =>
+        db.DailyAssignmentDecisions.AsNoTracking().Where(a => a.IsNonProject &&
+            a.EmployeeId == employeeId && a.Date == date && assignmentIds.Contains(a.Id));
+
+    internal async Task<Guid[]> ActiveForReportAsync(Guid employeeId, DateOnly date, Guid[] assignmentIds, CancellationToken ct) =>
+        await ForReport(employeeId, date, assignmentIds).Where(a => !a.Excluded).Select(a => a.Id).ToArrayAsync(ct);
+
     internal async Task<NonProjectAssignmentView[]> OwnAsync(Guid employeeId, DateOnly date, CancellationToken ct) =>
         await ViewsAsync(await OwnRowsAsync(employeeId, date, ct), ct);
 

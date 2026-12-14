@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { sameNonProjectLine, useNonProjectWorkTypesById, type NonProjectLine, type NonProjectReport } from '@/shared/api/nonProjectWork';
+import { sameNonProjectLine, useNonProjectAssignmentLinks, useNonProjectWorkTypesById,
+  type NonProjectLine, type NonProjectReport } from '@/shared/api/nonProjectWork';
 import type { ReportShift } from '@/shared/api/workReports';
 import { formatDatePrecise } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
@@ -45,22 +46,27 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
     mine.set(linked.id, { ...line, id: linked.id });
   }
   const ids = new Set([...office.keys(), ...mine.keys()]);
-  const rows = [...ids].map(id => {
+  const compared = [...ids].map(id => {
     const local = mine.get(id);
     const server = office.get(id);
     const initial = original.get(id);
     const changed = compareAll || !sameNonProjectLine(local, initial);
     const takeLocal = changed && (choices[id] ?? sameNonProjectLine(server, initial));
-    // Сверка сохраняет актуальную связь. Восстановленная после удаления или отвязки строка самостоятельна:
-    // снятой связью снова нельзя воспользоваться, даже если на открытии формы задание ещё действовало.
-    const detached = !!local?.dailyAssignmentId && local.dailyAssignmentId !== server?.dailyAssignmentId &&
-      (local.dailyAssignmentId === initial?.dailyAssignmentId || !!local.assignmentCancelled);
-    const fromForm = detached ? { ...local, dailyAssignmentId: null, assignmentCancelled: false } : local;
-    return { id, fromForm, server, takeLocal, detached, choice: changed && !sameNonProjectLine(local, server) };
+    // Уже записанная связь переживает отмену. Вновь записываемую проверяем на дату и сотрудника отчёта.
+    const assignmentId = local?.dailyAssignmentId !== server?.dailyAssignmentId ? local?.dailyAssignmentId : undefined;
+    return { id, local, server, takeLocal, assignmentId, choice: changed && !sameNonProjectLine(local, server) };
+  });
+  const assignmentIds = sameShift ? [...new Set(compared.flatMap(({ choice, assignmentId }) =>
+    choice && assignmentId ? [assignmentId] : []))].sort() : [];
+  const assignmentLinks = useNonProjectAssignmentLinks(remote, assignmentIds);
+  const activeAssignments = new Set(assignmentLinks.data);
+  const rows = compared.map(row => {
+    const detached = !!row.assignmentId && assignmentLinks.isSuccess && !activeAssignments.has(row.assignmentId);
+    const fromForm = detached && row.local ? { ...row.local, dailyAssignmentId: null, assignmentCancelled: false } : row.local;
+    return { ...row, detached, fromForm };
   });
   const catalogIds = sameShift ? [...new Set(rows.flatMap(({ takeLocal, fromForm, server }) =>
-    takeLocal && fromForm?.workTypeId && !fromForm.dailyAssignmentId && server?.workTypeId !== fromForm.workTypeId
-      ? [fromForm.workTypeId] : []))].sort() : [];
+    takeLocal && fromForm?.workTypeId && server?.workTypeId !== fromForm.workTypeId ? [fromForm.workTypeId] : []))].sort() : [];
   const catalog = useNonProjectWorkTypesById(catalogIds);
   const known = new Map(catalog.data?.map(item => [item.id, item]));
   if (!sameShift) return <Banner tone="warning" actions={onKeepShift
@@ -74,7 +80,8 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
       if (!takeLocal || !fromForm?.workTypeId) return [];
       const persisted = server?.workTypeId === fromForm.workTypeId ? server : undefined;
       const active = known.get(fromForm.workTypeId);
-      const unit = persisted ?? active;
+      // Справочник проверяет доступность вида. Единица действующего задания закреплена при его выдаче.
+      const unit = persisted ?? (fromForm.dailyAssignmentId ? undefined : active);
       if (unit?.unitId && unit.unitId !== fromForm.unitId) {
         const unitName = unit.unitName ? ` ${unit.unitName}` : '';
         const dropLink = !!fromForm.dailyAssignmentId && fromForm.dailyAssignmentId !== persisted?.dailyAssignmentId;
@@ -83,16 +90,20 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
           line: { ...fromForm, unitId: unit.unitId, unitName: unit.unitName, volume: null,
             ...(dropLink ? { dailyAssignmentId: null, assignmentCancelled: false } : {}) } }];
       }
-      const unavailable = !persisted && !fromForm.dailyAssignmentId && catalog.isSuccess && !active;
+      const unavailable = !persisted && catalog.isSuccess && !active;
       if (!unavailable) return [];
       const description = fromForm.workTypeName || fromForm.description;
-      return [{ id, value: 'description', label: 'Вид работы недоступен. Сохранить свободное описание и очистить объём', before: fromForm,
-        line: description ? { ...fromForm, description, workTypeId: null, workTypeName: null, unitId: null, unitName: null, volume: null } : null }];
+      const action = fromForm.dailyAssignmentId ? ', снять связь с заданием' : '';
+      return [{ id, value: 'description', label: `Вид работы недоступен. Сохранить свободное описание${action} и очистить объём`,
+        before: fromForm, line: description ? { ...fromForm, description, workTypeId: null, workTypeName: null,
+          unitId: null, unitName: null, volume: null,
+          ...(fromForm.dailyAssignmentId ? { dailyAssignmentId: null, assignmentCancelled: false } : {}) } : null }];
     },
   );
   const unitsByLine = new Map(unitChoices.map(item => [item.id, item]));
+  const linksReady = !rows.some(row => row.takeLocal && row.assignmentId) || (assignmentLinks.isSuccess && !assignmentLinks.isFetching);
   const unitsReady = !catalogIds.length || (catalog.isSuccess && !catalog.isFetching);
-  const canApply = unitsReady && unitChoices.every(item => item.line && unitConfirmations[item.id] === item.value);
+  const canApply = linksReady && unitsReady && unitChoices.every(item => item.line && unitConfirmations[item.id] === item.value);
   const result = rows.flatMap(row => {
     const unit = unitsByLine.get(row.id);
     return (unit?.line && unitConfirmations[row.id] === unit.value ? unit.line : row.takeLocal ? row.fromForm : row.server) ?? [];
@@ -113,6 +124,9 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
       label={(row.detached ? 'Взять из формы без связи с заданием · ' : 'Взять из формы · ') + describe(row.fromForm)}
       description={'На сервере · ' + describe(row.server)}
       onChange={value => choose({ ...choices, [row.id]: value })} />)}
+    {assignmentIds.length > 0 && assignmentLinks.isFetching && <p role="status">Проверяем состояние заданий…</p>}
+    {assignmentIds.length > 0 && assignmentLinks.isError && <Banner tone="error"
+      actions={[{ label: 'Повторить', onClick: () => void assignmentLinks.refetch() }]}>Не удалось проверить состояние заданий.</Banner>}
     {catalogIds.length > 0 && catalog.isFetching && <p role="status">Проверяем единицы видов работ…</p>}
     {catalogIds.length > 0 && catalog.isError && <Banner tone="error"
       actions={[{ label: 'Повторить', onClick: () => void catalog.refetch() }]}>Не удалось проверить единицы видов работ.</Banner>}

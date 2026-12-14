@@ -193,6 +193,10 @@ function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assi
         assignments.some(row => row.id === line.dailyAssignmentId && row.cancelled) &&
         originalById.get(line.id)?.dailyAssignmentId !== line.dailyAssignmentId &&
         !draft.operation?.lines.some(old => old.id === line.id && old.dailyAssignmentId === line.dailyAssignmentId))) {
+        if (saved) {
+          update({ conflictId: saved.id, problem: 'Задание отменили. Сверьте строки отчёта перед сохранением.' });
+          return null;
+        }
         throw new Error('Задание отменено. Уберите новую связанную строку перед сохранением.');
       }
       const body = { date: day, shift, hours: hours === '' ? null : Number(hours), note: saved?.note, lines: outgoing };
@@ -232,8 +236,8 @@ function Editor({ day, dateInvalid, shift, periodClosed, draft, assignment, assi
     onError: error => {
       const data = (error as { response?: { data?: { existingId?: string; code?: string } } }).response?.data;
       update(current => {
-        const conflictId = isConflict(error) && data?.code !== 'directory-missing'
-          ? data?.existingId ?? current.saved?.id : undefined;
+        const needsComparison = (isConflict(error) && data?.code !== 'directory-missing') || data?.code === 'assignment-cancelled';
+        const conflictId = needsComparison ? data?.existingId ?? current.saved?.id : undefined;
         // При неопределённом исходе PUT значения из исходной версии тоже
         // могли быть перезаписаны сервером. Даём выбрать их явно.
         return {

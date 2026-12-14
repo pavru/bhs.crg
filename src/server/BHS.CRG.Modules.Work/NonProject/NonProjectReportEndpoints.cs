@@ -22,6 +22,8 @@ internal static class NonProjectReportEndpoints
         reports.MapGet("", ListAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
         reports.MapGet("/catalog/work-types", WorkTypesAsync)
             .RequireAuthorization(AppPolicies.AnyPermission(WorkModule.ReportOwn, WorkModule.NonProjectReview));
+        reports.MapGet("/{id:guid}/assignment-links", ActiveAssignmentLinksAsync)
+            .RequireAuthorization(AppPolicies.AnyPermission(WorkModule.ReportOwn, WorkModule.NonProjectReview));
         reports.MapGet("/queue", QueueAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.NonProjectReview));
         var read = AppPolicies.AnyPermission(WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.NonProjectReview);
         reports.MapGet("/{id:guid}", GetAsync).RequireAuthorization(read);
@@ -39,6 +41,19 @@ internal static class NonProjectReportEndpoints
         if (found is null) throw new InvalidRequestException(IModuleWorkTypes.NotSetUp);
         var items = found.Where(t => !t.Archived && t.UnitId is not null)
             .Select(t => new { t.Id, Name = t.DisplayName, t.UnitId, t.UnitName });
+        return Results.Ok(new { items });
+    }
+
+    private static async Task<IResult> ActiveAssignmentLinksAsync(Guid id, [FromQuery] Guid[] assignmentId,
+        IModuleUser user, IModuleEmployees employees, ReportReads reads, NonProjectAssignments assignments, CancellationToken ct)
+    {
+        if (assignmentId.Length > 100) throw new InvalidRequestException("Запросите не более 100 заданий.");
+        var viewer = await user.HasAsync(WorkModule.NonProjectReview, ct)
+            ? await ReaderAsync(user, employees, ct) : await OwnerAsync(user, employees, ct);
+        if (await reads.FindAsync(viewer, id, ct) is not { } report || !ReportReads.ContentVisible(report, viewer, user.Id))
+            throw NotFound();
+
+        var items = assignmentId.Length == 0 ? [] : await assignments.ActiveForReportAsync(report.EmployeeId, report.Date, assignmentId, ct);
         return Results.Ok(new { items });
     }
 

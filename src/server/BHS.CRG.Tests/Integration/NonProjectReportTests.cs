@@ -12,7 +12,7 @@ using static BHS.CRG.Tests.Integration.ReportWorld;
 namespace BHS.CRG.Tests.Integration;
 
 [Collection(AssignmentHost.Collection)]
-public sealed class NonProjectReportTests(AssignmentHost host)
+public sealed partial class NonProjectReportTests(AssignmentHost host)
 {
     private const string Root = "/api/work/nonproject";
 
@@ -287,6 +287,23 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         }
 
         await ChangeUnitAsync(next);
+        var reportPath = $"{Root}/reports/{Guid.NewGuid()}";
+        using var facts = await PutAsync(installer, reportPath, "0", new
+        {
+            date = Day16, shift = "day", hours = 2m, changeId = Guid.NewGuid(),
+            lines = new object[]
+            {
+                new { id = Guid.NewGuid(), workTypeId = world.WorkType, unitId = previous.Id, dailyAssignmentId = old, volume = 5m },
+                new { id = Guid.NewGuid(), workTypeId = world.WorkType, unitId = next.Id, volume = 3m },
+            },
+        });
+        var factLines = (await ReadAsync(facts, HttpStatusCode.Created)).GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(previous.Id, factLines[0].GetProperty("unitId").GetGuid());
+        Assert.Equal(old, factLines[0].GetProperty("dailyAssignmentId").GetGuid());
+        Assert.Equal(5m, factLines[0].GetProperty("volume").GetDecimal());
+        Assert.Equal(next.Id, factLines[1].GetProperty("unitId").GetGuid());
+        Assert.Equal(3m, factLines[1].GetProperty("volume").GetDecimal());
+
         var id = Guid.NewGuid();
         object Replace(Guid unit) => new { id, assignment = new { employeeId = employee, date = Day16, workTypeId = world.WorkType, unitId = unit } };
         using var staleUnit = await PostAsync(manager, path + "/replace", seen, Replace(previous.Id));

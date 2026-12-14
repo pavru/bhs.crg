@@ -15,8 +15,11 @@ internal sealed record NonProjectReportLineRequest(
     Guid Id, Guid? WorkTypeId, Guid? UnitId, string? Description, decimal? Volume, string? Comment, Guid? DailyAssignmentId,
     string? AssignmentProof, Guid? SectionId = null, Guid? WorkPlanItemId = null, decimal? Hours = null);
 
+internal sealed class NonProjectAssignmentCancelledException()
+    : InvalidRequestException("Задание отменили. Сверьте строки отчёта перед сохранением.");
+
 internal sealed class NonProjectReportInputs(
-    WorkDbContext db, ReportReads reads, IModuleWorkTypes workTypes, NonProjectAssignments assignments,
+    ReportReads reads, IModuleWorkTypes workTypes, NonProjectAssignments assignments,
     NonProjectAssignmentProofs proofs)
 {
     internal async Task<NonProjectLineValues[]> LinesAsync(
@@ -44,8 +47,7 @@ internal sealed class NonProjectReportInputs(
         var assignmentIds = namedLines.Select(l => l.DailyAssignmentId).OfType<Guid>().Distinct().Order().ToArray();
         // Между проверкой подтверждения и записью отмена или перевыдача не должны сменить состояние задания.
         foreach (var assignment in assignmentIds) await assignments.LockAsync(assignment, ct);
-        var issued = await db.DailyAssignmentDecisions.AsNoTracking().Where(a => a.IsNonProject
-            && a.EmployeeId == employee && a.Date == body.Date && assignmentIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
+        var issued = await assignments.ForReport(employee, body.Date, assignmentIds).ToDictionaryAsync(a => a.Id, ct);
         var used = new HashSet<Guid>();
 
         return namedLines.Select(input =>
@@ -86,7 +88,7 @@ internal sealed class NonProjectReportInputs(
                         if (delivery is not null)
                             proofs.Verify(input.AssignmentProof, delivery.Access, row);
                         else if (row.Excluded)
-                            throw BadLink(delivery);
+                            throw new NonProjectAssignmentCancelledException();
                     }
                 }
             }

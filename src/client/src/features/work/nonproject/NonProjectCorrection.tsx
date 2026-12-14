@@ -72,8 +72,9 @@ export function NonProjectCorrection({ report, title, close }: {
   });
   const busy = read.isPending || write.isPending;
   const remote = read.data?.current;
-  const status = (write.error as { response?: { status?: number } } | null)?.response?.status;
-  const conflict = status === 409;
+  const response = (write.error as { response?: { status?: number; data?: { code?: string } } } | null)?.response;
+  const status = response?.status;
+  const conflict = status === 409 || response?.data?.code === 'assignment-cancelled';
   const unavailable = status === 403 || status === 404 || status === 501;
   const unknown = write.isError && (status === undefined || status >= 500) && !unavailable;
   const recorded = read.data?.recorded === true;

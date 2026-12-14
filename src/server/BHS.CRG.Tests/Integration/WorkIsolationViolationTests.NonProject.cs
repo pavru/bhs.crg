@@ -12,7 +12,7 @@ internal sealed partial class WorkIsolationScenario
     private readonly Guid pendingOutside = Guid.NewGuid();
     private readonly Guid archivedOutside = Guid.NewGuid();
 
-    private static Probe[] NonProjectProbes(string date) =>
+    private Probe[] NonProjectProbes(string date) =>
     [
         new(OutsideAssignments + "/mine", Ok, Closed, Closed, date, Control: ControlReader.Owner,
             NonReportReason: "Только свои задания, без содержимого отчёта."),
@@ -27,6 +27,8 @@ internal sealed partial class WorkIsolationScenario
             NonReportReason: "Виды работ для ввода своего отчёта и исправления закрытого отчёта принимающим."),
         new(OutsideReports + "/queue", Closed, Closed, Ok, Signal: "items[].id, note"),
         new(OutsideReport, Missing, Closed, Ok, Signal: "id, note"),
+        new(OutsideReport + "/assignment-links", Missing, Closed, Ok, $"assignmentId={outsideTask}",
+            NonReportReason: "Только идентификаторы действующих заданий сотрудника на дату видимого отчёта."),
         new(OutsideReport + "/journal", Missing, Closed, Ok, Signal: "items[].changes[note].after"),
         new(OutsideReport + "/versions", Missing, Closed, Ok, Signal: "items[].number, reason"),
         new(OutsideReport + "/versions/{number:int}", Missing, Closed, Ok, Signal: "id, note"),
@@ -106,6 +108,9 @@ internal sealed partial class WorkIsolationScenario
                     report.GetProperty("id").GetGuid());
                 Assert.Equal(marker, report.GetProperty("note").GetString());
                 Assert.Equal(2m, report.GetProperty("hours").GetDecimal());
+                break;
+            case OutsideReport + "/assignment-links":
+                Assert.Equal(outsideTask, Assert.Single(Items(body)).GetGuid());
                 break;
             case OutsideReport + "/journal":
                 AssertJournalNote(body, marker);
