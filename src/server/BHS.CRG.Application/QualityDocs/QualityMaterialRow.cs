@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
 
@@ -15,9 +16,14 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         var fields = MaterialIdentity.KeysOf(allTypes);
         var schema = new MaterialKeySchema(allTypes);
         var materialTypes = schema.MaterialTypesWithBases();
-        var unitTypes = CoreDirectories.Family(allTypes, CoreRecordTypes.UnitCode);
-        var unitFields = allTypes.Where(type => materialTypes.Contains(type.Id)).ToDictionary(type => type.Id,
-            type => CoreDirectories.TaggedKey(type, allTypes, FunctionalTag.NomenclatureUnit));
+        var unitTypes = CoreDirectories.KnownUnitTypes(allTypes);
+        var byId = allTypes.ToDictionary(type => type.Id);
+        var unitFields = allTypes.Where(type => materialTypes.Contains(type.Id)).ToDictionary(type => type.Id, type =>
+            DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
+                .Where(field => field.TypeId is not null && CoreDirectories.IsUnitName(field.Title))
+                .Select(field => field.Key)
+                .Append(CoreDirectories.TaggedKey(type, allTypes, FunctionalTag.NomenclatureUnit))
+                .OfType<string>().ToHashSet());
         var target = MaterialIdentity.QualityDocFieldOf(allTypes);
         var unique = new Dictionary<string, QualityMaterialRow>(StringComparer.Ordinal);
         foreach (var (key, type) in schema.InlineFields(documentTypeId))
@@ -60,7 +66,8 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                         var text = DisplayComponent(component, record?.DisplayName);
                         if (text is null && reference is null) continue;
                         label.Add(text ?? reference!.Value.ToString());
-                        var unit = type is { } owner && unitFields.GetValueOrDefault(owner) == key
+                        var unit = type is { } owner && unitFields.GetValueOrDefault(owner)?.Contains(key) == true
+                            || reference is not null && CoreDirectories.IsUnitName(key)
                             || IsUnitType(record?.TypeId) || IsUnitType(schema.FieldType(type, key));
                         if (text is not null && !unit) idValues.Add(text);
                     }
@@ -73,7 +80,7 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                 if (key != target && value.TryGetProperty(key, out var nested)) Walk(nested, child, tabular: false, depth + 1);
         }
 
-        bool IsUnitType(Guid? type) => type is { } id && unitTypes?.ContainsKey(id) == true;
+        bool IsUnitType(Guid? type) => type is { } id && unitTypes.Contains(id);
     }
 
     private static string? DisplayComponent(JsonElement value, string? referenceName)

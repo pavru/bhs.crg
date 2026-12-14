@@ -147,18 +147,21 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData("tabular")]
-    [InlineData("scalar")]
-    [InlineData("scalar-with-stored-case")]
-    [InlineData("requisites")]
-    public async Task QualityMaterials_ShowsReferenceNameFromRequisitesAndCsv(string source)
+    [InlineData("tabular", false)]
+    [InlineData("scalar", false)]
+    [InlineData("scalar-with-stored-case", false)]
+    [InlineData("requisites", false)]
+    [InlineData("tabular", true)]
+    [InlineData("requisites", true)]
+    public async Task QualityMaterials_ShowsReferenceNameFromRequisitesAndCsv(string source, bool legacyUnit)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
-        var units = await m.Send(new CreateDocumentTypeCommand("Справочник единиц", CoreRecordTypes.UnitCode,
+        var units = await m.Send(new CreateDocumentTypeCommand("Справочник единиц",
+            legacyUnit ? "SupplierUom" : CoreRecordTypes.UnitCode,
             DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Сокращение','type':'string','tags':['identity']}]}")));
-        Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit))).Reason);
+        if (!legacyUnit) Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit))).Reason);
         var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
         var unit = DomainObject.Create(units.Id, "Штука", J("{'Сокращение':'шт'}"), CatalogScope.System, null);
         var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производитель", "MakerForQuality",

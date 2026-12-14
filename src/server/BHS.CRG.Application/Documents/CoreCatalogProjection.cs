@@ -347,17 +347,9 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private static bool IsLegacyUnit(IntakeField field, IReadOnlyDictionary<Guid, DocumentType> byId) =>
-        field.TargetTypeId is { } target && (LooksLikeUnit(field.Key) || LooksLikeUnit(field.Title)
-            || byId.TryGetValue(target, out var type) && (LooksLikeUnit(type.Name) || LooksLikeUnit(type.Code)));
-
-    private static bool LooksLikeUnit(string name) =>
-        name.Contains("единиц", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("едизм", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("едпоставщика", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("uom", StringComparison.OrdinalIgnoreCase)
-        || name.EndsWith("uom", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("ед", StringComparison.OrdinalIgnoreCase);
+        field.TargetTypeId is { } target && (CoreDirectories.IsUnitName(field.Key) || CoreDirectories.IsUnitName(field.Title)
+            || byId.TryGetValue(target, out var type)
+                && (CoreDirectories.IsUnitName(type.Name) || CoreDirectories.IsUnitName(type.Code)));
 
     private static bool LooksLikeArticle(SchemaFieldInfo field) => field.Type is "string" or "text"
         && !field.Locked && !field.Computed && LooksLikeArticle(field.Key, field.Title);

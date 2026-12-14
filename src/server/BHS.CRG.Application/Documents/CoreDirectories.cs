@@ -31,6 +31,26 @@ public static class CoreDirectories
             .ToDictionary(t => t.Id);
     }
 
+    internal static bool IsUnitName(string? name) => name is not null
+        && (name.Contains("единиц", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("едизм", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("едпоставщика", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("uom", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith("uom", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ед", StringComparison.OrdinalIgnoreCase));
+
+    internal static HashSet<Guid> KnownUnitTypes(IReadOnlyList<DocumentType> all)
+    {
+        var known = all.Where(type => type.Kind == DocumentTypeKind.Composite
+            && (IsUnitName(type.Code) || IsUnitName(type.Name))).Select(type => type.Id).ToHashSet();
+        var byId = all.ToDictionary(type => type.Id);
+        foreach (var type in all.Where(type => type.Kind == DocumentTypeKind.Composite))
+            if (known.Any(id => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, id, byId)))
+                known.Add(type.Id);
+        return known;
+    }
+
     /// <summary>Строковое значение поля; пустое и отсутствующее — <c>null</c>. Число — его записью.</summary>
     public static string? Text(JsonElement data, string? key) =>
         Value(data, key) switch
@@ -111,8 +131,9 @@ public sealed record WorkTypeKeys(
             else if (hasLegacyPair && code != legacyName)
                 name = legacyName;
         }
-        var units = fields.Where(f => f.Type == "complex" && !f.Computed
+        var readableUnits = fields.Where(f => DocumentTypeSchemaReader.IsSingleComposite(f.Type)
             && f.TypeId is { } target && unitTypes.Contains(target)).ToArray();
+        var units = readableUnits.Where(f => f.Type == "complex" && !f.Computed).ToArray();
         // Проецированное поле сохраняет назначение при расширении схемы. В старой схеме
         // короткая форма уже писала в каноническое поле, если справочник имеет несколько ссылок.
         var projectedUnits = units.Where(f => f.ReferenceOnly).ToArray();
@@ -126,8 +147,8 @@ public sealed record WorkTypeKeys(
             Tagged(FunctionalTag.WorkProducesId))
         {
             // Старая запись могла хранить единицу в первом поле с нужной целью.
-            LegacyUnit = projectedUnits.Length == 0 && units.Length > 1
-                && units[0].Key != unit ? units[0].Key : null,
+            LegacyUnit = projectedUnits.Length == 0 && readableUnits.FirstOrDefault() is { } previous
+                && previous.Key != unit ? previous.Key : null,
         };
     }
 }

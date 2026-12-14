@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using Mediator;
@@ -21,7 +22,9 @@ public class SuggestLinksHandler(
     IRepository<DocumentSet> setRepo,
     IRepository<Section> sectionRepo,
     IRepository<MaterialQualityLink> linkRepo,
-    IRepository<QualityDocument> docRepo
+    IRepository<QualityDocument> docRepo,
+    IRepository<DocumentType> typeRepo,
+    IMediator mediator
 ) : IRequestHandler<SuggestLinksQuery, IReadOnlyList<LinkSuggestion>>
 {
     private const double Threshold = 0.6;
@@ -42,44 +45,53 @@ public class SuggestLinksHandler(
             l.Scope == CatalogScope.System, ct);
         if (links.Count == 0) return [];
 
-        // покрытие документа = токены ключей привязанных к нему материалов
-        var coverage = new Dictionary<Guid, HashSet<string>>();
-        var linkedKeys = new HashSet<string>();
-        foreach (var l in links)
+        var linkedKeys = links.Select(link => IdentityKey.Canonicalize(link.MaterialKey)).ToHashSet();
+        var materials = q.Materials.Select(material => material with { Key = IdentityKey.Canonicalize(material.Key) })
+            .Where(material => !IdentityKey.IsEmpty(material.Key) && !linkedKeys.Contains(material.Key)).ToArray();
+        if (materials.Length == 0) return [];
+        var types = await typeRepo.GetAllAsync(ct);
+        var unitSlots = MaterialIdentity.KeysOf(types).Select((field, index) => (field, index))
+            .Where(pair => CoreDirectories.IsUnitName(pair.field)).Select(pair => pair.index).ToHashSet();
+        var ids = linkedKeys.Concat(materials.Select(material => material.Key))
+            .SelectMany(key => key.Split(IdentityKey.Separator))
+            .Select(part => Guid.TryParse(part, out var id) ? (Guid?)id : null)
+            .OfType<Guid>().Distinct().ToArray();
+        var unitTypes = CoreDirectories.KnownUnitTypes(types);
+        var unitIds = ids.Length == 0 || unitTypes.Count == 0 ? []
+            : (await mediator.Send(new CommonDataRefsByIdsQuery(unitTypes, ids), ct)).Select(row => row.Id).ToHashSet();
+
+        // Текстовое покрытие одного сертификата складывается из связей с одинаковыми значимыми ссылками.
+        var coverage = new Dictionary<(string References, Guid DocumentId), HashSet<string>>();
+        foreach (var link in links)
         {
-            linkedKeys.Add(l.MaterialKey);
-            if (!coverage.TryGetValue(l.QualityDocumentId, out var set2))
-                coverage[l.QualityDocumentId] = set2 = [];
-            foreach (var tk in Tokenize(l.MaterialKey)) set2.Add(tk);
+            var (refs, tokens) = EvidenceOf(IdentityKey.Canonicalize(link.MaterialKey), unitSlots, unitIds);
+            var group = (refs, link.QualityDocumentId);
+            if (!coverage.TryGetValue(group, out var covered)) coverage[group] = covered = [];
+            covered.UnionWith(tokens);
         }
 
-        var docIds = coverage.Keys.ToList();
+        var byReferences = coverage.ToLookup(pair => pair.Key.References);
+        var docIds = coverage.Keys.Select(pair => pair.DocumentId).Distinct().ToArray();
         var docs = await docRepo.FindAsync(d => docIds.Contains(d.Id), ct);
         var docName = docs.ToDictionary(d => d.Id, d => d.DisplayName);
 
         var result = new List<LinkSuggestion>();
-        foreach (var m in q.Materials)
+        foreach (var m in materials)
         {
-            // По компонентам, а не целиком (#582): иначе ключ с пустым слотом не совпал бы ни с уже
-            // заведённой связкой (материал предлагался бы повторно), ни с ключом, который построит
-            // резолвер, — а MaterialKey подсказки клиент сохраняет как есть.
-            var key = IdentityKey.Canonicalize(m.Key);
-            if (IdentityKey.IsEmpty(key) || linkedKeys.Contains(key)) continue; // уже связан или пуст
-
-            var matTokens = Tokenize(key);
+            var (refs, matTokens) = EvidenceOf(m.Key, unitSlots, unitIds);
             if (matTokens.Count == 0) continue;
 
             Guid bestDoc = Guid.Empty;
             double bestScore = 0;
-            foreach (var (docId, cov) in coverage)
+            foreach (var (group, cov) in byReferences[refs])
             {
                 var overlap = matTokens.Count(t => cov.Contains(t));
                 var score = (double)overlap / matTokens.Count;
-                if (score > bestScore) { bestScore = score; bestDoc = docId; }
+                if (score > bestScore) { bestScore = score; bestDoc = group.DocumentId; }
             }
 
             if (bestScore >= Threshold && docName.TryGetValue(bestDoc, out var name))
-                result.Add(new LinkSuggestion(key, m.Name, bestDoc, name, Math.Round(bestScore, 2)));
+                result.Add(new LinkSuggestion(m.Key, m.Name, bestDoc, name, Math.Round(bestScore, 2)));
         }
 
         return result.OrderByDescending(r => r.Score).ToList();
@@ -87,13 +99,21 @@ public class SuggestLinksHandler(
 
     private static readonly Regex Splitter = new(@"[^\p{L}\p{Nd}]+", RegexOptions.Compiled);
 
-    private static HashSet<string> Tokenize(string s)
+    private static (string References, HashSet<string> Tokens) EvidenceOf(
+        string key, IReadOnlySet<int> unitSlots, IReadOnlySet<Guid> unitIds)
     {
-        // GUID хранит точную ссылку, но его части не описывают материал.
-        var tokens = s.Split(IdentityKey.Separator)
-            .Where(part => !Guid.TryParse(part, out _))
-            .SelectMany(part => Splitter.Split(part.ToLower(CultureInfo.InvariantCulture)))
-            .Where(t => t.Length >= 2);
-        return [.. tokens];
+        var references = new List<string>();
+        var tokens = new HashSet<string>();
+        var parts = key.Split(IdentityKey.Separator);
+        for (var index = 0; index < parts.Length; index++)
+        {
+            if (Guid.TryParse(parts[index], out var id))
+            {
+                if (!unitIds.Contains(id)) references.Add($"{index}:{id:D}");
+            }
+            else if (!unitSlots.Contains(index))
+                tokens.UnionWith(Splitter.Split(parts[index].ToLower(CultureInfo.InvariantCulture)).Where(token => token.Length >= 2));
+        }
+        return (string.Join("|", references), tokens);
     }
 }

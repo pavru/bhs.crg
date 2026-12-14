@@ -109,4 +109,44 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(certificate.Id, suggestion.QualityDocumentId);
         Assert.Equal(1.0, suggestion.Score);
     }
+
+    [Fact]
+    public async Task HistorySuggestion_RequiresTheSameManufacturerAndIgnoresLegacyUnits()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await m.Send(new CreateDocumentTypeCommand("Справочник единиц поставщика", "BrandSupplierUom",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var unit = await CreateUnitAsync(scope, units.Id, "Комплект");
+        var otherUnit = await CreateUnitAsync(scope, units.Id, "Штука");
+        var makers = await m.Send(new CreateDocumentTypeCommand("Производители", "CertHistoryMakers",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var north = await m.Send(new CreateCommonDataEntryCommand("Север", makers.Id, J("{}"), CatalogScope.System, null));
+        var east = await m.Send(new CreateCommonDataEntryCommand("Восток", makers.Id, J("{}"), CatalogScope.System, null));
+        var wrong = await AddCertAsync(scope, seed.CertTypeId, "QA-ВОСТОК");
+        var right = await AddCertAsync(scope, seed.CertTypeId, "QA-СЕВЕР");
+        var requestKey = $"a17 | {north.Id} | {unit.Id}";
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"a17 | {east.Id} | {unit.Id}", "A17 · Восток · Комплект")], wrong.Id));
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        Assert.Empty(await SuggestAsync(requestKey));
+
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"a17 выключатель | {north.Id} | {otherUnit.Id}", "A17 выключатель · Север · Штука")], right.Id));
+        var suggestion = Assert.Single(await SuggestAsync(requestKey));
+        Assert.Equal(requestKey, suggestion.MaterialKey);
+        Assert.Equal(right.Id, suggestion.QualityDocumentId);
+        Assert.Empty(await SuggestAsync($"фланец | {north.Id} | {otherUnit.Id}"));
+
+        async Task<LinkSuggestion[]> SuggestAsync(string key)
+        {
+            using var response = await editor.PostAsJsonAsync("/api/quality-docs/suggest", new
+            {
+                setId = seed.SetId, materials = new[] { new SuggestMaterial(key, "Материал для проверки") },
+            });
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!;
+        }
+    }
 }

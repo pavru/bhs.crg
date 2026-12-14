@@ -55,9 +55,11 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IdentityImpact_ChecksScalarCoercionWhenItCanRevealASavedMaterial(bool shadowsMaterial)
+    [InlineData(false, "Температура")]
+    [InlineData(true, "Температура")]
+    [InlineData(false, "Артикул")]
+    [InlineData(true, "Артикул")]
+    public async Task IdentityImpact_ChecksScalarCoercionWhenItCanRevealASavedMaterial(bool shadowsMaterial, string field)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -66,9 +68,9 @@ public partial class QualityDocContextShapeTests
             DocumentTypeKind.Document, null, Schema("string")));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
         await BindAsync(scope, act.Id, "Материалы", "A\n17\n", new() { ["Артикул"] = "A" });
-        await BindAsync(scope, act.Id, null, shadowsMaterial ? "T,X\n,1\n" : "T,X\n20,1\n", new() { ["Температура"] = "T" });
+        await BindAsync(scope, act.Id, null, shadowsMaterial ? "T,X\n,1\n" : "T,X\n20,1\n", new() { [field] = "T" });
         if (shadowsMaterial)
-            await m.Send(new UpdateRequisitesCommand(act.Id, J("{'Температура':{'Артикул':'17'}}")));
+            await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""{'{{field}}':{'Артикул':'17'} }""")));
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-CSV");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], cert.Id));
         var original = await ReadFirstRowAsync(act.Id, "Материалы");
@@ -89,12 +91,63 @@ public partial class QualityDocContextShapeTests
         async Task<object?> TemperatureAsync()
         {
             using var read = fixture.Services.CreateScope();
-            return (await BuildAsync(read, act.Id)).Context.Data["Температура"];
+            return (await BuildAsync(read, act.Id)).Context.Data[field];
         }
 
         JsonDocument Schema(string scalar) => J($$"""
             {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
-              {'key':'Температура','type':'{{scalar}}'}]}
+              {'key':'{{field}}','type':'{{scalar}}'}]}
             """);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IdentityImpact_ChecksNonKeyInlineCoercionWhenAScalarBindingCanReplaceAMaterial(bool shadowsMaterial)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var material = await m.Send(new CreateDocumentTypeCommand("Встроенный материал", "InlineFallbackMaterial",
+            DocumentTypeKind.Composite, seed.MaterialTypeId, InlineSchema("number")));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт со встроенным материалом", "InlineFallbackAct",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Строки','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+                  {'key':'Материал','type':'complex','typeId':'{{material.Id}}'}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        if (shadowsMaterial)
+            await m.Send(new UpdateRequisitesCommand(act.Id, J("{'Материал':{'Артикул':'17'}}")));
+        await BindAsync(scope, act.Id, "Строки", "A\n17\n", new() { ["Артикул"] = "A" });
+        var inline = "@@inline:" + JsonSerializer.Serialize(new
+        {
+            typeId = material.Id, fields = new Dictionary<string, string> { ["Температура"] = "T" },
+        });
+        await BindAsync(scope, act.Id, null, "T,X\n,1\n", new() { ["Материал"] = inline });
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-INLINE-CSV");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], cert.Id));
+        var original = await ReadFirstRowAsync(act.Id, "Строки");
+        Assert.True(original.TryGetProperty("Качество", out _));
+        var before = await ReadMaterialAsync();
+        if (shadowsMaterial) Assert.True(Assert.IsType<JsonElement>(before).TryGetProperty("Качество", out _));
+        else Assert.Null(before);
+
+        using var draft = InlineSchema("string");
+        var impact = await ReadIdentityImpactAsync(material.Id, draft);
+        Assert.Equal(shadowsMaterial, impact.Changed);
+        Assert.Equal(shadowsMaterial ? 1 : 0, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(material.Id, draft));
+        Assert.True(JsonElement.DeepEquals(original, await ReadFirstRowAsync(act.Id, "Строки")));
+        var after = Assert.IsType<JsonElement>(await ReadMaterialAsync());
+        Assert.Equal("", after.GetProperty("Температура").GetString());
+        Assert.False(after.TryGetProperty("Качество", out _));
+
+        async Task<object?> ReadMaterialAsync()
+        {
+            using var read = fixture.Services.CreateScope();
+            return (await BuildAsync(read, act.Id)).Context.Data.GetValueOrDefault("Материал");
+        }
+
+        static JsonDocument InlineSchema(string type) => J($$"""{'fields':[{'key':'Температура','type':'{{type}}'}]}""");
     }
 }

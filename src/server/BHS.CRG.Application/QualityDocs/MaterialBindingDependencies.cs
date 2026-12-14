@@ -49,8 +49,8 @@ internal static class MaterialBindingDependencies
             var newFields = FieldsOf(type.Id, newTypes, newFieldsByType);
             var changedFields = oldFields.Keys.Union(newFields.Keys).Where(key => ShapeOf(oldFields.GetValueOrDefault(key))
                 != ShapeOf(newFields.GetValueOrDefault(key))).ToHashSet();
-            coercionChanged |= changedFields.Any(key => keys.Contains(key)
-                || oldFields.GetValueOrDefault(key)?.TypeId != newFields.GetValueOrDefault(key)?.TypeId);
+            // Даже неключевая ячейка может определить, запишется ли весь скалярный @@inline.
+            coercionChanged |= changedFields.Count > 0;
             var defaults = identityFields.Where(key => DefaultKeyValue(oldFields.GetValueOrDefault(key))
                 != DefaultKeyValue(newFields.GetValueOrDefault(key))).ToHashSet();
             if (defaults.Count > 0) defaultsByType.Add(type.Id, defaults);
@@ -78,8 +78,9 @@ internal static class MaterialBindingDependencies
             binding => ReadMapping(binding, bySource.GetValueOrDefault(binding.SourceId)));
         var orderedByOwner = documentBindings.ToLookup(binding => binding.OwnerId);
         var scalarOwnerIds = documentBindings.Where(binding => binding.TargetFieldKey is null
-            && targetFields.GetValueOrDefault(owners[binding.OwnerId].CompositeTypeId) is { } changed
-            && mappings[binding.Id] is { } mapping && changed.Overlaps(mapping.Pairs.Keys))
+            && mappings[binding.Id] is { } mapping
+            && (targetFields.GetValueOrDefault(owners[binding.OwnerId].CompositeTypeId)?.Overlaps(mapping.Pairs.Keys) == true
+                || coercionChanged && mapping.Pairs.Values.Any(token => DataSetMappingValue.ParseInline(token) is not null)))
             .Select(binding => binding.OwnerId).Distinct().ToArray();
         var scalarDocuments = scalarOwnerIds.Length == 0 ? new Dictionary<Guid, DomainObject>()
             : (await documentReader.ReadDocumentReferenceSourcesAsync(scalarOwnerIds, ct)).ToDictionary(row => row.Id);
@@ -100,12 +101,7 @@ internal static class MaterialBindingDependencies
             var mapping = config.Pairs;
             if (lookupTypes.Count > 0 && mapping.Values.Any(UsesChangedLookup)) return true;
             if (targetField is null)
-                return changedTargets is not null && mapping.Any(pair => !string.IsNullOrEmpty(pair.Value)
-                    && changedTargets.Contains(pair.Key) && ScalarWriteChanged(binding, pair.Key, pair.Value,
-                        oldFields.GetValueOrDefault(pair.Key),
-                        FieldsOf(ownerType, newTypes, newFieldsByType).GetValueOrDefault(pair.Key)))
-                    || coercionChanged && UsesChangedConversion(mapping, ownerType, ownerType)
-                    || referenceMatchingChanged && UsesChangedReferenceField(mapping, ownerType, ownerType);
+                return ScalarMappingChanged(binding, ownerType, mapping, changedTargets, oldFields);
 
             // Тип строки задаёт источник при материализации и поле при собственном маппинге.
             var rowType = config.MaterializeType ?? targetField.TypeId;
@@ -113,6 +109,30 @@ internal static class MaterialBindingDependencies
                 || referenceMatchingChanged && UsesChangedReferenceField(mapping, rowType, rowType)
                 || rowType is { } id && defaultsByType.TryGetValue(id, out var defaults)
                     && defaults.Any(field => !mapping.ContainsKey(field)) && !config.Discriminated;
+        }
+
+        bool ScalarMappingChanged(DataSetBinding binding, Guid ownerType, IReadOnlyDictionary<string, string> mapping,
+            IReadOnlySet<string>? changedTargets, IReadOnlyDictionary<string, SchemaFieldInfo> oldFields)
+        {
+            var nextFields = FieldsOf(ownerType, newTypes, newFieldsByType);
+            foreach (var (key, token) in mapping)
+            {
+                if (string.IsNullOrEmpty(token)) continue;
+                var old = oldFields.GetValueOrDefault(key);
+                var next = nextFields.GetValueOrDefault(key);
+                if (changedTargets?.Contains(key) == true && ScalarWriteChanged(binding, key, token, old, next))
+                    return true;
+                // Скаляр сам по себе не становится компонентом ключа строки. Встроенный объект
+                // проверяем по его типу и учитываем прежнее значение в том же поле документа.
+                if (old is null || next is null || DataSetMappingValue.ParseInline(token) is not { } inline) continue;
+                if (referenceMatchingChanged && UsesChangedReferenceField(inline.Fields,
+                        oldSchema.ContextFieldType(ownerType, key), nextSchema.ContextFieldType(ownerType, key))
+                    || coercionChanged && (UsesChangedConversion(inline.Fields, old.TypeId, next.TypeId, depth: 1)
+                        || HasEarlierValue(binding, key)
+                        && UsesChangedConversion(inline.Fields, old.TypeId, next.TypeId, depth: 1, identityOnly: false)))
+                    return true;
+            }
+            return false;
         }
 
         bool ScalarWriteChanged(DataSetBinding binding, string key, string token, SchemaFieldInfo? old, SchemaFieldInfo? next)
@@ -125,7 +145,12 @@ internal static class MaterialBindingDependencies
                 || DataSetMappingValue.ParseRef(token) is not null || DataSetMappingValue.ParseInline(token) is not null
                 || DataSetMappingValue.ParseFile(token) is not null) return false;
 
-            // Числовое приведение может пропустить ячейку, которая раньше перезаписывала объект.
+            return HasEarlierValue(binding, key);
+        }
+
+        bool HasEarlierValue(DataSetBinding binding, string key)
+        {
+            // Пропуск привязанного значения оставляет в контексте прежние реквизиты или источник.
             var owner = scalarDocuments.GetValueOrDefault(binding.OwnerId) ?? owners[binding.OwnerId];
             return BaseRefReader.GetBaseRefId(owner.Data.RootElement) is not null
                 || HasObjectAt(owner.Data.RootElement, key) || HasObjectAt(owner.Facet?.PluginData.RootElement ?? default, key)
@@ -149,7 +174,8 @@ internal static class MaterialBindingDependencies
                         oldSchema.FieldType(oldType, pair.Key), nextSchema.FieldType(newType, pair.Key))));
         }
 
-        bool UsesChangedConversion(IReadOnlyDictionary<string, string> mapping, Guid? oldType, Guid? newType, int depth = 0)
+        bool UsesChangedConversion(IReadOnlyDictionary<string, string> mapping, Guid? oldType, Guid? newType,
+            int depth = 0, bool identityOnly = true)
         {
             if (depth >= DataSetColumnCoercion.MaxInlineDepth) return false;
             var oldFields = FieldsOf(oldType, oldTypes, oldFieldsByType);
@@ -163,9 +189,11 @@ internal static class MaterialBindingDependencies
                 // Как при приведении значения: тип вложенного объекта задаёт поле, а не токен @@inline.
                 if (DataSetMappingValue.ParseInline(token) is { } inline)
                 {
-                    if (UsesChangedConversion(inline.Fields, oldField?.TypeId, newField?.TypeId, depth + 1)) return true;
+                    if (UsesChangedConversion(inline.Fields, oldField?.TypeId, newField?.TypeId, depth + 1, identityOnly))
+                        return true;
                 }
-                else if (keys.Contains(key) && DataSetColumnCoercion.ModeOf(oldField, primitives) != DataSetColumnCoercion.ModeOf(newField, primitives)
+                else if ((!identityOnly || keys.Contains(key))
+                    && DataSetColumnCoercion.ModeOf(oldField, primitives) != DataSetColumnCoercion.ModeOf(newField, primitives)
                     && DataSetMappingValue.ParseRef(token) is null && DataSetMappingValue.ParseFile(token) is null)
                     return true;
             }

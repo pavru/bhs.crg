@@ -26,11 +26,14 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
     public Task DisposeAsync() => Task.CompletedTask;
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    public async Task SystemWorkUnit_ChecksAnExtraUnitFieldAgainstTheStoredAssignment(bool previouslyProjected, bool extraFirst)
+    [InlineData(true, false, "complex")]
+    [InlineData(true, true, "complex")]
+    [InlineData(false, false, "complex")]
+    [InlineData(false, true, "complex")]
+    [InlineData(true, true, "doc-ref")]
+    [InlineData(false, true, "doc-ref")]
+    public async Task SystemWorkUnit_ChecksAnExtraUnitFieldAgainstTheStoredAssignment(
+        bool previouslyProjected, bool extraFirst, string extraKind)
     {
         var seed = new WorkTypeSeed(fixture);
         var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
@@ -46,7 +49,7 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
         var oldFields = schema["fields"]!.AsArray();
         oldFields.Insert(extraFirst ? 0 : oldFields.Count, new JsonObject
         {
-            ["key"] = extra, ["type"] = "complex", ["typeId"] = units.Id.ToString(),
+            ["key"] = extra, ["type"] = extraKind, ["typeId"] = units.Id.ToString(),
         });
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
         using var saved = await editor.PutAsJsonAsync($"/api/document-types/{work.Id}/schema", new { schema = schema.ToJsonString() });

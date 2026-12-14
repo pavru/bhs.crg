@@ -117,18 +117,19 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
     }
 
     [Theory]
-    [InlineData("ЕдиницаИзмерения", true, false, false)]
-    [InlineData("ЕдиницаИзмерения", true, true, false)]
-    [InlineData("ЕдиницаИзмерения", true, true, true)]
-    [InlineData("ОсновнаяЕдиница", false, false, false)]
-    [InlineData("ОсновнаяЕдиница", false, true, true)]
+    [InlineData("ЕдиницаИзмерения", true, false, false, "complex")]
+    [InlineData("ЕдиницаИзмерения", true, true, false, "complex")]
+    [InlineData("ЕдиницаИзмерения", true, true, true, "complex")]
+    [InlineData("ЕдиницаИзмерения", true, true, true, "doc-ref")]
+    [InlineData("ОсновнаяЕдиница", false, false, false, "complex")]
+    [InlineData("ОсновнаяЕдиница", false, true, true, "complex")]
     public async Task DeferredWorkType_ReadsStoredUnitAndKeepsTheCanonicalFieldForQuickWrite(
-        string actualUnit, bool canonical, bool hasLegacy, bool hasBoth)
+        string actualUnit, bool canonical, bool hasLegacy, bool hasBoth, string legacyKind)
     {
         var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
             {"fields":[{"key":"Код","type":"string","tags":["identity:1"]},{"key":"Наименование","type":"string","tags":["identity:2"]},
-              {"key":"ЕдиницаУчёта","type":"complex","typeId":"{{units.Id}}"},
+              {"key":"ЕдиницаУчёта","type":"{{legacyKind}}","typeId":"{{units.Id}}"},
               {"key":"{{actualUnit}}","type":"complex","typeId":"{{units.Id}}","required":true}]}
             """);
         var metre = await seed.RecordAsync(units.Id, "м");
