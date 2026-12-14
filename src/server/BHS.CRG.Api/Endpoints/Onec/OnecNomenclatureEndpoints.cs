@@ -25,7 +25,7 @@ internal static class OnecNomenclatureEndpoints
         read.MapGet("/snapshot", OnecNomenclatureQueries.SnapshotAsync);
         OnecMatchEndpoints.Map(read);
 
-        routes.MapPost("/refresh", RefreshAsync).RequireAuthorization();
+        routes.MapPost("/refresh", RefreshAsync).RequireAuthorization(OnecNomenclatureAccess.RefreshOperationPolicy);
     }
 
     private static async Task<IResult> RefreshAsync(

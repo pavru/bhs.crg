@@ -14,8 +14,9 @@ internal sealed class OnecNomenclatureAccess(IServiceScopeFactory scopes) : IOne
 
     internal static readonly string[] ReadPolicies =
         [AppPolicies.AnyPermission(ReadCodes), AppPolicies.Permission(CorePermissions.CatalogRead)];
-    internal static readonly string[] RefreshPolicies =
-        [.. ReadPolicies, AppPolicies.AnyPermission(RefreshCodes), AppPolicies.Permission(CorePermissions.CatalogEdit)];
+    internal static readonly string RefreshOperationPolicy = AppPolicies.AnyPermission(RefreshCodes);
+    private static readonly string[] RefreshPolicies =
+        [.. ReadPolicies, RefreshOperationPolicy, AppPolicies.Permission(CorePermissions.CatalogEdit)];
     internal static readonly string[] MatchPolicies =
         [AppPolicies.AnyPermission(MatchCodes), AppPolicies.Permission(CorePermissions.CatalogEdit)];
 
