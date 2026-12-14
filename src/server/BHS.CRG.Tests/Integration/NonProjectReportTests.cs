@@ -356,6 +356,19 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         Assert.Equal("Уточнение часов", Assert.Single(history.GetProperty("items").EnumerateArray()).GetProperty("reason").GetString());
         var archived = await installer.GetFromJsonAsync<JsonElement>(path + "/versions/1");
         Assert.Equal(3m, archived.GetProperty("hours").GetDecimal());
+
+        await WorkPeriodWorld.ReopenCompanyAsync(closer, through: Day16);
+        Assert.Empty((await reviewer.GetFromJsonAsync<JsonElement>(closedPath)).GetProperty("items").EnumerateArray());
+        var correctedList = await reviewer.GetFromJsonAsync<JsonElement>($"{Root}/reports/queue?corrected=true");
+        Assert.Equal(closedReport.GetProperty("id").GetGuid(),
+            Assert.Single(correctedList.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
+        var reopened = await reviewer.GetFromJsonAsync<JsonElement>(path + "?includeVersions=true");
+        var current = reopened.GetProperty("report");
+        Assert.Equal("accepted", current.GetProperty("status").GetString());
+        Assert.False(current.GetProperty("periodClosed").GetBoolean());
+        Assert.Equal(2, current.GetProperty("currentVersion").GetInt32());
+        Assert.Equal(1, Assert.Single(reopened.GetProperty("history").GetProperty("items").EnumerateArray())
+            .GetProperty("number").GetInt32());
     }
 
     [Fact]

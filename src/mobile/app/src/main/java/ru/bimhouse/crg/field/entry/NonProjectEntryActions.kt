@@ -32,19 +32,7 @@ internal fun EntryModel.saveNonProject(draft: NonProjectDraft, submitNow: Boolea
             val previous = nonProjectReport(draft.date, shift)
             val base = previous?.let { nonProjectSaveBase(it) }
             val proven = nonProjectProofs(draft.date, lines)
-            check(proven.none { it.missingNonProjectProof(base?.serverLine(it.id)) }) {
-                "Связь с заданием больше не подтверждена. Уберите связь, чтобы сохранить работу и объём."
-            }
-            for (line in proven) {
-                val kind = session?.work(line.workTypeId) ?: continue
-                val persisted = base?.line(line.id, lines)
-                val unit = persisted?.takeIf { it.workTypeId == kind.id }?.unitId
-                    ?: line.unitId.takeIf { line.dailyAssignmentId != null }
-                    ?: kind.unitId
-                check(line.unitId == unit) {
-                    "Единица работы «${kind.name}» изменилась. Выберите вид работы снова и проверьте объём."
-                }
-            }
+            proven.nonProjectDeliveryError(session ?: profile, base)?.let { error(it) }
             val status = previous?.report?.status
             check(parsed != null || status != ReportStatus.SUBMITTED && status != ReportStatus.ACCEPTED) {
                 "Укажите часы за смену."

@@ -45,12 +45,16 @@ public sealed partial class ReportReads
     internal Task<HashSet<Guid>> NonProjectMarkedIdsAsync(ReportViewer viewer, Guid[] ids, ReviewMark mark, CancellationToken ct) =>
         Visible(viewer).Where(r => ids.Contains(r.Id)).Where(mark.Has!(Sources(null))).Select(r => r.Id).ToHashSetAsync(ct);
 
-    internal Task<List<Report>> NonProjectClosedAsync(ReportViewer viewer, Guid? userId, DateOnly through,
-        int offset, int limit, CancellationToken ct) =>
-        Full(Visible(viewer).Where(ContentReadable(viewer.EmployeeId, userId))
-            .Where(r => r.Date <= through && r.Status != ReportStatus.Draft)
-            .OrderByDescending(r => r.Date).ThenBy(r => r.EmployeeId).ThenBy(r => r.Shift).ThenBy(r => r.Id)
+    internal Task<List<Report>> NonProjectHistoryAsync(ReportViewer viewer, Guid? userId, DateOnly? through,
+        bool corrected, int offset, int limit, CancellationToken ct)
+    {
+        var query = Visible(viewer).Where(ContentReadable(viewer.EmployeeId, userId));
+        query = corrected ? query.Where(r => r.CurrentVersion > 1)
+            : through is { } date ? query.Where(r => r.Date <= date && r.Status != ReportStatus.Draft)
+            : query.Where(_ => false);
+        return Full(query.OrderByDescending(r => r.Date).ThenBy(r => r.EmployeeId).ThenBy(r => r.Shift).ThenBy(r => r.Id)
             .Skip(offset).Take(limit)).ToListAsync(ct);
+    }
 
     internal Task<List<Report>> NonProjectQueueAsync(ReportViewer viewer, Guid? userId, DateOnly? closedThrough,
         int offset, int limit, CancellationToken ct)

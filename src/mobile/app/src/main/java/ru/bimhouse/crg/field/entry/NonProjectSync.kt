@@ -99,6 +99,37 @@ internal fun WorkLine.missingNonProjectProof(persisted: WorkLine?, task: NonProj
     dailyAssignmentId != null && dailyAssignmentId != persisted?.dailyAssignmentId &&
         withAssignmentProof(task).assignmentProof.isNullOrBlank()
 
+internal fun WorkLine.nonProjectExpectedUnit(profile: FieldSession, base: NonProjectEditBase?, lines: List<WorkLine>): String? {
+    val kind = profile.work(workTypeId) ?: return unitId
+    return base?.line(id, lines)?.takeIf { it.workTypeId == kind.id }?.unitId
+        ?: unitId.takeIf { dailyAssignmentId != null } ?: kind.unitId
+}
+
+internal fun List<WorkLine>.nonProjectDeliveryError(
+    profile: FieldSession, base: NonProjectEditBase?, assignments: Map<String, NonProjectAssignment> = emptyMap(),
+): String? {
+    if (any { it.missingNonProjectProof(base?.serverLine(it.id), assignments[it.dailyAssignmentId]) })
+        return "Связь с заданием больше не подтверждена. Уберите связь, чтобы сохранить работу и объём."
+    val changed = firstOrNull { it.nonProjectExpectedUnit(profile, base, this) != it.unitId } ?: return null
+    return "Единица работы «${profile.lineName(changed)}» изменилась. Выберите актуальную единицу и проверьте объём."
+}
+
+internal data class NonProjectReviewFixes(
+    val detach: Set<String> = emptySet(), val changeUnit: Set<String> = emptySet(),
+) {
+    fun apply(lines: List<WorkLine>, profile: FieldSession, base: NonProjectEditBase): List<WorkLine> {
+        val detached = lines.map {
+            if (it.id in detach && it.missingNonProjectProof(base.serverLine(it.id))) it.withoutAssignment() else it
+        }
+        return detached.map { line ->
+            val unit = line.nonProjectExpectedUnit(profile, base, detached)
+            if (line.id in changeUnit && unit != line.unitId) line.copy(unitId = unit, volume = null) else line
+        }
+    }
+}
+
+internal fun RepairReview.nonProjectReviewBase() = NonProjectEditBase(remote.takeIf { movedTo == null }.orEmpty())
+
 internal fun WorkLine.withSavedAssignmentProof(previous: WorkLine?): WorkLine {
     if (previous == null || dailyAssignmentId == null || dailyAssignmentId != previous.dailyAssignmentId ||
         !assignmentProof.isNullOrBlank() || previous.assignmentProof.isNullOrBlank() ||

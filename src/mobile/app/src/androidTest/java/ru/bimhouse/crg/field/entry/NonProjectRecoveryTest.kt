@@ -74,18 +74,25 @@ class NonProjectRecoveryTest {
         restoreWebAssignment(proofBeforeEdit = true, twoConflicts = true)
     }
 
-    private suspend fun restoreWebAssignment(proofBeforeEdit: Boolean, twoConflicts: Boolean = false) {
+    @Test
+    fun restoresCancelledAssignmentFactWithoutAnUnconfirmedLinkAfterReview() = runBlocking {
+        restoreWebAssignment(proofBeforeEdit = false, cancelledWithoutProof = true)
+    }
+
+    private suspend fun restoreWebAssignment(
+        proofBeforeEdit: Boolean, twoConflicts: Boolean = false, cancelledWithoutProof: Boolean = false,
+    ) {
         val task = NonProjectAssignment(UUID.randomUUID().toString(), "Кабель", "cable", "m", true, "day-proof")
         val rowId = UUID.randomUUID().toString()
         val path = "$FIELD_NON_PROJECT_REPORTS/$id"
-        fun office(version: Int, volume: Int): JsonObject = buildJsonObject {
+        fun office(version: Int, volume: Int, linked: Boolean = true): JsonObject = buildJsonObject {
             val base = report(id, version, "draft")
             base.forEach { (key, value) -> put(key, value) }
             put("lines", JsonArray(base.getValue("lines").jsonArray + buildJsonObject {
                 put("id", rowId)
                 put("workTypeId", task.workTypeId)
                 put("unitId", task.unitId)
-                put("dailyAssignmentId", task.id)
+                if (linked) put("dailyAssignmentId", task.id)
                 put("volume", volume)
             }))
         }
@@ -105,7 +112,7 @@ class NonProjectRecoveryTest {
         val downloaded = requireNotNull(store.report(id))
         val row = downloaded.lines.single { it.id == rowId }
         assertNull(row.assignmentProof)
-        if (proofBeforeEdit) receive(active = true)
+        if (proofBeforeEdit || cancelledWithoutProof) receive(active = proofBeforeEdit)
         val edited = store.edit(id, downloaded.report.revision, input.copy(lines = listOf(line, row.copy(volume = "3"))), action())
         if (proofBeforeEdit) {
             assertEquals("day-proof", edited.lines.single { it.id == rowId }.assignmentProof)
@@ -133,13 +140,22 @@ class NonProjectRecoveryTest {
         }
         val officeVersion = if (twoConflicts) 3 else 2
         conflict((officeVersion - 1).toString(), changedHours(report(id, officeVersion, "draft")))
-        if (!proofBeforeEdit) receive(active = true)
+        if (!proofBeforeEdit && !cancelledWithoutProof) receive(active = true)
         val review = requireNotNull(store.repairReview(id.toString(), profile))
         val restore = review.lineChoices.single { it.lineId == rowId }
         val correction = action()
-        store.confirmRepairReview(review, profile, correction, selected = setOf(restore))
+        if (cancelledWithoutProof) {
+            val before = store.pendingActions()
+            val error = runCatching { store.confirmRepairReview(review, profile, correction, selected = setOf(restore)) }.exceptionOrNull()
+            assertTrue(error?.message.orEmpty().contains("Связь с заданием больше не подтверждена"))
+            assertEquals(before, store.pendingActions())
+            assertEquals("version-conflict", delivery.state(id.toString()).refusal)
+        }
+        val fixes = NonProjectReviewFixes(detach = setOf(rowId).takeIf { cancelledWithoutProof }.orEmpty())
+        store.confirmRepairReview(review, profile, correction, selected = setOf(restore), fixes = fixes)
         val restored = store.pendingActions().single().snapshot().lines.single { it.id == rowId }
-        assertEquals("day-proof", restored.assignmentProof)
+        val expectedProof = "day-proof".takeUnless { cancelledWithoutProof }
+        assertEquals(expectedProof, restored.assignmentProof)
         assertEquals("3", restored.volume)
 
         // Отмена и перезапуск после выбора не должны менять уже записанную операцию.
@@ -157,15 +173,15 @@ class NonProjectRecoveryTest {
                 assertEquals(2, sent.size)
                 assertNull(sent.single { it.fieldText("id") == line.id }.fieldText("assignmentProof"))
                 val linked = sent.single { it.fieldText("id") == rowId }
-                assertEquals(task.id, linked.fieldText("dailyAssignmentId"))
+                assertEquals(task.id.takeUnless { cancelledWithoutProof }, linked.fieldText("dailyAssignmentId"))
                 assertEquals("3", linked.fieldText("volume"))
-                assertEquals("day-proof", linked.fieldText("assignmentProof"))
-                changedHours(office(officeVersion + 1, 3)).bytes()
+                assertEquals(expectedProof, linked.fieldText("assignmentProof"))
+                changedHours(office(officeVersion + 1, 3, linked = !cancelledWithoutProof)).bytes()
             }).deliver()
             assertEquals(listOf(path), calls)
             assertTrue(fresh.pendingActions().isEmpty())
             fresh.reconcileReports(profile)
-            assertEquals("day-proof", fresh.report(id)?.lines?.single { it.id == rowId }?.assignmentProof)
+            assertEquals(expectedProof, fresh.report(id)?.lines?.single { it.id == rowId }?.assignmentProof)
         }
     }
 

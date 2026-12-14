@@ -315,7 +315,7 @@ class NonProjectNavigationTest {
             }
             compose.onNodeWithText("Сохранить").performScrollTo().performClick()
             compose.waitUntil(5_000) {
-                val error = if (linked) "Уберите связь, чтобы сохранить работу и объём" else "Выберите вид работы снова"
+                val error = if (linked) "Уберите связь, чтобы сохранить работу и объём" else "Выберите актуальную единицу"
                 compose.onAllNodes(hasText(error, substring = true)).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNode(hasText(originalVolume) and hasText("12")).assertExists()

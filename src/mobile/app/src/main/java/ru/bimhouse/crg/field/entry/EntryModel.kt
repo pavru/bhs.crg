@@ -499,12 +499,12 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     }
 
     internal suspend fun OfflineReportStore.applyReviewedDraft(review: RepairReview, profile: FieldSession,
-        selected: Set<RepairLineChoice>, takeLocalHours: Boolean, enteredHours: String) {
+        selected: Set<RepairLineChoice>, takeLocalHours: Boolean, enteredHours: String, fixes: NonProjectReviewFixes) {
         val key = review.queue.last().snapshot().report.nonProjectKey
         if (key != null) check(nonProjectDrafts[key] == review.unfinished) {
             "Ввод изменился. Перечитайте отчёт и повторите сверку."
         }
-        val resumed = confirmRepairReview(review, profile, newEntryAction(), selected, takeLocalHours, enteredHours)
+        val resumed = confirmRepairReview(review, profile, newEntryAction(), selected, takeLocalHours, enteredHours, fixes)
         if (resumed != null) nonProjectDrafts = nonProjectDrafts + (resumed.key to resumed)
     }
 

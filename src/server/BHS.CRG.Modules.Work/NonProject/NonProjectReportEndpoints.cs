@@ -49,13 +49,15 @@ internal static class NonProjectReportEndpoints
         return Results.Ok(new { items, feed.Deleted, feed.Cursor, feed.More });
     }
 
-    private static async Task<IResult> GetAsync(Guid id, IModuleUser user, IModuleEmployees employees,
-        ReportReads reads, NonProjectReportViews views, CancellationToken ct)
+    private static async Task<IResult> GetAsync(Guid id, bool? includeVersions, IModuleUser user, IModuleEmployees employees,
+        ReportReads reads, NonProjectReportViews views, ReportPeriods periods, CancellationToken ct)
     {
         var viewer = await ReaderAsync(user, employees, ct);
         if (await reads.FindAsync(viewer, id, ct) is not { } report || !ReportReads.ContentVisible(report, viewer, user.Id))
             throw NotFound();
-        return Results.Ok((await views.ManyAsync([report], ct))[0]);
+        var view = (await views.ManyAsync([report], ct))[0];
+        if (includeVersions != true) return Results.Ok(view);
+        return Results.Ok(new { report = view, history = await ReadHistoryAsync(report, viewer, user.Id, reads, periods, ct) });
     }
 
     private static async Task<IResult> JournalAsync(Guid id, IModuleUser user, IModuleEmployees employees,
@@ -72,12 +74,20 @@ internal static class NonProjectReportEndpoints
         var viewer = await ReaderAsync(user, employees, ct);
         if (await reads.FindAsync(viewer, id, ct) is not { } report || !ReportReads.ContentVisible(report, viewer, user.Id))
             throw NotFound();
-        var versions = await reads.VersionListsAsync(viewer, user.Id, [report], ct);
+        return Results.Ok(await ReadHistoryAsync(report, viewer, user.Id, reads, periods, ct));
+    }
+
+    private sealed record VersionHistory(IReadOnlyList<ReportVersionDto> Items, int? AtClosingVersion);
+
+    private static async Task<VersionHistory> ReadHistoryAsync(Report report, ReportViewer viewer, Guid? userId,
+        ReportReads reads, ReportPeriods periods, CancellationToken ct)
+    {
+        var versions = await reads.VersionListsAsync(viewer, userId, [report], ct);
         int? atClosingVersion = null;
         if (await periods.ClosingAsync(report, ct) is { } closing)
-            atClosingVersion = (await reads.VersionAtClosingAsync(viewer, user.Id, id, report.CurrentVersion, closing.Id, ct))
+            atClosingVersion = (await reads.VersionAtClosingAsync(viewer, userId, report.Id, report.CurrentVersion, closing.Id, ct))
                 ?.Number ?? report.CurrentVersion;
-        return Results.Ok(new { items = versions.GetValueOrDefault(id) ?? [], atClosingVersion });
+        return new(versions.GetValueOrDefault(report.Id) ?? [], atClosingVersion);
     }
 
     private static async Task<IResult> VersionAsync(Guid id, int number, IModuleUser user, IModuleEmployees employees,
@@ -88,8 +98,8 @@ internal static class NonProjectReportEndpoints
         return Results.Content(version.Content, System.Net.Mime.MediaTypeNames.Application.Json);
     }
 
-    private static async Task<IResult> QueueAsync(int? offset, int? limit, bool? closedPeriod, IModuleUser user, ReportReads reads,
-        NonProjectReportViews views, ReportPeriods periods, CancellationToken ct)
+    private static async Task<IResult> QueueAsync(int? offset, int? limit, bool? closedPeriod, bool? corrected,
+        IModuleUser user, ReportReads reads, NonProjectReportViews views, ReportPeriods periods, CancellationToken ct)
     {
         var skip = offset ?? 0;
         var take = limit ?? ReviewQueue.DefaultLimit;
@@ -97,11 +107,12 @@ internal static class NonProjectReportEndpoints
             throw new InvalidRequestException($"Укажите неотрицательный сдвиг и предел выдачи от 1 до {ReviewQueue.MaxLimit}.");
         var closed = (await periods.CurrentAsync(ct)).ClosedThrough(new PeriodContour.Company());
         var viewer = ReportViewer.Of(ModuleReach.All) with { IsNonProject = true };
-        var reports = closedPeriod == true
-            ? closed is { } through ? await reads.NonProjectClosedAsync(viewer, user.Id, through, skip, take + 1, ct) : []
+        var history = closedPeriod == true || corrected == true;
+        var reports = history
+            ? await reads.NonProjectHistoryAsync(viewer, user.Id, closed, corrected == true, skip, take + 1, ct)
             : await reads.NonProjectQueueAsync(viewer, user.Id, closed, skip, take + 1, ct);
         var counts = new Dictionary<string, int>();
-        if (closedPeriod != true)
+        if (!history)
             counts[ReviewMarks.AcceptedChanged] = await reads.NonProjectChangedCountAsync(viewer, user.Id, closed, ct);
         return Results.Ok(new { items = await views.ManyAsync(reports.Take(take).ToArray(), ct), more = reports.Count > take, counts });
     }

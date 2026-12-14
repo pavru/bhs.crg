@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
 import { apiClient } from '@/shared/api/client';
 import { NonProjectReview } from './NonProjectReview';
 import { NonProjectOffice } from './NonProjectOffice';
@@ -13,13 +14,34 @@ vi.mock('@/shared/hooks/useLocale', async importOriginal => ({
 }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
+function renderReview(url = '/work-review?tab=nonproject') {
+  return render(<MemoryRouter initialEntries={[url]}>
+    <QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>
+  </MemoryRouter>);
+}
+
+function cardResponse(report: object, items: object[] = [], atClosingVersion: number | null = null) {
+  return { data: { report, history: { items, atClosingVersion } } };
+}
+
+async function chooseVersion(label: string) {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  fireEvent.keyDown(await screen.findByRole('combobox', { name: 'Версия отчёта' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: label }));
+}
+
 it('показывает пометку изменения принятого в очереди и раскрытой карточке', async () => {
   const report = { id: 'report', employeeName: 'Иван', shift: 'day', date: '2026-12-13', hours: 2, version: 'v1',
-    marks: [{ code: 'accepted-changed', text: 'изменение принятого' }], lines: [] };
-  vi.mocked(apiClient.get).mockImplementation(async path => ({ data: { items: path.endsWith('/queue') ? [report] : [], more: false } }));
-  render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
+    marks: [{ code: 'accepted-changed', text: 'изменение принятого' }], status: 'submitted', lines: [] };
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (config?.params?.includeVersions) return cardResponse(report);
+    return { data: { items: path.endsWith('/queue') ? [report] : [], more: false } };
+  });
+  renderReview();
   expect(await screen.findByText('изменение принятого')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Открыть отчёт' }));
+  await screen.findByRole('button', { name: 'Принять отчёт' });
   expect(screen.getByText('изменение принятого')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Принять отчёт' })).toBeTruthy();
 });
@@ -30,8 +52,9 @@ it('показывает принимающему единицу объёма и
       { id: 'line', workTypeId: 'tray', workTypeName: 'Монтаж лотка', volume: 12, unitName: 'м' },
       { id: 'other', workTypeId: 'cable', workTypeName: 'Прокладка кабеля', volume: 12, unitName: 'м' },
     ] };
-  vi.mocked(apiClient.get).mockImplementation(async path => {
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
     if (path === '/work/nonproject/reports/queue') return { data: { items: [report], more: false } };
+    if (config?.params?.includeVersions) return cardResponse(report);
     expect(path).toBe('/work/nonproject/reports/report/journal');
     return { data: { items: [{
       seq: 5, kind: 'updated', author: { name: 'Иван' }, afterSubmission: true,
@@ -56,9 +79,9 @@ it('показывает принимающему единицу объёма и
       serverTime: '2026-12-13T08:00:00Z', comment: 'Уточните объём', changes: [],
     }] } };
   });
-  render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
+  renderReview();
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
-  expect(screen.getByRole('heading', { name: 'Прокладка кабеля' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Прокладка кабеля' })).toBeTruthy();
   expect(screen.getByText('Строка 2')).toBeTruthy();
   expect(screen.getAllByText('Объём · 12 м')).toHaveLength(2);
   const journal = screen.getByRole('region', { name: 'Журнал отчёта' });
@@ -79,21 +102,21 @@ it('даёт принимающему исправить закрытый отч
   const original = report;
   vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
     if (path.endsWith('/versions/1')) return { data: original };
-    if (path.endsWith('/versions')) return { data: { items: [
+    if (config?.params?.includeVersions) return cardResponse(report, report.currentVersion > 1 ? [
       { number: 1, reason: 'Уточнили время', author: { name: 'Анна' }, at: '2026-12-14T01:00:00Z' },
-    ], atClosingVersion: 1 } };
+    ] : [], 1);
     return { data: { items: path.endsWith('/queue') && config?.params?.closedPeriod ? [report] : [], more: false } };
   });
   vi.mocked(apiClient.post).mockImplementationOnce(async () => {
     report = { ...report, hours: 3, currentVersion: 2, version: 'v2' };
     return { data: report };
   });
-  render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
+  renderReview();
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Отчёты' }), { key: 'Enter' });
   fireEvent.click(await screen.findByRole('option', { name: 'Закрытый период' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Исправить отчёт' }));
   expect(screen.queryByRole('button', { name: 'Принять отчёт' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Исправить отчёт' }));
   fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '3' } });
   fireEvent.click(screen.getByRole('button', { name: 'Проверить изменения' }));
   expect((screen.getByRole('button', { name: 'Сохранить новой версией' }) as HTMLButtonElement).disabled).toBe(true);
@@ -103,14 +126,11 @@ it('даёт принимающему исправить закрытый отч
     reason: 'Уточнили время', report: expect.objectContaining({ date: report.date, shift: 'day', hours: 3, lines: report.lines }),
   }, { headers: { 'If-Match': 'v1' } }));
   expect(await screen.findByText('Период закрыт · версия 2')).toBeTruthy();
-  const version = await screen.findByRole('combobox', { name: 'Версия отчёта' });
-  fireEvent.keyDown(version, { key: 'Enter' });
-  fireEvent.click(await screen.findByRole('option', { name: 'Версия 1 · на момент закрытия' }));
+  await chooseVersion('Версия 1 · на момент закрытия');
   expect(await screen.findByText('Часы за смену · 2')).toBeTruthy();
   expect(screen.getByText('Причина исправления · Уточнили время')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Исправить отчёт' })).toBeNull();
-  fireEvent.keyDown(version, { key: 'Enter' });
-  fireEvent.click(await screen.findByRole('option', { name: 'Версия 2 · действующая' }));
+  await chooseVersion('Версия 2 · действующая');
   expect(await screen.findByText('Часы за смену · 3')).toBeTruthy();
 });
 
@@ -125,7 +145,7 @@ it.each([true, false])('сверяет потерянный ответ пере�
       changeId, seq: 2, kind: 'corrected', author: { name: 'Анна' }, comment: 'Уточнили время',
       serverTime: '2026-12-14T01:00:00Z',
     }] : [] } };
-    if (path.endsWith('/reports/report')) return { data: report };
+    if (path.endsWith('/reports/report')) return config?.params?.includeVersions ? cardResponse(report) : { data: report };
     return { data: { items: path.endsWith('/queue') && config?.params?.closedPeriod ? [report] : [], more: false } };
   });
   vi.mocked(apiClient.post).mockImplementationOnce(async (_path, payload) => {
@@ -136,11 +156,11 @@ it.each([true, false])('сверяет потерянный ответ пере�
     report = { ...report, hours: 3, currentVersion: 2, version: 'v2' };
     return { data: report };
   });
-  render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
+  renderReview();
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Отчёты' }), { key: 'Enter' });
   fireEvent.click(await screen.findByRole('option', { name: 'Закрытый период' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Исправить отчёт' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Исправить отчёт' }));
   fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '3' } });
   fireEvent.click(screen.getByRole('button', { name: 'Проверить изменения' }));
   const reason = screen.getByLabelText('Причина исправления') as HTMLTextAreaElement;
@@ -160,6 +180,40 @@ it.each([true, false])('сверяет потерянный ответ пере�
     expect(vi.mocked(apiClient.post).mock.calls[1]).toEqual(vi.mocked(apiClient.post).mock.calls[0]);
   }
   expect(await screen.findByText('Период закрыт · версия 2')).toBeTruthy();
+});
+
+it.each([true, false])('открывает актуальную карточку и снимок при закрытом или открытом периоде: %s', async closed => {
+  const cached = { id: 'report', employeeId: 'employee', employeeName: 'Иван', shift: 'day', date: '2026-12-13',
+    hours: 2, status: 'accepted', periodClosed: true, currentVersion: 2, version: 'v2', lines: [] };
+  const current = { ...cached, hours: 3, periodClosed: closed, currentVersion: 3, version: 'v3' };
+  const history = [{ number: 2, reason: 'Уточнили время', author: { name: 'Анна' }, at: '2026-12-14T01:00:00Z' }];
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (config?.params?.includeVersions) return cardResponse(current, history, closed ? 2 : null);
+    if (path.endsWith('/versions/2')) return { data: cached };
+    const listed = closed ? config?.params?.closedPeriod : config?.params?.corrected;
+    return { data: { items: path.endsWith('/queue') && listed ? [closed ? cached : current] : [], more: false } };
+  });
+  if (closed) {
+    renderReview('/work-review?tab=nonproject&nonProjectList=closed');
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
+    expect(await screen.findByText('Часы за смену · 3')).toBeTruthy();
+    await chooseVersion('Версия 2 · на момент закрытия');
+  } else {
+    renderReview('/work-review?tab=nonproject&nonProjectReport=report&version=2');
+  }
+  expect(await screen.findByText('Часы за смену · 2')).toBeTruthy();
+  expect(screen.getByText('Причина исправления · Уточнили время')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Исправить отчёт' })).toBeNull();
+  await chooseVersion('Версия 3 · действующая');
+  expect(await screen.findByText('Часы за смену · 3')).toBeTruthy();
+  if (!closed) {
+    expect(screen.queryByRole('button', { name: 'Исправить отчёт' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Свернуть отчёт' }));
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Отчёты' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'С исправлениями' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
+    expect(await screen.findByText('Часы за смену · 3')).toBeTruthy();
+  }
 });
 
 it('показывает менеджеру принятый объём с единицей задания', async () => {

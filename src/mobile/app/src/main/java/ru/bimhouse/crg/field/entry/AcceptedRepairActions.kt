@@ -64,11 +64,18 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
     model.acceptedRepair.review?.takeIf { it.reportId == report.id }?.let { review ->
         var selected by remember(review) { mutableStateOf(emptySet<RepairLineChoice>()) }
         var takeLocalHours by remember(review) { mutableStateOf(false) }
-        val linesAfterReview = applyRepairLineChoices(review, selected)
+        var fixes by remember(review) { mutableStateOf(NonProjectReviewFixes()) }
+        val chosen = applyRepairLineChoices(review, selected)
+        val base = review.nonProjectReviewBase()
+        val assignments = model.nonProjectAssignments[report.date]?.items.orEmpty().associateBy { it.id }
+        val linesAfterReview = if (review.nonProject) fixes.apply(chosen, profile, base) else chosen
+        val withoutLinks = if (review.nonProject)
+            fixes.copy(changeUnit = emptySet()).apply(chosen, profile, base) else chosen
         var enteredHours by remember(review) { mutableStateOf("") }
         val hoursAfterReview = review.resolveHours(takeLocalHours, enteredHours)
         val alreadyAccepted = review.alreadyAccepted(linesAfterReview, hoursAfterReview)
-        val requiredError = if (alreadyAccepted) null else review.requiredLineError(linesAfterReview, profile, hoursAfterReview)
+        val deliveryError = if (review.nonProject) linesAfterReview.nonProjectDeliveryError(profile, base, assignments) else null
+        val requiredError = deliveryError ?: if (alreadyAccepted) null else review.requiredLineError(linesAfterReview, profile, hoursAfterReview)
         AlertDialog(onDismissRequest = { model.acceptedRepair.review = null },
             title = { Text("Сверка исправления") },
             text = { Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
@@ -111,12 +118,33 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                             val label = change.fields.joinToString(" + ") { it.label }
                             val old = change.fields.joinToString(" · ") { reviewValue(it, remote, profile, site, review.nonProject) }
                             val new = change.fields.joinToString(" · ") { reviewValue(it, localLine, profile, site, review.nonProject) }
-                            ReviewChoice("$label. В офисе: $old. На телефоне: $new.",
-                                change in selected, { selected = if (it) selected + change else selected - change })
+                            ReviewChoice("$label. В офисе: $old. На телефоне: $new.", change in selected) {
+                                selected = if (it) selected + change else selected - change
+                                fixes = fixes.copy(detach = fixes.detach - id, changeUnit = fixes.changeUnit - id)
+                            }
                         }
                     }
                 }
 
+                if (review.nonProject) {
+                    for (line in chosen) {
+                        if (line.id in fixes.detach || line.missingNonProjectProof(base.serverLine(line.id), assignments[line.dailyAssignmentId])) {
+                            ReviewChoice("Убрать связь с заданием · ${profile.lineName(line)}", line.id in fixes.detach) {
+                                fixes = fixes.copy(detach = if (it) fixes.detach + line.id else fixes.detach - line.id,
+                                    changeUnit = fixes.changeUnit - line.id)
+                            }
+                        }
+                    }
+                    for (line in withoutLinks) {
+                        val unit = line.nonProjectExpectedUnit(profile, base, withoutLinks)
+                        if (unit != line.unitId) {
+                            ReviewChoice("Принять актуальную единицу и очистить объём · ${profile.lineName(line)}",
+                                line.id in fixes.changeUnit) {
+                                fixes = fixes.copy(changeUnit = if (it) fixes.changeUnit + line.id else fixes.changeUnit - line.id)
+                            }
+                        }
+                    }
+                }
                 requiredError?.let { EntryError(it) }
                 val groups = if (review.movedTo == null)
                     listOf("Офисный состав" to review.remote, "Состав после сверки" to linesAfterReview)
@@ -134,7 +162,7 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
             } },
             dismissButton = { TextButton(onClick = { model.acceptedRepair.review = null }) { Text("Отмена") } },
             confirmButton = {
-                Button(onClick = { model.applyRepairConflict(selected, takeLocalHours, enteredHours) },
+                Button(onClick = { model.applyRepairConflict(selected, takeLocalHours, enteredHours, fixes) },
                     enabled = !model.saving && requiredError == null) {
                     Text(if (review.movedTo == null) "Сохранить этот состав" else "Создать на исходную смену")
                 }

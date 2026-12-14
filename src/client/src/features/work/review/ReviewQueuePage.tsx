@@ -163,6 +163,11 @@ export function ReviewQueuePage() {
   function switchTab(nextTab: 'reports' | 'crew' | 'unlisted' | 'nonproject') {
     const next = new URLSearchParams(params);
     if (nextTab === 'reports') next.delete('tab'); else next.set('tab', nextTab);
+    if (nextTab !== 'nonproject') {
+      next.delete('nonProjectReport');
+      next.delete('nonProjectList');
+      next.delete('version');
+    }
     if (nextTab !== tab) leave(() => setParams(next, { replace: true }));
   }
 

@@ -95,11 +95,14 @@ export function useNonProjectReports(enabled = true) {
   });
 }
 
-export function useNonProjectReviewQueue(offset: number, limit: number, closedPeriod = false) {
+export type NonProjectReviewList = 'queue' | 'closed' | 'corrected';
+
+export function useNonProjectReviewQueue(offset: number, limit: number, mode: NonProjectReviewList) {
   return useQuery({
-    queryKey: [...NON_PROJECT_KEY, 'queue', offset, limit, closedPeriod],
+    queryKey: [...NON_PROJECT_KEY, 'queue', offset, limit, mode],
     queryFn: ({ signal }) => apiClient.get<WithItems<NonProjectReport> & { more: boolean }>(
-      root + '/reports/queue', { params: { offset, limit, closedPeriod: closedPeriod || undefined }, signal },
+      root + '/reports/queue', { params: { offset, limit, closedPeriod: mode === 'closed' || undefined,
+        corrected: mode === 'corrected' || undefined }, signal },
     ).then(r => r.data),
   });
 }
@@ -139,12 +142,13 @@ export type NonProjectSave = Pick<NonProjectReport, 'date' | 'shift' | 'hours' |
 export const readNonProjectReport = (id: string) =>
   apiClient.get<NonProjectReport>(root + '/reports/' + id).then(r => r.data);
 
-export function useNonProjectVersions(id: string, currentVersion?: number) {
+export function useNonProjectReviewCard(id: string) {
   return useQuery({
-    queryKey: [...NON_PROJECT_KEY, 'versions', id, currentVersion],
-    enabled: (currentVersion ?? 1) > 1,
-    queryFn: ({ signal }) => apiClient.get<WithItems<ReviewReportVersion> & { atClosingVersion: number | null }>(
-      root + '/reports/' + id + '/versions', { signal }).then(r => r.data),
+    queryKey: [...NON_PROJECT_KEY, 'review-card', id],
+    refetchOnMount: 'always',
+    queryFn: ({ signal }) => apiClient.get<{
+      report: NonProjectReport; history: WithItems<ReviewReportVersion> & { atClosingVersion: number | null };
+    }>(root + '/reports/' + encodeURIComponent(id), { params: { includeVersions: true }, signal }).then(r => r.data),
   });
 }
 
@@ -152,7 +156,7 @@ export function useNonProjectSnapshot(id: string, number?: number) {
   return useQuery({
     queryKey: [...NON_PROJECT_KEY, 'snapshot', id, number],
     enabled: number !== undefined,
-    queryFn: ({ signal }) => apiClient.get<NonProjectReport>(root + '/reports/' + id + '/versions/' + number,
+    queryFn: ({ signal }) => apiClient.get<NonProjectReport>(root + '/reports/' + encodeURIComponent(id) + '/versions/' + number,
       { signal }).then(r => r.data),
   });
 }

@@ -157,13 +157,17 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
     }
 
     internal suspend fun confirmRepairReview(review: RepairReview, profile: FieldSession, action: LocalAction,
-        selected: Set<RepairLineChoice> = emptySet(), takeLocalHours: Boolean = false, enteredHours: String? = null): NonProjectDraft? = db.withTransaction {
+        selected: Set<RepairLineChoice> = emptySet(), takeLocalHours: Boolean = false, enteredHours: String? = null,
+        fixes: NonProjectReviewFixes = NonProjectReviewFixes()): NonProjectDraft? = db.withTransaction {
         check(repairReview(review.reportId, profile) == review) { "Отчёт снова изменился. Перечитайте его." }
         check(selected.all { it in review.lineChoices } && (!takeLocalHours || review.chooseHours))
         val state = requireNotNull(db.deliveryDao().state(review.reportId))
         val current = requireNotNull(dao.report(review.reportId))
         val chosen = applyRepairLineChoices(review, selected)
-        val lines = db.withNonProjectProofs(current, chosen, review.remote, saved = review.local)
+        val base = review.nonProjectReviewBase()
+        val resolved = if (review.nonProject) fixes.apply(chosen, profile, base) else chosen
+        val lines = db.withNonProjectProofs(current, resolved, review.remote, saved = review.local)
+        if (review.nonProject) lines.nonProjectDeliveryError(profile, base)?.let { error(it) }
         val hours = review.resolveHours(takeLocalHours, enteredHours)
         val alreadyAccepted = review.alreadyAccepted(lines, hours)
         val requiredError = if (alreadyAccepted) null else review.requiredLineError(lines, profile, hours)

@@ -25,11 +25,13 @@ internal fun EntryModel.readRepairConflict(reportId: String? = current?.report?.
     }
 }
 
-internal fun EntryModel.applyRepairConflict(selected: Set<RepairLineChoice>, takeLocalHours: Boolean, enteredHours: String) {
+internal fun EntryModel.applyRepairConflict(
+    selected: Set<RepairLineChoice>, takeLocalHours: Boolean, enteredHours: String, fixes: NonProjectReviewFixes,
+) {
     val review = acceptedRepair.review ?: return
     val profile = session ?: return
     runWrite(scheduleExchange = true) {
-        applyReviewedDraft(review, profile, selected, takeLocalHours, enteredHours)
+        applyReviewedDraft(review, profile, selected, takeLocalHours, enteredHours, fixes)
         acceptedRepair.reset()
     }
 }
