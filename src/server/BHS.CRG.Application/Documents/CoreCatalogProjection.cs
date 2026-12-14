@@ -51,7 +51,7 @@ public sealed class CoreCatalogProjectionHandler(
             return command.Spec == CoreRecordTypes.Unit || SystemUnits(all) is not null
                 ? new(true) : new(false, "Системный справочник единиц ещё не готов.");
 
-        var (draft, _, problem) = Plan(command.Spec, root, all);
+        var (draft, unitKey, problem) = Plan(command.Spec, root, all);
         if (problem is not null || draft is null) return new(false, problem);
         var unchanged = JsonElement.DeepEquals(root.Schema.RootElement, draft.RootElement);
         if (unchanged && TypeOwner.IsCore(root.Module) && root.EditLevel == command.Spec.Level)
@@ -59,7 +59,7 @@ public sealed class CoreCatalogProjectionHandler(
 
         var family = Family(root, all);
         var rows = await ReadRowsAsync(family, ct);
-        problem = await CheckDataAsync(command.Spec, root, draft, all, rows, ct);
+        problem = await CheckDataAsync(command.Spec, root, draft, unitKey, all, rows, ct);
         if (problem is not null) return new(false, problem);
 
         root.UpdateSchema(draft);
@@ -93,7 +93,7 @@ public sealed class CoreCatalogProjectionHandler(
             if (family.Length != readableFamily.Length)
                 problem ??= "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам.";
             else if (reason is null && problem is null && draft is not null)
-                problem = await CheckDataAsync(spec, root, draft, all, rows, ct);
+                problem = await CheckDataAsync(spec, root, draft, unitKey, all, rows, ct);
 
             var counts = rows.ToLookup(row => row.CompositeTypeId);
             var members = readableFamily.Select(type => new CoreCatalogFamilyMember(type.Id, type.Name, type.UpdatedAt,
@@ -150,6 +150,7 @@ public sealed class CoreCatalogProjectionHandler(
 
         var units = SystemUnits(all);
         var byId = all.ToDictionary(type => type.Id);
+        var unitFamily = units is null ? [] : Family(units, all).Select(type => type.Id).ToHashSet();
         var effective = DocumentTypeSchemaReader.EffectiveFields(root.Id, byId);
         var tagged = SchemaTags.TaggedFieldsInSchemaOrder(root, all);
         var local = LocalFields(root.Schema.RootElement).GroupBy(field => field.GetProperty("key").GetString()!).ToArray();
@@ -180,8 +181,14 @@ public sealed class CoreCatalogProjectionHandler(
                 || fallbackName.Length == 1 && field.Key == fallbackName[0]
                 || tagged.Any(tag => tag.Key == field.Key && declared.Tags.Contains(tag.Tag.Code)
                     && tag.Tag.Code != FunctionalTag.Identity)
-                || declared.Target == CoreRecordTypes.UnitCode && units is not null && field.TypeId == units.Id)
+                || declared.Target == CoreRecordTypes.UnitCode && field.TypeId is { } target && unitFamily.Contains(target))
                 .ToArray();
+            if (candidates.Length == 0 && declared.Tags.Contains(FunctionalTag.NomenclatureArticle))
+                candidates = effective.Where(field => !claimed.Contains(field.Key)
+                    && field.Type is "string" or "text" && !field.Locked && !field.Computed
+                    && (field.Required || tagged.Any(tag => tag.Key == field.Key && tag.Tag.Code == FunctionalTag.Identity))
+                    && (field.Key.Contains("артикул", StringComparison.OrdinalIgnoreCase)
+                        || field.Title?.Contains("артикул", StringComparison.OrdinalIgnoreCase) == true)).ToArray();
             if (candidates.Length > 1)
                 return (null, unitKey, $"Назначению «{declared.Title}» соответствует несколько полей.");
 
@@ -194,7 +201,7 @@ public sealed class CoreCatalogProjectionHandler(
                 return (null, unitKey, "Системный справочник единиц ещё не готов.");
             if (declared.Target is not null && existing?.Type is "string" or "text" or "primitive")
                 return (null, unitKey, $"Поле «{key}» хранит текстовые единицы. Требуется сверка со справочником.");
-            if (existing is not null && (existing.Computed || !Compatible(existing, declared, units)))
+            if (existing is not null && (existing.Computed || !Compatible(existing, declared, unitFamily)))
                 return (null, unitKey, $"Поле «{key}» имеет несовместимый вид или цель ссылки.");
 
             var old = fields.GetValueOrDefault(key);
@@ -211,7 +218,7 @@ public sealed class CoreCatalogProjectionHandler(
                     TagCode.CodeOf(tag) == TagCode.CodeOf(oldTag)))).Distinct()],
             };
             var targets = declared.Target is not null && units is not null
-                ? new Dictionary<string, Guid> { [key] = units.Id } : [];
+                ? new Dictionary<string, Guid> { [key] = existing?.TypeId ?? units.Id } : [];
             var updated = ModuleTypeProjectionHandler.Field(system, node, targets);
             if (existing?.Title is { } title) updated["title"] = title;
             var index = -1;
@@ -248,7 +255,7 @@ public sealed class CoreCatalogProjectionHandler(
         return (draft, unitKey, null);
     }
 
-    private async Task<string?> CheckDataAsync(ModuleTypeSpec spec, DocumentType root, JsonDocument draft,
+    private async Task<string?> CheckDataAsync(ModuleTypeSpec spec, DocumentType root, JsonDocument draft, string? unitKey,
         IReadOnlyList<DocumentType> all, IReadOnlyList<DomainObject> rows, CancellationToken ct)
     {
         var projected = root.WithSchema(draft);
@@ -261,12 +268,13 @@ public sealed class CoreCatalogProjectionHandler(
         var units = CoreDirectories.Family(all, CoreRecordTypes.UnitCode);
         if (units is null) return "Справочник единиц не найден.";
         var unit = DocumentTypeSchemaReader.EffectiveFields(root.Id, after.ToDictionary(type => type.Id))
-            .FirstOrDefault(field => field.ReferenceOnly && field.TypeId is { } target && units.ContainsKey(target));
+            .FirstOrDefault(field => field.Key == unitKey && field.ReferenceOnly
+                && field.TypeId is { } target && units.ContainsKey(target));
         if (unit is null) return "Поле системной единицы не найдено.";
 
         var ids = rows.Select(row => CoreDirectories.Reference(row.Data.RootElement, unit.Key))
             .OfType<Guid>().Distinct().ToArray();
-        var unitIds = units.Keys.ToArray();
+        var unitIds = Family(units[unit.TypeId!.Value], all).Select(type => type.Id).ToArray();
         var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && unitIds.Contains(row.CompositeTypeId)
             && row.ScopeLevel == CatalogScope.System && row.Facet == null, ct)).Select(row => row.Id).ToHashSet();
         var invalid = rows.Count(row => UnitKind(row.Data.RootElement, unit.Key) switch
@@ -278,8 +286,8 @@ public sealed class CoreCatalogProjectionHandler(
         return invalid == 0 ? null : $"Поле «{unit.Key}»: карточек без допустимой ссылки на единицу — {invalid}.";
     }
 
-    private static bool Compatible(SchemaFieldInfo current, ModuleFieldSpec declared, DocumentType? units) =>
-        declared.Target is not null ? current.Type == declared.Type && current.TypeId == units?.Id
+    private static bool Compatible(SchemaFieldInfo current, ModuleFieldSpec declared, IReadOnlySet<Guid> units) =>
+        declared.Target is not null ? current.Type == declared.Type && current.TypeId is { } target && units.Contains(target)
             : current.Type == declared.Type || declared.Type == "string" && current.Type == "text";
 
     private static string UnitKind(JsonElement data, string? key) =>

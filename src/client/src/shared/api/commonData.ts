@@ -32,6 +32,7 @@ const OWN_DOORS: Readonly<Record<string, { base: string; permission: string; scr
 };
 
 const COMMON = { base: '/common-data', permission: 'core.catalog.edit' };
+const OWN_DOOR_CODES = new Map(Object.keys(OWN_DOORS).map(code => [code.toLowerCase(), code]));
 
 /**
  * Код семьи со своей дверью, к которой принадлежит тип, — по цепочке предков; `undefined` — запись
@@ -42,7 +43,8 @@ export function ownDoorCode(
 ): string | undefined {
   const seen = new Set<string>();
   for (let t = types.find(x => x.id === typeId); t && !seen.has(t.id); t = types.find(x => x.id === t!.parentId)) {
-    if (Object.hasOwn(OWN_DOORS, t.code)) return t.code;
+    const door = OWN_DOOR_CODES.get(t.code.toLowerCase());
+    if (door) return door;
     seen.add(t.id);
   }
   return undefined;

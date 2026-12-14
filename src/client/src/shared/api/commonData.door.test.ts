@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { EMPLOYEE_CODE, WORK_TYPE_CODE, WORK_VARIANT_CODE, archiveRequest, ownDoorCode, recordWriteBase, recordWritePermission } from './commonData';
 
 describe('адрес записи по типу — дверь видов работ (WORK-59)', () => {
+  it.each([WORK_TYPE_CODE, WORK_VARIANT_CODE, EMPLOYEE_CODE])('не различает регистр кода %s', code => {
+    expect(ownDoorCode('child', [
+      { id: 'root', code: code.toLowerCase(), parentId: null },
+      { id: 'child', code: `${code}Подтип`, parentId: 'root' },
+    ])).toBe(code);
+  });
+
   it('вид работы пишется своей дверью, остальное — общим адресом', () => {
     expect(recordWriteBase(WORK_TYPE_CODE)).toBe('/work-types');
     expect(recordWriteBase('Организация')).toBe('/common-data');

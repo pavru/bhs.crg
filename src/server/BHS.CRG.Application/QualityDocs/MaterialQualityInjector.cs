@@ -1,6 +1,9 @@
 using System.Text.Json;
+using BHS.CRG.Domain.Catalog;
 
 namespace BHS.CRG.Application.QualityDocs;
+
+public readonly record struct MaterialCertificateMatch(Guid DocumentId, CatalogScope Scope);
 
 /// <summary>
 /// Подмешивание документа качества в строки материалов контекста генерации — чистое ядро
@@ -36,20 +39,20 @@ public static class MaterialQualityInjector
         JsonElement value,
         string[] identityFields,
         string targetField,
-        IReadOnlyDictionary<string, Guid> byKey,
+        IReadOnlyDictionary<string, MaterialCertificateMatch> byKey,
         IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
         out JsonElement injected,
-        MaterialKeySchema? schema = null, Guid? declaredType = null)
+        MaterialKeySchema? schema = null, Guid? declaredType = null, string? referenceMarker = null)
     {
         injected = Walk(value, identityFields, targetField, byKey, reqByDoc,
-            schema, declaredType, 0, out var changed);
+            schema, declaredType, referenceMarker, 0, out var changed);
         return changed;
     }
 
     private static JsonElement Walk(
         JsonElement value, string[] identityFields, string targetField,
-        IReadOnlyDictionary<string, Guid> byKey, IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
-        MaterialKeySchema? schema, Guid? declaredType,
+        IReadOnlyDictionary<string, MaterialCertificateMatch> byKey, IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
+        MaterialKeySchema? schema, Guid? declaredType, string? referenceMarker,
         int depth, out bool changed)
     {
         changed = false;
@@ -63,7 +66,7 @@ public static class MaterialQualityInjector
                 foreach (var item in value.EnumerateArray())
                 {
                     items.Add(Walk(item, identityFields, targetField, byKey, reqByDoc,
-                        schema, declaredType, depth + 1, out var itemChanged));
+                        schema, declaredType, referenceMarker, depth + 1, out var itemChanged));
                     changed |= itemChanged;
                 }
                 return changed ? JsonSerializer.SerializeToElement(items) : value;
@@ -81,12 +84,12 @@ public static class MaterialQualityInjector
                     // материала, и искать в них материалы значит подмешивать сертификат в сертификат.
                     if (p.Name == targetField) { props[p.Name] = p.Value.Clone(); continue; }
                     props[p.Name] = Walk(p.Value, identityFields, targetField, byKey, reqByDoc,
-                        schema, schema?.FieldType(type, p.Name), depth + 1, out var propChanged);
+                        schema, schema?.FieldType(type, p.Name), referenceMarker, depth + 1, out var propChanged);
                     changed |= propChanged;
                 }
 
                 var keys = MaterialIdentity.MatchKeysOf(value, identityFields,
-                    schema?.ReferenceFields(type));
+                    schema?.ReferenceFields(type), referenceMarker);
                 if (TryMatch(keys, byKey, out var docId)
                     && reqByDoc.TryGetValue(docId, out var reqs)
                     && !MaterialIdentity.HasQualityDoc(value, targetField)) // не перетираем заданное вручную
@@ -103,11 +106,13 @@ public static class MaterialQualityInjector
         }
     }
 
-    private static bool TryMatch(MaterialMatchKeys keys, IReadOnlyDictionary<string, Guid> byKey, out Guid docId)
+    private static bool TryMatch(MaterialMatchKeys keys, IReadOnlyDictionary<string, MaterialCertificateMatch> byKey, out Guid docId)
     {
+        MaterialCertificateMatch? winner = null;
         foreach (var key in keys.InPriorityOrder())
-            if (byKey.TryGetValue(key, out docId)) return true;
-        docId = default;
-        return false;
+            if (byKey.TryGetValue(key, out var match) && (winner is null || match.Scope < winner.Value.Scope))
+                winner = match;
+        docId = winner?.DocumentId ?? default;
+        return winner is not null;
     }
 }

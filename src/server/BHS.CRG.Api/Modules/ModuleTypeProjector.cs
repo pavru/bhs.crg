@@ -64,7 +64,7 @@ public static class ModuleTypeProjector
                 await LogSkipAsync(services, core, ct);
         }
 
-        foreach (var spec in ModuleTypes(registry))
+        foreach (var spec in ModuleTypes(registry.Enabled))
         {
             // Пропуск типа модуля получает то же объяснение, что пропуск типа ядра (issue #1076).
             if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
@@ -72,8 +72,8 @@ public static class ModuleTypeProjector
         }
     }
 
-    internal static IReadOnlyList<ModuleTypeSpec> ModuleTypes(ModuleRegistry registry) =>
-        [.. registry.Enabled.SelectMany(module => module.RecordTypes.Select(type => Translate(module.Code, type)))];
+    internal static IReadOnlyList<ModuleTypeSpec> ModuleTypes(IEnumerable<IAppModule> modules) =>
+        [.. modules.SelectMany(module => module.RecordTypes.Select(type => Translate(module.Code, type)))];
 
     /// <summary>
     /// Почему тип не завёлся — словами и по фактам из базы.

@@ -58,7 +58,9 @@ public class GenerationContextBuilder(
     {
         var resolution = new List<ResolutionDiagnostic>();
         var needsProvenance = MaterialIdentity.NeedsReferenceProvenance(schemas.AllTypes);
-        var context = await entityResolver.ResolveAsync(view, keepRefProvenance: needsProvenance, ct: ct);
+        var context = needsProvenance
+            ? await entityResolver.ResolveForQualityLinksAsync(view, ct)
+            : await entityResolver.ResolveAsync(view, ct: ct);
         await dataSetResolver.InjectAsync(context, view, access, resolution, ct);
         // Значения по умолчанию из схемы типа (issue #53) — для полей, оставшихся без значения
         // после реквизитов и привязок (самый низкий приоритет).

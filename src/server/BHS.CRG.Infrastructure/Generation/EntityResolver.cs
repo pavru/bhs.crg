@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
@@ -30,8 +30,20 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
     // бюджет ссылок незачем.
     private const int MaxNodeDepth = 64;
 
-    public async Task<GenerationContext> ResolveAsync(DocumentView instance, bool keepRefProvenance = false,
-        CancellationToken ct = default)
+    public Task<GenerationContext> ResolveAsync(DocumentView instance, bool keepRefProvenance = false,
+        CancellationToken ct = default) =>
+        ResolveAsync(instance, keepRefProvenance ? RefProvenance.EntryIdKey : null, ct);
+
+    public async Task<GenerationContext> ResolveForQualityLinksAsync(DocumentView instance, CancellationToken ct = default)
+    {
+        var marker = $"$quality-entry-{Guid.NewGuid():N}";
+        var context = await ResolveAsync(instance, marker, ct);
+        context.QualityReferenceKey = marker;
+        return context;
+    }
+
+    private async Task<GenerationContext> ResolveAsync(DocumentView instance, string? entryProvenanceKey,
+        CancellationToken ct)
     {
         // Наследование от базового экземпляра (issue #71): если реквизиты несут "_baseRef", подмешиваем
         // реквизиты базы — документа комплекта ЛИБО записи общих данных (полиморфно, по скоп-близости) —
@@ -56,7 +68,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
         // резолвятся тем же проходом ниже.
         await InjectScopeProfilesAsync(ctx, instance.DocumentSetId, ct);
 
-        await ResolveContextRefsAsync(ctx, instance.DocumentSetId, keepRefProvenance, ct);
+        await ResolveContextRefsAsync(ctx, instance.DocumentSetId, entryProvenanceKey, ct);
         return ctx;
     }
 
@@ -96,17 +108,17 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
     }
 
     public Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId, CancellationToken ct = default)
-        => ResolveContextRefsAsync(ctx, documentSetId, keepRefProvenance: false, ct);
+        => ResolveContextRefsAsync(ctx, documentSetId, entryProvenanceKey: null, ct);
 
     private async Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId,
-        bool keepRefProvenance, CancellationToken ct)
+        string? entryProvenanceKey, CancellationToken ct)
     {
         var scope = await ScopeChains.LoadAsync(db, documentSetId, ct);
         foreach (var key in ctx.Data.Keys.ToList())
         {
             if (ctx.Data[key] is not JsonElement el) continue;
             ctx.Set(key, await ResolveNode(el, scope, refDepth: 0, nodeDepth: 0, allowInstanceRefs: true,
-                keepRefProvenance, ct));
+                entryProvenanceKey, ct));
         }
     }
 
@@ -175,7 +187,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
     /// переход по документу, защита от циклов A→B→C).
     /// </summary>
     private async Task<JsonElement> ResolveNode(JsonElement node, ScopeChain scope, int refDepth, int nodeDepth,
-        bool allowInstanceRefs, bool keepRefProvenance, CancellationToken ct)
+        bool allowInstanceRefs, string? entryProvenanceKey, CancellationToken ct)
     {
         if (nodeDepth >= MaxNodeDepth) return MarkIfRef(node);
 
@@ -187,14 +199,14 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
                 return refDepth >= MaxRefDepth
                     ? MarkDepthLimited(node)
                     : await ResolveRefObject(node, refTypeProp.GetString(), scope, refDepth, nodeDepth,
-                        allowInstanceRefs, keepRefProvenance, ct);
+                        allowInstanceRefs, entryProvenanceKey, ct);
 
             case JsonValueKind.Object:
             {
                 var dict = new Dictionary<string, JsonElement>();
                 foreach (var prop in node.EnumerateObject())
                     dict[prop.Name] = await ResolveNode(prop.Value, scope, refDepth, nodeDepth + 1,
-                        allowInstanceRefs, keepRefProvenance, ct);
+                        allowInstanceRefs, entryProvenanceKey, ct);
                 return JsonSerializer.SerializeToElement(dict);
             }
 
@@ -203,7 +215,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
                 var list = new List<JsonElement>();
                 foreach (var item in node.EnumerateArray())
                     list.Add(await ResolveNode(item, scope, refDepth, nodeDepth + 1, allowInstanceRefs,
-                        keepRefProvenance, ct));
+                        entryProvenanceKey, ct));
                 return JsonSerializer.SerializeToElement(list);
             }
 
@@ -227,7 +239,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
         => node.TryGetProperty(RefUnresolved.Key, out _) ? WithoutMeta(node, RefUnresolved.Key) : node;
 
     private async Task<JsonElement> ResolveRefObject(JsonElement node, string? refType, ScopeChain scope,
-        int refDepth, int nodeDepth, bool allowInstanceRefs, bool keepRefProvenance, CancellationToken ct)
+        int refDepth, int nodeDepth, bool allowInstanceRefs, string? entryProvenanceKey, CancellationToken ct)
     {
         // Пометку прошлого прохода снимаем НА ВХОДЕ: генерация и проверка гоняют резолв дважды, и
         // второй проход стартует с нулевой цепочкой. Он может дойти до узла, который первый пометил
@@ -244,15 +256,15 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
                 var resolved = await ResolveEntryByIdAsync(entryId, scope, [], ct);
                 if (resolved.ValueKind == JsonValueKind.Undefined) return node.Clone();
                 var recursed = await ResolveNode(resolved, scope, refDepth + 1, nodeDepth + 1, allowInstanceRefs,
-                    keepRefProvenance, ct);
+                    entryProvenanceKey, ct);
                 // Фактический тип записи каталога (issue #344) — для корректного instance-of на подтипах
                 // (поле «Организация», запись «Подрядчик»). Application развернёт _typeId в _type.
                 var typeId = await db.DomainObjects.Where(o => o.Id == entryId)
                     .Select(o => (Guid?)o.CompositeTypeId).FirstOrDefaultAsync(ct);
                 var stamped = typeId is { } tid ? WithTypeId(recursed, tid) : recursed;
                 // Чья это карточка (issues #594, #595) — только по явной просьбе внешнего чтения.
-                return keepRefProvenance
-                    ? WithMeta(stamped, RefProvenance.EntryIdKey, entryId.ToString())
+                return entryProvenanceKey is not null
+                    ? WithMeta(stamped, entryProvenanceKey, entryId.ToString())
                     : stamped;
             }
 
@@ -279,7 +291,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
                 if (!refObj.Data.RootElement.TryGetProperty(fieldKey, out var fieldVal))
                     return WithMeta(node, RefUnresolved.Key, RefUnresolved.SourceFieldEmpty);
                 return await ResolveNode(fieldVal, scope, refDepth + 1, nodeDepth + 1,
-                    allowInstanceRefs, keepRefProvenance, ct);
+                    allowInstanceRefs, entryProvenanceKey, ct);
             }
 
             // Разворачивание другого документа — один раз (allowInstanceRefs → false внутри).
@@ -288,7 +300,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
                      && node.TryGetProperty("instanceId", out var docInstIdProp) && Guid.TryParse(docInstIdProp.GetString(), out var docInstId):
             {
                 var (resolved, kind) = await ResolveDocumentInstanceAsync(docInstId, scope, refDepth, nodeDepth,
-                    keepRefProvenance, ct);
+                    entryProvenanceKey, ct);
                 if (resolved.ValueKind == JsonValueKind.Undefined)
                     // «Цель вне области» — не «цели нет»: запись жива, и звать человека её искать
                     // было бы враньём (та же идиома, что у предела глубины, issue #723).
@@ -301,7 +313,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
                 // развёрнутый объект стабом «сходи за ним отдельным вызовом», а сходить за
                 // документом качества внешнему чтению пока некуда. Пометь мы его — MCP отдавал бы
                 // вместо реквизитов сертификата мёртвый указатель, потеряв только что найденные данные.
-                return keepRefProvenance && kind == InstanceRefTarget.SetDocument
+                return entryProvenanceKey == RefProvenance.EntryIdKey && kind == InstanceRefTarget.SetDocument
                     ? WithMeta(resolved, RefProvenance.InstanceIdKey, docInstId.ToString())
                     : resolved;
             }
@@ -379,21 +391,21 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
     /// промахе). Коллизия идентификаторов между доменами исключена — это GUID.</para>
     /// </summary>
     private async Task<(JsonElement Value, InstanceRefTarget Kind)> ResolveDocumentInstanceAsync(
-        Guid instanceId, ScopeChain scope, int refDepth, int nodeDepth, bool keepRefProvenance, CancellationToken ct)
+        Guid instanceId, ScopeChain scope, int refDepth, int nodeDepth, string? entryProvenanceKey, CancellationToken ct)
     {
         var obj = await db.DomainObjects.AsNoTracking().Include(o => o.Facet)
             .FirstOrDefaultAsync(o => o.Id == instanceId && o.ScopeLevel == CatalogScope.Set
                                       && o.ScopeId == scope.SetId && o.Facet != null, ct);
 
         if (obj is null)
-            return await ResolveQualityDocumentAsync(instanceId, scope, refDepth, nodeDepth, keepRefProvenance, ct);
+            return await ResolveQualityDocumentAsync(instanceId, scope, refDepth, nodeDepth, entryProvenanceKey, ct);
 
         var subCtx = GenerationContext.FromJson(obj.Data, obj.Facet!.PluginData);
         var dict = new Dictionary<string, JsonElement>();
         foreach (var (k, v) in subCtx.Data)
             if (v is JsonElement je)
                 dict[k] = await ResolveNode(je, scope, refDepth + 1, nodeDepth + 1, allowInstanceRefs: false,
-                    keepRefProvenance, ct);
+                    entryProvenanceKey, ct);
 
         // Фактический тип развёрнутого документа-ссылки (issue #344) — Application развернёт в _type.
         dict[TypeStamper.TypeIdKey] = JsonSerializer.SerializeToElement(obj.CompositeTypeId.ToString());
@@ -422,7 +434,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
     /// его отсутствие, шаблон не отличил бы «скана нет» от «скан не загрузился».</para>
     /// </summary>
     private async Task<(JsonElement Value, InstanceRefTarget Kind)> ResolveQualityDocumentAsync(
-        Guid id, ScopeChain scope, int refDepth, int nodeDepth, bool keepRefProvenance, CancellationToken ct)
+        Guid id, ScopeChain scope, int refDepth, int nodeDepth, string? entryProvenanceKey, CancellationToken ct)
     {
         var doc = await db.QualityDocuments.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id, ct);
         if (doc is null) return (default, InstanceRefTarget.NotFound);
@@ -438,7 +450,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
         if (doc.Requisites.RootElement.ValueKind == JsonValueKind.Object)
             foreach (var p in doc.Requisites.RootElement.EnumerateObject())
                 requisites.Add(new(p.Name, await ResolveNode(p.Value, scope, refDepth + 1, nodeDepth + 1,
-                    allowInstanceRefs: false, keepRefProvenance, ct)));
+                    allowInstanceRefs: false, entryProvenanceKey, ct)));
 
         var shaped = QualityDocShape.Build(requisites, doc.DisplayName, doc.DocumentTypeId,
             doc.ScanBlobPath, doc.ScanFileName, doc.ScanMimeType);

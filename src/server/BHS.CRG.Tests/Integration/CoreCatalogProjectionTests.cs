@@ -213,6 +213,35 @@ public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) :
         Assert.Equal(1, inventory.OutgoingReferences);
     }
 
+    [Fact]
+    public async Task LegacyNomenclature_AdoptsArticleAndUnitSubtypeWithoutCreatingParallelFields()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var supplierUnits = DocumentType.Create("Единицы поставщика", "SupplierUnits", DocumentTypeKind.Composite,
+            units.Id, JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Shared);
+        var root = CreateType("SupplierMaterials", null, $$"""
+            {"tags":["role.nomenclature"],"fields":[
+              {"key":"Наименование","tags":["identity"]},
+              {"key":"КодПоставщика","title":"Артикул поставщика","type":"string","required":true},
+              {"key":"ЕдПоставщика","type":"complex","typeId":"{{supplierUnits.Id}}","required":true}]}
+            """);
+        await types.AddAsync(supplierUnits);
+        await types.AddAsync(root);
+        await types.SaveChangesAsync();
+
+        Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature))).Reason);
+        var all = await types.GetAllAsync();
+        var projected = all.Single(type => type.Id == root.Id);
+        var fields = DocumentTypeSchemaReader.EffectiveFields(projected.Id, all.ToDictionary(type => type.Id));
+        Assert.DoesNotContain(fields, field => field.Key is "Артикул" or CoreRecordTypes.UnitCode);
+        Assert.Equal(supplierUnits.Id, fields.Single(field => field.Key == "ЕдПоставщика").TypeId);
+        Assert.Equal("КодПоставщика", CoreDirectories.TaggedKey(projected, all, FunctionalTag.NomenclatureArticle));
+        Assert.Equal("ЕдПоставщика", CoreDirectories.TaggedKey(projected, all, FunctionalTag.NomenclatureUnit));
+    }
+
     private static DocumentType CreateType(string code, Guid? parent, string schema) =>
         DocumentType.Create(code, code, DocumentTypeKind.Composite, parent, JsonDocument.Parse(schema),
             "id", TypeVisibility.Shared);

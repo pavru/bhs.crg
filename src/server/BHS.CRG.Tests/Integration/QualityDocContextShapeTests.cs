@@ -172,7 +172,9 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
             JsonDocument.Parse($$"""{"Артикул":{"$ref":"catalog","entryId":"{{unit}}"} }""");
 
         JsonDocument Requisites(JsonDocument inline, JsonDocument unlinked) => JsonDocument.Parse($$"""
-            {"Материалы":[{{inline.RootElement.GetRawText()}},{"$ref":"catalog","entryId":"{{second.Id}}"},{{unlinked.RootElement.GetRawText()}}]}
+            {"Материалы":[{{inline.RootElement.GetRawText()}},{"$ref":"catalog","entryId":"{{second.Id}}"},{{unlinked.RootElement.GetRawText()}}],
+              "Идентификаторы":{"_entryId":"внешняя запись","_instanceId":"внешний экземпляр"}
+            }
             """);
 
         async Task SetLinksAsync()
@@ -190,7 +192,10 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
             var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
             var schemas = await builder.LoadSchemasAsync(default);
             var built = await builder.BuildAsync(DocumentView.From(instance), TestAccess.All, schemas, default);
-            Assert.DoesNotContain(RefProvenance.EntryIdKey, JsonSerializer.Serialize(built.Context.Data));
+            var identifiers = (JsonElement)built.Context.Data["Идентификаторы"]!;
+            Assert.Equal("внешняя запись", identifiers.GetProperty(RefProvenance.EntryIdKey).GetString());
+            Assert.Equal("внешний экземпляр", identifiers.GetProperty(RefProvenance.InstanceIdKey).GetString());
+            Assert.DoesNotContain("$quality-entry-", JsonSerializer.Serialize(built.Context.Data));
             var warning = Assert.Single(built.Checks, entry => entry.Code == QualityLinkScanner.Code);
             Assert.Equal("Материалы[2].Качество", warning.Path);
             var generator = scope.ServiceProvider.GetRequiredService<IDocumentGeneratorFactory>().Create(OutputFormat.Pdf);

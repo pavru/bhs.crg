@@ -140,6 +140,7 @@ public static class RecordWriteGuard
         JsonNode? stored, JsonNode? incoming, Guid typeId,
         IReadOnlyDictionary<Guid, DocumentType> byId, string basePath, List<AuditIssue> refusals)
     {
+        if (stored is not JsonObject && incoming is not JsonObject) return;
         foreach (var f in DocumentTypeSchemaReader.EffectiveFields(typeId, byId))
         {
             var path = basePath.Length == 0 ? f.Key : $"{basePath}.{f.Key}";

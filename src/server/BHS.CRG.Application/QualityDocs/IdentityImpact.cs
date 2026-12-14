@@ -3,6 +3,7 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Domain.Schema;
@@ -19,9 +20,10 @@ namespace BHS.CRG.Application.QualityDocs;
 /// <param name="AffectedLinks">Сколько связок потребуется перенести или разобрать перед записью.</param>
 /// <param name="LostLinks">Сколько связок не удалось однозначно восстановить из известных карточек.</param>
 /// <param name="ConflictingLinks">Сколько связок участвуют в коллизии или разделении ключа.</param>
+/// <param name="UnverifiedLinks">Сколько связок нужно сверить на данных привязанных наборов.</param>
 public record IdentityImpact(
     bool Changed, IReadOnlyList<string> Before, IReadOnlyList<string> After, int AffectedLinks,
-    int LostLinks = 0, int ConflictingLinks = 0);
+    int LostLinks = 0, int ConflictingLinks = 0, int UnverifiedLinks = 0);
 
 /// <summary>Итоговые данные карточки в предварительном плане перехода.</summary>
 public sealed record MaterialIdentityChange(Guid RecordId, JsonElement Data);
@@ -37,7 +39,8 @@ public class IdentityImpactHandler(
     IRepository<DocumentType> typeRepo,
     IRepository<MaterialQualityLink> linkRepo,
     IRepository<DomainObject> objectRepo,
-    IScopeSubtree subtree
+    IScopeSubtree subtree,
+    IRepository<DataSetBinding> bindingRepo
 ) : IRequestHandler<IdentityImpactQuery, IdentityImpact>
 {
     public async ValueTask<IdentityImpact> Handle(IdentityImpactQuery q, CancellationToken ct)
@@ -89,9 +92,30 @@ public class IdentityImpactHandler(
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
         var links = await linkRepo.GetAllAsync(ct);
-        var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes);
+        var unverified = schemaChanged && links.Count > 0
+            ? await UnverifiedLinksAsync(rows, types, links, scopes, ct) : [];
+        var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes, unverified);
         return new(schemaChanged || candidates.Any(row => row.Before != row.After), before, after,
-            effects.Affected, effects.Lost, effects.Conflicting);
+            effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
+    }
+
+    private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlyList<DomainObject> rows,
+        IReadOnlyList<DocumentType> types, IReadOnlyList<MaterialQualityLink> links, MaterialScopes scopes, CancellationToken ct)
+    {
+        // Реквизиты не содержат подставленных строк набора. Результат генерации зависит от входных
+        // данных и прав на источники, поэтому показываем, какие связи требуют отдельной сверки.
+        var documentTypes = types.Where(type => type.Kind == DocumentTypeKind.Document).Select(type => type.Id).ToHashSet();
+        var documents = rows.Where(row => row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId))
+            .ToDictionary(row => row.Id, row => row.ScopeId);
+        if (documents.Count == 0) return [];
+        var owners = documents.Keys.ToArray();
+        var bindings = await bindingRepo.FindAsync(binding => owners.Contains(binding.OwnerId), ct);
+        var unverified = new HashSet<Guid>();
+        foreach (var set in bindings.Select(binding => documents[binding.OwnerId]).Distinct())
+            foreach (var link in links)
+                if (await scopes.VisibleAsync(MaterialScope.Of(link), new(CatalogScope.Set, set)))
+                    unverified.Add(link.Id);
+        return unverified;
     }
 
     private static readonly MaterialMatchKeys EmptyKeys = new("", "");
@@ -156,7 +180,7 @@ public class IdentityImpactHandler(
 
     private static async Task<(int Affected, int Lost, int Conflicting)> AssessAsync(
         IReadOnlyList<MaterialQualityLink> links, IReadOnlyList<KeyChange> candidates, bool keyShapeChanged,
-        bool hasQualityField, MaterialScopes scopes)
+        bool hasQualityField, MaterialScopes scopes, IReadOnlySet<Guid> unverified)
     {
         if (!hasQualityField) return (links.Count, links.Count, 0);
         var oldKeys = links.ToDictionary(link => link.Id, link => IdentityKey.Canonicalize(link.MaterialKey));
@@ -164,7 +188,7 @@ public class IdentityImpactHandler(
         var linkScopes = links.Select(MaterialScope.Of).Distinct().ToArray();
         var viewingScopes = new Dictionary<MaterialScope, IReadOnlyList<MaterialScope>>();
         var covered = new HashSet<Guid>();
-        var expected = new HashSet<(MaterialQualityLink Link, MaterialMatchKeys Keys, MaterialScope View)>();
+        var expected = new HashSet<(MaterialQualityLink? Link, MaterialMatchKeys Keys, MaterialScope View)>();
         var destinations = new Dictionary<Guid, HashSet<string>>();
         var affected = new HashSet<Guid>();
         var lost = new HashSet<Guid>();
@@ -172,8 +196,8 @@ public class IdentityImpactHandler(
 
         foreach (var row in candidates)
         {
-            var matches = row.Before.InPriorityOrder().SelectMany(key => oldLinks[key]).ToArray();
-            if (matches.Length == 0) continue;
+            var matches = row.Before.InPriorityOrder().SelectMany(key => oldLinks[key]).OrderBy(link => link.Scope).ToArray();
+            if (matches.Length == 0 && !row.After.InPriorityOrder().Any()) continue;
             if (!viewingScopes.TryGetValue(row.Scope, out var views))
             {
                 var visible = new List<MaterialScope>();
@@ -184,15 +208,15 @@ public class IdentityImpactHandler(
             foreach (var view in views)
             {
                 MaterialQualityLink? winner = null;
-                // Кандидаты уже в порядке ключей и областей, таком же, как при генерации.
+                // Узкая область выигрывает, а внутри неё сначала проверяется точный ключ.
                 foreach (var link in matches)
                 {
                     if (!await scopes.VisibleAsync(MaterialScope.Of(link), view)) continue;
                     covered.Add(link.Id);
                     winner ??= link;
                 }
-                if (winner is null) continue;
                 expected.Add((winner, row.After, view));
+                if (winner is null) continue;
                 var old = oldKeys[winner.Id];
                 var key = row.After.InPriorityOrder().Contains(old) ? old : row.After.Current;
                 if (IdentityKey.IsEmpty(key)) lost.Add(winner.Id);
@@ -226,21 +250,25 @@ public class IdentityImpactHandler(
         foreach (var (before, keys, view) in expected)
         {
             MaterialQualityLink? winner = null;
-            foreach (var link in keys.InPriorityOrder().SelectMany(key => movedByKey[key]))
+            foreach (var link in keys.InPriorityOrder().SelectMany(key => movedByKey[key]).OrderBy(link => link.Scope))
             {
                 if (!await scopes.VisibleAsync(MaterialScope.Of(link), view)) continue;
                 winner = link;
                 break;
             }
-            if (winner is null) lost.Add(before.Id);
-            else if (winner.QualityDocumentId != before.QualityDocumentId)
+            if (winner is null)
             {
-                conflicting.Add(before.Id);
+                if (before is not null) lost.Add(before.Id);
+            }
+            else if (winner.QualityDocumentId != before?.QualityDocumentId)
+            {
+                if (before is not null) conflicting.Add(before.Id);
                 conflicting.Add(winner.Id);
             }
         }
         affected.UnionWith(lost);
         affected.UnionWith(conflicting);
+        affected.UnionWith(unverified);
         return (affected.Count, lost.Count, conflicting.Count);
     }
 

@@ -18,7 +18,8 @@ public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, Mod
     ILogger<ModuleTypesRestoreAftercare> log)
     : IRestoreAftercare
 {
-    public IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes => ModuleTypeProjector.ModuleTypes(modules);
+    public IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes =>
+        ModuleTypeProjector.ModuleTypes(modules.Enabled.Concat(modules.Disabled));
 
     public async Task RunAsync(List<string> warnings, CancellationToken ct = default)
     {

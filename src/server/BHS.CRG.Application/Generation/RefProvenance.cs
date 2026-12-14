@@ -27,22 +27,24 @@ public static class RefProvenance
     {
         var addresses = new Dictionary<string, Guid>(StringComparer.Ordinal);
         foreach (var (key, value) in context.Data.ToArray())
-            if (value is JsonElement element && WithoutProvenance(element, key, addresses) is { } cleaned)
+            if (value is JsonElement element && WithoutProvenance(element, key, context.QualityReferenceKey, addresses) is { } cleaned)
                 context.Set(key, cleaned);
+        context.QualityReferenceKey = null;
         return addresses;
     }
 
-    private static JsonElement? WithoutProvenance(JsonElement element, string path, Dictionary<string, Guid> addresses)
+    private static JsonElement? WithoutProvenance(JsonElement element, string path, string? marker,
+        Dictionary<string, Guid> addresses)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            if (MaterialIdentity.ReferenceOf(element) is { } entry) addresses[path] = entry;
+            if (MaterialIdentity.ReferenceOf(element, marker) is { } entry) addresses[path] = entry;
             var changed = false;
             var properties = new Dictionary<string, JsonElement>();
             foreach (var property in element.EnumerateObject())
             {
-                if (property.Name is EntryIdKey or InstanceIdKey) { changed = true; continue; }
-                var nested = WithoutProvenance(property.Value, $"{path}.{property.Name}", addresses);
+                if (property.Name == marker) { changed = true; continue; }
+                var nested = WithoutProvenance(property.Value, $"{path}.{property.Name}", marker, addresses);
                 changed |= nested.HasValue;
                 properties[property.Name] = nested ?? property.Value;
             }
@@ -50,7 +52,7 @@ public static class RefProvenance
         }
         if (element.ValueKind != JsonValueKind.Array) return null;
         var items = element.EnumerateArray()
-            .Select((value, i) => (Value: value, Cleaned: WithoutProvenance(value, $"{path}[{i}]", addresses))).ToArray();
+            .Select((value, i) => (Value: value, Cleaned: WithoutProvenance(value, $"{path}[{i}]", marker, addresses))).ToArray();
         return items.Any(item => item.Cleaned.HasValue)
             ? JsonSerializer.SerializeToElement(items.Select(item => item.Cleaned ?? item.Value)) : null;
     }

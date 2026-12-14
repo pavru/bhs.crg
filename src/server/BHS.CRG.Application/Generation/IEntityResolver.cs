@@ -20,6 +20,10 @@ public interface IEntityResolver
     Task<GenerationContext> ResolveAsync(DocumentView instance, bool keepRefProvenance = false,
         CancellationToken ct = default);
 
+    /// <summary>Сохраняет ID записей для подбора сертификатов отдельно от пользовательских реквизитов.</summary>
+    Task<GenerationContext> ResolveForQualityLinksAsync(DocumentView instance, CancellationToken ct = default)
+        => ResolveAsync(instance, ct: ct);
+
     /// <summary>
     /// Повторно разрешает $ref-ссылки в уже собранном контексте. Применяется после
     /// инъекции наборов данных, которые могут добавить ссылки на каталог ($ref) —

@@ -58,6 +58,15 @@ public class RecordWriteGuardTests
         SchemaEditLevel level = SchemaEditLevel.Extendable, Guid? typeId = null, Guid? parent = null)
         => RecordWriteGuard.Refusals(J(stored), J(incoming), typeId ?? RecId, Types(level, parent), Prims());
 
+    [Fact]
+    public void Пустое_рекурсивное_поле_не_мешает_изменить_карточку()
+    {
+        var type = T(RecId, "REC", null, $$"""[{"key":"Вложение","type":"complex","typeId":"{{RecId}}"}]""",
+            SchemaEditLevel.Extendable);
+        Assert.Empty(RecordWriteGuard.Refusals(J("{}"), J("{}"), RecId,
+            new Dictionary<Guid, DocumentType> { [RecId] = type }, Prims()));
+    }
+
     // ── Вид значения ──────────────────────────────────────────────────────────
 
     [Fact]

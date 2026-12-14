@@ -74,7 +74,8 @@ internal static class SystemCatalogEndpoints
             entries = visible.Select(CommonDataEntryDto.From).Select(RecordRequests.Elide),
             createTypeIds,
             types = summaries,
-            workTypeRootId = workTypeFamily?.Values.FirstOrDefault(type => type.Code == CoreRecordTypes.WorkTypeCode)?.Id,
+            workTypeRootId = workTypeFamily?.Values.FirstOrDefault(type =>
+                string.Equals(type.Code, CoreRecordTypes.WorkTypeCode, StringComparison.OrdinalIgnoreCase))?.Id,
             workTypeTypeIds = workTypeFamily?.Keys.ToArray() ?? [],
             groups,
             trees,

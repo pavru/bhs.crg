@@ -14,6 +14,9 @@ public class GenerationContext
 
     public IReadOnlyDictionary<string, object?> Data => _data;
 
+    /// <summary>Временный маркер ID ссылок в процессе сборки контекста.</summary>
+    public string? QualityReferenceKey { get; set; }
+
     /// <summary>
     /// Копия контекста с одним заменённым ключом. Значения не копируются — их никто не меняет; копия
     /// нужна, чтобы запрос одного шаблона не видел <c>params</c> следующего (запросы держат контекст

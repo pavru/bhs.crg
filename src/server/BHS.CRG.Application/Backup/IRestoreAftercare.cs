@@ -15,7 +15,7 @@ namespace BHS.CRG.Application.Backup;
 /// </summary>
 public interface IRestoreAftercare
 {
-    /// <summary>Объявления типов включённых модулей, которые проекция может воссоздать.</summary>
+    /// <summary>Объявления заводских типов, в том числе оставшихся после выключения модуля.</summary>
     IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes { get; }
 
     /// <summary>

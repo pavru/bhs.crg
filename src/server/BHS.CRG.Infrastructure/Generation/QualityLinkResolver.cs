@@ -33,7 +33,7 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         //      (issue #624): тот же ответ обязан показывать срез для внешнего агента и системный
         //      набор «Материалы и документы качества».
         var byKey = (await MaterialQualityChain.WinnersForSetAsync(db, instance.DocumentSetId, ct))
-            .ToDictionary(kv => kv.Key, kv => kv.Value.QualityDocumentId);
+            .ToDictionary(kv => kv.Key, kv => new MaterialCertificateMatch(kv.Value.QualityDocumentId, kv.Value.Scope));
         if (byKey.Count == 0) return;
 
         // 3) нужные документы — в ТОЙ ЖЕ форме, что даёт развёрнутая instance-ссылка (issue #736):
@@ -46,7 +46,7 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         //    Вложенные ссылки в реквизитах здесь НЕ разворачиваем, как и раньше: их разберёт второй
         //    проход резолвера (ResolveContextRefsAsync). Общая функция от этого не зависит — она
         //    только собирает форму.
-        var docIds = byKey.Values.Distinct().ToList();
+        var docIds = byKey.Values.Select(value => value.DocumentId).Distinct().ToList();
         var docs = await db.QualityDocuments.AsNoTracking()
             .Where(d => docIds.Contains(d.Id))
             .ToListAsync(ct);
@@ -62,7 +62,8 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         {
             if (ctx.Data[key] is not JsonElement el) continue;
             if (MaterialQualityInjector.TryInject(el, identityFields, targetField, byKey, reqByDoc, out var injected,
-                schema: schema, declaredType: schema.FieldType(instance.DocumentTypeId, key)))
+                schema: schema, declaredType: schema.FieldType(instance.DocumentTypeId, key),
+                referenceMarker: ctx.QualityReferenceKey))
                 ctx.Set(key, injected);
         }
     }

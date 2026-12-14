@@ -33,14 +33,14 @@ public static class MaterialIdentity
         return (ReferenceOf(value) ?? resolvedReference?.Invoke(field))?.ToString();
     });
 
-    internal static Guid? ReferenceOf(JsonElement value) => CatalogRefs.EntryId(value)
-        ?? (value.ValueKind == JsonValueKind.Object && value.TryGetProperty(RefProvenance.EntryIdKey, out var entry)
+    internal static Guid? ReferenceOf(JsonElement value, string? marker = null) => CatalogRefs.EntryId(value)
+        ?? (marker is not null && value.ValueKind == JsonValueKind.Object && value.TryGetProperty(marker, out var entry)
             && entry.ValueKind == JsonValueKind.String && entry.TryGetGuid(out var id) ? id : null);
 
     internal static MaterialMatchKeys MatchKeysOf(JsonElement row, IReadOnlyList<string> fields,
-        IReadOnlySet<string>? referenceFields)
+        IReadOnlySet<string>? referenceFields, string? marker = null)
     {
-        var current = KeyOf(row, fields, referenceFields);
+        var current = KeyOf(row, fields, referenceFields, field => ReferenceOf(row.GetProperty(field), marker));
         // Редактор прежних связей оставлял ссылочные компоненты пустыми.
         var legacy = referenceFields is { Count: > 0 } ? KeyOf(row, fields) : current;
         return new(current, legacy);
