@@ -62,6 +62,7 @@ internal sealed class OnecNomenclatureConfiguration :
         b.Property(row => row.UnitCount).HasColumnName("unit_count");
         b.Property(row => row.ProjectCount).HasColumnName("project_count");
         b.Property(row => row.Scope).HasColumnName("scope").HasDefaultValue(OnecSnapshotScope.Stock);
+        b.Property(row => row.RevokedScope).HasColumnName("revoked_scope");
         b.Property(row => row.NomenclatureError).HasColumnName("nomenclature_error").HasMaxLength(64);
         b.Property(row => row.ProjectsError).HasColumnName("projects_error").HasMaxLength(64);
         b.Property(row => row.UnitsError).HasColumnName("units_error").HasMaxLength(64);

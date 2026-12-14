@@ -13,6 +13,51 @@ namespace BHS.CRG.Tests.Onec;
 public sealed partial class OnecNomenclatureApiTests
 {
     [Fact]
+    public async Task Projects_status_and_snapshot_do_not_require_catalog_permission()
+    {
+        using var services = fixture.Services.CreateScope();
+        var db = services.ServiceProvider.GetRequiredService<AppDbContext>();
+        var sourceId = Guid.NewGuid();
+        var generationId = Guid.NewGuid();
+        var stockGenerationId = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        db.OnecSources.Add(new OnecSource
+            { Id = sourceId, Profile = Profile, ProjectsGenerationId = generationId, CurrentGenerationId = stockGenerationId });
+        db.OnecGenerations.AddRange(
+            new OnecGeneration { Id = generationId, SourceId = sourceId, PublishedAt = DateTimeOffset.UtcNow,
+                Kind = OnecSnapshotKind.Projects, PublishedScope = OnecSnapshotScope.Projects },
+            new OnecGeneration { Id = stockGenerationId, SourceId = sourceId, PublishedAt = DateTimeOffset.UtcNow,
+                Kind = OnecSnapshotKind.Nomenclature });
+        db.OnecNodes.Add(new OnecNode { GenerationId = generationId, Kind = OnecEntityKind.Project, RefKey = project });
+        db.OnecAttempts.Add(new OnecAttempt
+        {
+            Id = Guid.NewGuid(), SourceId = sourceId, Scope = OnecSnapshotScope.Projects | OnecSnapshotScope.Stock,
+            RevokedScope = OnecSnapshotScope.Stock, Status = OnecAttemptStatus.Failed, ErrorCode = "access-revoked",
+            CreatedAt = DateTimeOffset.UtcNow, FinishedAt = DateTimeOffset.UtcNow, ProjectCount = 1,
+        });
+        await db.SaveChangesAsync();
+        await SelectMatchSourceAsync(db, sourceId);
+
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.OnecRead, CorePermissions.OnecRefresh, CorePermissions.ConstructionsRead,
+            CorePermissions.ConstructionsEdit);
+        var status = await reader.GetFromJsonAsync<JsonElement>(Root + "/status?direction=projects");
+        Assert.Equal(generationId, status.GetProperty("generationId").GetGuid());
+        Assert.Equal("Succeeded", status.GetProperty("lastAttempt").GetProperty("status").GetString());
+        var snapshot = await reader.GetFromJsonAsync<JsonElement>(Root + "/snapshot?direction=projects");
+        Assert.Equal(project, snapshot.GetProperty("items")[0].GetProperty("refKey").GetGuid());
+        using var denied = await reader.GetAsync(Root + "/snapshot");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        using var stockReader = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.OnecRead, CorePermissions.CatalogRead);
+        var stockStatus = await stockReader.GetFromJsonAsync<JsonElement>(Root + "/status");
+        var attempt = stockStatus.GetProperty("lastAttempt");
+        Assert.Equal("Failed", attempt.GetProperty("status").GetString());
+        Assert.Equal("access-revoked", attempt.GetProperty("errorCode").GetString());
+    }
+
+    [Fact]
     public async Task Legacy_access_sees_incomplete_stock_and_cannot_read_the_full_units_direction()
     {
         var sourceId = Guid.NewGuid();

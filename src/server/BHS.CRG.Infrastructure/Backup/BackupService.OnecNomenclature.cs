@@ -39,13 +39,21 @@ public partial class BackupService
             var snapshots = generations[s.Id].Select(g =>
                 new BackupOnecGeneration(g.Id, g.PublishedAt, nodes[g.Id].ToArray(), g.Kind.ToString(),
                     (int)g.PublishedScope)).ToArray();
-            return new BackupOnecSource(s.Id, s.Profile, snapshots.SingleOrDefault(g => g.Id == s.CurrentGenerationId),
+            var stock = snapshots.SingleOrDefault(g => g.Id == s.CurrentGenerationId);
+            BackupOnecNode[]? otherNodes = null;
+            if (stock is { Kind: nameof(OnecSnapshotKind.Nomenclature) })
+            {
+                // Старый импорт читает Current.Nodes без фильтра по типу и области.
+                otherNodes = [.. stock.Nodes.Where(n => (n.VisibleIn & (int)OnecSnapshotScope.Stock) == 0)];
+                stock = stock with { Nodes = [.. stock.Nodes.Where(n => (n.VisibleIn & (int)OnecSnapshotScope.Stock) != 0)] };
+            }
+            return new BackupOnecSource(s.Id, s.Profile, stock,
                 s.WorkTypesGenerationId, s.ProjectsGenerationId, s.UnitsGenerationId,
-                [.. snapshots.Where(g => g.Id != s.CurrentGenerationId)]);
+                [.. snapshots.Where(g => g.Id != s.CurrentGenerationId)], otherNodes);
         }).ToArray(), attempts.Select(a => new BackupOnecAttempt(a.Id, a.SourceId, a.SettingsVersion,
             a.Status.ToString(), a.CreatedAt, a.StartedAt, a.FinishedAt!.Value, a.ErrorCode,
             a.NomenclatureCount, a.CategoryCount, a.UnitCount, a.ProjectCount, (int)a.Scope,
-            a.NomenclatureError, a.ProjectsError, a.UnitsError, a.UnknownTypeCount)).ToArray(), matches);
+            a.NomenclatureError, a.ProjectsError, a.UnitsError, a.UnknownTypeCount, (int)a.RevokedScope)).ToArray(), matches);
     }
 
     // Только полная секция заменяет локальные данные. Транзакцией владеет вызывающий.
@@ -133,8 +141,15 @@ public partial class BackupService
 
     private static BackupOnecGeneration[] ReadOnecGenerations(BackupOnecSource source)
     {
+        var current = source.Current;
+        if (source.CurrentAdditionalNodes is { Length: > 0 } otherNodes)
+        {
+            if (current is not { Kind: nameof(OnecSnapshotKind.Nomenclature) })
+                throw new ConflictException("Копия содержит узлы без основного поколения снимка 1С.");
+            current = current with { Nodes = [.. current.Nodes, .. otherNodes] };
+        }
         BackupOnecGeneration[] generations =
-            [.. new[] { source.Current }.OfType<BackupOnecGeneration>(), .. source.AdditionalGenerations ?? []];
+            [.. new[] { current }.OfType<BackupOnecGeneration>(), .. source.AdditionalGenerations ?? []];
         var ids = generations.Select(g => g.Id).ToHashSet();
         if (ids.Count != generations.Length || ids.Contains(Guid.Empty) ||
             source.Current is { Kind: not ("Legacy" or "Nomenclature") } ||
@@ -213,6 +228,7 @@ public partial class BackupService
             UnitCount = attempt.UnitCount, ProjectCount = attempt.ProjectCount, Scope = (OnecSnapshotScope)attempt.Scope,
             NomenclatureError = attempt.NomenclatureError, ProjectsError = attempt.ProjectsError,
             UnitsError = attempt.UnitsError, UnknownTypeCount = attempt.UnknownTypeCount,
+            RevokedScope = (OnecSnapshotScope)attempt.RevokedScope,
         };
     }
 

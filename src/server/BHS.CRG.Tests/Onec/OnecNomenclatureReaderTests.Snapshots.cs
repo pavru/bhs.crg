@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Nodes;
 using BHS.CRG.Infrastructure.Onec;
 
@@ -5,6 +6,21 @@ namespace BHS.CRG.Tests.Onec;
 
 public sealed partial class OnecNomenclatureReaderTests
 {
+    [Fact]
+    public async Task Broken_classifier_blocks_nomenclature_with_unit_references_but_not_projects()
+    {
+        using var remote = new OnecStub(request =>
+            request.Query.GetValueOrDefault("$top") == "1" || request.Path == "Catalog_Проекты" ? Json(Empty)
+            : request.Path == Units ? new HttpResponseMessage(HttpStatusCode.Forbidden) : null);
+
+        var results = await new OnecNomenclatureReader(remote).ReadSnapshotsAsync(Connection(),
+            OnecSnapshotScope.Stock | OnecSnapshotScope.Projects, default);
+        var stock = Assert.Single(results, result => result.Kind == OnecSnapshotKind.Nomenclature);
+        Assert.Equal("source-access-denied", stock.Error);
+        Assert.Empty(stock.Rows);
+        Assert.Null(Assert.Single(results, result => result.Kind == OnecSnapshotKind.Projects).Error);
+    }
+
     [Fact]
     public async Task Shared_collection_keeps_separate_paths_and_units_include_unreferenced_rows()
     {

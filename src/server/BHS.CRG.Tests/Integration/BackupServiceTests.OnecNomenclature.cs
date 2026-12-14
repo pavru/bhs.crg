@@ -65,6 +65,8 @@ public partial class BackupServiceTests
         var now = DateTimeOffset.UtcNow;
         var version = Guid.NewGuid();
         var node = Guid.NewGuid();
+        var workType = Guid.NewGuid();
+        var unsupported = Guid.NewGuid();
         using (var scope = fixture.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -84,6 +86,10 @@ public partial class BackupServiceTests
             db.OnecNodes.AddRange(
                 new OnecNode { GenerationId = current, Kind = OnecEntityKind.Nomenclature, RefKey = node, DeletionMark = true,
                     ItemType = "Запас", VisibleIn = OnecSnapshotScope.Stock },
+                new OnecNode { GenerationId = current, Kind = OnecEntityKind.Nomenclature, RefKey = workType,
+                    ItemType = "ВидРабот", VisibleIn = OnecSnapshotScope.WorkTypes },
+                new OnecNode { GenerationId = current, Kind = OnecEntityKind.Nomenclature, RefKey = unsupported,
+                    ItemType = "Работа" },
                 new OnecNode { GenerationId = units, Kind = OnecEntityKind.Unit, RefKey = unusedUnit, FullDescription = "" },
                 new OnecNode { GenerationId = projects, Kind = OnecEntityKind.Project, RefKey = project },
                 new OnecNode { GenerationId = previous, Kind = OnecEntityKind.Nomenclature, RefKey = node, Description = "Previous node" });
@@ -91,7 +97,8 @@ public partial class BackupServiceTests
                 new OnecAttempt { Id = success, SourceId = source, SettingsVersion = version, CreatedAt = now,
                     FinishedAt = now, Status = OnecAttemptStatus.Succeeded, NomenclatureCount = 1 },
                 new OnecAttempt { Id = failed, SourceId = source, SettingsVersion = version, CreatedAt = now.AddMinutes(1),
-                    FinishedAt = now.AddMinutes(1), Status = OnecAttemptStatus.Failed, ErrorCode = "source-access-denied" },
+                    FinishedAt = now.AddMinutes(1), Status = OnecAttemptStatus.Failed, ErrorCode = "source-access-denied",
+                    Scope = OnecSnapshotScope.Stock | OnecSnapshotScope.Units, RevokedScope = OnecSnapshotScope.Units },
                 new OnecAttempt { Id = Guid.NewGuid(), JobId = Guid.NewGuid(), SourceId = source,
                     SettingsVersion = version, CreatedAt = now.AddMinutes(2), Status = OnecAttemptStatus.Running });
             await db.SaveChangesAsync();
@@ -113,6 +120,11 @@ public partial class BackupServiceTests
         Assert.False(config.TryGetProperty(nameof(BackupManifest.OnecNomenclature), out _));
         var full = await ExportTestManifestAsync(BackupScope.Full);
         var section = full.GetProperty(nameof(BackupManifest.OnecNomenclature));
+        var archivedSource = section.GetProperty(nameof(BackupOnecNomenclature.Sources)).EnumerateArray()
+            .Single(row => row.GetProperty(nameof(BackupOnecSource.Id)).GetGuid() == source);
+        var legacyNodes = archivedSource.GetProperty(nameof(BackupOnecSource.Current))
+            .GetProperty(nameof(BackupOnecGeneration.Nodes)).EnumerateArray();
+        Assert.Equal(node, Assert.Single(legacyNodes).GetProperty(nameof(BackupOnecNode.RefKey)).GetGuid());
         Assert.DoesNotContain("backup-test-user", full.GetRawText());
         Assert.DoesNotContain("backup-test-password", full.GetRawText());
         Assert.DoesNotContain("onec-backup-test.invalid", full.GetRawText());
@@ -152,17 +164,22 @@ public partial class BackupServiceTests
         Assert.Equal(projects, restoredSource.ProjectsGenerationId);
         Assert.Equal(empty, (await target.OnecSources.FindAsync(emptySource))!.CurrentGenerationId);
         Assert.Equal(4, await target.OnecGenerations.CountAsync());
-        var restoredNode = await target.OnecNodes.SingleAsync(n => n.GenerationId == current);
+        var restoredNode = await target.OnecNodes.SingleAsync(n => n.GenerationId == current && n.RefKey == node);
         Assert.Equal(node, restoredNode.RefKey);
         Assert.True(restoredNode.DeletionMark);
         Assert.Equal("Запас", restoredNode.ItemType);
         Assert.Equal(OnecSnapshotScope.Stock, restoredNode.VisibleIn);
+        Assert.True(await target.OnecNodes.AnyAsync(n => n.GenerationId == current && n.RefKey == workType &&
+            n.VisibleIn == OnecSnapshotScope.WorkTypes));
+        Assert.True(await target.OnecNodes.AnyAsync(n => n.GenerationId == current && n.RefKey == unsupported &&
+            n.ItemType == "Работа"));
         Assert.Equal("", (await target.OnecNodes.SingleAsync(n => n.RefKey == unusedUnit)).FullDescription);
         Assert.True(await target.OnecNodes.AnyAsync(n => n.GenerationId == projects && n.RefKey == project));
         var attempts = await target.OnecAttempts.OrderBy(a => a.CreatedAt).ToArrayAsync();
         Assert.Equal([success, failed], attempts.Select(a => a.Id));
         Assert.All(attempts, a => Assert.Null(a.JobId));
         Assert.Equal("source-access-denied", attempts[1].ErrorCode);
+        Assert.Equal(OnecSnapshotScope.Units, attempts[1].RevokedScope);
         Assert.False(await target.Jobs.AnyAsync(j => j.Kind == JobKind.OnecNomenclatureRefresh));
 
         using var client = await Support.GrantedSignIn.WithPermissionsAsync(fixture,

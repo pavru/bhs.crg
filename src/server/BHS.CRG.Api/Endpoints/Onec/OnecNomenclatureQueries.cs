@@ -19,15 +19,6 @@ internal static class OnecNomenclatureQueries
         DateTimeOffset? FinishedAt, string? ErrorCode, int? NomenclatureCount, int? CategoryCount, int? UnitCount,
         int? ProjectCount, int? UnknownTypeCount);
 
-    private static IQueryable<AttemptDto> NewestFirst(IQueryable<OnecAttempt> attempts, bool canReadHistory)
-        => OnecRefreshState.NewestAttempts(attempts)
-            .Select(row => new AttemptDto(row.Id,
-                row.Status == OnecAttemptStatus.Failed && row.NomenclatureCount != null
-                    ? OnecAttemptStatus.Succeeded : row.Status,
-                row.CreatedAt, row.StartedAt, row.FinishedAt,
-                row.NomenclatureCount != null ? null : row.NomenclatureError ?? row.ErrorCode,
-                row.NomenclatureCount, row.CategoryCount, null, null, canReadHistory ? row.UnknownTypeCount : null));
-
     internal static async Task<IResult> StatusAsync(string? direction, AppDbContext db, ClaimsPrincipal user,
         IAuthorizationService authorization, CancellationToken ct)
     {
@@ -41,17 +32,16 @@ internal static class OnecNomenclatureQueries
         var generation = await CurrentGenerationAsync(db, setting.SourceId, scope, ct);
         var attempts = db.OnecAttempts.AsNoTracking().Where(row =>
             row.SourceId == setting.SourceId && (row.Scope & scope) != 0);
-        var projected = scope == OnecSnapshotScope.Stock ? NewestFirst(attempts, canReadHistory)
-            : OtherDirectionAttempts(attempts, scope, canReadHistory);
+        var projected = DirectionAttempts(attempts, scope, canReadHistory);
         var latestAttempt = await projected.FirstOrDefaultAsync(ct);
         AttemptDto? success = null;
         if (generation is not null && canReadHistory)
         {
-            var successful = attempts.Where(row => row.Status == OnecAttemptStatus.Succeeded ||
+            var successful = attempts.Where(row => (row.RevokedScope & scope) == 0 &&
+                (row.Status == OnecAttemptStatus.Succeeded ||
                 (scope == OnecSnapshotScope.Projects ? row.ProjectCount :
-                    scope == OnecSnapshotScope.Units ? row.UnitCount : row.NomenclatureCount) != null);
-            success = scope == OnecSnapshotScope.Stock ? await NewestFirst(successful, canReadHistory).FirstOrDefaultAsync(ct)
-                : await OtherDirectionAttempts(successful, scope, canReadHistory).FirstOrDefaultAsync(ct);
+                    scope == OnecSnapshotScope.Units ? row.UnitCount : row.NomenclatureCount) != null));
+            success = await DirectionAttempts(successful, scope, canReadHistory).FirstOrDefaultAsync(ct);
         }
 
         return Results.Ok(new
@@ -65,22 +55,25 @@ internal static class OnecNomenclatureQueries
         });
     }
 
-    private static IQueryable<AttemptDto> OtherDirectionAttempts(IQueryable<OnecAttempt> attempts,
+    private static IQueryable<AttemptDto> DirectionAttempts(IQueryable<OnecAttempt> attempts,
         OnecSnapshotScope scope, bool canReadHistory) =>
-        OnecRefreshState.NewestAttempts(attempts).Select(row => new AttemptDto(row.Id,
-            (scope == OnecSnapshotScope.Units ? row.UnitCount :
-                scope == OnecSnapshotScope.Projects ? row.ProjectCount : row.NomenclatureCount) != null
-                ? OnecAttemptStatus.Succeeded : row.Status,
+        from row in OnecRefreshState.NewestAttempts(attempts)
+        let revoked = (row.RevokedScope & scope) != 0
+        let published = (scope == OnecSnapshotScope.Units ? row.UnitCount :
+            scope == OnecSnapshotScope.Projects ? row.ProjectCount : row.NomenclatureCount) != null
+        let error = scope == OnecSnapshotScope.Units ? row.UnitsError :
+            scope == OnecSnapshotScope.Projects ? row.ProjectsError : row.NomenclatureError
+        select new AttemptDto(row.Id,
+            revoked && row.FinishedAt != null ? OnecAttemptStatus.Failed :
+            published ? OnecAttemptStatus.Succeeded : row.Status,
             row.CreatedAt, row.StartedAt, row.FinishedAt,
-            row.Status == OnecAttemptStatus.Failed
-                ? scope == OnecSnapshotScope.Units ? row.UnitsError ?? (row.UnitCount == null ? row.ErrorCode : null)
-                : scope == OnecSnapshotScope.Projects ? row.ProjectsError ?? (row.ProjectCount == null ? row.ErrorCode : null)
-                : row.NomenclatureError ?? (row.NomenclatureCount == null ? row.ErrorCode : null)
-                : row.ErrorCode,
-            null, null,
-            scope == OnecSnapshotScope.Units ? row.UnitCount : null,
-            scope == OnecSnapshotScope.Projects ? row.ProjectCount : null,
-            scope == OnecSnapshotScope.WorkTypes && canReadHistory ? row.UnknownTypeCount : null));
+            revoked && row.FinishedAt != null ? OnecRefreshState.AccessRevoked : published ? null : error ?? row.ErrorCode,
+            !revoked && scope == OnecSnapshotScope.Stock ? row.NomenclatureCount : null,
+            !revoked && scope == OnecSnapshotScope.Stock ? row.CategoryCount : null,
+            !revoked && scope == OnecSnapshotScope.Units ? row.UnitCount : null,
+            !revoked && scope == OnecSnapshotScope.Projects ? row.ProjectCount : null,
+            !revoked && canReadHistory && (scope == OnecSnapshotScope.Stock || scope == OnecSnapshotScope.WorkTypes)
+                ? row.UnknownTypeCount : null);
 
     internal static async Task<IResult> AttemptsAsync(
         int? offset, int? limit, AppDbContext db, CancellationToken ct)
@@ -88,7 +81,7 @@ internal static class OnecNomenclatureQueries
         if (!PageIsValid(offset, limit)) return InvalidPage();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var sourceId = await db.OnecSettings.Select(row => row.SourceId).SingleAsync(ct);
-        var page = await NewestFirst(StockAttempts(db, sourceId), canReadHistory: true)
+        var page = await DirectionAttempts(StockAttempts(db, sourceId), OnecSnapshotScope.Stock, canReadHistory: true)
             .Skip(offset ?? 0).Take((limit ?? DefaultPageSize) + 1).ToListAsync(ct);
         return Results.Ok(new { sourceId, items = TrimPage(page, offset, limit, out var nextOffset), nextOffset });
     }

@@ -235,6 +235,48 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
         Assert.False(await db.OnecGenerations.AnyAsync(g => g.SourceId == replacement));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Partial_permission_revocation_preserves_other_project_publication(bool beforeReading)
+    {
+        const OnecSnapshotScope requested = OnecSnapshotScope.Projects | OnecSnapshotScope.Units;
+        using var healthy = new SyntheticSource();
+        var first = await EnqueueAsync(_userId, requested);
+        await RunAsync((await LoadAttemptAsync(first)).JobId!.Value, healthy, scope: requested);
+        using var query = fixture.Services.CreateScope();
+        var db = Db(query);
+        var previous = await db.OnecSources.AsNoTracking().SingleAsync(s => s.Id == _sourceId);
+        Assert.NotNull(previous.ProjectsGenerationId);
+        Assert.NotNull(previous.UnitsGenerationId);
+
+        var allowed = beforeReading ? OnecSnapshotScope.Projects : requested;
+        var unitRequests = 0;
+        using var remote = new SyntheticSource((request, _) =>
+        {
+            var path = Uri.UnescapeDataString(request.RequestUri!.AbsolutePath);
+            if (path.EndsWith("Catalog_КлассификаторЕдиницИзмерения", StringComparison.Ordinal))
+                unitRequests++;
+            if (path.EndsWith("Catalog_Проекты", StringComparison.Ordinal))
+                allowed = OnecSnapshotScope.Projects;
+            return Task.FromResult(SyntheticSource.EmptyOrMetadata(request));
+        });
+        var second = await EnqueueAsync(_userId, requested);
+        await RunAsync((await LoadAttemptAsync(second)).JobId!.Value, remote, permissions: () => allowed);
+
+        var attempt = await LoadAttemptAsync(second);
+        Assert.Equal(OnecAttemptStatus.Failed, attempt.Status);
+        Assert.Equal("access-revoked", attempt.ErrorCode);
+        Assert.Equal(requested, attempt.Scope);
+        Assert.Equal(OnecSnapshotScope.Units, attempt.RevokedScope);
+        Assert.Equal(0, attempt.ProjectCount);
+        Assert.Null(attempt.UnitCount);
+        Assert.Equal(!beforeReading, unitRequests > 0);
+        var current = await db.OnecSources.AsNoTracking().SingleAsync(s => s.Id == _sourceId);
+        Assert.NotEqual(previous.ProjectsGenerationId, current.ProjectsGenerationId);
+        Assert.Equal(previous.UnitsGenerationId, current.UnitsGenerationId);
+    }
+
     [Fact]
     public async Task Recovery_resignals_queued_jobs_but_expires_cancels_and_recovers_orphans()
     {
@@ -339,18 +381,18 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
     }
 
     private async Task RunAsync(Guid jobId, SyntheticSource source, CancellationToken ct = default,
-        OnecSnapshotScope scope = OnecSnapshotScope.Stock)
+        OnecSnapshotScope scope = OnecSnapshotScope.Stock, Func<OnecSnapshotScope>? permissions = null)
     {
         using var services = fixture.Services.CreateScope();
         var worker = new OnecRefreshWorker(Db(services), _resolver, new OnecNomenclatureReader(source),
             _clock, NullLogger<OnecRefreshWorker>.Instance, services.ServiceProvider.GetRequiredService<OnecPasswordProtector>(),
-            new RefreshAllowed(scope));
+            new RefreshAllowed(permissions ?? (() => scope)));
         await worker.RunAsync(jobId, ct);
     }
 
-    private sealed class RefreshAllowed(OnecSnapshotScope scope) : IOnecRefreshAccess
+    private sealed class RefreshAllowed(Func<OnecSnapshotScope> permissions) : IOnecRefreshAccess
     {
-        public Task<OnecSnapshotScope> RefreshScopeAsync(Guid userId) => Task.FromResult(scope);
+        public Task<OnecSnapshotScope> RefreshScopeAsync(Guid userId) => Task.FromResult(permissions());
     }
 
     private async Task RecoverAsync(JobQueue? queue = null)

@@ -65,6 +65,7 @@ public sealed class OnecAttempt
     public int? UnitCount { get; set; }
     public int? ProjectCount { get; set; }
     public OnecSnapshotScope Scope { get; set; } = OnecSnapshotScope.Stock;
+    public OnecSnapshotScope RevokedScope { get; set; }
     public string? NomenclatureError { get; set; }
     public string? ProjectsError { get; set; }
     public string? UnitsError { get; set; }

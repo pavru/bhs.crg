@@ -8,7 +8,7 @@ public sealed record BackupOnecMatch(Guid SourceId, string Kind, Guid RefKey,
 
 public sealed record BackupOnecSource(Guid Id, string Profile, BackupOnecGeneration? Current,
     Guid? WorkTypesGenerationId = null, Guid? ProjectsGenerationId = null, Guid? UnitsGenerationId = null,
-    BackupOnecGeneration[]? AdditionalGenerations = null);
+    BackupOnecGeneration[]? AdditionalGenerations = null, BackupOnecNode[]? CurrentAdditionalNodes = null);
 
 public sealed record BackupOnecGeneration(Guid Id, DateTimeOffset PublishedAt, BackupOnecNode[] Nodes,
     string Kind = "Legacy", int PublishedScope = 1);
@@ -22,4 +22,4 @@ public sealed record BackupOnecAttempt(Guid Id, Guid SourceId, Guid SettingsVers
     DateTimeOffset? StartedAt, DateTimeOffset FinishedAt, string? ErrorCode,
     int? NomenclatureCount, int? CategoryCount, int? UnitCount, int? ProjectCount = null, int Scope = 1,
     string? NomenclatureError = null, string? ProjectsError = null, string? UnitsError = null,
-    int? UnknownTypeCount = null);
+    int? UnknownTypeCount = null, int RevokedScope = 0);

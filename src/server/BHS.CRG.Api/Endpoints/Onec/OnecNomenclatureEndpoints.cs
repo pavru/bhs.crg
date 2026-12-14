@@ -18,11 +18,13 @@ internal static class OnecNomenclatureEndpoints
         admin.MapPut("", OnecNomenclatureSettings.PutAsync);
         admin.MapPost("/check", OnecNomenclatureSettings.CheckAsync);
 
+        var directions = routes.MapGroup("").RequireAuthorization(OnecNomenclatureAccess.ReadOperationPolicy);
+        directions.MapGet("/status", OnecNomenclatureQueries.StatusAsync);
+        directions.MapGet("/snapshot", OnecNomenclatureQueries.SnapshotAsync);
+
         var read = routes.MapGroup("").RequireAuthorization(OnecNomenclatureAccess.ReadPolicies);
-        read.MapGet("/status", OnecNomenclatureQueries.StatusAsync);
         read.MapGet("/attempts", OnecNomenclatureQueries.AttemptsAsync)
             .RequireAuthorization(AppPolicies.Permission(CorePermissions.OnecHistoryRead));
-        read.MapGet("/snapshot", OnecNomenclatureQueries.SnapshotAsync);
         OnecMatchEndpoints.Map(read);
 
         routes.MapPost("/refresh", RefreshAsync).RequireAuthorization(OnecNomenclatureAccess.RefreshOperationPolicy);

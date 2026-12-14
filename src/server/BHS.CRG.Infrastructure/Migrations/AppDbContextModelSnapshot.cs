@@ -2412,6 +2412,10 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("projects_error");
 
+                    b.Property<int>("RevokedScope")
+                        .HasColumnType("integer")
+                        .HasColumnName("revoked_scope");
+
                     b.Property<int>("Scope")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")

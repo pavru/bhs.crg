@@ -8,7 +8,6 @@ namespace BHS.CRG.Infrastructure.Onec;
 public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolver, OnecNomenclatureReader reader,
     TimeProvider time, ILogger<OnecRefreshWorker> logger, OnecPasswordProtector protector, IOnecRefreshAccess access)
 {
-    private const string AccessRevoked = "access-revoked";
 
     public async Task RunAsync(Guid jobId, CancellationToken ct)
     {
@@ -24,11 +23,11 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
             var rows = await lease.WhileHeldAsync(async readCt =>
             {
                 var connection = OnecRefreshState.ResolveConfirmed(resolver, protector, work.Value.Setting);
-                return await reader.ReadSnapshotsAsync(connection, work.Value.Attempt.Scope, readCt);
+                return await reader.ReadSnapshotsAsync(connection, work.Value.ReadScope, readCt);
             }, ct);
 
             await lease.VerifyAsync(ct);
-            await CommitSnapshotAsync(lease, work.Value.Attempt.Id, jobId, rows, ct);
+            await CommitSnapshotAsync(lease, work.Value.Attempt.Id, jobId, work.Value.ReadScope, rows, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -60,7 +59,8 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         }
     }
 
-    private async Task<(OnecAttempt Attempt, OnecSetting Setting)?> StartAsync(OnecRefreshLease lease, Guid jobId, CancellationToken ct)
+    private async Task<(OnecAttempt Attempt, OnecSetting Setting, OnecSnapshotScope ReadScope)?> StartAsync(
+        OnecRefreshLease lease, Guid jobId, CancellationToken ct)
     {
         await using var tx = await lease.BeginTransactionAsync(db, ct);
         var setting = await OnecRefreshState.LockSettingsAsync(db, ct);
@@ -81,7 +81,13 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
 
         var now = time.GetUtcNow();
         var error = QueueRefusal(setting, attempt, now);
-        if (error is null && !await HasScopeAsync(job, attempt)) error = AccessRevoked;
+        var readScope = OnecSnapshotScope.None;
+        if (error is null)
+        {
+            readScope = await access.RefreshScopeAsync(job.UserId) & attempt.Scope;
+            attempt.RevokedScope = attempt.Scope & ~readScope;
+            if (readScope == OnecSnapshotScope.None) error = OnecRefreshState.AccessRevoked;
+        }
         if (error is not null)
         {
             OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, error, now);
@@ -96,7 +102,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         db.ChangeTracker.Clear();
-        return (attempt, setting);
+        return (attempt, setting, readScope);
     }
 
     internal static string? QueueRefusal(OnecSetting setting, OnecAttempt attempt, DateTimeOffset now)
@@ -107,7 +113,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         return now - attempt.CreatedAt >= OnecRefreshState.QueueLifetime ? OnecRefreshState.Expired : null;
     }
 
-    private async Task CommitSnapshotAsync(OnecRefreshLease lease, Guid attemptId, Guid jobId,
+    private async Task CommitSnapshotAsync(OnecRefreshLease lease, Guid attemptId, Guid jobId, OnecSnapshotScope readScope,
         IReadOnlyList<OnecNomenclatureReader.SnapshotRead> results,
         CancellationToken ct)
     {
@@ -122,42 +128,56 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         {
             OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, OnecRefreshState.StaleSettings, now);
         }
-        else if (!await HasScopeAsync(job, attempt))
-        {
-            OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, AccessRevoked, now);
-        }
         else
         {
-            // Сетевой проход окончен. Полностью проверенные строки, новая версия указателя и оба
-            // итога становятся видимыми одним коммитом на той же сессии, которая держит замок.
-            OnecRefreshState.ResolveConfirmed(resolver, protector, setting);
-            var source = await db.OnecSources.SingleAsync(s => s.Id == attempt.SourceId, ct);
-            foreach (var result in results)
-                Publish(source, attempt, result, now);
-            var errors = results.Where(result => result.Error is not null).ToArray();
-            if (errors.Length == 0)
-            {
-                attempt.Status = OnecAttemptStatus.Succeeded;
-                attempt.FinishedAt = now;
-                job.Succeed();
-            }
-            else
-            {
-                var error = errors.Length == 1 && results.Count == 1 ? errors[0].Error! : "direction-failed";
-                OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, error, now);
-            }
+            await PublishAllowedAsync(setting, attempt, job, readScope, results, now, ct);
         }
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
     }
 
-    private async Task<bool> HasScopeAsync(Job job, OnecAttempt attempt) =>
-        attempt.Scope != OnecSnapshotScope.None &&
-        (await access.RefreshScopeAsync(job.UserId) & attempt.Scope) == attempt.Scope;
+    private async Task PublishAllowedAsync(OnecSetting setting, OnecAttempt attempt, Job job,
+        OnecSnapshotScope readScope, IReadOnlyList<OnecNomenclatureReader.SnapshotRead> results,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var allowed = await access.RefreshScopeAsync(job.UserId) & readScope;
+        attempt.RevokedScope = attempt.Scope & ~allowed;
+        string? failure = attempt.RevokedScope != OnecSnapshotScope.None ? OnecRefreshState.AccessRevoked : null;
+        if (allowed != OnecSnapshotScope.None)
+        {
+            // Проверенные строки, указатели и итог фиксируются на сессии, которая держит замок.
+            OnecRefreshState.ResolveConfirmed(resolver, protector, setting);
+            var source = await db.OnecSources.SingleAsync(s => s.Id == attempt.SourceId, ct);
+            foreach (var result in results)
+            {
+                var resultScope = allowed & ScopeFor(result.Kind);
+                if (resultScope == OnecSnapshotScope.None) continue;
+                Publish(source, attempt, result, resultScope, now);
+                if (result.Error is not null)
+                    failure ??= results.Count == 1 ? result.Error : "direction-failed";
+            }
+        }
+        if (failure is not null)
+        {
+            OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, failure, now);
+            return;
+        }
+        attempt.Status = OnecAttemptStatus.Succeeded;
+        attempt.FinishedAt = now;
+        job.Succeed();
+    }
 
-    private void Publish(OnecSource source, OnecAttempt attempt,
-        OnecNomenclatureReader.SnapshotRead result, DateTimeOffset now)
+    private static OnecSnapshotScope ScopeFor(OnecSnapshotKind kind) => kind switch
+    {
+        OnecSnapshotKind.Nomenclature => OnecSnapshotScope.Stock | OnecSnapshotScope.WorkTypes,
+        OnecSnapshotKind.Projects => OnecSnapshotScope.Projects,
+        OnecSnapshotKind.Units => OnecSnapshotScope.Units,
+        _ => OnecSnapshotScope.None,
+    };
+
+    private void Publish(OnecSource source, OnecAttempt attempt, OnecNomenclatureReader.SnapshotRead result,
+        OnecSnapshotScope resultScope, DateTimeOffset now)
     {
         switch (result.Kind)
         {
@@ -170,12 +190,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         var generation = new OnecGeneration
         {
             Id = Guid.NewGuid(), SourceId = source.Id, PublishedAt = now, Kind = result.Kind,
-            PublishedScope = result.Kind switch
-            {
-                OnecSnapshotKind.Projects => OnecSnapshotScope.Projects,
-                OnecSnapshotKind.Units => OnecSnapshotScope.Units,
-                _ => attempt.Scope & (OnecSnapshotScope.Stock | OnecSnapshotScope.WorkTypes)
-            },
+            PublishedScope = resultScope,
         };
         db.OnecGenerations.Add(generation);
         db.OnecNodes.AddRange(result.Rows.Select(row => new OnecNode
@@ -190,9 +205,9 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         switch (result.Kind)
         {
             case OnecSnapshotKind.Nomenclature:
-                if (attempt.Scope.HasFlag(OnecSnapshotScope.Stock))
+                if (resultScope.HasFlag(OnecSnapshotScope.Stock))
                     source.CurrentGenerationId = generation.Id;
-                if (attempt.Scope.HasFlag(OnecSnapshotScope.WorkTypes))
+                if (resultScope.HasFlag(OnecSnapshotScope.WorkTypes))
                     source.WorkTypesGenerationId = generation.Id;
                 attempt.NomenclatureCount = result.Rows.Count(row => row.Kind == OnecEntityKind.Nomenclature &&
                     !row.IsFolder && row.ItemType == UnfODataProfile.Standard.StockValue);

@@ -53,9 +53,11 @@ public sealed partial class OnecNomenclatureReader
                 if (items.Values.Any(row => row.CategoryKey is { } key && !categories.ContainsKey(key)))
                     throw new OnecODataException("unresolved-category");
                 var classified = Classify(items, categories, publication);
-                if (units is not { Error: null })
-                    return classified;
                 var unitKeys = items.Values.Concat(categories.Values).Select(row => row.UnitKey).OfType<Guid>().ToHashSet();
+                if (unitKeys.Count == 0)
+                    return classified;
+                if (units is not { Error: null })
+                    throw new OnecODataException(units?.Error ?? "unresolved-unit");
                 if (!unitKeys.IsSubsetOf(units.Rows.Select(row => row.RefKey)))
                     throw new OnecODataException("unresolved-unit");
                 var unitScopes = new Dictionary<Guid, OnecSnapshotScope>();
