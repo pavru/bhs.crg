@@ -186,7 +186,7 @@ public partial class QualityDocContextShapeTests
         {
             await BindAsync(scope, docId, "Материалы", "A,U\nflange,Штука\n", mapping);
             await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, setId, [link], cert.Id));
-            Assert.True((await ReadCsvRowAsync(docId, "Материалы")).TryGetProperty("Качество", out _));
+            Assert.True((await ReadFirstRowAsync(docId, "Материалы")).TryGetProperty("Качество", out _));
         }
 
         using var draft = J("""
@@ -200,8 +200,8 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(1, impact.UnverifiedLinks);
         Assert.Equal(0, impact.LostLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(secondary.Id, draft));
-        Assert.False((await ReadCsvRowAsync(untyped.Id, "Материалы")).TryGetProperty("Качество", out _));
-        Assert.True((await ReadCsvRowAsync(typed.Id, "Материалы")).TryGetProperty("Качество", out _));
+        Assert.False((await ReadFirstRowAsync(untyped.Id, "Материалы")).TryGetProperty("Качество", out _));
+        Assert.True((await ReadFirstRowAsync(typed.Id, "Материалы")).TryGetProperty("Качество", out _));
     }
 
     [Theory]
@@ -229,7 +229,7 @@ public partial class QualityDocContextShapeTests
         await BindAsync(scope, act.Id, "Строки", "A\n17\n", new() { ["Артикул"] = "A" }, useSourceMapping ? row.Id : null);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-CSV-ROW-SCHEMA");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17 | old-lot", null)], cert.Id));
-        Assert.True((await ReadCsvRowAsync(act.Id, "Строки")).TryGetProperty("Качество", out _));
+        Assert.True((await ReadFirstRowAsync(act.Id, "Строки")).TryGetProperty("Качество", out _));
 
         using var sameKey = Schema("string", "OLD-LOT.");
         Assert.False((await ReadIdentityImpactAsync(row.Id, sameKey)).Changed);
@@ -242,7 +242,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(0, impact.LostLinks);
 
         await m.Send(new UpdateDocumentTypeSchemaCommand(row.Id, draft));
-        var after = await ReadCsvRowAsync(act.Id, "Строки");
+        var after = await ReadFirstRowAsync(act.Id, "Строки");
         Assert.False(after.TryGetProperty("Качество", out _));
         if (changeType) Assert.Equal(17, after.GetProperty("Артикул").GetInt32());
         else Assert.Equal("new-lot", after.GetProperty("Партия").GetString());
@@ -253,7 +253,119 @@ public partial class QualityDocContextShapeTests
             """);
     }
 
-    private async Task<JsonElement> ReadCsvRowAsync(Guid id, string field)
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task IdentityImpact_WarnsWhenInlineCsvChangesKeyValues(bool scalar, bool useSourceMapping)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J("""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Партия','type':'string','tags':['identity:2']},{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var part = await m.Send(new CreateDocumentTypeCommand("Часть строки", "InlineCsvPart",
+            DocumentTypeKind.Composite, null, PartSchema("string")));
+        var row = await m.Send(new CreateDocumentTypeCommand("Строка CSV", "InlineCsvRow", DocumentTypeKind.Composite,
+            null, J($$"""{'fields':[{'key':'Материал','type':'complex','typeId':'{{part.Id}}'}]}""")));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт из CSV", "InlineCsvAct", DocumentTypeKind.Document,
+            null, J($$"""
+                {'fields':[{'key':'Строки','type':'array','typeId':'{{row.Id}}'},
+                  {'key':'Материал','type':'complex','typeId':'{{part.Id}}'}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        var token = "@@inline:" + JsonSerializer.Serialize(new
+        {
+            typeId = part.Id,
+            fields = new Dictionary<string, string> { ["Артикул"] = "A", ["Партия"] = "P" },
+        });
+        await BindAsync(scope, act.Id, scalar ? null : "Строки", "A,P\n17,old-lot\n", new() { ["Материал"] = token },
+            useSourceMapping ? row.Id : null);
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-CSV-INLINE");
+        var set = (await m.Send(new GetDocumentSetQuery(seed.SetId)))!;
+        var unrelatedSet = await m.Send(new CreateDocumentSetCommand(set.SectionId, "Другой комплект"));
+        foreach (var setId in new[] { seed.SetId, unrelatedSet.Id })
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, setId, [new("17 | old-lot", null)], cert.Id));
+        Assert.True((await ReadPartAsync()).TryGetProperty("Качество", out _));
+
+        using var unrelatedDraft = PartSchema("string", "number");
+        Assert.False((await ReadIdentityImpactAsync(part.Id, unrelatedDraft)).Changed);
+        using var draft = PartSchema("number");
+        var impact = await ReadIdentityImpactAsync(part.Id, draft);
+        Assert.True(impact.Changed);
+        Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(1, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(part.Id, draft));
+        var after = await ReadPartAsync();
+        Assert.Equal(17, after.GetProperty("Артикул").GetInt32());
+        Assert.False(after.TryGetProperty("Качество", out _));
+
+        async Task<JsonElement> ReadPartAsync()
+        {
+            if (!scalar) return (await ReadFirstRowAsync(act.Id, "Строки")).GetProperty("Материал");
+            using var read = fixture.Services.CreateScope();
+            return (JsonElement)(await BuildAsync(read, act.Id)).Context.Data["Материал"]!;
+        }
+
+        static JsonDocument PartSchema(string sku, string extra = "string") => J($$"""
+            {'fields':[{'key':'Артикул','type':'{{sku}}'},{'key':'Партия','type':'string'},
+              {'key':'Примечание','type':'{{extra}}'}]}
+            """);
+    }
+
+    [Fact]
+    public async Task IdentityImpact_UsesNewDeclaredTypeOfStoredUntypedRows()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var unit = await CreateUnitAsync(scope, units.Id, "Штука");
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var plain = await m.Send(new CreateDocumentTypeCommand("Строка реестра", "PlainRequisiteRow",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'fields':[{'key':'Артикул','type':'string'},{'key':'Единица','type':'complex','typeId':'{{units.Id}}'}]}
+                """)));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с реквизитами", "UntypedRequisiteAct",
+            DocumentTypeKind.Document, null, ActSchema("Строки", "")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-STORED-ROWS");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"flange | {unit.Id}", null)], cert.Id));
+        using var http = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit, "id.document.edit");
+        using var requisites = J($$"""
+            {'Строки':[{'Артикул':'flange','Единица':{'$ref':'catalog','entryId':'{{unit.Id}}'} }]}
+            """);
+        using var write = await http.PutAsJsonAsync($"/api/document-sets/{seed.SetId}/documents/{act.Id}/requisites", requisites.RootElement);
+        write.EnsureSuccessStatusCode();
+        Assert.True((await ReadFirstRowAsync(act.Id, "Строки")).TryGetProperty("Качество", out _));
+
+        var typeAnnotation = $",'typeId':'{plain.Id}'";
+        using var harmless = ActSchema("Примечания", typeAnnotation);
+        Assert.False((await ReadIdentityImpactAsync(actType.Id, harmless)).Changed);
+        using var draft = ActSchema("Строки", typeAnnotation);
+        var impact = await ReadIdentityImpactAsync(actType.Id, draft);
+        Assert.True(impact.Changed);
+        Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(0, impact.UnverifiedLinks);
+        using var update = await http.PutAsJsonAsync($"/api/document-types/{actType.Id}/schema", new { schema = draft.RootElement.GetRawText() });
+        update.EnsureSuccessStatusCode();
+        Assert.False((await ReadFirstRowAsync(act.Id, "Строки")).TryGetProperty("Качество", out _));
+
+        static JsonDocument ActSchema(string key, string typeAnnotation) => J($$"""
+            {'fields':[{'key':'Строки','type':'array'{{(key == "Строки" ? typeAnnotation : "")}}},
+              {'key':'Примечания','type':'array'{{(key == "Примечания" ? typeAnnotation : "")}}}]}
+            """);
+    }
+
+    private async Task<JsonElement> ReadFirstRowAsync(Guid id, string field)
     {
         using var read = fixture.Services.CreateScope();
         return ((JsonElement)(await BuildAsync(read, id)).Context.Data[field]!)[0];

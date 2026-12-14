@@ -18,6 +18,56 @@ namespace BHS.CRG.Tests.Integration;
 public partial class QualityDocContextShapeTests
 {
     [Fact]
+    public async Task CatalogProjection_PreservesCertificatesOnTypedAndUntypedCsvRows()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var unit = await CreateUnitAsync(scope, units.Id, "Штука");
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'ЕдиницаИзмерения','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        using var original = J("""
+            {'tags':['role.nomenclature'],'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var catalog = await m.Send(new CreateDocumentTypeCommand("Старая номенклатура", "OldQualityNomenclature",
+            DocumentTypeKind.Composite, null, original, TypeOwner.Core));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, J($$"""
+            {'fields':[{'key':'Строки','type':'array'},{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-PROJECTION");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"flange | {unit.Id}", null)], cert.Id));
+        var mapping = new Dictionary<string, string>
+        {
+            ["Наименование"] = "A",
+            ["ЕдиницаИзмерения"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
+        };
+        foreach (var key in new[] { "Строки", "Материалы" })
+        {
+            await BindAsync(scope, act.Id, key, "A,U\nflange,Штука\n", mapping);
+            Assert.True((await ReadFirstRowAsync(act.Id, key)).TryGetProperty("Качество", out _));
+        }
+
+        var inventory = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()),
+            item => item.Catalog == CoreRecordTypes.NomenclatureCode);
+        var result = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
+        Assert.False(result.NeedsCreation);
+        Assert.Contains("ключ подбора документов качества", result.Reason);
+        Assert.Equal(result.Reason, inventory.Reason);
+        Assert.Equal(catalog.Id, inventory.RootId);
+        using var read = fixture.Services.CreateScope();
+        var types = read.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        Assert.True(JsonElement.DeepEquals(original.RootElement, (await types.GetByIdAsync(catalog.Id))!.Schema.RootElement));
+        foreach (var key in new[] { "Строки", "Материалы" })
+            Assert.Equal("QA-PROJECTION", (await ReadFirstRowAsync(act.Id, key)).GetProperty("Качество").GetProperty("displayName").GetString());
+    }
+
+    [Fact]
     public async Task CertificateRows_IncludeUntypedCsvAndMatchReferenceInMaterializedSubtype()
     {
         TypstRequired.Ensure();

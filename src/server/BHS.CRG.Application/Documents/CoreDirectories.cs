@@ -106,11 +106,14 @@ public sealed record WorkTypeKeys(
             else if (hasLegacyPair && code != legacyName)
                 name = legacyName;
         }
-        // Единица — по цели, а не по тэгу: тэга у поля нет, а цель ядро объявило само и заказчик её не
-        // меняет (поле от ядра). По ключу искать нельзя — его переименуют.
-        var unit = fields
-            .FirstOrDefault(f => DocumentTypeSchemaReader.IsSingleComposite(f.Type)
-                && f.TypeId is { } target && unitTypes.Contains(target))?.Key;
+        var units = fields.Where(f => f.Type == "complex" && !f.Computed
+            && f.TypeId is { } target && unitTypes.Contains(target)).ToArray();
+        // Проецированное поле сохраняет назначение при расширении схемы. В старой схеме
+        // короткая форма уже писала в каноническое поле, если справочник имеет несколько ссылок.
+        var projectedUnits = units.Where(f => f.ReferenceOnly).ToArray();
+        var unit = projectedUnits.Length == 1 ? projectedUnits[0].Key
+            : units.FirstOrDefault(f => f.Key == CoreRecordTypes.UnitCode)?.Key
+                ?? (units.Length == 1 ? units[0].Key : null);
         return new(
             code, name,
             unit,

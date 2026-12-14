@@ -361,7 +361,8 @@ public sealed class CoreCatalogProjectionHandler(
     {
         var projected = root.WithSchema(draft);
         var after = all.Select(type => type.Id == root.Id ? projected : type).ToArray();
-        if (!MaterialIdentity.KeysOf(all).SequenceEqual(MaterialIdentity.KeysOf(after))
+        if ((!MaterialIdentity.KeysOf(all).SequenceEqual(MaterialIdentity.KeysOf(after))
+                || !new MaterialKeySchema(all).SameReferenceMatching(new MaterialKeySchema(after)))
             && (await links.FindAsync(_ => true, ct)).Count > 0)
             return "Проекция изменила бы ключ подбора документов качества. Нужна предварительная сверка.";
 

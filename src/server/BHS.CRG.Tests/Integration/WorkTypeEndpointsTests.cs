@@ -117,6 +117,47 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
     }
 
     [Theory]
+    [InlineData("ЕдиницаИзмерения", true)]
+    [InlineData("ОсновнаяЕдиница", false)]
+    public async Task DeferredWorkType_DoesNotPickTheFirstOfMultipleUnitFields(string actualUnit, bool canonical)
+    {
+        var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
+            {"fields":[{"key":"Код","type":"string","tags":["identity:1"]},{"key":"Наименование","type":"string","tags":["identity:2"]},
+              {"key":"ЕдиницаУчёта","type":"complex","typeId":"{{units.Id}}"},
+              {"key":"{{actualUnit}}","type":"complex","typeId":"{{units.Id}}","required":true}]}
+            """);
+        var metre = await seed.RecordAsync(units.Id, "м");
+        var old = await seed.RecordAsync(type.Id, "Трасса", $$"""
+            {"Код":"01","Наименование":"Трасса","{{actualUnit}}":{"$ref":"catalog","entryId":"{{metre.Id}}"} }
+            """);
+        Assert.Contains("несколько полей", (await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
+        var inventory = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()),
+            item => item.Catalog == CoreRecordTypes.WorkTypeCode);
+        Assert.Equal(new CoreCatalogUnitValue(canonical ? "reference" : "unknown", 1, 0), Assert.Single(inventory.Units));
+
+        using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
+        var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=01")).EnumerateArray());
+        Assert.Equal(old.Id, choice.GetProperty("id").GetGuid());
+        var choiceFields = choice.GetProperty("workTypeFields");
+        var choiceUnit = choiceFields.TryGetProperty("unit", out var unit) ? unit.GetString() : null;
+        Assert.Equal(canonical ? actualUnit : null, choiceUnit);
+        using var created = await estimator.PostAsJsonAsync("/api/work-types", new
+        {
+            workType = new { code = "02", name = "Прокладка кабеля", unitId = metre.Id, unitName = "м" },
+        });
+        Assert.Equal(canonical ? HttpStatusCode.OK : HttpStatusCode.Conflict, created.StatusCode);
+        if (!canonical) return;
+        var body = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var data = body.GetProperty("data");
+        Assert.False(data.TryGetProperty("ЕдиницаУчёта", out _));
+        Assert.Equal(metre.Id, data.GetProperty(actualUnit).GetProperty("entryId").GetGuid());
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        Assert.Equal(metre.Id, Assert.Single((await port.GetAsync([body.GetProperty("id").GetGuid()]))!).UnitId);
+    }
+
+    [Theory]
     [InlineData("identity")]
     [InlineData("identity:1")]
     public async Task DeferredWorkType_KeepsTaggedCipherForEstimateAndModuleLookup(string codeTag)

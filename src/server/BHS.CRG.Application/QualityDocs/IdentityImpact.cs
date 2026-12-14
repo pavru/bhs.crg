@@ -68,12 +68,13 @@ public class IdentityImpactHandler(
         var nextProfiles = LevelProfiles.ResolveTypes(proposed);
         schemaChanged |= !containers.SetEquals(nextContainers) || !oldSchema.SameMaterialPaths(nextSchema, containers);
         schemaChanged |= !oldProfiles.SequenceEqual(nextProfiles);
-        var untypedFields = oldSchema.ChangedUntypedReferenceFields(nextSchema);
-        var untypedChanged = untypedFields.Count > 0;
+        var untypedChanged = !oldSchema.SameUntypedReferenceFields(nextSchema);
+        var untypedPathsChanged = oldSchema.HasChangedUntypedPaths(nextSchema);
         var bindingSets = schemaChanged ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
-            q.TypeId, types, proposed, before, oldSchema, untypedFields, bindingRepo, sourceRepo, objectRepo, ct);
+            q.TypeId, types, proposed, before, oldSchema, nextSchema, untypedChanged || untypedPathsChanged,
+            bindingRepo, sourceRepo, objectRepo, ct);
         var scopes = new MaterialScopes(subtree, ct);
-        if (!schemaChanged && !untypedChanged && q.Changes is not { Count: > 0 })
+        if (!schemaChanged && !untypedChanged && !untypedPathsChanged && q.Changes is not { Count: > 0 })
         {
             if (bindingSets.Count == 0) return new(false, before, after, 0);
             var linksToCheck = await VisibleLinksAsync(bindingSets.Select(id => (Guid?)id), await linkRepo.GetAllAsync(ct), scopes);
@@ -119,13 +120,14 @@ public class IdentityImpactHandler(
             foreach (var key in old.Keys.Union(next.Keys))
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
+        var changed = schemaChanged || untypedChanged || bindingSets.Count > 0 || candidates.Any(row => row.Before != row.After);
+        if (!changed) return new(false, before, after, 0);
         var links = await linkRepo.GetAllAsync(ct);
         var unverified = links.Count == 0 ? [] : schemaChanged
             ? await UnverifiedLinksAsync(documentTypes, links, scopes, ct)
             : await VisibleLinksAsync(bindingSets.Select(id => (Guid?)id), links, scopes);
         var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes, unverified);
-        return new(schemaChanged || untypedChanged || bindingSets.Count > 0 || candidates.Any(row => row.Before != row.After), before, after,
-            effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
+        return new(true, before, after, effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
     }
 
     private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlySet<Guid> documentTypes,

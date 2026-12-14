@@ -41,12 +41,13 @@ public sealed class MaterialKeySchema
     public IReadOnlySet<string>? ReferenceFields(Guid? type) =>
         type is { } id ? references.GetValueOrDefault(id) : untyped;
 
-    internal HashSet<string> ChangedUntypedReferenceFields(MaterialKeySchema other)
-    {
-        var changed = untyped.ToHashSet();
-        changed.SymmetricExceptWith(other.untyped);
-        return changed;
-    }
+    internal bool SameReferenceMatching(MaterialKeySchema other) => SameUntypedReferenceFields(other)
+        && references.Keys.Union(other.references.Keys).All(id =>
+            ReferenceFields(id) is { Count: > 0 } fields
+                ? other.ReferenceFields(id) is { } proposed && fields.SetEquals(proposed)
+                : other.ReferenceFields(id) is not { Count: > 0 });
+
+    internal bool SameUntypedReferenceFields(MaterialKeySchema other) => untyped.SetEquals(other.untyped);
 
     public Guid? FieldType(Guid? parentType, string key) => parentType is { } parent
         && inline.TryGetValue(parent, out var fields) && fields.TryGetValue(key, out var id) ? id : null;
@@ -81,4 +82,10 @@ public sealed class MaterialKeySchema
     internal bool SameMaterialPaths(MaterialKeySchema other, IReadOnlySet<Guid> containers) =>
         containers.All(type => InlineFields(type).Where(field => containers.Contains(field.Value)).ToHashSet()
             .SetEquals(other.InlineFields(type).Where(field => containers.Contains(field.Value))));
+
+    // У обычных составных типов тоже меняется ключ: назначение типа может отключить вывод
+    // ссылочных компонентов, который применяется в строке без типа.
+    internal bool HasChangedUntypedPaths(MaterialKeySchema other) => (untyped.Count > 0 || other.untyped.Count > 0)
+        && (inline.Count != other.inline.Count || inline.Any(pair => !other.inline.TryGetValue(pair.Key, out var fields)
+            || pair.Value.Count != fields.Count || pair.Value.Any(field => fields.GetValueOrDefault(field.Key) != field.Value)));
 }
