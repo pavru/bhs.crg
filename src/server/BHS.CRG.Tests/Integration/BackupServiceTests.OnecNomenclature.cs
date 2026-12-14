@@ -56,6 +56,10 @@ public partial class BackupServiceTests
         var current = Guid.NewGuid();
         var empty = Guid.NewGuid();
         var previous = Guid.NewGuid();
+        var units = Guid.NewGuid();
+        var projects = Guid.NewGuid();
+        var unusedUnit = Guid.NewGuid();
+        var project = Guid.NewGuid();
         var success = Guid.NewGuid();
         var failed = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
@@ -65,14 +69,23 @@ public partial class BackupServiceTests
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             db.OnecSources.AddRange(
-                new OnecSource { Id = source, Profile = "unf", CurrentGenerationId = current },
+                new OnecSource { Id = source, Profile = "unf", CurrentGenerationId = current,
+                    WorkTypesGenerationId = current, UnitsGenerationId = units, ProjectsGenerationId = projects },
                 new OnecSource { Id = emptySource, Profile = "unf", CurrentGenerationId = empty });
             db.OnecGenerations.AddRange(
-                new OnecGeneration { Id = current, SourceId = source, PublishedAt = now },
+                new OnecGeneration { Id = current, SourceId = source, PublishedAt = now, Kind = OnecSnapshotKind.Nomenclature,
+                    PublishedScope = OnecSnapshotScope.Stock | OnecSnapshotScope.WorkTypes },
+                new OnecGeneration { Id = units, SourceId = source, PublishedAt = now, Kind = OnecSnapshotKind.Units,
+                    PublishedScope = OnecSnapshotScope.Units },
+                new OnecGeneration { Id = projects, SourceId = source, PublishedAt = now, Kind = OnecSnapshotKind.Projects,
+                    PublishedScope = OnecSnapshotScope.Projects },
                 new OnecGeneration { Id = previous, SourceId = source, PublishedAt = now.AddDays(-1) },
                 new OnecGeneration { Id = empty, SourceId = emptySource, PublishedAt = now });
             db.OnecNodes.AddRange(
-                new OnecNode { GenerationId = current, Kind = OnecEntityKind.Nomenclature, RefKey = node, DeletionMark = true },
+                new OnecNode { GenerationId = current, Kind = OnecEntityKind.Nomenclature, RefKey = node, DeletionMark = true,
+                    ItemType = "Запас", VisibleIn = OnecSnapshotScope.Stock },
+                new OnecNode { GenerationId = units, Kind = OnecEntityKind.Unit, RefKey = unusedUnit, FullDescription = "" },
+                new OnecNode { GenerationId = projects, Kind = OnecEntityKind.Project, RefKey = project },
                 new OnecNode { GenerationId = previous, Kind = OnecEntityKind.Nomenclature, RefKey = node, Description = "Previous node" });
             db.OnecAttempts.AddRange(
                 new OnecAttempt { Id = success, SourceId = source, SettingsVersion = version, CreatedAt = now,
@@ -132,12 +145,20 @@ public partial class BackupServiceTests
         Assert.Null(restoredSetting.BaseUrl);
         Assert.Null(restoredSetting.Username);
         Assert.Null(restoredSetting.ProtectedPassword);
-        Assert.Equal(current, (await target.OnecSources.FindAsync(source))!.CurrentGenerationId);
+        var restoredSource = (await target.OnecSources.FindAsync(source))!;
+        Assert.Equal(current, restoredSource.CurrentGenerationId);
+        Assert.Equal(current, restoredSource.WorkTypesGenerationId);
+        Assert.Equal(units, restoredSource.UnitsGenerationId);
+        Assert.Equal(projects, restoredSource.ProjectsGenerationId);
         Assert.Equal(empty, (await target.OnecSources.FindAsync(emptySource))!.CurrentGenerationId);
-        Assert.Equal(2, await target.OnecGenerations.CountAsync());
-        var restoredNode = await target.OnecNodes.SingleAsync();
+        Assert.Equal(4, await target.OnecGenerations.CountAsync());
+        var restoredNode = await target.OnecNodes.SingleAsync(n => n.GenerationId == current);
         Assert.Equal(node, restoredNode.RefKey);
         Assert.True(restoredNode.DeletionMark);
+        Assert.Equal("Запас", restoredNode.ItemType);
+        Assert.Equal(OnecSnapshotScope.Stock, restoredNode.VisibleIn);
+        Assert.Equal("", (await target.OnecNodes.SingleAsync(n => n.RefKey == unusedUnit)).FullDescription);
+        Assert.True(await target.OnecNodes.AnyAsync(n => n.GenerationId == projects && n.RefKey == project));
         var attempts = await target.OnecAttempts.OrderBy(a => a.CreatedAt).ToArrayAsync();
         Assert.Equal([success, failed], attempts.Select(a => a.Id));
         Assert.All(attempts, a => Assert.Null(a.JobId));
@@ -154,6 +175,7 @@ public partial class BackupServiceTests
         Assert.Equal(success, status.GetProperty("lastSuccess").GetProperty("id").GetGuid());
         var snapshot = await client.GetFromJsonAsync<JsonElement>(root + "/snapshot");
         Assert.Equal(current, snapshot.GetProperty("generationId").GetGuid());
+        Assert.Equal("complete", snapshot.GetProperty("coverage").GetString());
         Assert.Equal(node, snapshot.GetProperty("items")[0].GetProperty("refKey").GetGuid());
         using var refresh = await client.PostAsync(root + "/refresh", null);
         Assert.Equal(HttpStatusCode.Conflict, refresh.StatusCode);

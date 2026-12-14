@@ -24,8 +24,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
             var rows = await lease.WhileHeldAsync(async readCt =>
             {
                 var connection = OnecRefreshState.ResolveConfirmed(resolver, protector, work.Value.Setting);
-                // ReadAsync перепроверяет метаданные перед чтением коллекций.
-                return await reader.ReadAsync(connection, readCt);
+                return await reader.ReadSnapshotsAsync(connection, work.Value.Attempt.Scope, readCt);
             }, ct);
 
             await lease.VerifyAsync(ct);
@@ -82,7 +81,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
 
         var now = time.GetUtcNow();
         var error = QueueRefusal(setting, attempt, now);
-        if (error is null && !await access.CanRefreshAsync(job.UserId)) error = AccessRevoked;
+        if (error is null && !await HasScopeAsync(job, attempt)) error = AccessRevoked;
         if (error is not null)
         {
             OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, error, now);
@@ -108,7 +107,8 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         return now - attempt.CreatedAt >= OnecRefreshState.QueueLifetime ? OnecRefreshState.Expired : null;
     }
 
-    private async Task CommitSnapshotAsync(OnecRefreshLease lease, Guid attemptId, Guid jobId, IReadOnlyList<OnecNomenclatureRow> rows,
+    private async Task CommitSnapshotAsync(OnecRefreshLease lease, Guid attemptId, Guid jobId,
+        IReadOnlyList<OnecNomenclatureReader.SnapshotRead> results,
         CancellationToken ct)
     {
         await using var tx = await lease.BeginTransactionAsync(db, ct);
@@ -122,7 +122,7 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
         {
             OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, OnecRefreshState.StaleSettings, now);
         }
-        else if (!await access.CanRefreshAsync(job.UserId))
+        else if (!await HasScopeAsync(job, attempt))
         {
             OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, AccessRevoked, now);
         }
@@ -132,26 +132,89 @@ public sealed class OnecRefreshWorker(AppDbContext db, OnecSourceResolver resolv
             // итога становятся видимыми одним коммитом на той же сессии, которая держит замок.
             OnecRefreshState.ResolveConfirmed(resolver, protector, setting);
             var source = await db.OnecSources.SingleAsync(s => s.Id == attempt.SourceId, ct);
-            var generation = new OnecGeneration { Id = Guid.NewGuid(), SourceId = source.Id, PublishedAt = now };
-            db.OnecGenerations.Add(generation);
-            db.OnecNodes.AddRange(rows.Select(row => new OnecNode
+            foreach (var result in results)
+                Publish(source, attempt, result, now);
+            var errors = results.Where(result => result.Error is not null).ToArray();
+            if (errors.Length == 0)
             {
-                GenerationId = generation.Id, Kind = row.Kind, RefKey = row.RefKey, ParentKey = row.ParentKey,
-                CategoryKey = row.CategoryKey, UnitKey = row.UnitKey, Code = row.Code, Description = row.Description,
-                Article = row.Article, DataVersion = row.DataVersion, IsFolder = row.IsFolder, DeletionMark = row.DeletionMark,
-            }));
-            source.CurrentGenerationId = generation.Id;
-            attempt.Status = OnecAttemptStatus.Succeeded;
-            attempt.FinishedAt = now;
-            attempt.NomenclatureCount = rows.Count(row => row.Kind == OnecEntityKind.Nomenclature);
-            attempt.CategoryCount = rows.Count(row => row.Kind == OnecEntityKind.Category);
-            attempt.UnitCount = rows.Count(row => row.Kind == OnecEntityKind.Unit);
-            job.Succeed();
+                attempt.Status = OnecAttemptStatus.Succeeded;
+                attempt.FinishedAt = now;
+                job.Succeed();
+            }
+            else
+            {
+                var error = errors.Length == 1 && results.Count == 1 ? errors[0].Error! : "direction-failed";
+                OnecRefreshState.Finish(attempt, job, OnecAttemptStatus.Failed, error, now);
+            }
         }
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
     }
+
+    private async Task<bool> HasScopeAsync(Job job, OnecAttempt attempt) =>
+        attempt.Scope != OnecSnapshotScope.None &&
+        (await access.RefreshScopeAsync(job.UserId) & attempt.Scope) == attempt.Scope;
+
+    private void Publish(OnecSource source, OnecAttempt attempt,
+        OnecNomenclatureReader.SnapshotRead result, DateTimeOffset now)
+    {
+        switch (result.Kind)
+        {
+            case OnecSnapshotKind.Nomenclature: attempt.NomenclatureError = result.Error; break;
+            case OnecSnapshotKind.Projects: attempt.ProjectsError = result.Error; break;
+            case OnecSnapshotKind.Units: attempt.UnitsError = result.Error; break;
+        }
+        if (result.Error is not null) return;
+
+        var generation = new OnecGeneration
+        {
+            Id = Guid.NewGuid(), SourceId = source.Id, PublishedAt = now, Kind = result.Kind,
+            PublishedScope = result.Kind switch
+            {
+                OnecSnapshotKind.Projects => OnecSnapshotScope.Projects,
+                OnecSnapshotKind.Units => OnecSnapshotScope.Units,
+                _ => attempt.Scope & (OnecSnapshotScope.Stock | OnecSnapshotScope.WorkTypes)
+            },
+        };
+        db.OnecGenerations.Add(generation);
+        db.OnecNodes.AddRange(result.Rows.Select(row => new OnecNode
+        {
+            GenerationId = generation.Id, Kind = row.Kind, RefKey = row.RefKey, ParentKey = row.ParentKey,
+            CategoryKey = row.CategoryKey, UnitKey = row.UnitKey, Code = row.Code, Description = row.Description,
+            Article = row.Article, DataVersion = row.DataVersion, IsFolder = row.IsFolder, DeletionMark = row.DeletionMark,
+            ItemType = row.ItemType, FullDescription = row.FullDescription,
+            InternationalAbbreviation = row.InternationalAbbreviation,
+            VisibleIn = row.VisibleIn,
+        }));
+        switch (result.Kind)
+        {
+            case OnecSnapshotKind.Nomenclature:
+                if (attempt.Scope.HasFlag(OnecSnapshotScope.Stock))
+                    source.CurrentGenerationId = generation.Id;
+                if (attempt.Scope.HasFlag(OnecSnapshotScope.WorkTypes))
+                    source.WorkTypesGenerationId = generation.Id;
+                attempt.NomenclatureCount = result.Rows.Count(row => row.Kind == OnecEntityKind.Nomenclature &&
+                    !row.IsFolder && row.ItemType == UnfODataProfile.Standard.StockValue);
+                attempt.CategoryCount = result.Rows.Count(row => row.Kind == OnecEntityKind.Category &&
+                    (row.VisibleIn & OnecSnapshotScope.Stock) != 0);
+                attempt.UnknownTypeCount = result.Rows.Count(row => row.Kind == OnecEntityKind.Nomenclature &&
+                    !row.IsFolder && !IsKnownItemType(row.ItemType));
+                break;
+            case OnecSnapshotKind.Projects:
+                source.ProjectsGenerationId = generation.Id;
+                attempt.ProjectCount = result.Rows.Count;
+                break;
+            case OnecSnapshotKind.Units:
+                source.UnitsGenerationId = generation.Id;
+                attempt.UnitCount = result.Rows.Count;
+                break;
+        }
+    }
+
+    private static bool IsKnownItemType(string? type) =>
+        type == UnfODataProfile.Standard.StockValue || type == UnfODataProfile.Standard.WorkValue ||
+        type is "Работа" or "Операция" or "Услуга" or "Набор" or "ПодарочныйСертификат";
 
     private async Task RecordFailureAsync(OnecRefreshLease lease, Guid attemptId, Guid jobId, string code, CancellationToken ct)
     {

@@ -96,7 +96,7 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
         Assert.NotNull(await CurrentGenerationAsync(db));
         Assert.Equal(1, await db.OnecGenerations.CountAsync(g => g.SourceId == _sourceId));
         Assert.Equal(JobStatus.Succeeded, (await db.Jobs.SingleAsync(j => j.Id == jobId)).Status);
-        Assert.Equal(3, remote.Reads);
+        Assert.Equal(8, remote.Reads);
     }
 
     [Fact]
@@ -108,7 +108,7 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
             var firstNomenclaturePage = Uri.UnescapeDataString(uri.AbsolutePath)
                 .EndsWith("Catalog_Номенклатура", StringComparison.Ordinal)
                 && QueryHelpers.ParseQuery(uri.Query)["$skip"] == "0";
-            return Task.FromResult(firstNomenclaturePage
+            return Task.FromResult(firstNomenclaturePage && !QueryHelpers.ParseQuery(uri.Query).ContainsKey("$filter")
                 ? new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent("""
@@ -116,7 +116,7 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
                           "Ref_Key":"77777777-1111-4111-8111-111111111111",
                           "Description":"Synthetic snapshot","Code":null,"Артикул":"",
                           "IsFolder":false,"DeletionMark":false,"DataVersion":"SYNTHETIC",
-                          "Parent_Key":null,"ЕдиницаИзмерения_Key":null,"КатегорияНоменклатуры_Key":null
+                          "Parent_Key":null,"ЕдиницаИзмерения_Key":null,"КатегорияНоменклатуры_Key":null,"ТипНоменклатуры":"Запас"
                         }]}
                         """, Encoding.UTF8, "application/json"),
                 }
@@ -162,6 +162,77 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
         Assert.NotEqual(previous, current);
         var newNode = await Db(query).OnecNodes.AsNoTracking().SingleAsync(n => n.GenerationId == current);
         Assert.Equal(originalNode.RefKey, newNode.RefKey);
+    }
+
+    [Fact]
+    public async Task Interrupted_project_pages_keep_previous_project_generation_and_publish_units()
+    {
+        const OnecSnapshotScope scope = OnecSnapshotScope.Projects | OnecSnapshotScope.Units;
+        using var healthy = new SyntheticSource();
+        var initial = await EnqueueAsync(_userId, scope);
+        await RunAsync((await LoadAttemptAsync(initial)).JobId!.Value, healthy, scope: scope);
+        Assert.Equal(OnecAttemptStatus.Succeeded, (await LoadAttemptAsync(initial)).Status);
+        using var query = fixture.Services.CreateScope();
+        var db = Db(query);
+        var previous = await db.OnecSources.AsNoTracking().SingleAsync(s => s.Id == _sourceId);
+        Assert.NotNull(previous.ProjectsGenerationId);
+        Assert.NotNull(previous.UnitsGenerationId);
+
+        using var interrupted = new SyntheticSource((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            var parameters = QueryHelpers.ParseQuery(uri.Query);
+            if (Uri.UnescapeDataString(uri.AbsolutePath).EndsWith("Catalog_Проекты", StringComparison.Ordinal)
+                && parameters["$top"] == "50")
+                return Task.FromResult(parameters["$skip"] == "0"
+                    ? new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""
+                            {"value":[{"Ref_Key":"77777777-1111-4111-8111-111111111111",
+                              "Code":null,"Description":"Synthetic project","DeletionMark":false,"Parent_Key":null}]}
+                            """, Encoding.UTF8, "application/json")
+                    }
+                    : new HttpResponseMessage(HttpStatusCode.Forbidden));
+            return Task.FromResult(SyntheticSource.EmptyOrMetadata(request));
+        });
+        var changed = await EnqueueAsync(_userId, scope);
+        await RunAsync((await LoadAttemptAsync(changed)).JobId!.Value, interrupted, scope: scope);
+        var result = await LoadAttemptAsync(changed);
+        Assert.Equal(OnecAttemptStatus.Failed, result.Status);
+        Assert.Equal("source-access-denied", result.ProjectsError);
+        Assert.Equal(0, result.UnitCount);
+        var current = await db.OnecSources.AsNoTracking().SingleAsync(s => s.Id == _sourceId);
+        Assert.Equal(previous.ProjectsGenerationId, current.ProjectsGenerationId);
+        Assert.NotEqual(previous.UnitsGenerationId, current.UnitsGenerationId);
+        await RecoverAsync();
+        Assert.True(await db.OnecGenerations.AnyAsync(g => g.Id == current.ProjectsGenerationId));
+        Assert.True(await db.OnecGenerations.AnyAsync(g => g.Id == current.UnitsGenerationId));
+
+        var late = await EnqueueAsync(_userId, scope);
+        var replacement = Guid.NewGuid();
+        using var switched = new SyntheticSource(async (request, ct) =>
+        {
+            var uri = request.RequestUri!;
+            var parameters = QueryHelpers.ParseQuery(uri.Query);
+            if (Uri.UnescapeDataString(uri.AbsolutePath).EndsWith("Catalog_Проекты", StringComparison.Ordinal)
+                && parameters["$top"] == "50")
+            {
+                using var change = fixture.Services.CreateScope();
+                var store = Db(change);
+                store.OnecSources.Add(new OnecSource { Id = replacement, Profile = OnecSourceResolver.UnfProfile });
+                await store.SaveChangesAsync(ct);
+                await store.OnecSettings.ExecuteUpdateAsync(update => update
+                    .SetProperty(s => s.SourceId, replacement)
+                    .SetProperty(s => s.Version, Guid.NewGuid()), ct);
+            }
+            return SyntheticSource.EmptyOrMetadata(request);
+        });
+        await RunAsync((await LoadAttemptAsync(late)).JobId!.Value, switched, scope: scope);
+        Assert.Equal("settings-changed", (await LoadAttemptAsync(late)).ErrorCode);
+        var afterSwitch = await db.OnecSources.AsNoTracking().SingleAsync(s => s.Id == _sourceId);
+        Assert.Equal(current.ProjectsGenerationId, afterSwitch.ProjectsGenerationId);
+        Assert.Equal(current.UnitsGenerationId, afterSwitch.UnitsGenerationId);
+        Assert.False(await db.OnecGenerations.AnyAsync(g => g.SourceId == replacement));
     }
 
     [Fact]
@@ -258,27 +329,28 @@ public sealed class OnecNomenclatureRefreshTests(OnecNomenclatureRefreshHost fix
         }
     }
 
-    private async Task<Guid> EnqueueAsync(Guid userId)
+    private async Task<Guid> EnqueueAsync(Guid userId, OnecSnapshotScope directions = OnecSnapshotScope.Stock)
     {
         using var scope = fixture.Services.CreateScope();
         var db = Db(scope);
         var jobs = new JobService(db, _queue, _clock);
         return await new OnecRefreshService(db, jobs, _queue, _resolver, _clock,
-            scope.ServiceProvider.GetRequiredService<OnecPasswordProtector>()).EnqueueAsync(userId, TestToken);
+            scope.ServiceProvider.GetRequiredService<OnecPasswordProtector>()).EnqueueAsync(userId, TestToken, directions);
     }
 
-    private async Task RunAsync(Guid jobId, SyntheticSource source, CancellationToken ct = default)
+    private async Task RunAsync(Guid jobId, SyntheticSource source, CancellationToken ct = default,
+        OnecSnapshotScope scope = OnecSnapshotScope.Stock)
     {
-        using var scope = fixture.Services.CreateScope();
-        var worker = new OnecRefreshWorker(Db(scope), _resolver, new OnecNomenclatureReader(source),
-            _clock, NullLogger<OnecRefreshWorker>.Instance, scope.ServiceProvider.GetRequiredService<OnecPasswordProtector>(),
-            new RefreshAllowed());
+        using var services = fixture.Services.CreateScope();
+        var worker = new OnecRefreshWorker(Db(services), _resolver, new OnecNomenclatureReader(source),
+            _clock, NullLogger<OnecRefreshWorker>.Instance, services.ServiceProvider.GetRequiredService<OnecPasswordProtector>(),
+            new RefreshAllowed(scope));
         await worker.RunAsync(jobId, ct);
     }
 
-    private sealed class RefreshAllowed : IOnecRefreshAccess
+    private sealed class RefreshAllowed(OnecSnapshotScope scope) : IOnecRefreshAccess
     {
-        public Task<bool> CanRefreshAsync(Guid userId) => Task.FromResult(true);
+        public Task<OnecSnapshotScope> RefreshScopeAsync(Guid userId) => Task.FromResult(scope);
     }
 
     private async Task RecoverAsync(JobQueue? queue = null)

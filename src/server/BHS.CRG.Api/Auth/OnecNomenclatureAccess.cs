@@ -22,8 +22,21 @@ internal sealed class OnecNomenclatureAccess(IServiceScopeFactory scopes) : IOne
     internal static Task<bool> CanReadAsync(IAuthorizationService authorization, ClaimsPrincipal user) =>
         SatisfiesAsync(ReadPolicies, authorization, user);
 
-    internal static Task<bool> CanRefreshAsync(IAuthorizationService authorization, ClaimsPrincipal user) =>
-        SatisfiesAsync(RefreshPolicies, authorization, user);
+    internal static async Task<bool> CanReadScopeAsync(OnecSnapshotScope scope, IAuthorizationService authorization,
+        ClaimsPrincipal user)
+    {
+        if ((scope & OnecSnapshotScope.Stock) != 0 && !await CanReadAsync(authorization, user))
+            return false;
+        if ((scope & ~OnecSnapshotScope.Stock) == 0)
+            return scope != OnecSnapshotScope.None;
+        if (!(await authorization.AuthorizeAsync(user, AppPolicies.Permission(CorePermissions.OnecRead))).Succeeded)
+            return false;
+        if ((scope & OnecSnapshotScope.Projects) != 0 &&
+            !(await authorization.AuthorizeAsync(user, AppPolicies.Permission(CorePermissions.ConstructionsRead))).Succeeded)
+            return false;
+        return (scope & (OnecSnapshotScope.WorkTypes | OnecSnapshotScope.Units)) == 0 ||
+            (await authorization.AuthorizeAsync(user, AppPolicies.Permission(CorePermissions.CatalogRead))).Succeeded;
+    }
 
     private static async Task<bool> SatisfiesAsync(string[] policies, IAuthorizationService authorization, ClaimsPrincipal user)
     {
@@ -32,11 +45,21 @@ internal sealed class OnecNomenclatureAccess(IServiceScopeFactory scopes) : IOne
         return true;
     }
 
-    public async Task<bool> CanRefreshAsync(Guid userId)
+    public async Task<OnecSnapshotScope> RefreshScopeAsync(Guid userId)
     {
         using var scope = scopes.CreateScope();
         var effective = scope.ServiceProvider.GetRequiredService<EffectivePermissions>();
-        return SatisfiesPolicies(await effective.OfAsync(userId), RefreshPolicies);
+        var rights = await effective.OfAsync(userId);
+        var result = SatisfiesPolicies(rights, RefreshPolicies) ? OnecSnapshotScope.Stock : OnecSnapshotScope.None;
+        if (!rights.Contains(CorePermissions.OnecRead) || !rights.Contains(CorePermissions.OnecRefresh))
+            return result;
+        if (rights.Contains(CorePermissions.CatalogRead) && rights.Contains(CorePermissions.WorkTypesEdit))
+            result |= OnecSnapshotScope.WorkTypes;
+        if (rights.Contains(CorePermissions.ConstructionsRead) && rights.Contains(CorePermissions.ConstructionsEdit))
+            result |= OnecSnapshotScope.Projects;
+        if (rights.Contains(CorePermissions.CatalogRead) && rights.Contains(CorePermissions.UnitsEdit))
+            result |= OnecSnapshotScope.Units;
+        return result;
     }
 
     // Identity в scope запроса использует тот же AppDbContext, что открытая транзакция.

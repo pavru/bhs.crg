@@ -42,10 +42,11 @@ export interface OnecNode {
   article: string | null;
   isFolder: boolean;
   deletionMark: boolean;
+  itemType?: string | null;
   hasMatch: boolean;
   match: OnecSummary | null;
 }
-export type ExternalStatus = 'eligible' | 'missing' | 'folder' | 'markedForDeletion';
+export type ExternalStatus = 'eligible' | 'missing' | 'folder' | 'markedForDeletion' | 'ineligibleType';
 export interface OnecDetail extends OnecContext {
   refKey: string;
   externalStatus: ExternalStatus;

@@ -23,6 +23,20 @@ public sealed class OnecSource
     public Guid Id { get; set; }
     public required string Profile { get; set; }
     public Guid? CurrentGenerationId { get; set; }
+    public Guid? WorkTypesGenerationId { get; set; }
+    public Guid? ProjectsGenerationId { get; set; }
+    public Guid? UnitsGenerationId { get; set; }
+}
+
+[Flags]
+public enum OnecSnapshotScope
+{
+    None = 0, Stock = 1, WorkTypes = 2, Projects = 4, Units = 8
+}
+
+public enum OnecSnapshotKind
+{
+    Legacy, Nomenclature, Projects, Units
 }
 
 public enum OnecAttemptStatus
@@ -32,7 +46,7 @@ public enum OnecAttemptStatus
 
 public enum OnecEntityKind
 {
-    Nomenclature, Category, Unit
+    Nomenclature, Category, Unit, Project
 }
 
 public sealed class OnecAttempt
@@ -49,6 +63,12 @@ public sealed class OnecAttempt
     public int? NomenclatureCount { get; set; }
     public int? CategoryCount { get; set; }
     public int? UnitCount { get; set; }
+    public int? ProjectCount { get; set; }
+    public OnecSnapshotScope Scope { get; set; } = OnecSnapshotScope.Stock;
+    public string? NomenclatureError { get; set; }
+    public string? ProjectsError { get; set; }
+    public string? UnitsError { get; set; }
+    public int? UnknownTypeCount { get; set; }
 }
 
 public sealed class OnecGeneration
@@ -56,6 +76,8 @@ public sealed class OnecGeneration
     public Guid Id { get; set; }
     public Guid SourceId { get; set; }
     public DateTimeOffset PublishedAt { get; set; }
+    public OnecSnapshotKind Kind { get; set; }
+    public OnecSnapshotScope PublishedScope { get; set; } = OnecSnapshotScope.Stock;
 }
 
 public sealed class OnecNode
@@ -72,4 +94,8 @@ public sealed class OnecNode
     public string? DataVersion { get; set; }
     public bool IsFolder { get; set; }
     public bool DeletionMark { get; set; }
+    public string? ItemType { get; set; }
+    public string? FullDescription { get; set; }
+    public string? InternationalAbbreviation { get; set; }
+    public OnecSnapshotScope VisibleIn { get; set; }
 }

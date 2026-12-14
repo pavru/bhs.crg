@@ -14,7 +14,8 @@ public sealed class OnecRefreshService(
 {
     private static readonly Guid TargetId = new("187ce0d4-8e10-4dd7-84a8-30c3d6966ab4");
 
-    public async Task<Guid> EnqueueAsync(Guid userId, CancellationToken ct)
+    public async Task<Guid> EnqueueAsync(Guid userId, CancellationToken ct,
+        OnecSnapshotScope scope = OnecSnapshotScope.Stock)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var setting = await OnecRefreshState.LockSettingsAsync(db, ct);
@@ -41,6 +42,8 @@ public sealed class OnecRefreshService(
             {
                 if (pending.SourceId != sourceId || pending.SettingsVersion != setting.Version)
                     throw new ConflictException("Завершается попытка для прежней настройки подключения 1С.");
+                if ((pending.Scope & scope) != scope)
+                    throw new OnecODataException("refresh-in-progress");
 
                 return pending.Id;
             }
@@ -50,11 +53,11 @@ public sealed class OnecRefreshService(
         }
 
         var job = jobs.Stage(JobKind.OnecNomenclatureRefresh, userId, TargetId, "Обновление номенклатуры 1С",
-            JsonSerializer.Serialize(new { sourceId, profile, settingsVersion = setting.Version }));
+            JsonSerializer.Serialize(new { sourceId, profile, settingsVersion = setting.Version, scope }));
         var attempt = new OnecAttempt
         {
             Id = Guid.NewGuid(), JobId = job.Id, SourceId = sourceId, SettingsVersion = setting.Version,
-            Status = OnecAttemptStatus.Queued, CreatedAt = time.GetUtcNow(),
+            Status = OnecAttemptStatus.Queued, CreatedAt = time.GetUtcNow(), Scope = scope,
         };
         db.OnecAttempts.Add(attempt);
         await db.SaveChangesAsync(ct);

@@ -2398,6 +2398,26 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("nomenclature_count");
 
+                    b.Property<string>("NomenclatureError")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("nomenclature_error");
+
+                    b.Property<int?>("ProjectCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("project_count");
+
+                    b.Property<string>("ProjectsError")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("projects_error");
+
+                    b.Property<int>("Scope")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("scope");
+
                     b.Property<Guid>("SettingsVersion")
                         .HasColumnType("uuid")
                         .HasColumnName("settings_version");
@@ -2420,6 +2440,15 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("unit_count");
 
+                    b.Property<string>("UnitsError")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("units_error");
+
+                    b.Property<int?>("UnknownTypeCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("unknown_type_count");
+
                     b.HasKey("Id");
 
                     b.HasIndex("JobId")
@@ -2436,9 +2465,23 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("Legacy")
+                        .HasColumnName("kind");
+
                     b.Property<DateTimeOffset>("PublishedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("published_at");
+
+                    b.Property<int>("PublishedScope")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("published_scope");
 
                     b.Property<Guid>("SourceId")
                         .HasColumnType("uuid")
@@ -2531,9 +2574,21 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasColumnType("text")
                         .HasColumnName("description");
 
+                    b.Property<string>("FullDescription")
+                        .HasColumnType("text")
+                        .HasColumnName("full_description");
+
+                    b.Property<string>("InternationalAbbreviation")
+                        .HasColumnType("text")
+                        .HasColumnName("international_abbreviation");
+
                     b.Property<bool>("IsFolder")
                         .HasColumnType("boolean")
                         .HasColumnName("is_folder");
+
+                    b.Property<string>("ItemType")
+                        .HasColumnType("text")
+                        .HasColumnName("item_type");
 
                     b.Property<Guid?>("ParentKey")
                         .HasColumnType("uuid")
@@ -2542,6 +2597,10 @@ namespace BHS.CRG.Infrastructure.Migrations
                     b.Property<Guid?>("UnitKey")
                         .HasColumnType("uuid")
                         .HasColumnName("unit_key");
+
+                    b.Property<int>("VisibleIn")
+                        .HasColumnType("integer")
+                        .HasColumnName("visible_in");
 
                     b.HasKey("GenerationId", "Kind", "RefKey");
 
@@ -2632,6 +2691,18 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
                         .HasColumnName("profile");
+
+                    b.Property<Guid?>("ProjectsGenerationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("projects_generation_id");
+
+                    b.Property<Guid?>("UnitsGenerationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("units_generation_id");
+
+                    b.Property<Guid?>("WorkTypesGenerationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("work_types_generation_id");
 
                     b.HasKey("Id");
 
