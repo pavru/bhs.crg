@@ -279,6 +279,14 @@ SQL
     cat <<'SQL'
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout = '60s';
+DO $history$
+BEGIN
+    IF to_regclass('"__EFMigrationsHistory"') IS DISTINCT FROM
+       to_regclass('public."__EFMigrationsHistory"') THEN
+        RAISE EXCEPTION 'Поиск имени журнала EF ядра (search_path) не указывает на public.';
+    END IF;
+END
+$history$;
 SELECT CASE
     WHEN to_regclass(format('%I."__EFMigrationsHistory"', schema_name)) IS NULL
     THEN format('SELECT %L', schema_name || '|absent')
@@ -335,8 +343,36 @@ database_settings() {
     # Поддерживаем DSN поставки и отклоняем неизвестный вариант, прежде чем
     # читать историю из базы, которой API может вообще не пользоваться.
     jq -ce '
+        def db_hostname: ascii_downcase | rtrimstr(".") == "postgres";
+        def extra_host_names:
+            ((.extra_hosts // []) |
+                if type == "object" then keys else map(split("[=:]"; "g")[0]) end) +
+            [(.links // [])[], (.external_links // [])[] | split(":")[-1]];
+        def custom_resolver_files:
+            any(.volumes[]?.target, .configs[]?.target, .secrets[]?.target;
+                IN("/", "/etc", "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf"));
+        def project_network($project; $key):
+            .[$key] |
+            .name == ($project + "_" + $key) and (.external // false | not) and
+            (.driver // "bridge") == "bridge";
+        . as $model |
         .services.api as $api |
+        .services.postgres as $postgres |
         select(($api.command // []) == [] and $api.entrypoint == null) |
+        select(($api.environment.PGOPTIONS // "") == "") |
+        select(all($api, $postgres;
+            .network_mode == null and ((.dns // []) | length == 0) and
+            ((.dns_search // []) | length == 0) and ((.dns_opt // []) | length == 0) and
+            (custom_resolver_files | not) and (extra_host_names | any(.[]; db_hostname) | not))) |
+        ($api.networks | keys) as $api_nets |
+        ($postgres.networks | keys) as $pg_nets |
+        ($api_nets + $pg_nets | unique) as $nets |
+        select(any($api_nets[]; IN($pg_nets[]))) |
+        select(all($nets[]; . as $key | $model.networks | project_network($model.name; $key))) |
+        select(all($model.services | to_entries[] | select(.key != "postgres") | .value as $service |
+            ($service.networks // {} | to_entries[] | select(.key | IN($nets[]))) |
+            [$service.hostname, $service.container_name, (.value.aliases // [] | .[])] | .[] | strings;
+            db_hostname | not)) |
         select([$api.environment | keys[] | ascii_downcase | gsub("__"; ":") |
                 select(test("^(aspnetcore_|dotnet_)?connectionstrings:postgres$|^(sqlconnstr_|sqlazureconnstr_|mysqlconnstr_|customconnstr_|postgresqlconnstr_)postgres$"))] ==
                ["connectionstrings:postgres"]) |
@@ -368,12 +404,13 @@ database_client() {
     database="$(jq -er .database <<< "$settings")" &&
         user="$(jq -er .user <<< "$settings")" &&
         password="$(jq -er .password <<< "$settings")" || return 1
-    # PGDATABASE передаёт буквальное имя. psql -d мог бы разобрать его как conninfo.
+    # PGDATABASE передаёт буквальное имя вместо conninfo. Убираем перенаправление
+    # libpq и его PGOPTIONS, чтобы TCP-адрес и search_path совпадали с API.
     { printf '%s\n' "$database" "$password"; cat; } | compose "$@" exec -T -e PGCONNECT_TIMEOUT=10 postgres \
         sh -ec 'IFS= read -r PGDATABASE
                 IFS= read -r PGPASSWORD
                 export PGDATABASE PGPASSWORD
-                unset PGSERVICE PGSERVICEFILE
+                unset PGHOSTADDR PGOPTIONS PGSERVICE PGSERVICEFILE
                 client="$1"; shift
                 exec "$client" -h postgres -p 5432 "$@"' sh "$client" -U "$user" "${options[@]}"
 }

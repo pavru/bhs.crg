@@ -1,6 +1,6 @@
 {
   "deploy/install.sh": 570,
-  "deploy/update.sh": 1344,
+  "deploy/update.sh": 1380,
   "src/client/e2e/seed.mjs": 566,
   "src/client/src/features/document-sets/catalog/index.tsx": 626,
   "src/client/src/features/document-sets/editor/DataSetsTab.tsx": 670,

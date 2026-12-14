@@ -25,6 +25,31 @@ for field in EFFECTIVE_API_COMMAND EFFECTIVE_API_ENTRYPOINT; do
 done
 
 echo
+echo '── маршрут PostgreSQL и журнал, который видит EF ──'
+begin_case postgres-host-override
+EFFECTIVE_API_EXTRA_HOST=static.example:192.0.2.10
+check 'независимая запись extra_hosts разрешена' 0 "$(run_e database_settings "$(compose_model)")"
+EFFECTIVE_API_EXTRA_HOST=PoStGrEs.=192.0.2.10
+new_transition
+use_target_files
+activate_transition "$STAMP"
+check 'подменённый маршрут API оставляет переход без снимка' 0 "$([ ! -e "migrations.prev-$STAMP" ]; echo $?)"
+check 'откат после подмены маршрута API запрещён' 1 "$(run_e do_rollback)"
+check 'прежний API не запустился' 0 "$(unchanged_target)"
+unset EFFECTIVE_API_EXTRA_HOST
+EFFECTIVE_NETWORK_ALIAS=postgres
+check 'другой сервис с алиасом postgres делает маршрут неясным' 4 "$(run_e database_settings "$(compose_model)")"
+unset EFFECTIVE_NETWORK_ALIAS
+
+installed_case nonpublic-history
+touch history-shadowed
+check 'сверка отказывает, если EF видит другой журнал' 1 "$(run_e do_rollback)"
+check 'отказ произошёл без запуска прежнего API' 0 "$(unchanged_target)"
+check 'SQL проверяет совпадение имён в той же транзакции' 0 "$(
+    awk '/^BEGIN ISOLATION LEVEL/{begin=NR} /IS DISTINCT FROM/{guard=NR} /\\gexec/{read=NR}
+         END {exit !(begin && begin < guard && guard < read)}' snapshot.sql; echo $?)"
+
+echo
 echo '── первая миграция MinIO → Garage ──'
 begin_case first-garage minio
 printf '# конфигурация из целевого выпуска\n' > "$NEW_DIR/garage.toml"

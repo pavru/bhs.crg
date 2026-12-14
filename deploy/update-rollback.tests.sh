@@ -37,15 +37,18 @@ compose() {
             [ "$override" -eq 0 ] || extra="$(cat docker-compose.override.yml)"
             jq -cn --arg version "$version" --arg endpoint "$endpoint" --arg db "$db" --arg password "$password" --arg extra "$extra" \
                 --arg pg "$(pg_major_of "$compose_file")" --arg bucket "${EFFECTIVE_S3_BUCKET:-test-objects}" \
+                --arg extra_host "${EFFECTIVE_API_EXTRA_HOST:-}" --arg network_alias "${EFFECTIVE_NETWORK_ALIAS:-}" \
                 --arg command "${EFFECTIVE_API_COMMAND:-}" --arg entrypoint "${EFFECTIVE_API_ENTRYPOINT:-}" --arg actual "${EFFECTIVE_API_DB:-$db}" --arg secret "$(env_get GARAGE_SECRET "$env")" \
-                '{name:"test-deploy",services:{
-                    postgres:{image:("postgres:"+$pg+"-alpine"),environment:{POSTGRES_USER:"postgres", POSTGRES_DB:$db, POSTGRES_PASSWORD:$password}},
-                    api:{image:("ghcr.io/pavru/bhs.crg-api:"+$version),extra:$extra,
+                '{name:"test-deploy",networks:{default:{name:"test-deploy_default"}},services:{
+                    postgres:{image:("postgres:"+$pg+"-alpine"),networks:{default:null},environment:{POSTGRES_USER:"postgres", POSTGRES_DB:$db, POSTGRES_PASSWORD:$password}},
+                    api:{image:("ghcr.io/pavru/bhs.crg-api:"+$version),extra:$extra,networks:{default:null},
+                        extra_hosts:($extra_host | if length > 0 then [.] else [] end),
                         command:($command | if length > 0 then [.] else null end),
                         entrypoint:($entrypoint | if length > 0 then [.] else null end),environment:{
                         ConnectionStrings__Postgres:("Host=postgres;Port=5432;Database="+$actual+";Username=postgres;Password="+$password),
                         BlobStorage__Endpoint:$endpoint, BlobStorage__AccessKey:"key",BlobStorage__SecretKey:($secret|if length>0 then . else "secret" end), BlobStorage__Bucket:($bucket + "-" + ($endpoint | split(":")[0]))}},
-                    web:{image:("ghcr.io/pavru/bhs.crg-web:"+$version)}}}'
+                    web:{image:("ghcr.io/pavru/bhs.crg-web:"+$version),
+                         networks:{default:{aliases:($network_alias | if length > 0 then [.] else [] end)}}}}}'
             ;;
         'config '*)
             [ ! -e config-fails ] || return 1
@@ -73,6 +76,11 @@ compose() {
                 [ ! -e unavailable-db ] && echo 1; return
             fi
             printf '%s\n' "$sql" > snapshot.sql
+            if [ -e history-shadowed ] &&
+                grep -Fq 'IS DISTINCT FROM' snapshot.sql &&
+                grep -Fq "to_regclass('public." snapshot.sql; then
+                return 1
+            fi
             cat current.history
             [ ! -e psql-fails ] ;;
         'stop -t')
