@@ -15,19 +15,9 @@ public static class DataSetEndpoints
 {
     public static void MapDataSetEndpoints(this IEndpointRouteBuilder app)
     {
-        var g = app.MapGroup("/api/datasets").RequireAuthorization(AppPolicies.Permission(CorePermissions.DataSetsRead));
+        var read = app.MapGroup("/api/datasets").RequireAuthorization(AppPolicies.Permission(CorePermissions.DataSetsRead));
 
-        // ⚠️ Запуск РАСПОЗНАВАНИЯ — под правом настройки наборов, а не чтения (нашло ревью #948).
-        // Он переписывает разобранные данные набора и, с подтверждением, стирает ручную правку
-        // разбиения на документы — восстановить её нечем; вдобавок он тратит деньги на внешние
-        // vision-вызовы. Право на «видеть наборы данных» такого не обещает.
-        //
-        // Отдельная группа, а не ключ у каждого адреса: четыре входа в распознавание обязаны
-        // закрываться одинаково, и забытый пятый бросался бы в глаза здесь, а не в чужом файле.
-        //
-        // Остальные адреса группы наборов пока закрыты одним правом на чтение: разделение их на
-        // чтение и настройку — отдельная работа (ТЗ CORE-37), и здесь она не сделана.
-        var recognize = app.MapGroup("/api/datasets")
+        var write = app.MapGroup("/api/datasets")
             .RequireAuthorization(AppPolicies.Permission(CorePermissions.DataSetsEdit));
 
         // ── Файлы ──────────────────────────────────────────────────────────────
@@ -36,16 +26,16 @@ public static class DataSetEndpoints
         // предпросмотр, выгрузка, списки с живым счётчиком, автомаппинг, создание системного
         // источника. Берётся у того, кто открыл, и доходит до поставщика — «в правах открывшего»
         // означает именно это, а не «под правами приложения».
-        g.MapGet("/files", async (string? scope, Guid? scopeId, bool? includeInherited,
+        read.MapGet("/files", async (string? scope, Guid? scopeId, bool? includeInherited,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListFilesAsync(scope, scopeId, includeInherited == true,
                 await access.ForAsync(user, ct), ct)));
 
-        g.MapGet("/available", async (Guid setId,
+        read.MapGet("/available", async (Guid setId,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListAvailableFilesAsync(setId, await access.ForAsync(user, ct), ct)));
 
-        g.MapPost("/files", async (HttpRequest request, IDataSetService svc, CancellationToken ct) =>
+        write.MapPost("/files", async (HttpRequest request, IDataSetService svc, CancellationToken ct) =>
         {
             if (!request.HasFormContentType)
                 return Results.BadRequest(new { error = "Ожидается multipart/form-data" });
@@ -64,16 +54,16 @@ public static class DataSetEndpoints
         }).DisableAntiforgery();
 
         // Системный набор (issue #580): файла нет — обычный JSON вместо multipart.
-        g.MapPost("/files/system", async (CreateSystemFileInput input, IDataSetService svc, CancellationToken ct) =>
+        write.MapPost("/files/system", async (CreateSystemFileInput input, IDataSetService svc, CancellationToken ct) =>
             Results.Ok(await svc.CreateSystemFileAsync(input, ct)));
 
         // Что система готова консолидировать на этом уровне — ДО создания набора (issue #606):
         // пусто ⇒ предлагать системный набор здесь незачем.
-        g.MapGet("/system-candidates", async (string scope, Guid? scopeId,
+        read.MapGet("/system-candidates", async (string scope, Guid? scopeId,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListSystemCandidatesAsync(scope, scopeId, await access.ForAsync(user, ct), ct)));
 
-        g.MapPut("/files/{id:guid}", async (Guid id, HttpRequest request, IDataSetService svc, CancellationToken ct) =>
+        write.MapPut("/files/{id:guid}", async (Guid id, HttpRequest request, IDataSetService svc, CancellationToken ct) =>
         {
             if (!request.HasFormContentType)
                 return Results.BadRequest(new { error = "Ожидается multipart/form-data" });
@@ -90,24 +80,24 @@ public static class DataSetEndpoints
             return result is null ? Results.NotFound() : Results.Ok(result);
         }).DisableAntiforgery();
 
-        g.MapGet("/files/{id:guid}/download", async (Guid id, IDataSetService svc, CancellationToken ct) =>
+        read.MapGet("/files/{id:guid}/download", async (Guid id, IDataSetService svc, CancellationToken ct) =>
         {
             var dl = await svc.DownloadFileAsync(id, ct);
             return dl is null ? Results.NotFound() : Results.File(dl.Stream, dl.ContentType, dl.FileName);
         });
 
-        g.MapDelete("/files/{id:guid}", async (Guid id, IDataSetService svc, CancellationToken ct) =>
+        write.MapDelete("/files/{id:guid}", async (Guid id, IDataSetService svc, CancellationToken ct) =>
             await svc.DeleteFileAsync(id, ct) ? Results.NoContent() : Results.NotFound());
 
         // ── Источники ──────────────────────────────────────────────────────────
 
-        g.MapGet("/files/{fileId:guid}/sources", async (Guid fileId,
+        read.MapGet("/files/{fileId:guid}/sources", async (Guid fileId,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListSourcesAsync(fileId, await access.ForAsync(user, ct), ct)));
 
         // Кандидаты на источник в сыром файле (листы/массивы/«весь файл») — без персиста, для
         // подсказок в диалоге создания источника. Пусто для XML (строится вручную builder'ом).
-        g.MapGet("/files/{fileId:guid}/source-candidates", async (Guid fileId,
+        read.MapGet("/files/{fileId:guid}/source-candidates", async (Guid fileId,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
         {
             var candidates = await svc.DetectSourceCandidatesAsync(fileId, await access.ForAsync(user, ct), ct);
@@ -127,7 +117,7 @@ public static class DataSetEndpoints
             }));
         });
 
-        g.MapGet("/sources/{sourceId:guid}/preview", async (
+        read.MapGet("/sources/{sourceId:guid}/preview", async (
             Guid sourceId, int maxRows,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
         {
@@ -136,7 +126,7 @@ public static class DataSetEndpoints
         });
 
         // Выгрузка ВСЕХ строк источника (после обработки) в CSV/XLS/XLSX. format=xlsx по умолчанию.
-        g.MapGet("/sources/{sourceId:guid}/export", async (
+        read.MapGet("/sources/{sourceId:guid}/export", async (
             Guid sourceId, string? format,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
         {
@@ -144,7 +134,7 @@ public static class DataSetEndpoints
             return result is null ? Results.NotFound() : Results.File(result.Content, result.ContentType, result.FileName);
         });
 
-        g.MapPost("/sources/{sourceId:guid}/auto-map", async (
+        read.MapPost("/sources/{sourceId:guid}/auto-map", async (
             Guid sourceId, AutoMapRequest req,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
         {
@@ -153,11 +143,11 @@ public static class DataSetEndpoints
             return mapping is null ? Results.NotFound() : Results.Ok(new { mapping });
         });
 
-        g.MapGet("/files/{fileId:guid}/zip-xml-entries", async (Guid fileId, IDataSetService svc, CancellationToken ct) =>
+        read.MapGet("/files/{fileId:guid}/zip-xml-entries", async (Guid fileId, IDataSetService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListZipXmlEntriesAsync(fileId, ct)));
 
         // Предпросмотр XPath/JSONPath-выражения в builder'е — без сохранения источника.
-        g.MapPost("/files/{fileId:guid}/expression-preview", async (
+        read.MapPost("/files/{fileId:guid}/expression-preview", async (
             Guid fileId, ExpressionPreviewRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             try { return Results.Ok(await svc.PreviewExpressionAsync(fileId, req.RowSelector, req.Expr, ct)); }
@@ -167,7 +157,7 @@ public static class DataSetEndpoints
         // Ручное создание/редактирование/удаление источника — единственный способ для XML
         // (авто-детект по top-level элементам не используется, см. XmlDataSetParser) и
         // дополнительный способ для JSON (в дополнение к авто-детекту top-level узлов).
-        g.MapPost("/files/{fileId:guid}/sources", async (
+        write.MapPost("/files/{fileId:guid}/sources", async (
             Guid fileId, SourceRequest req,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
         {
@@ -180,7 +170,7 @@ public static class DataSetEndpoints
         });
 
         // Правка извлечения собрана по копии источника на странице — называет его версию (issue #1141).
-        g.MapPut("/sources/{sourceId:guid}", async (
+        write.MapPut("/sources/{sourceId:guid}", async (
             Guid sourceId, SourceRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             if (SourceIfMatch.Refuse(req.IfMatch, "Источник не сохранён") is { } refused) return refused;
@@ -195,7 +185,7 @@ public static class DataSetEndpoints
 
         // Лёгкое переименование источника (issue #43) — только имя, без extraction/кэша; для любого
         // источника, включая PDF-проекции (у них полный PUT /sources/{id} неприменим).
-        g.MapPut("/sources/{sourceId:guid}/name", async (
+        write.MapPut("/sources/{sourceId:guid}/name", async (
             Guid sourceId, RenameSourceRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             try
@@ -206,7 +196,7 @@ public static class DataSetEndpoints
             catch (InvalidRequestException ex) { return Results.BadRequest(new { error = ex.Message }); }
         });
 
-        g.MapDelete("/sources/{sourceId:guid}", async (Guid sourceId, IDataSetService svc, CancellationToken ct) =>
+        write.MapDelete("/sources/{sourceId:guid}", async (Guid sourceId, IDataSetService svc, CancellationToken ct) =>
         {
             try { return await svc.DeleteSourceAsync(sourceId, ct) ? Results.NoContent() : Results.NotFound(); }
             catch (ConflictException ex) { return Results.Conflict(ex.Message); }
@@ -214,7 +204,7 @@ public static class DataSetEndpoints
 
         // Копия источника — доступна для источников любого формата (не только с ручным builder'ом).
         // Тело необязательно: имя задаёт диалог, без него сервер берёт ближайшее свободное (issue #717).
-        g.MapPost("/sources/{sourceId:guid}/duplicate", async (
+        write.MapPost("/sources/{sourceId:guid}/duplicate", async (
             Guid sourceId, DuplicateSourceRequest? req, IDataSetService svc, CancellationToken ct) =>
         {
             var result = await svc.DuplicateSourceAsync(sourceId, req?.Name, ct);
@@ -223,7 +213,7 @@ public static class DataSetEndpoints
 
         // Материализация источника в тип (issue #19): typeId + маппинг колонок → поля типа. typeId=null снимает.
         // Настройка замещается целиком, поэтому запрос называет версию материализации (issue #1141).
-        g.MapPut("/sources/{sourceId:guid}/materialization", async (
+        write.MapPut("/sources/{sourceId:guid}/materialization", async (
             Guid sourceId, MaterializationRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             if (SourceIfMatch.Refuse(req.IfMatch, "Материализация не сохранена") is { } refused) return refused;
@@ -234,7 +224,7 @@ public static class DataSetEndpoints
 
         // Предпросмотр материализации: строки источника → объекты формы типа (без резолва каталога).
         // Live-превью материализации (issue #294): принимает текущие (несохранённые) typeId+mapping из диалога.
-        g.MapPost("/sources/{sourceId:guid}/materialization/preview", async (
+        read.MapPost("/sources/{sourceId:guid}/materialization/preview", async (
             Guid sourceId, MaterializePreviewRequest req,
             ClaimsPrincipal user, IRequestDataAccessResolver access, IDataSetService svc, CancellationToken ct) =>
         {
@@ -247,7 +237,7 @@ public static class DataSetEndpoints
         // PDF — Extraction через распознавание (vision-LLM), не XPath/JSONPath-builder.
         // Выбор профиля препроцессинга PDF-набора. ГОСТ (issue #38): ставит профиль на набор,
         // источников не создаёт (null → 204); «Счёт»: создаёт пару источников (200 + шапка).
-        g.MapPost("/files/{fileId:guid}/pdf-sources", async (
+        write.MapPost("/files/{fileId:guid}/pdf-sources", async (
             Guid fileId, PdfSourceRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             try
@@ -274,7 +264,7 @@ public static class DataSetEndpoints
         // (ГОСТ, минуты) → фоновая задача, 202+jobId; короткая (Счёт, секунды) → синхронно, 200.
         // Запуск и его защиты (порядок «уже идёт» → предполёт → confirm) — в IOperationLauncher:
         // то же ядро зовёт MCP (issue #898).
-        recognize.MapPost("/files/{fileId:guid}/recognize", async (Guid fileId, bool? confirm, IOperationLauncher launcher, ClaimsPrincipal user, CancellationToken ct) =>
+        write.MapPost("/files/{fileId:guid}/recognize", async (Guid fileId, bool? confirm, IOperationLauncher launcher, ClaimsPrincipal user, CancellationToken ct) =>
         {
             try
             {
@@ -291,7 +281,7 @@ public static class DataSetEndpoints
 
         // confirm=true — подтверждение перезаписи ручной корректировки разбиения (см.
         // ApplyGroupingAsync); без него, если источник уже правился вручную, — 409 Conflict.
-        recognize.MapPost("/sources/{sourceId:guid}/recognize", async (Guid sourceId, bool? confirm, IOperationLauncher launcher, ClaimsPrincipal user, CancellationToken ct) =>
+        write.MapPost("/sources/{sourceId:guid}/recognize", async (Guid sourceId, bool? confirm, IOperationLauncher launcher, ClaimsPrincipal user, CancellationToken ct) =>
         {
             try
             {
@@ -308,7 +298,7 @@ public static class DataSetEndpoints
 
         // ── Редактор разбиения PDF — на уровне НАБОРА (issue #38, fileId) ─────
 
-        g.MapGet("/files/{fileId:guid}/pages", async (Guid fileId, IDataSetService svc, CancellationToken ct) =>
+        read.MapGet("/files/{fileId:guid}/pages", async (Guid fileId, IDataSetService svc, CancellationToken ct) =>
         {
             try
             {
@@ -318,7 +308,7 @@ public static class DataSetEndpoints
             catch (InvalidRequestException ex) { return Results.BadRequest(new { error = ex.Message }); }
         });
 
-        g.MapGet("/files/{fileId:guid}/pages/{pageIndex:int}/thumbnail", async (Guid fileId, int pageIndex, int? dpi, IDataSetService svc, CancellationToken ct) =>
+        read.MapGet("/files/{fileId:guid}/pages/{pageIndex:int}/thumbnail", async (Guid fileId, int pageIndex, int? dpi, IDataSetService svc, CancellationToken ct) =>
         {
             try
             {
@@ -331,7 +321,7 @@ public static class DataSetEndpoints
             catch (InvalidRequestException ex) { return Results.BadRequest(new { error = ex.Message }); }
         });
 
-        g.MapPut("/files/{fileId:guid}/grouping", async (Guid fileId, ApplyGroupingRequest req, IDataSetService svc, CancellationToken ct) =>
+        write.MapPut("/files/{fileId:guid}/grouping", async (Guid fileId, ApplyGroupingRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             try
             {
@@ -344,7 +334,7 @@ public static class DataSetEndpoints
 
         // Вырезать документы заново по текущему разбиению (issue #1534): выход, который называют копия
         // и восстановление, когда частей нет в хранилище. Тела нет — режется то, что лежит на наборе.
-        g.MapPost("/files/{fileId:guid}/grouping/recut", async (Guid fileId, IDataSetService svc, CancellationToken ct) =>
+        write.MapPost("/files/{fileId:guid}/grouping/recut", async (Guid fileId, IDataSetService svc, CancellationToken ct) =>
         {
             try
             {
@@ -356,7 +346,7 @@ public static class DataSetEndpoints
         });
 
         // Лёгкая установка тэгов документа (тип таблицы) — без пересборки разбиения.
-        g.MapPut("/files/{fileId:guid}/document-tags", async (
+        write.MapPut("/files/{fileId:guid}/document-tags", async (
             Guid fileId, SetDocumentTagsRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             try
@@ -369,7 +359,7 @@ public static class DataSetEndpoints
 
         // Привязка профиля распознавания к группе листов (issue #410) — тоже точечно, без пересборки
         // разбиения: иначе правка параметров стирала бы уже распознанное сырьё таблицы.
-        g.MapPut("/files/{fileId:guid}/document-profile", async (
+        write.MapPut("/files/{fileId:guid}/document-profile", async (
             Guid fileId, SetDocumentProfileRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             try
@@ -382,7 +372,7 @@ public static class DataSetEndpoints
 
         // Профили распознавания НАБОРА (issue #412): штамп/обложка-титул/счёт — они работают на уровне
         // файла целиком, в отличие от таблиц (те привязываются к группе листов).
-        g.MapPut("/files/{fileId:guid}/recognition-profiles", async (
+        write.MapPut("/files/{fileId:guid}/recognition-profiles", async (
             Guid fileId, SetFileProfilesRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             try
@@ -395,7 +385,7 @@ public static class DataSetEndpoints
 
         // Распознать таблицу помеченного документа (спецификация/кабельный журнал) → отдельный табличный
         // источник. Vision-вызов (минуты на большом документе) → фоновая задача, 202+jobId сразу.
-        recognize.MapPost("/files/{fileId:guid}/recognize-table", async (
+        write.MapPost("/files/{fileId:guid}/recognize-table", async (
             Guid fileId, RecognizeTableRequest req, IJobService jobs, IRecognitionPreflight preflight, ClaimsPrincipal user, CancellationToken ct) =>
         {
             if (await jobs.HasActiveForTargetAsync(UserId(user), fileId, ct))
@@ -407,7 +397,7 @@ public static class DataSetEndpoints
         });
 
         // Точечное перераспознавание ОДНОГО документа набора (не всего альбома, P6) → фоновая задача.
-        recognize.MapPost("/files/{fileId:guid}/recognize-document", async (
+        write.MapPost("/files/{fileId:guid}/recognize-document", async (
             Guid fileId, RecognizeTableRequest req, IJobService jobs, IRecognitionPreflight preflight, ClaimsPrincipal user, CancellationToken ct) =>
         {
             if (await jobs.HasActiveForTargetAsync(UserId(user), fileId, ct))
@@ -423,7 +413,7 @@ public static class DataSetEndpoints
         // значением null — сбрасывается. Тело берём как есть, а не привязкой к записи: та не
         // отличила бы одно от другого (разбор — SourceProcessingBody). Тело называет версию обработки,
         // с которой открыт диалог (issue #1141): источник тем временем изменили — 409 общим обработчиком.
-        g.MapPut("/sources/{sourceId:guid}/processing", async (
+        write.MapPut("/sources/{sourceId:guid}/processing", async (
             Guid sourceId, JsonElement body, ClaimsPrincipal user, IRequestDataAccessResolver access,
             IDataSetService svc, CancellationToken ct) =>
         {
@@ -439,7 +429,7 @@ public static class DataSetEndpoints
 
         // Применить шаблон (Extraction, если задана в шаблоне, + Filter/Transformation/Sort) —
         // copy-on-apply, единожды; Extraction триггерит пере-парсинг файла.
-        g.MapPost("/sources/{sourceId:guid}/apply-template/{templateId:guid}", async (
+        write.MapPost("/sources/{sourceId:guid}/apply-template/{templateId:guid}", async (
             Guid sourceId, Guid templateId, ClaimsPrincipal user, IRequestDataAccessResolver access,
             IDataSetService svc, CancellationToken ct) =>
         {
@@ -454,17 +444,17 @@ public static class DataSetEndpoints
 
         // ── Шаблоны обработки (переиспользуемые рецепты Extraction + Filter/Transformation/Sort) ─────────
 
-        g.MapGet("/processing-templates", async (IDataSetService svc, CancellationToken ct) =>
+        read.MapGet("/processing-templates", async (IDataSetService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListProcessingTemplatesAsync(ct)));
 
-        g.MapPost("/processing-templates", async (ProcessingTemplateRequest req, IDataSetService svc, CancellationToken ct) =>
+        write.MapPost("/processing-templates", async (ProcessingTemplateRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             var input = new CreateProcessingTemplateInput(
                 req.Name, req.SheetOrPath, req.ColumnExpressions, req.RowFilter, req.ComputedColumns, req.SortSpec);
             return Results.Ok(await svc.CreateProcessingTemplateAsync(input, ct));
         });
 
-        g.MapPut("/processing-templates/{id:guid}", async (
+        write.MapPut("/processing-templates/{id:guid}", async (
             Guid id, ProcessingTemplateRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             var input = new UpdateProcessingTemplateInput(
@@ -475,7 +465,7 @@ public static class DataSetEndpoints
 
         // «Сохранить как шаблон» (issue #1141): содержимое берёт сервер из сохранённого источника, а не
         // страница из своей копии; версия обработки обязательна, как у правки (409, если не совпала).
-        g.MapPost("/sources/{sourceId:guid}/processing-template", async (
+        write.MapPost("/sources/{sourceId:guid}/processing-template", async (
             Guid sourceId, TemplateFromSourceRequest req, IDataSetService svc, CancellationToken ct) =>
         {
             if (SourceIfMatch.Refuse(req.IfMatch, "Шаблон не сохранён") is { } refused) return refused;
@@ -483,7 +473,7 @@ public static class DataSetEndpoints
             return result is null ? Results.NotFound() : Results.Ok(result);
         });
 
-        g.MapDelete("/processing-templates/{id:guid}", async (Guid id, IDataSetService svc, CancellationToken ct) =>
+        write.MapDelete("/processing-templates/{id:guid}", async (Guid id, IDataSetService svc, CancellationToken ct) =>
             await svc.DeleteProcessingTemplateAsync(id, ct) ? Results.NoContent() : Results.NotFound());
     }
 

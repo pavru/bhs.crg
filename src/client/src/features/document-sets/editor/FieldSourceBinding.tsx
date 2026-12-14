@@ -1,3 +1,5 @@
+import { useCan } from '@/shared/api/access';
+import { SourceOriginIcon } from '@/shared/ui/SourceOriginIcon';
 import { useMemo, useState } from 'react';
 import { LinkOff } from '@/shared/ui/icons';
 import { Modal, ModalAction, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
@@ -35,6 +37,7 @@ export function FieldSourceBinding({ instanceId, setId, field, scalarFields, bin
   /** Кнопка в хвосте поля только для чтения, слитая со знаком происхождения ([UI-86], см. `SourceBindingTrigger`). */
   origin?: SourceOriginMark;
 }) {
+  const canEdit = useCan().permission('core.datasets.edit');
   const [open, setOpen] = useState(false);
 
   const currentBinding = bindings.find(b => !b.targetFieldKey && b.mapping?.[field.key]);
@@ -49,7 +52,7 @@ export function FieldSourceBinding({ instanceId, setId, field, scalarFields, bin
    */
   const locked = isLockedField(field);
 
-  const { data: files = [] } = useAvailableDataSetFiles(setId);
+  const { data: files = [] } = useAvailableDataSetFiles(canEdit ? setId : '');
   const create = useCreateDataSetBinding();
   const update = useUpdateDataSetBinding();
   const del = useDeleteDataSetBinding();
@@ -131,6 +134,11 @@ export function FieldSourceBinding({ instanceId, setId, field, scalarFields, bin
       setOpen(false);
     } finally { setBusy(false); }
   }
+
+  if (!canEdit) return origin
+    ? <SourceOriginIcon origin={origin.recognized ? 'Recognized' : undefined}
+        stale={origin.stale} staleReason={origin.staleReason} id={origin.describeId} />
+    : null;
 
   return (
     <>
