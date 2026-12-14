@@ -19,6 +19,9 @@
 
 set -euo pipefail
 
+# Маркер проверяется процедурой установки и check_self_update.
+MIGRATION_SNAPSHOT_FORMAT=1
+
 REPO="pavru/bhs.crg"
 RELEASE_URL="https://github.com/$REPO/releases/download"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -28,13 +31,17 @@ PRISTINE="$NEW_DIR/.docker-compose.release.yml"  # нетронутый файл
 # перенесёнными правками. Сравнение с ним отвечает на единственный нужный вопрос — «правили ли
 # файл ПОСЛЕ прошлого обновления».
 RELEASE_REF="docker-compose.yml.release"
-STAMP="$(date +%Y%m%d-%H%M%S)"
+STAMP="$(date +%Y%m%d-%H%M%S)-$$"
+ACTIVE_TRANSITION=".update-transition"
+PENDING_TRANSITION=".update-switch"
+ROLLBACK_STATE=".update-rollback"
 
 FORCE=0            # обойти проверку фоновых задач
 NO_BACKUP=0        # не снимать дамп (сняли иначе)
 COMPOSE_MERGED=0   # правки в new/docker-compose.yml перенесены человеком
 YES=0              # к --gc: удалять, а не только показывать
 ROLLBACK=0
+ABORT_ROLLBACK=0
 CHECK=0
 GC=0
 VERIFY_MOBILE=0
@@ -65,6 +72,7 @@ usage() {
   ./update.sh --check       есть ли выпуск новее вашего; ничего не меняет
                             (коды выхода для cron: 0 — есть, 3 — нет, 1 — спросить не удалось)
   ./update.sh --rollback    вернуть прежнюю версию (пока миграции не применились)
+  ./update.sh --abort-rollback ВЕРСИЯ    прекратить откат после ручного восстановления
   ./update.sh --verify-mobile  сверить API и APK установленного выпуска
   ./update.sh --gc          показать старые образы BHS.CRG, не нужные текущей версии
                             (удалить их — тот же вызов с --yes)
@@ -83,6 +91,7 @@ USAGE
 while [ $# -gt 0 ]; do
     case "$1" in
         --rollback)        ROLLBACK=1 ;;
+        --abort-rollback)  ABORT_ROLLBACK=1 ;;
         --check)           CHECK=1 ;;
         --gc)              GC=1 ;;
         --verify-mobile)   VERIFY_MOBILE=1 ;;
@@ -109,7 +118,7 @@ done
 
 # Команды взаимно исключают друг друга. Молча предпочесть одну другой — значит сделать не то, о чём
 # просили: `--check --gc` человек пишет, ожидая обе, а получил бы одну и не заметил.
-[ $((CHECK + GC + ROLLBACK + VERIFY_MOBILE)) -le 1 ] || stop "Укажите только одну команду: --check, --gc, --rollback или --verify-mobile."
+[ $((CHECK + GC + ROLLBACK + ABORT_ROLLBACK + VERIFY_MOBILE)) -le 1 ] || stop "Укажите только одну команду: --check, --gc, --rollback, --abort-rollback или --verify-mobile."
 if [ "$VERIFY_MOBILE" -eq 1 ]; then
     [ -z "$TARGET" ] && [ $((FORCE + NO_BACKUP + COMPOSE_MERGED)) -eq 0 ] ||
         stop "--verify-mobile проверяет установленный выпуск и не принимает ключи обновления."
@@ -258,160 +267,460 @@ version_gt() {
 # именно вас (issue #859).
 crosses() { version_gt "$1" "$CURRENT" && ! version_gt "$1" "$TARGET"; }
 
-# Список применённых миграций — из САМОЙ базы. Пусто на выходе означает «спросить не удалось», и
-# отличить это от «миграций нет» нельзя: таблица есть на любой рабочей базе этой системы.
-migrations_snapshot() {
-    compose exec -T postgres psql -U "$PGUSER" -d "$PGDB" -t -A \
-        -c 'select "MigrationId" from "__EFMigrationsHistory" order by 1;' 2>/dev/null | grep -v '^$' || true
+# Идентификаторы замков совпадают с AdvisoryLockKeys.DatabaseStartup и DatabaseStartupWrites.
+# Оба сессионных замка берём до открытия транзакции снимка. Отключение psql освобождает их.
+migration_history_sql() {
+    if [ "$1" = drain ]; then
+        cat <<'SQL'
+SET lock_timeout = '45s';
+SET statement_timeout = '60s';
+SELECT pg_advisory_lock(383112026) AS startup_lock \gset
+SELECT pg_advisory_lock(383122026) AS writes_lock \gset
+SQL
+    fi
+    cat <<'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout = '60s';
+SELECT CASE
+    WHEN to_regclass(format('%I."__EFMigrationsHistory"', schema_name)) IS NULL
+    THEN format('SELECT %L', schema_name || '|absent')
+    ELSE format('SELECT %L; SELECT %L || "MigrationId" FROM %I."__EFMigrationsHistory" ORDER BY "MigrationId" COLLATE "C"',
+                schema_name || '|present', schema_name || '|migration|', schema_name)
+    END
+FROM (VALUES (1, 'public'), (2, 'costs'), (3, 'plan'), (4, 'work')) AS journals(position, schema_name)
+ORDER BY position
+\gexec
+COMMIT;
+SELECT 'end';
+SQL
 }
 
-# ── Откат ───────────────────────────────────────────────────────────────────────
-# Ровно то, что §8 разрешает делать руками, и ровно с той же оговоркой: откат возможен, ПОКА
-# миграции не применились. Старый образ с новой схемой работать не обязан, и «вроде обошлось»
-# здесь стоит целой базы — поэтому проверка сравнивает СНИМОК СПИСКА МИГРАЦИЙ, снятый перед
-# обновлением, с тем, что в базе сейчас.
-#
-# Не по журналу api: он показывает последние строки ТЕКУЩЕГО контейнера. Откат через день, когда
-# строки «Applying migration» вытеснены, или после пересоздания контейнера — и проверка по журналу
-# радостно отвечала бы «миграций не было», подставляя старый образ под новую схему. Не знаем —
-# отказываем: неизвестность здесь равна опасности (поймано ревью).
+# Проверяем полноту, порядок строк и уникальность идентификаторов даже у сохранённого снимка.
+valid_migration_history() {
+    LC_ALL=C awk -F '[|]' '
+        BEGIN { split("public costs plan work", schemas, " ") }
+        finished { invalid = 1; exit }
+        $0 == "end" && position == 4 && core { finished = 1; next }
+        NF == 2 && $1 == schemas[position + 1] && position < 4 &&
+            ($2 == "present" || ($2 == "absent" && position > 0)) {
+            position++; status = $2; last = ""; next
+        }
+        NF == 3 && position > 0 && $1 == schemas[position] && status == "present" &&
+            $2 == "migration" && $3 ~ /^[0-9]+_[A-Za-z0-9_]+$/ &&
+            index($3, "_") == 15 && $3 > last {
+            last = $3
+            if (position == 1) core = 1
+            next
+        }
+        { invalid = 1; exit }
+        END { if (!finished || invalid) exit 1 }
+    '
+}
+
+migrations_snapshot() {
+    local history mode="$1"; shift
+    if ! history="$(migration_history_sql "$mode" | compose "$@" exec -T -e PGCONNECT_TIMEOUT=10 postgres \
+        psql -X -qAt -v ON_ERROR_STOP=1 -U "$PGUSER" -d "$PGDB")"; then
+        warn "PostgreSQL не завершила чтение журналов EF."
+        return 1
+    fi
+    if ! valid_migration_history <<< "$history"; then
+        if grep -Fq 'public|migration|' <<< "$history"; then
+            warn "Ответ PostgreSQL о журналах EF повреждён или неполон."
+        else
+            warn "Журнал EF ядра (public) отсутствует, пуст или не прочитан полностью."
+        fi
+        return 1
+    fi
+    printf '%s\n' "$history"
+}
+
+save_migrations_snapshot() {
+    local history file="migrations.prev-$STAMP"
+    if history="$(migrations_snapshot read)" &&
+        printf 'format|%s\nattempt|%s\nfrom|%s\nto|%s\n%s\n' \
+            "$MIGRATION_SNAPSHOT_FORMAT" "$STAMP" "$CURRENT" "$TARGET" "$history" |
+            atomic_write "$file"; then
+        say "Снимок журналов миграций: $file"
+    else
+        warn "Полный снимок журналов миграций снять не удалось. Штатный --rollback для этой попытки недоступен."
+    fi
+}
+
+# ── Состояние переключения ──────────────────────────────────────────────────────
+lock_installation() {
+    command -v flock >/dev/null || stop "Для обновления и отката нужен flock (пакет util-linux)."
+    exec 9>> .update.lock || stop "Не удалось открыть блокировку каталога установки."
+    flock -n 9 || stop "В этом каталоге уже выполняется обновление или откат."
+}
+
+file_hash() {
+    local result
+    result="$(sha256sum < "$1")" || return 1
+    printf '%s\n' "${result%% *}"
+}
+
+atomic_write() {
+    local file="$1" temporary
+    temporary="$(mktemp "./$file.XXXXXX")" || return 1
+    if ! cat > "$temporary" || ! mv -fT -- "$temporary" "$file"; then
+        rm -f -- "$temporary"
+        return 1
+    fi
+}
+
+replace_config() {
+    atomic_write "$2" < "$1" || stop "Не удалось заменить $2. Проверьте файлы и повторите команду."
+}
+
+version_id() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; }
+attempt_id() { [[ "$1" =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ ]]; }
+
+rollback_refused() {
+    stop "$1 Для возврата по дампу используйте чистую базу (§9 DEPLOYMENT.md)."
+}
+
+project_of() {
+    compose "$@" config | sed -nE 's/^name: ([a-z0-9][a-z0-9_-]*)$/\1/p'
+}
+
+# config --images включает также образы зависимостей. Из канонического Compose
+# читаем образ именно запрошенного сервиса, не выводя настройки среды на экран.
+service_images() {
+    compose "$@" config | awk '
+        /^services:$/ { services = 1; next }
+        /^[^[:space:]]/ { services = 0 }
+        services && /^  [^ ]/ { name = $1; sub(/:$/, "", name) }
+        services && /^    image: / && (name == "api" || name == "web") { print name, $2 }
+    '
+}
+
+# Проверяем содержимое каждой из четырёх зафиксированных конфигураций и самого снимка.
+# Запись об откате затем ссылается на контрольную сумму этой записи перехода.
+read_transition() {
+    local id="$1" path hash i
+    local -a entry
+    attempt_id "$id" || return 1
+    path=".update-transition-$id"
+    mapfile -t entry < "$path" || return 1
+    [ "${#entry[@]}" -eq 11 ] && [ "${entry[0]}" = transition-v1 ] &&
+        [ "${entry[1]}" = "$id" ] && version_id "${entry[2]}" && version_id "${entry[3]}" &&
+        [[ "${entry[8]}" =~ ^[a-z0-9][a-z0-9_-]*$ ]] &&
+        { [ "${entry[9]}" = none ] || [[ "${entry[9]}" =~ ^[a-f0-9]{64}$ ]]; } &&
+        [ "${entry[10]}" = "$(head -n 10 "$path" | sha256sum | cut -d' ' -f1)" ] || return 1
+
+    FROM_VERSION="${entry[2]}"
+    TO_VERSION="${entry[3]}"
+    FROM_COMPOSE="docker-compose.yml.prev-$id"
+    FROM_ENV=".env.prev-$id"
+    TO_COMPOSE=".update-compose-$id"
+    TO_ENV=".update-env-$id"
+    TRANSITION_PROJECT="${entry[8]}"
+    SNAP_HASH="${entry[9]}"
+    SNAPSHOT="migrations.prev-$id"
+    TRANSITION_HASH="$(file_hash "$path")" || return 1
+    i=4
+    for path in "$FROM_COMPOSE" "$FROM_ENV" "$TO_COMPOSE" "$TO_ENV"; do
+        hash="$(file_hash "$path")" && [ "$hash" = "${entry[i]}" ] || return 1
+        i=$((i + 1))
+    done
+    [ "$(env_get APP_VERSION "$FROM_ENV")" = "$FROM_VERSION" ] &&
+        [ "$(env_get APP_VERSION "$TO_ENV")" = "$TO_VERSION" ]
+}
+
+write_transition() {
+    local env_new="$1" source_project target_project content hash path snapshot_hash=none
+    source_project="$(project_of)" && [ -n "$source_project" ] || stop "Не определено имя рабочего проекта Compose."
+    target_project="$(project_of --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" --env-file "$env_new")" ||
+        stop "Не определено имя целевого проекта Compose."
+    [ "$source_project" = "$target_project" ] || stop "Целевой Compose меняет имя проекта с $source_project на $target_project."
+    # Снимок публикуется до переключения. Признак none исключает подстановку другого снимка.
+    if [ -f "migrations.prev-$STAMP" ]; then
+        snapshot_hash="$(file_hash "migrations.prev-$STAMP")" || stop "Не удалось прочитать сохранённый снимок."
+    fi
+    replace_config "$NEW_DIR/docker-compose.yml" ".update-compose-$STAMP"
+    replace_config "$env_new" ".update-env-$STAMP"
+    content="$(printf '%s\n' transition-v1 "$STAMP" "$CURRENT" "$TARGET")"
+    for path in "docker-compose.yml.prev-$STAMP" ".env.prev-$STAMP" ".update-compose-$STAMP" ".update-env-$STAMP"; do
+        hash="$(file_hash "$path")" || stop "Не удалось проверить сохранённый файл $path."
+        content+=$'\n'"$hash"
+    done
+    content+=$'\n'"$source_project"$'\n'"$snapshot_hash"
+    write_checksums .update-transition-"$STAMP" "$content" || stop "Не удалось записать переход $STAMP."
+    printf '%s\n' "$STAMP" | atomic_write "$PENDING_TRANSITION" ||
+        stop "Не удалось записать начало переключения $STAMP."
+}
+
+write_checksums() {
+    local path="$1" content="$2" hash
+    hash="$(printf '%s\n' "$content" | sha256sum | cut -d' ' -f1)" || return 1
+    printf '%s\n%s\n' "$content" "$hash" | atomic_write "$path"
+}
+
+config_matches() {
+    cmp -s docker-compose.yml "$1" && cmp -s .env "$2"
+}
+
+clear_pending_transition() {
+    rm -f -- "$PENDING_TRANSITION" || stop "Не удалось закрыть запись переключения $PENDING_TRANSITION."
+}
+
+activate_transition() {
+    printf '%s\n' "$1" | atomic_write "$ACTIVE_TRANSITION" || stop "Не удалось отметить активный переход $1."
+    clear_pending_transition
+}
+
+resolve_pending_transition() {
+    [ -e "$PENDING_TRANSITION" ] || return 0
+    local id
+    id="$(cat "$PENDING_TRANSITION")" && read_transition "$id" ||
+        rollback_refused "Запись незавершённого переключения повреждена. Восстановите установку и выполните --abort-rollback ВЕРСИЯ."
+    if config_matches "$TO_COMPOSE" "$TO_ENV"; then
+        activate_transition "$id"
+    elif config_matches "$FROM_COMPOSE" "$FROM_ENV"; then
+        clear_pending_transition
+    else
+        rollback_refused "Рабочие файлы частично переключены. Восстановите согласованную установку и выполните --abort-rollback ВЕРСИЯ."
+    fi
+}
+
+read_expected_history() {
+    local id="$1" header="" attempt="" from="" to=""
+    if [ "$SNAP_HASH" = none ] || [ ! -f "$SNAPSHOT" ]; then
+        rollback_refused "Нет полного снимка журналов для активной попытки $id."
+    fi
+    {
+        read -r header && read -r attempt && read -r from && read -r to || true
+        EXPECTED_HISTORY="$(cat)"
+    } < "$SNAPSHOT"
+    [ "$header" = "format|$MIGRATION_SNAPSHOT_FORMAT" ] ||
+        rollback_refused "Старый или неизвестный формат снимка $SNAPSHOT: нельзя подтвердить журналы всех модулей."
+    [ "$attempt" = "attempt|$id" ] && [ "$from" = "from|$FROM_VERSION" ] && [ "$to" = "to|$TO_VERSION" ] ||
+        rollback_refused "Снимок $SNAPSHOT относится к другой попытке или выпускам."
+    valid_migration_history <<< "$EXPECTED_HISTORY" && [ "$(file_hash "$SNAPSHOT")" = "$SNAP_HASH" ] ||
+        rollback_refused "Снимок $SNAPSHOT повреждён или неполон."
+}
+
+write_rollback_state() {
+    local phase="$1" content
+    content="$(printf '%s\n' rollback-v1 "$ROLLBACK_ID" "$TRANSITION_HASH" "$phase")"
+    write_checksums "$ROLLBACK_STATE" "$content" || stop "Не удалось сохранить состояние отката. API оставлен остановленным."
+    ROLLBACK_PHASE="$phase"
+}
+
+load_rollback_state() {
+    local -a entry
+    mapfile -t entry < "$ROLLBACK_STATE" || return 1
+    [ "${#entry[@]}" -eq 5 ] && [ "${entry[0]}" = rollback-v1 ] &&
+        [ "${entry[4]}" = "$(head -n 4 "$ROLLBACK_STATE" | sha256sum | cut -d' ' -f1)" ] &&
+        read_transition "${entry[1]}" && [ "$TRANSITION_HASH" = "${entry[2]}" ] || return 1
+    ROLLBACK_ID="${entry[1]}"
+    [ -f "$ACTIVE_TRANSITION" ] && [ "$(cat "$ACTIVE_TRANSITION")" = "$ROLLBACK_ID" ] || return 1
+    case "${entry[3]}" in
+        prepared|mirrored|starting|starting-mirrored) ROLLBACK_PHASE="${entry[3]}" ;;
+        *) return 1 ;;
+    esac
+    { cmp -s .env "$FROM_ENV" || cmp -s .env "$TO_ENV"; } &&
+        { cmp -s docker-compose.yml "$FROM_COMPOSE" || cmp -s docker-compose.yml "$TO_COMPOSE"; }
+}
+
+project_api_ids() {
+    local project="$1"; shift
+    docker ps "$@" -q --no-trunc --filter "label=com.docker.compose.project=$project" \
+        --filter 'label=com.docker.compose.service=api'
+}
+
+stop_project_api() {
+    local project="$1" remaining
+    say "Останавливаем API перед финальной сверкой журналов."
+    compose -p "$project" -f "$TO_COMPOSE" --env-file "$TO_ENV" stop -t 30 api ||
+        rollback_refused "Не удалось остановить API проекта $project."
+    remaining="$(project_api_ids "$project" -a --filter status=running --filter status=restarting --filter status=paused --filter status=removing)" &&
+        [ -z "$remaining" ] || rollback_refused "Не удалось подтвердить остановку всех контейнеров API проекта $project."
+}
+
+clear_release_reference() {
+    rm -f -- "$RELEASE_REF" || stop "Не удалось удалить эталон $RELEASE_REF. Исправьте ошибку и повторите команду."
+}
+
+# Снимаем отметку активного перехода до закрытия записи отката, чтобы её нельзя было использовать снова.
+invalidate_transition() {
+    rm -f -- "$ACTIVE_TRANSITION" "$PENDING_TRANSITION" ||
+        stop "Не удалось погасить ссылку на переход. Исправьте ошибку и повторите команду."
+}
+
+
 do_rollback() {
     preflight_common
-    head2 "Откат с версии $CURRENT"
-
-    local dump snap now
-    dump="$(ls -1t backups/pre-update-*.dump 2>/dev/null | head -1 || true)"
-    snap="$(ls -1t migrations.prev-* 2>/dev/null | head -1 || true)"
-    now="$(migrations_snapshot)"
-
-    if [ -z "$now" ]; then
-        stop "$(cat <<EOF
-Не удалось спросить базу, какие миграции применены (контейнер postgres не отвечает?).
-
-Без этого ответа откат делать нельзя: если миграции успели примениться, прежняя версия не обязана
-понимать новую схему. Поднимите базу (docker compose up -d postgres) и повторите.
-EOF
-)"
-    fi
-    if [ -z "$snap" ]; then
-        stop "$(cat <<EOF
-Нет снимка списка миграций (файла migrations.prev-*), снятого перед обновлением, — сравнить не с
-чем, а откат вслепую здесь равен потере базы.
-
-Так бывает, если обновление делалось не этим скриптом. Сверьте сами: миграции, которых не было в
-прошлой версии, видны в таблице «__EFMigrationsHistory». Если они появились — только
-восстановление дампа с пересозданием базы (§9 DEPLOYMENT.md).${dump:+
-Свежий дамп этого обновления: $dump}
-EOF
-)"
-    fi
-
-    # `%s\n`, а не `%s`: снимок в файле заканчивается переводом строки, и без него diff считал
-    # списки разными ВСЕГДА — откат отказывал даже там, где миграций не появилось. Ошибка в
-    # безопасную сторону, но она делала --rollback бесполезным (поймано на стенде).
-    if ! printf '%s\n' "$now" | diff -q - "$snap" >/dev/null 2>&1; then
-        stop "$(cat <<EOF
-Миграции уже применены — список в базе отличается от снятого перед обновлением:
-
-$(printf '%s\n' "$now" | diff "$snap" - | grep '^>' | sed 's/^> /  + /')
-
-Возврат образа тут не поможет: прежняя версия не обязана понимать новую схему. Откат делается
-только восстановлением дампа, причём базу перед этим ПЕРЕСОЗДАЮТ (§9 DEPLOYMENT.md) — дамп,
-залитый поверх мигрировавшей схемы, оставит смесь новой схемы со старыми данными.${dump:+
-
-Свежий дамп этого обновления: $dump}
-EOF
-)"
-    fi
-    say "Миграции не применялись — откат возможен."
-
-    local prev_compose prev_env
-    prev_compose="$(ls -1t docker-compose.yml.prev-* 2>/dev/null | head -1 || true)"
-    prev_env="$(ls -1t .env.prev-* 2>/dev/null | head -1 || true)"
-    [ -n "$prev_compose" ] && [ -n "$prev_env" ] || stop \
-        "Нет сохранённых docker-compose.yml.prev-* и .env.prev-* — откатывать не на что. Прежнюю версию впишите в .env вручную."
-
-    local prev_version
-    prev_version="$(env_get APP_VERSION "$prev_env")"
-    say "Возвращаем: $prev_compose и $prev_env (версия $prev_version)."
-
-    # Мажор PostgreSQL в возвращаемом файле сверяем с нынешним. Откат ЧЕРЕЗ смену мажора невозможен
-    # по устройству СУБД: кластер 18 сервер 16 не прочтёт. Проверено — контейнер падает с
-    # `initdb: directory "/var/lib/postgresql/data" exists but is not empty`, то есть сообщением,
-    # которое показывает на initdb, а не на причину. Здесь причина называется до того, как система
-    # ляжет, и предлагается единственный работающий путь: восстановление дампа.
-    local pg_prev pg_now
-    pg_prev="$(pg_major_of "$prev_compose")"
-    pg_now="$(pg_major_of docker-compose.yml)"
-    if [ -n "$pg_prev" ] && [ -n "$pg_now" ] && [ "$pg_prev" != "$pg_now" ]; then
-        stop "$(cat <<EOF
-Откат отсюда сменил бы мажорную версию PostgreSQL: сейчас $pg_now, в возвращаемом файле $pg_prev.
-Так не бывает — сервер $pg_prev не читает кластер $pg_now, и база просто не поднимется.
-
-Вернуться на $prev_version можно только через дамп: положите обратно $prev_compose и $prev_env,
-удалите том с кластером $pg_now (docker volume rm <проект>_postgres_data) и восстановите в чистую
-базу дамп, снятый ДО перехода, — §8.6 и §9 DEPLOYMENT.md.
-EOF
-)"
-    fi
-
-    # ── Откат через смену хранилища: файлы возвращаются ВМЕСТЕ с версией ─────────
-    # Возврат одного compose здесь недостаточен, и это не мелочь: после перехода приложение писало
-    # в Garage, а прежний том MinIO остался таким, каким был на момент миграции. Простой возврат
-    # файлов поднял бы систему на прежней версии со СТАРЫМ хранилищем — и всё, что появилось после
-    # обновления, исчезло бы из виду. Не потерялось бы (том Garage цел), но выглядело бы как
-    # потеря, а разбираться пришлось бы на работающей системе.
-    #
-    # Поэтому: сначала переносим обратно, потом откатываем. Не смогли перенести — отказываем, а не
-    # откатываемся молча: тихий откат здесь и есть та самая пропажа.
-    if [ "$(storage_kind_of docker-compose.yml)" = "garage" ] && [ "$(storage_kind_of "$prev_compose")" = "minio" ]; then
-        head2 "Возвращаем файлы в прежнее хранилище"
-        local mc_image net src_bucket dst_bucket
-        mc_image="$(grep -oE 'image:[[:space:]]*[^[:space:]]*mc:[^[:space:]]+' "$prev_compose" | sed -E 's/^image:[[:space:]]*//' | head -1 || true)"
-        [ -n "$mc_image" ] || stop \
-            "В $prev_compose нет образа mc — перенести файлы обратно нечем. Откат остановлен: система работает на $CURRENT."
-
-        # Прежнее хранилище должно быть поднято — сейчас его в рабочем compose нет.
-        compose -f "$prev_compose" --env-file "$prev_env" up -d minio >/dev/null 2>&1 || stop \
-            "Не удалось поднять прежнее хранилище (minio) — откат остановлен, система работает на $CURRENT."
-
-        # При откате рабочий compose — уже с Garage, поэтому обычного `ps` достаточно.
-        net="$(network_of "$(compose ps -q garage 2>/dev/null | head -1)")" || net=""
-        [ -n "$net" ] || stop "$(cat <<EOF
-Хранилище Garage не запущено — файлы, записанные после обновления, брать неоткуда, а откат без них
-и есть та пропажа, ради которой этот шаг существует.
-
-Поднимите систему (docker compose up -d), дождитесь готовности и повторите откат.
-EOF
-)"
-        src_bucket="$(env_get MINIO_BUCKET "$prev_env")"
-        dst_bucket="$(env_get GARAGE_BUCKET)"
-        if ! mirror_blobs "$net" "$mc_image" \
-                "$(env_get MINIO_ROOT_USER "$prev_env")" "$(env_get MINIO_ROOT_PASSWORD "$prev_env")" "$src_bucket" \
-                "$(env_get GARAGE_KEY_ID)" "$(env_get GARAGE_SECRET)" "$dst_bucket" back; then
-            stop "$(cat <<EOF
-Не удалось вернуть файлы в прежнее хранилище — сверка не сошлась. Откат ОСТАНОВЛЕН: система как
-работала на $CURRENT, так и работает, оба хранилища целы.
-
-Разберитесь с причиной и повторите; вручную это делается тем же зеркалированием, §8.7 DEPLOYMENT.md.
-EOF
-)"
+    local now pg_prev pg_target
+    ROLLBACK_PHASE=""
+    if [ -e "$ROLLBACK_STATE" ]; then
+        load_rollback_state ||
+            rollback_refused "Запись начатого отката или рабочая конфигурация повреждена. Восстановите установку и выполните --abort-rollback ВЕРСИЯ."
+    else
+        resolve_pending_transition
+        if [ ! -f "$ACTIVE_TRANSITION" ]; then
+            rollback_refused "Нет записи активного перехода. Снимки старого формата содержат только журнал ядра."
         fi
-        say "Файлы возвращены и сверены."
+        ROLLBACK_ID="$(cat "$ACTIVE_TRANSITION")"
+        read_transition "$ROLLBACK_ID" && config_matches "$TO_COMPOSE" "$TO_ENV" ||
+            rollback_refused "Активная конфигурация не соответствует записанному переходу."
     fi
-
-    cp "$prev_compose" docker-compose.yml
-    cp "$prev_env" .env
-    # Эталон убираем: он остался от версии, с которой мы только что ушли, и следующее обновление
-    # сравнивало бы вернувшийся файл с чужим — показав «у вас правки» там, где их нет. Без эталона
-    # скрипт просто скачает compose текущей версии заново (проверено откатом на стенде).
-    rm -f "$RELEASE_REF"
-    compose up -d
+    head2 "Откат $TO_VERSION → $FROM_VERSION"
+    read_expected_history "$ROLLBACK_ID"
+    pg_prev="$(pg_major_of "$FROM_COMPOSE")"
+    pg_target="$(pg_major_of "$TO_COMPOSE")"
+    [ -n "$pg_prev" ] && [ "$pg_prev" = "$pg_target" ] ||
+        rollback_refused "Мажорная версия PostgreSQL меняется или неизвестна: $pg_target → $pg_prev (§8.6 DEPLOYMENT.md)."
+    [ "$(project_of -f "$FROM_COMPOSE" --env-file "$FROM_ENV")" = "$TRANSITION_PROJECT" ] &&
+        [ "$(project_of -f "$TO_COMPOSE" --env-file "$TO_ENV")" = "$TRANSITION_PROJECT" ] ||
+        rollback_refused "Не удалось подтвердить единый проект Compose."
+    # Оба набора файлов ссылаются на одну БД. Текущий .env на повторе может быть любым из двух.
+    [ "$(env_get POSTGRES_USER "$FROM_ENV")" = "$(env_get POSTGRES_USER "$TO_ENV")" ] &&
+        [ "$(env_get POSTGRES_DB "$FROM_ENV")" = "$(env_get POSTGRES_DB "$TO_ENV")" ] ||
+        rollback_refused "Параметры подключения к PostgreSQL отличаются между выпусками."
+    stop_project_api "$TRANSITION_PROJECT"
+    now="$(migrations_snapshot drain -p "$TRANSITION_PROJECT" -f "$TO_COMPOSE" --env-file "$TO_ENV")" ||
+        rollback_refused "Не удалось дождаться завершения миграций или прочитать все журналы EF. API оставлен остановленным."
+    if [ "$now" != "$EXPECTED_HISTORY" ]; then
+        rollback_refused "$(printf 'Журналы EF изменились. API оставлен остановленным:\n%s' \
+            "$(diff -u --label 'до обновления' --label 'сейчас' \
+                <(printf '%s\n' "$EXPECTED_HISTORY") <(printf '%s\n' "$now") || true)")"
+    fi
+    say "Все журналы миграций совпадают."
+    if [ -z "$ROLLBACK_PHASE" ]; then
+        write_rollback_state prepared
+    fi
+    if [ "$(storage_kind_of "$TO_COMPOSE")" = garage ] && [ "$(storage_kind_of "$FROM_COMPOSE")" = minio ]; then
+        rollback_storage
+    fi
+    replace_config "$FROM_COMPOSE" docker-compose.yml
+    replace_config "$FROM_ENV" .env
+    clear_release_reference
+    case "$ROLLBACK_PHASE" in
+        mirrored|starting-mirrored) write_rollback_state starting-mirrored ;;
+        *) write_rollback_state starting ;;
+    esac
+    compose -p "$TRANSITION_PROJECT" -f docker-compose.yml --env-file .env up -d || stop "Не удалось запустить прежний выпуск. Проверьте docker compose logs и повторите --rollback."
     drop_left_converter
-    wait_for_version "$prev_version" || stop \
-        "Прежняя версия не ответила за отведённое время. Журнал: docker compose logs --tail=50 api"
-    say ""
-    say "Откат завершён: система работает на $prev_version."
+    WEB_PORT="$(env_get WEB_PORT)"; WEB_PORT="${WEB_PORT:-8080}"
+    wait_for_version "$FROM_VERSION" || stop \
+        "Прежняя версия не ответила за отведённое время. Проверьте docker compose logs --tail=50 api и повторите --rollback."
+    rm -f -- "$ROLLBACK_STATE" || stop "Не удалось закрыть откат. Проверьте доступ и повторите --rollback."
+    invalidate_transition
+    say "Откат завершён: система работает на $FROM_VERSION."
+}
+
+rollback_storage() {
+    # После сверки целевой контейнер удалён. Любой контейнер API с другим образом или
+    # неподтверждённым образом означает, что Garage мог снова принимать записи.
+    local ids image previous_image target_image cid mc_image net
+    previous_image="$(service_images -f "$FROM_COMPOSE" --env-file "$FROM_ENV" | awk '$1 == "api" {print $2}')" || previous_image=""
+    target_image="$(service_images -f "$TO_COMPOSE" --env-file "$TO_ENV" | awk '$1 == "api" {print $2}')" || target_image=""
+    [ -n "$previous_image" ] && [ -n "$target_image" ] && [ "$previous_image" != "$target_image" ] ||
+        stop "Не удалось различить образы двух выпусков. API остановлен. Сверьте Garage и MinIO вручную (§8.7)."
+    ids="$(project_api_ids "$TRANSITION_PROJECT" -a)" || stop "Не удалось установить состояние контейнеров API. Повторите --rollback."
+    local valid=1 old_container=0
+    for cid in $ids; do
+        image="$(docker inspect -f '{{.Config.Image}}' "$cid")" || image=""
+        if [ "$image" = "$previous_image" ]; then old_container=1; else valid=0; fi
+    done
+    case "$ROLLBACK_PHASE" in
+        mirrored|starting-mirrored)
+            if [ "$valid" -eq 1 ]; then
+                say "Перенос Garage → MinIO уже сверён."
+                return
+            fi ;;
+    esac
+    case "$ROLLBACK_PHASE" in
+        starting*)
+            stop "Garage мог измениться, а прежний API уже мог писать в MinIO. API оставлен остановленным. Сверьте оба хранилища вручную (§8.7) и выполните --abort-rollback ВЕРСИЯ." ;;
+    esac
+    [ "$old_container" -eq 0 ] || stop "Найден контейнер прежнего API: MinIO мог измениться. Сверьте хранилища вручную (§8.7)."
+    write_rollback_state prepared
+    # Удаляем остановленные контейнеры API до копирования. Данные API живут в PostgreSQL и S3.
+    compose -p "$TRANSITION_PROJECT" -f "$TO_COMPOSE" --env-file "$TO_ENV" rm -f api ||
+        stop "Не удалось удалить остановленные контейнеры API. Повторите --rollback."
+    ids="$(project_api_ids "$TRANSITION_PROJECT" -a)" && [ -z "$ids" ] ||
+        stop "После удаления остались контейнеры API. Проверьте проект и повторите --rollback."
+    head2 "Возвращаем файлы в MinIO при остановленном API"
+    mc_image="$(grep -oE 'image:[[:space:]]*[^[:space:]]*mc:[^[:space:]]+' "$FROM_COMPOSE" | sed -E 's/^image:[[:space:]]*//' | head -1 || true)"
+    [ -n "$mc_image" ] || stop "В $FROM_COMPOSE нет образа mc. Сверьте хранилища вручную (§8.7)."
+    compose -f "$FROM_COMPOSE" --env-file "$FROM_ENV" up -d --no-deps minio ||
+        stop "Не удалось поднять MinIO. API оставлен остановленным. Повторите --rollback."
+    net="$(network_of "$(compose -f "$TO_COMPOSE" --env-file "$TO_ENV" ps -q garage)")" || net=""
+    [ -n "$net" ] || stop "Garage недоступен. Запустите только garage без API и повторите --rollback."
+    mirror_blobs "$net" "$mc_image" \
+        "$(env_get MINIO_ROOT_USER "$FROM_ENV")" "$(env_get MINIO_ROOT_PASSWORD "$FROM_ENV")" "$(env_get MINIO_BUCKET "$FROM_ENV")" \
+        "$(env_get GARAGE_KEY_ID "$TO_ENV")" "$(env_get GARAGE_SECRET "$TO_ENV")" "$(env_get GARAGE_BUCKET "$TO_ENV")" back ||
+        stop "Перенос Garage → MinIO не сверился. API оставлен остановленным. Устраните причину и повторите --rollback (§8.7)."
+    write_rollback_state mirrored
+}
+
+
+probe_minio() {
+    local cid net image key secret bucket
+    cid="$(compose ps -q minio)" && net="$(network_of "$cid")" && [ -n "$net" ] || return 1
+    image="$(grep -oE 'image:[[:space:]]*[^[:space:]]*mc:[^[:space:]]+' docker-compose.yml | sed -E 's/^image:[[:space:]]*//' | head -1)" ||
+        return 1
+    key="$(env_get MINIO_ROOT_USER)"
+    secret="$(env_get MINIO_ROOT_PASSWORD)"
+    bucket="$(env_get MINIO_BUCKET)"
+    [ -n "$key" ] && [ -n "$secret" ] && [ -n "$bucket" ] || return 1
+    docker run --rm --pull never --network "$net" --entrypoint /bin/sh \
+        -e MINIO_KEY="$key" -e MINIO_SECRET="$secret" -e MINIO_BUCKET="$bucket" "$image" -ec '
+        mc alias set minio http://minio:9000 "$MINIO_KEY" "$MINIO_SECRET" >/dev/null
+        mc ls "minio/$MINIO_BUCKET" >/dev/null
+    '
+}
+
+abort_rollback() {
+    preflight_common
+    local project running images storage archive key bucket
+    if [ ! -e "$ROLLBACK_STATE" ] && [ ! -e "$PENDING_TRANSITION" ]; then
+        stop "Нет незавершённого отката или переключения."
+    fi
+    [ "$CURRENT" = "$TARGET" ] ||
+        stop "Восстановленный APP_VERSION=$CURRENT отличается от указанного выпуска $TARGET."
+    project="$(project_of)" && [ -n "$project" ] || stop "Рабочие файлы Compose и .env не образуют действующей конфигурации."
+    running="$(project_api_ids "$project" -a --filter status=running --filter status=restarting --filter status=paused --filter status=removing)" &&
+        [ -z "$running" ] || stop "Сначала остановите API проекта $project и проверьте его контейнеры."
+    images="$(service_images)" &&
+        grep -Fxq "api ghcr.io/$REPO-api:$TARGET" <<< "$images" &&
+        grep -Fxq "web ghcr.io/$REPO-web:$TARGET" <<< "$images" ||
+        stop "Эффективный Compose не указывает на образы API и web выпуска $TARGET."
+    compose exec -T -e PGCONNECT_TIMEOUT=10 postgres psql -X -qAt -v ON_ERROR_STOP=1 \
+        -U "$PGUSER" -d "$PGDB" -c 'SELECT 1' | grep -Fx 1 >/dev/null ||
+        stop "Восстановленная PostgreSQL недоступна с настройками установки."
+    storage="$(storage_kind_of docker-compose.yml)"
+    case "$storage" in
+        garage)
+            key="$(env_get GARAGE_KEY_ID)"
+            bucket="$(env_get GARAGE_BUCKET)"
+            [ -n "$key" ] && [ -n "$bucket" ] &&
+                compose exec -T garage /garage status >/dev/null &&
+                compose exec -T garage /garage key info "$key" >/dev/null &&
+                compose exec -T garage /garage bucket info "$bucket" >/dev/null ||
+                stop "Garage, настроенный ключ или бакет недоступен. Сверьте хранилище по §8.7."
+            ;;
+        minio)
+            probe_minio || stop "MinIO или настроенный бакет недоступен. Сверьте хранилище по §8.7."
+            ;;
+        *) stop "Не удалось определить хранилище восстановленного выпуска." ;;
+    esac
+    clear_release_reference
+    if [ -e "$ROLLBACK_STATE" ]; then
+        invalidate_transition
+        archive="$(mktemp .update-rollback.aborted.XXXXXX)" &&
+            mv -fT -- "$ROLLBACK_STATE" "$archive" || stop "Не удалось закрыть запись отката. Повторите --abort-rollback $TARGET."
+        say "Запись прекращённого отката сохранена: $archive."
+    else
+        archive="$(mktemp .update-switch.aborted.XXXXXX)" &&
+            rm -f -- "$ACTIVE_TRANSITION" &&
+            mv -fT -- "$PENDING_TRANSITION" "$archive" || stop "Не удалось закрыть запись переключения. Повторите --abort-rollback $TARGET."
+        say "Запись прекращённого переключения сохранена: $archive."
+    fi
+    say "Операция прекращена. API остановлен, доступно штатное обновление вперёд."
 }
 
 # ── Ожидание результата ─────────────────────────────────────────────────────────
@@ -958,21 +1267,20 @@ generate_secrets() {
 # ── Самообновление скрипта ──────────────────────────────────────────────────────
 # Не молча: скрипт версии N обновляет НА N+k, и если целевой релиз принёс другой update.sh —
 # сегодняшний может не знать о шаге, который в той версии обязателен.
-check_self_update() {
-    local tmp; tmp="$(mktemp)"
-    if curl -fsSL "$RELEASE_URL/v$TARGET/update.sh" -o "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-        if ! diff -q "$tmp" "$SELF" >/dev/null 2>&1; then
-            rm -f "$tmp"
-            stop "$(cat <<EOF
-В релизе $TARGET другой update.sh — обновите сам скрипт и повторите запуск:
 
-  curl -fsSL $RELEASE_URL/v$TARGET/update.sh -o "$SELF" && chmod +x "$SELF"
-  ./update.sh $TARGET
-EOF
-)"
-        fi
+check_self_update() {
+    local temporary
+    temporary="$(mktemp)" || stop "Не удалось создать временный файл для проверки update.sh."
+    if ! curl -fsSL --max-time 60 "$RELEASE_URL/v$TARGET/update.sh" -o "$temporary" ||
+        [ ! -s "$temporary" ] || ! grep -Fxq "MIGRATION_SNAPSHOT_FORMAT=$MIGRATION_SNAPSHOT_FORMAT" "$temporary"; then
+        rm -f -- "$temporary"
+        stop "Не подтверждён совместимый update.sh для $TARGET. Проверьте выпуск и доступ к GitHub (§8.1 DEPLOYMENT.md)."
     fi
-    rm -f "$tmp"
+    if ! cmp -s "$temporary" "$SELF"; then
+        rm -f -- "$temporary"
+        stop "В релизе $TARGET другой совместимый update.sh. Установите скрипт целевого выпуска по §8.1 DEPLOYMENT.md и повторите обновление."
+    fi
+    rm -f -- "$temporary"
 }
 
 # ── --check: есть ли выпуск новее ───────────────────────────────────────────────
@@ -1131,8 +1439,10 @@ mirror_blobs() {
         mc mirror --quiet --overwrite --retry "$from" "$to"
 
         # Поля `mc ls --recursive`: [дата, время, UTC], размер, класс, путь — отсюда 4 и 6-.
-        mc ls --recursive "$from" | tr -s " " | cut -d" " -f4,6- | sort > /tmp/from.lst
-        mc ls --recursive "$to"   | tr -s " " | cut -d" " -f4,6- | sort > /tmp/to.lst
+        mc ls --recursive "$from" > /tmp/from.raw
+        mc ls --recursive "$to" > /tmp/to.raw
+        tr -s " " < /tmp/from.raw | cut -d" " -f4,6- | sort > /tmp/from.lst
+        tr -s " " < /tmp/to.raw   | cut -d" " -f4,6- | sort > /tmp/to.lst
         echo "объектов: было $(wc -l < /tmp/from.lst), стало $(wc -l < /tmp/to.lst)"
 
         # Проверяем ОДНОСТОРОННЕ: каждый объект источника есть в приёмнике с тем же размером.
@@ -1260,6 +1570,10 @@ do_update() {
     preflight_common
     [ -n "$TARGET" ] || { usage >&2; stop "Не указана версия. Список выпусков: https://github.com/$REPO/releases"; }
 
+    version_id "$TARGET" && version_id "$CURRENT" || stop "Укажите номер выпуска в формате X.Y.Z."
+    [ ! -e "$ROLLBACK_STATE" ] || stop "Откат не завершён. Повторите --rollback или восстановите установку и выполните --abort-rollback ВЕРСИЯ."
+    resolve_pending_transition
+
     head2 "Обновление $CURRENT → $TARGET"
 
     [ "$TARGET" != "$CURRENT" ] || stop "В .env уже указана версия $TARGET — обновлять не на что."
@@ -1321,24 +1635,18 @@ EOF
     # теперь трогаем рабочие файлы — и прежние сохраняем С ДАТОЙ, чтобы второй запуск не затёр то,
     # на что откатываться.
     head2 "Переключаем версию"
-    # Снимок списка миграций — до `up -d`: он единственное, по чему потом отличают «откатиться ещё
-    # можно» от «поздно, только дамп». Журнал api для этого не годится: он живёт, пока жив контейнер.
-    if migrations_snapshot > "migrations.prev-$STAMP" && [ -s "migrations.prev-$STAMP" ]; then
-        say "Снимок списка миграций: migrations.prev-$STAMP"
-    else
-        rm -f "migrations.prev-$STAMP"
-        warn "Список миграций снять не удалось — откат командой --rollback будет отказан: без снимка он вслепую."
-    fi
+    save_migrations_snapshot
 
-    cp docker-compose.yml "docker-compose.yml.prev-$STAMP"
-    cp .env ".env.prev-$STAMP"
+    replace_config docker-compose.yml "docker-compose.yml.prev-$STAMP"
+    replace_config .env ".env.prev-$STAMP"
     say "Прежние файлы сохранены: docker-compose.yml.prev-$STAMP, .env.prev-$STAMP"
 
     # Файлы переносим ДО подмены compose и .env: пока рабочие файлы прежние, отказ переноса
     # возвращает систему на текущую версию одной командой `up -d`, а не разбором полусостояния.
+    write_transition "$env_new"
     migrate_blobs "$env_new"
 
-    cp "$NEW_DIR/docker-compose.yml" docker-compose.yml
+    replace_config ".update-compose-$STAMP" docker-compose.yml
     cp "$PRISTINE" "$RELEASE_REF"   # эталон — ЧИСТЫЙ файл версии, см. fetch_release_files
     # Конфигурация хранилища — рядом с compose, иначе монтировать нечего. Прежнюю сохраняем с
     # датой, как compose и .env: в ней могли поднять ёмкость узла или сменить движок метаданных,
@@ -1353,7 +1661,9 @@ EOF
         cp "$NEW_DIR/garage.toml" garage.toml
     fi
     cp "$NEW_DIR/env.example" .env.example
-    mv "$env_new" .env
+    replace_config ".update-env-$STAMP" .env
+    activate_transition "$STAMP"
+    rm -f -- "$env_new"
 
     # `up -d` под присмотром, а не «как получится»: он отвечает ошибкой в самом частом сценарии
     # неудачи — web ждёт api по healthcheck (20 с + 30×10 с), и неудавшаяся миграция роняет команду
@@ -1404,7 +1714,14 @@ elif [ "$GC" -eq 1 ]; then
     do_gc
 elif [ "$ROLLBACK" -eq 1 ]; then
     [ -z "$TARGET" ] || stop "--rollback не сочетается с номером версии: откат идёт на ту версию, что сохранена в .env.prev-*."
+    lock_installation
     do_rollback
+elif [ "$ABORT_ROLLBACK" -eq 1 ]; then
+    version_id "$TARGET" && [ $((FORCE + NO_BACKUP + COMPOSE_MERGED)) -eq 0 ] ||
+        stop "Укажите восстановленный выпуск: --abort-rollback ВЕРСИЯ."
+    lock_installation
+    abort_rollback
 else
+    lock_installation
     do_update
 fi
