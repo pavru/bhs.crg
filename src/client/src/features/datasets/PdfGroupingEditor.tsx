@@ -158,7 +158,9 @@ function GroupSection({
   const suspicious = isSuspicious(group);
   const hasSelectionHere = group.pageIndices.some(p => selected.has(p));
   const firstPage = group.pageIndices[0];
-  const currentTag = group.tags.find(t => TABLE_TAGS.some(x => x.code === t)) ?? '';
+  const currentTag = group.tags.find(t => TABLE_TAGS.some(tag => tag.code === t));
+  const tableTag = TABLE_TAGS.find(tag => tag.code === currentTag);
+  const profileOptions = withBoundOption(tableProfiles, group.profileId, hiddenProfiles);
 
   // В режиме «только подозрительные» скрываем обложку/титул и полностью корректные документы.
   if (suspiciousOnly && (isSpecial || !suspicious)) return null;
@@ -209,7 +211,7 @@ function GroupSection({
           несохранённых правках заблокированы с подсказкой. */}
       {canEdit && !isSpecial && firstPage !== undefined && (
         <div className="flex items-center gap-2 mb-2 flex-wrap">
-          <Select density="dense" className="w-auto max-w-[170px]" value={currentTag} onValueChange={tag => onSetTag(group.id, tag)}
+          <Select density="dense" className="w-auto max-w-[170px]" value={currentTag ?? ''} onValueChange={tag => onSetTag(group.id, tag)}
             aria-label="Тип таблицы документа — распознаётся и выгружается (XLSX/CSV)" emptyItem="— тип таблицы">
             {TABLE_TAGS.map(t => <SelectItem key={t.code} value={t.code}>{t.label}</SelectItem>)}
           </Select>
@@ -219,9 +221,9 @@ function GroupSection({
             onValueChange={id => onSetProfile(firstPage, id || null)} disabled={savingProfile}
             aria-label="Профиль распознавания — набор колонок для произвольной таблицы (задаётся в «Профили распознавания»)"
             emptyItem="— профиль таблицы">
-            {withBoundOption(tableProfiles, group.profileId, hiddenProfiles).map(p => <SelectItem key={p.id} value={p.id} disabled={p.disabled}>{p.name}</SelectItem>)}
+            {profileOptions.map(p => <SelectItem key={p.id} value={p.id} disabled={p.disabled}>{p.name}</SelectItem>)}
           </Select>
-          {(currentTag || group.profileId) && (
+          {(tableTag || group.profileId) && (
             // Подсказка — самой кнопки: у неактивной она и говорит, почему нельзя (ревью #1704), а при
             // правках ещё и предлагает их сохранить — богатой подсказкой ([UI-72]).
             <Button variant="outlined" onClick={() => onRecognizeTable(firstPage)}
@@ -236,6 +238,13 @@ function GroupSection({
             loading={docBusyPage === firstPage} icon={<Icon icon={Refresh} size={18} />}>
             Перераспознать
           </Button>
+        </div>
+      )}
+
+      {!canEdit && !isSpecial && firstPage !== undefined && (tableTag || group.profileId) && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 mb-2 text-body-small text-on-surface-variant">
+          {tableTag && <span>Тип таблицы: {tableTag.label}</span>}
+          {group.profileId && <span>Профиль распознавания: {profileOptions.find(p => p.id === group.profileId)?.name ?? 'недоступен'}</span>}
         </div>
       )}
 

@@ -22,6 +22,7 @@ import { TextField } from '@/shared/ui/TextField';
 import { RowActionsMenu, type RowAction } from '@/shared/ui/RowActionsMenu';
 import { SourceEditorDialog } from './SourceEditorDialog';
 import { MaterializationDialog } from './MaterializationDialog';
+import { SavedMaterializationPreviewDialog } from './MaterializationPreview';
 import { PdfSourceDialog } from './PdfSourceDialog';
 import { RecognitionBlockedDialog } from './RecognitionBlockedDialog';
 import { SourcePreviewDialog } from './SourcePreviewDialog';
@@ -175,7 +176,9 @@ function SourceRow({ src, isPdf, fixedExtraction, canEdit, templates, maxColumns
     { key: 'materialize', label: src.materializeTypeId ? 'Материализация (настроена)' : 'Материализация…', icon: Widgets, onSelect: () => setMaterializing(src) },
     ...(!fixedExtraction ? [{ key: 'edit', label: 'Редактировать', icon: Edit, onSelect: () => onEdit(src) }] : []),
     { key: 'delete', label: 'Удалить источник', icon: Delete, danger: true, onSelect: () => setConfirmDelete(true) },
-  ] : [exportAction];
+  ] : [exportAction, ...(src.materializeTypeId ? [{
+    key: 'materialization-preview', label: 'Предпросмотр материализации', icon: Widgets, onSelect: () => setMaterializing(src),
+  }] : [])];
 
   return (
     <div className="text-body-small rounded-sm p-2 bg-surface-container">
@@ -246,7 +249,10 @@ function SourceRow({ src, isPdf, fixedExtraction, canEdit, templates, maxColumns
         <SourceProcessingDialogs kind={processing.kind} base={processing.base} onClose={() => setProcessing(null)} />
       )}
       {previewing && <SourcePreviewDialog source={src} onClose={() => setPreviewing(false)} />}
-      {canEdit && materializing && <MaterializationDialog source={materializing} onClose={() => setMaterializing(null)} />}
+      {materializing && (canEdit
+        ? <MaterializationDialog source={materializing} onClose={() => setMaterializing(null)} />
+        : <SavedMaterializationPreviewDialog sourceId={materializing.id} sourceName={materializing.name}
+            onClose={() => setMaterializing(null)} />)}
 
       {canEdit && renaming && (
         <SourceNameDialog title="Переименовать источник" defaultName={src.name} takenNames={siblingNames}

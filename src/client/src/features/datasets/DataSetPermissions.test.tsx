@@ -44,7 +44,8 @@ const template: DataSetProcessingTemplate = {
   computedColumns: null, sortSpec: null, createdAt: file.createdAt, updatedAt: file.createdAt,
 };
 const grouping: GostGrouping = {
-  groups: [{ kind: 'Document', code: 'ЭС', name: 'Схема питания', pageIndices: [0], profileId: 'profile' }],
+  groups: [{ kind: 'Document', code: 'ЭС', name: 'Схема питания', pageIndices: [0],
+    tags: ['gostDoc.specification'], profileId: 'profile' }],
   pageCount: 1, manuallyEdited: true, missingParts: 1,
 };
 const binding: DataSetBinding = {
@@ -52,7 +53,7 @@ const binding: DataSetBinding = {
   source: { ...file.sources[0], file, recognitionStale: true, recognizeScope: 'File' },
 };
 
-function mount(children: ReactNode, canEdit: boolean, initialPath = '/datasets?file=pdf') {
+function mount(children: ReactNode, canEdit: boolean, initialPath = '/datasets?file=pdf', dataSet = file) {
   const permissions = canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(ACCESS_KEY, { permissions, modules: [] });
@@ -60,8 +61,9 @@ function mount(children: ReactNode, canEdit: boolean, initialPath = '/datasets?f
   vi.mocked(apiClient.get).mockImplementation(async (url, config) => {
     switch (url) {
       case '/datasets/files':
-        return { data: [{ ...file, scope: config?.params?.scope ?? 'System', scopeId: config?.params?.scopeId ?? null }] };
+        return { data: [{ ...dataSet, scope: config?.params?.scope ?? 'System', scopeId: config?.params?.scopeId ?? null }] };
       case '/datasets/files/pdf/pages': return { data: grouping };
+      case '/recognition-profiles': return { data: [{ id: 'profile', name: 'Профиль ведомости', kindInfo: { isTabular: true } }] };
       case '/datasets/files/pdf/pages/0/thumbnail': return { data: new Blob() };
       case '/datasets/sources/source/preview': return { data: { columns: ['Номер'], rows: [['ЭС-01']], totalRows: 1 } };
       case '/datasets/processing-templates': return { data: [template] };
@@ -95,6 +97,33 @@ it.each(scopes)('сохраняет чтение файлов и источни�
   expect(screen.queryByRole('button', { name: /Добавить источник|Загрузить файл|Обновить файл|Удалить набор|Распознать/ })).toBeNull();
 });
 
+it('читатель открывает предпросмотр сохранённой материализации без действий записи', async () => {
+  const configuredFile = {
+    ...file, sources: [{ ...file.sources[0], materializeTypeId: 'type', materializeMapping: { number: 'Номер' } }],
+  };
+  mount(<DataSetsResource scope="System" />, false, undefined, configuredFile);
+  const previewPath = '/datasets/sources/source/materialization/preview';
+  vi.mocked(apiClient.post).mockImplementation(async url => ({
+    data: url === previewPath
+      ? { typeId: 'type', totalRows: 2, rows: [{ number: 'Материализованное значение' }],
+        skipped: [{ rowNumber: 2, reason: 'Не выбран вариант' }], error: null }
+      : null,
+  }));
+
+  fireEvent.keyDown(await screen.findByRole('button', { name: 'Действия над источником' }), { key: 'Enter' });
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'Предпросмотр материализации' }), { key: 'Enter' });
+  const dialog = within(await screen.findByRole('dialog', { name: 'Предпросмотр материализации «Листы»' }));
+  expect(await dialog.findByText('Материализованное значение')).toBeDefined();
+  expect(dialog.getByText('Пропущено строк: 1')).toBeDefined();
+  expect(dialog.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+  expect(dialog.queryByRole('combobox')).toBeNull();
+  expect(apiClient.post).toHaveBeenCalledWith(previewPath, {
+    typeId: null, mapping: null, discriminator: null, byIdColumn: null,
+  });
+  expect(apiClient.put).not.toHaveBeenCalled();
+  expect(apiClient.get).not.toHaveBeenCalledWith('/document-types', expect.anything());
+});
+
 it('сохраняет редактору запись файлов и настройку источников', async () => {
   mount(<DataSetsResource scope="Set" scopeId="set" />, true);
   expect(await screen.findByRole('button', { name: 'Скачать оригинальный файл' })).toBeDefined();
@@ -121,6 +150,8 @@ it.each(['из карточки', 'по адресу'])('читатель про
   if (fromCard) fireEvent.click(await screen.findByRole('button', { name: 'Просмотреть разбиение' }));
   expect(await screen.findByText(/Схема питания/)).toBeDefined();
   expect(await screen.findByRole('img', { name: 'Страница 1' })).toBeDefined();
+  expect(screen.getByText('Тип таблицы: Спецификация / ведомость')).toBeDefined();
+  expect(await screen.findByText('Профиль распознавания: Профиль ведомости')).toBeDefined();
   expect(screen.queryByRole('button', { name: /Сохранить|Вырезать|Перераспознать|Расформировать|^Таблица$/ })).toBeNull();
   expect(screen.queryByRole('combobox', { name: /тип таблицы|профиль распознавания/i })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Просмотреть лист крупно' }));
