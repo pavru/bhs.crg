@@ -26,8 +26,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         private set
     var reports by mutableStateOf(emptyList<LocalReport>())
         private set
-    var pendingIds by mutableStateOf(emptySet<String>())
-        private set
+    private var reportQueue by mutableStateOf(ReportQueueState())
+    val pendingIds: Set<String> get() = reportQueue.pendingIds
     var selected by mutableStateOf<String?>(null)
         private set
     var showReport by mutableStateOf(false)
@@ -45,8 +45,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         private set
     var exchange by mutableStateOf<FieldExchangeState?>(null)
         private set
-    var deliveries by mutableStateOf(emptyMap<String, FieldDeliveryState>())
-        private set
+    val deliveries: Map<String, FieldDeliveryState> get() = reportQueue.deliveries
+    fun nonProjectEditBase(id: String?) = reportQueue.nonProjectBases[id]
     var reminderTime by mutableStateOf<java.time.LocalTime?>(null)
         private set
     var managerReport by mutableStateOf<LocalReport?>(null)
@@ -148,20 +148,18 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         exchangeObserver = null
         val opened = profile?.let { OfflineReportStore.open(getApplication(), it.owner) }
         val saved: List<LocalReport>
-        val queue: Set<String>
+        val queue: ReportQueueState
         val savedPhotos: List<QueuedPhoto>
         val savedLimits: FieldPhotoLimits?
         val closed: Set<String>
-        val savedDeliveries: Map<String, FieldDeliveryState>
         val unsaved: Map<String, NonProjectDraft>
         val days: Map<String, NonProjectAssignmentSnapshot>
         try {
             saved = opened?.reports().orEmpty()
-            queue = opened?.pendingActions()?.mapTo(mutableSetOf()) { it.reportId }.orEmpty()
+            queue = opened?.reportQueue(saved.nonProjectIds()) ?: ReportQueueState()
             savedPhotos = opened?.photoQueue().orEmpty()
             savedLimits = opened?.photoLimits()
             closed = opened?.knownClosedReports().orEmpty()
-            savedDeliveries = opened?.deliveryStates()?.associateBy { it.reportId }.orEmpty()
             unsaved = opened?.nonProjectDrafts()?.associateBy { it.key }.orEmpty()
             days = opened?.nonProjectSnapshots().orEmpty()
             assignments.refresh(opened)
@@ -174,7 +172,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         nonProjectAssignments = days
         nonProjectDrafts = unsaved
         reports = saved
-        pendingIds = queue
+        reportQueue = queue
         photoQueue = savedPhotos
         photoLimits = savedLimits
         val initial = saved.firstOrNull { !it.report.isNonProject }
@@ -186,7 +184,6 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         creating = false
         session = profile
         exchange = null
-        deliveries = savedDeliveries
         acceptedRepair.reset()
         acceptedRepair.closedIds = closed
         assignments.scope = ASSIGNMENT_TODAY
@@ -273,7 +270,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
                     session = updatedProfile
                     currentStore.reconcileReports(updatedProfile)
                     exchange = currentStore.exchangeState()
-                    refreshDeliveryState(currentStore)
+                    refresh(currentStore)
                 }
             }
         }
@@ -471,17 +468,12 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    internal suspend fun refreshDeliveryState(currentStore: OfflineReportStore) {
-        deliveries = currentStore.deliveryStates().associateBy { it.reportId }
-        refresh(currentStore)
-    }
-
     internal suspend fun refresh(currentStore: OfflineReportStore) {
         nonProjectAssignments = currentStore.nonProjectSnapshots()
         val previous = current?.report?.hours
         reports = currentStore.reports()
         hoursText = refreshedHours(hoursText, previous, current?.report?.hours)
-        pendingIds = currentStore.pendingActions().mapTo(mutableSetOf()) { it.reportId }
+        reportQueue = currentStore.reportQueue(reports.nonProjectIds())
         acceptedRepair.closedIds = currentStore.knownClosedReports()
         photoLimits = currentStore.photoLimits()
         photoQueue = currentStore.photoQueue()

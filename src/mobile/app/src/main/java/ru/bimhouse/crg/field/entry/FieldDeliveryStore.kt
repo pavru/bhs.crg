@@ -85,6 +85,15 @@ internal data class FieldOutboxRequest(
     val extraAssignmentWrite: Boolean = false,
 )
 
+internal data class ReportQueueState(
+    val pendingIds: Set<String> = emptySet(),
+    val deliveries: Map<String, FieldDeliveryState> = emptyMap(),
+    val nonProjectBases: Map<String, NonProjectEditBase> = emptyMap(),
+)
+
+internal fun List<LocalReport>.nonProjectIds(): Set<String> =
+    filter { it.report.isNonProject }.mapTo(mutableSetOf()) { it.report.id }
+
 internal class FieldDeliveryStore(private val db: OfflineDatabase) {
     private val dao = db.deliveryDao()
     private val offline = db.dao()

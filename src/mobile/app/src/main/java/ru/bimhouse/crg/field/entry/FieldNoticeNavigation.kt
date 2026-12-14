@@ -39,7 +39,7 @@ internal suspend fun EntryModel.navigateFieldNotification(
     val returnedReport = if (notice.kind == FieldNoticeKind.RETURN && available &&
         exchange?.connectionReason != "device-revoked") {
         currentStore.reconcileReports(profile)
-        refreshDeliveryState(currentStore)
+        refresh(currentStore)
         reports.firstOrNull {
             it.report.status == ReportStatus.RETURNED &&
                 (it.report.id == notice.reportId || deliveries[it.report.id]?.remoteId == notice.reportId)

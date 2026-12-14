@@ -32,6 +32,15 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
 
     suspend fun pendingActions(): List<PendingReportAction> = dao.pending()
 
+    internal suspend fun reportQueue(nonProjectIds: Set<String>): ReportQueueState = db.withTransaction {
+        val actions = dao.pending().groupBy { it.reportId }
+        val deliveries = db.deliveryDao().states().associateBy { it.reportId }
+        val bases = actions.filterKeys { it in nonProjectIds }.mapValues { (id, queue) ->
+            nonProjectEditBase(queue, deliveries[id])
+        }
+        ReportQueueState(actions.keys, deliveries, bases)
+    }
+
     internal fun exchangeChanges(): Flow<Set<String>> = db.invalidationTracker.createFlow(
         "field_exchange", "field_delivery", "reference_sync", "reference_items", "report_feed", "report_outbox",
         "field_photo_queue", "field_photo_limits",
@@ -60,8 +69,6 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         FieldSyncStore(db).directory(session, now)
 
     internal suspend fun exchangeState() = FieldDeliveryStore(db).exchange()
-
-    internal suspend fun deliveryStates() = FieldDeliveryStore(db).states()
 
     internal suspend fun photoLimits() = db.photoDao().limits()
 

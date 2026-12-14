@@ -15,7 +15,13 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
@@ -119,7 +125,15 @@ class NonProjectNavigationTest {
     fun changingASavedLineAndReturningToItsWorkPreservesTheHistoricalUnit() =
         restoresOriginalWorkAfterDirectoryChange(saved = true)
 
-    private fun restoresOriginalWorkAfterDirectoryChange(saved: Boolean) {
+    @Test
+    fun coalescedOfflineEditsSendTheHistoricalUnitAndKeepTheLink() =
+        restoresOriginalWorkAfterDirectoryChange(saved = true, separateSaves = true)
+
+    @Test
+    fun coalescedOfflineCreationSendsTheIssuedUnitAndProof() =
+        restoresOriginalWorkAfterDirectoryChange(saved = false, separateSaves = true)
+
+    private fun restoresOriginalWorkAfterDirectoryChange(saved: Boolean, separateSaves: Boolean = false) {
         context.deleteDatabase(owner.databaseName())
         val key = nonProjectKey(day.toString(), Shift.DAY)
         val savedId = UUID(0x2142, 3).toString()
@@ -163,26 +177,85 @@ class NonProjectNavigationTest {
             compose.onNode(oldVolume).assertExists()
             val detached = "После сохранения изменённая работа будет записана без связи с заданием."
             compose.onNodeWithText(detached).assertDoesNotExist()
+            if (separateSaves && !saved) saveReport()
             compose.onNodeWithText("Справочник").performScrollTo().performClick()
             compose.onNode(hasText("Проверка изоляции") and hasClickAction()).performScrollTo().performClick()
             compose.onNodeWithText("Объём (необязательно) · линия").assertExists()
             compose.onNode(hasText("Объём (необязательно) · линия") and hasText("12")).assertDoesNotExist()
             compose.onNodeWithText(detached).assertExists()
+            if (separateSaves) {
+                saveReport()
+                compose.onNodeWithText(detached).assertDoesNotExist()
+                compose.onNodeWithText("Отчёты").performClick()
+                val reportId = runBlocking {
+                    OfflineReportStore.open(context, owner).use { store ->
+                        requireNotNull(store.nonProjectReport(day.toString(), Shift.DAY)).report.id
+                    }
+                }
+                val tag = "report-row-$reportId"
+                awaitTag(tag)
+                compose.onNodeWithTag(tag).performScrollTo().performClick()
+                compose.onNodeWithText("Объём (необязательно) · линия").assertExists()
+            }
             compose.onNodeWithText("Справочник").performScrollTo().performClick()
             compose.onNode(hasText("Маркировка линий") and hasClickAction()).performScrollTo().performClick()
             compose.onNodeWithText("Объём (необязательно) · м").assertExists()
             compose.onNodeWithText(detached).assertDoesNotExist()
-            compose.onNodeWithText("Сохранить").performScrollTo().performClick()
-            compose.waitUntil(5_000) {
-                compose.onAllNodes(hasText("На телефоне · в очереди доставки")).fetchSemanticsNodes().isNotEmpty()
-            }
+            saveReport()
         }
         runBlocking {
             withHistoryDatabase(context, owner) { db ->
                 val report = db.dao().reports().single { it.nonProjectKey == key }
                 val line = db.dao().lines(report.id).single().value
-                org.junit.Assert.assertEquals(issuedLine.copy(volume = null), line)
+                assertEquals(issuedLine.copy(volume = null), line)
+                if (separateSaves) {
+                    val delivery = FieldDeliveryStore(db)
+                    val outstanding = delivery.pending().filter { it.reportId == report.id }
+                    val changes = if (saved) listOf(ReportAction.EDIT, ReportAction.EDIT)
+                        else listOf(ReportAction.CREATE, ReportAction.EDIT, ReportAction.EDIT)
+                    assertEquals(changes, outstanding.map { it.action })
+                    val intermediate = outstanding[outstanding.lastIndex - 1].snapshot().lines.single()
+                    assertEquals(null, intermediate.dailyAssignmentId)
+                    if (saved) {
+                        val first = outstanding.first()
+                        val state = delivery.state(report.id)
+                        val prepared = requireNotNull(nonProjectRequest(state, first, first, first.snapshot()))
+                        val inFlight = state.copy(inFlightJson = fieldSyncJson.encodeToString(prepared))
+                        val inFlightBase = nonProjectEditBase(outstanding, inFlight)
+                        val rejectedBase = nonProjectEditBase(outstanding, inFlight.copy(refusal = "invalid-request"))
+                        assertEquals(intermediate, inFlightBase.line(line.id, listOf(line)))
+                        assertEquals(issuedLine, rejectedBase.line(line.id, listOf(line)))
+                    }
+                    val sent = mutableListOf<FieldOutboxRequest>()
+                    FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+                        sent += request
+                        buildJsonObject {
+                            put("id", report.id)
+                            put("version", "2")
+                            put("seq", 2)
+                            put("isNonProject", true)
+                        }.toString().encodeToByteArray()
+                    }).deliver()
+                    val request = sent.single()
+                    assertEquals("$FIELD_NON_PROJECT_REPORTS/${report.id}", request.path)
+                    assertEquals("PUT", request.method)
+                    assertEquals(if (saved) "1" else "0", request.version)
+                    val deliveredLine = request.body.getValue("lines").jsonArray.single().jsonObject
+                    assertEquals(issuedLine.id, deliveredLine.fieldText("id"))
+                    assertEquals(issuedLine.unitId, deliveredLine.fieldText("unitId"))
+                    assertEquals(issuedLine.dailyAssignmentId, deliveredLine.fieldText("dailyAssignmentId"))
+                    assertEquals(issuedLine.assignmentProof, deliveredLine.fieldText("assignmentProof"))
+                    assertTrue(delivery.pending().none { it.reportId == report.id })
+                }
             }
+        }
+    }
+
+    private fun saveReport() {
+        compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText("На телефоне · в очереди доставки")).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodes(hasText("Отменить ввод")).fetchSemanticsNodes().isEmpty()
         }
     }
 

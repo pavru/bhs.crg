@@ -42,16 +42,16 @@ internal data class NonProjectDraft(
 ) {
     val key: String get() = nonProjectKey(date, shift)
 
-    fun changeLine(line: WorkLine): NonProjectDraft {
+    fun changeLine(line: WorkLine, queuedBase: WorkLine? = null): NonProjectDraft {
         fun replace(updated: WorkLine) = lines.map { if (it.id == line.id) updated else it }
-        val previous = lines.first { it.id == line.id }
-        // До сохранения сравниваем с заданием, а не с предыдущим нажатием клавиши.
-        val origin = previous.takeIf { it.dailyAssignmentId != null } ?: assignmentOrigins[line.id]
-            ?: return copy(lines = replace(line))
-        val matches = line.sameAssignmentDetails(origin) &&
+        fun matches(origin: WorkLine) = line.sameAssignmentDetails(origin) &&
             line.customName?.trim() == origin.customName?.trim() &&
             lines.none { it.id != line.id && it.dailyAssignmentId == origin.dailyAssignmentId }
-        if (!matches) return copy(lines = replace(line.withoutAssignment()),
+        val previous = lines.first { it.id == line.id }
+        val origin = previous.takeIf { it.dailyAssignmentId != null } ?: assignmentOrigins[line.id]
+            ?: queuedBase?.takeIf { it.dailyAssignmentId != null && matches(it) }
+            ?: return copy(lines = replace(line))
+        if (!matches(origin)) return copy(lines = replace(line.withoutAssignment()),
             detachedLineIds = detachedLineIds + line.id, assignmentOrigins = assignmentOrigins + (line.id to origin))
         val linked = line.copy(
             dailyAssignmentId = origin.dailyAssignmentId, assignmentProof = origin.assignmentProof,
@@ -343,6 +343,31 @@ internal suspend fun OfflineDao.moveNonProjectSubmitLast(queue: List<PendingRepo
     val snapshot = if (correction.lines.isEmpty()) submit.snapshotJson else latest.snapshotJson
     enqueue(submit.copy(sequence = 0, snapshotJson = snapshot))
     return pendingAfter(submit.reportId, 0)
+}
+
+internal data class NonProjectEditBase(private val lines: List<WorkLine>, private val creating: Boolean = false) {
+    private val byId = lines.associateBy { it.id }
+
+    fun line(id: String, current: List<WorkLine>): WorkLine? = byId[id]?.takeUnless { origin ->
+        creating && current.any { it.id != id && it.dailyAssignmentId == origin.dailyAssignmentId }
+    }
+}
+
+// Соседние правки передаются одним PUT. Подготовленный запрос и подача
+// образуют границу, после которой следующий PUT увидит другой состав строк.
+internal fun nonProjectEditBase(queue: List<PendingReportAction>, delivery: FieldDeliveryState?): NonProjectEditBase {
+    val boundary = if (delivery?.canCorrectRejection == true) null else {
+        val prepared = delivery?.request()
+        queue.lastOrNull { it.sequence == prepared?.sequence || it.action == ReportAction.SUBMIT }
+    }
+    if (boundary != null) return NonProjectEditBase(boundary.snapshot().lines)
+    val first = queue.first()
+    val snapshot = first.snapshot()
+    return when (first.action) {
+        ReportAction.EDIT -> NonProjectEditBase(snapshot.repairBase.orEmpty())
+        ReportAction.SUBMIT -> NonProjectEditBase(snapshot.lines)
+        ReportAction.CREATE -> NonProjectEditBase(snapshot.lines.filter { it.dailyAssignmentId != null }, creating = true)
+    }
 }
 
 internal fun nonProjectRequest(
