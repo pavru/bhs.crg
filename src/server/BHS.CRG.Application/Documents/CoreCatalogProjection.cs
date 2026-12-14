@@ -103,10 +103,13 @@ public sealed class CoreCatalogProjectionHandler(
                     .Select(field => field.GetProperty("key").GetString()!)],
                 counts[type.Id].Count(row => !row.IsArchived), counts[type.Id].Count(row => row.IsArchived))).ToArray();
             var schemaTypes = all.ToDictionary(type => type.Id);
+            var workKeys = spec == CoreRecordTypes.WorkType
+                ? readableFamily.ToDictionary(type => type.Id, type => WorkTypeKeys.Of(type, all, unitTypes)) : [];
             var unitKeys = readableFamily.ToDictionary(type => type.Id,
-                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes, unitTypes));
+                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes));
             var unitValues = spec == CoreRecordTypes.Unit ? [] : rows
-                .GroupBy(row => unitKeys[row.CompositeTypeId] is { } key ? UnitKind(row.Data.RootElement, key) : "unknown")
+                .GroupBy(row => (workKeys.GetValueOrDefault(row.CompositeTypeId)?.ReadUnitKey(row.Data.RootElement)
+                    ?? unitKeys[row.CompositeTypeId]) is { } key ? UnitKind(row.Data.RootElement, key) : "unknown")
                 .Select(g => new CoreCatalogUnitValue(g.Key, g.Count(row => !row.IsArchived),
                     g.Count(row => row.IsArchived))).ToArray();
             var incoming = query.IncludeIncomingReferrers
@@ -281,10 +284,8 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private static string? InventoryUnitKey(ModuleTypeSpec spec, DocumentType type, string? plannedKey,
-        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, IReadOnlySet<Guid> unitTypes)
+        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId)
     {
-        if (spec == CoreRecordTypes.WorkType && WorkTypeKeys.Of(type, all, unitTypes).Unit is { } workUnit)
-            return workUnit;
         if (CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit) is { } tagged) return tagged;
         if (spec == CoreRecordTypes.Nomenclature && !type.IsAbstract)
         {

@@ -146,10 +146,11 @@ export function assessBulkLink<T>(
  * документом, который стоял следующим по счёту и до проверки не доживал.
  */
 export function bestSuggestion<D>(
-  material: { label: string; idValues: string[] },
+  material: { idValues: string[] },
   library: readonly { doc: D; stems: Set<string> }[],
 ): { doc: D; score: number } | null {
-  const tokens = weighted(material.idValues.join(' '));
+  const identity = material.idValues.join(' ');
+  const tokens = weighted(identity);
   if (tokens.length === 0) return null;
 
   let best: { doc: D; score: number } | null = null;
@@ -158,7 +159,7 @@ export function bestSuggestion<D>(
     // Вердикт спрашиваем только у тех, кто уже прошёл порог и обгоняет текущего лидера: он считает
     // по всему стогу документа, а документов в библиотеке сотни.
     if (score < FITS_THRESHOLD || score <= (best?.score ?? 0)) continue;
-    if (materialVerdict(material.label, entry.stems) === 'mismatched') continue;
+    if (materialVerdict(identity, entry.stems) === 'mismatched') continue;
     best = { doc: entry.doc, score };
   }
   return best;

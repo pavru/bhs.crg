@@ -286,7 +286,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    */
   async function handlePick(doc: QualityDocument) {
     const chosen = pickerRows;
-    const assessment = assessBulkLink(chosen, m => m.label, docHaystackText(doc));
+    const assessment = assessBulkLink(chosen, m => m.idValues.join(' '), docHaystackText(doc));
 
     if (assessment.mismatched.length > 0) {
       setPickerOpen(false);

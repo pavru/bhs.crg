@@ -43,10 +43,18 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                 var keys = MaterialIdentity.MatchKeysOf(value, fields, referenceFields, context.QualityReferenceKey);
                 if (!IdentityKey.IsEmpty(keys.Current) && !unique.ContainsKey(keys.Current))
                 {
-                    var values = fields.Select(key => LabelComponent(value, key, referenceFields, context.QualityReferenceKey, referenceNames))
-                        .OfType<string>().ToArray();
+                    var label = new List<string>();
+                    var idValues = new List<string>();
+                    foreach (var key in fields)
+                    {
+                        if (!value.TryGetProperty(key, out var component)
+                            || LabelComponent(component, referenceFields?.Contains(key) == true,
+                                context.QualityReferenceKey, referenceNames) is not { } text) continue;
+                        label.Add(text);
+                        if (component.ValueKind == JsonValueKind.String) idValues.Add(text);
+                    }
                     unique.Add(keys.Current, new(keys.Current, keys.Legacy == keys.Current || IdentityKey.IsEmpty(keys.Legacy)
-                        ? null : keys.Legacy, string.Join(" · ", values), values));
+                        ? null : keys.Legacy, string.Join(" · ", label), idValues));
                 }
             }
             if (type is not { } known) return;
@@ -55,16 +63,15 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         }
     }
 
-    private static string? LabelComponent(JsonElement row, string key, IReadOnlySet<string>? referenceFields, string? marker,
+    private static string? LabelComponent(JsonElement value, bool referenceField, string? marker,
         IReadOnlyDictionary<Guid, string>? referenceNames)
     {
-        if (!row.TryGetProperty(key, out var value)) return null;
         if (value.ValueKind == JsonValueKind.String)
         {
             var text = value.GetString()?.Replace("🔗", " ", StringComparison.Ordinal).Trim();
             return string.IsNullOrEmpty(text) ? null : text;
         }
-        if (referenceFields?.Contains(key) != true || MaterialIdentity.ReferenceOf(value, marker) is not { } id) return null;
+        if (!referenceField || MaterialIdentity.ReferenceOf(value, marker) is not { } id) return null;
         return value.TryGetProperty("Наименование", out var name) && name.ValueKind == JsonValueKind.String
             && !string.IsNullOrWhiteSpace(name.GetString()) ? name.GetString() : referenceNames?.GetValueOrDefault(id) ?? id.ToString();
     }

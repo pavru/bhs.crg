@@ -181,7 +181,7 @@ public partial class QualityDocContextShapeTests
         var exact = Assert.Single(rows, row => row.Key == exactKey);
         Assert.Equal("flange | ", exact.LegacyKey);
         Assert.Equal("flange · Штука", exact.Label);
-        Assert.Equal(["flange", "Штука"], exact.IdValues);
+        Assert.Equal(["flange"], exact.IdValues);
         using var withoutSourceAccess = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read");
         Assert.Empty((await withoutSourceAccess.GetFromJsonAsync<QualityMaterialRow[]>(path))!);
 
@@ -299,8 +299,57 @@ public partial class QualityDocContextShapeTests
         return await builder.BuildAsync(DocumentView.From(doc), TestAccess.All, await builder.LoadSchemasAsync(default), default);
     }
 
+    [Fact]
+    public async Task IdentityImpact_ChecksOnlyEnabledCsvVariants()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var active = await m.Send(new CreateDocumentTypeCommand("Подключённый вариант", "ActiveCsvVariant",
+            DocumentTypeKind.Composite, null, PartSchema("string")));
+        var disabled = await m.Send(new CreateDocumentTypeCommand("Отключённый вариант", "DisabledCsvVariant",
+            DocumentTypeKind.Composite, null, PartSchema("string")));
+        var union = await m.Send(new CreateDocumentTypeCommand("Выбор варианта CSV", "UnionCsvVariant",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'tags':['type.union'],'fields':[{'key':'Active','type':'complex','typeId':'{{active.Id}}'},
+                  {'key':'Disabled','type':'complex','typeId':'{{disabled.Id}}'}]}
+                """)));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт из вариантов CSV", "UnionCsvAct",
+            DocumentTypeKind.Document, null, J($$"""{'fields':[{'key':'Строки','type':'array','typeId':'{{union.Id}}'}]}""")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        var discriminator = new MaterializeDiscriminatorConfig("Type", MaterializeDiscriminatorConfig.ByTypeCode,
+            new() { ["Active"] = [actType.Id] });
+        await BindAsync(scope, act.Id, "Строки", $"A,Type\n17,{actType.Code}\n",
+            new() { ["Active"] = Inline(active.Id), ["Disabled"] = Inline(disabled.Id) }, union.Id, discriminator);
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-ACTIVE-CSV-VARIANT");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], cert.Id));
+        var original = await ReadFirstRowAsync(act.Id, "Строки");
+        Assert.True(original.GetProperty("Active").TryGetProperty("Качество", out _));
+        Assert.False(original.TryGetProperty("Disabled", out _));
+
+        using var draft = PartSchema("number");
+        var forDisabled = await ReadIdentityImpactAsync(disabled.Id, draft);
+        Assert.False(forDisabled.Changed);
+        Assert.Equal(0, forDisabled.AffectedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(disabled.Id, draft));
+        Assert.True(JsonElement.DeepEquals(original, await ReadFirstRowAsync(act.Id, "Строки")));
+
+        var forActive = await ReadIdentityImpactAsync(active.Id, draft);
+        Assert.Equal(1, forActive.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(active.Id, draft));
+        var changed = (await ReadFirstRowAsync(act.Id, "Строки")).GetProperty("Active");
+        Assert.Equal(17, changed.GetProperty("Артикул").GetInt32());
+        Assert.False(changed.TryGetProperty("Качество", out _));
+
+        static JsonDocument PartSchema(string type) => J($$"""{'fields':[{'key':'Артикул','type':'{{type}}'}]}""");
+        static string Inline(Guid typeId) => "@@inline:" + JsonSerializer.Serialize(new
+        {
+            typeId, fields = new Dictionary<string, string> { ["Артикул"] = "A" },
+        });
+    }
+
     private static async Task BindAsync(IServiceScope scope, Guid owner, string? target, string csv,
-        Dictionary<string, string> mapping, Guid? materializedType = null)
+        Dictionary<string, string> mapping, Guid? materializedType = null, MaterializeDiscriminatorConfig? discriminator = null)
     {
         var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
         var title = target ?? "Скалярные поля";
@@ -309,7 +358,7 @@ public partial class QualityDocContextShapeTests
         var detected = Assert.Single(await data.DetectSourceCandidatesAsync(upload.Id, TestAccess.All, default));
         var source = await data.CreateSourceAsync(upload.Id, new CreateSourceInput(title, detected.SheetOrPath, null), TestAccess.All, default);
         if (materializedType is { } type)
-            await data.SetMaterializationAsync(source.Id, type, mapping, null, null, default);
+            await data.SetMaterializationAsync(source.Id, type, mapping, discriminator, null, default);
         await data.CreateBindingAsync(new CreateBindingInput(owner, source.Id, target, materializedType is null ? mapping : null), default);
     }
 }

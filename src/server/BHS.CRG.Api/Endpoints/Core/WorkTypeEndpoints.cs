@@ -194,7 +194,7 @@ public static class WorkTypeEndpoints
         CoreDirectories.Family(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
 
     internal static CommonDataEntryDto WithFields(DomainObject entry, WorkTypeKeys keys) =>
-        CommonDataEntryDto.From(entry) with { WorkTypeFields = new(keys.Code, keys.Name, keys.Unit) };
+        CommonDataEntryDto.From(entry) with { WorkTypeFields = new(keys.Code, keys.Name, keys.ReadUnitKey(entry.Data.RootElement)) };
 
     /// <summary>Совпадает ли вид работы с поиском: код, наименование, название записи, псевдонимы.</summary>
     private static bool Matches(DomainObject entry, string q, WorkTypeKeys keys)

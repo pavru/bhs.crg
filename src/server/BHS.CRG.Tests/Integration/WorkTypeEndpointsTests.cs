@@ -117,9 +117,11 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
     }
 
     [Theory]
-    [InlineData("ЕдиницаИзмерения", true)]
-    [InlineData("ОсновнаяЕдиница", false)]
-    public async Task DeferredWorkType_DoesNotPickTheFirstOfMultipleUnitFields(string actualUnit, bool canonical)
+    [InlineData("ЕдиницаИзмерения", true, false)]
+    [InlineData("ЕдиницаИзмерения", true, true)]
+    [InlineData("ОсновнаяЕдиница", false, false)]
+    public async Task DeferredWorkType_ReadsStoredUnitAndKeepsTheCanonicalFieldForQuickWrite(
+        string actualUnit, bool canonical, bool legacyOnly)
     {
         var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
@@ -128,8 +130,9 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
               {"key":"{{actualUnit}}","type":"complex","typeId":"{{units.Id}}","required":true}]}
             """);
         var metre = await seed.RecordAsync(units.Id, "м");
+        var storedKey = legacyOnly ? "ЕдиницаУчёта" : actualUnit;
         var old = await seed.RecordAsync(type.Id, "Трасса", $$"""
-            {"Код":"01","Наименование":"Трасса","{{actualUnit}}":{"$ref":"catalog","entryId":"{{metre.Id}}"} }
+            {"Код":"01","Наименование":"Трасса","{{storedKey}}":{"$ref":"catalog","entryId":"{{metre.Id}}"} }
             """);
         Assert.Contains("несколько полей", (await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
         var inventory = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()),
@@ -141,7 +144,7 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         Assert.Equal(old.Id, choice.GetProperty("id").GetGuid());
         var choiceFields = choice.GetProperty("workTypeFields");
         var choiceUnit = choiceFields.TryGetProperty("unit", out var unit) ? unit.GetString() : null;
-        Assert.Equal(canonical ? actualUnit : null, choiceUnit);
+        Assert.Equal(canonical ? storedKey : null, choiceUnit);
         using var created = await estimator.PostAsJsonAsync("/api/work-types", new
         {
             workType = new { code = "02", name = "Прокладка кабеля", unitId = metre.Id, unitName = "м" },
@@ -154,7 +157,9 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         Assert.Equal(metre.Id, data.GetProperty(actualUnit).GetProperty("entryId").GetGuid());
         using var scope = fixture.Services.CreateScope();
         var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
-        Assert.Equal(metre.Id, Assert.Single((await port.GetAsync([body.GetProperty("id").GetGuid()]))!).UnitId);
+        var workTypes = (await port.GetAsync([old.Id, body.GetProperty("id").GetGuid()]))!;
+        Assert.Equal(2, workTypes.Count);
+        Assert.All(workTypes, item => Assert.Equal(metre.Id, item.UnitId));
     }
 
     [Theory]

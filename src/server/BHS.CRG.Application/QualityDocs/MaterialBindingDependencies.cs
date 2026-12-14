@@ -94,6 +94,10 @@ internal static class MaterialBindingDependencies
                 if (fromSource && !string.IsNullOrWhiteSpace(source?.MaterializeByIdColumn)) return false;
                 var json = fromSource ? source?.MaterializeMapping ?? "{}" : binding.Mapping;
                 var mapping = JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [];
+                var discriminator = fromSource ? MaterializeDiscriminatorConfig.Parse(source?.MaterializeDiscriminator) : null;
+                if (discriminator is not null)
+                    mapping = mapping.Where(pair => discriminator.Rules.GetValueOrDefault(pair.Key) is { Count: > 0 })
+                        .ToDictionary();
                 if (lookupTypes.Count > 0 && mapping.Values.Any(UsesChangedLookup)) return true;
                 if (targetField is null)
                     return changedTargets is not null && mapping.Any(pair => !string.IsNullOrEmpty(pair.Value)
@@ -108,7 +112,7 @@ internal static class MaterialBindingDependencies
                     || referenceMatchingChanged && UsesChangedReferenceField(mapping, rowType, rowType)
                     || rowType is { } id && defaultsByType.TryGetValue(id, out var defaults)
                         && defaults.Any(field => !mapping.ContainsKey(field))
-                        && (!fromSource || MaterializeDiscriminatorConfig.Parse(source?.MaterializeDiscriminator) is null);
+                        && discriminator is null;
             }
             catch (JsonException)
             {

@@ -209,7 +209,7 @@ public partial class QualityDocContextShapeTests
         var row = Assert.Single((await reader.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!);
         Assert.Equal(key, row.Key);
         Assert.Equal("Муфта · Штука", row.Label);
-        Assert.Equal(["Муфта", "Штука"], row.IdValues);
+        Assert.Equal(["Муфта"], row.IdValues);
         var material = Assert.IsType<JsonElement>((await BuildAsync(scope, act.Id)).Context.Data["Материал"]);
         Assert.Equal("QA-WITH-UNIT", material.GetProperty("Качество").GetProperty("displayName").GetString());
     }
