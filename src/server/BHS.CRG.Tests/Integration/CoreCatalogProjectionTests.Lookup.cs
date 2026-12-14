@@ -85,21 +85,25 @@ public sealed partial class CoreCatalogProjectionTests
         }
     }
 
-    [Fact]
-    public async Task LegacyNomenclature_KeepsInvoiceChoicesFromIndependentSupplierUnitCatalog()
+    [Theory]
+    [InlineData("ЕдПоставщика", "IndependentSupplierUnits", "ЕдПоставщика", true)]
+    [InlineData("Uom", "SupplierUom", "Uom", true)]
+    [InlineData("Ref01", "SupplierValues", "в короткой форме уже есть поля выбора", false)]
+    public async Task LegacyNomenclature_KeepsInvoiceChoicesFromIndependentSupplierUnitCatalog(
+        string unitKey, string unitTypeCode, string reason, bool recognized)
     {
         using var seed = fixture.Services.CreateScope();
         var m = seed.ServiceProvider.GetRequiredService<IMediator>();
         var types = seed.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
         var records = seed.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
         await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
-        var units = CreateType("IndependentSupplierUnits", null, """
-            {"fields":[{"key":"Наименование","type":"string","tags":["identity"]}]}
-            """);
+        var units = DocumentType.Create(unitTypeCode, unitTypeCode, DocumentTypeKind.Composite, null,
+            JsonDocument.Parse("""{"fields":[{"key":"Наименование","type":"string","tags":["identity"]}]}"""),
+            TypeOwner.Core, TypeVisibility.Shared);
         var materials = CreateType("IndependentSupplierMaterials", null, $$"""
             {"tags":["role.nomenclature"],"fields":[
                 {"key":"Наименование","type":"string","tags":["identity"]},
-                {"key":"ЕдПоставщика","type":"complex","typeId":"{{units.Id}}","required":true}]}
+                {"key":"{{unitKey}}","type":"complex","typeId":"{{units.Id}}","required":true}]}
             """);
         await types.AddAsync(units);
         await types.AddAsync(materials);
@@ -111,7 +115,7 @@ public sealed partial class CoreCatalogProjectionTests
         await records.AddAsync(piece);
         await records.AddAsync(kilogram);
         await records.AddAsync(DomainObject.Create(materials.Id, "Кабель", JsonDocument.Parse($$"""
-            {"Наименование":"Кабель","ЕдПоставщика":{"$ref":"catalog","entryId":"{{piece.Id}}" } }
+            {"Наименование":"Кабель","{{unitKey}}":{"$ref":"catalog","entryId":"{{piece.Id}}" } }
             """), CatalogScope.System, null));
         await records.AddAsync(DomainObject.Create(materials.Id, "Старый кабель", JsonDocument.Parse("""
             {"Наименование":"Старый кабель"}
@@ -119,12 +123,12 @@ public sealed partial class CoreCatalogProjectionTests
         await records.SaveChangesAsync();
 
         var result = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
-        Assert.Contains("ЕдПоставщика", result.Reason);
+        Assert.Contains(reason, result.Reason);
         using var read = fixture.Services.CreateScope();
         var intake = read.ServiceProvider.GetRequiredService<INomenclatureIntake>();
         var form = Assert.Single(await intake.DescribeAsync(), kind => kind.TypeId == materials.Id);
         Assert.Empty(form.Refusals);
-        var unit = Assert.Single(form.Fields, field => field.Key == "ЕдПоставщика");
+        var unit = Assert.Single(form.Fields, field => field.Key == unitKey);
         Assert.True(unit.Required);
         Assert.Equal([new IntakeOption(kilogram.Id, "кг"), new IntakeOption(piece.Id, "шт")],
             unit.Options.OrderBy(option => option.Name));
@@ -134,9 +138,35 @@ public sealed partial class CoreCatalogProjectionTests
             CorePermissions.TypesEdit, CorePermissions.CatalogRead);
         var inventory = (await http.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory"))!;
         var nomenclature = Assert.Single(inventory, catalog => catalog.RootId == materials.Id);
-        Assert.Contains("ЕдПоставщика", nomenclature.Reason);
-        Assert.Equal([new CoreCatalogUnitValue("empty", 1, 0), new CoreCatalogUnitValue("reference", 1, 0)],
+        Assert.Contains(reason, nomenclature.Reason);
+        CoreCatalogUnitValue[] expected = recognized
+            ? [new("empty", 1, 0), new("reference", 1, 0)] : [new("unknown", 2, 0)];
+        Assert.Equal(expected,
             nomenclature.Units.OrderBy(group => group.Kind));
+    }
+
+    [Fact]
+    public async Task WorkInventory_UsesTypedUnitWhenProjectionStopsBeforeFieldMatching()
+    {
+        var seed = new WorkTypeSeed(fixture);
+        var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var work = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
+            {"fields":[{"key":"Код","type":"string"},{"key":"Наименование","type":"string","tags":["identity"]},
+                {"key":"Ед","type":"complex","typeId":"{{units.Id}}"}]}
+            """);
+        var metre = await seed.RecordAsync(units.Id, "м");
+        await seed.RecordAsync(work.Id, "Прокладка кабеля", $$"""
+            {"Код":"01","Наименование":"Прокладка кабеля","Ед":{"$ref":"catalog","entryId":"{{metre.Id}}" } }
+            """);
+        using var http = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit, CorePermissions.CatalogRead);
+        var inventory = (await http.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory"))!;
+        var item = Assert.Single(inventory, catalog => catalog.RootId == work.Id);
+        Assert.Contains("один компонент", item.Reason);
+        Assert.Equal(new CoreCatalogUnitValue("reference", 1, 0), Assert.Single(item.Units));
+        var choices = await http.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice");
+        var row = Assert.Single(choices.EnumerateArray());
+        Assert.Equal("Ед", row.GetProperty("workTypeFields").GetProperty("unit").GetString());
+        Assert.Equal(metre.Id, row.GetProperty("data").GetProperty("Ед").GetProperty("entryId").GetGuid());
     }
 
     [Theory]

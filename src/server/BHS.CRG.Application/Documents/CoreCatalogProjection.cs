@@ -73,6 +73,7 @@ public sealed class CoreCatalogProjectionHandler(
     {
         var all = await types.GetAllAsync(ct);
         var result = new List<CoreCatalogInventory>();
+        var unitTypes = CoreDirectories.Family(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
         foreach (var spec in CoreRecordTypes.All.Where(spec => Handles(spec) && spec != CoreRecordTypes.WorkVariant))
         {
             var (root, reason) = Locate(spec, all);
@@ -102,7 +103,7 @@ public sealed class CoreCatalogProjectionHandler(
                 counts[type.Id].Count(row => !row.IsArchived), counts[type.Id].Count(row => row.IsArchived))).ToArray();
             var schemaTypes = all.ToDictionary(type => type.Id);
             var unitKeys = readableFamily.ToDictionary(type => type.Id,
-                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes));
+                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes, unitTypes));
             var unitValues = spec == CoreRecordTypes.Unit ? [] : rows
                 .GroupBy(row => unitKeys[row.CompositeTypeId] is { } key ? UnitKind(row.Data.RootElement, key) : "unknown")
                 .Select(g => new CoreCatalogUnitValue(g.Key, g.Count(row => !row.IsArchived),
@@ -201,8 +202,13 @@ public sealed class CoreCatalogProjectionHandler(
 
             if (spec == CoreRecordTypes.Nomenclature
                 && !tagged.Any(tag => tag.Key == key && declared.Tags.Contains(tag.Tag.Code))
-                && LegacyIntakeField(family, all, byId, declared, key) is { } legacy)
-                return (null, unitKey, $"Сопоставьте поле «{legacy.Field}» у типа «{legacy.Type}» с назначением «{declared.Title}».");
+                && LegacyIntakeField(family, all, byId, declared, key, addingField: existing is null) is { } legacy)
+            {
+                var reason = legacy.Field is { } field
+                    ? $"Сопоставьте поле «{field}» у типа «{legacy.Type}» с назначением «{declared.Title}»."
+                    : $"Проверьте назначение единицы у типа «{legacy.Type}»: в короткой форме уже есть поля выбора.";
+                return (null, unitKey, reason);
+            }
 
             var old = fields.GetValueOrDefault(key);
             var node = old.ValueKind == JsonValueKind.Object ? JsonNode.Parse(old.GetRawText())!.AsObject() : null;
@@ -274,8 +280,10 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private static string? InventoryUnitKey(ModuleTypeSpec spec, DocumentType type, string? plannedKey,
-        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId)
+        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, IReadOnlySet<Guid> unitTypes)
     {
+        if (spec == CoreRecordTypes.WorkType && WorkTypeKeys.Of(type, all, unitTypes).Unit is { } workUnit)
+            return workUnit;
         if (CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit) is { } tagged) return tagged;
         var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId);
         var known = fields.FirstOrDefault(field => field.Key == plannedKey)
@@ -294,8 +302,9 @@ public sealed class CoreCatalogProjectionHandler(
         return null;
     }
 
-    private static (string Type, string Field)? LegacyIntakeField(IReadOnlyList<DocumentType> family,
-        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, ModuleFieldSpec declared, string key)
+    private static (string Type, string? Field)? LegacyIntakeField(IReadOnlyList<DocumentType> family,
+        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, ModuleFieldSpec declared, string key,
+        bool addingField)
     {
         var article = declared.Tags.Contains(FunctionalTag.NomenclatureArticle);
         var unit = declared.Tags.Contains(FunctionalTag.NomenclatureUnit);
@@ -317,9 +326,12 @@ public sealed class CoreCatalogProjectionHandler(
             {
                 // Учитываем прежнюю единицу из короткой формы и отдельные справочники поставщиков.
                 var mapped = CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit);
-                var legacy = intake.Fields.FirstOrDefault(field => field.Key != key && field.TargetTypeId is not null
-                    && (mapped is null ? IsLegacyUnit(field, byId) : field.Key == mapped));
+                var choices = intake.Fields.Where(field => field.Key != key && field.TargetTypeId is not null).ToArray();
+                var legacy = choices.FirstOrDefault(field => mapped is null ? IsLegacyUnit(field, byId) : field.Key == mapped);
                 if (legacy is not null) return (type.Name, legacy.Title);
+                // Без назначенного поля форма ищет единицу по вариантам всех полей выбора.
+                // Новое назначение изменит эту подстановку, даже если прежнее поле названо произвольно.
+                if (addingField && mapped is null && choices.Length > 0) return (type.Name, null);
             }
         }
         return null;
@@ -334,6 +346,8 @@ public sealed class CoreCatalogProjectionHandler(
         || name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("едизм", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("едпоставщика", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("uom", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("uom", StringComparison.OrdinalIgnoreCase)
         || name.Equals("ед", StringComparison.OrdinalIgnoreCase);
 
     private static bool LooksLikeArticle(SchemaFieldInfo field) => field.Type is "string" or "text"

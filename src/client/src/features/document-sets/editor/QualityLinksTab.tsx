@@ -332,7 +332,9 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   async function handleSuggest() {
     setSuggesting(true);
     try {
-      const s = await suggestLinks({ setId, materials: materials.map(m => ({ key: m.key, name: m.label })) });
+      const s = await suggestLinks({
+        setId, materials: materials.filter(m => !findLink(m)).map(m => ({ key: m.key, name: m.label })),
+      });
       setSuggestions(s);
       setSuggestSel(new Set(s.map(x => x.materialKey)));
     } catch (e) {

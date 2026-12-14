@@ -19,20 +19,25 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public sealed class RestoreWorkCatalogTypesTests
 {
-    [Fact]
-    public async Task LegacyWorkLineCopy_ReportsDeferredProjectionAndPreservesLegacyType()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyWorkCopy_ReportsDeferredLineProjectionAndPreservesLegacyType(bool incompatibleTarget)
     {
         await using var host = new WorkCatalogRestoreHost();
         await host.InitializeAsync();
         await host.ResetDatabaseAsync();
         await using var copy = new MemoryStream();
+        var (code, name, field, module) = incompatibleTarget
+            ? (CoreRecordTypes.WorkVariantCode, "Старые варианты работ", "ВидРаботы", "id")
+            : (WorkRecordTypes.LineDetailsCode, "Старые сведения строки", "Сведение", WorkModule.ModuleCode);
         Guid legacyId;
         using (var seed = host.Services.CreateScope())
         {
             var m = seed.ServiceProvider.GetRequiredService<IMediator>();
-            var legacy = await m.Send(new CreateDocumentTypeCommand("Старые сведения строки", WorkRecordTypes.LineDetailsCode,
-                DocumentTypeKind.Composite, null, JsonDocument.Parse("""{"fields":[{"key":"Сведение","type":"string"}]}"""),
-                WorkModule.ModuleCode));
+            var legacy = await m.Send(new CreateDocumentTypeCommand(name, code,
+                DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""{"fields":[{"key":"{{field}}","type":"string"}]}"""),
+                module));
             legacyId = legacy.Id;
             await seed.ServiceProvider.ProjectModuleTypesAsync();
             var (snapshot, _) = await seed.ServiceProvider.GetRequiredService<BackupService>().ExportAsync();
@@ -47,13 +52,14 @@ public sealed class RestoreWorkCatalogTypesTests
         Assert.True(report.Success, string.Join("; ", report.Warnings));
         var warning = Assert.Single(report.Warnings, warning => warning.Contains(WorkRecordTypes.LineDetailsCode)
             && warning.Contains("отложена"));
-        Assert.Contains("Старые сведения строки", warning);
+        Assert.Contains(name, warning);
+        if (incompatibleTarget) Assert.Contains("несовместимый вид или владельца", warning);
         Assert.Null(await target.ServiceProvider.GetRequiredService<IModuleTypes>().FindAsync(WorkRecordTypes.LineDetailsCode));
         var db = target.ServiceProvider.GetRequiredService<AppDbContext>();
-        var restored = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == WorkRecordTypes.LineDetailsCode);
+        var restored = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == code);
         Assert.Equal(legacyId, restored.Id);
         Assert.Contains(restored.Schema.RootElement.GetProperty("fields").EnumerateArray(),
-            field => field.GetProperty("key").GetString() == "Сведение");
+            entry => entry.GetProperty("key").GetString() == field);
     }
 
     [Theory]

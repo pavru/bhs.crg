@@ -89,7 +89,10 @@ public class SuggestLinksHandler(
 
     private static HashSet<string> Tokenize(string s)
     {
-        var tokens = Splitter.Split(s.ToLower(CultureInfo.InvariantCulture))
+        // GUID хранит точную ссылку, но его части не описывают материал.
+        var tokens = s.Split(IdentityKey.Separator)
+            .Where(part => !Guid.TryParse(part, out _))
+            .SelectMany(part => Splitter.Split(part.ToLower(CultureInfo.InvariantCulture)))
             .Where(t => t.Length >= 2);
         return [.. tokens];
     }

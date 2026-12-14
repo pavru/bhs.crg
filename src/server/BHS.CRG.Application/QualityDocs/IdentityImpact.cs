@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
@@ -62,7 +63,10 @@ public class IdentityImpactHandler(
         var nextSchema = new MaterialKeySchema(proposed);
         var containers = oldSchema.MaterialContainers();
         var nextContainers = nextSchema.MaterialContainers();
+        var oldProfiles = LevelProfiles.ResolveTypes(types);
+        var nextProfiles = LevelProfiles.ResolveTypes(proposed);
         schemaChanged |= !containers.SetEquals(nextContainers) || !oldSchema.SameMaterialPaths(nextSchema, containers);
+        schemaChanged |= !oldProfiles.SequenceEqual(nextProfiles);
         if (!schemaChanged && q.Changes is not { Count: > 0 }) return new(false, before, after, 0);
 
         var replacements = (q.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
@@ -74,9 +78,17 @@ public class IdentityImpactHandler(
         var objects = rows.ToDictionary(row => row.Id);
         var documentIds = rows.Where(row => row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId))
             .Select(row => row.Id).ToArray();
+        var profileTypeIds = oldProfiles.Concat(nextProfiles).Select(profile => profile.TypeId).OfType<Guid>().Distinct().ToArray();
+        var profileRows = documentIds.Length == 0 || profileTypeIds.Length == 0 ? []
+            : await objectRepo.FindAsync(row => profileTypeIds.Contains(row.CompositeTypeId) && row.ScopeId != null, ct);
+        foreach (var row in profileRows) objects[row.Id] = row;
         await MaterialDocumentFields.LoadSourcesAsync(objects, documentIds, replacements, objectRepo, documentReader, ct);
 
         var scopes = new MaterialScopes(subtree, ct);
+        var setIds = rows.Where(row => row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId))
+            .Select(row => row.ScopeId).OfType<Guid>().ToHashSet();
+        var oldLevelData = await ReadProfilesAsync(oldProfiles, profileRows, setIds, objects, null, scopes);
+        var nextLevelData = await ReadProfilesAsync(nextProfiles, profileRows, setIds, objects, replacements, scopes);
         var candidates = new List<KeyChange>();
         foreach (var row in rows)
         {
@@ -84,10 +96,11 @@ public class IdentityImpactHandler(
             var document = scope.Level == CatalogScope.Set && scope.Id is not null && documentTypes.Contains(row.CompositeTypeId);
             var oldData = await EffectiveDataAsync(row, scope, objects, null, scopes);
             var nextData = await EffectiveDataAsync(row, scope, objects, replacements, scopes);
-            if (document && objects[row.Id].Facet is { } facet)
+            if (document && scope.Id is { } setId)
             {
-                oldData = MaterialDocumentFields.MergePluginData(oldData, facet.PluginData.RootElement);
-                nextData = MaterialDocumentFields.MergePluginData(nextData, facet.PluginData.RootElement);
+                var plugin = objects[row.Id].Facet?.PluginData.RootElement ?? default;
+                oldData = MaterialDocumentFields.DocumentData(oldData, plugin, oldLevelData.GetValueOrDefault(setId));
+                nextData = MaterialDocumentFields.DocumentData(nextData, plugin, nextLevelData.GetValueOrDefault(setId));
             }
             var old = await MaterialRowsAsync(oldData, row.CompositeTypeId, before, oldSchema, beforeQualityField, document,
                 scope, scopes, objects, null);
@@ -124,6 +137,28 @@ public class IdentityImpactHandler(
     }
 
     private static readonly MaterialMatchKeys EmptyKeys = new("", "");
+
+    private static async Task<Dictionary<Guid, JsonElement>> ReadProfilesAsync(
+        IReadOnlyList<(CatalogScope Level, string Key, Guid? TypeId)> selected, IReadOnlyList<DomainObject> profiles,
+        IReadOnlySet<Guid> setIds, IReadOnlyDictionary<Guid, DomainObject> objects,
+        IReadOnlyDictionary<Guid, JsonElement>? replacements, MaterialScopes scopes)
+    {
+        var byTypeAndLevel = profiles.ToLookup(row => (row.CompositeTypeId, row.ScopeLevel));
+        var bySet = new Dictionary<Guid, Dictionary<string, JsonElement>>();
+        foreach (var (level, key, typeId) in selected)
+        {
+            if (typeId is not { } id) continue;
+            foreach (var profile in byTypeAndLevel[(id, level)])
+                foreach (var setId in await scopes.SetsAsync(new(level, profile.ScopeId)))
+                {
+                    if (!setIds.Contains(setId)) continue;
+                    if (!bySet.TryGetValue(setId, out var fields)) bySet[setId] = fields = [];
+                    if (!fields.ContainsKey(key))
+                        fields[key] = await EffectiveDataAsync(profile, new(CatalogScope.Set, setId), objects, replacements, scopes);
+                }
+        }
+        return bySet.ToDictionary(pair => pair.Key, pair => JsonSerializer.SerializeToElement(pair.Value));
+    }
 
     private static async Task<JsonElement> EffectiveDataAsync(DomainObject row, MaterialScope scope,
         IReadOnlyDictionary<Guid, DomainObject> objects, IReadOnlyDictionary<Guid, JsonElement>? replacements,
@@ -331,7 +366,7 @@ public class IdentityImpactHandler(
             return result;
         }
 
-        private async Task<IReadOnlyList<Guid>> SetsAsync(MaterialScope scope)
+        public async Task<IReadOnlyList<Guid>> SetsAsync(MaterialScope scope)
         {
             if (!sets.TryGetValue(scope, out var ids))
                 sets[scope] = ids = await subtree.SetIdsUnderAsync(scope.Level, scope.Id, ct);

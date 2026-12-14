@@ -30,6 +30,9 @@ public partial class ArchiveReadInventoryTests
             "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var rows = await objectRepo.FindAsync(row => ids.Contains(row.CompositeTypeId)",
             Service("предпросчёт читает архивные материалы и реквизиты документов, включая строки без типа материала"));
         reads.Add(
+            "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|: await objectRepo.FindAsync(row => profileTypeIds.Contains(row.CompositeTypeId) && row.ScopeId != null, ct);",
+            Service("предпросчёт учитывает профили, которые генерация подмешивает по уровню комплекта"));
+        reads.Add(
             "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set",
             Service("предпросчёт выявляет привязанные наборы у документов комплекта, включая сохранённые архивные данные"));
         reads.Add(

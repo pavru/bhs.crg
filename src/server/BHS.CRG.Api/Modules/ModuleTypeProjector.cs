@@ -95,42 +95,31 @@ public static class ModuleTypeProjector
 
         if (ModuleTypeProjectionHandler.ForeignCodeHolder(spec, all) is { } foreign)
         {
-            log.LogWarning(
-                "Тип «{Code}» не заведён: тип с таким кодом уже есть — это «{Name}», и " +
-                "принадлежит он не ядру. Проекция его не забирает: переименуйте код одного из двух " +
-                "в редакторе типов — тип появится при следующем запуске.",
-                spec.Code, foreign.Name);
+            Report($"Тип «{spec.Code}» не заведён: этот код уже занят типом «{foreign.Name}» " +
+                $"({TypeOwnershipRules.OwnerWords(foreign.Module)}). Переименуйте один из типов в редакторе.");
             return;
         }
 
         var existing = all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase));
         if (existing is not null && ModuleTypeProjectionHandler.IncompatibleOpenDefinition(spec, existing))
         {
-            log.LogWarning("Проекция типа «{Code}» отложена: этот код занят пользовательским типом «{Name}» " +
-                "(вид {Kind}, носитель {Storage}). Переименуйте его в редакторе типов.",
-                spec.Code, existing.Name, existing.Kind, existing.Storage);
-            restoreWarnings?.Add($"Проекция типа «{spec.Code}» отложена: этот код занят пользовательским типом «{existing.Name}» " +
+            Report($"Проекция типа «{spec.Code}» отложена: этот код занят пользовательским типом «{existing.Name}» " +
                 $"(вид {existing.Kind}, носитель {existing.Storage}). Переименуйте его в редакторе типов.");
             return;
         }
 
         if (ModuleTypeProjectionHandler.NameTakenBy(spec, all) is { } taken)
         {
-            log.LogWarning(
-                "Тип «{Code}» не заведён: имя «{Name}» занято типом с кодом «{TakenCode}». " +
-                "Переименуйте его в редакторе типов — тип появится при следующем запуске. " +
-                "Завести второй с тем же именем нельзя: после этого не сохранился бы ни один из двух.",
-                spec.Code, spec.Name, taken.Code);
+            Report($"Тип «{spec.Code}» не заведён: имя «{spec.Name}» занято типом с кодом «{taken.Code}». " +
+                "Переименуйте его в редакторе типов.");
             return;
         }
 
         if (spec.Parent is { Length: > 0 } parent
             && !all.Any(t => string.Equals(t.Code, parent, StringComparison.OrdinalIgnoreCase)))
         {
-            log.LogInformation(
-                "Тип «{Code}» не заведён: нет типа-родителя «{Parent}». Так и должно быть на " +
-                "новой установке — тип появится, как только появится родитель.",
-                spec.Code, parent);
+            Report($"Тип «{spec.Code}» не заведён: нет типа-родителя «{parent}». " +
+                "На новой установке тип появится вместе с родителем.", expectedAtStartup: true);
             return;
         }
 
@@ -140,34 +129,31 @@ public static class ModuleTypeProjector
             // который ссылается поле этого типа. Поле осталось без цели: в форме оно не
             // нарисуется. Поэтому предупреждение, а не строчка в журнале наравне с прочими.
             if (all.Any(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase)))
-                log.LogWarning(
-                    "Тип «{Code}» остался без {Target}, на который ссылается его поле: " +
-                    "поле не нарисуется и не заполнится. Заведите тип-цель заново или укажите полю " +
-                    "другую цель — до тех пор тип работает без этого поля.",
-                    spec.Code, target);
+                Report($"Тип «{spec.Code}» остался без {target}, на который ссылается его поле. " +
+                    "Заведите тип-цель заново или укажите полю другую цель.");
             else
-                log.LogInformation(
-                    "Тип «{Code}» не заведён: нет {Target}, на который ссылается его " +
-                    "поле. Так и должно быть на новой установке — тип появится, как только " +
-                    "появится тип-цель.",
-                    spec.Code, target);
+                Report($"Тип «{spec.Code}» не заведён: нет {target}, на который ссылается его поле. " +
+                    "На новой установке тип появится вместе с целью.", expectedAtStartup: true);
             return;
         }
 
         if (ModuleTypeProjectionHandler.IncompatibleTargetOf(spec, all) is { } incompatible)
         {
-            log.LogWarning("Проекция типа «{Code}» отложена: «{Target}» имеет несовместимый вид или владельца.",
-                spec.Code, incompatible);
+            Report($"Проекция типа «{spec.Code}» отложена: «{incompatible}» имеет несовместимый вид или владельца.");
             return;
         }
 
         // Сюда дорога есть: команда вернула «не завёл», а по базе причина не воспроизвелась —
         // значит она успела измениться либо пропуск случился по причине, о которой здесь не знают.
         // Молчать нельзя: типа в системе нет, и это единственное место, где это заметно.
-        log.LogWarning(
-            "Тип «{Code}» не заведён, а причину по базе установить не удалось. Сообщите о " +
-            "находке: пропуск без объяснения — это отсутствующая запись, которую никто не искал.",
-            spec.Code);
+        Report($"Тип «{spec.Code}» не заведён. Причину пропуска по базе установить не удалось.");
+
+        void Report(string message, bool expectedAtStartup = false)
+        {
+            if (expectedAtStartup) log.LogInformation("{Reason}", message);
+            else log.LogWarning("{Reason}", message);
+            restoreWarnings?.Add(message);
+        }
     }
 
     private static ModuleTypeSpec Translate(string moduleCode, ModuleRecordType declared) => new(

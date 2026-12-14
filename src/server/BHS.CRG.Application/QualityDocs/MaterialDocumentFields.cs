@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Domain.Catalog;
@@ -67,6 +68,13 @@ internal static class MaterialDocumentFields
 
     public static JsonElement MergePluginData(JsonElement data, JsonElement pluginData) =>
         JsonSerializer.SerializeToElement(GenerationContext.FromJson(data, pluginData).Data);
+
+    public static JsonElement DocumentData(JsonElement data, JsonElement pluginData, JsonElement profiles)
+    {
+        var context = GenerationContext.FromJson(data, pluginData);
+        context.Set(LevelProfiles.ContextKey, profiles.ValueKind == JsonValueKind.Undefined ? null : profiles);
+        return JsonSerializer.SerializeToElement(context.Data);
+    }
 
     public static JsonElement Stamp(JsonElement data, Guid typeId)
     {

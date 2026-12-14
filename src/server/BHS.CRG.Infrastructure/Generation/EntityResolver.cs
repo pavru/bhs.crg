@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
@@ -86,7 +87,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
         var empty = JsonDocument.Parse("{}").RootElement.Clone();
 
         var profiles = new Dictionary<string, JsonElement>();
-        foreach (var (level, tag, key) in LevelProfiles.Levels)
+        foreach (var (level, key, typeId) in LevelProfiles.ResolveTypes(types))
         {
             var containerId = level switch
             {
@@ -96,16 +97,16 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
                 _ => Guid.Empty,
             };
             var value = empty;
-            if (containerId != Guid.Empty && LevelProfiles.ResolveProfileTypeId(types, tag) is { } typeId)
+            if (containerId != Guid.Empty && typeId is { } profileTypeId)
             {
                 var profileObj = await db.DomainObjects.AsNoTracking().FirstOrDefaultAsync(
-                    o => o.ScopeLevel == level && o.ScopeId == containerId && o.CompositeTypeId == typeId, ct);
+                    o => o.ScopeLevel == level && o.ScopeId == containerId && o.CompositeTypeId == profileTypeId, ct);
                 if (profileObj is not null)
                     value = await ResolveEntryByIdAsync(profileObj.Id, scope, [], ct);
             }
             profiles[key] = value;
         }
-        ctx.Set("уровень", JsonSerializer.SerializeToElement(profiles));
+        ctx.Set(LevelProfiles.ContextKey, JsonSerializer.SerializeToElement(profiles));
     }
 
     public Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId, CancellationToken ct = default)
