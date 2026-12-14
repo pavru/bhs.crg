@@ -259,6 +259,12 @@ public partial class QualityDocContextShapeTests
             DocumentTypeKind.Composite, null, J("{'fields':[]}")));
         var vendors = await m.Send(new CreateDocumentTypeCommand("Поставщики", "BatchHistoryVendors",
             DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{makers.Id}}','tags':['identity:2']},
+              {'key':'Поставщик','type':'complex','typeId':'{{vendors.Id}}','tags':['identity:3']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
         var maker = await m.Send(new CreateCommonDataEntryCommand("Север", makers.Id, J("{}"), CatalogScope.System, null));
         var vendor = await m.Send(new CreateCommonDataEntryCommand("Север", vendors.Id, J("{}"), CatalogScope.System, null));
         var makerCert = await AddCertAsync(scope, seed.CertTypeId, "QA-ПРОИЗВОДИТЕЛЬ");
@@ -286,5 +292,109 @@ public partial class QualityDocContextShapeTests
             response.EnsureSuccessStatusCode();
             return (await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!;
         }
+    }
+
+    [Fact]
+    public async Task HistorySuggestion_RejectsNamesSharedByCatalogsOfTheSameKeySlot()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var suppliers = await m.Send(new CreateDocumentTypeCommand("Поставщики", "HistorySameSlotSuppliers",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "HistorySameSlotManufacturers",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var supplier = await m.Send(new CreateCommonDataEntryCommand("Север", suppliers.Id, J("{}"), CatalogScope.System, null));
+        var manufacturer = await m.Send(new CreateCommonDataEntryCommand("Север", manufacturers.Id, J("{}"), CatalogScope.System, null));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(suppliers.Id)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-ПОСТАВЩИК");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new("x20 автомат | север", null)], certificate.Id));
+        var purchase = $"x20 | {supplier.Id}";
+        var manufacture = $"x20 | {manufacturer.Id}";
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        Assert.Equal(certificate.Id, Assert.Single(await ReadHistoryAsync(editor, seed.SetId, purchase)).QualityDocumentId);
+
+        await m.Send(new CreateDocumentTypeCommand("Изделие изготовителя", "HistorySameSlotManufacturedItem",
+            DocumentTypeKind.Composite, null, MaterialSchema(manufacturers.Id)));
+        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, manufacture));
+        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, purchase, manufacture));
+
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"x20 выключатель | {supplier.Id}", null)], certificate.Id));
+        var exact = Assert.Single(await ReadHistoryAsync(editor, seed.SetId, purchase, manufacture));
+        Assert.Equal(purchase, exact.MaterialKey);
+        Assert.Equal(certificate.Id, exact.QualityDocumentId);
+
+        static JsonDocument MaterialSchema(Guid catalog) => J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Организация','type':'complex','typeId':'{{catalog}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+    }
+
+    [Theory]
+    [InlineData("ЕдиницаУчета")]
+    [InlineData("Мера")]
+    public async Task HistorySuggestion_IgnoresLegacyUnitsIdentifiedByKeyOrTitle(string field)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'{{field}}','title':'Единица измерения','type':'string','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-КАБЕЛЬ-A17");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new("a17 кабель | метр погонный", null)], certificate.Id));
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, "b25 | метр погонный"));
+        var sameProduct = Assert.Single(await ReadHistoryAsync(editor, seed.SetId, "a17 | кабельная бухта"));
+        Assert.Equal(certificate.Id, sameProduct.QualityDocumentId);
+        Assert.Equal(1.0, sameProduct.Score);
+    }
+
+    [Fact]
+    public async Task HistorySuggestion_KeepsSharedTextComponentWithoutALocalIdentityTag()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await m.Send(new CreateDocumentTypeCommand("ОКЕИ — общероссийский классификатор единиц измерения", "HistoryGlobalOkei",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        await m.Send(new CreateDocumentTypeCommand("Материал с формой поставки", "HistoryPackagedMaterial",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                  {'key':'Форма','title':'Форма поставки','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+                  {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                """)));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J("""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Форма','title':'Форма изделия','type':'string'},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id,
+            J("{'Материалы':[{'Артикул':'X20','Форма':'Прямоугольная колодка'}]}")));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-КРУГЛАЯ-МУФТА");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new("x20 изделие | круглая муфта", null)], certificate.Id));
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", "id.quality.edit");
+        var row = Assert.Single((await editor.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!);
+        Assert.Equal("x20 | прямоугольная колодка", row.Key);
+        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, row.Key));
+        Assert.Equal(certificate.Id, Assert.Single(await ReadHistoryAsync(editor, seed.SetId, "x20 | круглая муфта")).QualityDocumentId);
+    }
+
+    private static async Task<LinkSuggestion[]> ReadHistoryAsync(HttpClient client, Guid setId, params string[] keys)
+    {
+        using var response = await client.PostAsJsonAsync("/api/quality-docs/suggest", new
+        {
+            setId, materials = keys.Select(key => new SuggestMaterial(key, key)).ToArray(),
+        });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!;
     }
 }

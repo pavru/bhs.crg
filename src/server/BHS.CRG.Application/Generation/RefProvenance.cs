@@ -22,37 +22,53 @@ public static class RefProvenance
     /// <summary>Идентификатор документа, развёрнутого на этом месте.</summary>
     public const string InstanceIdKey = "_instanceId";
 
-    /// <summary>Оставляет адреса для диагностики, убирая их из данных шаблона и расчётных полей.</summary>
-    internal static IReadOnlyDictionary<string, Guid> Clear(GenerationContext context)
+    /// <summary>Сохраняет происхождение для аудита до повторного разрешения и убирает служебные поля.</summary>
+    internal static (IReadOnlyDictionary<string, Guid>? Addresses, IReadOnlySet<string> Deferred) CaptureForAudit(
+        GenerationContext context, bool keepAddresses)
     {
-        var addresses = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        var addresses = keepAddresses ? new Dictionary<string, Guid>(StringComparer.Ordinal) : null;
+        var deferred = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (key, value) in context.Data.ToArray())
-            if (value is JsonElement element && WithoutProvenance(element, key, context.QualityReferenceKey, addresses) is { } cleaned)
+            if (value is JsonElement element
+                && WithoutProvenance(element, key, context.QualityReferenceKey, addresses, deferred) is { } cleaned)
                 context.Set(key, cleaned);
         context.QualityReferenceKey = null;
-        return addresses;
+        return (addresses, deferred);
     }
 
     private static JsonElement? WithoutProvenance(JsonElement element, string path, string? marker,
-        Dictionary<string, Guid> addresses)
+        Dictionary<string, Guid>? addresses, HashSet<string> deferred)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            if (MaterialIdentity.ReferenceOf(element, marker) is { } entry) addresses[path] = entry;
+            if (element.TryGetProperty("$ref", out _)) deferred.Add(path);
+            if (addresses is not null && MaterialIdentity.ReferenceOf(element, marker) is { } entry) addresses[path] = entry;
             var changed = false;
-            var properties = new Dictionary<string, JsonElement>();
+            var properties = marker is null ? null : new Dictionary<string, JsonElement>();
             foreach (var property in element.EnumerateObject())
             {
                 if (property.Name == marker) { changed = true; continue; }
-                var nested = WithoutProvenance(property.Value, $"{path}.{property.Name}", marker, addresses);
+                var nested = property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array
+                    ? WithoutProvenance(property.Value, $"{path}.{property.Name}", marker, addresses, deferred) : null;
                 changed |= nested.HasValue;
-                properties[property.Name] = nested ?? property.Value;
+                if (properties is not null) properties[property.Name] = nested ?? property.Value;
             }
             return changed ? JsonSerializer.SerializeToElement(properties) : null;
         }
         if (element.ValueKind != JsonValueKind.Array) return null;
+        if (marker is null)
+        {
+            var index = -1;
+            foreach (var value in element.EnumerateArray())
+            {
+                index++;
+                if (value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    WithoutProvenance(value, $"{path}[{index}]", marker, addresses, deferred);
+            }
+            return null;
+        }
         var items = element.EnumerateArray()
-            .Select((value, i) => (Value: value, Cleaned: WithoutProvenance(value, $"{path}[{i}]", marker, addresses))).ToArray();
+            .Select((value, i) => (Value: value, Cleaned: WithoutProvenance(value, $"{path}[{i}]", marker, addresses, deferred))).ToArray();
         return items.Any(item => item.Cleaned.HasValue)
             ? JsonSerializer.SerializeToElement(items.Select(item => item.Cleaned ?? item.Value)) : null;
     }

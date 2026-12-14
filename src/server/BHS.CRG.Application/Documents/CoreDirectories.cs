@@ -38,10 +38,10 @@ public static class CoreDirectories
     internal static bool IsUnitFieldName(string? name) => name is not null
         && (name.StartsWith("единиц", StringComparison.OrdinalIgnoreCase) || IsUnitAbbreviation(name));
 
-    internal static bool IsLegacyUnitIdentityKey(string key) =>
-        key.ToUpperInvariant() is "ЕДИНИЦА" or "ЕДИНИЦЫ" or "ЕДИНИЦАИЗМЕРЕНИЯ" or "ЕДИНИЦА ИЗМЕРЕНИЯ"
-            or "ЕДИНИЦЫИЗМЕРЕНИЯ" or "ЕДИНИЦЫ ИЗМЕРЕНИЯ"
-        || IsUnitAbbreviation(key);
+    internal static bool IsLegacyUnitIdentityName(string? name) => name is not null
+        && (name.Trim().Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant().Replace('Ё', 'Е')
+            is "ЕДИНИЦА" or "ЕДИНИЦЫ" or "ЕДИНИЦАИЗМЕРЕНИЯ" or "ЕДИНИЦЫИЗМЕРЕНИЯ" or "ЕДИНИЦАУЧЕТА"
+            || IsUnitAbbreviation(name));
 
     private static bool IsUnitAbbreviation(string name) =>
             name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)

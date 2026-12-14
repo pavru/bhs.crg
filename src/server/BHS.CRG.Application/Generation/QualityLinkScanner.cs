@@ -58,7 +58,8 @@ public static class QualityLinkScanner
         IReadOnlyList<DocumentType> allTypes,
         List<ResolutionDiagnostic> diagnostics,
         IReadOnlyDictionary<string, Guid>? referenceAddresses = null,
-        IReadOnlyDictionary<Guid, QualityReferenceInfo>? references = null)
+        IReadOnlyDictionary<Guid, QualityReferenceInfo>? references = null,
+        IReadOnlySet<string>? deferredReferences = null)
     {
         var identityFields = MaterialIdentity.KeysOf(allTypes);
         var targetField = MaterialIdentity.QualityDocFieldOf(allTypes);
@@ -74,7 +75,7 @@ public static class QualityLinkScanner
             if (raw is not JsonElement value || !inlineKeys.Contains(key)
                 || schema.ContextFieldType(ctx, documentTypeId, key) is not { } typeId) continue;
             Walk(value, key, typeId,
-                schema, identityFields, targetField, diagnostics, referenceAddresses, evidence, 0);
+                schema, identityFields, targetField, diagnostics, referenceAddresses, evidence, deferredReferences, 0);
         }
     }
 
@@ -82,16 +83,16 @@ public static class QualityLinkScanner
         JsonElement value, string path, Guid typeId, MaterialKeySchema schema,
         string[] identityFields, string targetField,
         List<ResolutionDiagnostic> diagnostics, IReadOnlyDictionary<string, Guid>? referenceAddresses,
-        QualityMaterialEvidence evidence, int depth)
+        QualityMaterialEvidence evidence, IReadOnlySet<string>? deferredReferences, int depth)
     {
-        if (depth >= MaterialKeySchema.MaxDepth) return;
+        if (depth >= MaterialKeySchema.MaxDepth || deferredReferences?.Contains(path) == true) return;
 
         if (value.ValueKind == JsonValueKind.Array)
         {
             var index = -1;
             foreach (var item in value.EnumerateArray())
                 Walk(item, $"{path}[{++index}]", typeId, schema, identityFields, targetField,
-                    diagnostics, referenceAddresses, evidence, depth + 1);
+                    diagnostics, referenceAddresses, evidence, deferredReferences, depth + 1);
             return;
         }
         if (value.ValueKind != JsonValueKind.Object) return;
@@ -108,7 +109,7 @@ public static class QualityLinkScanner
         {
             if (!value.TryGetProperty(key, out var innerValue)) continue;
             Walk(innerValue, $"{path}.{key}", childType, schema, identityFields, targetField,
-                diagnostics, referenceAddresses, evidence, depth + 1);
+                diagnostics, referenceAddresses, evidence, deferredReferences, depth + 1);
         }
     }
 

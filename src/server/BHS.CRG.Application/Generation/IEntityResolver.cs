@@ -32,10 +32,11 @@ public interface IEntityResolver
     Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids, CancellationToken ct)
         => Task.FromResult<IReadOnlyDictionary<Guid, QualityReferenceInfo>>(new Dictionary<Guid, QualityReferenceInfo>());
 
-    /// <summary>Имена для перехода от текстового ключа к ссылке с проверкой тёзок в доступных каталогах.</summary>
-    Task<IReadOnlyDictionary<Guid, string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
-        IReadOnlyDictionary<Guid, QualityReferenceInfo> references, IReadOnlyList<DocumentType> types, CancellationToken ct)
-        => Task.FromResult<IReadOnlyDictionary<Guid, string>>(new Dictionary<Guid, string>());
+    /// <summary>Имена для перехода от текста к ссылке с проверкой тёзок в каталогах этой позиции ключа.</summary>
+    Task<IReadOnlyDictionary<(int Slot, Guid Id), string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
+        IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
+        IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct)
+        => Task.FromResult<IReadOnlyDictionary<(int, Guid), string>>(new Dictionary<(int, Guid), string>());
 
     /// <summary>
     /// Повторно разрешает $ref-ссылки в уже собранном контексте. Применяется после

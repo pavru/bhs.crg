@@ -14,6 +14,44 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
+    [Fact]
+    public async Task QualityAudit_ChecksInlineCsvMaterialsWithoutAuditingReferencedCatalogRows()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var wrapper = await m.Send(new CreateDocumentTypeCommand("Строка CSV с материалом", "AuditCsvWrappedMaterial",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}
+                """)));
+        var docType = await m.Send(new CreateDocumentTypeCommand("Акт с двумя источниками", "AuditCsvDeferredReferences",
+            DocumentTypeKind.Document, null, J("{'fields':[{'key':'ПоСсылке','type':'array'},{'key':'Встроенные','type':'array'}]}")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
+        await m.Send(new CreateCommonDataEntryCommand("Карточка", seed.MaterialTypeId,
+            J("{'Артикул':'M42'}"), CatalogScope.System, null));
+        await BindAsync(scope, act.Id, "ПоСсылке", "N\nКарточка\n", new()
+        {
+            ["Материал"] = $$"""@@ref:{"strategy":"Name","column":"N","typeId":"{{seed.MaterialTypeId}}"}""",
+        }, wrapper.Id);
+        await BindAsync(scope, act.Id, "Встроенные", "A\nM43\n", new()
+        {
+            ["Материал"] = $$"""@@inline:{"typeId":"{{seed.MaterialTypeId}}","fields":{"Артикул":"A"} }""",
+        }, wrapper.Id);
+
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", CorePermissions.DataSetsRead);
+        var row = Assert.Single((await reader.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!);
+        Assert.Equal("m43", row.Key);
+        var context = (await BuildAsync(scope, act.Id)).Context;
+        var referenced = Assert.IsType<JsonElement>(context.Data["ПоСсылке"])[0].GetProperty("Материал");
+        Assert.Equal("M42", referenced.GetProperty("Артикул").GetString());
+        using var audit = fixture.Services.CreateScope();
+        var report = await audit.ServiceProvider.GetRequiredService<IQualitySetAuditRunner>()
+            .RunAsync(seed.SetId, QualitySetAuditRunner.DefaultLimit, TestAccess.All, null, default);
+        Assert.Equal(0, report.Failed);
+        Assert.Equal(1, report.MaterialsWithoutDoc);
+        Assert.Equal("Встроенные[0].Материал.Качество", Assert.Single(report.Rows).Path);
+    }
+
     [Theory]
     [InlineData("typed-csv")]
     [InlineData("untyped-csv")]

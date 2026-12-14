@@ -123,12 +123,15 @@ public static class MaterialIdentity
             .Select(x => x.Key)
             .Distinct()];
 
-    /// <summary>Текстовый слот считается единицей, когда его назначение совпадает у всех типов материалов.</summary>
-    internal static HashSet<int> UnitSlotsOf(IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
+    /// <summary>Назначения позиций общего ключа по эффективным схемам материалов.</summary>
+    internal static (HashSet<int> Units, Dictionary<int, HashSet<Guid>> CatalogTypes) HistorySlotsOf(
+        IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
     {
         var byId = types.ToDictionary(type => type.Id);
         var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, types);
-        var unitFields = types.Select(type => (type.Id, Tags: SchemaTags.TaggedFieldsInSchemaOrder(type, types)))
+        var keys = KeysOf(types);
+        var keySet = keys.ToHashSet();
+        var fields = types.Select(type => (type.Id, Tags: SchemaTags.TaggedFieldsInSchemaOrder(type, types)))
             .Where(type => type.Tags.Any(field => field.Tag.Code == FunctionalTag.MaterialQualityDocLink))
             .SelectMany(type =>
             {
@@ -136,18 +139,28 @@ public static class MaterialIdentity
                     .Select(field => field.Key).ToHashSet();
                 var taggedUnits = type.Tags.Where(field => field.Tag.Code == FunctionalTag.NomenclatureUnit)
                     .Select(field => field.Key).ToHashSet();
-                return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Where(field => identity.Contains(field.Key))
-                    .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits)));
+                // Текстовое значение участвует в общем ключе и без локального тэга identity.
+                return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Where(field => keySet.Contains(field.Key))
+                    .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits),
+                        Target: field.Type == "complex" && identity.Contains(field.Key) ? field.TypeId : null));
             })
-            .GroupBy(field => field.Key).Where(group => group.All(field => field.IsUnit))
-            .Select(group => group.Key).ToHashSet();
-        return KeysOf(types).Select((key, index) => (key, index)).Where(pair => unitFields.Contains(pair.key))
-            .Select(pair => pair.index).ToHashSet();
+            .ToLookup(field => field.Key);
+        var unitSlots = new HashSet<int>();
+        var catalogTypes = new Dictionary<int, HashSet<Guid>>();
+        for (var slot = 0; slot < keys.Length; slot++)
+        {
+            var definitions = fields[keys[slot]];
+            if (definitions.Any() && definitions.All(field => field.IsUnit)) unitSlots.Add(slot);
+            var targets = definitions.Select(field => field.Target).OfType<Guid>().ToHashSet();
+            if (targets.Count > 0) catalogTypes.Add(slot, targets);
+        }
+        return (unitSlots, catalogTypes);
 
         bool IsUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged)
         {
             if (field.TypeId is not { } target || !DocumentTypeSchemaReader.IsSingleComposite(field.Type))
-                return tagged.Contains(field.Key) || CoreDirectories.IsLegacyUnitIdentityKey(field.Key);
+                return tagged.Contains(field.Key) || CoreDirectories.IsLegacyUnitIdentityName(field.Key)
+                    || CoreDirectories.IsLegacyUnitIdentityName(field.Title);
             return !nomenclature.Family.ContainsKey(target)
                 && (nomenclature.Root is null || !DocumentTypeSchemaReader.IsSameOrDescendant(nomenclature.Root.Id, target, byId))
                 && (tagged.Contains(field.Key) || unitTypes.Contains(target));

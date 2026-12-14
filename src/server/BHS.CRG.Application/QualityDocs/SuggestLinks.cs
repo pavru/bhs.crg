@@ -52,15 +52,18 @@ public class SuggestLinksHandler(
         if (materials.Length == 0) return [];
         var types = await typeRepo.GetAllAsync(ct);
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
-        var unitSlots = MaterialIdentity.UnitSlotsOf(types, unitTypes);
-        var ids = linkedKeys.Concat(materials.Select(material => material.Key))
-            .SelectMany(key => key.Split(IdentityKey.Separator))
-            .Select(part => Guid.TryParse(part, out var id) ? (Guid?)id : null)
-            .OfType<Guid>().Distinct().ToArray();
+        var (unitSlots, catalogTypes) = MaterialIdentity.HistorySlotsOf(types, unitTypes);
+        var positions = linkedKeys.Concat(materials.Select(material => material.Key))
+            .SelectMany(key => key.Split(IdentityKey.Separator)
+                .Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? id : Guid.Empty)))
+            .Where(position => position.Id != Guid.Empty).Distinct().ToArray();
+        var ids = positions.Select(position => position.Id).Distinct().ToArray();
         var records = ids.Length == 0 ? null : await entities.ReadQualityReferencesAsync(setId, ids, ct);
         var unitIds = records?.Where(pair => unitTypes.Contains(pair.Value.TypeId)).Select(pair => pair.Key).ToHashSet() ?? [];
-        var nameCandidates = records?.Where(pair => !unitIds.Contains(pair.Key)).ToDictionary() ?? [];
-        IReadOnlyDictionary<Guid, string>? names = null;
+        var nameCandidates = records is null ? [] : positions
+            .Where(position => !unitIds.Contains(position.Id) && records.ContainsKey(position.Id))
+            .ToDictionary(position => position, position => records[position.Id]);
+        IReadOnlyDictionary<(int Slot, Guid Id), string>? names = null;
 
         // Текстовое покрытие одного сертификата складывается из связей с одинаковыми значимыми ссылками.
         var coverage = new Dictionary<(string References, Guid DocumentId), HashSet<string>>();
@@ -97,7 +100,7 @@ public class SuggestLinksHandler(
                         || row.Evidence.References.Keys.Any(index => !material.References.ContainsKey(index))).ToArray();
                 if (candidates.Length > 0)
                 {
-                    names ??= await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates, types, ct);
+                    names ??= await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates, catalogTypes, types, ct);
                     foreach (var match in MixedCoverage(material, candidates, names))
                         Score(match.DocumentId, match.MaterialTokens, match.Covered);
                 }
@@ -149,7 +152,7 @@ public class SuggestLinksHandler(
     }
 
     private static IEnumerable<(Guid DocumentId, HashSet<string> MaterialTokens, HashSet<string> Covered)> MixedCoverage(
-        KeyEvidence material, IEnumerable<HistoryRow> candidates, IReadOnlyDictionary<Guid, string> names)
+        KeyEvidence material, IEnumerable<HistoryRow> candidates, IReadOnlyDictionary<(int Slot, Guid Id), string> names)
     {
         var coverage = new Dictionary<(Guid DocumentId, string References), (HashSet<string> Material, HashSet<string> Covered)>();
         foreach (var (documentId, previous) in candidates)
@@ -166,7 +169,7 @@ public class SuggestLinksHandler(
     }
 
     private static bool AddMatchingReferences(KeyEvidence owner, KeyEvidence other, Dictionary<int, Guid> qualifiers,
-        IReadOnlyDictionary<Guid, string> names)
+        IReadOnlyDictionary<(int Slot, Guid Id), string> names)
     {
         foreach (var (index, id) in owner.References)
         {
@@ -174,7 +177,7 @@ public class SuggestLinksHandler(
             {
                 if (id != otherId) return false;
             }
-            else if (!names.TryGetValue(id, out var name) || name.Length == 0 || other.Parts.ElementAtOrDefault(index) != name)
+            else if (!names.TryGetValue((index, id), out var name) || name.Length == 0 || other.Parts.ElementAtOrDefault(index) != name)
                 return false;
             qualifiers[index] = id;
         }
