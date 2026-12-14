@@ -19,7 +19,7 @@ public sealed partial class OnecNomenclatureApiTests
         await using var second = await OnecSettingsPublication.StartAsync("Second product");
         using var admin = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.SystemManage);
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.OnecNomenclatureRead,
-            CorePermissions.OnecNomenclatureRefresh, CorePermissions.OnecNomenclatureMatch, CorePermissions.CatalogRead);
+            CorePermissions.OnecNomenclatureRefresh, CorePermissions.OnecNomenclatureMatch, CorePermissions.CatalogRead, CorePermissions.CatalogEdit);
         var initial = await ReadSettingsAsync(admin);
         var configured = await SaveAsync(admin, Version(initial), Draft("save", first.Root));
         var firstId = configured.GetProperty("sourceId").GetGuid();

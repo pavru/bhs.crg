@@ -52,9 +52,9 @@ flowchart LR
 
 | Волна | Change | До старта | Последовательность PR |
 |---|---|---|---|
-| 1 | [unf-01-odata-contract](../changes/unf-01-odata-contract/tasks.md) | Принят план | 1. Паспорт и чтение УНФ |
+| 1 | [unf-01-odata-contract](../changes/archive/2026-12-14-unf-01-odata-contract/tasks.md) | Принят план | 1. Паспорт и чтение УНФ |
 | 1 | [unf-02-system-catalogs](../changes/unf-02-system-catalogs/tasks.md) | Принят план | 1. Макеты и решение владельца<br>2. Проекция типов и контроль ключей<br>3. Мастер миграции и управление единицами (после архива 04) |
-| 1 | [unf-04-access](../changes/unf-04-access/tasks.md) | Принят план | 1. Операции и защита прежних путей |
+| 1 | [unf-04-access](../changes/archive/2026-12-14-unf-04-access/tasks.md) | Принят план | 1. Операции и защита прежних путей |
 | 2 | [unf-03-construction-profile](../changes/unf-03-construction-profile/tasks.md) | 02 | 1. Макеты и решение владельца<br>2. Системный профиль и переход старых строек |
 | 2 | [unf-05-snapshots](../changes/unf-05-snapshots/tasks.md) | 01, 04 | 1. Поколения, выборки и резервное восстановление |
 | 3 | [unf-06-links](../changes/unf-06-links/tasks.md) | 03, 05 | 1. Макеты и решение владельца<br>2. Инварианты и общая запись<br>3. Переход прежних соответствий |

@@ -1,5 +1,6 @@
 import { WORK_REVIEW_REPORT_PERMISSIONS } from '@/shared/api/work';
 import { CALENDAR_READ } from '@/shared/api/planningCalendars';
+import { ONEC_NOMENCLATURE_READ } from '@/shared/api/onecNomenclature';
 import { Apartment, Assignment, Balance, BarChart, Bookmark, BugReport, Build, Calculate, CalendarCheck, Database, Description, DocumentScanner, Engineering, Group, HistoryIcon, Home, Label, Layers, LinkIcon, LocalShipping, MenuBook, Person, Print, ReceiptLong, Settings, Table, TableChart, VerifiedUser, type FilledIconDef, type IconDef } from './icons';
 
 /**
@@ -22,6 +23,8 @@ export interface NavItem {
    * праве списка, а его адреса стоят под `AppPolicies.AnyPermission` с тем же списком.
    */
   permission?: string | string[];
+  /** Право, обязательное вместе с условием permission. */
+  requiredPermission?: string;
   /** Модуль, без доступа к которому пункт не показывается. */
   module?: string;
   /**
@@ -145,7 +148,7 @@ export const workNav: NavItem[] = [
   { to: '/document-sets',   label: 'Стройки',            icon: Apartment,  permission: 'core.constructions.read', section: 'constructions', rail: 'constructions' },
   { to: '/common-data',     label: 'Общие данные',        icon: Database,    permission: 'core.catalog.read', section: 'catalog', rail: 'data' },
   { to: '/common-data/onec-nomenclature', label: 'Сопоставление с 1С', icon: LinkIcon,
-    permission: 'core.onec-nomenclature.read', section: 'catalog', rail: 'data' },
+    permission: ONEC_NOMENCLATURE_READ, requiredPermission: 'core.catalog.read', section: 'catalog', rail: 'data' },
   // Справочник сотрудников и связь с учётными записями (ТЗ WORK-27, WORK-47; work-01) — после «Общих данных»,
   // без группы (B15). Закрыт своим правом чтения: право на общие данные его не открывает, и наоборот.
   { to: '/employees',       label: 'Сотрудники',          icon: Person,      permission: 'core.employees.read', section: 'employees', rail: 'data' },

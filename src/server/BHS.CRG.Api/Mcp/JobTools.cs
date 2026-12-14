@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Security.Claims;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Jobs;
+using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -27,7 +28,7 @@ public record JobInfo(
 /// уведомлений не бывает, и задача для него просто перестаёт существовать.
 /// </summary>
 [McpServerToolType]
-public class JobTools(IJobService jobs, IHttpContextAccessor http, IAuthorizationService authorization)
+public class JobTools(IJobService jobs, AppDbContext db, IHttpContextAccessor http, IAuthorizationService authorization)
 {
     /// <summary>Агент действует ОТ ИМЕНИ пользователя — идентичность берём из его же JWT.</summary>
     internal static Guid RequireUserId(IHttpContextAccessor http)
@@ -64,7 +65,7 @@ public class JobTools(IJobService jobs, IHttpContextAccessor http, IAuthorizatio
         // Отсутствие задачи — ОШИБКА, а не пустой ответ. Пустоту опрашивающий в цикле прочтёт как
         // «ещё не готово» и будет ждать того, чего нет: отказ, переодетый в правдоподобный результат.
         var job = await jobs.GetAsync(jobId, RequireUserId(http), ct);
-        if (job is null || !await JobAccess.CanReadAsync(job, authorization, http.HttpContext!.User))
+        if (job is null || !await JobAccess.CanReadAsync(job, db, authorization, http.HttpContext!.User, ct))
             throw new McpException("Задача не найдена: такой задачи нет либо она принадлежит другому пользователю.");
         return new JobInfo(job.Id, job.Kind, job.Status, job.Title, job.TargetId,
             job.Progress, job.Error, job.CreatedAt, job.StartedAt, job.FinishedAt);

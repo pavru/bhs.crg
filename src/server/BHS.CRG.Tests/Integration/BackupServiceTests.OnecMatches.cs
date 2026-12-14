@@ -44,7 +44,7 @@ public partial class BackupServiceTests
         Assert.Equal(3, exported.OnecNomenclature!.Matches!.Length);
         var path = MatchPath(source, generation, visible);
         using var original = await GrantedSignIn.WithPermissionsAsync(fixture,
-            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch);
+            CorePermissions.OnecNomenclatureRead, CorePermissions.CatalogRead);
         var stale = VersionOf(await original.GetFromJsonAsync<JsonElement>(path));
 
         await fixture.ResetDatabaseAsync();
@@ -52,7 +52,8 @@ public partial class BackupServiceTests
         Assert.True(report.Success, string.Join("\n", report.Warnings));
 
         using var client = await GrantedSignIn.WithPermissionsAsync(fixture,
-            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch, CorePermissions.CatalogRead);
+            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit);
         var restored = await client.GetFromJsonAsync<JsonElement>(MatchPath(source, generation, missing));
         Assert.Equal("missing", restored.GetProperty("externalStatus").GetString());
         Assert.Equal("archived", restored.GetProperty("target").GetProperty("status").GetString());
@@ -93,7 +94,8 @@ public partial class BackupServiceTests
         }
 
         using var client = await GrantedSignIn.WithPermissionsAsync(fixture,
-            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch);
+            CorePermissions.OnecNomenclatureRead, CorePermissions.OnecNomenclatureMatch,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit);
         var path = MatchPath(source, generation, missing);
         var stale = VersionOf(await client.GetFromJsonAsync<JsonElement>(path));
         var exported = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;

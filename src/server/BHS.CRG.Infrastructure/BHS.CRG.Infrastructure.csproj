@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="BHS.CRG.Tests" />
     <ProjectReference Include="..\BHS.CRG.Application\BHS.CRG.Application.csproj" />
     <ProjectReference Include="..\BHS.CRG.Domain\BHS.CRG.Domain.csproj" />
     <ProjectReference Include="..\BHS.CRG.Plugins\BHS.CRG.Plugins.csproj" />

@@ -33,6 +33,9 @@ public static class OnecRefreshState
     internal static bool IsActive(OnecAttemptStatus status) =>
         status is OnecAttemptStatus.Queued or OnecAttemptStatus.Running;
 
+    public static IOrderedQueryable<OnecAttempt> NewestAttempts(IQueryable<OnecAttempt> attempts) =>
+        attempts.OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id);
+
     internal static bool IsCurrent(OnecSetting setting, OnecAttempt attempt) =>
         setting.Enabled && setting.SourceId == attempt.SourceId && setting.Version == attempt.SettingsVersion;
 
