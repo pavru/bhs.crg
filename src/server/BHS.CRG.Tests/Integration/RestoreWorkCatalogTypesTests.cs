@@ -98,4 +98,5 @@ public sealed class WorkCatalogRestoreHost(string moduleCode = WorkModule.Module
 {
     protected override string ModuleCode => moduleCode;
     protected override string DatabaseSuffix => "unfworkrestore";
+    protected override bool UseConnectionPooling => false;
 }
