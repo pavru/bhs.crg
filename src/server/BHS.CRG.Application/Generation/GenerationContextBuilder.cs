@@ -39,6 +39,9 @@ public interface IGenerationContextBuilder
 
     Task<BuiltGenerationContext> BuildAsync(
         DocumentView view, DataAccess access, SchemaCatalog schemas, CancellationToken ct);
+
+    Task<IReadOnlyList<QualityMaterialRow>> ListQualityMaterialsAsync(
+        DocumentView view, DataAccess access, bool includeDataSets, CancellationToken ct);
 }
 
 public class GenerationContextBuilder(
@@ -57,16 +60,7 @@ public class GenerationContextBuilder(
         DocumentView view, DataAccess access, SchemaCatalog schemas, CancellationToken ct)
     {
         var resolution = new List<ResolutionDiagnostic>();
-        var needsProvenance = MaterialIdentity.NeedsReferenceProvenance(schemas.AllTypes);
-        var context = needsProvenance
-            ? await entityResolver.ResolveForQualityLinksAsync(view, ct)
-            : await entityResolver.ResolveAsync(view, ct: ct);
-        await dataSetResolver.InjectAsync(context, view, access, resolution, ct);
-        // Значения по умолчанию из схемы типа (issue #53) — для полей, оставшихся без значения
-        // после реквизитов и привязок (самый низкий приоритет).
-        await entityResolver.ApplyDefaultsAsync(context, view, ct);
-        // Enum-поля: код → отображаемое имя (issue #59) — иначе в PDF попадёт сырой код.
-        await entityResolver.ResolveEnumLabelsAsync(context, view, ct);
+        var (context, needsProvenance) = await PrepareQualityInputAsync(view, access, schemas, true, resolution, ct);
         // Документы качества по идентичности материала (issue #585): без этого шага проверка не увидела
         // бы ни привязанных сертификатов, ни их отсутствия.
         await qualityLinkResolver.InjectAsync(context, view, ct);
@@ -92,5 +86,28 @@ public class GenerationContextBuilder(
         QualityLinkScanner.Scan(context, view.DocumentTypeId, schemas.AllTypes, checks, referenceAddresses);
 
         return new BuiltGenerationContext(context, resolution, checks);
+    }
+
+    public async Task<IReadOnlyList<QualityMaterialRow>> ListQualityMaterialsAsync(
+        DocumentView view, DataAccess access, bool includeDataSets, CancellationToken ct)
+    {
+        var schemas = await LoadSchemasAsync(ct);
+        var (context, _) = await PrepareQualityInputAsync(view, access, schemas, includeDataSets, null, ct);
+        return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes);
+    }
+
+    private async Task<(GenerationContext Context, bool NeedsProvenance)> PrepareQualityInputAsync(
+        DocumentView view, DataAccess access, SchemaCatalog schemas, bool includeDataSets,
+        List<ResolutionDiagnostic>? resolution, CancellationToken ct)
+    {
+        var needsProvenance = MaterialIdentity.NeedsReferenceProvenance(schemas.AllTypes);
+        var context = needsProvenance
+            ? await entityResolver.ResolveForQualityLinksAsync(view, ct)
+            : await entityResolver.ResolveAsync(view, ct: ct);
+        if (includeDataSets) await dataSetResolver.InjectAsync(context, view, access, resolution, ct);
+        // Умолчания дополняют реквизиты и привязки только после того, как те прочитаны.
+        await entityResolver.ApplyDefaultsAsync(context, view, ct);
+        await entityResolver.ResolveEnumLabelsAsync(context, view, ct);
+        return (context, needsProvenance);
     }
 }

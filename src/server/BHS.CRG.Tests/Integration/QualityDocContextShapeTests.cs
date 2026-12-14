@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
@@ -168,6 +169,15 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
         var after = await PrintAsync(act.Id);
         Assert.Equal(before, after);
 
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read");
+        var materialRows = await reader.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}");
+        var exactKey = firstUnit.Id.ToString();
+        Assert.Contains(materialRows!, row => row.Key == exactKey);
+        var replacement = await AddCertAsync(scope, seed.CertTypeId, "QA-REPLACEMENT");
+        using (var editScope = fixture.Services.CreateScope())
+            await M(editScope).Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new(exactKey, null)], replacement.Id));
+        Assert.DoesNotContain("QA-FIRST", await PrintAsync(act.Id, "QA-REPLACEMENT"));
+
         static JsonDocument DataWithUnit(Guid unit) =>
             JsonDocument.Parse($$"""{"Артикул":{"$ref":"catalog","entryId":"{{unit}}"} }""");
 
@@ -186,7 +196,7 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
                 [new(MaterialIdentity.KeyOf(second.Data.RootElement, ["Артикул"], referenceFields))], cert2.Id));
         }
 
-        async Task<string> PrintAsync(Guid actId)
+        async Task<string> PrintAsync(Guid actId, string firstCertificate = "QA-FIRST")
         {
             var instance = (await m.Send(new GetDocumentInstanceQuery(actId)))!;
             var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
@@ -205,7 +215,7 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
                 """, OutputFormat.Pdf, built.Context));
             using var pdf = UglyToad.PdfPig.PdfDocument.Open(bytes);
             var text = pdf.GetPage(1).Text;
-            Assert.Contains("QA-FIRST", text);
+            Assert.Contains(firstCertificate, text);
             Assert.Contains("QA-SECOND", text);
             return text;
         }

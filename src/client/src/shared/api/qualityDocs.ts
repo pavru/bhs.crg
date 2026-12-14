@@ -39,6 +39,21 @@ export interface MaterialLinkInput {
   label?: string | null;
 }
 
+export interface QualityMaterial {
+  key: string;
+  legacyKey: string | null;
+  label: string;
+  idValues: string[];
+}
+
+export function useQualityMaterials(documentId: string, version: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['quality-materials', documentId, version],
+    queryFn: ({ signal }) => apiClient.get<QualityMaterial[]>(`/quality-docs/materials/${documentId}`, { signal }).then(r => r.data),
+    enabled,
+  });
+}
+
 // ─── Library ────────────────────────────────────────────────────────────────
 
 export function useListQualityDocs(params: { scope?: CatalogScope; scopeId?: string; search?: string; enabled?: boolean }) {

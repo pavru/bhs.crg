@@ -182,21 +182,27 @@ public class IdentityImpactHandlerTests
     }
 
     [Theory]
-    [InlineData("муфта", "другая", false)]
-    [InlineData("фланец", "муфта", false)]
-    [InlineData("муфта", "другая", true)]
-    public async Task SchemaEdit_NoticesMaterialThatDiffersFromCatalogCard(string oldKey, string newKey, bool fromDataSet)
+    [InlineData("муфта", "другая", false, false)]
+    [InlineData("фланец", "муфта", false, false)]
+    [InlineData("муфта", "другая", true, false)]
+    [InlineData("муфта", "другая", true, true)]
+    public async Task SchemaEdit_NoticesMaterialThatDiffersFromCatalogCard(string oldKey, string newKey,
+        bool fromDataSet, bool usesMaterialBaseType)
     {
-        var type = Material("""
+        using var baseSchema = JsonDocument.Parse("""{"fields":[]}""");
+        var baseType = DocumentType.Create("Основа", "Basis", DocumentTypeKind.Composite, null, baseSchema,
+            TypeOwner.Core, TypeVisibility.Shared);
+        var type = DocumentType.Create("Материал", "MAT", DocumentTypeKind.Composite, baseType.Id, JsonDocument.Parse("""
             {"fields":[{"key":"Наименование","tags":["identity"]},{"key":"Артикул"},
               {"key":"Кач","type":"complex","tags":["material.qualityDocLink"]}]}
-            """);
+            """), TypeOwner.Core, TypeVisibility.Shared);
         using var draft = JsonDocument.Parse("""
             {"fields":[{"key":"Наименование"},{"key":"Артикул","tags":["identity"]},
               {"key":"Кач","type":"complex","tags":["material.qualityDocLink"]}]}
             """);
+        var target = usesMaterialBaseType ? baseType.Id : type.Id;
         var document = DocumentType.Create("Акт", "Act", DocumentTypeKind.Document, null, JsonDocument.Parse($$"""
-            {"fields":[{"key":"Материалы","type":"array","typeId":"{{type.Id}}"}]}
+            {"fields":[{"key":"Материалы","type":"array","typeId":"{{target}}"}]}
             """), TypeOwner.Core, TypeVisibility.Shared);
         var catalogRow = DomainObject.Create(type.Id, "Муфта", JsonDocument.Parse(
             """{"Наименование":"муфта","Артикул":"муфта"}"""), CatalogScope.System, null);
@@ -208,7 +214,7 @@ public class IdentityImpactHandlerTests
         documentRow.EnsureFacet();
         var bindings = fromDataSet ? new[] { DataSetBinding.For(documentRow.Id, Guid.NewGuid(), "Материалы", "{}") } : [];
         var link = MaterialQualityLink.Create(CatalogScope.System, null, "муфта", Guid.NewGuid());
-        var handler = new IdentityImpactHandler(new FakeRepo<DocumentType>([type, document]),
+        var handler = new IdentityImpactHandler(new FakeRepo<DocumentType>([baseType, type, document]),
             new FakeRepo<MaterialQualityLink>([link]), new FakeRepo<DomainObject>([catalogRow, documentRow]),
             new EmptyScopeSubtree(), new FakeRepo<DataSetBinding>(bindings));
 

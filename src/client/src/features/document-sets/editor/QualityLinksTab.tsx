@@ -7,7 +7,7 @@ import { usePreviewDataSetBindings } from '@/shared/api/datasets';
 import { useGetDocumentSet } from '@/shared/api/documentSets';
 import {
   useListQualityDocs, useListMaterialLinks, useSetMaterialLinks, useRemoveMaterialLink,
-  suggestLinks,
+  suggestLinks, useQualityMaterials,
   type LinkSuggestion, type QualityDocument, type MaterialLinkInput,
   type MaterialQualityLink,
 } from '@/shared/api/qualityDocs';
@@ -15,7 +15,8 @@ import {
   SCOPE_PRIORITY, type DocumentInstance, type DocumentType, type CatalogScope,
 } from '@/shared/api/types';
 import { groupByTargetScope, needsFallbackScope, widestTargetScope, type LinkScope } from './linkTargets';
-import { collectMaterialRows, materialIdentityKeys } from '@/shared/api/schema';
+import { collectMaterialRows, isMaterialType, materialIdentityKeys, resolveEffectiveFields } from '@/shared/api/schema';
+import { FUNCTIONAL_TAG, hasTag } from '@/shared/api/tags';
 import { identityKey, isIdentityKeyEmpty, normalizeKey } from '@/shared/api/identityKey';
 import {
   assessBulkLink, bestSuggestion, collectStrings, collidingIdentities, docHaystackStems,
@@ -24,7 +25,7 @@ import {
 import { QualityDocForm } from '@/features/quality-docs/QualityDocForm';
 import { useSnackbar } from '@/shared/ui/Snackbar';
 import { isExpired } from './qualityValidity';
-import type { MaterialRow } from './materialRow';
+import { materialLinkFor, type MaterialRow } from './materialRow';
 import { LinkPickerModal } from './LinkPickerModal';
 import { MaterialsTable } from './MaterialsTable';
 import { SuggestionsModal } from './SuggestionsModal';
@@ -67,9 +68,15 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // Разрыв связи — через подтверждение (issue #682): в проекте это общее правило для удаления, и
   // соседний экран контроля связок его уже соблюдает. Метку несём отдельно: у связки она бывает
   // пустой (до #554), а в строке имя материала под рукой.
-  const [breaking, setBreaking] = useState<{ link: MaterialQualityLink; label: string } | null>(null);
+  const [breaking, setBreaking] = useState<{ link: MaterialQualityLink; label: string; row: MaterialRow } | null>(null);
 
-  const { data: preview, isFetching, refetch } = usePreviewDataSetBindings({ ownerId: instance.id });
+  const hasReferenceIdentity = useMemo(() => allDocTypes.some(type => isMaterialType(type, allDocTypes)
+    && resolveEffectiveFields(type, allDocTypes).some(field =>
+      field.type === 'complex' && hasTag(field.tags, FUNCTIONAL_TAG.identity))), [allDocTypes]);
+  const serverRows = useQualityMaterials(instance.id, instance.updatedAt, hasReferenceIdentity);
+  const legacyPreview = usePreviewDataSetBindings({ ownerId: instance.id });
+  const preview = legacyPreview.data;
+  const { isFetching, refetch } = hasReferenceIdentity ? serverRows : legacyPreview;
   // Цепочка уровней комплекта (issue #587): раздел и стройка нужны и чтобы ЗАВЕСТИ связку выше
   // комплекта, и чтобы УВИДЕТЬ заведённую там — резолвер их учитывает с самого начала.
   const { data: set } = useGetDocumentSet(setId);
@@ -137,9 +144,10 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * убрать, узнал бы об этом из готового PDF.
    */
   const shadowedBy = (link: MaterialQualityLink): MaterialQualityLink | null => {
-    const rivals = allLinks.filter(l => l.materialKey === link.materialKey && l.id !== link.id);
-    if (rivals.length === 0) return null;
-    return rivals.reduce((a, b) => (SCOPE_PRIORITY[a.scope] <= SCOPE_PRIORITY[b.scope] ? a : b));
+    if (!breaking) return null;
+    return materialLinkFor(breaking.row, key => allLinks
+      .filter(candidate => candidate.materialKey === key && candidate.id !== link.id)
+      .sort((a, b) => SCOPE_PRIORITY[a.scope] - SCOPE_PRIORITY[b.scope])[0]) ?? null;
   };
 
   const linkByKey = useMemo(() => {
@@ -158,6 +166,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
 
   // Материалы из набора данных (превью) И из реквизитов (массивы материал-типа).
   const materials = useMemo<MaterialRow[]>(() => {
+    if (hasReferenceIdentity) return serverRows.data ?? [];
     const rows: MaterialRow[] = [];
     const seen = new Set<string>();
     const add = (rec: Record<string, unknown>) => {
@@ -185,7 +194,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     if (docType)
       for (const row of collectMaterialRows(docType, allDocTypes, instance.requisites)) add(row);
     return rows;
-  }, [preview, identityKeys, allDocTypes, instance]);
+  }, [hasReferenceIdentity, serverRows.data, preview, identityKeys, allDocTypes, instance]);
 
   // Строки, спорящие за одну связку (issue #585): совпало значение идентичности, но не ключ целиком.
   const colliding = useMemo(() => collidingIdentities(materials, normalizeKey), [materials]);
@@ -194,7 +203,8 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // поле идентичности» позволял двум связкам претендовать на один материал: на живых данных из 151
   // строки реестра у 49 нашлась связка и по артикулу, и по наименованию, и во всех 49 сертификаты
   // были разные — побеждала именная, потому что «Наименование» стоит в схеме раньше «Артикула».
-  const findLink = (m: MaterialRow) => linkByKey.get(m.key);
+  const findLink = (m: MaterialRow) => materialLinkFor(m, key => linkByKey.get(key));
+  const materialsByKey = new Map(materials.map(row => [row.key, row]));
 
   // Авто-подсказки: лучший непросроченный документ из библиотеки (правило — в bestSuggestion, там
   // же и порог, общий с ручной проверкой: до issue #682 их было два, и совпадали они случайно).
@@ -228,7 +238,8 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
 
   /** Область действующей связки материала — та, в которую его перепривязка и обязана писать. */
   const existingScopeOf = (m: { key: string }): LinkScope | undefined => {
-    const l = linkByKey.get(m.key);
+    const row = materialsByKey.get(m.key);
+    const l = row && findLink(row);
     return l ? { scope: l.scope, scopeId: l.scopeId ?? null } : undefined;
   };
 
@@ -375,7 +386,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   /** Выбранные строки, чья связка живёт ШИРЕ выбранного в селекторе уровня, — им правка уйдёт туда. */
   const widerThanSelector = materials
     .filter(m => selected.has(m.key))
-    .map(m => linkByKey.get(m.key))
+    .map(findLink)
     .filter((l): l is MaterialQualityLink => !!l && SCOPE_PRIORITY[l.scope] > SCOPE_PRIORITY[scope]);
 
   return (
@@ -389,7 +400,10 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
 
       {materials.length === 0 ? (
         <p className="text-body-medium text-on-surface-variant text-center py-6">
-          Нет материалов. Настройте набор данных (кнопка «Источники» в шапке документа) и нажмите «Обновить материалы».
+          {hasReferenceIdentity && serverRows.isError
+            ? 'Не удалось прочитать материалы. Нажмите «Обновить материалы», чтобы повторить.'
+            : isFetching ? 'Загрузка материалов…'
+              : 'Нет материалов. Настройте набор данных (кнопка «Источники» в шапке документа) и нажмите «Обновить материалы».'}
         </p>
       ) : (
         <MaterialsTable

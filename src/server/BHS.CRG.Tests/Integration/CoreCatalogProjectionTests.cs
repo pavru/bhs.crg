@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
@@ -240,6 +241,65 @@ public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) :
         Assert.Equal(supplierUnits.Id, fields.Single(field => field.Key == "ЕдПоставщика").TypeId);
         Assert.Equal("КодПоставщика", CoreDirectories.TaggedKey(projected, all, FunctionalTag.NomenclatureArticle));
         Assert.Equal("ЕдПоставщика", CoreDirectories.TaggedKey(projected, all, FunctionalTag.NomenclatureUnit));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyWorkVariant_DoesNotStopProjectionWhenDependenciesAreCreated(bool hasUnmappedRows)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var variant = await m.Send(new CreateDocumentTypeCommand("Старые варианты работ", CoreRecordTypes.WorkVariantCode,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse("""
+                {"fields":[{"key":"Наименование","title":"Прежнее название","type":"string"}]}
+                """), TypeOwner.Core));
+        if (hasUnmappedRows)
+        {
+            var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+            await records.AddAsync(DomainObject.Create(variant.Id, "В лотке", JsonDocument.Parse("""{"Наименование":"В лотке"}"""),
+                CatalogScope.System, null));
+            await records.SaveChangesAsync();
+        }
+
+        await scope.ServiceProvider.ProjectModuleTypesAsync();
+
+        var all = await types.GetAllAsync();
+        var saved = Assert.Single(all, type => type.Code == CoreRecordTypes.WorkVariantCode);
+        Assert.Equal(variant.Id, saved.Id);
+        Assert.Equal(hasUnmappedRows ? SchemaEditLevel.Open : SchemaEditLevel.Extendable, saved.EditLevel);
+        var fields = DocumentTypeSchemaReader.EffectiveFields(saved.Id, all.ToDictionary(type => type.Id));
+        Assert.Equal("Прежнее название", fields.Single(field => field.Key == CoreRecordTypes.WorkVariantNameKey).Title);
+        var workType = Assert.Single(all, type => type.Code == CoreRecordTypes.WorkTypeCode);
+        Assert.Equal(!hasUnmappedRows, fields.Any(field => field.Key == CoreRecordTypes.WorkVariantWorkTypeKey && field.TypeId == workType.Id));
+    }
+
+    [Fact]
+    public async Task LegacyNomenclature_DoesNotShadowRequiredFieldsDeclaredBySubtype()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var root = CreateType("LegacyMaterials", null, """
+            {"tags":["role.nomenclature"],"fields":[{"key":"Наименование","tags":["identity"]}]}
+            """);
+        root.SetAbstract(true);
+        var subtype = CreateType("LegacyCable", root.Id, $$"""
+            {"fields":[{"key":"АртикулПоставщика","type":"string","required":true},
+                {"key":"ЕдПоставщика","type":"complex","typeId":"{{units.Id}}","required":true}]}
+            """);
+        await types.AddAsync(root);
+        await types.AddAsync(subtype);
+        await types.SaveChangesAsync();
+        var originalSchema = root.Schema.RootElement.GetRawText();
+
+        var result = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
+
+        Assert.Contains("LegacyCable", result.Reason);
+        Assert.False(result.NeedsCreation);
+        Assert.Equal(originalSchema, (await types.GetByIdAsync(root.Id))!.Schema.RootElement.GetRawText());
     }
 
     private static DocumentType CreateType(string code, Guid? parent, string schema) =>

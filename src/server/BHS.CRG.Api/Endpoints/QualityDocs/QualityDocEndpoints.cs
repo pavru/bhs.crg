@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Jobs;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Jobs;
@@ -43,6 +45,16 @@ public static class QualityDocEndpoints
             var doc = await m.Send(new GetQualityDocumentQuery(id));
             return doc is null ? Results.NotFound() : Results.Ok(ToDto(doc));
         });
+
+        g.MapGet("/materials/{documentId:guid}", async (Guid documentId, IMediator m, ClaimsPrincipal user,
+            IRequestDataAccessResolver accessResolver, IGenerationContextBuilder builder, CancellationToken ct) =>
+        {
+            var document = await m.Send(new GetDocumentInstanceQuery(documentId), ct);
+            if (document is null) return Results.NotFound();
+            var access = await accessResolver.ForAsync(user, ct);
+            return Results.Ok(await builder.ListQualityMaterialsAsync(DocumentView.From(document), access,
+                access.Allows(CorePermissions.DataSetsRead), ct));
+        }).RequireAuthorization(AppPolicies.Permission("id.document.read"));
 
         // 409 на занятое имя (issue #588): в области имена документов различаются, иначе выбор из
         // списка становится выбором вслепую.

@@ -12,11 +12,14 @@ public sealed class MaterialKeySchema
 
     private readonly IReadOnlyDictionary<Guid, IReadOnlySet<string>> references;
     private readonly Dictionary<Guid, Dictionary<string, Guid>> inline;
+    private readonly Dictionary<Guid, Guid> parents;
     private readonly IReadOnlySet<string> untyped;
 
     public MaterialKeySchema(IReadOnlyList<DocumentType> types)
     {
         var byId = types.ToDictionary(type => type.Id);
+        parents = types.Where(type => type.ParentId is { } parent && byId.ContainsKey(parent))
+            .ToDictionary(type => type.Id, type => type.ParentId!.Value);
         var fields = types.ToDictionary(type => type.Id, type => DocumentTypeSchemaReader.EffectiveFields(type.Id, byId));
         references = MaterialIdentity.ReferenceFieldsOf(types);
         inline = fields.ToDictionary(pair => pair.Key, pair => pair.Value
@@ -46,14 +49,25 @@ public sealed class MaterialKeySchema
 
     internal HashSet<Guid> MaterialContainers()
     {
-        var ids = references.Keys.ToHashSet();
+        var ids = MaterialTypesWithBases();
         int previous;
         do
         {
             previous = ids.Count;
+            // Привязка набора может материализовать подтип в поле, объявленное его базовым типом.
+            foreach (var type in ids.ToArray())
+                if (parents.TryGetValue(type, out var parent)) ids.Add(parent);
             foreach (var (type, fields) in inline)
                 if (fields.Values.Any(ids.Contains)) ids.Add(type);
         } while (ids.Count != previous);
+        return ids;
+    }
+
+    internal HashSet<Guid> MaterialTypesWithBases()
+    {
+        var ids = references.Keys.ToHashSet();
+        foreach (var type in references.Keys)
+            for (var current = type; parents.TryGetValue(current, out var parent) && ids.Add(parent); current = parent) { }
         return ids;
     }
 

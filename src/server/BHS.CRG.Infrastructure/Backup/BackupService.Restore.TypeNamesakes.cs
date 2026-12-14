@@ -62,8 +62,7 @@ public partial class BackupService
     {
         var all = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
         var byId = all.ToDictionary(type => type.Id);
-        var catalogSpecs = CoreRecordTypes.All.Where(spec => CoreCatalogProjectionHandler.Handles(spec)
-            || spec == CoreRecordTypes.WorkVariant).ToArray();
+        var catalogSpecs = CoreRecordTypes.All.Where(CoreCatalogProjectionHandler.Handles).ToArray();
         var importedCodes = items.Select(item => item.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var replaced = all.Where(type => importedCodes.Contains(type.Code) && !copyIds.Contains(type.Id))
             .Select(type => type.Id).ToHashSet();
