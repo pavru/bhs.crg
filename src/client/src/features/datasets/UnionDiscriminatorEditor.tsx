@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Icon } from '@/shared/ui/Icon';
 import { Add, ChevronRight, Close, KeyboardArrowDown, Warning } from '@/shared/ui/icons';
-import { MappingEditor } from '@/features/document-sets/editor/DataSetsTab';
+import { MappingEditor } from '@/features/document-sets/editor/MappingEditor';
 import { parseSourceColumnNames } from '@/shared/api/datasetHelpers';
 import type { SchemaField } from '@/shared/api/schema';
 import type { DataSetSource, DocumentType, MaterializeDiscriminator } from '@/shared/api/types';

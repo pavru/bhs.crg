@@ -9,7 +9,7 @@ import { TypePickerField } from '@/shared/ui/TypePickerField';
 import type { PickType } from '@/shared/ui/TypePicker';
 import { useListDocumentTypes } from '@/shared/api/documentTypes';
 import { useSetMaterialization, useMaterializePreview } from '@/shared/api/datasets';
-import { MappingEditor } from '@/features/document-sets/editor/DataSetsTab';
+import { MappingEditor } from '@/features/document-sets/editor/MappingEditor';
 import { VariantPicker } from '@/features/document-sets/fields/VariantPicker';
 import { UnionDiscriminatorEditor } from './UnionDiscriminatorEditor';
 import { discriminatorProblem } from './unionDiscriminator';

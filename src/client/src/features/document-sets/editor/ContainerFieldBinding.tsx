@@ -1,8 +1,9 @@
+import { useCan } from '@/shared/api/access';
 import { useMemo, useState } from 'react';
 import { LinkOff } from '@/shared/ui/icons';
 import { Modal, ModalAction, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { SourceBindingTrigger } from './SourceBindingTrigger';
-import { MappingEditor } from './DataSetsTab';
+import { MappingEditor } from './MappingEditor';
 import {
   useAvailableDataSetFiles, useCreateDataSetBinding, useUpdateDataSetBinding, useDeleteDataSetBinding,
 } from '@/shared/api/datasets';
@@ -40,6 +41,7 @@ export function ContainerFieldBinding({ instanceId, setId, field, allDocTypes, b
   allDocTypes: DocumentType[];
   bindings: DataSetBinding[];
 }) {
+  const canEdit = useCan().permission('core.datasets.edit');
   const [open, setOpen] = useState(false);
   const isTabular = field.type === 'array' || field.type === 'doc-array';
   const isComplexRef = field.type === 'complex'; // caталог-ref по имени/идентификатору (scalar-slice)
@@ -49,7 +51,7 @@ export function ContainerFieldBinding({ instanceId, setId, field, allDocTypes, b
   const sliceBinding = bindings.find(b => !b.targetFieldKey && b.mapping?.[field.key]);
   const isBound = !!targetBinding || !!sliceBinding;
 
-  const { data: files = [] } = useAvailableDataSetFiles(setId);
+  const { data: files = [] } = useAvailableDataSetFiles(canEdit ? setId : '');
   const create = useCreateDataSetBinding();
   const update = useUpdateDataSetBinding();
   const del = useDeleteDataSetBinding();
@@ -134,6 +136,8 @@ export function ContainerFieldBinding({ instanceId, setId, field, allDocTypes, b
    */
   const locked = isLockedField(field);
   const saveDisabled = locked || !selectedSource || busy || (refMode && !mapping[field.key]) || (isTabular && !isMaterialized && Object.keys(mapping).length === 0);
+
+  if (!canEdit) return null;
 
   return (
     <>

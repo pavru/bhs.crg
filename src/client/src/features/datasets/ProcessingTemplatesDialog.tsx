@@ -1,3 +1,4 @@
+import { useCan } from '@/shared/api/access';
 import { useState } from 'react';
 import { Icon } from '@/shared/ui/Icon';
 import { Add, Check, Delete, Edit, FilterAlt, FunctionIcon, Layers, RouteIcon, SwapVert, type IconDef } from '@/shared/ui/icons';
@@ -172,7 +173,7 @@ function TemplateForm({
 
 // ─── Template row ─────────────────────────────────────────────────────────────
 
-function TemplateRow({ template }: { template: DataSetProcessingTemplate }) {
+function TemplateRow({ template, canEdit }: { template: DataSetProcessingTemplate; canEdit: boolean }) {
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const update = useUpdateProcessingTemplate();
@@ -205,24 +206,28 @@ function TemplateRow({ template }: { template: DataSetProcessingTemplate }) {
             <StepCount icon={SwapVert} what="Ключей сортировки" count={sortCount} />
           </div>
         </div>
-        <IconButton label="Редактировать" onClick={() => setEditing(e => !e)} icon={Edit} />
-        {!confirming ? (
-          <IconButton label="Удалить" danger onClick={() => setConfirming(true)} icon={Delete} />
-        ) : (
-          <div className="flex items-center gap-1.5 text-body-small">
-            <span className="text-on-surface-variant">Удалить?</span>
-            <button onClick={() => del.mutateAsync({ id: template.id }).then(() => setConfirming(false))}
-              disabled={del.isPending} className="px-2 py-0.5 rounded-xs text-label-small text-on-error bg-error">
-              Да
-            </button>
-            <button onClick={() => setConfirming(false)} className="px-2 py-0.5 rounded-xs bg-surface-container text-on-surface-variant">
-              Нет
-            </button>
-          </div>
+        {canEdit && (
+          <>
+            <IconButton label="Редактировать" onClick={() => setEditing(e => !e)} icon={Edit} />
+            {!confirming ? (
+              <IconButton label="Удалить" danger onClick={() => setConfirming(true)} icon={Delete} />
+            ) : (
+              <div className="flex items-center gap-1.5 text-body-small">
+                <span className="text-on-surface-variant">Удалить?</span>
+                <button onClick={() => del.mutateAsync({ id: template.id }).then(() => setConfirming(false))}
+                  disabled={del.isPending} className="px-2 py-0.5 rounded-xs text-label-small text-on-error bg-error">
+                  Да
+                </button>
+                <button onClick={() => setConfirming(false)} className="px-2 py-0.5 rounded-xs bg-surface-container text-on-surface-variant">
+                  Нет
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      {editing && (
+      {canEdit && editing && (
         <div className="px-4 pb-4 bg-surface-container-low">
           <TemplateForm initial={template} onSave={handleSave} onCancel={() => setEditing(false)} saving={update.isPending} />
         </div>
@@ -234,6 +239,7 @@ function TemplateRow({ template }: { template: DataSetProcessingTemplate }) {
 // ─── Main dialog ──────────────────────────────────────────────────────────────
 
 export function ProcessingTemplatesDialog({ onClose }: { onClose: () => void }) {
+  const canEdit = useCan().permission('core.datasets.edit');
   const { data: templates = [], isLoading } = useListProcessingTemplates();
   const create = useCreateProcessingTemplate();
   const [adding, setAdding] = useState(false);
@@ -254,14 +260,14 @@ export function ProcessingTemplatesDialog({ onClose }: { onClose: () => void }) 
       <Card flush className="mb-4">
         {isLoading ? (
           <div className="p-6 text-center text-body-medium text-on-surface-variant">Загрузка...</div>
-        ) : templates.length === 0 && !adding ? (
+        ) : templates.length === 0 && !(canEdit && adding) ? (
           <div className="p-6 text-center text-body-medium text-on-surface-variant">Нет шаблонов обработки.</div>
         ) : (
-          templates.map(t => <TemplateRow key={t.id} template={t} />)
+          templates.map(t => <TemplateRow key={t.id} template={t} canEdit={canEdit} />)
         )}
       </Card>
 
-      {adding ? (
+      {canEdit && (adding ? (
         <Card title="Новый шаблон">
           <TemplateForm onSave={handleCreate} onCancel={() => setAdding(false)} saving={create.isPending} />
         </Card>
@@ -269,7 +275,7 @@ export function ProcessingTemplatesDialog({ onClose }: { onClose: () => void }) 
         <button onClick={() => setAdding(true)} className="flex items-center gap-2 text-body-medium font-medium px-3 py-2 rounded-sm text-on-primary-container bg-primary-container">
           <Icon icon={Add} size={18} /> Добавить шаблон
         </button>
-      )}
+      ))}
     </Modal>
   );
 }

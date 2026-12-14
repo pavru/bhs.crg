@@ -1,3 +1,4 @@
+import { useCan } from '@/shared/api/access';
 import { formatDate } from '@/shared/format/format';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
@@ -80,8 +81,8 @@ function LevelChip({ file }: { file: DataSetFile }) {
 
 /** Detail выбранного набора: шапка (имя + формат + дата + скачать/обновить/удалить) + баннер статуса
  *  распознавания (если идёт) + панель источников. */
-function FileDetail({ file, inherited, job }: {
-  file: DataSetFile; inherited: boolean; job?: ActiveJob;
+function FileDetail({ file, inherited, job, canEdit }: {
+  file: DataSetFile; inherited: boolean; job?: ActiveJob; canEdit: boolean;
 }) {
   // Уровень для мутаций берём У ФАЙЛА, а не у экрана (issue #721): унаследованный набор правится
   // отсюда, но принадлежит своему уровню, и замена/удаление должны уйти от его имени.
@@ -111,30 +112,32 @@ function FileDetail({ file, inherited, job }: {
           {/* У системного набора файла нет: скачивать, заменять и распознавать нечего. */}
           {!isSystem && (
             <>
-              <input ref={updateInputRef} type="file" accept={ACCEPT} className="hidden" onChange={handleReplace} />
-              <FileRecognizeActions file={file} />
+              <FileRecognizeActions file={file} canEdit={canEdit} />
               <IconButton label="Скачать оригинальный файл" onClick={handleDownload} disabled={downloading} icon={Download} />
-              <IconButton label="Обновить файл (привязки сохранятся)"
-                onClick={() => updateInputRef.current?.click()} disabled={update.isPending} loading={update.isPending} icon={Refresh} />
+              {canEdit && <>
+                <input ref={updateInputRef} type="file" accept={ACCEPT} className="hidden" onChange={handleReplace} />
+                <IconButton label="Обновить файл (привязки сохранятся)"
+                  onClick={() => updateInputRef.current?.click()} disabled={update.isPending} loading={update.isPending} icon={Refresh} />
+              </>}
             </>
           )}
-          <IconButton label="Удалить набор" danger onClick={() => setConfirming(true)} icon={Delete} />
+          {canEdit && <IconButton label="Удалить набор" danger onClick={() => setConfirming(true)} icon={Delete} />}
         </div>
       </div>
       {job && (
         <div className="flex items-center gap-2 px-4 py-2 text-body-small bg-primary-container/50 border-b border-outline-variant text-on-surface-variant">
           <CircularProgress size={18} className="text-primary shrink-0" />
           <span className="flex-1 min-w-0 truncate">{job.progress ?? job.title ?? 'Распознаётся…'}</span>
-          {job.status === 'Queued' && (
+          {canEdit && job.status === 'Queued' && (
             <button onClick={() => cancel.mutate(job.id)} disabled={cancel.isPending}
               className="text-primary state-layer shrink-0 disabled-content">Отменить</button>
           )}
         </div>
       )}
       <div className="px-4 py-3">
-        <SourcesPanel file={file} />
+        <SourcesPanel file={file} canEdit={canEdit} />
       </div>
-      <ConfirmDialog open={confirming} onOpenChange={o => { if (!o) setConfirming(false); }}
+      <ConfirmDialog open={canEdit && confirming} onOpenChange={o => { if (!o) setConfirming(false); }}
         title={`Удалить набор «${file.name}»?`}
         description={<>
           {/* Унаследованный набор общий (issue #721): удаление отсюда — не «убрать у себя», а
@@ -203,6 +206,7 @@ function AllFilesOverview({ files, inheritedCount, onOpen }: {
 const SELECTION_KEYS = ['file'] as const;
 
 export function DataSetsResource({ scope, scopeId }: { scope: CatalogScope; scopeId?: string }) {
+  const canEdit = useCan().permission('core.datasets.edit');
   const { data: allFiles = [], isLoading } = useListDataSetFiles(scope, scopeId, true);
   const upload = useUploadDataSetFile();
   const createSystem = useCreateSystemDataSetFile();
@@ -343,14 +347,15 @@ export function DataSetsResource({ scope, scopeId }: { scope: CatalogScope; scop
     </>
   );
 
-  const overlay = dragOver && (
+  const overlay = canEdit && dragOver && (
     <div className="absolute inset-0 z-10 rounded-md border-2 border-dashed border-primary bg-primary-container/60 flex items-center justify-center pointer-events-none">
       <span className="text-body-medium font-medium text-primary">Отпустите файл — загрузим в набор</span>
     </div>
   );
 
   return (
-    <div className="relative" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+    <div className="relative" onDragOver={canEdit ? onDragOver : undefined} onDragLeave={canEdit ? onDragLeave : undefined}
+      onDrop={canEdit ? onDrop : undefined}>
       {overlay}
       {isLoading ? (
         <div className="p-8 text-center text-body-medium text-on-surface-variant">Загрузка...</div>
@@ -358,11 +363,11 @@ export function DataSetsResource({ scope, scopeId }: { scope: CatalogScope; scop
         // Пусто — когда нет ни своих, ни унаследованных (issue #721): при одних унаследованных
         // экран обязан остаться рейлом, иначе к ним нет входа вовсе.
         <>
-          <input ref={fileInputRef} type="file" accept={ACCEPT} className="hidden" onChange={handleFileInput} />
+          {canEdit && <input ref={fileInputRef} type="file" accept={ACCEPT} className="hidden" onChange={handleFileInput} />}
           <EmptyState icon={<Icon icon={Database} size={40} />} title="Пока нет наборов данных"
-            description={'Загрузите файл (CSV, XLSX, XML, JSON, ZIP, PDF) или перетащите его сюда — из него можно собирать источники для колонок и таблиц документов.'
-              + (offerSystemFile ? ' Либо возьмите данные самой системы: например, перечень документов комплекта.' : '')}
-            action={
+            description={canEdit ? 'Загрузите файл (CSV, XLSX, XML, JSON, ZIP, PDF) или перетащите его сюда — из него можно собирать источники для колонок и таблиц документов.'
+              + (offerSystemFile ? ' Либо возьмите данные самой системы: например, перечень документов комплекта.' : '') : undefined}
+            action={canEdit && (
               <div className="flex items-center gap-2">
                 <Button variant="filled" onClick={() => fileInputRef.current?.click()}
                   loading={uploading} icon={<Icon icon={Upload} size={18} />}>Загрузить файл</Button>
@@ -371,7 +376,7 @@ export function DataSetsResource({ scope, scopeId }: { scope: CatalogScope; scop
                     loading={createSystem.isPending} icon={<Icon icon={Database} size={18} />}>Данные системы</Button>
                 )}
               </div>
-            } />
+            )} />
           {uploadError && <p className="text-body-small text-error text-center mt-2">{uploadError}</p>}
         </>
       ) : (
@@ -412,7 +417,7 @@ export function DataSetsResource({ scope, scopeId }: { scope: CatalogScope; scop
               </>
             )}
 
-            <div className="pt-2">{uploadBtn}</div>
+            {canEdit && <div className="pt-2">{uploadBtn}</div>}
             {uploadError && <p className="text-label-small text-error px-1 pt-1">{uploadError}</p>}
           </aside>
 
@@ -421,7 +426,7 @@ export function DataSetsResource({ scope, scopeId }: { scope: CatalogScope; scop
             {isAll ? (
               <AllFilesOverview files={files} inheritedCount={inheritedFiles.length} onOpen={setSelected} />
             ) : selectedFile ? (
-              <FileDetail file={selectedFile} inherited={selectedInherited} job={jobForFile(selectedFile)} />
+              <FileDetail file={selectedFile} inherited={selectedInherited} canEdit={canEdit} job={jobForFile(selectedFile)} />
             ) : (
               <div className="text-center py-10 text-on-surface-variant text-body-medium">
                 Набор не найден. <button className="text-primary state-layer" onClick={() => setSelected(ALL)}>Ко всем наборам</button>

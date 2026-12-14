@@ -105,8 +105,8 @@ function SourceRowCountBadge({ sourceId }: { sourceId: string }) {
 /** fixedExtraction — извлечение задано выбором кандидата (PDF-проекция, системная консолидация)
  *  и вручную не редактируется: менять там нечего, кроме имени. */
 /** siblingNames — имена ОСТАЛЬНЫХ источников набора: ими проверяется занятость имени в диалогах. */
-function SourceRow({ src, isPdf, fixedExtraction, canManageExtraction, templates, maxColumns, siblingNames, onEdit }: {
-  src: DataSetSource; isPdf: boolean; fixedExtraction: boolean; canManageExtraction: boolean;
+function SourceRow({ src, isPdf, fixedExtraction, canEdit, templates, maxColumns, siblingNames, onEdit }: {
+  src: DataSetSource; isPdf: boolean; fixedExtraction: boolean; canEdit: boolean;
   templates: DataSetProcessingTemplate[]; maxColumns: number; siblingNames: string[];
   onEdit: (src: DataSetSource) => void;
 }) {
@@ -157,24 +157,25 @@ function SourceRow({ src, isPdf, fixedExtraction, canManageExtraction, templates
       .catch(e => toast.apiError(e, 'Не удалось выгрузить источник'));
 
   const badge = (n: number) => (n > 0 ? String(n) : undefined);
-  const actions: RowAction[] = [
+  const exportAction: RowAction = { key: 'export', label: 'Экспорт', icon: Download, submenu: [
+    { key: 'export-xlsx', label: 'XLSX', onSelect: () => runExport('xlsx') },
+    { key: 'export-xls', label: 'XLS', onSelect: () => runExport('xls') },
+    { key: 'export-csv', label: 'CSV', onSelect: () => runExport('csv') },
+  ] };
+  const actions: RowAction[] = canEdit ? [
     { key: 'filter', label: 'Фильтрация строк', icon: FilterAlt, onSelect: () => openProcessing('filter'), badge: badge(filterCount) },
     { key: 'transform', label: 'Вычисляемые колонки', icon: FunctionIcon, onSelect: () => openProcessing('transforms'), badge: badge(transformCount) },
     { key: 'sort', label: 'Сортировка строк', icon: SwapVert, onSelect: () => openProcessing('sort'), badge: badge(sortCount) },
     { key: 'apply-tpl', label: 'Применить шаблон', icon: SpaceDashboard, disabled: templates.length === 0 || applyTemplateMutation.isPending,
       submenu: templates.map(t => ({ key: t.id, label: t.name, onSelect: () => applyTemplate(t.id) })) },
     { key: 'save-tpl', label: 'Сохранить как шаблон…', icon: BookmarkAdd, onSelect: () => openProcessing('template') },
-    { key: 'export', label: 'Экспорт', icon: Download, submenu: [
-      { key: 'export-xlsx', label: 'XLSX', onSelect: () => runExport('xlsx') },
-      { key: 'export-xls', label: 'XLS', onSelect: () => runExport('xls') },
-      { key: 'export-csv', label: 'CSV', onSelect: () => runExport('csv') },
-    ] },
+    exportAction,
     { key: 'rename', label: 'Переименовать…', icon: Title, onSelect: () => setRenaming(true) },
     { key: 'duplicate', label: 'Создать копию…', icon: ContentCopy, onSelect: () => setDuplicating(true), disabled: duplicateMutation.isPending },
     { key: 'materialize', label: src.materializeTypeId ? 'Материализация (настроена)' : 'Материализация…', icon: Widgets, onSelect: () => setMaterializing(src) },
-    ...(canManageExtraction && !fixedExtraction ? [{ key: 'edit', label: 'Редактировать', icon: Edit, onSelect: () => onEdit(src) }] : []),
-    ...(canManageExtraction ? [{ key: 'delete', label: 'Удалить источник', icon: Delete, danger: true, onSelect: () => setConfirmDelete(true) }] : []),
-  ];
+    ...(!fixedExtraction ? [{ key: 'edit', label: 'Редактировать', icon: Edit, onSelect: () => onEdit(src) }] : []),
+    { key: 'delete', label: 'Удалить источник', icon: Delete, danger: true, onSelect: () => setConfirmDelete(true) },
+  ] : [exportAction];
 
   return (
     <div className="text-body-small rounded-sm p-2 bg-surface-container">
@@ -241,13 +242,13 @@ function SourceRow({ src, isPdf, fixedExtraction, canManageExtraction, templates
         </div>
       </div>
 
-      {processing && (
+      {canEdit && processing && (
         <SourceProcessingDialogs kind={processing.kind} base={processing.base} onClose={() => setProcessing(null)} />
       )}
       {previewing && <SourcePreviewDialog source={src} onClose={() => setPreviewing(false)} />}
-      {materializing && <MaterializationDialog source={materializing} onClose={() => setMaterializing(null)} />}
+      {canEdit && materializing && <MaterializationDialog source={materializing} onClose={() => setMaterializing(null)} />}
 
-      {renaming && (
+      {canEdit && renaming && (
         <SourceNameDialog title="Переименовать источник" defaultName={src.name} takenNames={siblingNames}
           isPending={renameMutation.isPending} error={renameMutation.error?.message} confirmLabel="Сохранить"
           onSubmit={name => renameMutation.mutateAsync({ id: src.id, name }).then(() => setRenaming(false), () => {})}
@@ -257,7 +258,7 @@ function SourceRow({ src, isPdf, fixedExtraction, canManageExtraction, templates
           другое, иначе копию заводить было бы незачем. */}
       {/* Копии занят и сам оригинал — иначе «Акты» предлагалось бы копии «Акты» как свободное
           (siblingNames исключает свой источник ради переименования) и упиралось бы в отказ сервера. */}
-      {duplicating && (
+      {canEdit && duplicating && (
         <SourceNameDialog title="Создать копию источника"
           hint="Копия наследует извлечение, обработку (фильтр/вычисляемые колонки/сортировку) и материализацию. Назовите её по назначению — в привязке источники различимы только названием."
           defaultName={nextSourceName([...siblingNames, src.name], src.name)}
@@ -268,7 +269,7 @@ function SourceRow({ src, isPdf, fixedExtraction, canManageExtraction, templates
       )}
 
       <ConfirmDialog
-        open={confirmDelete}
+        open={canEdit && confirmDelete}
         onOpenChange={o => { if (!o) setConfirmDelete(false); }}
         title={`Удалить источник «${src.name}»?`}
         description={src.bindingCount
@@ -292,7 +293,7 @@ function SourceRow({ src, isPdf, fixedExtraction, canManageExtraction, templates
  * (issue #237, рейл-по-файлу: file-actions в toolbar, не текстовые ссылки). Владеет диалогами профиля
  * и конфликта ручной группировки. Для не-PDF рендерит null.
  */
-export function FileRecognizeActions({ file }: { file: DataSetFile }) {
+export function FileRecognizeActions({ file, canEdit }: { file: DataSetFile; canEdit: boolean }) {
   const recognizeFile = useRecognizeFile();
   const [recognizeConflict, setRecognizeConflict] = useState(false);
   const [profileDialog, setProfileDialog] = useState(false);
@@ -312,7 +313,7 @@ export function FileRecognizeActions({ file }: { file: DataSetFile }) {
     if (isManualGroupingConflict(err)) { setRecognizeConflict(true); return; }
     setRecognizeRefusal(recognitionRefusal(err));
   }
-  const { data: candidates = [] } = useSourceCandidates(isPdf ? file.id : undefined);
+  const { data: candidates = [] } = useSourceCandidates(canEdit && isPdf ? file.id : undefined);
 
   function handleRecognizeDataset(confirm = false) {
     if (profile || candidates.length > 0) {
@@ -326,25 +327,25 @@ export function FileRecognizeActions({ file }: { file: DataSetFile }) {
 
   return (
     <>
-      <IconButton label={profile ? 'Распознать заново' : 'Распознать'}
-        onClick={() => handleRecognizeDataset()} disabled={recognizeFile.isPending || recognizing} loading={recognizing} icon={DocumentScanner} />
+      {canEdit && <IconButton label={profile ? 'Распознать заново' : 'Распознать'}
+        onClick={() => handleRecognizeDataset()} disabled={recognizeFile.isPending || recognizing} loading={recognizing} icon={DocumentScanner} />}
       {isGostDataset && (
-        <IconButton label="Разбиение — перенос страниц, типы таблиц, распознавание таблицы"
+        <IconButton label={canEdit ? 'Разбиение — перенос страниц, типы таблиц, распознавание таблицы' : 'Просмотреть разбиение'}
           onClick={() => navigate(`/datasets/files/${file.id}/grouping`, { state: { sourceName: file.name } })} icon={ContentCut} />
       )}
       {/* Профили распознавания набора (issue #412) — параметры к промптам штампа/обложки/счёта. */}
-      <IconButton label="Профили распознавания набора — какими параметрами читать штамп, обложку, счёт"
-        onClick={() => setFileProfilesDialog(true)} icon={Tune} />
-      {profileDialog && (
+      {canEdit && <IconButton label="Профили распознавания набора — какими параметрами читать штамп, обложку, счёт"
+        onClick={() => setFileProfilesDialog(true)} icon={Tune} />}
+      {canEdit && profileDialog && (
         <PdfSourceDialog fileId={file.id} onClose={() => setProfileDialog(false)}
           onRecognizeError={handleRecognizeError} />
       )}
-      {fileProfilesDialog && <FileProfilesDialog file={file} onClose={() => setFileProfilesDialog(false)} />}
-      {recognizeRefusal && (
+      {canEdit && fileProfilesDialog && <FileProfilesDialog file={file} onClose={() => setFileProfilesDialog(false)} />}
+      {canEdit && recognizeRefusal && (
         <RecognitionBlockedDialog message={recognizeRefusal.message} configurable={recognizeRefusal.configurable}
           onClose={() => setRecognizeRefusal(null)} />
       )}
-      <ConfirmDialog open={recognizeConflict} onOpenChange={o => { if (!o) setRecognizeConflict(false); }}
+      <ConfirmDialog open={canEdit && recognizeConflict} onOpenChange={o => { if (!o) setRecognizeConflict(false); }}
         title="Разбиение было скорректировано вручную"
         description={<p>Повторное автораспознавание сотрёт ручные правки разбиения на документы. Продолжить?</p>}
         confirmLabel="Распознать заново"
@@ -355,10 +356,11 @@ export function FileRecognizeActions({ file }: { file: DataSetFile }) {
 }
 
 export function SourcesPanel({
-  file,
+  file, canEdit,
   maxColumns = 8,
 }: {
   file: DataSetFile;
+  canEdit: boolean;
   maxColumns?: number;
 }) {
   const [editing, setEditing] = useState<DataSetSource | 'new' | null>(null);
@@ -368,7 +370,6 @@ export function SourcesPanel({
   // Управление источниками (создать/удалить) — для всех форматов (issue #20). PDF создаёт источники
   // через распознавание (PdfSourceDialog) и не редактируется вручную (см. гейт `!isPdf` у «Редактировать»);
   // прочие форматы — полное создание/редактирование/переименование/удаление.
-  const canManageExtraction = true;
   const sources = file.sources;
   // Кандидаты на источник (issue #30/#34): для всех форматов — логические таблицы/листы набора,
   // которых ещё нет как источников, создаются в один клик. PDF — Обложка/Титул из распознанной
@@ -397,7 +398,7 @@ export function SourcesPanel({
         <span className="text-title-small text-on-surface-variant">
           Источники{sources.length > 0 ? ` · ${sources.length}` : ''}
         </span>
-        {canManageExtraction && !systemDeadEnd && (
+        {canEdit && !systemDeadEnd && (
           <Button variant="outlined" icon={<Icon icon={Add} size={18} />} onClick={() => setEditing('new')}>
             Добавить источник
           </Button>
@@ -415,7 +416,7 @@ export function SourcesPanel({
         )}
         {sources.map(src => (
           <SourceRow key={src.id} src={src} isPdf={isPdf} fixedExtraction={isPdf || isSystem}
-            canManageExtraction={canManageExtraction}
+            canEdit={canEdit}
             templates={templates} maxColumns={maxColumns}
             siblingNames={sourceNames.filter((_, i) => sources[i].id !== src.id)}
             onEdit={setEditing} />
@@ -451,7 +452,7 @@ export function SourcesPanel({
                       </Tooltip>
                     )}
                   </span>
-                  {pending ? (
+                  {canEdit && (pending ? (
                     <Tooltip content="Распознать таблицу этого документа — затем можно создать источник">
                       <button type="button" disabled={recognizeTable.isPending}
                         onClick={() => recognizeTable.mutate(c.firstPageIndex!)}
@@ -478,7 +479,7 @@ export function SourcesPanel({
                       className="flex items-center gap-0.5 text-primary state-layer disabled-content">
                       <Icon icon={Add} size={18} /> Создать
                     </button>
-                  )}
+                  ))}
                 </div>
               );
             })}
@@ -491,7 +492,7 @@ export function SourcesPanel({
         )}
       </div>
 
-      {addingMore && (
+      {canEdit && addingMore && (
         <SourceNameDialog title={`Ещё один источник: ${addingMore.name}`}
           hint="Та же консолидация данных системы, отдельный источник: свои фильтр, вычисляемые колонки, сортировка и материализация. Назовите его по назначению."
           defaultName={nextSourceName(sourceNames, addingMore.name)} takenNames={sourceNames}
@@ -504,7 +505,7 @@ export function SourcesPanel({
 
       {/* «Добавить источник» — обычный диалог создания источника для ВСЕХ форматов, включая PDF
           (выбор кандидата-проекции, как лист Excel). Диалог выбора профиля — только у «Распознать». */}
-      {editing && (
+      {canEdit && editing && (
         <SourceEditorDialog
           fileId={file.id}
           format={file.format}

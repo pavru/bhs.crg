@@ -13,6 +13,7 @@ import type { GostGroupingGroup, GostGroupKind } from '@/shared/api/types';
 import { Button, IconButton } from '@/shared/ui/Button';
 import { ruCount } from '@/shared/utils/pluralize';
 import { RecognitionBlockedDialog } from './RecognitionBlockedDialog';
+import { useCan } from '@/shared/api/access';
 import { GroupingSaveError, MissingPartsNotice } from './PdfGroupingNotices';
 import { PageTile, PageViewer } from './PdfPageTiles';
 import { newLocalId } from '@/shared/utils/localId';
@@ -120,13 +121,14 @@ const unsaved = (save: () => void) => ({ title: 'Сначала сохранит
   text: 'Распознаётся сохранённое разбиение, а у этого есть правки.', actions: [{ label: 'Сохранить', onClick: save }] });
 
 function GroupSection({
-  fileId, group, otherGroups, selected, suspiciousOnly, saveFirst, pagesWithoutAnswer,
+  fileId, group, canEdit, otherGroups, selected, suspiciousOnly, saveFirst, pagesWithoutAnswer,
   onToggle, onRename, onMoveSelected, onSplitSelected, onDisband, onView, onSetTag,
   onSetProfile, tableProfiles, hiddenProfiles, savingProfile,
   onRecognizeTable, onRecognizeDoc, tableBusyPage, docBusyPage,
 }: {
   fileId: string;
   group: EditableGroup;
+  canEdit: boolean;
   otherGroups: EditableGroup[];
   selected: Set<number>;
   /** Листы без ответа — с сервера, один набор на весь редактор (issue #803). */
@@ -169,7 +171,7 @@ function GroupSection({
   return (
     <Card flush variant={isSpecial ? 'filled' : 'outlined'} className="p-3">
       <div className="flex items-center justify-between gap-2 mb-2">
-        {isSpecial ? (
+        {isSpecial || !canEdit ? (
           <span className="text-body-medium font-medium text-on-surface-variant">{groupLabel(group)}</span>
         ) : editing ? (
           // onBlur вешаем на контейнер и коммитим только когда фокус уходит ИЗ обоих полей
@@ -196,7 +198,7 @@ function GroupSection({
           </button>
         )}
         <span className="text-body-small text-on-surface-variant shrink-0">{group.pageIndices.length} л.</span>
-        {!isSpecial && (
+        {canEdit && !isSpecial && (
           <IconButton label={`Расформировать группу ${group.code}${group.name ? ` «${group.name}»` : ''}`}
             title="Расформировать (страницы станут без группы)" danger onClick={() => onDisband(group.id)} icon={Delete} />
         )}
@@ -205,7 +207,7 @@ function GroupSection({
       {/* Тэг типа таблицы + распознавание таблицы/документа — препроцессинг на уровне набора (issue #40).
           Таблица/перераспознавание работают по СОХРАНЁННОЙ группировке (первая страница), поэтому при
           несохранённых правках заблокированы с подсказкой. */}
-      {!isSpecial && firstPage !== undefined && (
+      {canEdit && !isSpecial && firstPage !== undefined && (
         <div className="flex items-center gap-2 mb-2 flex-wrap">
           <Select density="dense" className="w-auto max-w-[170px]" value={currentTag} onValueChange={tag => onSetTag(group.id, tag)}
             aria-label="Тип таблицы документа — распознаётся и выгружается (XLSX/CSV)" emptyItem="— тип таблицы">
@@ -242,14 +244,14 @@ function GroupSection({
       ) : (
         <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(72px, 1fr))' }}>
           {group.pageIndices.map(p => (
-            <PageTile key={p} fileId={fileId} pageIndex={p} selected={selected.has(p)} suspicious={suspicious}
+            <PageTile key={p} fileId={fileId} pageIndex={p} selected={canEdit && selected.has(p)} suspicious={suspicious}
               noAnswer={pagesWithoutAnswer.has(p)}
-              onToggle={onToggle} onView={onView} />
+              onToggle={canEdit ? onToggle : undefined} onView={onView} />
           ))}
         </div>
       )}
 
-      {hasSelectionHere && (
+      {canEdit && hasSelectionHere && (
         <SelectionActionBar
           count={[...selected].filter(p => group.pageIndices.includes(p)).length}
           candidateGroups={otherGroups.map(g => ({ id: g.id, label: groupLabel(g) }))}
@@ -264,6 +266,7 @@ function GroupSection({
 // ─── Страница-редактор ──────────────────────────────────────────────────────────────────────────
 
 export function PdfGroupingEditor() {
+  const canEdit = useCan().permission('core.datasets.edit');
   const { fileId } = useParams<{ fileId: string }>();
   const location = useLocation() as { state?: { sourceName?: string } };
   const navigate = useNavigate();
@@ -302,8 +305,8 @@ export function PdfGroupingEditor() {
    */
   const serverGroups = useMemo(() => (data ? makeGroups(data.groups) : null), [data]);
   const [edited, setEdited] = useState<EditableGroup[] | null>(null);
-  const groups = edited ?? serverGroups;
-  const dirty = edited !== null;
+  const groups = canEdit ? edited ?? serverGroups : serverGroups;
+  const dirty = canEdit && edited !== null;
 
   const pageCount = data?.pageCount ?? 0;
   const documentCount = useMemo(() => (groups ?? []).filter(g => g.kind === 'Document').length, [groups]);
@@ -441,18 +444,18 @@ export function PdfGroupingEditor() {
               Подозрительные
             </Chip>
           )}
-          <Button variant="filled" onClick={handleSave} disabled={!dirty} loading={applyMutation.isPending}
+          {canEdit && <Button variant="filled" onClick={handleSave} disabled={!dirty} loading={applyMutation.isPending}
             icon={<Icon icon={Save} size={18} />}>
             Сохранить
-          </Button>
+          </Button>}
         </>} />
 
-      {applyMutation.isError && <GroupingSaveError error={applyMutation.error} />}
-      <MissingPartsNotice fileId={fileId!} missing={data?.missingParts ?? 0} dirty={dirty} />
+      {canEdit && applyMutation.isError && <GroupingSaveError error={applyMutation.error} />}
+      <MissingPartsNotice fileId={fileId!} missing={data?.missingParts ?? 0} dirty={dirty} canEdit={canEdit} />
 
       {/* Отказ распознавания таблицы/документа. Раньше эти две операции молчали при любой неудаче:
           кнопка переставала крутиться, и всё (issue #801). */}
-      {refusal && (
+      {canEdit && refusal && (
         <RecognitionBlockedDialog message={refusal.message} configurable={refusal.configurable}
           onClose={() => setRefusal(null)} />
       )}
@@ -460,7 +463,7 @@ export function PdfGroupingEditor() {
       <div className="flex-1 overflow-auto space-y-3 pb-4">
         {groups.map(g => (
           <GroupSection
-            key={g.id} fileId={fileId} group={g} otherGroups={groups.filter(o => o.id !== g.id)}
+            key={g.id} fileId={fileId} group={g} canEdit={canEdit} otherGroups={groups.filter(o => o.id !== g.id)}
             selected={selected} suspiciousOnly={suspiciousOnly} saveFirst={dirty ? () => void handleSave() : null}
             pagesWithoutAnswer={pagesWithoutAnswer}
             onToggle={toggle} onRename={handleRename} onMoveSelected={handleMoveSelected}
@@ -484,11 +487,11 @@ export function PdfGroupingEditor() {
             </div>
             <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(72px, 1fr))' }}>
               {unassignedPages.map(p => (
-                <PageTile key={p} fileId={fileId} pageIndex={p} selected={selected.has(p)} suspicious={false}
-                  noAnswer={pagesWithoutAnswer.has(p)} onToggle={toggle} onView={setViewerPage} />
+                <PageTile key={p} fileId={fileId} pageIndex={p} selected={canEdit && selected.has(p)} suspicious={false}
+                  noAnswer={pagesWithoutAnswer.has(p)} onToggle={canEdit ? toggle : undefined} onView={setViewerPage} />
               ))}
             </div>
-            {unassignedPages.some(p => selected.has(p)) && (
+            {canEdit && unassignedPages.some(p => selected.has(p)) && (
               <SelectionActionBar
                 count={[...selected].filter(p => unassignedPages.includes(p)).length}
                 candidateGroups={groups.map(g => ({ id: g.id, label: groupLabel(g) }))}
