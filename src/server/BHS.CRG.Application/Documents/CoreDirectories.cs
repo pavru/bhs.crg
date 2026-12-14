@@ -85,8 +85,7 @@ public sealed record WorkTypeKeys(
     private string? LegacyUnit { get; init; }
 
     public string? ReadUnitKey(JsonElement data) =>
-        LegacyUnit is { } legacy && CoreDirectories.Reference(data, Unit) is null
-            && CoreDirectories.Reference(data, legacy) is not null ? legacy : Unit;
+        LegacyUnit is { } legacy && CoreDirectories.Reference(data, legacy) is not null ? legacy : Unit;
 
     /// <param name="unitTypes">Тип единиц и его подтипы: цель поля сверяется с ними.</param>
     public static WorkTypeKeys Of(DocumentType type, IReadOnlyList<DocumentType> all, IReadOnlyCollection<Guid> unitTypes)
@@ -127,7 +126,7 @@ public sealed record WorkTypeKeys(
             Tagged(FunctionalTag.WorkProducesId))
         {
             // Старая запись могла хранить единицу в первом поле с нужной целью.
-            LegacyUnit = projectedUnits.Length == 0 && unit == CoreRecordTypes.UnitCode
+            LegacyUnit = projectedUnits.Length == 0 && units.Length > 1
                 && units[0].Key != unit ? units[0].Key : null,
         };
     }

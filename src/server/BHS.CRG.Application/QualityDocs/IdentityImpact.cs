@@ -68,13 +68,15 @@ public class IdentityImpactHandler(
         var nextContainers = nextSchema.MaterialContainers();
         var oldProfiles = LevelProfiles.ResolveTypes(types);
         var nextProfiles = LevelProfiles.ResolveTypes(proposed);
-        schemaChanged |= oldSchema.HasChangedMaterialPaths(nextSchema, containers, nextContainers);
-        schemaChanged |= !oldProfiles.SequenceEqual(nextProfiles);
+        var materialPathsChanged = oldSchema.HasChangedMaterialPaths(nextSchema, containers, nextContainers);
+        var globalBindingImpact = keyShapeChanged || !oldProfiles.SequenceEqual(nextProfiles);
+        schemaChanged |= materialPathsChanged || globalBindingImpact;
         var untypedChanged = !oldSchema.SameUntypedReferenceFields(nextSchema);
         var untypedPathsChanged = oldSchema.HasChangedUntypedPaths(nextSchema);
-        var bindingSets = schemaChanged ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
-            q.TypeId, types, proposed, before, oldSchema, nextSchema, untypedChanged || untypedPathsChanged,
-            bindingReader, sourceRepo, primitiveRepo, objectRepo, ct);
+        var bindingSets = globalBindingImpact ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
+            q.TypeId, types, proposed, before, oldSchema, nextSchema,
+            materialPathsChanged || untypedPathsChanged || !oldSchema.SameReferenceMatching(nextSchema),
+            bindingReader, sourceRepo, primitiveRepo, objectRepo, documentReader, ct);
         var scopes = new MaterialScopes(subtree, ct);
         if (!schemaChanged && !untypedChanged && !untypedPathsChanged && q.Changes is not { Count: > 0 })
         {
@@ -126,7 +128,7 @@ public class IdentityImpactHandler(
         var changed = schemaChanged || untypedChanged || bindingSets.Count > 0 || candidates.Any(row => row.Before != row.After);
         if (!changed) return new(false, before, after, 0);
         var links = await linkRepo.GetAllAsync(ct);
-        var unverified = links.Count == 0 ? [] : schemaChanged
+        var unverified = links.Count == 0 ? [] : globalBindingImpact
             ? await UnverifiedLinksAsync(documentTypes, links, scopes, ct)
             : await VisibleLinksAsync(bindingSets.Select(id => (Guid?)id), links, scopes);
         var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes, unverified);

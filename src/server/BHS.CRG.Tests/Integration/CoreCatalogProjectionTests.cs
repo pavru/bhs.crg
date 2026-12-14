@@ -25,6 +25,58 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
     public Task InitializeAsync() => fixture.ResetDatabaseAsync();
     public Task DisposeAsync() => Task.CompletedTask;
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task SystemWorkUnit_ChecksAnExtraUnitFieldAgainstTheStoredAssignment(bool previouslyProjected, bool extraFirst)
+    {
+        var seed = new WorkTypeSeed(fixture);
+        var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var declaration = previouslyProjected ? CoreRecordTypes.WorkType : CoreRecordTypes.WorkType with
+        {
+            Fields = CoreRecordTypes.WorkType.Fields.Take(6).Select(field => field with { ReferenceOnly = false }).ToArray(),
+        };
+        var work = (await seed.SendAsync(new ProjectModuleTypeCommand(declaration)))!;
+        var metre = await seed.RecordAsync(units.Id, "м");
+        var box = await seed.RecordAsync(units.Id, "уп.");
+        var schema = JsonNode.Parse(work.Schema.RootElement.GetRawText())!;
+        const string extra = "ЕдиницаУчётаТары";
+        var oldFields = schema["fields"]!.AsArray();
+        oldFields.Insert(extraFirst ? 0 : oldFields.Count, new JsonObject
+        {
+            ["key"] = extra, ["type"] = "complex", ["typeId"] = units.Id.ToString(),
+        });
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        using var saved = await editor.PutAsJsonAsync($"/api/document-types/{work.Id}/schema", new { schema = schema.ToJsonString() });
+        saved.EnsureSuccessStatusCode();
+        await seed.RecordAsync(work.Id, "Трасса", JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["Код"] = "01", ["Наименование"] = "Трасса", [CoreRecordTypes.UnitCode] = WorkTypeSeed.Ref(metre),
+            [extra] = WorkTypeSeed.Ref(box),
+        }));
+
+        var inventory = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()),
+            item => item.Catalog == CoreRecordTypes.WorkTypeCode);
+        Assert.Contains(extra, Assert.Single(inventory.Types).ExtensionFields);
+        Assert.Equal(new CoreCatalogUnitValue("reference", 1, 0), Assert.Single(inventory.Units));
+        var projection = await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType));
+        Assert.Equal(inventory.Reason, projection.Reason);
+        if (!previouslyProjected && extraFirst)
+        {
+            Assert.Contains("изменила бы действующую единицу", inventory.Reason);
+            return;
+        }
+        Assert.Null(projection.Reason);
+        using var scope = fixture.Services.CreateScope();
+        var all = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
+        var fields = DocumentTypeSchemaReader.EffectiveFields(work.Id, all.ToDictionary(type => type.Id));
+        Assert.True(Assert.Single(fields, field => field.Key == CoreRecordTypes.OnecKey).Locked);
+        Assert.True(Assert.Single(fields, field => field.Key == CoreRecordTypes.UnitCode).ReferenceOnly);
+        Assert.Contains(fields, field => field.Key == extra && !field.ReferenceOnly);
+    }
+
     [Fact]
     public async Task RoleUnderAnotherCode_IsProtectedInPlaceWithArchivedChild()
     {

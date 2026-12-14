@@ -97,8 +97,8 @@ public class GenerationContextBuilder(
         var refs = context.Data.Values
             .OfType<JsonElement>().SelectMany(value => MaterialIdentity.ReferenceIdsIn(value, context.QualityReferenceKey))
             .Distinct().ToArray();
-        var names = refs.Length == 0 ? null : await entityResolver.ReadQualityReferenceNamesAsync(view.DocumentSetId, refs, ct);
-        return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, names);
+        var references = refs.Length == 0 ? null : await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, refs, ct);
+        return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, references);
     }
 
     private async Task<(GenerationContext Context, bool NeedsProvenance)> PrepareQualityInputAsync(

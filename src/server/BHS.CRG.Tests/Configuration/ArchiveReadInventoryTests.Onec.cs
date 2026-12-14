@@ -45,8 +45,8 @@ public partial class ArchiveReadInventoryTests
             "BHS.CRG.Infrastructure/Persistence/DomainObjectRepository.cs|await Db.DomainObjects.AsNoTracking().Include(row => row.Facet)",
             Service("предпросчёт получает сохранённые реквизиты и данные плагинов документа"));
         reads.Add(
-            "BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var names = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)",
-            Shown("названия уже стоящих ссылок в материалах, в том числе из архивных записей"));
+            "BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var records = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)",
+            Shown("названия и типы уже стоящих ссылок в материалах, в том числе из архивных записей"));
         return reads;
     }
 }

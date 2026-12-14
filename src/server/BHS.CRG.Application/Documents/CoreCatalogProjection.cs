@@ -189,6 +189,13 @@ public sealed class CoreCatalogProjectionHandler(
                 candidates = effective.Where(field => !claimed.Contains(field.Key)
                     && (field.Required || tagged.Any(tag => tag.Key == field.Key && tag.Tag.Code == FunctionalTag.Identity))
                     && LooksLikeArticle(field)).ToArray();
+            if (candidates.Length > 1 && declared.Target == CoreRecordTypes.UnitCode)
+            {
+                var defined = candidates.Where(field => fields.TryGetValue(field.Key, out var localField)
+                    && localField.TryGetProperty(SchemaFieldOrigin.Property, out var origin)
+                    && origin.ValueKind == JsonValueKind.String && origin.GetString() == SchemaFieldOrigin.Module).ToArray();
+                if (defined.Length == 1) candidates = defined;
+            }
             if (candidates.Length > 1)
                 return (null, unitKey, $"Назначению «{declared.Title}» соответствует несколько полей.");
 
@@ -367,7 +374,9 @@ public sealed class CoreCatalogProjectionHandler(
         var newSchema = new MaterialKeySchema(after);
         var matchingChanged = !MaterialIdentity.KeysOf(all).SequenceEqual(MaterialIdentity.KeysOf(after))
             || !oldSchema.SameReferenceMatching(newSchema);
-        if ((matchingChanged || oldSchema.HasChangedUntypedPaths(newSchema)
+        var lookupChanged = !SchemaTags.OrderedKeysWithTag(root, all, FunctionalTag.Identity)
+            .SequenceEqual(SchemaTags.OrderedKeysWithTag(projected, after, FunctionalTag.Identity));
+        if ((matchingChanged || lookupChanged || oldSchema.HasChangedUntypedPaths(newSchema)
                 || oldSchema.HasChangedMaterialPaths(newSchema, oldSchema.MaterialContainers(requireReferenceFields: true),
                     newSchema.MaterialContainers(requireReferenceFields: true)))
             && (await links.FindAsync(_ => true, ct)).Count > 0
@@ -382,6 +391,17 @@ public sealed class CoreCatalogProjectionHandler(
             .FirstOrDefault(field => field.Key == unitKey && (workVariant || field.ReferenceOnly)
                 && field.TypeId is { } target && units.ContainsKey(target));
         if (unit is null) return workVariant ? "Поле ссылки на вид работы не найдено." : "Поле системной единицы не найдено.";
+        if (spec == CoreRecordTypes.WorkType)
+        {
+            var byId = all.ToDictionary(type => type.Id);
+            var unitTypes = units.Keys.ToHashSet();
+            var previous = rows.Select(row => row.CompositeTypeId).Distinct()
+                .ToDictionary(id => id, id => WorkTypeKeys.Of(byId[id], all, unitTypes));
+            if (rows.Any(row => CoreDirectories.Reference(row.Data.RootElement,
+                previous[row.CompositeTypeId].ReadUnitKey(row.Data.RootElement)) is { } old
+                && old != CoreDirectories.Reference(row.Data.RootElement, unit.Key)))
+                return "Проекция изменила бы действующую единицу вида работы. Требуется предварительная сверка.";
+        }
         if (workVariant && rows.Any(row => string.IsNullOrWhiteSpace(CoreDirectories.Text(row.Data.RootElement,
                 CoreRecordTypes.WorkVariantNameKey))))
             return "Есть варианты работ без наименования. Требуется предварительная сверка.";

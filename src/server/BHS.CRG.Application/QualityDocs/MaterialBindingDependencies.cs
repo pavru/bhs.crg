@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.DataSets;
@@ -23,7 +24,7 @@ internal static class MaterialBindingDependencies
         IReadOnlyList<string> identityFields, MaterialKeySchema oldSchema, MaterialKeySchema nextSchema,
         bool referenceMatchingChanged,
         IEffectiveDataSetBindingReader bindingReader, IRepository<DataSetSource> sourceRepo, IRepository<PrimitiveType> primitiveRepo,
-        IRepository<DomainObject> objectRepo, CancellationToken ct)
+        IRepository<DomainObject> objectRepo, IDocumentReferenceSourceReader documentReader, CancellationToken ct)
     {
         var oldTypes = before.ToDictionary(type => type.Id);
         var newTypes = after.ToDictionary(type => type.Id);
@@ -73,6 +74,15 @@ internal static class MaterialBindingDependencies
         var sourceIds = documentBindings.Select(binding => binding.SourceId).Distinct().ToArray();
         var sources = await sourceRepo.FindAsync(source => sourceIds.Contains(source.Id), ct);
         var bySource = sources.ToDictionary(source => source.Id);
+        var mappings = documentBindings.ToDictionary(binding => binding.Id,
+            binding => ReadMapping(binding, bySource.GetValueOrDefault(binding.SourceId)));
+        var orderedByOwner = documentBindings.ToLookup(binding => binding.OwnerId);
+        var scalarOwnerIds = documentBindings.Where(binding => binding.TargetFieldKey is null
+            && targetFields.GetValueOrDefault(owners[binding.OwnerId].CompositeTypeId) is { } changed
+            && mappings[binding.Id] is { } mapping && changed.Overlaps(mapping.Pairs.Keys))
+            .Select(binding => binding.OwnerId).Distinct().ToArray();
+        var scalarDocuments = scalarOwnerIds.Length == 0 ? new Dictionary<Guid, DomainObject>()
+            : (await documentReader.ReadDocumentReferenceSourcesAsync(scalarOwnerIds, ct)).ToDictionary(row => row.Id);
         IReadOnlyDictionary<Guid, PrimitiveType> primitives = coercionChanged
             ? (await primitiveRepo.GetAllAsync(ct)).ToDictionary(type => type.Id) : new Dictionary<Guid, PrimitiveType>();
         return documentBindings.Where(CanAffectBinding)
@@ -83,41 +93,46 @@ internal static class MaterialBindingDependencies
             var ownerType = owners[binding.OwnerId].CompositeTypeId;
             var changedTargets = targetFields.GetValueOrDefault(ownerType);
             if (binding.TargetFieldKey is { } target && changedTargets?.Contains(target) == true) return true;
-            var targetField = binding.TargetFieldKey is { } key
-                ? FieldsOf(ownerType, oldTypes, oldFieldsByType).GetValueOrDefault(key) : null;
+            var oldFields = FieldsOf(ownerType, oldTypes, oldFieldsByType);
+            var targetField = binding.TargetFieldKey is { } key ? oldFields.GetValueOrDefault(key) : null;
             if (binding.TargetFieldKey is not null && targetField is null) return false;
+            if (mappings[binding.Id] is not { } config) return false;
+            var mapping = config.Pairs;
+            if (lookupTypes.Count > 0 && mapping.Values.Any(UsesChangedLookup)) return true;
+            if (targetField is null)
+                return changedTargets is not null && mapping.Any(pair => !string.IsNullOrEmpty(pair.Value)
+                    && changedTargets.Contains(pair.Key) && ScalarWriteChanged(binding, pair.Key, pair.Value,
+                        oldFields.GetValueOrDefault(pair.Key),
+                        FieldsOf(ownerType, newTypes, newFieldsByType).GetValueOrDefault(pair.Key)))
+                    || coercionChanged && UsesChangedConversion(mapping, ownerType, ownerType)
+                    || referenceMatchingChanged && UsesChangedReferenceField(mapping, ownerType, ownerType);
 
-            var source = bySource.GetValueOrDefault(binding.SourceId);
-            try
-            {
-                var fromSource = DataSetMappingValue.UsesSourceMapping(binding.Mapping, source?.MaterializeTypeId);
-                if (fromSource && !string.IsNullOrWhiteSpace(source?.MaterializeByIdColumn)) return false;
-                var json = fromSource ? source?.MaterializeMapping ?? "{}" : binding.Mapping;
-                var mapping = JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [];
-                var discriminator = fromSource ? MaterializeDiscriminatorConfig.Parse(source?.MaterializeDiscriminator) : null;
-                if (discriminator is not null)
-                    mapping = mapping.Where(pair => discriminator.Rules.GetValueOrDefault(pair.Key) is { Count: > 0 })
-                        .ToDictionary();
-                if (lookupTypes.Count > 0 && mapping.Values.Any(UsesChangedLookup)) return true;
-                if (targetField is null)
-                    return changedTargets is not null && mapping.Any(pair => !string.IsNullOrEmpty(pair.Value)
-                        && changedTargets.Contains(pair.Key))
-                        || coercionChanged && UsesChangedConversion(mapping, ownerType, ownerType)
-                        || referenceMatchingChanged && UsesChangedReferenceField(mapping, ownerType, ownerType);
+            // Тип строки задаёт источник при материализации и поле при собственном маппинге.
+            var rowType = config.MaterializeType ?? targetField.TypeId;
+            return coercionChanged && UsesChangedConversion(mapping, rowType, rowType)
+                || referenceMatchingChanged && UsesChangedReferenceField(mapping, rowType, rowType)
+                || rowType is { } id && defaultsByType.TryGetValue(id, out var defaults)
+                    && defaults.Any(field => !mapping.ContainsKey(field)) && !config.Discriminated;
+        }
 
-                // Тот же приоритет, что в генерации: собственный маппинг использует тип поля,
-                // материализованный — тип источника. Умолчания дополняют только незамапленные поля.
-                var rowType = fromSource ? source?.MaterializeTypeId : targetField.TypeId;
-                return coercionChanged && UsesChangedConversion(mapping, rowType, rowType)
-                    || referenceMatchingChanged && UsesChangedReferenceField(mapping, rowType, rowType)
-                    || rowType is { } id && defaultsByType.TryGetValue(id, out var defaults)
-                        && defaults.Any(field => !mapping.ContainsKey(field))
-                        && discriminator is null;
-            }
-            catch (JsonException)
-            {
-                return false; // Некорректный маппинг не подставляет значения и до правки схемы.
-            }
+        bool ScalarWriteChanged(DataSetBinding binding, string key, string token, SchemaFieldInfo? old, SchemaFieldInfo? next)
+        {
+            // Появление и исчезновение поля управляет записью всего значения. Смена составного
+            // назначения может изменить схему уже подставленного объекта.
+            if (old is null || next is null || !SchemaFieldKinds.IsScalar(old.Type) || !SchemaFieldKinds.IsScalar(next.Type))
+                return true;
+            if (DataSetColumnCoercion.ModeOf(old, primitives) == DataSetColumnCoercion.ModeOf(next, primitives)
+                || DataSetMappingValue.ParseRef(token) is not null || DataSetMappingValue.ParseInline(token) is not null
+                || DataSetMappingValue.ParseFile(token) is not null) return false;
+
+            // Числовое приведение может пропустить ячейку, которая раньше перезаписывала объект.
+            var owner = scalarDocuments.GetValueOrDefault(binding.OwnerId) ?? owners[binding.OwnerId];
+            return BaseRefReader.GetBaseRefId(owner.Data.RootElement) is not null
+                || HasObjectAt(owner.Data.RootElement, key) || HasObjectAt(owner.Facet?.PluginData.RootElement ?? default, key)
+                || orderedByOwner[binding.OwnerId].TakeWhile(prior => prior.Id != binding.Id).Any(prior =>
+                    string.Equals(prior.TargetFieldKey, key, StringComparison.OrdinalIgnoreCase)
+                    || prior.TargetFieldKey is null && mappings[prior.Id]?.Pairs.Any(pair => !string.IsNullOrEmpty(pair.Value)
+                        && string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)) == true);
         }
 
         bool UsesChangedLookup(string token) => DataSetMappingValue.ParseRef(token) is { IsIdentity: true } lookup
@@ -157,6 +172,31 @@ internal static class MaterialBindingDependencies
             return false;
         }
     }
+
+    private sealed record Mapping(Dictionary<string, string> Pairs, Guid? MaterializeType, bool Discriminated);
+
+    private static Mapping? ReadMapping(DataSetBinding binding, DataSetSource? source)
+    {
+        var fromSource = DataSetMappingValue.UsesSourceMapping(binding.Mapping, source?.MaterializeTypeId);
+        if (fromSource && !string.IsNullOrWhiteSpace(source?.MaterializeByIdColumn)) return null;
+        var json = fromSource ? source?.MaterializeMapping ?? "{}" : binding.Mapping;
+        try
+        {
+            var pairs = JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [];
+            var discriminator = fromSource ? MaterializeDiscriminatorConfig.Parse(source?.MaterializeDiscriminator) : null;
+            if (discriminator is not null)
+                pairs = pairs.Where(pair => discriminator.Rules.GetValueOrDefault(pair.Key) is { Count: > 0 }).ToDictionary();
+            return new(pairs, fromSource ? source?.MaterializeTypeId : null, discriminator is not null);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool HasObjectAt(JsonElement data, string key) => data.ValueKind == JsonValueKind.Object
+        && data.EnumerateObject().Any(property => string.Equals(property.Name, key, StringComparison.OrdinalIgnoreCase)
+            && property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array);
 
     private static readonly IReadOnlyDictionary<string, SchemaFieldInfo> EmptyFields = new Dictionary<string, SchemaFieldInfo>();
 

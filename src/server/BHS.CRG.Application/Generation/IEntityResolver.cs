@@ -1,5 +1,7 @@
 namespace BHS.CRG.Application.Generation;
 
+public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName);
+
 /// <summary>
 /// Разворачивает ссылки ($ref) и наследование (_baseRef) в реквизитах документа.
 /// Принимает <see cref="DocumentView"/>, разрешает ссылки на сущности каталога,
@@ -24,9 +26,9 @@ public interface IEntityResolver
     Task<GenerationContext> ResolveForQualityLinksAsync(DocumentView instance, CancellationToken ct = default)
         => ResolveAsync(instance, ct: ct);
 
-    /// <summary>Названия уже выбранных ссылок для списка материалов. Ключи подбора и данные PDF не меняются.</summary>
-    Task<IReadOnlyDictionary<Guid, string>> ReadQualityReferenceNamesAsync(Guid setId, Guid[] ids, CancellationToken ct)
-        => Task.FromResult<IReadOnlyDictionary<Guid, string>>(new Dictionary<Guid, string>());
+    /// <summary>Названия и типы выбранных ссылок для списка материалов и поиска по библиотеке.</summary>
+    Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids, CancellationToken ct)
+        => Task.FromResult<IReadOnlyDictionary<Guid, QualityReferenceInfo>>(new Dictionary<Guid, QualityReferenceInfo>());
 
     /// <summary>
     /// Повторно разрешает $ref-ссылки в уже собранном контексте. Применяется после

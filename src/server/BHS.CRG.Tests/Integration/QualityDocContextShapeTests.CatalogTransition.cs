@@ -299,8 +299,10 @@ public partial class QualityDocContextShapeTests
         return await builder.BuildAsync(DocumentView.From(doc), TestAccess.All, await builder.LoadSchemasAsync(default), default);
     }
 
-    [Fact]
-    public async Task IdentityImpact_ChecksOnlyEnabledCsvVariants()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentityImpact_ChecksOnlyEnabledCsvVariants(bool materialVariants)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -329,8 +331,9 @@ public partial class QualityDocContextShapeTests
 
         using var draft = PartSchema("number");
         var forDisabled = await ReadIdentityImpactAsync(disabled.Id, draft);
-        Assert.False(forDisabled.Changed);
+        Assert.Equal(materialVariants, forDisabled.Changed);
         Assert.Equal(0, forDisabled.AffectedLinks);
+        Assert.Equal(0, forDisabled.UnverifiedLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(disabled.Id, draft));
         Assert.True(JsonElement.DeepEquals(original, await ReadFirstRowAsync(act.Id, "Строки")));
 
@@ -341,7 +344,9 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(17, changed.GetProperty("Артикул").GetInt32());
         Assert.False(changed.TryGetProperty("Качество", out _));
 
-        static JsonDocument PartSchema(string type) => J($$"""{'fields':[{'key':'Артикул','type':'{{type}}'}]}""");
+        JsonDocument PartSchema(string type) => materialVariants
+            ? J($$"""{"fields":[{"key":"Артикул","type":"{{type}}","tags":["identity"]},{"key":"Качество","type":"complex","tags":["material.qualityDocLink"]}]}""")
+            : J($$"""{'fields':[{'key':'Артикул','type':'{{type}}'}]}""");
         static string Inline(Guid typeId) => "@@inline:" + JsonSerializer.Serialize(new
         {
             typeId, fields = new Dictionary<string, string> { ["Артикул"] = "A" },

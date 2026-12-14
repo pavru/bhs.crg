@@ -117,11 +117,13 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
     }
 
     [Theory]
-    [InlineData("ЕдиницаИзмерения", true, false)]
-    [InlineData("ЕдиницаИзмерения", true, true)]
-    [InlineData("ОсновнаяЕдиница", false, false)]
+    [InlineData("ЕдиницаИзмерения", true, false, false)]
+    [InlineData("ЕдиницаИзмерения", true, true, false)]
+    [InlineData("ЕдиницаИзмерения", true, true, true)]
+    [InlineData("ОсновнаяЕдиница", false, false, false)]
+    [InlineData("ОсновнаяЕдиница", false, true, true)]
     public async Task DeferredWorkType_ReadsStoredUnitAndKeepsTheCanonicalFieldForQuickWrite(
-        string actualUnit, bool canonical, bool legacyOnly)
+        string actualUnit, bool canonical, bool hasLegacy, bool hasBoth)
     {
         var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
@@ -130,21 +132,28 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
               {"key":"{{actualUnit}}","type":"complex","typeId":"{{units.Id}}","required":true}]}
             """);
         var metre = await seed.RecordAsync(units.Id, "м");
-        var storedKey = legacyOnly ? "ЕдиницаУчёта" : actualUnit;
-        var old = await seed.RecordAsync(type.Id, "Трасса", $$"""
-            {"Код":"01","Наименование":"Трасса","{{storedKey}}":{"$ref":"catalog","entryId":"{{metre.Id}}"} }
-            """);
+        var storedKey = hasLegacy ? "ЕдиницаУчёта" : actualUnit;
+        var fields = new Dictionary<string, object>
+        {
+            ["Код"] = "01", ["Наименование"] = "Трасса", [storedKey] = WorkTypeSeed.Ref(metre),
+        };
+        if (hasBoth) fields[actualUnit] = WorkTypeSeed.Ref(await seed.RecordAsync(units.Id, "шт"));
+        var old = await seed.RecordAsync(type.Id, "Трасса", JsonSerializer.Serialize(fields));
         Assert.Contains("несколько полей", (await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
         var inventory = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()),
             item => item.Catalog == CoreRecordTypes.WorkTypeCode);
-        Assert.Equal(new CoreCatalogUnitValue(canonical ? "reference" : "unknown", 1, 0), Assert.Single(inventory.Units));
+        var known = canonical || hasLegacy;
+        Assert.Equal(new CoreCatalogUnitValue(known ? "reference" : "unknown", 1, 0), Assert.Single(inventory.Units));
 
         using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
         var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=01")).EnumerateArray());
         Assert.Equal(old.Id, choice.GetProperty("id").GetGuid());
         var choiceFields = choice.GetProperty("workTypeFields");
         var choiceUnit = choiceFields.TryGetProperty("unit", out var unit) ? unit.GetString() : null;
-        Assert.Equal(canonical ? storedKey : null, choiceUnit);
+        Assert.Equal(known ? storedKey : null, choiceUnit);
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        Assert.Equal(known ? (Guid?)metre.Id : null, Assert.Single((await port.GetAsync([old.Id]))!).UnitId);
         using var created = await estimator.PostAsJsonAsync("/api/work-types", new
         {
             workType = new { code = "02", name = "Прокладка кабеля", unitId = metre.Id, unitName = "м" },
@@ -155,11 +164,7 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         var data = body.GetProperty("data");
         Assert.False(data.TryGetProperty("ЕдиницаУчёта", out _));
         Assert.Equal(metre.Id, data.GetProperty(actualUnit).GetProperty("entryId").GetGuid());
-        using var scope = fixture.Services.CreateScope();
-        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
-        var workTypes = (await port.GetAsync([old.Id, body.GetProperty("id").GetGuid()]))!;
-        Assert.Equal(2, workTypes.Count);
-        Assert.All(workTypes, item => Assert.Equal(metre.Id, item.UnitId));
+        Assert.Equal(metre.Id, Assert.Single((await port.GetAsync([body.GetProperty("id").GetGuid()]))!).UnitId);
     }
 
     [Theory]

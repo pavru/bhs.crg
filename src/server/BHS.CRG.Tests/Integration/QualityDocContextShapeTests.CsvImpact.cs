@@ -1,0 +1,100 @@
+using System.Text.Json;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+public partial class QualityDocContextShapeTests
+{
+    [Fact]
+    public async Task CatalogProjection_ChecksCsvBeforeRestoringTheFirstIdentityTag()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await m.Send(new CreateDocumentTypeCommand("Единица измерения", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, null, UnitSchema(true)));
+        var piece = await m.Send(new CreateCommonDataEntryCommand("Штука", units.Id,
+            J("{'Наименование':'шт'}"), CatalogScope.System, null));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await BindAsync(scope, act.Id, "Материалы", "A,U\n17,шт\n", new()
+        {
+            ["Артикул"] = "A",
+            ["Единица"] = $$"""@@ref:{"strategy":"Identity","identityColumns":{"Наименование":"U"},"typeId":"{{units.Id}}"}""",
+        });
+        var exact = await AddCertAsync(scope, seed.CertTypeId, "QA-EXACT");
+        var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"17 | {piece.Id}", null)], exact.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17 | ", null)], legacy.Id));
+        Assert.Equal("QA-EXACT", await CertificateAsync());
+        await m.Send(new UpdateDocumentTypeSchemaCommand(units.Id, UnitSchema(false)));
+        Assert.Equal("QA-LEGACY", await CertificateAsync());
+
+        using var draft = UnitSchema(true);
+        Assert.Equal(2, (await ReadIdentityImpactAsync(units.Id, draft)).UnverifiedLinks);
+        var inventory = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()),
+            item => item.Catalog == CoreRecordTypes.UnitCode);
+        Assert.Contains("подбора документов качества", inventory.Reason);
+        var projection = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit));
+        Assert.Equal(inventory.Reason, projection.Reason);
+        Assert.Equal("QA-LEGACY", await CertificateAsync());
+
+        async Task<string?> CertificateAsync() => (await ReadFirstRowAsync(act.Id, "Материалы"))
+            .GetProperty("Качество").GetProperty("displayName").GetString();
+        static JsonDocument UnitSchema(bool identity) => J(identity
+            ? "{'fields':[{'key':'Наименование','type':'string','tags':['identity']}]}"
+            : "{'fields':[{'key':'Наименование','type':'string'}]}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentityImpact_ChecksScalarCoercionWhenItCanRevealASavedMaterial(bool shadowsMaterial)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт со скалярной привязкой", "ScalarCsvImpactAct",
+            DocumentTypeKind.Document, null, Schema("string")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        await BindAsync(scope, act.Id, "Материалы", "A\n17\n", new() { ["Артикул"] = "A" });
+        await BindAsync(scope, act.Id, null, shadowsMaterial ? "T,X\n,1\n" : "T,X\n20,1\n", new() { ["Температура"] = "T" });
+        if (shadowsMaterial)
+            await m.Send(new UpdateRequisitesCommand(act.Id, J("{'Температура':{'Артикул':'17'}}")));
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-CSV");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], cert.Id));
+        var original = await ReadFirstRowAsync(act.Id, "Материалы");
+        Assert.True(original.TryGetProperty("Качество", out _));
+        Assert.IsType<string>(await TemperatureAsync());
+
+        using var draft = Schema("number");
+        var impact = await ReadIdentityImpactAsync(actType.Id, draft);
+        Assert.Equal(shadowsMaterial, impact.Changed);
+        Assert.Equal(shadowsMaterial ? 1 : 0, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(actType.Id, draft));
+        Assert.True(JsonElement.DeepEquals(original, await ReadFirstRowAsync(act.Id, "Материалы")));
+        if (shadowsMaterial)
+            Assert.True(Assert.IsType<JsonElement>(await TemperatureAsync()).TryGetProperty("Качество", out _));
+        else
+            Assert.Equal(20d, Assert.IsType<double>(await TemperatureAsync()));
+
+        async Task<object?> TemperatureAsync()
+        {
+            using var read = fixture.Services.CreateScope();
+            return (await BuildAsync(read, act.Id)).Context.Data["Температура"];
+        }
+
+        JsonDocument Schema(string scalar) => J($$"""
+            {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+              {'key':'Температура','type':'{{scalar}}'}]}
+            """);
+    }
+}
