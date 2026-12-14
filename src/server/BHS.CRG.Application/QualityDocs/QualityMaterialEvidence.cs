@@ -39,12 +39,11 @@ internal sealed class QualityMaterialEvidence
         if (reference is null && value.ValueKind != JsonValueKind.String) return default;
         var record = reference is { } id ? references?.GetValueOrDefault(id) : null;
         var text = DisplayComponent(value, record?.DisplayName);
-        var declared = schema.FieldType(type, key);
-        var isUnit = IsUnitType(record?.TypeId) || IsUnitType(declared)
-            || type is { } owner && taggedUnits.GetValueOrDefault(owner) == key
-            || !IsNomenclature(record?.TypeId) && !IsNomenclature(declared)
-                && (type is { } ownerType && unitFields.GetValueOrDefault(ownerType)?.Contains(key) == true
-                    || reference is not null && CoreDirectories.IsUnitFieldName(key));
+        var catalogType = record?.TypeId ?? schema.FieldType(type, key);
+        var isUnit = !IsNomenclature(catalogType) && (IsUnitType(catalogType)
+            || type is { } owner && (taggedUnits.GetValueOrDefault(owner) == key
+                || unitFields.GetValueOrDefault(owner)?.Contains(key) == true)
+            || reference is not null && CoreDirectories.IsUnitFieldName(key));
         return (text ?? reference?.ToString(), isUnit ? null : text);
     }
 

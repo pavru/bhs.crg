@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
@@ -121,6 +122,37 @@ public static class MaterialIdentity
             .ThenBy(x => x.fieldIndex)   // стабильность: поля без номера идут в порядке схемы
             .Select(x => x.Key)
             .Distinct()];
+
+    /// <summary>Текстовый слот считается единицей, когда его назначение совпадает у всех типов материалов.</summary>
+    internal static HashSet<int> UnitSlotsOf(IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
+    {
+        var byId = types.ToDictionary(type => type.Id);
+        var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, types);
+        var unitFields = types.Select(type => (type.Id, Tags: SchemaTags.TaggedFieldsInSchemaOrder(type, types)))
+            .Where(type => type.Tags.Any(field => field.Tag.Code == FunctionalTag.MaterialQualityDocLink))
+            .SelectMany(type =>
+            {
+                var identity = type.Tags.Where(field => field.Tag.Code == FunctionalTag.Identity)
+                    .Select(field => field.Key).ToHashSet();
+                var taggedUnits = type.Tags.Where(field => field.Tag.Code == FunctionalTag.NomenclatureUnit)
+                    .Select(field => field.Key).ToHashSet();
+                return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Where(field => identity.Contains(field.Key))
+                    .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits)));
+            })
+            .GroupBy(field => field.Key).Where(group => group.All(field => field.IsUnit))
+            .Select(group => group.Key).ToHashSet();
+        return KeysOf(types).Select((key, index) => (key, index)).Where(pair => unitFields.Contains(pair.key))
+            .Select(pair => pair.index).ToHashSet();
+
+        bool IsUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged)
+        {
+            if (field.TypeId is not { } target || !DocumentTypeSchemaReader.IsSingleComposite(field.Type))
+                return tagged.Contains(field.Key) || CoreDirectories.IsLegacyUnitIdentityKey(field.Key);
+            return !nomenclature.Family.ContainsKey(target)
+                && (nomenclature.Root is null || !DocumentTypeSchemaReader.IsSameOrDescendant(nomenclature.Root.Id, target, byId))
+                && (tagged.Contains(field.Key) || unitTypes.Contains(target));
+        }
+    }
 
     /// <summary>
     /// Заполнено ли у материала поле документа качества.

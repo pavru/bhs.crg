@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Generation;
@@ -46,6 +47,7 @@ public static class QualityLinkScanner
     /// <c>collectMaterialRows</c> пропускает <c>$ref</c> по той же причине), и разворот ссылки здесь
     /// дал бы по предупреждению на каждую несопоставленную строку ЧУЖОГО реестра — в каждом
     /// документе, который на него ссылается, и без единой строки, к которой их приложить.
+    /// Тип строк своего табличного поля может задать материализация источника.
     ///
     /// Запускать ПОСЛЕ <see cref="IQualityLinkResolver.InjectAsync" />: до неё пусты вообще все, и
     /// предупреждение говорило бы о порядке шагов, а не о данных.
@@ -64,10 +66,14 @@ public static class QualityLinkScanner
 
         var schema = new MaterialKeySchema(allTypes);
         var evidence = new QualityMaterialEvidence(schema, allTypes, references);
+        var inlineKeys = DocumentTypeSchemaReader.EffectiveFields(documentTypeId, allTypes.ToDictionary(type => type.Id))
+            .Where(field => field.Type is "complex" or "array")
+            .Select(field => field.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, raw) in ctx.Data)
         {
-            if (raw is not JsonElement value || schema.ContextFieldType(documentTypeId, key) is not { } typeId) continue;
-            Walk(value, key, ctx.TabularBindingTypes.GetValueOrDefault(key) ?? typeId,
+            if (raw is not JsonElement value || !inlineKeys.Contains(key)
+                || schema.ContextFieldType(ctx, documentTypeId, key) is not { } typeId) continue;
+            Walk(value, key, typeId,
                 schema, identityFields, targetField, diagnostics, referenceAddresses, evidence, 0);
         }
     }

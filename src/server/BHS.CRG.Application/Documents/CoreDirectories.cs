@@ -36,13 +36,20 @@ public static class CoreDirectories
             || IsUnitFieldName(name));
 
     internal static bool IsUnitFieldName(string? name) => name is not null
-        && (name.StartsWith("единиц", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)
+        && (name.StartsWith("единиц", StringComparison.OrdinalIgnoreCase) || IsUnitAbbreviation(name));
+
+    internal static bool IsLegacyUnitIdentityKey(string key) =>
+        key.ToUpperInvariant() is "ЕДИНИЦА" or "ЕДИНИЦЫ" or "ЕДИНИЦАИЗМЕРЕНИЯ" or "ЕДИНИЦА ИЗМЕРЕНИЯ"
+            or "ЕДИНИЦЫИЗМЕРЕНИЯ" or "ЕДИНИЦЫ ИЗМЕРЕНИЯ"
+        || IsUnitAbbreviation(key);
+
+    private static bool IsUnitAbbreviation(string name) =>
+            name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("едизм", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("едпоставщика", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("uom", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith("uom", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("ед", StringComparison.OrdinalIgnoreCase));
+            || name.Equals("ед", StringComparison.OrdinalIgnoreCase);
 
     internal static HashSet<Guid> KnownUnitTypes(IReadOnlyList<DocumentType> all)
     {

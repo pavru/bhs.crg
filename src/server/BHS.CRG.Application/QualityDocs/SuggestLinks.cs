@@ -51,13 +51,12 @@ public class SuggestLinksHandler(
             .Where(material => !IdentityKey.IsEmpty(material.Key) && !linkedKeys.Contains(material.Key)).ToArray();
         if (materials.Length == 0) return [];
         var types = await typeRepo.GetAllAsync(ct);
-        var unitSlots = MaterialIdentity.KeysOf(types).Select((field, index) => (field, index))
-            .Where(pair => CoreDirectories.IsUnitFieldName(pair.field)).Select(pair => pair.index).ToHashSet();
+        var unitTypes = CoreDirectories.KnownUnitTypes(types);
+        var unitSlots = MaterialIdentity.UnitSlotsOf(types, unitTypes);
         var ids = linkedKeys.Concat(materials.Select(material => material.Key))
             .SelectMany(key => key.Split(IdentityKey.Separator))
             .Select(part => Guid.TryParse(part, out var id) ? (Guid?)id : null)
             .OfType<Guid>().Distinct().ToArray();
-        var unitTypes = CoreDirectories.KnownUnitTypes(types);
         var records = ids.Length == 0 ? null : await entities.ReadQualityReferencesAsync(setId, ids, ct);
         var unitIds = records?.Where(pair => unitTypes.Contains(pair.Value.TypeId)).Select(pair => pair.Key).ToHashSet() ?? [];
         var nameCandidates = records?.Where(pair => !unitIds.Contains(pair.Key)).ToDictionary() ?? [];
