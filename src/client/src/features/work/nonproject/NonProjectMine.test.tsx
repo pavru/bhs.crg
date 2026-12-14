@@ -43,8 +43,10 @@ it.each([false, true])('сверяет объём по новой строке �
   const moved = { ...line, id: 'b', volume: 2 };
   const remote = { ...base, version: 'v2', lines: [independent, moved] };
   const apply = vi.fn();
-  render(<ReportComparison remote={remote} base={base} day={base.date} shift="day" compareAll={compareAll}
-    lines={[{ ...line, volume: 3 }]} hours="2" onApply={apply} />);
+  render(<QueryClientProvider client={new QueryClient()}>
+    <ReportComparison remote={remote} base={base} day={base.date} shift="day" compareAll={compareAll}
+      lines={[{ ...line, volume: 3 }]} hours="2" onApply={apply} />
+  </QueryClientProvider>);
   fireEvent.click(screen.getByRole('checkbox', { name: /Взять из формы/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Применить к форме' }));
   expect(apply).toHaveBeenCalledWith([independent, { ...moved, volume: 3 }], '2');

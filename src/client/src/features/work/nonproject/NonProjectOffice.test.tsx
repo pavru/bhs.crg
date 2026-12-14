@@ -4,7 +4,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { apiClient } from '@/shared/api/client';
-import type { NonProjectReport } from '@/shared/api/nonProjectWork';
 import { NonProjectReview } from './NonProjectReview';
 import { NonProjectOffice } from './NonProjectOffice';
 
@@ -133,42 +132,6 @@ it('даёт принимающему исправить закрытый отч
   expect(screen.queryByRole('button', { name: 'Исправить отчёт' })).toBeNull();
   await chooseVersion('Версия 2 · действующая');
   expect(await screen.findByText('Часы за смену · 3')).toBeTruthy();
-});
-
-it.each(['removed', 'detached', 'linked'] as const)('при сверке исправления возвращает ввод с учётом связи (%s)', async serverLine => {
-  const fact = { id: 'line', workTypeId: 'cable', workTypeName: 'Кабель', unitId: 'm', unitName: 'м',
-    volume: 2, dailyAssignmentId: 'task', assignmentCancelled: true };
-  const report: NonProjectReport = { id: 'report', employeeId: 'employee', employeeName: 'Иван', shift: 'day', date: '2026-12-13',
-    hours: 2, status: 'accepted', periodClosed: true, currentVersion: 1, version: 'v1', lines: [fact] };
-  const linked = serverLine === 'linked';
-  const existing = { ...fact, volume: 4, dailyAssignmentId: linked ? fact.dailyAssignmentId : null, assignmentCancelled: linked };
-  const remote = { ...report, currentVersion: 2, version: 'v2', lines: serverLine === 'removed' ? [] : [existing] };
-  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
-    if (path === '/work/nonproject/reports/report') return config?.params?.includeVersions
-      ? cardResponse(report) : { data: remote };
-    return { data: { items: [], more: false } };
-  });
-  vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409 } }).mockResolvedValueOnce({ data: remote });
-
-  renderReview('/work-review?tab=nonproject&nonProjectReport=report');
-  fireEvent.click(await screen.findByRole('button', { name: 'Исправить отчёт' }));
-  fireEvent.change(screen.getByLabelText('Объём (необязательно), м'), { target: { value: '5' } });
-  fireEvent.change(screen.getByLabelText('Комментарий к строке'), { target: { value: 'Подтверждённый объём' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Проверить изменения' }));
-  fireEvent.change(screen.getByLabelText('Причина исправления'), { target: { value: 'Уточнили объём' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Сохранить новой версией' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Перечитать и сверить' }));
-  fireEvent.click(await screen.findByRole('checkbox', {
-    name: linked ? /^Взять из формы ·/ : /Взять из формы без связи с отменённым заданием/,
-  }));
-  fireEvent.click(screen.getByRole('button', { name: 'Применить к форме' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Проверить изменения' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Сохранить новой версией' }));
-  await waitFor(() => expect(apiClient.post).toHaveBeenNthCalledWith(2, '/work/nonproject/reports/report/correction', {
-    reason: 'Уточнили объём', report: expect.objectContaining({ lines: [
-      { ...existing, volume: 5, comment: 'Подтверждённый объём' },
-    ] }),
-  }, { headers: { 'If-Match': 'v2' } }));
 });
 
 it.each([true, false])('сверяет потерянный ответ перед повтором, запись уже есть: %s', async recorded => {

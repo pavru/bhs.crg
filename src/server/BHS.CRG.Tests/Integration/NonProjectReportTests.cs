@@ -119,6 +119,29 @@ public sealed class NonProjectReportTests(AssignmentHost host)
     }
 
     [Fact]
+    public async Task Сверка_читает_текущие_единицы_по_точным_видам_в_своём_охвате()
+    {
+        var world = new ReportWorld(host);
+        await world.SeedAsync();
+        var (_, reviewer) = await world.Assignments.UserAsync("Принимающий сверку", WorkModule.NonProjectReview);
+        var (_, reader) = await world.Assignments.UserAsync("Читатель отчётов", WorkModule.ReportRead);
+        var (_, installer) = await world.InstallerAsync("Монтажник со сверкой");
+        var catalog = $"{Root}/reports/catalog/work-types";
+        var exact = $"{catalog}?id={world.WorkType}&id={Guid.NewGuid()}&q=нет-такой-работы";
+        foreach (var allowed in new[] { reviewer, installer })
+        {
+            var result = await allowed.GetFromJsonAsync<JsonElement>(exact);
+            var work = Assert.Single(result.GetProperty("items").EnumerateArray());
+            Assert.Equal(world.WorkType, work.GetProperty("id").GetGuid());
+            Assert.Equal(world.Unit, work.GetProperty("unitId").GetGuid());
+        }
+        using var denied = await reader.GetAsync(exact);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var search = await installer.GetAsync(catalog);
+        search.EnsureSuccessStatusCode();
+    }
+
+    [Fact]
     public async Task Новая_правка_после_потери_ответа_создания_возвращает_свой_id_для_сверки()
     {
         var world = new ReportWorld(host);

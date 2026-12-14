@@ -8,6 +8,7 @@ using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Modules.Work.Endpoints;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 
 namespace BHS.CRG.Modules.Work.NonProject;
@@ -19,7 +20,7 @@ internal static class NonProjectReportEndpoints
         var reports = group.MapGroup("/reports");
         NonProjectReportWrites.Map(reports);
         reports.MapGet("", ListAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
-        reports.MapGet("/catalog/work-types", DailyAssignments.DailyAssignmentEndpoints.WorkTypesAsync)
+        reports.MapGet("/catalog/work-types", WorkTypesAsync)
             .RequireAuthorization(AppPolicies.AnyPermission(WorkModule.ReportOwn, WorkModule.NonProjectReview));
         reports.MapGet("/queue", QueueAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.NonProjectReview));
         var read = AppPolicies.AnyPermission(WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.NonProjectReview);
@@ -27,6 +28,18 @@ internal static class NonProjectReportEndpoints
         reports.MapGet("/{id:guid}/journal", JournalAsync).RequireAuthorization(read);
         reports.MapGet("/{id:guid}/versions", VersionsAsync).RequireAuthorization(read);
         reports.MapGet("/{id:guid}/versions/{number:int}", VersionAsync).RequireAuthorization(read);
+    }
+
+    private static async Task<IResult> WorkTypesAsync(string? q, [FromQuery] Guid[] id, IModuleWorkTypes types, CancellationToken ct)
+    {
+        if (id.Length == 0) return await DailyAssignments.DailyAssignmentEndpoints.WorkTypesAsync(q, types, ct);
+        if (id.Length > 100) return Results.BadRequest(new { error = "Запросите не более 100 видов работ." });
+
+        var found = await types.GetAsync(id.Distinct().ToArray(), ct);
+        if (found is null) throw new InvalidRequestException(IModuleWorkTypes.NotSetUp);
+        var items = found.Where(t => !t.Archived && t.UnitId is not null)
+            .Select(t => new { t.Id, Name = t.DisplayName, t.UnitId, t.UnitName });
+        return Results.Ok(new { items });
     }
 
     private static async Task<IResult> ListAsync(

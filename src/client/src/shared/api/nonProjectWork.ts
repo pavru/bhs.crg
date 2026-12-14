@@ -127,6 +127,23 @@ export function useNonProjectWorkTypes(q: string, office: boolean, enabled: bool
   });
 }
 
+export function useNonProjectWorkTypesById(ids: string[]) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, 'catalog-by-id', ids],
+    enabled: ids.length > 0,
+    staleTime: 0,
+    queryFn: async ({ signal }) => {
+      const items: WorkChoice[] = [];
+      for (let start = 0; start < ids.length; start += 100) {
+        const params = new URLSearchParams(ids.slice(start, start + 100).map(id => ['id', id]));
+        const { data } = await apiClient.get<WithItems<WorkChoice>>(root + '/reports/catalog/work-types', { params, signal });
+        items.push(...data.items);
+      }
+      return items;
+    },
+  });
+}
+
 const version = (seen: string) => ({ headers: { 'If-Match': seen } });
 
 export const saveNonProjectAssignment = (id: string, assignment: {

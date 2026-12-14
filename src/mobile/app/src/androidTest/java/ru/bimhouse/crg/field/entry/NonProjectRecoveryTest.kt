@@ -187,8 +187,17 @@ class NonProjectRecoveryTest {
 
     @Test
     fun replacingHistoricalUnitDetachesAssignmentAndClearsVolumeBeforeDelivery() = runBlocking {
+        replaceHistoricalUnit(archived = false, linked = true)
+    }
+
+    @Test
+    fun replacingHistoricalUnitUsesSavedServerUnitEvenWhenWorkTypeIsArchived() = runBlocking {
+        replaceHistoricalUnit(archived = true, linked = false)
+    }
+
+    private suspend fun replaceHistoricalUnit(archived: Boolean, linked: Boolean) {
         val cable = EntryWork("cable", "Кабель", "pcs")
-        val currentProfile = profile.copy(works = listOf(cable))
+        val currentProfile = if (archived) profile else profile.copy(works = listOf(cable))
         val rowId = UUID.randomUUID().toString()
         val taskId = UUID.randomUUID().toString()
         val path = "$FIELD_NON_PROJECT_REPORTS/$id"
@@ -204,10 +213,10 @@ class NonProjectRecoveryTest {
             })))
         }
 
-        delivery.refreshRepairSource(office(1, "m", true, 1))
+        delivery.refreshRepairSource(office(1, "m", linked, 1))
         store.reconcileReports(currentProfile)
         val downloaded = requireNotNull(store.report(id))
-        val row = downloaded.lines.single().copy(volume = "3", assignmentProof = "issued-for-m", comment = "Проверено")
+        val row = downloaded.lines.single().copy(volume = "3", assignmentProof = "issued-for-m".takeIf { linked }, comment = "Проверено")
         store.edit(id, downloaded.report.revision, input.copy(lines = listOf(row)), action())
         val changed = office(2, cable.unitId, false, 5)
         FieldOutbox(delivery, get = { assertEquals(path, it); changed.bytes() }, nonProjectReports = true, send = {
@@ -216,7 +225,8 @@ class NonProjectRecoveryTest {
         }).deliver()
 
         val review = requireNotNull(store.repairReview(id.toString(), currentProfile))
-        val choice = review.lineChoices.single { it.lineId == rowId && it.field == RepairLineField.ASSIGNED_WORK }
+        val workField = if (linked) RepairLineField.ASSIGNED_WORK else RepairLineField.WORK
+        val choice = review.lineChoices.single { it.lineId == rowId && it.field == workField }
         val selected = setOf(choice)
         val error = runCatching { store.confirmRepairReview(review, currentProfile, action(), selected = selected) }.exceptionOrNull()
         assertTrue(error?.message.orEmpty().contains("Единица работы"))

@@ -104,7 +104,7 @@ function ReviewReport({ id, number, readOnly, close, selectVersion }: {
   id: string; number?: number; readOnly: boolean; close: () => void;
   selectVersion: (number: number | undefined) => void;
 }) {
-  const [returning, setReturning] = useState(false);
+  const [returningFrom, setReturningFrom] = useState<string>();
   const [comment, setComment] = useState('');
   const [correction, edit] = useState<NonProjectReport>();
   const card = useNonProjectReviewCard(id);
@@ -115,8 +115,17 @@ function ReviewReport({ id, number, readOnly, close, selectVersion }: {
     mutationFn: ({ action, report }: { action: 'accept' | 'return'; report: NonProjectReport }) =>
       actOnNonProjectReport(report.id, report.version, action, newUuid(), comment),
     onSuccess: async () => {
+      setReturningFrom(undefined);
+      setComment('');
       await cache.invalidateQueries({ queryKey: NON_PROJECT_KEY });
       await cache.invalidateQueries({ queryKey: ['work', 'summary'] });
+    },
+  });
+  const reread = useMutation({
+    mutationFn: async () => {
+      const { data } = await card.refetch({ throwOnError: true });
+      setReturningFrom(version => version === undefined ? undefined : data?.report.version);
+      decision.reset();
     },
   });
   if (!readOnly && correction) return <NonProjectCorrection report={correction} title={reportTitle(correction)} close={() => edit(undefined)} />;
@@ -126,8 +135,8 @@ function ReviewReport({ id, number, readOnly, close, selectVersion }: {
   if (card.isPending || (!card.isFetchedAfterMount && card.isFetching)) return <Card title="Отчёт" actions={collapse}>
     <p role="status">Загрузка отчёта…</p>
   </Card>;
-  if (card.isError) return <Card title="Отчёт" actions={collapse}>
-    <Banner tone="error" actions={[{ label: 'Перечитать', onClick: () => void card.refetch() }]}>
+  if (card.isError || !card.data) return <Card title="Отчёт" actions={collapse}>
+    <Banner tone="error" actions={[{ label: 'Перечитать', onClick: () => reread.mutate(), loading: reread.isPending }]}>
       {apiError(card.error, 'Не удалось загрузить отчёт.')}
     </Banner>
   </Card>;
@@ -135,19 +144,23 @@ function ReviewReport({ id, number, readOnly, close, selectVersion }: {
   const currentVersion = report.currentVersion ?? 1;
   const shown = historical ? snapshot.data : report;
   const canDecide = !readOnly && !historical;
+  const returning = returningFrom !== undefined;
+  const decisionStatus = (decision.error as { response?: { status?: number } } | null)?.response?.status;
+  const staleDecision = decisionStatus === 409 || (returning && returningFrom !== report.version);
+  const decisionBlocked = staleDecision || reread.isPending;
   return <Card title={reportTitle(report)} actions={
     <div className="flex flex-wrap justify-end gap-2">
       {collapse}
       {canDecide && report.periodClosed && report.status !== 'draft' &&
         <Button onClick={() => edit(report)}>Исправить отчёт</Button>}
       {canDecide && report.status === 'submitted' && !report.periodClosed && (returning ? <>
-        <Button disabled={!comment.trim()} loading={decision.isPending}
+        <Button disabled={decisionBlocked || !comment.trim()} loading={decision.isPending}
           onClick={() => decision.mutate({ action: 'return', report })}>Вернуть отчёт</Button>
-        <Button variant="text" onClick={() => setReturning(false)}>Отмена</Button>
+        <Button variant="text" disabled={reread.isPending} onClick={() => setReturningFrom(undefined)}>Отмена</Button>
       </> : <>
-        <Button disabled={report.hours == null} loading={decision.isPending}
+        <Button disabled={decisionBlocked || report.hours == null} loading={decision.isPending}
           onClick={() => decision.mutate({ action: 'accept', report })}>Принять отчёт</Button>
-        <Button variant="outlined" onClick={() => setReturning(true)}>Вернуть</Button>
+        <Button variant="outlined" disabled={decisionBlocked || decision.isPending} onClick={() => setReturningFrom(report.version)}>Вернуть</Button>
       </>)}
     </div>
   }>
@@ -171,6 +184,9 @@ function ReviewReport({ id, number, readOnly, close, selectVersion }: {
     </>}
     <ReportJournal id={report.id} nonProjectVersion={report.version} />
     {canDecide && returning && <TextField label="Что исправить" value={comment} onChange={event => setComment(event.target.value)} />}
-    {canDecide && decision.isError && <Banner tone="error">{apiError(decision.error, 'Не удалось сохранить решение.')}</Banner>}
+    {canDecide && (decision.isError || staleDecision) && <Banner tone={staleDecision ? 'warning' : 'error'}
+      actions={staleDecision ? [{ label: 'Перечитать отчёт', onClick: () => reread.mutate(), loading: reread.isPending }] : undefined}>
+      {decision.isError ? apiError(decision.error, 'Не удалось сохранить решение.') : 'Отчёт изменился. Перечитайте его перед решением.'}
+    </Banner>}
   </Card>;
 }

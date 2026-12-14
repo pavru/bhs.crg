@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { sameNonProjectLine, type NonProjectLine, type NonProjectReport } from '@/shared/api/nonProjectWork';
+import { sameNonProjectLine, useNonProjectWorkTypesById, type NonProjectLine, type NonProjectReport } from '@/shared/api/nonProjectWork';
 import type { ReportShift } from '@/shared/api/workReports';
 import { formatDatePrecise } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
@@ -22,14 +22,8 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
   lines: NonProjectLine[]; hours: string; onApply: (lines: NonProjectLine[], hours: string) => void;
 }) {
   const [choices, choose] = useState<Record<string, boolean>>({});
-  if (remote.date !== day || remote.shift !== shift) {
-    return <Banner tone="warning" actions={onKeepShift
-      ? [{ label: 'Оставить ввод на исходной смене', onClick: onKeepShift }] : undefined}>
-      Отчёт перенесли на {formatDatePrecise(remote.date)} · {reportShifts[remote.shift]}.
-      Можно скопировать ввод в новый черновик исходной смены. Перенесённый отчёт останется без изменений.
-    </Banner>;
-  }
-
+  const [unitConfirmations, confirmUnit] = useState<Record<string, string>>({});
+  const sameShift = remote.date === day && remote.shift === shift;
   const original = new Map(base?.lines.map(line => [line.id, line]));
   const office = new Map(remote.lines.map(line => [line.id, line]));
   const mine = new Map(lines.map(line => [line.id, line]));
@@ -57,18 +51,58 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
     const initial = original.get(id);
     const changed = compareAll || !sameNonProjectLine(local, initial);
     const takeLocal = changed && (choices[id] ?? sameNonProjectLine(server, initial));
-    // Веб может сохранить существующий отменённый факт. Восстановить снятую связь он уже не может.
-    const detached = !!local?.assignmentCancelled && !!local.dailyAssignmentId && local.dailyAssignmentId !== server?.dailyAssignmentId;
+    // Сверка сохраняет актуальную связь. Восстановленная после удаления или отвязки строка самостоятельна:
+    // снятой связью снова нельзя воспользоваться, даже если на открытии формы задание ещё действовало.
+    const detached = !!local?.dailyAssignmentId && local.dailyAssignmentId !== server?.dailyAssignmentId &&
+      (local.dailyAssignmentId === initial?.dailyAssignmentId || !!local.assignmentCancelled);
     const fromForm = detached ? { ...local, dailyAssignmentId: null, assignmentCancelled: false } : local;
     return { id, fromForm, server, takeLocal, detached, choice: changed && !sameNonProjectLine(local, server) };
   });
-  const result = rows.flatMap(row => (row.takeLocal ? row.fromForm : row.server) ?? []);
+  const catalogIds = sameShift ? [...new Set(rows.flatMap(({ takeLocal, fromForm, server }) =>
+    takeLocal && fromForm?.workTypeId && !fromForm.dailyAssignmentId && server?.workTypeId !== fromForm.workTypeId
+      ? [fromForm.workTypeId] : []))].sort() : [];
+  const catalog = useNonProjectWorkTypesById(catalogIds);
+  const known = new Map(catalog.data?.map(item => [item.id, item]));
+  if (!sameShift) return <Banner tone="warning" actions={onKeepShift
+    ? [{ label: 'Оставить ввод на исходной смене', onClick: onKeepShift }] : undefined}>
+    Отчёт перенесли на {formatDatePrecise(remote.date)} · {reportShifts[remote.shift]}.
+    Можно скопировать ввод в новый черновик исходной смены. Перенесённый отчёт останется без изменений.
+  </Banner>;
+
+  const unitChoices = rows.flatMap<{ id: string; value: string; label: string; before: NonProjectLine; line: NonProjectLine | null }>(
+    ({ id, takeLocal, fromForm, server }) => {
+      if (!takeLocal || !fromForm?.workTypeId) return [];
+      const persisted = server?.workTypeId === fromForm.workTypeId ? server : undefined;
+      const active = known.get(fromForm.workTypeId);
+      const unit = persisted ?? active;
+      if (unit?.unitId && unit.unitId !== fromForm.unitId) {
+        const unitName = unit.unitName ? ` ${unit.unitName}` : '';
+        const dropLink = !!fromForm.dailyAssignmentId && fromForm.dailyAssignmentId !== persisted?.dailyAssignmentId;
+        const action = dropLink ? ', снять связь с заданием' : '';
+        return [{ id, value: unit.unitId, label: `Принять актуальную единицу${unitName}${action} и очистить объём`, before: fromForm,
+          line: { ...fromForm, unitId: unit.unitId, unitName: unit.unitName, volume: null,
+            ...(dropLink ? { dailyAssignmentId: null, assignmentCancelled: false } : {}) } }];
+      }
+      const unavailable = !persisted && !fromForm.dailyAssignmentId && catalog.isSuccess && !active;
+      if (!unavailable) return [];
+      const description = fromForm.workTypeName || fromForm.description;
+      return [{ id, value: 'description', label: 'Вид работы недоступен. Сохранить свободное описание и очистить объём', before: fromForm,
+        line: description ? { ...fromForm, description, workTypeId: null, workTypeName: null, unitId: null, unitName: null, volume: null } : null }];
+    },
+  );
+  const unitsByLine = new Map(unitChoices.map(item => [item.id, item]));
+  const unitsReady = !catalogIds.length || (catalog.isSuccess && !catalog.isFetching);
+  const canApply = unitsReady && unitChoices.every(item => item.line && unitConfirmations[item.id] === item.value);
+  const result = rows.flatMap(row => {
+    const unit = unitsByLine.get(row.id);
+    return (unit?.line && unitConfirmations[row.id] === unit.value ? unit.line : row.takeLocal ? row.fromForm : row.server) ?? [];
+  });
   const remoteHours = remote.hours == null ? '' : String(remote.hours);
   const oldHours = base?.hours == null ? '' : String(base.hours);
   const compareHours = (compareAll || hours !== oldHours) && hours !== remoteHours;
   const localHours = compareHours && (choices.hours ?? oldHours === remoteHours);
   return <Card title="Сверка отчёта" actions={
-    <Button onClick={() => onApply(result, localHours ? hours : remoteHours)}>Применить к форме</Button>
+    <Button disabled={!canApply} onClick={() => onApply(result, localHours ? hours : remoteHours)}>Применить к форме</Button>
   }>
     <StatusText>На сервере · {reportStatuses[remote.status]}</StatusText>
     {compareHours && <Checkbox checked={localHours}
@@ -76,9 +110,17 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
       description={'На сервере · ' + (remoteHours || 'не указаны')}
       onChange={value => choose({ ...choices, hours: value })} />}
     {rows.filter(row => row.choice).map(row => <Checkbox key={row.id} checked={row.takeLocal}
-      label={(row.detached ? 'Взять из формы без связи с отменённым заданием · ' : 'Взять из формы · ') + describe(row.fromForm)}
+      label={(row.detached ? 'Взять из формы без связи с заданием · ' : 'Взять из формы · ') + describe(row.fromForm)}
       description={'На сервере · ' + describe(row.server)}
       onChange={value => choose({ ...choices, [row.id]: value })} />)}
+    {catalogIds.length > 0 && catalog.isFetching && <p role="status">Проверяем единицы видов работ…</p>}
+    {catalogIds.length > 0 && catalog.isError && <Banner tone="error"
+      actions={[{ label: 'Повторить', onClick: () => void catalog.refetch() }]}>Не удалось проверить единицы видов работ.</Banner>}
+    {unitChoices.map(item => item.line
+      ? <Checkbox key={item.id} checked={unitConfirmations[item.id] === item.value} label={item.label}
+        description={describe(item.before)}
+        onChange={checked => confirmUnit(current => ({ ...current, [item.id]: checked ? item.value : '' }))} />
+      : <Banner key={item.id} tone="warning">Вид работы недоступен. Снимите выбор этой строки перед применением сверки.</Banner>)}
     <p>После сверки · {(localHours ? hours : remoteHours) || '—'} ч</p>
     {result.map(line => <p key={line.id}>{describe(line)}</p>)}
     {!correction && remote.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}

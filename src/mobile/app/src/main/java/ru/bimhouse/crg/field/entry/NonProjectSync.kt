@@ -100,9 +100,10 @@ internal fun WorkLine.missingNonProjectProof(persisted: WorkLine?, task: NonProj
         withAssignmentProof(task).assignmentProof.isNullOrBlank()
 
 internal fun WorkLine.nonProjectExpectedUnit(profile: FieldSession, base: NonProjectEditBase?, lines: List<WorkLine>): String? {
-    val kind = profile.work(workTypeId) ?: return unitId
-    return base?.line(id, lines)?.takeIf { it.workTypeId == kind.id }?.unitId
-        ?: unitId.takeIf { dailyAssignmentId != null } ?: kind.unitId
+    val kind = workTypeId ?: return unitId
+    // У сохранённого вида единица берётся из строки даже после архивирования вида.
+    return base?.line(id, lines)?.takeIf { it.workTypeId == kind }?.unitId
+        ?: unitId.takeIf { dailyAssignmentId != null } ?: profile.work(kind)?.unitId ?: unitId
 }
 
 internal fun List<WorkLine>.nonProjectDeliveryError(
