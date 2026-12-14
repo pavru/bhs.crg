@@ -256,9 +256,13 @@ stream() { # stream НОМЕР ФИЛЬТР — в фоне; вывод, вре�
     #
     # Команда — прямо здесь, а не через pass: у функции в фоне $! — это оболочка вокруг неё, и
     # погасить по такому номеру сам `dotnet test` не вышло бы.
+    local -a diagnostics=()
+    if [ -n "${BHS_BENCH_RESULTS:-}" ]; then
+        diagnostics=(--logger "trx;LogFileName=stream-$n.trx" --results-directory "$BHS_BENCH_RESULTS")
+    fi
     BHS_TEST_DB="${base}_s$n" DOTNET_CLI_UI_LANGUAGE=en \
         dotnet test "$PROJECT" --no-build --filter "$filter" \
-        --logger 'console;verbosity=minimal' ${args[@]+"${args[@]}"} > "$logs/$n.log" 2>&1 &
+        --logger 'console;verbosity=minimal' "${diagnostics[@]}" ${args[@]+"${args[@]}"} > "$logs/$n.log" 2>&1 &
     echo $! > "$logs/$n.pid"
     wait $!
     rc=$?

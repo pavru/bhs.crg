@@ -24,17 +24,16 @@
 # проверка его засчитывает, а workflow, не запущенный фильтром путей, не отдаёт НИЧЕГО — проверка
 # висит в «Expected — waiting», и слияние заперто навсегда (документация GitHub, «Handling skipped
 # but required checks»). На master чистое повышение проходит сборку .NET и проверку Android.
-name: CI
+name: Backend shard paired benchmark
 
 on:
-  pull_request:
   push:
-    branches: [master]
+    branches: ['codex/bench-backend-shards-[0-9]*']
 
 # Новый push в тот же PR отменяет предыдущий прогон. На master у каждого SHA своя группа,
 # чтобы новый push не вытеснил ожидающий CI соседнего коммита.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: backend-bench-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -58,6 +57,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           full() { echo "$1 — полный прогон."; echo "mode=full" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [[ "$GITHUB_REF_NAME" == codex/bench-backend-shards-* ]]; then full 'Сравнение долей Backend'; fi
           if [ "$EVENT" = pull_request ]; then
             base=$(git rev-parse HEAD^1)
           else
@@ -436,7 +436,60 @@ jobs:
         env:
           BHS_TEST_DB: bhs_crg_ci
           TYPST_PATH: /usr/local/bin/typst
-        run: bash scripts/backend-tests.sh --shard ${{ matrix.part }} --no-build -c Debug
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          export BHS_BENCH_RESULTS="$RUNNER_TEMP/backend-shard-results"
+          mkdir -p "$BHS_BENCH_RESULTS"
+          case "$GITHUB_REF_NAME" in
+            *-control) ;;
+            *-candidate)
+              sed -i "s/^'A B C D InvoiceL N'$/    'A B C D InvoiceL N InvoiceBackup InvoiceBook InvoiceConcurrency InvoiceD InvoiceF InvoiceO'/; s/^    'A B C D InvoiceL N'$/    'A B C D InvoiceL N InvoiceBackup InvoiceBook InvoiceConcurrency InvoiceD InvoiceF InvoiceO'/" scripts/backend-tests.sh
+              grep -Fx "    'A B C D InvoiceL N InvoiceBackup InvoiceBook InvoiceConcurrency InvoiceD InvoiceF InvoiceO'" scripts/backend-tests.sh
+              ;;
+            *) exit 2 ;;
+          esac
+          printf '%s\n' "$GITHUB_SHA" > "$BHS_BENCH_RESULTS/sha.txt"
+          sha256sum src/server/BHS.CRG.Tests/bin/Debug/net10.0/BHS.CRG.Tests.dll > "$BHS_BENCH_RESULTS/dll.sha256"
+          bash scripts/backend-tests.sh --filters > "$BHS_BENCH_RESULTS/filters.txt"
+          cat > "$RUNNER_TEMP/bench-connections.sql" <<'SQL'
+          SELECT json_build_object('max_connections',current_setting('max_connections')::int,
+            'superuser_reserved_connections',current_setting('superuser_reserved_connections')::int,
+            'reserved_connections',current_setting('reserved_connections')::int);
+          SELECT json_build_object('timestamp',clock_timestamp(),'observer',1,
+            'connections',coalesce(json_agg(row_to_json(c)),'[]'::json))
+          FROM (
+            SELECT datname AS db,application_name AS app,state,count(*) AS sessions
+            FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()
+            GROUP BY datname,application_name,state ORDER BY datname,application_name,state
+          ) c;
+          \watch 2
+          SQL
+          if [[ '${{ matrix.part }}' != '3/3' ]]; then
+            docker exec -i -e PGAPPNAME=bhs-ci-shard-observer "$POSTGRES_CONTAINER" \
+              psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d postgres \
+              < "$RUNNER_TEMP/bench-connections.sql" > "$BHS_BENCH_RESULTS/connections.txt" 2>&1 &
+            monitor=$!
+            trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          fi
+          set +e
+          bash scripts/backend-tests.sh --shard ${{ matrix.part }} --no-build -c Debug 2>&1 | tee "$RUNNER_TEMP/bench-backend.log"
+          result=${PIPESTATUS[0]}
+          awk '
+            /Поток [0-9]+ — вывод/ {stream=$0; reported=0}
+            /53300: sorry, too many clients already/ && !reported {print stream; print; reported=1}
+            /Поток [0-9]+: [0-9]+ тестов за/ {print}
+          ' "$RUNNER_TEMP/bench-backend.log" > "$BHS_BENCH_RESULTS/streams.txt"
+          exit "$result"
+
+      - name: Снимки диагностики Backend
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: backend-bench-part-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-shard-results
+          if-no-files-found: error
+          retention-days: 7
 
       # База сервиса выделена этой доле и начинается только с postgres/template0/template1.
       # Зелёные тесты с оставшимися базами означают регрессию общего завершения xUnit.
