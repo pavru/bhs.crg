@@ -24,6 +24,7 @@ internal data class FieldInfo(
     val officeNetworkOnly: Boolean = false,
     val dailyAssignmentEntry: Boolean = false,
     val extraSiteAssignments: Boolean = false,
+    val nonProjectReports: Boolean = false,
 )
 
 @Serializable

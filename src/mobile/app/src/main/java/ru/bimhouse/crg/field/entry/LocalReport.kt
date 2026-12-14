@@ -16,10 +16,12 @@ data class ReportPlacement(
     val constructionId: UUID? = null,
     val siteZone: ZoneId? = null,
     val unlistedSiteName: String? = null,
+    val nonProject: Boolean = false,
 ) {
     init {
         require(constructionId != null || siteZone == null)
         require(constructionId == null || unlistedSiteName == null)
+        require(!nonProject || constructionId == null && unlistedSiteName == null)
         require(companyZone.id in ZoneId.getAvailableZoneIds())
         require(siteZone == null || siteZone.id in ZoneId.getAvailableZoneIds())
     }
@@ -76,7 +78,7 @@ data class WorkLine(
 @Serializable
 @Entity(
     tableName = "reports",
-    indices = [Index(value = ["constructionId", "date", "shift"], unique = true)],
+    indices = [Index(value = ["constructionId", "date", "shift"], unique = true), Index("nonProjectKey", unique = true)],
 )
 data class ReportRecord(
     @PrimaryKey val id: String,
@@ -97,6 +99,7 @@ data class ReportRecord(
     val returnedAt: String? = null,
     @ColumnInfo(defaultValue = "0") val hasExtraAssignmentScope: Boolean = false,
     val assignmentSiteName: String? = null,
+    val nonProjectKey: String? = null,
 )
 
 @Entity(
@@ -129,8 +132,12 @@ data class LocalReport(
     val repairBaseHeader: ReportEditBaseHeader? = null,
 )
 
+internal fun nonProjectKey(date: String, shift: Shift): String = "$date/${shift.name}"
+
+internal val ReportRecord.isNonProject: Boolean get() = nonProjectKey != null
+
 internal fun LocalReport.input(): ReportInput {
     val placement = ReportPlacement(ZoneId.of(report.companyZoneId), report.constructionId?.let(UUID::fromString),
-        report.siteZoneId?.let(ZoneId::of), report.unlistedSiteName)
+        report.siteZoneId?.let(ZoneId::of), report.unlistedSiteName, report.isNonProject)
     return ReportInput(placement, LocalDate.parse(report.date), report.shift, report.hours, report.note, lines)
 }

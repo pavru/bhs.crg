@@ -6,6 +6,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import ru.bimhouse.crg.field.join.FieldHttpFailure
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
@@ -24,6 +25,8 @@ internal data class ReferenceScope(val kind: String, val date: LocalDate? = null
     }.joinToString("&")
 }
 
+internal data class ReportFeedResult(val reportsRead: Boolean, val warning: String?)
+
 internal class FieldReferenceSync(
     private val store: FieldSyncStore,
     private val get: suspend (String) -> ByteArray,
@@ -34,6 +37,21 @@ internal class FieldReferenceSync(
             val page = fieldSyncJson.decodeFromString<FieldReferencePage>(get(scope.path(cursor)).decodeToString())
             val applied = store.applyReferencePage(scope.key, cursor, page, traversal)
         } while (!applied || page.more)
+    }
+
+    suspend fun receiveReportFeeds(
+        nonProject: NonProjectSync, capable: Boolean, deviceId: String, active: suspend () -> Boolean,
+    ): ReportFeedResult {
+        // Сервер мог смениться после чтения признака поддержки. Только 404
+        // дополнительного маршрута допускает продолжение обычного обмена.
+        val warning = try {
+            nonProject.receive(capable, deviceId, get, active)
+            null
+        } catch (error: FieldHttpFailure) {
+            if (error.status != 404) throw error
+            "nonproject-read-unavailable"
+        }
+        return ReportFeedResult(receiveReports(deviceId, active), warning)
     }
 
     suspend fun receiveReports(deviceId: String, active: suspend () -> Boolean = { true }): Boolean {

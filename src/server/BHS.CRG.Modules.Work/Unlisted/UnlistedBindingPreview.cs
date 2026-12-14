@@ -25,7 +25,7 @@ internal sealed class UnlistedBindingPreview(WorkDbContext db, UnlistedAccess ac
         var lineKeys = UnlistedPayload.Lines(source).Select(l => (l.Values.WorkTypeId, l.Values.UnitId,
             l.Values.Materials.Select(m => m.NomenclatureId).OfType<Guid>()));
         if (!hidden && target is not null)
-            lineKeys = lineKeys.Concat(target.Lines.Select(l => (l.WorkTypeId, l.UnitId, l.Materials.Select(m => m.NomenclatureId))));
+            lineKeys = lineKeys.Concat(target.Lines.Select(l => (WorkTypeId: l.WorkTypeId!.Value, UnitId: l.UnitId!.Value, l.Materials.Select(m => m.NomenclatureId))));
 
         return new
         {

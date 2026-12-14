@@ -26,7 +26,7 @@ internal sealed class CrewGroupRecord : IIsolatedRecord
 
     public static CrewGroupRecord Create(Report report, Guid workTypeId) => new()
     {
-        Id = Guid.NewGuid(), ConstructionId = report.ConstructionId, Date = report.Date,
+        Id = Guid.NewGuid(), ConstructionId = report.ConstructionId!.Value, Date = report.Date,
         Shift = report.Shift, WorkTypeId = workTypeId, InputRevision = Guid.NewGuid(),
     };
 

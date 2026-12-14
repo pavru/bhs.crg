@@ -71,7 +71,7 @@ public static class ReviewMarks
             // «После последней подачи» — по номеру журнала, а не по часам: время подачи и правки бывает временем
             // устройства, а номер — порядок записи на сервере.
             s => r => s.Journal.Any(e => e.ReportId == r.Id && e.Kind == ReportJournalKinds.Updated && e.AfterSubmission
-                                         && !s.Journal.Any(x => x.ReportId == r.Id && x.Seq > e.Seq
+                                         && e.Changes != "[]" && !s.Journal.Any(x => x.ReportId == r.Id && x.Seq > e.Seq
                                                                 && (x.Kind == ReportJournalKinds.Submitted
                                                                     || x.Kind == ReportJournalKinds.AutoSubmitted)))),
         // «Ввёл и принял один человек» (WORK-31.1): у поданного — правило AcceptWouldMarkRule (ввёл читающий), у

@@ -18,6 +18,17 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public class SystemRolesTests(IntegrationTestFixture fixture)
 {
+    [Theory]
+    [InlineData("ProjectManager", true, false)]
+    [InlineData("Executive", true, true)]
+    [InlineData("Installer", false, false)]
+    public void NonProject_permissions_follow_the_role(string name, bool canAssign, bool canReview)
+    {
+        var role = Assert.Single(SystemRoles.All, role => role.Name == name);
+        Assert.Equal(canAssign, role.Permissions.Contains("work.nonproject.assign"));
+        Assert.Equal(canReview, role.Permissions.Contains("work.nonproject.review"));
+    }
+
     [Fact]
     public async Task Installer_default_role_releases_core_reference_permissions_on_startup()
     {
