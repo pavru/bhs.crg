@@ -96,7 +96,6 @@ function QueuePager({ data, loading, onChange }: { data: QueuePage; loading: boo
 }
 
 export function ReviewQueuePage() {
-  useDocumentTitle('Приёмка');
   const [params, setParams] = useSearchParams();
   const { permission } = useCan();
   const go = useGuardedNavigate();
@@ -104,12 +103,16 @@ export function ReviewQueuePage() {
   const canReadReports = WORK_REVIEW_REPORT_PERMISSIONS.some(permission);
   const canReadCrew = canReadReports || permission('work.crew.approve');
   const canReadUnlisted = WORK_UNLISTED_PERMISSIONS.some(permission);
-  const canReadNonProject = permission('work.nonproject.review');
+  const canReviewNonProject = permission('work.nonproject.review');
   const requestedTab = params.get('tab');
-  const tab = requestedTab === 'nonproject' && canReadNonProject ? 'nonproject'
+  const readOnlyNonProject = !canReviewNonProject && requestedTab === 'nonproject' &&
+    !!params.get('nonProjectReport') && permission('work.report.read');
+  const tab = requestedTab === 'nonproject' && (canReviewNonProject || readOnlyNonProject) ? 'nonproject'
     : requestedTab === 'unlisted' && canReadUnlisted ? 'unlisted'
     : requestedTab === 'crew' && canReadCrew ? 'crew'
-      : canReadReports ? 'reports' : canReadUnlisted ? 'unlisted' : canReadCrew ? 'crew' : 'nonproject';
+      : canReadReports ? 'reports' : canReadUnlisted ? 'unlisted' : canReadCrew ? 'crew'
+        : canReviewNonProject ? 'nonproject' : undefined;
+  useDocumentTitle(readOnlyNonProject ? 'Внепроектный отчёт' : 'Приёмка');
   const showReports = tab === 'reports';
   const written = useRef(params);
   useEffect(() => { written.current = params; }, [params]);
@@ -185,7 +188,7 @@ export function ReviewQueuePage() {
   const resetButton = <Button variant="text" onClick={reset}>Сбросить отбор</Button>;
   const gridIcon = <Icon icon={Assignment} size={24} />;
 
-  if (!canReadCrew && !canReadUnlisted && !canReadNonProject) return null;
+  if (!tab) return null;
 
   const reports = <>
     <div className="flex flex-wrap items-end gap-3">
@@ -223,6 +226,11 @@ export function ReviewQueuePage() {
     </div>
   </>;
 
+  if (readOnlyNonProject) return <div className="h-full min-w-0 overflow-auto px-6 py-4 space-y-4">
+    <PageHeader title="Внепроектный отчёт" />
+    <NonProjectReview readOnly />
+  </div>;
+
   return <div ref={scroller} className="h-full min-w-0 overflow-auto px-6 py-4 space-y-4"
     onScroll={event => { if (showReports && !loading) queueScroll = { search: queueSearch, top: event.currentTarget.scrollTop }; }}>
     <PageHeader title="Приёмка" subtitle={data?.boundary.text}
@@ -232,7 +240,7 @@ export function ReviewQueuePage() {
     <Tabs id="work-review-tabs" aria-label="Разделы приёмки" value={tab} onChange={switchTab}
       items={[
         ...(canReadReports ? [{ value: 'reports' as const, label: 'Отчёты' }] : []),
-        ...(canReadNonProject ? [{ value: 'nonproject' as const, label: 'Внепроектные отчёты' }] : []),
+        ...(canReviewNonProject ? [{ value: 'nonproject' as const, label: 'Внепроектные отчёты' }] : []),
         ...(canReadUnlisted ? [{ value: 'unlisted' as const, label: 'Без стройки' }] : []),
         ...(canReadCrew ? [{ value: 'crew' as const, label: 'Сверка бригад', icon: Group }] : []),
       ]} />

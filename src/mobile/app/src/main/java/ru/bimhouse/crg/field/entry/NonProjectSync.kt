@@ -123,7 +123,10 @@ internal data class NonProjectReviewFixes(
         }
         return detached.map { line ->
             val unit = line.nonProjectExpectedUnit(profile, base, detached)
-            if (line.id in changeUnit && unit != line.unitId) line.copy(unitId = unit, volume = null) else line
+            // Подтверждение относится к исходному виду и единице задания.
+            if (line.id in changeUnit && unit != line.unitId)
+                line.withoutAssignment().copy(unitId = unit, volume = null)
+            else line
         }
     }
 }

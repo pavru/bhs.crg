@@ -138,8 +138,9 @@ internal fun RepairConflictDialog(report: ReportRecord, model: EntryModel, profi
                     for (line in withoutLinks) {
                         val unit = line.nonProjectExpectedUnit(profile, base, withoutLinks)
                         if (unit != line.unitId) {
-                            ReviewChoice("Принять актуальную единицу и очистить объём · ${profile.lineName(line)}",
-                                line.id in fixes.changeUnit) {
+                            val action = if (line.dailyAssignmentId == null) "Принять актуальную единицу и очистить объём"
+                                else "Принять актуальную единицу, снять связь с заданием и очистить объём"
+                            ReviewChoice("$action · ${profile.lineName(line)}", line.id in fixes.changeUnit) {
                                 fixes = fixes.copy(changeUnit = if (it) fixes.changeUnit + line.id else fixes.changeUnit - line.id)
                             }
                         }

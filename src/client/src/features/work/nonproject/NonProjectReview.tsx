@@ -30,14 +30,14 @@ function reportTitle(report: NonProjectReport) {
   return `${report.employeeName ?? report.employeeId} · ${formatDatePrecise(report.date)} · ${reportShifts[report.shift]}`;
 }
 
-export function NonProjectReview() {
+export function NonProjectReview({ readOnly = false }: { readOnly?: boolean }) {
   const limit = 50;
   const [params, setParams] = useSearchParams();
   const [offset, setOffset] = useState(0);
   const leave = useGuardedLeave();
   const list = params.get('nonProjectList');
   const mode = list === 'closed' || list === 'corrected' ? list : 'queue';
-  const query = useNonProjectReviewQueue(offset, limit, mode);
+  const query = useNonProjectReviewQueue(offset, limit, mode, !readOnly);
   const reportId = params.get('nonProjectReport') ?? '';
   const requested = Number(params.get('version'));
   const number = Number.isSafeInteger(requested) && requested > 0 && requested <= 2_147_483_647 ? requested : undefined;
@@ -45,6 +45,10 @@ export function NonProjectReview() {
     const next = new URLSearchParams(params);
     next.set('tab', 'nonproject');
     if (id) next.set('nonProjectReport', id); else next.delete('nonProjectReport');
+    if (readOnly && !id) {
+      next.delete('tab');
+      next.delete('nonProjectList');
+    }
     if (id && version) next.set('version', String(version)); else next.delete('version');
     return next;
   }
@@ -58,8 +62,9 @@ export function NonProjectReview() {
     });
   }
 
-  const detail = reportId ? <ReviewReport key={`${reportId}/${number ?? 'current'}`} id={reportId} number={number}
+  const detail = reportId ? <ReviewReport key={`${reportId}/${number ?? 'current'}`} id={reportId} number={number} readOnly={readOnly}
     close={() => showReport()} selectVersion={version => showReport(reportId, version)} /> : null;
+  if (readOnly) return detail;
   const rows = query.data?.items ?? [];
   const cards = rows.map(report => reportId === report.id ? detail :
     <Card key={report.id} title={reportTitle(report)} actions={
@@ -95,8 +100,8 @@ function ReviewMarks({ report }: { report: NonProjectReport }) {
     <StatusText key={mark.code} {...reviewMarkStyle(mark.code)}>{mark.text}</StatusText>);
 }
 
-function ReviewReport({ id, number, close, selectVersion }: {
-  id: string; number?: number; close: () => void;
+function ReviewReport({ id, number, readOnly, close, selectVersion }: {
+  id: string; number?: number; readOnly: boolean; close: () => void;
   selectVersion: (number: number | undefined) => void;
 }) {
   const [returning, setReturning] = useState(false);
@@ -114,8 +119,10 @@ function ReviewReport({ id, number, close, selectVersion }: {
       await cache.invalidateQueries({ queryKey: ['work', 'summary'] });
     },
   });
-  if (correction) return <NonProjectCorrection report={correction} title={reportTitle(correction)} close={() => edit(undefined)} />;
-  const collapse = <Button variant="text" aria-expanded onClick={close}>Свернуть отчёт</Button>;
+  if (!readOnly && correction) return <NonProjectCorrection report={correction} title={reportTitle(correction)} close={() => edit(undefined)} />;
+  const collapse = <Button variant="text" aria-expanded={readOnly ? undefined : true} onClick={close}>
+    {readOnly ? 'К отчётам' : 'Свернуть отчёт'}
+  </Button>;
   if (card.isPending || (!card.isFetchedAfterMount && card.isFetching)) return <Card title="Отчёт" actions={collapse}>
     <p role="status">Загрузка отчёта…</p>
   </Card>;
@@ -127,12 +134,13 @@ function ReviewReport({ id, number, close, selectVersion }: {
   const { report, history } = card.data;
   const currentVersion = report.currentVersion ?? 1;
   const shown = historical ? snapshot.data : report;
+  const canDecide = !readOnly && !historical;
   return <Card title={reportTitle(report)} actions={
     <div className="flex flex-wrap justify-end gap-2">
       {collapse}
-      {report.periodClosed && report.status !== 'draft' && !historical &&
+      {canDecide && report.periodClosed && report.status !== 'draft' &&
         <Button onClick={() => edit(report)}>Исправить отчёт</Button>}
-      {report.status === 'submitted' && !report.periodClosed && !historical && (returning ? <>
+      {canDecide && report.status === 'submitted' && !report.periodClosed && (returning ? <>
         <Button disabled={!comment.trim()} loading={decision.isPending}
           onClick={() => decision.mutate({ action: 'return', report })}>Вернуть отчёт</Button>
         <Button variant="text" onClick={() => setReturning(false)}>Отмена</Button>
@@ -162,7 +170,7 @@ function ReviewReport({ id, number, close, selectVersion }: {
       {shown.note && <p className="whitespace-pre-wrap">{shown.note}</p>}
     </>}
     <ReportJournal id={report.id} nonProjectVersion={report.version} />
-    {returning && !historical && <TextField label="Что исправить" value={comment} onChange={event => setComment(event.target.value)} />}
-    {decision.isError && <Banner tone="error">{apiError(decision.error, 'Не удалось сохранить решение.')}</Banner>}
+    {canDecide && returning && <TextField label="Что исправить" value={comment} onChange={event => setComment(event.target.value)} />}
+    {canDecide && decision.isError && <Banner tone="error">{apiError(decision.error, 'Не удалось сохранить решение.')}</Banner>}
   </Card>;
 }

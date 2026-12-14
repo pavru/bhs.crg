@@ -97,9 +97,10 @@ export function useNonProjectReports(enabled = true) {
 
 export type NonProjectReviewList = 'queue' | 'closed' | 'corrected';
 
-export function useNonProjectReviewQueue(offset: number, limit: number, mode: NonProjectReviewList) {
+export function useNonProjectReviewQueue(offset: number, limit: number, mode: NonProjectReviewList, enabled = true) {
   return useQuery({
     queryKey: [...NON_PROJECT_KEY, 'queue', offset, limit, mode],
+    enabled,
     queryFn: ({ signal }) => apiClient.get<WithItems<NonProjectReport> & { more: boolean }>(
       root + '/reports/queue', { params: { offset, limit, closedPeriod: mode === 'closed' || undefined,
         corrected: mode === 'corrected' || undefined }, signal },

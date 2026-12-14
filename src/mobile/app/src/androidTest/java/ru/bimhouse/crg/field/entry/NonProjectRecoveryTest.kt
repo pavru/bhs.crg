@@ -186,6 +186,63 @@ class NonProjectRecoveryTest {
     }
 
     @Test
+    fun replacingHistoricalUnitDetachesAssignmentAndClearsVolumeBeforeDelivery() = runBlocking {
+        val cable = EntryWork("cable", "Кабель", "pcs")
+        val currentProfile = profile.copy(works = listOf(cable))
+        val rowId = UUID.randomUUID().toString()
+        val taskId = UUID.randomUUID().toString()
+        val path = "$FIELD_NON_PROJECT_REPORTS/$id"
+
+        fun office(version: Int, unit: String, linked: Boolean, volume: Int? = null) = buildJsonObject {
+            report(id, version, "draft").forEach { (key, value) -> put(key, value) }
+            put("lines", JsonArray(listOf(buildJsonObject {
+                put("id", rowId)
+                put("workTypeId", cable.id)
+                put("unitId", unit)
+                if (linked) put("dailyAssignmentId", taskId)
+                if (volume != null) put("volume", volume)
+            })))
+        }
+
+        delivery.refreshRepairSource(office(1, "m", true, 1))
+        store.reconcileReports(currentProfile)
+        val downloaded = requireNotNull(store.report(id))
+        val row = downloaded.lines.single().copy(volume = "3", assignmentProof = "issued-for-m", comment = "Проверено")
+        store.edit(id, downloaded.report.revision, input.copy(lines = listOf(row)), action())
+        val changed = office(2, cable.unitId, false, 5)
+        FieldOutbox(delivery, get = { assertEquals(path, it); changed.bytes() }, nonProjectReports = true, send = {
+            assertEquals("1", it.version)
+            throw FieldHttpFailure(409, "version-conflict")
+        }).deliver()
+
+        val review = requireNotNull(store.repairReview(id.toString(), currentProfile))
+        val choice = review.lineChoices.single { it.lineId == rowId && it.field == RepairLineField.ASSIGNED_WORK }
+        val selected = setOf(choice)
+        val error = runCatching { store.confirmRepairReview(review, currentProfile, action(), selected = selected) }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("Единица работы"))
+        store.confirmRepairReview(review, currentProfile, action(), selected = selected,
+            fixes = NonProjectReviewFixes(changeUnit = setOf(rowId)))
+        val queued = store.pendingActions().single().snapshot().lines.single()
+        assertEquals(cable.unitId, queued.unitId)
+        assertEquals("Проверено", queued.comment)
+        assertNull(queued.volume)
+        assertNull(queued.dailyAssignmentId)
+        assertNull(queued.assignmentProof)
+
+        FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+            assertEquals("2", request.version)
+            val sent = request.body.getValue("lines").jsonArray.single().jsonObject
+            assertEquals(rowId, sent.fieldText("id"))
+            assertEquals(cable.unitId, sent.fieldText("unitId"))
+            assertNull(sent.fieldText("volume"))
+            assertNull(sent.fieldText("dailyAssignmentId"))
+            assertNull(sent.fieldText("assignmentProof"))
+            office(3, cable.unitId, false).bytes()
+        }).deliver()
+        assertTrue(store.pendingActions().isEmpty())
+    }
+
+    @Test
     fun restoresOnlyMatchingActiveProofForOriginalDateAndPreservesSavedProof() = runBlocking {
         val saved = store.create(id, input, action()).report
         val task = NonProjectAssignment("task", "Склад", canTransfer = true, assignmentProof = "current")

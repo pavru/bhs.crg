@@ -57,9 +57,12 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
     const initial = original.get(id);
     const changed = compareAll || !sameNonProjectLine(local, initial);
     const takeLocal = changed && (choices[id] ?? sameNonProjectLine(server, initial));
-    return { id, local, server, takeLocal, choice: changed && !sameNonProjectLine(local, server) };
+    // Веб может сохранить существующий отменённый факт. Восстановить снятую связь он уже не может.
+    const detached = !!local?.assignmentCancelled && !!local.dailyAssignmentId && local.dailyAssignmentId !== server?.dailyAssignmentId;
+    const fromForm = detached ? { ...local, dailyAssignmentId: null, assignmentCancelled: false } : local;
+    return { id, fromForm, server, takeLocal, detached, choice: changed && !sameNonProjectLine(local, server) };
   });
-  const result = rows.flatMap(row => (row.takeLocal ? row.local : row.server) ?? []);
+  const result = rows.flatMap(row => (row.takeLocal ? row.fromForm : row.server) ?? []);
   const remoteHours = remote.hours == null ? '' : String(remote.hours);
   const oldHours = base?.hours == null ? '' : String(base.hours);
   const compareHours = (compareAll || hours !== oldHours) && hours !== remoteHours;
@@ -73,7 +76,8 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
       description={'На сервере · ' + (remoteHours || 'не указаны')}
       onChange={value => choose({ ...choices, hours: value })} />}
     {rows.filter(row => row.choice).map(row => <Checkbox key={row.id} checked={row.takeLocal}
-      label={'Взять из формы · ' + describe(row.local)} description={'На сервере · ' + describe(row.server)}
+      label={(row.detached ? 'Взять из формы без связи с отменённым заданием · ' : 'Взять из формы · ') + describe(row.fromForm)}
+      description={'На сервере · ' + describe(row.server)}
       onChange={value => choose({ ...choices, [row.id]: value })} />)}
     <p>После сверки · {(localHours ? hours : remoteHours) || '—'} ч</p>
     {result.map(line => <p key={line.id}>{describe(line)}</p>)}
