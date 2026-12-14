@@ -25,15 +25,13 @@ public sealed class OnecNomenclatureMatchingMigrationTests
             var source = Guid.NewGuid();
             var generation = Guid.NewGuid();
             var node = Guid.NewGuid();
-            db.OnecSources.Add(new OnecSource { Id = source, Profile = "unf", CurrentGenerationId = generation });
-            db.OnecGenerations.Add(new OnecGeneration { Id = generation, SourceId = source, PublishedAt = DateTimeOffset.UtcNow });
-            db.OnecNodes.Add(new OnecNode { GenerationId = generation, RefKey = node });
-            await db.SaveChangesAsync();
+            await SeedLegacySnapshotAsync(db, source, generation, node);
 
             await db.Database.MigrateAsync();
 
             Assert.Equal(generation, await db.OnecSources.Select(row => row.CurrentGenerationId).SingleAsync());
             Assert.Equal(node, await db.OnecNodes.Select(row => row.RefKey).SingleAsync());
+            Assert.Equal(OnecSnapshotKind.Legacy, await db.OnecGenerations.Select(row => row.Kind).SingleAsync());
             Assert.False(await db.OnecMatches.AnyAsync());
         }
         finally
@@ -41,4 +39,15 @@ public sealed class OnecNomenclatureMatchingMigrationTests
             await migrator.MigrateAsync(Migration.InitialDatabase);
         }
     }
+
+    // Эти строки создаются до обновления базы, поэтому называем колонки прежней схемы.
+    internal static Task<int> SeedLegacySnapshotAsync(AppDbContext db, Guid source, Guid generation, Guid node) =>
+        db.Database.ExecuteSqlAsync($"""
+            INSERT INTO onec_nomenclature_sources (id, profile, current_generation_id)
+            VALUES ({source}, 'unf', {generation});
+            INSERT INTO onec_nomenclature_generations (id, source_id, published_at)
+            VALUES ({generation}, {source}, now());
+            INSERT INTO onec_nomenclature_nodes (generation_id, kind, ref_key, is_folder, deletion_mark)
+            VALUES ({generation}, 'Nomenclature', {node}, FALSE, FALSE);
+            """);
 }

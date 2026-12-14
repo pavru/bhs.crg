@@ -20,9 +20,7 @@ public partial class MigrationCensusTests
         var source = Guid.NewGuid();
         var generation = Guid.NewGuid();
         var node = Guid.NewGuid();
-        db.OnecSources.Add(new OnecSource { Id = source, Profile = "unf", CurrentGenerationId = generation });
-        db.OnecGenerations.Add(new OnecGeneration { Id = generation, SourceId = source, PublishedAt = DateTimeOffset.UtcNow });
-        db.OnecNodes.Add(new OnecNode { GenerationId = generation, RefKey = node });
+        await OnecNomenclatureMatchingMigrationTests.SeedLegacySnapshotAsync(db, source, generation, node);
         db.OnecMatches.Add(new OnecMatch
         {
             SourceId = source, RefKey = node, LocalPositionId = card.Id,

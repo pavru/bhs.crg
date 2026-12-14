@@ -18,24 +18,38 @@ internal static class OnecNomenclatureEndpoints
         admin.MapPut("", OnecNomenclatureSettings.PutAsync);
         admin.MapPost("/check", OnecNomenclatureSettings.CheckAsync);
 
+        var directions = routes.MapGroup("").RequireAuthorization(OnecNomenclatureAccess.ReadOperationPolicy);
+        directions.MapGet("/status", OnecNomenclatureQueries.StatusAsync);
+        directions.MapGet("/snapshot", OnecNomenclatureQueries.SnapshotAsync);
+
         var read = routes.MapGroup("").RequireAuthorization(OnecNomenclatureAccess.ReadPolicies);
-        read.MapGet("/status", OnecNomenclatureQueries.StatusAsync);
         read.MapGet("/attempts", OnecNomenclatureQueries.AttemptsAsync)
             .RequireAuthorization(AppPolicies.Permission(CorePermissions.OnecHistoryRead));
-        read.MapGet("/snapshot", OnecNomenclatureQueries.SnapshotAsync);
         OnecMatchEndpoints.Map(read);
 
-        routes.MapPost("/refresh", RefreshAsync).RequireAuthorization(OnecNomenclatureAccess.RefreshPolicies);
+        routes.MapPost("/refresh", RefreshAsync).RequireAuthorization(OnecNomenclatureAccess.RefreshOperationPolicy);
     }
 
     private static async Task<IResult> RefreshAsync(
-        OnecRefreshService service, ClaimsPrincipal user, CancellationToken ct)
+        string? direction, OnecRefreshService service, IOnecRefreshAccess access, ClaimsPrincipal user, CancellationToken ct)
     {
         var userId = Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub")!);
         try
         {
-            var attemptId = await service.EnqueueAsync(userId, ct);
-            return Results.Accepted(Root + "/status", new { attemptId, statusUrl = Root + "/status" });
+            var scope = await access.RefreshScopeAsync(userId);
+            if (direction is not null)
+            {
+                var requested = OnecNomenclatureQueries.ParseDirection(direction);
+                if (requested == OnecSnapshotScope.None) return Results.BadRequest(new { code = "invalid-direction" });
+                scope &= requested;
+            }
+            if (scope == OnecSnapshotScope.None) return Results.Forbid();
+            var attemptId = await service.EnqueueAsync(userId, ct, scope);
+            direction ??= (scope & OnecSnapshotScope.Stock) != 0 ? null
+                : (scope & OnecSnapshotScope.WorkTypes) != 0 ? "work-types"
+                : (scope & OnecSnapshotScope.Projects) != 0 ? "projects" : "units";
+            var statusUrl = direction is null ? Root + "/status" : Root + "/status?direction=" + direction;
+            return Results.Accepted(statusUrl, new { attemptId, statusUrl });
         }
         catch (ConflictException)
         {

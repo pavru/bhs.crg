@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import { useOnecSnapshot, type OnecDetail } from '@/shared/api/onecNomenclature';
+import { OnecNomenclaturePage } from './OnecNomenclaturePage';
 import { OnecPositionDetail } from './OnecPositionDetail';
 import { OnecTargetPicker } from './OnecTargetPicker';
 
@@ -23,6 +25,29 @@ function renderDesk(children: ReactNode) {
 }
 
 describe('рабочее место сопоставления с 1С', () => {
+  it('кнопка обновляет только запасы даже при правах на другие справочники', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+      if (path === '/account/access') {
+        return { data: { modules: [], permissions: [
+          'core.onec.read', 'core.onec.refresh', 'core.catalog.read', 'core.catalog.edit',
+          'core.constructions.read', 'core.constructions.edit', 'core.units.edit', 'core.worktypes.edit',
+        ] } };
+      }
+      return { data: {
+        sourceId: context.sourceId, profile: 'unf', enabled: true,
+        generationId: null, lastSucceededAt: null, lastAttempt: null,
+      } };
+    });
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: {} });
+    renderDesk(<MemoryRouter><OnecNomenclaturePage /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Обновить снимок' }));
+
+    await waitFor(() => expect(post).toHaveBeenCalledExactlyOnceWith('/onec/nomenclature/refresh', undefined, {
+      params: { direction: 'stock' },
+    }));
+  });
+
   it.each([undefined, 'previous'])('сохраняет выбранную цель через шапку узкого диалога (%s)', async currentId => {
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query.includes('max-width'), addEventListener() {}, removeEventListener() {},
