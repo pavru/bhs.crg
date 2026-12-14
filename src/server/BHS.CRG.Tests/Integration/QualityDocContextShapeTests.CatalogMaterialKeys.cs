@@ -164,7 +164,7 @@ public partial class QualityDocContextShapeTests
         if (!legacyUnit) Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit))).Reason);
         var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
         var unit = DomainObject.Create(units.Id, "Штука", J("{'Сокращение':'шт'}"), CatalogScope.System, null);
-        var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производитель", "MakerForQuality",
+        var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители единиц оборудования", "MakerForQuality",
             DocumentTypeKind.Composite, null, J("{'fields':[]}")));
         var maker = DomainObject.Create(manufacturers.Id, "Север", J("{}"), CatalogScope.System, null);
         await records.AddAsync(unit);
@@ -173,7 +173,7 @@ public partial class QualityDocContextShapeTests
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
             {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
               {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
-              {'key':'Производитель','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:3']},
+              {'key':'Производитель','title':'Производитель единицы оборудования','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:3']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """)));
         var actType = await m.Send(new CreateDocumentTypeCommand("Акт с материалом", "UnitLabelAct",

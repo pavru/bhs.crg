@@ -10,6 +10,91 @@ namespace BHS.CRG.Tests.Integration;
 public partial class QualityDocContextShapeTests
 {
     [Fact]
+    public async Task IdentityImpact_ChecksInlineCertificateCoercionInATabularBinding()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var certificateFields = await m.Send(new CreateDocumentTypeCommand("Поля сертификата", "CsvCertificateFields",
+            DocumentTypeKind.Composite, null, Schema("number")));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity']},
+              {'key':'Качество','type':'complex','typeId':'{{certificateFields.Id}}','tags':['material.qualityDocLink']}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await BindAsync(scope, act.Id, "Материалы", "A,N\n17,\n", new()
+        {
+            ["Артикул"] = "A",
+            ["Качество"] = "@@inline:" + JsonSerializer.Serialize(new
+            {
+                typeId = certificateFields.Id, fields = new Dictionary<string, string> { ["Примечание"] = "N" },
+            }),
+        });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-AUTOMATIC");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+        Assert.Equal("QA-AUTOMATIC", (await ReadFirstRowAsync(act.Id, "Материалы"))
+            .GetProperty("Качество").GetProperty("displayName").GetString());
+
+        using var draft = Schema("string");
+        var impact = await ReadIdentityImpactAsync(certificateFields.Id, draft);
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(certificateFields.Id, draft));
+        var quality = (await ReadFirstRowAsync(act.Id, "Материалы")).GetProperty("Качество");
+        Assert.Equal("", quality.GetProperty("Примечание").GetString());
+        Assert.False(quality.TryGetProperty("displayName", out _));
+
+        static JsonDocument Schema(string type) => J($$"""{'fields':[{'key':'Примечание','type':'{{type}}'}]}""");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IdentityImpact_ChecksCaseAliasesInTheSameScalarBindingInRuntimeOrder(bool objectFirst)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        // jsonb возвращает ключи одинаковой длины в порядке байтов, независимо от порядка вставки.
+        var objectKey = objectFirst ? "Material" : "material";
+        var scalarKey = objectFirst ? "material" : "Material";
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт со скалярной привязкой", "CsvCaseAliasesAct",
+            DocumentTypeKind.Document, null, Schema("number")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        var inline = "@@inline:" + JsonSerializer.Serialize(new
+        {
+            typeId = seed.MaterialTypeId, fields = new Dictionary<string, string> { ["Артикул"] = "A" },
+        });
+        await BindAsync(scope, act.Id, null, "A,N\n17,\n", new() { [objectKey] = inline, [scalarKey] = "N" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-ALIAS");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+        Assert.Equal("QA-SCALAR-ALIAS", Certificate(await ReadMaterialAsync()));
+
+        using var draft = Schema("string");
+        var impact = await ReadIdentityImpactAsync(actType.Id, draft);
+        Assert.Equal(objectFirst, impact.Changed);
+        Assert.Equal(objectFirst ? 1 : 0, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(actType.Id, draft));
+        var after = await ReadMaterialAsync();
+        if (objectFirst) Assert.Equal("", Assert.IsType<string>(after));
+        else Assert.Equal("QA-SCALAR-ALIAS", Certificate(after));
+
+        async Task<object?> ReadMaterialAsync()
+        {
+            using var read = fixture.Services.CreateScope();
+            return (await BuildAsync(read, act.Id)).Context.Data["Material"];
+        }
+
+        static string? Certificate(object? row) => Assert.IsType<JsonElement>(row)
+            .GetProperty("Качество").GetProperty("displayName").GetString();
+
+        JsonDocument Schema(string type) => J($$"""
+            {'fields':[{'key':'{{objectKey}}','type':'complex','typeId':'{{seed.MaterialTypeId}}'},
+              {'key':'{{scalarKey}}','type':'{{type}}'}]}
+            """);
+    }
+
+    [Fact]
     public async Task CatalogProjection_ChecksCsvBeforeRestoringTheFirstIdentityTag()
     {
         using var scope = fixture.Services.CreateScope();

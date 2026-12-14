@@ -83,19 +83,23 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task EstimateQuickCreate_UsesCanonicalFieldsWhileProjectionIsDeferred(bool hasSingleIdentity)
+    [InlineData(false, "complex")]
+    [InlineData(true, "complex")]
+    [InlineData(false, "doc-ref")]
+    [InlineData(true, "doc-ref")]
+    public async Task EstimateQuickCreate_UsesCanonicalFieldsWhileProjectionIsDeferred(bool hasSingleIdentity, string unitKind)
     {
         var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
         var nameTags = hasSingleIdentity ? ""","tags":["identity"]""" : "";
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
             {"fields":[{"key":"Код","type":"string"},{"key":"Наименование","type":"string"{{nameTags}}},
-                {"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{units.Id}}","required":true}]}
+                {"key":"ЕдиницаИзмерения","type":"{{unitKind}}","typeId":"{{units.Id}}","required":true}]}
             """);
         await seed.RecordAsync(type.Id, "Старая карточка", """{"Код":"00","Наименование":"Старая карточка"}""");
         var projection = await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType));
-        Assert.Contains(hasSingleIdentity ? "один компонент" : "без допустимой ссылки", projection.Reason);
+        Assert.NotNull(projection.Reason);
+        if (unitKind == "complex")
+            Assert.Contains(hasSingleIdentity ? "один компонент" : "без допустимой ссылки", projection.Reason);
         var metre = await seed.RecordAsync(units.Id, "м");
         using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
         using var created = await estimator.PostAsJsonAsync("/api/work-types", new
@@ -111,9 +115,13 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
             Assert.Equal(type.Id, answer.GetProperty("compositeTypeId").GetGuid());
             Assert.Equal("Код", answer.GetProperty("workTypeFields").GetProperty("code").GetString());
             Assert.Equal("Наименование", answer.GetProperty("workTypeFields").GetProperty("name").GetString());
+            Assert.Equal("ЕдиницаИзмерения", answer.GetProperty("workTypeFields").GetProperty("unit").GetString());
             Assert.Equal("03", answer.GetProperty("data").GetProperty("Код").GetString());
             Assert.Equal(metre.Id, answer.GetProperty("data").GetProperty("ЕдиницаИзмерения").GetProperty("entryId").GetGuid());
         }
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        Assert.Equal(metre.Id, Assert.Single((await port.GetAsync([body.GetProperty("id").GetGuid()]))!).UnitId);
     }
 
     [Theory]
@@ -123,6 +131,7 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
     [InlineData("ЕдиницаИзмерения", true, true, true, "doc-ref")]
     [InlineData("ОсновнаяЕдиница", false, false, false, "complex")]
     [InlineData("ОсновнаяЕдиница", false, true, true, "complex")]
+    [InlineData("ОсновнаяЕдиница", false, true, true, "doc-ref")]
     public async Task DeferredWorkType_ReadsStoredUnitAndKeepsTheCanonicalFieldForQuickWrite(
         string actualUnit, bool canonical, bool hasLegacy, bool hasBoth, string legacyKind)
     {
@@ -159,8 +168,9 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         {
             workType = new { code = "02", name = "Прокладка кабеля", unitId = metre.Id, unitName = "м" },
         });
-        Assert.Equal(canonical ? HttpStatusCode.OK : HttpStatusCode.Conflict, created.StatusCode);
-        if (!canonical) return;
+        var canWrite = canonical || legacyKind == "doc-ref";
+        Assert.Equal(canWrite ? HttpStatusCode.OK : HttpStatusCode.Conflict, created.StatusCode);
+        if (!canWrite) return;
         var body = await created.Content.ReadFromJsonAsync<JsonElement>();
         var data = body.GetProperty("data");
         Assert.False(data.TryGetProperty("ЕдиницаУчёта", out _));

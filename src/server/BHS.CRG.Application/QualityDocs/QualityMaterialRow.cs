@@ -20,7 +20,7 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         var byId = allTypes.ToDictionary(type => type.Id);
         var unitFields = allTypes.Where(type => materialTypes.Contains(type.Id)).ToDictionary(type => type.Id, type =>
             DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
-                .Where(field => field.TypeId is not null && CoreDirectories.IsUnitName(field.Title))
+                .Where(field => field.TypeId is not null && CoreDirectories.IsUnitFieldName(field.Title))
                 .Select(field => field.Key)
                 .Append(CoreDirectories.TaggedKey(type, allTypes, FunctionalTag.NomenclatureUnit))
                 .OfType<string>().ToHashSet());
@@ -67,7 +67,7 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                         if (text is null && reference is null) continue;
                         label.Add(text ?? reference!.Value.ToString());
                         var unit = type is { } owner && unitFields.GetValueOrDefault(owner)?.Contains(key) == true
-                            || reference is not null && CoreDirectories.IsUnitName(key)
+                            || reference is not null && CoreDirectories.IsUnitFieldName(key)
                             || IsUnitType(record?.TypeId) || IsUnitType(schema.FieldType(type, key));
                         if (text is not null && !unit) idValues.Add(text);
                     }

@@ -33,6 +33,10 @@ public static class CoreDirectories
 
     internal static bool IsUnitName(string? name) => name is not null
         && (name.Contains("единиц", StringComparison.OrdinalIgnoreCase)
+            || IsUnitFieldName(name));
+
+    internal static bool IsUnitFieldName(string? name) => name is not null
+        && (name.StartsWith("единиц", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("едизм", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("едпоставщика", StringComparison.OrdinalIgnoreCase)
@@ -43,7 +47,10 @@ public static class CoreDirectories
     internal static HashSet<Guid> KnownUnitTypes(IReadOnlyList<DocumentType> all)
     {
         var known = all.Where(type => type.Kind == DocumentTypeKind.Composite
-            && (IsUnitName(type.Code) || IsUnitName(type.Name))).Select(type => type.Id).ToHashSet();
+            && (IsUnitFieldName(type.Code) || IsUnitFieldName(type.Name)
+                || type.Name.StartsWith("справочник единиц", StringComparison.OrdinalIgnoreCase)
+                || type.Name.StartsWith("классификатор единиц", StringComparison.OrdinalIgnoreCase)))
+            .Select(type => type.Id).ToHashSet();
         var byId = all.ToDictionary(type => type.Id);
         foreach (var type in all.Where(type => type.Kind == DocumentTypeKind.Composite))
             if (known.Any(id => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, id, byId)))
@@ -138,7 +145,7 @@ public sealed record WorkTypeKeys(
         // короткая форма уже писала в каноническое поле, если справочник имеет несколько ссылок.
         var projectedUnits = units.Where(f => f.ReferenceOnly).ToArray();
         var unit = projectedUnits.Length == 1 ? projectedUnits[0].Key
-            : units.FirstOrDefault(f => f.Key == CoreRecordTypes.UnitCode)?.Key
+            : readableUnits.FirstOrDefault(f => f.Key == CoreRecordTypes.UnitCode && !f.Computed)?.Key
                 ?? (units.Length == 1 ? units[0].Key : null);
         return new WorkTypeKeys(
             code, name,

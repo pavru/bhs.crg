@@ -120,7 +120,7 @@ public partial class QualityDocContextShapeTests
             DocumentTypeKind.Composite, null, J("{'fields':[]}")));
         var unit = await CreateUnitAsync(scope, units.Id, "Комплект");
         var otherUnit = await CreateUnitAsync(scope, units.Id, "Штука");
-        var makers = await m.Send(new CreateDocumentTypeCommand("Производители", "CertHistoryMakers",
+        var makers = await m.Send(new CreateDocumentTypeCommand("Производители единиц оборудования", "CertHistoryMakers",
             DocumentTypeKind.Composite, null, J("{'fields':[]}")));
         var north = await m.Send(new CreateCommonDataEntryCommand("Север", makers.Id, J("{}"), CatalogScope.System, null));
         var east = await m.Send(new CreateCommonDataEntryCommand("Восток", makers.Id, J("{}"), CatalogScope.System, null));
@@ -131,6 +131,15 @@ public partial class QualityDocContextShapeTests
             [new($"a17 | {east.Id} | {unit.Id}", "A17 · Восток · Комплект")], wrong.Id));
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
         Assert.Empty(await SuggestAsync(requestKey));
+
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"a17 автомат | север | {otherUnit.Id}", "A17 автомат · Север · Штука")], right.Id));
+        Assert.Equal(right.Id, Assert.Single(await SuggestAsync(requestKey)).QualityDocumentId);
+        Assert.Empty(await SuggestAsync($"фланец | {north.Id} | {unit.Id}"));
+        Assert.Empty(await SuggestAsync($"a17 | {Guid.NewGuid()} | {unit.Id}"));
+        Assert.Empty(await SuggestAsync($"a17 | {unit.Id} | {north.Id}"));
+        Assert.Equal(wrong.Id, Assert.Single(await SuggestAsync($"a17 | восток | {otherUnit.Id}")).QualityDocumentId);
+        Assert.Empty(await SuggestAsync($"фланец | восток | {unit.Id}"));
 
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [new($"a17 выключатель | {north.Id} | {otherUnit.Id}", "A17 выключатель · Север · Штука")], right.Id));

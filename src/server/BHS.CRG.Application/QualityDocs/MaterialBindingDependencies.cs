@@ -21,7 +21,7 @@ internal static class MaterialBindingDependencies
 {
     public static async Task<HashSet<Guid>> ChangedDocumentSetsAsync(Guid changedType,
         IReadOnlyList<DocumentType> before, IReadOnlyList<DocumentType> after,
-        IReadOnlyList<string> identityFields, MaterialKeySchema oldSchema, MaterialKeySchema nextSchema,
+        IReadOnlyList<string> identityFields, string? qualityField, MaterialKeySchema oldSchema, MaterialKeySchema nextSchema,
         bool referenceMatchingChanged,
         IEffectiveDataSetBindingReader bindingReader, IRepository<DataSetSource> sourceRepo, IRepository<PrimitiveType> primitiveRepo,
         IRepository<DomainObject> objectRepo, IDocumentReferenceSourceReader documentReader, CancellationToken ct)
@@ -154,10 +154,24 @@ internal static class MaterialBindingDependencies
             var owner = scalarDocuments.GetValueOrDefault(binding.OwnerId) ?? owners[binding.OwnerId];
             return BaseRefReader.GetBaseRefId(owner.Data.RootElement) is not null
                 || HasObjectAt(owner.Data.RootElement, key) || HasObjectAt(owner.Facet?.PluginData.RootElement ?? default, key)
+                || HasEarlierMappedObject(binding, key, owner.CompositeTypeId)
                 || orderedByOwner[binding.OwnerId].TakeWhile(prior => prior.Id != binding.Id).Any(prior =>
                     string.Equals(prior.TargetFieldKey, key, StringComparison.OrdinalIgnoreCase)
                     || prior.TargetFieldKey is null && mappings[prior.Id]?.Pairs.Any(pair => !string.IsNullOrEmpty(pair.Value)
                         && string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)) == true);
+        }
+
+        bool HasEarlierMappedObject(DataSetBinding binding, string key, Guid ownerType)
+        {
+            if (mappings[binding.Id] is not { Discriminated: false } mapping) return false;
+            // Схема проверяет написание ключа, а итоговый контекст принимает его без учёта регистра.
+            var fields = FieldsOf(ownerType, oldTypes, oldFieldsByType);
+            return mapping.Pairs.TakeWhile(pair => pair.Key != key).Any(pair =>
+                string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(pair.Value) && fields.TryGetValue(pair.Key, out var field)
+                && (DataSetMappingValue.ParseInline(pair.Value) is not null || DataSetMappingValue.ParseRef(pair.Value) is not null
+                    || DataSetMappingValue.ParseFile(pair.Value) is not null
+                    || DataSetColumnCoercion.ModeOf(field, primitives) == DataSetColumnMode.DocumentReference));
         }
 
         bool UsesChangedLookup(string token) => DataSetMappingValue.ParseRef(token) is { IsIdentity: true } lookup
@@ -186,13 +200,15 @@ internal static class MaterialBindingDependencies
                 if (string.IsNullOrEmpty(token)) continue;
                 var oldField = oldFields.GetValueOrDefault(key);
                 var newField = newFields.GetValueOrDefault(key);
+                // Заполненный объект сертификата подавляет автоподстановку даже при прежнем ключе.
+                var onlyKeyFields = identityOnly && key != qualityField;
                 // Как при приведении значения: тип вложенного объекта задаёт поле, а не токен @@inline.
                 if (DataSetMappingValue.ParseInline(token) is { } inline)
                 {
-                    if (UsesChangedConversion(inline.Fields, oldField?.TypeId, newField?.TypeId, depth + 1, identityOnly))
+                    if (UsesChangedConversion(inline.Fields, oldField?.TypeId, newField?.TypeId, depth + 1, onlyKeyFields))
                         return true;
                 }
-                else if ((!identityOnly || keys.Contains(key))
+                else if ((!onlyKeyFields || keys.Contains(key))
                     && DataSetColumnCoercion.ModeOf(oldField, primitives) != DataSetColumnCoercion.ModeOf(newField, primitives)
                     && DataSetMappingValue.ParseRef(token) is null && DataSetMappingValue.ParseFile(token) is null)
                     return true;

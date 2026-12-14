@@ -46,10 +46,7 @@ public partial class ArchiveReadInventoryTests
             Service("предпросчёт получает сохранённые реквизиты и данные плагинов документа"));
         reads.Add(
             "BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var records = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)",
-            Shown("названия и типы уже стоящих ссылок в материалах, в том числе из архивных записей"));
-        reads.Add(
-            "BHS.CRG.Application/QualityDocs/SuggestLinks.cs|: (await mediator.Send(new CommonDataRefsByIdsQuery(unitTypes, ids), ct)).Select(row => row.Id).ToHashSet();",
-            Service("для сравнения сохранённых ключей учитываются ссылки на единицы, включая архивные записи"));
+            Shown("названия и типы уже стоящих ссылок в материалах и истории подбора, в том числе из архивных записей"));
         return reads;
     }
 }

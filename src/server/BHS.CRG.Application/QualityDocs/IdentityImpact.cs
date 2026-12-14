@@ -74,7 +74,7 @@ public class IdentityImpactHandler(
         var untypedChanged = !oldSchema.SameUntypedReferenceFields(nextSchema);
         var untypedPathsChanged = oldSchema.HasChangedUntypedPaths(nextSchema);
         var bindingSets = globalBindingImpact ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
-            q.TypeId, types, proposed, before, oldSchema, nextSchema,
+            q.TypeId, types, proposed, before, beforeQualityField, oldSchema, nextSchema,
             materialPathsChanged || untypedPathsChanged || !oldSchema.SameReferenceMatching(nextSchema),
             bindingReader, sourceRepo, primitiveRepo, objectRepo, documentReader, ct);
         var scopes = new MaterialScopes(subtree, ct);
