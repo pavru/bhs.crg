@@ -84,7 +84,10 @@ public class GenerationContextBuilder(
         ValueTypeScanner.Scan(context, fields, schemas.DocumentTypes, schemas.Primitives, checks);
         // Материалы без документа качества (issue #585) — предупреждениями: выпуск не блокируем, но и
         // молчать нельзя.
-        QualityLinkScanner.Scan(context, view.DocumentTypeId, schemas.AllTypes, checks, referenceAddresses);
+        var references = referenceAddresses is { Count: > 0 }
+            ? await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, referenceAddresses.Values.Distinct().ToArray(), ct)
+            : null;
+        QualityLinkScanner.Scan(context, view.DocumentTypeId, schemas.AllTypes, checks, referenceAddresses, references);
 
         return new BuiltGenerationContext(context, resolution, checks);
     }

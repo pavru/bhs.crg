@@ -46,16 +46,21 @@ public static class CoreDirectories
 
     internal static HashSet<Guid> KnownUnitTypes(IReadOnlyList<DocumentType> all)
     {
-        var known = all.Where(type => type.Kind == DocumentTypeKind.Composite
+        var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Family;
+        var system = Family(all, CoreRecordTypes.UnitCode);
+        var roots = all.Where(type => RoleResolution.IsDirectory(type) && !nomenclature.ContainsKey(type.Id)
             && (IsUnitFieldName(type.Code) || IsUnitFieldName(type.Name)
+                || type.Code.Equals("ОКЕИ", StringComparison.OrdinalIgnoreCase)
+                || type.Code.Equals("OKEI", StringComparison.OrdinalIgnoreCase)
                 || type.Name.StartsWith("справочник единиц", StringComparison.OrdinalIgnoreCase)
-                || type.Name.StartsWith("классификатор единиц", StringComparison.OrdinalIgnoreCase)))
+                || type.Name.StartsWith("классификатор единиц", StringComparison.OrdinalIgnoreCase)
+                || type.Name.Contains("классификатор единиц измерения", StringComparison.OrdinalIgnoreCase)))
             .Select(type => type.Id).ToHashSet();
         var byId = all.ToDictionary(type => type.Id);
-        foreach (var type in all.Where(type => type.Kind == DocumentTypeKind.Composite))
-            if (known.Any(id => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, id, byId)))
-                known.Add(type.Id);
-        return known;
+        return all.Where(type => RoleResolution.IsDirectory(type) && (system?.ContainsKey(type.Id) == true
+            || !nomenclature.ContainsKey(type.Id)
+                && roots.Any(id => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, id, byId))))
+            .Select(type => type.Id).ToHashSet();
     }
 
     /// <summary>Строковое значение поля; пустое и отсутствующее — <c>null</c>. Число — его записью.</summary>

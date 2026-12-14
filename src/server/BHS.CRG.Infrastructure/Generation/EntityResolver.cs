@@ -16,7 +16,7 @@ namespace BHS.CRG.Infrastructure.Generation;
 /// Разрешает $ref-объекты в реквизитах,
 /// подмешивает данные сущностей каталога в контекст генерации.
 /// </summary>
-public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEvaluator) : IEntityResolver
+public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEvaluator) : IEntityResolver
 {
     // Предел вложенности САМОГО JSON — защита от патологически глубоких структур (рекурсия обхода).
     // Отдельный и с большим запасом: обычные реквизиты в него не упираются, и расходовать на него

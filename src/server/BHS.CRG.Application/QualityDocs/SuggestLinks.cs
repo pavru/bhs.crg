@@ -60,8 +60,8 @@ public class SuggestLinksHandler(
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
         var records = ids.Length == 0 ? null : await entities.ReadQualityReferencesAsync(setId, ids, ct);
         var unitIds = records?.Where(pair => unitTypes.Contains(pair.Value.TypeId)).Select(pair => pair.Key).ToHashSet() ?? [];
-        var names = records?.Where(pair => !unitIds.Contains(pair.Key))
-            .ToDictionary(pair => pair.Key, pair => MatchKeyNormalizer.Normalize(pair.Value.DisplayName)) ?? [];
+        var nameCandidates = records?.Where(pair => !unitIds.Contains(pair.Key)).ToDictionary() ?? [];
+        IReadOnlyDictionary<Guid, string>? names = null;
 
         // Текстовое покрытие одного сертификата складывается из связей с одинаковыми значимыми ссылками.
         var coverage = new Dictionary<(string References, Guid DocumentId), HashSet<string>>();
@@ -75,7 +75,7 @@ public class SuggestLinksHandler(
         }
 
         var byReferences = coverage.ToLookup(pair => pair.Key.References);
-        var byToken = names.Count == 0 ? null : history.SelectMany(row => row.Evidence.Tokens.Select(token => (token, row)))
+        var byToken = nameCandidates.Count == 0 ? null : history.SelectMany(row => row.Evidence.Tokens.Select(token => (token, row)))
             .ToLookup(pair => pair.token, pair => pair.row);
         var docIds = coverage.Keys.Select(pair => pair.DocumentId).Distinct().ToArray();
         var docs = await docRepo.FindAsync(d => docIds.Contains(d.Id), ct);
@@ -91,9 +91,18 @@ public class SuggestLinksHandler(
             double bestScore = 0;
             foreach (var (group, covered) in byReferences[material.Signature])
                 Score(group.DocumentId, material.Tokens, covered);
-            if (byToken is not null && bestScore < 1)
-                foreach (var match in MixedCoverage(material, material.Tokens.SelectMany(token => byToken[token]).Distinct(), names))
-                    Score(match.DocumentId, match.MaterialTokens, match.Covered);
+            if (byToken is not null && bestScore < 1 && names?.Count != 0)
+            {
+                var candidates = material.Tokens.SelectMany(token => byToken[token]).Distinct()
+                    .Where(row => row.Evidence.References.Count != material.References.Count
+                        || row.Evidence.References.Keys.Any(index => !material.References.ContainsKey(index))).ToArray();
+                if (candidates.Length > 0)
+                {
+                    names ??= await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates, types, ct);
+                    foreach (var match in MixedCoverage(material, candidates, names))
+                        Score(match.DocumentId, match.MaterialTokens, match.Covered);
+                }
+            }
 
             if (bestScore >= Threshold && docName.TryGetValue(bestDoc, out var name))
                 result.Add(new LinkSuggestion(m.Key, m.Name, bestDoc, name, Math.Round(bestScore, 2)));
@@ -146,7 +155,6 @@ public class SuggestLinksHandler(
         var coverage = new Dictionary<(Guid DocumentId, string References), (HashSet<string> Material, HashSet<string> Covered)>();
         foreach (var (documentId, previous) in candidates)
         {
-            if (previous.Signature == material.Signature) continue;
             var qualifiers = new Dictionary<int, Guid>(material.References);
             if (!AddMatchingReferences(material, previous, qualifiers, names)
                 || !AddMatchingReferences(previous, material, qualifiers, names)) continue;

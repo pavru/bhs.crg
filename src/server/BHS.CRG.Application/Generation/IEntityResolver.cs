@@ -1,3 +1,5 @@
+using BHS.CRG.Domain.Documents;
+
 namespace BHS.CRG.Application.Generation;
 
 public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName);
@@ -29,6 +31,11 @@ public interface IEntityResolver
     /// <summary>Названия и типы выбранных ссылок для списка материалов и поиска по библиотеке.</summary>
     Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids, CancellationToken ct)
         => Task.FromResult<IReadOnlyDictionary<Guid, QualityReferenceInfo>>(new Dictionary<Guid, QualityReferenceInfo>());
+
+    /// <summary>Имена для перехода от текстового ключа к ссылке с проверкой тёзок в доступных каталогах.</summary>
+    Task<IReadOnlyDictionary<Guid, string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
+        IReadOnlyDictionary<Guid, QualityReferenceInfo> references, IReadOnlyList<DocumentType> types, CancellationToken ct)
+        => Task.FromResult<IReadOnlyDictionary<Guid, string>>(new Dictionary<Guid, string>());
 
     /// <summary>
     /// Повторно разрешает $ref-ссылки в уже собранном контексте. Применяется после

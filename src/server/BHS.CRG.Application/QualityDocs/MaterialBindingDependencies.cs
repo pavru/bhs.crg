@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
@@ -24,7 +25,7 @@ internal static class MaterialBindingDependencies
         IReadOnlyList<string> identityFields, string? qualityField, MaterialKeySchema oldSchema, MaterialKeySchema nextSchema,
         bool referenceMatchingChanged,
         IEffectiveDataSetBindingReader bindingReader, IRepository<DataSetSource> sourceRepo, IRepository<PrimitiveType> primitiveRepo,
-        IRepository<DomainObject> objectRepo, IDocumentReferenceSourceReader documentReader, CancellationToken ct)
+        IRepository<DomainObject> objectRepo, IDocumentReferenceSourceReader documentReader, IScopeSubtree subtree, CancellationToken ct)
     {
         var oldTypes = before.ToDictionary(type => type.Id);
         var newTypes = after.ToDictionary(type => type.Id);
@@ -53,6 +54,9 @@ internal static class MaterialBindingDependencies
             coercionChanged |= changedFields.Count > 0;
             var defaults = identityFields.Where(key => DefaultKeyValue(oldFields.GetValueOrDefault(key))
                 != DefaultKeyValue(newFields.GetValueOrDefault(key))).ToHashSet();
+            if (qualityField is not null && HasQualityDefault(oldFields.GetValueOrDefault(qualityField))
+                != HasQualityDefault(newFields.GetValueOrDefault(qualityField)))
+                defaults.Add(qualityField);
             if (defaults.Count > 0) defaultsByType.Add(type.Id, defaults);
 
             if (type.Kind == DocumentTypeKind.Document && changedFields.Count > 0)
@@ -84,6 +88,10 @@ internal static class MaterialBindingDependencies
             .Select(binding => binding.OwnerId).Distinct().ToArray();
         var scalarDocuments = scalarOwnerIds.Length == 0 ? new Dictionary<Guid, DomainObject>()
             : (await documentReader.ReadDocumentReferenceSourcesAsync(scalarOwnerIds, ct)).ToDictionary(row => row.Id);
+        var profileSets = coercionChanged && scalarOwnerIds.Any(id => orderedByOwner[id].Any(binding =>
+                binding.TargetFieldKey is null && mappings[binding.Id]?.Pairs.Keys.Contains(
+                    LevelProfiles.ContextKey, StringComparer.OrdinalIgnoreCase) == true))
+            ? await ReadProfileSetsAsync(before, objectRepo, subtree, ct) : [];
         IReadOnlyDictionary<Guid, PrimitiveType> primitives = coercionChanged
             ? (await primitiveRepo.GetAllAsync(ct)).ToDictionary(type => type.Id) : new Dictionary<Guid, PrimitiveType>();
         return documentBindings.Where(CanAffectBinding)
@@ -152,7 +160,9 @@ internal static class MaterialBindingDependencies
         {
             // Пропуск привязанного значения оставляет в контексте прежние реквизиты или источник.
             var owner = scalarDocuments.GetValueOrDefault(binding.OwnerId) ?? owners[binding.OwnerId];
-            return BaseRefReader.GetBaseRefId(owner.Data.RootElement) is not null
+            return string.Equals(key, LevelProfiles.ContextKey, StringComparison.OrdinalIgnoreCase)
+                    && profileSets.Contains(owner.ScopeId!.Value)
+                || BaseRefReader.GetBaseRefId(owner.Data.RootElement) is not null
                 || HasObjectAt(owner.Data.RootElement, key) || HasObjectAt(owner.Facet?.PluginData.RootElement ?? default, key)
                 || HasEarlierMappedObject(binding, key, owner.CompositeTypeId)
                 || orderedByOwner[binding.OwnerId].TakeWhile(prior => prior.Id != binding.Id).Any(prior =>
@@ -219,6 +229,22 @@ internal static class MaterialBindingDependencies
 
     private sealed record Mapping(Dictionary<string, string> Pairs, Guid? MaterializeType, bool Discriminated);
 
+    private static async Task<HashSet<Guid>> ReadProfileSetsAsync(IReadOnlyList<DocumentType> types,
+        IRepository<DomainObject> objectRepo, IScopeSubtree subtree, CancellationToken ct)
+    {
+        var definitions = LevelProfiles.ResolveTypes(types).Where(profile => profile.TypeId.HasValue)
+            .ToDictionary(profile => profile.Level, profile => profile.TypeId!.Value);
+        if (definitions.Count == 0) return [];
+        var typeIds = definitions.Values.Distinct().ToArray();
+        var profiles = await objectRepo.FindAsync(row => row.ScopeId != null && typeIds.Contains(row.CompositeTypeId), ct);
+        var sets = new HashSet<Guid>();
+        foreach (var (level, id) in profiles
+            .Where(row => definitions.GetValueOrDefault(row.ScopeLevel) == row.CompositeTypeId)
+            .Select(row => (row.ScopeLevel, row.ScopeId!.Value)).Distinct())
+            sets.UnionWith(await subtree.SetIdsUnderAsync(level, id, ct));
+        return sets;
+    }
+
     private static Mapping? ReadMapping(DataSetBinding binding, DataSetSource? source)
     {
         var fromSource = DataSetMappingValue.UsesSourceMapping(binding.Mapping, source?.MaterializeTypeId);
@@ -259,4 +285,7 @@ internal static class MaterialBindingDependencies
     private static string DefaultKeyValue(SchemaFieldInfo? field) =>
         field is { DefaultValue: { ValueKind: JsonValueKind.String } value } && SchemaFieldKinds.IsScalar(field.Type)
             ? MatchKeyNormalizer.Normalize(value.GetString()) : "";
+
+    private static bool HasQualityDefault(SchemaFieldInfo? field) =>
+        field is { DefaultValue: { } value } && SchemaFieldKinds.IsScalar(field.Type) && MaterialIdentity.HasQualityValue(value);
 }

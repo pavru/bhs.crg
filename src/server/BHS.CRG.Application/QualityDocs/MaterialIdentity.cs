@@ -135,15 +135,17 @@ public static class MaterialIdentity
     {
         if (!item.TryGetProperty(field, out var v)) return false;
         v = resolveValue?.Invoke(v) ?? v;
-        return v.ValueKind switch
-        {
-            JsonValueKind.Null or JsonValueKind.Undefined => false,
-            JsonValueKind.String => !string.IsNullOrWhiteSpace(v.GetString()),
-            JsonValueKind.Object => v.EnumerateObject().Any(),
-            JsonValueKind.Array => v.GetArrayLength() > 0,
-            _ => true,
-        };
+        return HasQualityValue(v);
     }
+
+    internal static bool HasQualityValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => false,
+        JsonValueKind.String => !string.IsNullOrWhiteSpace(value.GetString()),
+        JsonValueKind.Object => value.EnumerateObject().Any(),
+        JsonValueKind.Array => value.GetArrayLength() > 0,
+        _ => true,
+    };
 
     /// <summary>
     /// Ключ поля, в которое подмешивается документ качества (тэг material.qualityDocLink).

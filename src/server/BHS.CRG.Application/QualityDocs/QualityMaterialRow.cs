@@ -1,9 +1,6 @@
 using System.Text.Json;
-using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
-using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
-using BHS.CRG.Domain.Schema;
 
 namespace BHS.CRG.Application.QualityDocs;
 
@@ -16,14 +13,7 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         var fields = MaterialIdentity.KeysOf(allTypes);
         var schema = new MaterialKeySchema(allTypes);
         var materialTypes = schema.MaterialTypesWithBases();
-        var unitTypes = CoreDirectories.KnownUnitTypes(allTypes);
-        var byId = allTypes.ToDictionary(type => type.Id);
-        var unitFields = allTypes.Where(type => materialTypes.Contains(type.Id)).ToDictionary(type => type.Id, type =>
-            DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
-                .Where(field => field.TypeId is not null && CoreDirectories.IsUnitFieldName(field.Title))
-                .Select(field => field.Key)
-                .Append(CoreDirectories.TaggedKey(type, allTypes, FunctionalTag.NomenclatureUnit))
-                .OfType<string>().ToHashSet());
+        var evidence = new QualityMaterialEvidence(schema, allTypes, references);
         var target = MaterialIdentity.QualityDocFieldOf(allTypes);
         var unique = new Dictionary<string, QualityMaterialRow>(StringComparer.Ordinal);
         foreach (var (key, type) in schema.InlineFields(documentTypeId))
@@ -61,15 +51,9 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                         if (!value.TryGetProperty(key, out var component)) continue;
                         var reference = referenceFields?.Contains(key) == true
                             ? MaterialIdentity.ReferenceOf(component, context.QualityReferenceKey) : null;
-                        if (reference is null && component.ValueKind != JsonValueKind.String) continue;
-                        var record = reference is { } entry ? references?.GetValueOrDefault(entry) : null;
-                        var text = DisplayComponent(component, record?.DisplayName);
-                        if (text is null && reference is null) continue;
-                        label.Add(text ?? reference!.Value.ToString());
-                        var unit = type is { } owner && unitFields.GetValueOrDefault(owner)?.Contains(key) == true
-                            || reference is not null && CoreDirectories.IsUnitFieldName(key)
-                            || IsUnitType(record?.TypeId) || IsUnitType(schema.FieldType(type, key));
-                        if (text is not null && !unit) idValues.Add(text);
+                        var (display, searchText) = evidence.Read(component, key, type, reference);
+                        if (display is not null) label.Add(display);
+                        if (searchText is not null) idValues.Add(searchText);
                     }
                     unique.Add(keys.Current, new(keys.Current, keys.Legacy == keys.Current || IdentityKey.IsEmpty(keys.Legacy)
                         ? null : keys.Legacy, string.Join(" · ", label), idValues));
@@ -79,19 +63,5 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
             foreach (var (key, child) in schema.InlineFields(known))
                 if (key != target && value.TryGetProperty(key, out var nested)) Walk(nested, child, tabular: false, depth + 1);
         }
-
-        bool IsUnitType(Guid? type) => type is { } id && unitTypes.Contains(id);
-    }
-
-    private static string? DisplayComponent(JsonElement value, string? referenceName)
-    {
-        if (value.ValueKind == JsonValueKind.String)
-        {
-            var text = value.GetString()?.Replace("🔗", " ", StringComparison.Ordinal).Trim();
-            return string.IsNullOrEmpty(text) ? null : text;
-        }
-        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("Наименование", out var name)
-            && name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString())) return name.GetString();
-        return string.IsNullOrWhiteSpace(referenceName) ? null : referenceName;
     }
 }

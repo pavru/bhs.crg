@@ -15,6 +15,60 @@ namespace BHS.CRG.Tests.Integration;
 public partial class QualityDocContextShapeTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QualityAudit_UsesTheSameReferenceNamesAsTheLibrary(bool fromCsv)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "AuditMakerDirectory",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var maker = await m.Send(new CreateCommonDataEntryCommand("Север", manufacturers.Id, J("{}"), CatalogScope.System, null));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        if (fromCsv)
+            await BindAsync(scope, act.Id, "Материалы", "A,M\nA17,Север\n", new()
+            {
+                ["Артикул"] = "A",
+                ["Производитель"] = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{manufacturers.Id}}"}""",
+            });
+        else
+            await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+                {'Материалы':[{'Артикул':'A17','Производитель':{'$ref':'catalog','entryId':'{{maker.Id}}'} }]}
+                """)));
+        var wrong = await AddCertAsync(scope, seed.CertTypeId, "A17 Восток изделие крепление муфта стальная кабельная");
+        var right = await AddCertAsync(scope, seed.CertTypeId, "A17 Север изделие крепление муфта стальная кабельная");
+        var key = $"a17 | {maker.Id}";
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key, null)], wrong.Id));
+
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", CorePermissions.DataSetsRead);
+        var row = Assert.Single((await reader.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!);
+        Assert.Equal(["A17", "Север"], row.IdValues);
+        var initial = await AuditAsync();
+        Assert.Equal(0, initial.Failed);
+        Assert.Equal(1, initial.ImplausibleDocs);
+        Assert.Equal("Материалы[0].Качество", Assert.Single(initial.Rows).Path);
+
+        using (var update = fixture.Services.CreateScope())
+            await M(update).Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key, null)], right.Id));
+        var after = await AuditAsync();
+        Assert.Equal(0, after.Failed);
+        Assert.Empty(after.Rows);
+
+        async Task<QualityAuditReport> AuditAsync()
+        {
+            using var read = fixture.Services.CreateScope();
+            return await read.ServiceProvider.GetRequiredService<IQualitySetAuditRunner>()
+                .RunAsync(seed.SetId, QualitySetAuditRunner.DefaultLimit, TestAccess.All, null, default);
+        }
+    }
+
+    [Theory]
     [InlineData("inline")]
     [InlineData("document")]
     [InlineData("linked-document-plugin")]
@@ -147,23 +201,28 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData("tabular", false)]
-    [InlineData("scalar", false)]
-    [InlineData("scalar-with-stored-case", false)]
-    [InlineData("requisites", false)]
-    [InlineData("tabular", true)]
-    [InlineData("requisites", true)]
-    public async Task QualityMaterials_ShowsReferenceNameFromRequisitesAndCsv(string source, bool legacyUnit)
+    [InlineData("tabular", false, false)]
+    [InlineData("scalar", false, false)]
+    [InlineData("scalar-with-stored-case", false, false)]
+    [InlineData("requisites", false, false)]
+    [InlineData("tabular", true, false)]
+    [InlineData("requisites", true, false)]
+    [InlineData("requisites", true, true)]
+    public async Task QualityMaterials_ShowsReferenceNameFromRequisitesAndCsv(string source, bool legacyUnit, bool okei)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
-        var units = await m.Send(new CreateDocumentTypeCommand("Справочник единиц",
-            legacyUnit ? "SupplierUom" : CoreRecordTypes.UnitCode,
+        var unitField = okei ? "Мера" : "Единица";
+        var units = await m.Send(new CreateDocumentTypeCommand(
+            okei ? "ОКЕИ — общероссийский классификатор единиц измерения" : "Справочник единиц",
+            okei ? "ОКЕИ" : legacyUnit ? "SupplierUom" : CoreRecordTypes.UnitCode,
             DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Сокращение','type':'string','tags':['identity']}]}")));
         if (!legacyUnit) Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit))).Reason);
         var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
-        var unit = DomainObject.Create(units.Id, "Штука", J("{'Сокращение':'шт'}"), CatalogScope.System, null);
+        var unitLabel = okei ? "Комплект" : "Штука";
+        var unit = DomainObject.Create(units.Id, unitLabel, J(okei ? "{'Сокращение':'компл'}" : "{'Сокращение':'шт'}"),
+            CatalogScope.System, null);
         var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители единиц оборудования", "MakerForQuality",
             DocumentTypeKind.Composite, null, J("{'fields':[]}")));
         var maker = DomainObject.Create(manufacturers.Id, "Север", J("{}"), CatalogScope.System, null);
@@ -172,7 +231,7 @@ public partial class QualityDocContextShapeTests
         await records.SaveChangesAsync();
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
             {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
-              {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+              {'key':'{{unitField}}','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
               {'key':'Производитель','title':'Производитель единицы оборудования','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:3']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """)));
@@ -182,7 +241,7 @@ public partial class QualityDocContextShapeTests
         var columns = new Dictionary<string, string>
         {
             ["Артикул"] = "A",
-            ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
+            [unitField] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
             ["Производитель"] = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{manufacturers.Id}}"}""",
         };
         const string csv = "A,U,M\nМуфта,Штука,Север\n";
@@ -209,7 +268,7 @@ public partial class QualityDocContextShapeTests
         else
             await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
                 {'Материал':{'Артикул':'Муфта',
-                  'Единица':{'$ref':'catalog','entryId':'{{unit.Id}}','displayName':'Штука'},
+                  '{{unitField}}':{'$ref':'catalog','entryId':'{{unit.Id}}','displayName':'{{unitLabel}}'},
                   'Производитель':{'$ref':'catalog','entryId':'{{maker.Id}}','displayName':'Север'} } }
                 """)));
 
@@ -219,7 +278,7 @@ public partial class QualityDocContextShapeTests
         using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", CorePermissions.DataSetsRead);
         var row = Assert.Single((await reader.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!);
         Assert.Equal(key, row.Key);
-        Assert.Equal("Муфта · Штука · Север", row.Label);
+        Assert.Equal($"Муфта · {unitLabel} · Север", row.Label);
         Assert.Equal(["Муфта", "Север"], row.IdValues);
         var material = Assert.IsType<JsonElement>((await BuildAsync(scope, act.Id)).Context.Data["Материал"]);
         Assert.Equal("QA-WITH-UNIT", material.GetProperty("Качество").GetProperty("displayName").GetString());

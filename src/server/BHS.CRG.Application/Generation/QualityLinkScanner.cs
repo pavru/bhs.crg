@@ -55,25 +55,28 @@ public static class QualityLinkScanner
         Guid documentTypeId,
         IReadOnlyList<DocumentType> allTypes,
         List<ResolutionDiagnostic> diagnostics,
-        IReadOnlyDictionary<string, Guid>? referenceAddresses = null)
+        IReadOnlyDictionary<string, Guid>? referenceAddresses = null,
+        IReadOnlyDictionary<Guid, QualityReferenceInfo>? references = null)
     {
         var identityFields = MaterialIdentity.KeysOf(allTypes);
         var targetField = MaterialIdentity.QualityDocFieldOf(allTypes);
         if (identityFields.Length == 0 || string.IsNullOrEmpty(targetField)) return; // тэги не настроены
 
         var schema = new MaterialKeySchema(allTypes);
+        var evidence = new QualityMaterialEvidence(schema, allTypes, references);
         foreach (var (key, raw) in ctx.Data)
         {
             if (raw is not JsonElement value || schema.ContextFieldType(documentTypeId, key) is not { } typeId) continue;
             Walk(value, key, ctx.TabularBindingTypes.GetValueOrDefault(key) ?? typeId,
-                schema, identityFields, targetField, diagnostics, referenceAddresses, 0);
+                schema, identityFields, targetField, diagnostics, referenceAddresses, evidence, 0);
         }
     }
 
     private static void Walk(
         JsonElement value, string path, Guid typeId, MaterialKeySchema schema,
         string[] identityFields, string targetField,
-        List<ResolutionDiagnostic> diagnostics, IReadOnlyDictionary<string, Guid>? referenceAddresses, int depth)
+        List<ResolutionDiagnostic> diagnostics, IReadOnlyDictionary<string, Guid>? referenceAddresses,
+        QualityMaterialEvidence evidence, int depth)
     {
         if (depth >= MaterialKeySchema.MaxDepth) return;
 
@@ -82,7 +85,7 @@ public static class QualityLinkScanner
             var index = -1;
             foreach (var item in value.EnumerateArray())
                 Walk(item, $"{path}[{++index}]", typeId, schema, identityFields, targetField,
-                    diagnostics, referenceAddresses, depth + 1);
+                    diagnostics, referenceAddresses, evidence, depth + 1);
             return;
         }
         if (value.ValueKind != JsonValueKind.Object) return;
@@ -90,7 +93,7 @@ public static class QualityLinkScanner
         typeId = schema.TypeOf(value, typeId) ?? typeId;
         if (schema.IsMaterial(typeId))
         {
-            Check(value, path, identityFields, targetField, diagnostics, schema.ReferenceFields(typeId), referenceAddresses);
+            Check(value, path, typeId, identityFields, targetField, diagnostics, schema.ReferenceFields(typeId), referenceAddresses, evidence);
             return; // внутрь материала не идём: сертификат в его подполях искать нечего
         }
 
@@ -99,20 +102,19 @@ public static class QualityLinkScanner
         {
             if (!value.TryGetProperty(key, out var innerValue)) continue;
             Walk(innerValue, $"{path}.{key}", childType, schema, identityFields, targetField,
-                diagnostics, referenceAddresses, depth + 1);
+                diagnostics, referenceAddresses, evidence, depth + 1);
         }
     }
 
     private static void Check(
-        JsonElement item, string path, string[] identityFields, string targetField,
+        JsonElement item, string path, Guid typeId, string[] identityFields, string targetField,
         List<ResolutionDiagnostic> diagnostics, IReadOnlySet<string>? referenceFields,
-        IReadOnlyDictionary<string, Guid>? referenceAddresses)
+        IReadOnlyDictionary<string, Guid>? referenceAddresses, QualityMaterialEvidence evidence)
     {
         // Материал ли это: у элемента есть хоть одно непустое поле идентичности. Тот же признак, по
         // которому строка получает ключ, — иначе предупреждение доставалось бы строкам, которые
         // сопоставлять и не собирались.
-        var identity = MaterialIdentity.KeyOf(item, identityFields, referenceFields,
-            key => referenceAddresses is not null && referenceAddresses.TryGetValue($"{path}.{key}", out var id) ? id : null);
+        var identity = MaterialIdentity.KeyOf(item, identityFields, referenceFields, ReferenceAt);
         if (IdentityKey.IsEmpty(identity)) return;
 
         if (!MaterialIdentity.HasQualityDoc(item, targetField))
@@ -132,7 +134,11 @@ public static class QualityLinkScanner
         var docTexts = new List<string>();
         ProductScopeMatcher.CollectStrings(doc, docTexts);
         // Человеческие значения, а не ключ: сравнивать надо со словами, а ключ — машинный.
-        var materialText = string.Join(' ', identityFields.Select(f => Text(item, f)).Where(v => !string.IsNullOrWhiteSpace(v)));
+        var materialText = string.Join(' ', identityFields
+            .Select(key => item.TryGetProperty(key, out var value)
+                ? evidence.Read(value, key, typeId, ReferenceAt(key)).SearchText
+                : null)
+            .OfType<string>());
 
         if (ProductScopeMatcher.Assess(materialText, docTexts) == ProductScopeVerdict.Mismatched)
             diagnostics.Add(new ResolutionDiagnostic(
@@ -141,9 +147,9 @@ public static class QualityLinkScanner
                 $"Материал «{identity}» не упоминается в области продукции привязанного документа — "
                 + "возможно, сертификат не тот.",
                 ImplausibleCode));
-    }
 
-    private static string? Text(JsonElement item, string field)
-        => item.TryGetProperty(field, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        Guid? ReferenceAt(string key) => referenceFields?.Contains(key) == true
+            && referenceAddresses is not null && referenceAddresses.TryGetValue($"{path}.{key}", out var id) ? id : null;
+    }
 
 }

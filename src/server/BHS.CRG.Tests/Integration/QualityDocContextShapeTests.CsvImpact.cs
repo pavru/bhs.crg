@@ -9,6 +9,91 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IdentityImpact_ChecksScalarCoercionAgainstProfilesOfTheDocumentSet(bool visibleProfile)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var profile = await m.Send(new CreateDocumentTypeCommand("Профиль стройки", "CsvLevelProfile",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'tags':['profile.construction'],'fields':[{'key':'Строки','type':'array','typeId':'{{seed.MaterialTypeId}}'}]}
+                """)));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с профилем CSV", "CsvProfileAct",
+            DocumentTypeKind.Document, null, Schema("number")));
+        var construction = await m.Send(new CreateConstructionCommand("Стройка с привязкой", Guid.NewGuid()));
+        var section = await m.Send(new CreateSectionCommand(construction.Id, "Раздел"));
+        var set = await m.Send(new CreateDocumentSetCommand(section.Id, "Комплект"));
+        var profileConstruction = visibleProfile ? construction :
+            await m.Send(new CreateConstructionCommand("Другая стройка", Guid.NewGuid()));
+        await m.Send(new CreateCommonDataEntryCommand("Профиль", profile.Id,
+            J("{'Строки':[{'Артикул':'17'}]}"), CatalogScope.Construction, profileConstruction.Id));
+        var act = await m.Send(new AddDocumentToSetCommand(set.Id, actType.Id));
+        await BindAsync(scope, act.Id, null, "N,X\n,1\n", new() { [LevelProfiles.ContextKey] = "N" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-LEVEL-CSV");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, set.Id, [new("17", null)], certificate.Id));
+        var before = Assert.IsType<JsonElement>(await ReadLevelAsync()).GetProperty("стройка");
+        Assert.Equal(visibleProfile, before.TryGetProperty("Строки", out var rows));
+        if (visibleProfile)
+            Assert.Equal("QA-LEVEL-CSV", rows[0].GetProperty("Качество").GetProperty("displayName").GetString());
+
+        using var draft = Schema("string");
+        var impact = await ReadIdentityImpactAsync(actType.Id, draft);
+        Assert.Equal(visibleProfile, impact.Changed);
+        Assert.Equal(visibleProfile ? 1 : 0, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(actType.Id, draft));
+        Assert.Equal("", Assert.IsType<string>(await ReadLevelAsync()));
+
+        async Task<object?> ReadLevelAsync()
+        {
+            using var read = fixture.Services.CreateScope();
+            return (await BuildAsync(read, act.Id)).Context.Data[LevelProfiles.ContextKey];
+        }
+
+        static JsonDocument Schema(string scalar) => J($$"""{"fields":[{"key":"{{LevelProfiles.ContextKey}}","type":"{{scalar}}"}]}""");
+    }
+
+    [Theory]
+    [InlineData(false, "Нет", true)]
+    [InlineData(true, "Нет", false)]
+    [InlineData(false, " ", false)]
+    public async Task IdentityImpact_ChecksCertificateDefaultInAnUnmappedCsvField(bool mapped, string defaultValue, bool affected)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var rowType = await m.Send(new CreateDocumentTypeCommand("Строка CSV", "CsvQualityDefault",
+            DocumentTypeKind.Composite, null,
+            J("{'fields':[{'key':'Артикул','type':'string'},{'key':'Качество','type':'string'}]}")));
+        var docType = await m.Send(new CreateDocumentTypeCommand("Акт с таблицей", "CsvQualityDefaultAct",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Строки','type':'array','typeId':'{{rowType.Id}}'}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
+        var mapping = new Dictionary<string, string> { ["Артикул"] = "A" };
+        if (mapped) mapping["Качество"] = "Q";
+        await BindAsync(scope, act.Id, "Строки", "A,Q\n17,\n", mapping);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-CSV-DEFAULT");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+        Assert.Equal("QA-CSV-DEFAULT", (await ReadFirstRowAsync(act.Id, "Строки"))
+            .GetProperty("Качество").GetProperty("displayName").GetString());
+
+        var serializedDefault = JsonSerializer.Serialize(defaultValue);
+        using var draft = J($$"""
+            {'fields':[{'key':'Артикул','type':'string'},
+              {'key':'Качество','type':'string','defaultValue':{{serializedDefault}} }]}
+            """);
+        var impact = await ReadIdentityImpactAsync(rowType.Id, draft);
+        Assert.Equal(affected, impact.Changed);
+        Assert.Equal(affected ? 1 : 0, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(rowType.Id, draft));
+        var quality = (await ReadFirstRowAsync(act.Id, "Строки")).GetProperty("Качество");
+        if (affected) Assert.Equal(defaultValue, quality.GetString());
+        else Assert.Equal("QA-CSV-DEFAULT", quality.GetProperty("displayName").GetString());
+    }
+
     [Fact]
     public async Task IdentityImpact_ChecksInlineCertificateCoercionInATabularBinding()
     {

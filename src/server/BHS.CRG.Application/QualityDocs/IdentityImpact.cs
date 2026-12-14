@@ -76,7 +76,7 @@ public class IdentityImpactHandler(
         var bindingSets = globalBindingImpact ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
             q.TypeId, types, proposed, before, beforeQualityField, oldSchema, nextSchema,
             materialPathsChanged || untypedPathsChanged || !oldSchema.SameReferenceMatching(nextSchema),
-            bindingReader, sourceRepo, primitiveRepo, objectRepo, documentReader, ct);
+            bindingReader, sourceRepo, primitiveRepo, objectRepo, documentReader, subtree, ct);
         var scopes = new MaterialScopes(subtree, ct);
         if (!schemaChanged && !untypedChanged && !untypedPathsChanged && q.Changes is not { Count: > 0 })
         {
