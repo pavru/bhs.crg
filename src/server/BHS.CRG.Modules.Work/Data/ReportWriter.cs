@@ -88,12 +88,12 @@ public sealed class ReportWriter(
             throw new ConflictException(Report.KeyLocked);
         var site = await CheckAsync(header, lines, ct);
         await references.EnsureAsync(
-            [.. ReportReferenceCheck.OfHeader(report.EmployeeId, report.ConstructionId), .. report.Lines.SelectMany(ReportReferenceCheck.OfLine)],
+            [.. ReportReferenceCheck.OfHeader(report.EmployeeId, report.ConstructionId!.Value), .. report.Lines.SelectMany(ReportReferenceCheck.OfLine)],
             [.. ReportReferenceCheck.OfHeader(report.EmployeeId, header.ConstructionId), .. LineReferences(lines)], ct);
         await EnsureFreeAsync(report.Id, report.EmployeeId, header, lines, ct);
 
         // Ключи лежащих строк — на ПРЕЖНЕЙ стройке: отчёт, перенесённый на другую, меняет ключ каждой строки.
-        var storedSite = report.ConstructionId;
+        var storedSite = report.ConstructionId!.Value;
         var dropped = await PlaceLinesAsync(report, site, header, storedSite, lines, now, closingId, ct, fromExtra, field);
         ChangeHeader(report, header, seq, now, site);
         return dropped;

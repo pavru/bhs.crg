@@ -149,7 +149,7 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
         }
     }
 
-    private async Task<IsolationReaders> SeedAsync()
+    private async Task<IsolationReaders> SeedAsync(bool outside = false)
     {
         testHost.ReportTime = ReviewWorld.Evening16.ToUniversalTime();
         await world.SeedAsync();
@@ -158,12 +158,14 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
         installerAccount = installerUser;
         var (ownerId, _, owner) = await ReaderAsync("Монтажник Б", WorkModule.ReportOwn);
         employeeB = ownerId;
-        var (assignedManager, manager) = await world.ManagerAsync("Назначенный менеджер", world.SiteB, WorkModule.Assign);
+        var (assignedManager, manager) = await world.ManagerAsync("Назначенный менеджер", world.SiteB,
+            outside ? [WorkModule.Assign, WorkModule.NonProjectAssign] : [WorkModule.Assign]);
         managerEmployee = assignedManager;
         var (_, unassignedUser, unassigned) = await ReaderAsync("Менеджер без назначений", WorkModule.ReportReview, WorkModule.Assign);
         unassignedAccount = unassignedUser;
-        var (_, executive) = await world.Assignments.UserAsync("Руководитель", WorkModule.ReportRead,
-            WorkModule.DailyAssignmentAll, CorePermissions.DataSetsRead);
+        string[] executiveRights = [WorkModule.ReportRead, WorkModule.DailyAssignmentAll, CorePermissions.DataSetsRead];
+        var (_, executive) = await world.Assignments.UserAsync("Руководитель",
+            outside ? [.. executiveRights, WorkModule.NonProjectReview] : executiveRights);
         await world.Assignments.AssignedAsync(ownerId, world.SiteB, AssignmentKind.Installer, "2026-10-01", "2026-11-30");
         await world.Assignments.AssignedAsync(installerId, world.SiteA, AssignmentKind.Installer, "2026-10-01", "2026-11-30");
         using (var scope = testHost.Services.CreateScope())

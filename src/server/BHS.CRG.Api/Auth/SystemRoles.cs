@@ -78,6 +78,7 @@ public static class SystemRoles
                 "core.employees.read", "core.constructions.edit", CorePermissions.PeriodClose, CorePermissions.FilesUse,
                 .. ReferenceReads,
                 "work.report.review", "work.assignment.edit", "work.crew.approve", "work.devices.manage", "work.facts.read",
+                "work.nonproject.assign",
                 "costs.materials.read", "costs.request.read", "costs.request.edit",
                 // Право контракта (PLAN-21.1, решение В-3, plan-24): итоги затрат стройки — «разнесено» и
                 // «оплачено» — для полосы «Хода работ». Любой стройки: привязки данных к пользователю нет
@@ -107,7 +108,7 @@ public static class SystemRoles
         // core.files.use нужен и для вложений в обращение об ошибке (issue #947).
         new("Executive", "Руководитель",
             "Чтение сводок и выдача дополнительных заданий на всех стройках",
-            ["*.read.all", CorePermissions.FilesUse, "work.dailyassignment.all", .. ReferenceReads]),
+            ["*.read.all", CorePermissions.FilesUse, "work.dailyassignment.all", "work.nonproject.assign", "work.nonproject.review", .. ReferenceReads]),
 
         new("Supplier", "Снабженец",
             "Счета, накладные, разноска, сопоставление наименований, заявки на закупку",

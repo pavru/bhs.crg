@@ -43,7 +43,7 @@ public sealed partial class ReportReads
         var awaiting = await reports.CountAsync(r => r.Status == ReportStatus.Submitted, ct);
         var acceptedReports = reports.Where(r => r.Status == ReportStatus.Accepted);
         var accepted = await acceptedReports.SelectMany(r => r.Lines.Select(l => new AcceptedWorkLine(
-            l.WorkPlanItemId, r.Date, r.Shift, l.SectionId, l.WorkTypeId, l.UnitId, l.Volume, l.IsCrew, l.Id)))
+            l.WorkPlanItemId!.Value, r.Date, r.Shift, l.SectionId, l.WorkTypeId!.Value, l.UnitId!.Value, l.Volume!.Value, l.IsCrew, l.Id)))
             .ToListAsync(ct);
         var sources = withSources
             ? (await ReadAssignmentFactInputsAsync(acceptedReports, null, null, ct)).ToDictionary(l => l.Id)

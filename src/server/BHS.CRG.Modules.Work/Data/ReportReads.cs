@@ -38,6 +38,7 @@ public sealed record ReportViewer
 
     internal FieldReportDelivery? FieldDelivery { get; private init; }
     internal bool ExtraAssignmentWrite { get; init; }
+    internal bool IsNonProject { get; init; }
 
     internal static ReportViewer ForField(Guid employeeId, FieldReportDelivery delivery) =>
         new(ModuleReach.Own, employeeId) { FieldDelivery = delivery };
@@ -52,7 +53,9 @@ public sealed record ReportViewer
     public static ReportViewer Of(ModuleReach reach, Guid? alsoOwn = null) => new(reach, alsoOwn);
 
     /// <summary>Видна ли читателю запись стройки <paramref name="site" /> сотрудника <paramref name="employee" />.</summary>
-    public bool Covers(Guid site, Guid employee) => Reach.Covers(site, own: EmployeeId == employee);
+    public bool Covers(Guid? site, Guid employee) => IsNonProject
+        ? site is null && (EmployeeId == employee || Reach.Kind == ModuleReachKind.All)
+        : site is { } construction && Reach.Covers(construction, own: EmployeeId == employee);
 }
 
 /// <summary>Изменения своих отчётов после курсора (ТЗ MOB-16): лежащие отчёты и удалённые черновики — по номеру.</summary>
@@ -121,7 +124,7 @@ public sealed partial class ReportReads(WorkDbContext db)
     /// Чей отчёт с этим идентификатором — сотрудник и стройка, — или <c>null</c>, если его нет. Только для сравнения
     /// при заведении (ТЗ MOB-15): «тот же сотрудник — повтор, другой — идентификатор занят»; наружу не уходит.
     /// </summary>
-    public async Task<(Guid EmployeeId, Guid ConstructionId)?> HolderOfIdAsync(Guid id, CancellationToken ct)
+    public async Task<(Guid EmployeeId, Guid? ConstructionId)?> HolderOfIdAsync(Guid id, CancellationToken ct)
     {
         var holder = await db.Set<Report>().AsNoTracking().Where(r => r.Id == id)
             .Select(r => new { r.EmployeeId, r.ConstructionId }).FirstOrDefaultAsync(ct);
@@ -199,14 +202,14 @@ public sealed partial class ReportReads(WorkDbContext db)
 
     private IQueryable<ReportChange> VisibleDeletions(ReportViewer viewer)
     {
-        var deleted = db.Set<ReportChange>().AsNoTracking().Where(c => c.Kind == ReportChangeKind.Deleted);
+        var deleted = db.Set<ReportChange>().AsNoTracking().Where(c => c.Kind == ReportChangeKind.Deleted && (c.ConstructionId == null) == viewer.IsNonProject);
         var employee = viewer.EmployeeId;
         var sites = viewer.Reach.Sites.ToArray();
         return viewer.Reach.Kind switch
         {
             ModuleReachKind.All => deleted,
             ModuleReachKind.Own => deleted.Where(c => c.EmployeeId == employee),
-            _ => deleted.Where(c => c.EmployeeId == employee || sites.Contains(c.ConstructionId)),
+            _ => deleted.Where(c => c.EmployeeId == employee || sites.Contains(c.ConstructionId!.Value)),
         };
     }
 
@@ -244,9 +247,9 @@ public sealed partial class ReportReads(WorkDbContext db)
             .OrderByDescending(c => c.Seq)
             .Select(c => new { c.EmployeeId, c.ConstructionId })
             .FirstOrDefaultAsync(ct);
-        if (gone is null) return false;
+        if (gone is null || (gone.ConstructionId is null) != viewer.IsNonProject) return false;
         var me = viewer.EmployeeId;
-        var reached = viewer.Covers(gone.ConstructionId, gone.EmployeeId) || me == gone.EmployeeId;
+        var reached = me == gone.EmployeeId || gone.ConstructionId is { } site && viewer.Covers(site, gone.EmployeeId);
         if (!reached) return false;
         if (me == gone.EmployeeId) return true;
         if (userId is null) return false;
@@ -264,7 +267,7 @@ public sealed partial class ReportReads(WorkDbContext db)
         var found = await Visible(viewer).AsNoTracking()
             .Where(r => r.Shift == ReportShift.Night && r.Date >= from)
             .Select(r => new { r.ConstructionId, r.Date }).ToListAsync(ct);
-        return [.. found.Select(f => (f.ConstructionId, f.Date))];
+        return [.. found.Select(f => (f.ConstructionId!.Value, f.Date))];
     }
 
     /// <summary>
@@ -308,12 +311,12 @@ public sealed partial class ReportReads(WorkDbContext db)
         var at = now.ToUniversalTime();
         var marks = db.Set<ReviewDigestMark>();
         var found = await db.Set<Report>().AsNoTracking()
-            .Where(r => r.Status == ReportStatus.Submitted && r.WindowEndsAt <= at && r.SubmittedAt != null
+            .Where(r => !r.IsNonProject && r.Status == ReportStatus.Submitted && r.WindowEndsAt <= at && r.SubmittedAt != null
                         && !marks.Any(m => m.ReportId == r.Id && m.SubmittedAt == r.SubmittedAt))
             .OrderBy(r => r.ConstructionId).ThenBy(r => r.Id)
             .Select(r => new { r.Id, r.ConstructionId, SubmittedAt = r.SubmittedAt!.Value })
             .ToListAsync(ct);
-        return [.. found.Select(f => (f.Id, f.ConstructionId, f.SubmittedAt))];
+        return [.. found.Select(f => (f.Id, f.ConstructionId!.Value, f.SubmittedAt))];
     }
 
     /// <summary>
@@ -327,13 +330,13 @@ public sealed partial class ReportReads(WorkDbContext db)
         var rows = await db.Set<ReviewDigestRetry>().ToListAsync(ct);
         if (rows.Count == 0) return [];
         var ids = rows.Select(r => r.ReportId).Distinct().ToArray();
-        var reports = await db.Set<Report>().AsNoTracking().Where(r => ids.Contains(r.Id))
+        var reports = await db.Set<Report>().AsNoTracking().Where(r => !r.IsNonProject && ids.Contains(r.Id))
             .Select(r => new { r.Id, r.ConstructionId, r.Status, r.SubmittedAt })
             .ToDictionaryAsync(r => r.Id, ct);
         return
         [
             .. rows.Select(row => reports.TryGetValue(row.ReportId, out var r)
-                ? (row, r.ConstructionId, r.Status == ReportStatus.Submitted && r.SubmittedAt == row.SubmittedAt)
+                ? (row, r.ConstructionId!.Value, r.Status == ReportStatus.Submitted && r.SubmittedAt == row.SubmittedAt)
                 : (row, Guid.Empty, false)),
         ];
     }
@@ -410,16 +413,16 @@ public sealed partial class ReportReads(WorkDbContext db)
 
         // Если период закрыли без Work, поданный отчёт может сохраниться в очереди.
         var boundaries = await periods.BoundariesAsync(ct);
-        lines.RemoveAll(line => ReportPeriods.IsClosed(boundaries, line.ConstructionId, line.Date));
+        lines.RemoveAll(line => ReportPeriods.IsClosed(boundaries, line.ConstructionId!.Value, line.Date));
         if (lines.Count == 0) return [];
-        var known = await workTypes.GetAsync([.. lines.Select(line => line.WorkTypeId).Distinct()], ct);
+        var known = await workTypes.GetAsync([.. lines.Select(line => line.WorkTypeId!.Value).Distinct()], ct);
         if (known is null) return [];
 
         var types = known.ToDictionary(type => type.Id);
         var reports = new Dictionary<Guid, RequiredGaps>();
         foreach (var line in lines)
         {
-            var gaps = RequiredFields.Check(types.GetValueOrDefault(line.WorkTypeId), line.Location, line.HasMaterials);
+            var gaps = RequiredFields.Check(types.GetValueOrDefault(line.WorkTypeId!.Value), line.Location, line.HasMaterials);
             if (gaps != RequiredGaps.None) reports[line.ReportId] = reports.GetValueOrDefault(line.ReportId) | gaps;
         }
         return reports;
@@ -492,7 +495,7 @@ public sealed partial class ReportReads(WorkDbContext db)
     }
 
     internal Task<List<CrewGroupRecord>> CrewGroupsOnShiftAsync(Report report, Guid[] workTypes, CancellationToken ct) =>
-        CrewGroups(ModuleReach.OfSites([report.ConstructionId]))
+        CrewGroups(ModuleReach.OfSites([report.ConstructionId!.Value]))
             .Where(g => g.Date == report.Date && g.Shift == report.Shift && workTypes.Contains(g.WorkTypeId))
             .ToListAsync(ct);
 
@@ -505,9 +508,9 @@ public sealed partial class ReportReads(WorkDbContext db)
          from line in report.Lines
          where line.IsCrew && line.WorkTypeId == crew.WorkTypeId
          orderby report.Id, line.Position
-         select new CrewGroupLine(crew.Id, report.Id, report.EmployeeId, line.Id, line.VariantId, line.Volume,
-             line.UnitId, line.CrewRole!, line.Participants.Select(p => p.EmployeeId).ToList(),
-             line.WorkPlanItemId, line.SectionId, report.Status == ReportStatus.Accepted)).ToListAsync(ct);
+         select new CrewGroupLine(crew.Id, report.Id, report.EmployeeId, line.Id, line.VariantId, line.Volume!.Value,
+             line.UnitId!.Value, line.CrewRole!, line.Participants.Select(p => p.EmployeeId).ToList(),
+             line.WorkPlanItemId!.Value, line.SectionId, report.Status == ReportStatus.Accepted)).ToListAsync(ct);
 
     internal Task<List<CrewSubmittedEmployee>> CrewSubmittedEmployeesAsync(ReportViewer viewer,
         IQueryable<CrewGroupRecord> groups, IReadOnlyList<CrewGroupLine> lines, CancellationToken ct)
@@ -520,7 +523,7 @@ public sealed partial class ReportReads(WorkDbContext db)
             .Where(r => participants.Contains(r.EmployeeId)
                 && (r.Status == ReportStatus.Submitted || r.Status == ReportStatus.Accepted)
                 && groups.Any(g => g.ConstructionId == r.ConstructionId && g.Date == r.Date && g.Shift == r.Shift))
-            .Select(r => new CrewSubmittedEmployee(new(r.ConstructionId, r.Date, r.Shift), r.EmployeeId)).ToListAsync(ct);
+            .Select(r => new CrewSubmittedEmployee(new(r.ConstructionId!.Value, r.Date, r.Shift), r.EmployeeId)).ToListAsync(ct);
     }
 
     public async Task<IReadOnlyDictionary<ReportStatus, int>> ClosingCountsAsync(
@@ -555,7 +558,7 @@ public sealed partial class ReportReads(WorkDbContext db)
 
     private IQueryable<Report> Visible(ReportViewer viewer)
     {
-        var reports = db.Set<Report>();
+        var reports = db.Set<Report>().Where(r => r.IsNonProject == viewer.IsNonProject);
         switch (viewer.Reach.Kind)
         {
             case ModuleReachKind.All:
@@ -565,7 +568,7 @@ public sealed partial class ReportReads(WorkDbContext db)
             default:
                 var sites = viewer.Reach.Sites.ToArray();
                 var own = viewer.EmployeeId;
-                return reports.Where(r => sites.Contains(r.ConstructionId) || (own != null && r.EmployeeId == own));
+                return reports.Where(r => sites.Contains(r.ConstructionId!.Value) || (own != null && r.EmployeeId == own));
         }
     }
 
@@ -641,7 +644,7 @@ public sealed partial class ReportReads(WorkDbContext db)
     /// уникальный индекс <c>ux_reports_key</c> остаётся последним рубежом для двух запросов разом.
     /// </summary>
     public Task<Guid?> KeyHolderAsync(
-        Guid employeeId, Guid constructionId, DateOnly date, ReportShift shift, Guid except, CancellationToken ct) =>
+        Guid employeeId, Guid? constructionId, DateOnly date, ReportShift shift, Guid except, CancellationToken ct) =>
         db.Set<Report>().AsNoTracking()
             .Where(r => r.EmployeeId == employeeId && r.ConstructionId == constructionId && r.Date == date
                         && r.Shift == shift && r.Id != except)

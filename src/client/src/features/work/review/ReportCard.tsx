@@ -160,7 +160,8 @@ function ReportContent({ card, onVersion, onStored, onReread, onCorrect, correct
       </div>
     </Banner>}
     {report.note && <p className="whitespace-pre-wrap text-body-medium">{report.note}</p>}
-    {!editing && <ReportVersionBar card={card} onChange={onVersion} />}
+    {!editing && <ReportVersionBar currentVersion={report.currentVersion} versions={report.versions}
+      viewedVersion={card.viewedVersion} atClosingVersion={card.atClosingVersion} onChange={onVersion} />}
     <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <section className="min-w-0 space-y-3" aria-label="Работы отчёта">
         <h2 className="text-title-medium">Работы</h2>

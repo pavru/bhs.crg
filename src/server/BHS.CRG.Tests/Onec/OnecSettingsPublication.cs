@@ -20,12 +20,15 @@ internal sealed class OnecSettingsPublication : IAsyncDisposable
     private readonly X509Certificate2? _certificate;
     private readonly string _metadata;
     private readonly string _product;
+    private readonly string _work;
+    private static readonly Guid WorkId = new("10000000-0000-4000-8000-000000000004");
     private int _requests;
 
     internal string Root => _app.Urls.Single() + RootPath;
     internal int Requests => Volatile.Read(ref _requests);
     internal bool DenyCollection { get; set; }
     internal bool Empty { get; set; }
+    internal bool MissingItemType { get; set; }
     internal string? RedirectTo { get; set; }
     internal bool HoldFullRead { get; set; }
     internal TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -36,10 +39,12 @@ internal sealed class OnecSettingsPublication : IAsyncDisposable
         _metadata = File.ReadAllText(Path.Combine(SourceTree.SolutionDir, "BHS.CRG.Tests", "Onec",
             "Fixtures", "Unf", "metadata.xml"));
         _product = $$"""
-            {"value":[{"Ref_Key":"{{ProductId:D}}","Description":"{{name}}","Code":"SYN-002",
+            {"Ref_Key":"{{ProductId:D}}","Description":"{{name}}","Code":"SYN-002",
             "IsFolder":false,"DeletionMark":false,"Parent_Key":null,"Артикул":null,
-            "КатегорияНоменклатуры_Key":null,"ЕдиницаИзмерения_Key":null,"DataVersion":null}]}
+            "КатегорияНоменклатуры_Key":null,"ЕдиницаИзмерения_Key":null,"DataVersion":null,"ТипНоменклатуры":"Запас"}
             """;
+        _work = _product.Replace(ProductId.ToString("D"), WorkId.ToString("D"), StringComparison.Ordinal)
+            .Replace("Запас", "ВидРабот", StringComparison.Ordinal);
         _certificate = tls ? CreateCertificate() : null;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -90,7 +95,10 @@ internal sealed class OnecSettingsPublication : IAsyncDisposable
         if (path == RootPath + "$metadata")
         {
             context.Response.ContentType = "application/xml";
-            await context.Response.WriteAsync(_metadata, context.RequestAborted);
+            var metadata = MissingItemType
+                ? _metadata.Replace("Name=\"ТипНоменклатуры\"", "Name=\"СинтетическийТип\"", StringComparison.Ordinal)
+                : _metadata;
+            await context.Response.WriteAsync(metadata, context.RequestAborted);
             return;
         }
         if (DenyCollection)
@@ -99,7 +107,7 @@ internal sealed class OnecSettingsPublication : IAsyncDisposable
             return;
         }
 
-        if (HoldFullRead && context.Request.Query["$top"] != "1")
+        if (HoldFullRead && context.Request.Query["$top"] == "50")
         {
             Reading.TrySetResult();
             await Release.Task.WaitAsync(context.RequestAborted);
@@ -107,7 +115,21 @@ internal sealed class OnecSettingsPublication : IAsyncDisposable
 
         context.Response.ContentType = "application/json";
         var firstPage = context.Request.Query["$skip"] == "0";
-        var body = !Empty && firstPage && path == RootPath + "Catalog_Номенклатура" ? _product : """{"value":[]}""";
+        const string nomenclature = RootPath + "Catalog_Номенклатура";
+        var body = """{"value":[]}""";
+        if (!Empty)
+        {
+            if (firstPage && path == nomenclature)
+            {
+                var selection = context.Request.Query["$filter"].ToString().Contains("'ВидРабот'", StringComparison.Ordinal)
+                    ? _work : _product;
+                body = $$"""{"value":[{{selection}}]}""";
+            }
+            else if (path == $"{nomenclature}(guid'{ProductId:D}')")
+                body = _product;
+            else if (path == $"{nomenclature}(guid'{WorkId:D}')")
+                body = _work;
+        }
         await context.Response.WriteAsync(body, context.RequestAborted);
     }
 

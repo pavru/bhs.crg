@@ -74,6 +74,7 @@ export default defineConfig({
       work31: resolve(root, 'work31.html'),
       work32: resolve(root, 'work32.html'),
       work62: resolve(root, 'work62.html'),
+      work65: resolve(root, 'work65.html'),
       work66: resolve(root, 'work66.html'),
       work63: resolve(root, 'work63.html'),
       onecSettings: resolve(root, 'onec-settings.html'),

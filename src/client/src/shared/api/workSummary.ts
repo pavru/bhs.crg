@@ -21,12 +21,21 @@ export interface SummaryRow {
   contact: { state: 'not-tracked' | 'unknown' } | { state: 'known'; lastContactAt: string };
 }
 
+export interface SummaryEmployeeHours {
+  employeeId: string;
+  employeeName: string;
+  constructionHours: number;
+  nonProjectHours: number;
+  totalHours: number;
+}
+
 export interface SummaryResponse {
   days: string[];
   rows: SummaryRow[];
   constructions: { id: string; name: string }[];
+  employeeHours?: SummaryEmployeeHours[];
   boundary: string;
-  boundaryOutcome: 'all' | 'sites' | 'own' | 'own-and-sites' | 'not-assigned';
+  boundaryOutcome: 'all' | 'sites' | 'own' | 'own-and-sites' | 'not-assigned' | 'nonproject';
   reason: 'not-assigned' | null;
   total: number;
   offset: number;

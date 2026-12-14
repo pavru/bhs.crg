@@ -16,6 +16,7 @@ using BHS.CRG.Modules.Work.Tables;
 using BHS.CRG.Modules.Work.Unlisted;
 using BHS.CRG.Modules.Tables;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -58,6 +59,9 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
     /// <c>costs.allocate</c> → <c>costs.allocation.edit</c> у счетов.</para>
     /// </summary>
     public const string Assign = "work.assignment.edit";
+
+    public const string NonProjectAssign = "work.nonproject.assign";
+    public const string NonProjectReview = "work.nonproject.review";
 
     public const string DailyAssignmentAll = "work.dailyassignment.all";
 
@@ -135,6 +139,14 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
             "зависит, по каким стройкам сотрудник подаёт отчёты и кто их принимает",
             [ReportReview, "core.employees.read"],
             ReadAllMark.Out("назначает и снимает сотрудников")),
+
+        new(NonProjectAssign, "выдавать и вести внепроектные задания",
+            "выдаёт задания без стройки, отменяет и перевыдаёт свои задания и видит результаты по ним.",
+            [], ReadAllMark.Out("выдаёт и меняет внепроектные задания")),
+
+        new(NonProjectReview, "принимать и исправлять внепроектные отчёты",
+            "читает поданные внепроектные отчёты и их журнал, принимает и возвращает отчёты.",
+            [], ReadAllMark.Out("принимает и возвращает внепроектные отчёты")),
 
         new(DailyAssignmentAll,
             "выдавать и вести дополнительные задания на любых стройках",
@@ -267,6 +279,11 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         services.AddAuthorizationBuilder().AddPolicy(FieldReportEndpoints.DevicePolicy, policy =>
             policy.AddAuthenticationSchemes(FieldDeviceAuthentication.SchemeName).RequireAuthenticatedUser());
         services.AddScoped<AssignmentGate>();
+        services.AddScoped<NonProject.NonProjectAssignments>();
+        services.AddScoped<NonProject.NonProjectReportViews>();
+        services.AddScoped<NonProject.NonProjectReportWriter>();
+        services.AddScoped<NonProject.NonProjectReportInputs>();
+        services.AddScoped<NonProject.NonProjectAssignmentProofs>();
         services.AddScoped<DailyAssignments.DailyAssignmentReader>();
         services.AddScoped<DailyAssignments.FieldDailyAssignments>();
         services.AddScoped<DailyAssignments.DailyAssignmentProofs>();
@@ -343,6 +360,7 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
     void IFieldReportExchange.MapReports(IEndpointRouteBuilder fieldV1)
     {
         FieldReportEndpoints.Map(fieldV1);
+        NonProject.FieldNonProjectEndpoints.Map(fieldV1);
         DailyAssignments.FieldDailyAssignments.Map(fieldV1);
         FieldObservationEndpoints.Map(fieldV1);
         FieldReferences.Map(fieldV1);
@@ -359,6 +377,9 @@ public sealed class WorkModule : IAppModule, IFieldReportExchange
         AssignmentEndpoints.Map(endpoints);
         MySitesEndpoint.Map(endpoints);
         DailyAssignments.DailyAssignmentEndpoints.Map(endpoints);
+        var nonProject = endpoints.MapGroup("/api/work/nonproject");
+        NonProject.NonProjectAssignmentEndpoints.Map(nonProject);
+        NonProject.NonProjectReportEndpoints.Map(nonProject);
         ReportEndpoints.Map(endpoints);
         ReportDetailsSchema.Map(endpoints);
         EntryReportEndpoints.Map(endpoints);

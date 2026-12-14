@@ -1,21 +1,16 @@
 package ru.bimhouse.crg.field.entry
 
 import android.app.Application
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
 import ru.bimhouse.crg.field.join.FieldBinding
 import ru.bimhouse.crg.field.parseFieldInstant
 import java.time.Instant
@@ -23,7 +18,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 
-internal enum class EntryPage { REPORTS, ASSIGNMENTS, CONNECTION, PROFILE }
+internal enum class EntryPage { REPORTS, ASSIGNMENTS, NON_PROJECT, CONNECTION, PROFILE }
 internal class EntryModel(application: Application) : AndroidViewModel(application) {
     var session by mutableStateOf<FieldSession?>(null)
         private set
@@ -31,8 +26,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         private set
     var reports by mutableStateOf(emptyList<LocalReport>())
         private set
-    var pendingIds by mutableStateOf(emptySet<String>())
-        private set
+    private var reportQueue by mutableStateOf(ReportQueueState())
+    val pendingIds: Set<String> get() = reportQueue.pendingIds
     var selected by mutableStateOf<String?>(null)
         private set
     var showReport by mutableStateOf(false)
@@ -40,7 +35,6 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     var page by mutableStateOf(EntryPage.REPORTS)
         private set
     var editor by mutableStateOf<LineEditor?>(null)
-        private set
     var creating by mutableStateOf(false)
         private set
     var message by mutableStateOf<String?>(null)
@@ -51,8 +45,8 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         private set
     var exchange by mutableStateOf<FieldExchangeState?>(null)
         private set
-    var deliveries by mutableStateOf(emptyMap<String, FieldDeliveryState>())
-        private set
+    val deliveries: Map<String, FieldDeliveryState> get() = reportQueue.deliveries
+    fun nonProjectEditBase(id: String?) = reportQueue.nonProjectBases[id]
     var reminderTime by mutableStateOf<java.time.LocalTime?>(null)
         private set
     var managerReport by mutableStateOf<LocalReport?>(null)
@@ -64,6 +58,10 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     var photoQueue by mutableStateOf(emptyList<QueuedPhoto>())
         private set
     val assignments = AssignmentEntryState()
+    var nonProjectAssignments by mutableStateOf(emptyMap<String, NonProjectAssignmentSnapshot>())
+        private set
+    var nonProjectDrafts by mutableStateOf(emptyMap<String, NonProjectDraft>())
+        private set
     val assignmentsVisible: Boolean get() = assignments.visible(activeDeviceId, exchange)
 
     private var store: OfflineReportStore? = null
@@ -78,7 +76,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
     fun night(now: Instant): LocalReport? = reports.firstOrNull {
         val report = it.report
         val today = now.atZone(ZoneId.of(report.siteZoneId ?: report.companyZoneId)).toLocalDate()
-        report.shift == Shift.NIGHT && report.date == today.minusDays(1).toString() &&
+        !report.isNonProject && report.shift == Shift.NIGHT && report.date == today.minusDays(1).toString() &&
             report.status.keyEditable && now < parseFieldInstant(report.windowEndsAt)
     }
 
@@ -96,6 +94,11 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
                 loading = false
             }
         }
+    }
+
+    // Поворот экрана пересоздаёт Compose, но не должен прерывать открытие базы профиля.
+    fun openBinding(binding: FieldBinding?) {
+        viewModelScope.launch { applyBinding(binding) }
     }
 
     suspend fun applyBinding(binding: FieldBinding?) {
@@ -145,43 +148,47 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         exchangeObserver = null
         val opened = profile?.let { OfflineReportStore.open(getApplication(), it.owner) }
         val saved: List<LocalReport>
-        val queue: Set<String>
+        val queue: ReportQueueState
         val savedPhotos: List<QueuedPhoto>
         val savedLimits: FieldPhotoLimits?
         val closed: Set<String>
-        val savedDeliveries: Map<String, FieldDeliveryState>
+        val unsaved: Map<String, NonProjectDraft>
+        val days: Map<String, NonProjectAssignmentSnapshot>
         try {
             saved = opened?.reports().orEmpty()
-            queue = opened?.pendingActions()?.mapTo(mutableSetOf()) { it.reportId }.orEmpty()
+            queue = opened?.reportQueue(saved.nonProjectIds()) ?: ReportQueueState()
             savedPhotos = opened?.photoQueue().orEmpty()
             savedLimits = opened?.photoLimits()
             closed = opened?.knownClosedReports().orEmpty()
-            savedDeliveries = opened?.deliveryStates()?.associateBy { it.reportId }.orEmpty()
+            unsaved = opened?.nonProjectDrafts()?.associateBy { it.key }.orEmpty()
+            days = opened?.nonProjectSnapshots().orEmpty()
+            assignments.refresh(opened)
         } catch (error: Exception) {
             opened?.close()
             throw error
         }
         store?.close()
         store = opened
+        nonProjectAssignments = days
+        nonProjectDrafts = unsaved
         reports = saved
-        pendingIds = queue
+        reportQueue = queue
         photoQueue = savedPhotos
         photoLimits = savedLimits
-        selected = saved.firstOrNull()?.report?.id
-        hoursText = saved.firstOrNull()?.report?.hours.orEmpty()
+        val initial = saved.firstOrNull { !it.report.isNonProject }
+        selected = initial?.report?.id
+        hoursText = initial?.report?.hours.orEmpty()
         showReport = false
         page = EntryPage.REPORTS
         editor = null
         creating = false
         session = profile
         exchange = null
-        deliveries = savedDeliveries
         acceptedRepair.reset()
         acceptedRepair.closedIds = closed
         assignments.scope = ASSIGNMENT_TODAY
         assignments.choice = null
         assignments.fromAssignment = false
-        assignments.refresh(opened)
         reminderTime = null
         managerReport = null
         catalogMappingId = null
@@ -263,7 +270,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
                     session = updatedProfile
                     currentStore.reconcileReports(updatedProfile)
                     exchange = currentStore.exchangeState()
-                    refreshDeliveryState(currentStore)
+                    refresh(currentStore)
                 }
             }
         }
@@ -288,7 +295,14 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             showReport = false
             editor = null
         }
-        if (destination == EntryPage.REPORTS) showReport = false
+        if (destination == EntryPage.REPORTS) {
+            showReport = false
+            if (current?.report?.isNonProject == true) selected = null
+        }
+        if (destination == EntryPage.NON_PROJECT) {
+            editor = null
+            selected = null
+        }
         acceptedRepair.reset()
     }
 
@@ -300,6 +314,12 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
         selected = id
         assignments.fromAssignment = false
+        if (current?.report?.isNonProject == true) {
+            page = EntryPage.NON_PROJECT
+            showReport = false
+            message = null
+            return
+        }
         page = EntryPage.REPORTS
         showReport = true
         message = null
@@ -355,11 +375,11 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         val date = Instant.now().atZone(site?.zone ?: profile.companyZone).toLocalDate()
         runWrite {
             val existing = reports.firstOrNull {
-                it.report.constructionId == site?.id?.toString() &&
+                !it.report.isNonProject && it.report.constructionId == site?.id?.toString() &&
                     it.report.unlistedSiteName == placement.unlistedSiteName &&
                     it.report.date == date.toString() && it.report.shift == Shift.DAY
             }
-            val saved = existing ?: create(UUID.randomUUID(), ReportInput(placement, date), action())
+            val saved = existing ?: create(UUID.randomUUID(), ReportInput(placement, date), newEntryAction())
             refresh(this)
             creating = false
             open(saved.report.id)
@@ -385,103 +405,6 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         editor = if (row == null) LineEditor(WorkLine(id = UUID.randomUUID().toString()))
         else LineEditor(row, existing = true, step = WorkStep.DETAILS,
             assignmentOrigin = row.takeIf { it.assignmentIdentity() != null }, assignmentDraft = assignmentDraft, levelChosen = true)
-    }
-
-    fun search(query: String) { editor = editor?.copy(query = query) }
-    fun source(source: WorkSource) { editor = editor?.copy(source = source) }
-
-    fun chooseWork(kind: EntryWork?) {
-        val active = editor ?: return
-        editor = active.copy(
-            line = active.line.withWork(kind),
-            step = WorkStep.DETAILS,
-            errors = emptyList(),
-        )
-    }
-
-    fun chooseReplacementAssignment(work: FieldAssignmentWork) {
-        val active = editor ?: return
-        if (!work.isExtra || !work.canTransfer || work.assignmentProof == null) return
-        val line = active.line.copy(workTypeId = work.workTypeId, unitId = work.unitId, sectionId = work.sectionId,
-            variantId = active.line.variantId.takeIf { active.line.workTypeId == work.workTypeId },
-            volume = active.line.volume.takeIf { active.line.unitId == work.unitId },
-            dailyAssignmentId = work.dailyAssignmentId, assignmentScheduleWorkId = null, assignmentProof = work.assignmentProof,
-            assignmentName = work.name, extraAssignment = true)
-        editor = active.copy(line = line, assignmentOrigin = line, step = WorkStep.DETAILS, levelChosen = true,
-            errors = emptyList())
-    }
-
-    fun changeLine(line: WorkLine) { editor = editor?.copy(line = line, errors = emptyList()) }
-
-    fun selectLineLevel(level: String) {
-        val active = editor ?: return
-        val section = level.takeUnless { it == WHOLE_SITE_LEVEL }
-        editor = active.copy(line = active.line.copy(sectionId = section), levelChosen = true, errors = emptyList())
-    }
-
-    fun swapLineWork() {
-        editor = editor?.copy(step = WorkStep.PICK, errors = emptyList())
-    }
-
-    fun removeLine(lineId: String) {
-        if (acceptedRepair.update { rows -> rows.filterNot { it.id == lineId } }) return
-        val local = current ?: return
-        val row = local.lines.find { it.id == lineId } ?: return
-        val owner = session?.owner ?: return
-        runWrite(scheduleExchange = true) {
-            rewrite(local.report.id) { input -> input.copy(lines = input.lines.filterNot { it.id == lineId }) }
-            withContext(Dispatchers.IO) {
-                val files = LocalPhotoFiles(getApplication(), owner)
-                row.photos.forEach { files.photo(it.id).delete() }
-            }
-        }
-    }
-
-    fun backFromLine() {
-        val active = editor ?: return
-        editor = when {
-            active.step == WorkStep.PICK && active.existing -> active.copy(step = WorkStep.DETAILS)
-            active.step == WorkStep.EXTRAS -> active.copy(step = WorkStep.DETAILS)
-            active.step == WorkStep.DETAILS && !active.existing -> active.copy(step = WorkStep.PICK)
-            else -> null
-        }
-    }
-
-    fun nextLine() {
-        val active = editor ?: return
-        val local = current ?: return
-        val edited = if (active.assignmentOrigin?.let(active.line::sameAssignmentDetails) != false) active.line
-            else active.line.withoutAssignment()
-        val profile = session ?: return
-        val missing = profile.missing(edited, assignmentKind(local, edited, profile)) +
-            if (active.missingLevel(profile.siteForReport(local.report))) listOf("Раздел стройки") else emptyList()
-        if (missing.isNotEmpty()) {
-            editor = active.copy(errors = missing)
-            return
-        }
-        if (active.step == WorkStep.DETAILS) {
-            editor = active.copy(step = WorkStep.EXTRAS)
-            return
-        }
-        val line = edited.copy(
-            customName = active.line.customName?.trim(),
-            materials = active.line.materials.filter { it.nomenclatureId != null || !it.note.isNullOrBlank() },
-        )
-        if (acceptedRepair.update { rows ->
-            if (active.existing) rows.map { if (it.id == line.id) line else it } else rows + line
-        }) {
-            editor = null
-            return
-        }
-        runWrite(scheduleExchange = active.assignmentDraft) {
-            if (active.assignmentDraft) saveAssignment(local.report.id, line, action())
-            else rewrite(local.report.id) { input ->
-                val lines = if (active.existing) input.lines.map { if (it.id == line.id) line else it }
-                else input.lines + line
-                input.copy(lines = lines)
-            }
-            editor = null
-        }
     }
 
     fun submit() {
@@ -512,7 +435,7 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
             check(saved.report.hours.orEmpty().reportHoursOrNull() != null) {
                 "Укажите часы смены от 0 до 24 с точностью до сотых."
             }
-            submit(id, saved.report.revision, action())
+            submit(id, saved.report.revision, newEntryAction())
         }
     }
 
@@ -545,73 +468,49 @@ internal class EntryModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun addPhoto(reportId: String, lineId: String, uri: Uri, capture: java.io.File? = null) {
-        val owner = session?.owner ?: return
-        val limits = photoLimits ?: return
-        runWrite(scheduleExchange = true) {
-            val source = requireNotNull(report(UUID.fromString(reportId)))
-            val line = source.lines.first { it.id == lineId }
-            check(line.photos.size < limits.count) { limits.countText }
-            val photo = QueuedPhoto(UUID.randomUUID().toString(), reportId, lineId)
-            val app = getApplication<Application>()
-            val storage = LocalPhotoFiles(app, owner)
-            val name = try {
-                withContext(Dispatchers.IO) {
-                    storage.import(photo.id, uri, limits.maxBytes)
-                    if (capture != null) "Снимок.jpg" else app.contentResolver.query(uri,
-                        arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
-                    }?.filterNot(Char::isISOControl)?.take(255) ?: "Снимок.jpg"
-                }
-            } catch (failure: java.io.IOException) {
-                error(failure.message ?: "Не удалось сохранить снимок.")
-            } finally {
-                capture?.delete()
-            }
-            rewrite(reportId, addedPhoto = photo) { old ->
-                old.copy(lines = old.lines.map { if (it.id != lineId) it else
-                    it.copy(photos = it.photos + WorkPhotoDeclaration(photo.id, name)) })
-            }
-        }
-    }
-
-    fun removePhoto(reportId: String, lineId: String, id: String) {
-        val owner = session?.owner ?: return
-        runWrite(scheduleExchange = true) {
-            rewrite(reportId, removedPhoto = id) { old -> old.copy(lines = old.lines.map { line ->
-                if (line.id != lineId) line else line.copy(photos = line.photos.filterNot { it.id == id })
-            }) }
-            withContext(Dispatchers.IO) { LocalPhotoFiles(getApplication(), owner).photo(id).delete() }
-        }
-    }
-
-    private suspend fun OfflineReportStore.rewrite(id: String, addedPhoto: QueuedPhoto? = null, removedPhoto: String? = null,
-        transform: (ReportInput) -> ReportInput): LocalReport {
-        val uuid = UUID.fromString(id)
-        val current = requireNotNull(report(uuid))
-        val record = current.report
-        val old = current.input()
-        val next = transform(old)
-        return if (old == next) current else editWithPhotos(uuid, record.revision, next, action(), addedPhoto, removedPhoto)
-    }
-
-    internal suspend fun refreshDeliveryState(currentStore: OfflineReportStore) {
-        deliveries = currentStore.deliveryStates().associateBy { it.reportId }
-        refresh(currentStore)
-    }
-
     internal suspend fun refresh(currentStore: OfflineReportStore) {
+        nonProjectAssignments = currentStore.nonProjectSnapshots()
         val previous = current?.report?.hours
         reports = currentStore.reports()
         hoursText = refreshedHours(hoursText, previous, current?.report?.hours)
-        pendingIds = currentStore.pendingActions().mapTo(mutableSetOf()) { it.reportId }
+        reportQueue = currentStore.reportQueue(reports.nonProjectIds())
         acceptedRepair.closedIds = currentStore.knownClosedReports()
         photoLimits = currentStore.photoLimits()
         photoQueue = currentStore.photoQueue()
         assignments.refresh(currentStore)
     }
 
-    internal fun action() = LocalAction(UUID.randomUUID(), Instant.now())
+    fun changeNonProjectDraft(draft: NonProjectDraft) {
+        val openStore = store ?: return
+        if (saving) return
+        nonProjectDrafts = nonProjectDrafts - draft.key + (draft.key to draft)
+        viewModelScope.launch {
+            writes.withLock {
+                if (store !== openStore || nonProjectDrafts[draft.key] !== draft) return@withLock
+                try {
+                    openStore.persistNonProjectDraft(draft)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    message = "Не удалось сохранить незавершённый ввод на телефоне."
+                }
+            }
+        }
+    }
+
+    internal suspend fun OfflineReportStore.applyReviewedDraft(review: RepairReview, profile: FieldSession,
+        selected: Set<RepairLineChoice>, takeLocalHours: Boolean, enteredHours: String, fixes: NonProjectReviewFixes) {
+        val key = review.queue.last().snapshot().report.nonProjectKey
+        if (key != null) check(nonProjectDrafts[key] == review.unfinished) {
+            "Ввод изменился. Перечитайте отчёт и повторите сверку."
+        }
+        val resumed = confirmRepairReview(review, profile, newEntryAction(), selected, takeLocalHours, enteredHours, fixes)
+        if (resumed != null) nonProjectDrafts = nonProjectDrafts + (resumed.key to resumed)
+    }
+
+    internal fun clearNonProjectDraft(key: String) {
+        nonProjectDrafts = nonProjectDrafts - key
+    }
 
     override fun onCleared() {
         exchangeObserver?.cancel()

@@ -20,6 +20,9 @@ public sealed class ModulePeriodsPort(IPeriodClosures closures) : IModulePeriods
     public Task<(Guid Id, DateTimeOffset At)?> ClosingAsync(Guid constructionId, DateOnly date, CancellationToken ct = default) =>
         closures.ClosingAsync(constructionId, date, ct);
 
+    public Task<(Guid Id, DateTimeOffset At)?> CompanyClosingAsync(DateOnly date, CancellationToken ct = default) =>
+        closures.CompanyClosingAsync(date, ct);
+
     public async Task<PeriodBoundaries> BoundariesAsync(CancellationToken ct = default)
     {
         var ledger = await closures.LedgerAsync(ct);

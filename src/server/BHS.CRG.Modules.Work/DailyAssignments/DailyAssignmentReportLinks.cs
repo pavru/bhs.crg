@@ -151,7 +151,7 @@ public sealed class DailyAssignmentReportLinks(
         {
             var previous = stored.GetValueOrDefault(line.Id);
             var fixedKey = previous is not null
-                && previous.KeyOn(report.ConstructionId) == line.KeyOn(header.ConstructionId)
+                && previous.KeyOn(report.ConstructionId!.Value) == line.KeyOn(header.ConstructionId)
                 && (line.DailyAssignmentId is null || previous.DailyAssignmentId == line.DailyAssignmentId);
             if (fixedKey && line.AssignmentScheduleWorkId is null)
                 continue;

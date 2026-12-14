@@ -41,12 +41,12 @@ internal static class AssignmentSiteReportEndpoints
             : [];
         var savedLines = existing is null ? [] : await links.SavedExtraLinesAsync(existing, ct);
         var kinds = await AssignmentWorkKind.ReadAsync(workTypes,
-            rows.Select(row => row.WorkTypeId).Concat(savedLines.Select(line => line.WorkTypeId)), ct);
+            rows.Select(row => row.WorkTypeId).Concat(savedLines.Select(line => line.WorkTypeId!.Value)), ct);
         return Results.Ok(new
         {
             constructionId = site, construction.Name, date, shift = Report.ShiftCode(reportShift),
             restricted = !contour.Assigned, items = rows, kinds = kinds.Values,
-            savedMaterialLineIds = savedLines.Where(line => kinds.GetValueOrDefault(line.WorkTypeId)?.RequiresMaterials == true)
+            savedMaterialLineIds = savedLines.Where(line => kinds.GetValueOrDefault(line.WorkTypeId!.Value)?.RequiresMaterials == true)
                 .Select(line => line.Id).ToArray(),
             periodClosed = ReportPeriods.IsClosed(await periods.CurrentAsync(ct), site, date),
             report = existing is null ? null : await views.OneAsync(viewer, existing, ct: ct),
@@ -61,7 +61,7 @@ internal static class AssignmentSiteReportEndpoints
         var context = await links.ContextAsync(me, site, date, ct);
         var row = context.Rows.SingleOrDefault(r => r.Id == assignment)
             ?? throw new NotFoundException("Задание недоступно.");
-        return await MaterialChoicesAsync(row.WorkTypeId, q, types, catalog, ct);
+        return await MaterialChoicesAsync(row.WorkTypeId!.Value, q, types, catalog, ct);
     });
 
     private static Task<IResult> SavedMaterialsAsync(Guid reportId, Guid lineId, string? q,
@@ -73,7 +73,7 @@ internal static class AssignmentSiteReportEndpoints
             ?? throw new NotFoundException("Отчёт недоступен.");
         var line = (await links.SavedExtraLinesAsync(report, ct)).SingleOrDefault(item => item.Id == lineId)
             ?? throw new NotFoundException("Строка отчёта по разовому заданию недоступна.");
-        return await MaterialChoicesAsync(line.WorkTypeId, q, types, catalog, ct);
+        return await MaterialChoicesAsync(line.WorkTypeId!.Value, q, types, catalog, ct);
     });
 
     private static async Task<IResult> MaterialChoicesAsync(Guid workTypeId, string? q,

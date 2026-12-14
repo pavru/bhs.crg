@@ -32,6 +32,7 @@ internal static class FieldEndpoints
                 androidReleaseVersionCode,
                 dailyAssignmentEntry = true,
                 extraSiteAssignments = true,
+                nonProjectReports = true,
                 instanceId = instance.InstanceId,
                 officeNetworkOnly = configuration.GetValue<bool>("Field:OfficeNetworkOnly"),
             });

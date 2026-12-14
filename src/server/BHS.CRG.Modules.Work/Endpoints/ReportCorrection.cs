@@ -42,7 +42,7 @@ public sealed class ReportCorrection(
             report = await reads.FindAsync(viewer, id, ct) ?? throw new NotFoundException(ReportDesk.NotFoundText);
             if (!ReportReads.ContentVisible(report, viewer, people.UserId))
                 throw new NotFoundException(ReportDesk.NotFoundText);
-            if (!ReportPeriods.IsClosed(boundaries, report.ConstructionId, report.Date)
+            if (!ReportPeriods.IsClosed(boundaries, report)
                 || await periods.ClosingAsync(report, ct) is not { } closing)
                 throw new ConflictException("Исправление не нужно: период открыт, правьте обычным порядком.");
 

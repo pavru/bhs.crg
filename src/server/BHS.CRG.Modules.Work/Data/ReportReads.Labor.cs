@@ -39,13 +39,13 @@ public sealed partial class ReportReads
         }
         if (workTypeIds is not null)
         {
-            reports = reports.Where(r => r.Lines.Any(l => workTypeIds.Contains(l.WorkTypeId)));
+            reports = reports.Where(r => r.Lines.Any(l => workTypeIds.Contains(l.WorkTypeId!.Value)));
             groups = groups.Where(g => workTypeIds.Contains(g.WorkTypeId));
         }
 
-        var projected = await reports.Select(r => new LaborReport(r.Id, r.ConstructionId, r.EmployeeId, r.Date,
+        var projected = await reports.Select(r => new LaborReport(r.Id, r.ConstructionId!.Value, r.EmployeeId, r.Date,
             r.Shift, r.Status, r.Status == ReportStatus.Accepted ? r.Hours : null,
-            r.Lines.Select(l => new LaborLine(l.WorkPlanItemId, l.SectionId, l.WorkTypeId, l.UnitId, l.Volume, l.IsCrew))
+            r.Lines.Select(l => new LaborLine(l.WorkPlanItemId!.Value, l.SectionId, l.WorkTypeId!.Value, l.UnitId!.Value, l.Volume!.Value, l.IsCrew))
                 .ToList())).ToListAsync(ct);
         var crew = await groups.ToListAsync(ct);
         if (crew.Count == 0) return new(projected, [], [], []);

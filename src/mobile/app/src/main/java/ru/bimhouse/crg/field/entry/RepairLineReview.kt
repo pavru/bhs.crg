@@ -84,7 +84,15 @@ private fun repairChoices(old: WorkLine?, phone: WorkLine, office: WorkLine,
     }
 }
 
-internal fun RepairReview.requiredLineError(lines: List<WorkLine>, profile: FieldSession): String? {
+internal fun RepairReview.requiredLineError(lines: List<WorkLine>, profile: FieldSession, hours: String? = this.hours): String? {
+    if (nonProject) {
+        if ((submitPending || !remoteStatus.keyEditable) && hours?.reportHoursOrNull() == null)
+            return "Укажите часы за смену."
+        if (submitPending && remoteStatus.keyEditable && lines.isEmpty()) return "Добавьте хотя бы одну работу."
+        val links = lines.mapNotNull { it.dailyAssignmentId }
+        if (links.distinct().size != links.size) return "Задание повторяется. Оставьте одну связанную строку."
+        return lines.nonProjectLineError()
+    }
     val officeLines = remote.associateBy { it.id }
     // Для уже поданного отчёта POST подтверждает доставку без новой проверки всего состава.
     val needsManualSubmission = submitPending && remoteStatus.keyEditable
@@ -103,7 +111,8 @@ internal fun RepairReview.requiredLineError(lines: List<WorkLine>, profile: Fiel
 internal data class RepairLineReview(val merged: List<WorkLine>, val choices: List<RepairLineChoice>)
 
 internal fun reviewRepairLines(base: List<WorkLine>?, local: List<WorkLine>, remote: List<WorkLine>,
-    removedPhotos: Map<String, Set<String>>, work: (String?) -> EntryWork? = { null }): RepairLineReview {
+    removedPhotos: Map<String, Set<String>>, restoreDeleted: Boolean = false,
+    work: (String?) -> EntryWork? = { null }): RepairLineReview {
     val original = base.orEmpty().associateBy { it.id }
     val phone = local.associateBy { it.id }
     val office = remote.associateBy { it.id }
@@ -117,6 +126,7 @@ internal fun reviewRepairLines(base: List<WorkLine>?, local: List<WorkLine>, rem
             when {
                 base == null -> { choose(RepairLineField.ROW); server }
                 old == null -> mine ?: server
+                restoreDeleted && server == null -> { choose(RepairLineField.ROW); null }
                 RepairLineField.ROW.same(old, requireNotNull(mine ?: server)) -> null
                 else -> { choose(RepairLineField.ROW); server }
             }
@@ -147,19 +157,23 @@ internal fun reviewRepairLines(base: List<WorkLine>?, local: List<WorkLine>, rem
     return RepairLineReview(merged, choices)
 }
 
-internal fun applyRepairLineChoices(review: RepairReview, selected: Set<RepairLineChoice>): List<WorkLine> {
-    if (selected.isEmpty()) return review.merged
-    val phone = review.local.associateBy { it.id }
+internal fun applyRepairLineChoices(review: RepairReview, selected: Set<RepairLineChoice>): List<WorkLine> =
+    applyRepairLineChoices(review.choiceLines, review.merged, selected)
+
+internal fun applyRepairLineChoices(local: List<WorkLine>, suggested: List<WorkLine>,
+    selected: Set<RepairLineChoice>): List<WorkLine> {
+    if (selected.isEmpty()) return suggested
+    val phone = local.associateBy { it.id }
     val choices = selected.groupBy { it.lineId }
-    val merged = review.merged.mapNotNull { office ->
+    val merged = suggested.mapNotNull { office ->
         val rowChoices = choices[office.id].orEmpty()
         val mine = phone[office.id]
         if (mine == null && rowChoices.any { it.field == RepairLineField.ROW }) null
         else if (mine == null) office
         else rowChoices.fold(office) { line, choice -> choice.apply(line, mine) }
     }
-    val mergedIds = review.merged.mapTo(mutableSetOf()) { it.id }
-    return merged + review.local.filter {
+    val mergedIds = suggested.mapTo(mutableSetOf()) { it.id }
+    return merged + local.filter {
         it.id !in mergedIds && RepairLineChoice(it.id, RepairLineField.ROW) in selected
     }
 }
