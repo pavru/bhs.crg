@@ -34,6 +34,13 @@ export interface NonProjectLine {
   assignmentCancelled?: boolean;
 }
 
+export function sameNonProjectLine(a?: NonProjectLine, b?: NonProjectLine) {
+  if (!a || !b) return a === b;
+  return (a.workTypeId ?? null) === (b.workTypeId ?? null) && (a.unitId ?? null) === (b.unitId ?? null) &&
+    (a.description ?? '') === (b.description ?? '') && (a.volume ?? null) === (b.volume ?? null) &&
+    (a.dailyAssignmentId ?? null) === (b.dailyAssignmentId ?? null) && (a.comment ?? '') === (b.comment ?? '');
+}
+
 export interface NonProjectReport {
   id: string;
   employeeId: string;
@@ -44,6 +51,7 @@ export interface NonProjectReport {
   note?: string | null;
   status: ReportStatus;
   periodClosed?: boolean;
+  currentVersion?: number;
   returnComment?: string | null;
   marks?: WorkMark[];
   seq?: number;
@@ -86,11 +94,11 @@ export function useNonProjectReports(enabled = true) {
   });
 }
 
-export function useNonProjectReviewQueue(offset: number, limit: number) {
+export function useNonProjectReviewQueue(offset: number, limit: number, closedPeriod = false) {
   return useQuery({
-    queryKey: [...NON_PROJECT_KEY, 'queue', offset, limit],
+    queryKey: [...NON_PROJECT_KEY, 'queue', offset, limit, closedPeriod],
     queryFn: ({ signal }) => apiClient.get<WithItems<NonProjectReport> & { more: boolean }>(
-      root + '/reports/queue', { params: { offset, limit }, signal },
+      root + '/reports/queue', { params: { offset, limit, closedPeriod: closedPeriod || undefined }, signal },
     ).then(r => r.data),
   });
 }
@@ -132,6 +140,9 @@ export const readNonProjectReport = (id: string) =>
 
 export const saveNonProjectReport = (id: string, seen: string, body: NonProjectSave) =>
   apiClient.put<NonProjectReport>(root + '/reports/' + id, body, version(seen)).then(r => r.data);
+
+export const correctNonProjectReport = (id: string, seen: string, report: NonProjectSave, reason: string) =>
+  apiClient.post<NonProjectReport>(root + '/reports/' + id + '/correction', { report, reason }, version(seen)).then(r => r.data);
 
 export const actOnNonProjectReport = (id: string, seen: string, action: 'submit' | 'accept' | 'return', changeId: string,
   comment?: string) =>

@@ -70,6 +70,36 @@ it('показывает принимающему единицу объёма и
   expect(within(journal).getByText('Строка 1 · Монтаж лотка · Вид работы · Прокладка кабеля → Монтаж лотка')).toBeTruthy();
 });
 
+it('даёт принимающему исправить закрытый отчёт новой версией с причиной', async () => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  let report = { id: 'report', employeeId: 'employee', employeeName: 'Иван', shift: 'day', date: '2026-12-13',
+    hours: 2, status: 'accepted', periodClosed: true, currentVersion: 1, version: 'v1',
+    lines: [{ id: 'line', description: 'Склад' }] };
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => ({
+    data: { items: path.endsWith('/queue') && config?.params?.closedPeriod ? [report] : [], more: false },
+  }));
+  vi.mocked(apiClient.post).mockImplementationOnce(async () => {
+    report = { ...report, hours: 3, currentVersion: 2, version: 'v2' };
+    return { data: report };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Отчёты' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Закрытый период' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
+  expect(screen.queryByRole('button', { name: 'Принять отчёт' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Исправить отчёт' }));
+  fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '3' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Проверить изменения' }));
+  expect((screen.getByRole('button', { name: 'Сохранить новой версией' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Причина исправления'), { target: { value: 'Уточнили время' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить новой версией' }));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/work/nonproject/reports/report/correction', {
+    reason: 'Уточнили время', report: expect.objectContaining({ date: report.date, shift: 'day', hours: 3, lines: report.lines }),
+  }, { headers: { 'If-Match': 'v1' } }));
+  expect(await screen.findByText('Период закрыт · версия 2')).toBeTruthy();
+});
+
 it('показывает менеджеру принятый объём с единицей задания', async () => {
   const date = '2026-12-13';
   vi.mocked(apiClient.get).mockResolvedValue({ data: { date, items: [

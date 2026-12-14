@@ -357,6 +357,12 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
     internal suspend fun nonProjectReport(day: String, shift: Shift): LocalReport? =
         dao.nonProjectReport(nonProjectKey(day, shift))?.let { dao.loadReport(it) }
 
+    internal suspend fun nonProjectSaveBase(report: LocalReport): NonProjectEditBase {
+        val actions = dao.pendingAfter(report.report.id, 0)
+        return if (actions.isEmpty()) NonProjectEditBase(report.lines)
+        else nonProjectEditBase(actions, db.deliveryDao().state(report.report.id))
+    }
+
     internal suspend fun nonProjectSnapshots() = NonProjectSync(db).snapshots()
 
     internal suspend fun requestNonProject(date: String) = NonProjectSync(db).request(date)

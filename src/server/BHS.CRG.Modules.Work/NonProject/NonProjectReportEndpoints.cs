@@ -20,7 +20,7 @@ internal static class NonProjectReportEndpoints
         NonProjectReportWrites.Map(reports);
         reports.MapGet("", ListAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
         reports.MapGet("/catalog/work-types", DailyAssignments.DailyAssignmentEndpoints.WorkTypesAsync)
-            .RequireAuthorization(AppPolicies.Permission(WorkModule.ReportOwn));
+            .RequireAuthorization(AppPolicies.AnyPermission(WorkModule.ReportOwn, WorkModule.NonProjectReview));
         reports.MapGet("/queue", QueueAsync).RequireAuthorization(AppPolicies.Permission(WorkModule.NonProjectReview));
         var read = AppPolicies.AnyPermission(WorkModule.ReportOwn, WorkModule.ReportRead, WorkModule.NonProjectReview);
         reports.MapGet("/{id:guid}", GetAsync).RequireAuthorization(read);
@@ -84,7 +84,7 @@ internal static class NonProjectReportEndpoints
         return Results.Content(version.Content, System.Net.Mime.MediaTypeNames.Application.Json);
     }
 
-    private static async Task<IResult> QueueAsync(int? offset, int? limit, IModuleUser user, ReportReads reads,
+    private static async Task<IResult> QueueAsync(int? offset, int? limit, bool? closedPeriod, IModuleUser user, ReportReads reads,
         NonProjectReportViews views, ReportPeriods periods, CancellationToken ct)
     {
         var skip = offset ?? 0;
@@ -93,11 +93,12 @@ internal static class NonProjectReportEndpoints
             throw new InvalidRequestException($"Укажите неотрицательный сдвиг и предел выдачи от 1 до {ReviewQueue.MaxLimit}.");
         var closed = (await periods.CurrentAsync(ct)).ClosedThrough(new PeriodContour.Company());
         var viewer = ReportViewer.Of(ModuleReach.All) with { IsNonProject = true };
-        var reports = await reads.NonProjectQueueAsync(viewer, user.Id, closed, skip, take + 1, ct);
-        var counts = new Dictionary<string, int>
-        {
-            [ReviewMarks.AcceptedChanged] = await reads.NonProjectChangedCountAsync(viewer, user.Id, closed, ct),
-        };
+        var reports = closedPeriod == true
+            ? closed is { } through ? await reads.NonProjectClosedAsync(viewer, user.Id, through, skip, take + 1, ct) : []
+            : await reads.NonProjectQueueAsync(viewer, user.Id, closed, skip, take + 1, ct);
+        var counts = new Dictionary<string, int>();
+        if (closedPeriod != true)
+            counts[ReviewMarks.AcceptedChanged] = await reads.NonProjectChangedCountAsync(viewer, user.Id, closed, ct);
         return Results.Ok(new { items = await views.ManyAsync(reports.Take(take).ToArray(), ct), more = reports.Count > take, counts });
     }
 

@@ -107,6 +107,14 @@ internal class FieldDeliveryStore(private val db: OfflineDatabase) {
     suspend fun cache(id: String) = FieldSyncStore(db).fieldReport(id)
     suspend fun save(state: FieldDeliveryState) = dao.save(state)
 
+    suspend fun freezeNonProjectRequest(
+        expected: FieldDeliveryState, actions: List<PendingReportAction>, prepared: FieldDeliveryState,
+    ): Boolean = db.withTransaction {
+        if (state(expected.reportId) != expected || offline.pendingAfter(expected.reportId, 0) != actions) return@withTransaction false
+        save(prepared)
+        true
+    }
+
     suspend fun correctedQueue(state: FieldDeliveryState): List<PendingReportAction> = db.withTransaction {
         check(dao.state(state.reportId) == state) { "Состояние доставки изменилось." }
         offline.moveNonProjectSubmitLast(offline.pendingAfter(state.reportId, 0))

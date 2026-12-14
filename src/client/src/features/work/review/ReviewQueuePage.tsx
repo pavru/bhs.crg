@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useCan } from '@/shared/api/access';
-import { useGuardedNavigate } from '@/shared/ui/NavigationGuard';
+import { useGuardedLeave, useGuardedNavigate } from '@/shared/ui/NavigationGuard';
 import { useConstructionDirectory } from '@/shared/api/constructions';
 import { useEmployees } from '@/shared/api/employees';
 import { WORK_REVIEW_REPORT_PERMISSIONS, type ReviewEmptyReason, type ReviewQueuePage as QueuePage, type ReviewQueueRow } from '@/shared/api/work';
@@ -100,6 +100,7 @@ export function ReviewQueuePage() {
   const [params, setParams] = useSearchParams();
   const { permission } = useCan();
   const go = useGuardedNavigate();
+  const leave = useGuardedLeave();
   const canReadReports = WORK_REVIEW_REPORT_PERMISSIONS.some(permission);
   const canReadCrew = canReadReports || permission('work.crew.approve');
   const canReadUnlisted = WORK_UNLISTED_PERMISSIONS.some(permission);
@@ -162,7 +163,7 @@ export function ReviewQueuePage() {
   function switchTab(nextTab: 'reports' | 'crew' | 'unlisted' | 'nonproject') {
     const next = new URLSearchParams(params);
     if (nextTab === 'reports') next.delete('tab'); else next.set('tab', nextTab);
-    setParams(next, { replace: true });
+    if (nextTab !== tab) leave(() => setParams(next, { replace: true }));
   }
 
   // DateRange может поправить границы в том же событии, в котором меняется соседний отбор.

@@ -335,7 +335,15 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         await WorkPeriodWorld.CloseAsync(closer, through: Day16, site: world.SiteA);
         using var onSiteClosed = await PutAsync(installer, path, Version(beforeClosing), Content(3));
         var afterSiteClose = await ReadAsync(onSiteClosed, HttpStatusCode.OK);
+        var closedPath = $"{Root}/reports/queue?closedPeriod=true";
+        Assert.Empty((await reviewer.GetFromJsonAsync<JsonElement>(closedPath)).GetProperty("items").EnumerateArray());
         await WorkPeriodWorld.CloseAsync(closer, through: Day16);
+        var closed = await reviewer.GetFromJsonAsync<JsonElement>(closedPath);
+        var closedReport = Assert.Single(closed.GetProperty("items").EnumerateArray());
+        Assert.Equal(afterSiteClose.GetProperty("id").GetGuid(), closedReport.GetProperty("id").GetGuid());
+        Assert.True(closedReport.GetProperty("periodClosed").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await installer.GetAsync(closedPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await reviewer.GetAsync($"{Root}/reports/catalog/work-types")).StatusCode);
         using var ordinary = await PutAsync(installer, path, Version(afterSiteClose), Content(4));
         Assert.Equal(HttpStatusCode.Conflict, ordinary.StatusCode);
         var correction = new { reason = "Уточнение часов", report = Content(4) };

@@ -7,6 +7,8 @@ import { Button, IconButton } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
 import { ChevronLeft, ChevronRight } from '@/shared/ui/icons';
 import { TextField } from '@/shared/ui/TextField';
+import { Select, SelectItem } from '@/shared/ui/Select';
+import { NonProjectCorrection } from './NonProjectCorrection';
 import { StatusText } from '@/shared/ui/StatusText';
 import { newUuid } from '@/shared/utils/localId';
 import { apiError } from '@/shared/utils/apiError';
@@ -17,24 +19,36 @@ import { reportShifts } from '../entry/reportPresentation';
 export function NonProjectReview() {
   const limit = 50;
   const [offset, setOffset] = useState(0);
-  const query = useNonProjectReviewQueue(offset, limit);
+  const [closedPeriod, showClosed] = useState(false);
+  const query = useNonProjectReviewQueue(offset, limit, closedPeriod);
   const [reportId, open] = useState('');
+  const [correction, edit] = useState<{ report: NonProjectReport; title: string }>();
   function goTo(next: number) {
     open('');
     setOffset(next);
   }
+  if (correction) return <NonProjectCorrection {...correction} close={() => edit(undefined)} />;
   return <section aria-label="Приёмка внепроектных отчётов" className="grid gap-3">
+    <Select label="Отчёты" value={closedPeriod ? 'closed' : 'queue'} onValueChange={value => {
+      showClosed(value === 'closed');
+      goTo(0);
+    }}>
+      <SelectItem value="queue">На приёмке</SelectItem>
+      <SelectItem value="closed">Закрытый период</SelectItem>
+    </Select>
     {query.isError && <Banner tone="error">{apiError(query.error, 'Не удалось загрузить очередь.')}</Banner>}
     {query.data?.items.map(report => {
       const title = `${report.employeeName ?? report.employeeId} · ${formatDatePrecise(report.date)} · ${reportShifts[report.shift]}`;
       return reportId === report.id
-        ? <ReviewReport key={report.id} report={report} title={title} close={() => open('')} />
+        ? <ReviewReport key={report.id} report={report} title={title} close={() => open('')}
+          canDecide={!closedPeriod && !report.periodClosed}
+          correct={closedPeriod && report.periodClosed ? () => edit({ report, title }) : undefined} />
         : <Card key={report.id} title={title} actions={
           <Button variant="tonal" aria-expanded={false} onClick={() => open(report.id)}>Открыть отчёт</Button>
         }><ReviewMarks report={report} /></Card>;
     })}
     {query.data && !query.data.items.length && <p>{offset ? 'На этой странице больше нет отчётов.' :
-      'Нет внепроектных отчётов на приёмке.'}</p>}
+      closedPeriod ? 'Нет внепроектных отчётов закрытого периода.' : 'Нет внепроектных отчётов на приёмке.'}</p>}
     {(offset > 0 || query.data?.more) && <div className="flex gap-2" aria-label="Страницы очереди">
       <IconButton icon={ChevronLeft} label="Предыдущая страница" disabled={!offset} onClick={() => goTo(offset - limit)} />
       <IconButton icon={ChevronRight} label="Следующая страница" disabled={!query.data?.more} onClick={() => goTo(offset + limit)} />
@@ -47,8 +61,8 @@ function ReviewMarks({ report }: { report: NonProjectReport }) {
     <StatusText key={mark.code} {...reviewMarkStyle(mark.code)}>{mark.text}</StatusText>);
 }
 
-function ReviewReport({ report, title, close }: {
-  report: NonProjectReport; title: string; close: () => void;
+function ReviewReport({ report, title, close, canDecide, correct }: {
+  report: NonProjectReport; title: string; close: () => void; canDecide: boolean; correct?: () => void;
 }) {
   const [returning, setReturning] = useState(false);
   const [comment, setComment] = useState('');
@@ -64,16 +78,18 @@ function ReviewReport({ report, title, close }: {
   return <Card title={title} actions={
     <div className="flex flex-wrap justify-end gap-2">
       <Button variant="text" aria-expanded onClick={close}>Свернуть отчёт</Button>
-      {returning ? <>
+      {correct && <Button onClick={correct}>Исправить отчёт</Button>}
+      {canDecide && (returning ? <>
         <Button disabled={!comment.trim()} loading={decision.isPending} onClick={() => decision.mutate('return')}>Вернуть отчёт</Button>
         <Button variant="text" onClick={() => setReturning(false)}>Отмена</Button>
       </> : <>
         <Button disabled={report.hours == null} loading={decision.isPending} onClick={() => decision.mutate('accept')}>Принять отчёт</Button>
         <Button variant="outlined" onClick={() => setReturning(true)}>Вернуть</Button>
-      </>}
+      </>)}
     </div>
   }>
     <ReviewMarks report={report} />
+    {report.periodClosed && <StatusText>Период закрыт · версия {report.currentVersion}</StatusText>}
     {report.lines.map((line, index) => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
       <p className="text-label-medium">Строка {index + 1}</p>
       {line.workTypeId && <p>Объём · {line.volume == null ? 'без объёма' : [line.volume, line.unitName].filter(value => value != null).join(' ')}</p>}

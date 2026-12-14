@@ -58,7 +58,13 @@ internal class FieldOutbox(
                     inFlight = current.copy(
                         inFlightJson = fieldSyncJson.encodeToString(request), refusal = null, refusalJson = null,
                     )
-                    store.save(inFlight)
+                    if (snapshot.report.isNonProject && request != prepared) {
+                        // Форма могла сохранить правку на прежней базе до фиксации этого запроса.
+                        if (!store.freezeNonProjectRequest(current, outstanding, inFlight)) {
+                            outstanding = store.pending().filter { it.reportId == id }
+                            continue
+                        }
+                    } else store.save(inFlight)
                     if (request.path.startsWith("$FIELD_NON_PROJECT_REPORTS/") && !nonProjectReports) {
                         store.save(inFlight.copy(refusal = "nonproject-unavailable"))
                         break

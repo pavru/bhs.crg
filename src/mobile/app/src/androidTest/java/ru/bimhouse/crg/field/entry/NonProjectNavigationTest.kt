@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.delay
@@ -247,6 +248,72 @@ class NonProjectNavigationTest {
                     assertEquals(issuedLine.assignmentProof, deliveredLine.fieldText("assignmentProof"))
                     assertTrue(delivery.pending().none { it.reportId == report.id })
                 }
+            }
+        }
+    }
+
+    @Test
+    fun keepsVolumeUntilTheInstallerChoosesTheCorrectUnitAfterDeliveryChangesTheBase() {
+        context.deleteDatabase(owner.databaseName())
+        val id = UUID(0x2142, 3).toString()
+        val key = nonProjectKey(day.toString(), Shift.DAY)
+        val oldUnit = UUID(0x2142, 40).toString()
+        val newUnit = UUID(0x2142, 41).toString()
+        val original = WorkLine(UUID.randomUUID().toString(), workTypeId = UUID(0x2142, 32).toString(), unitId = oldUnit)
+        runBlocking {
+            withHistoryDatabase(context, owner) { db ->
+                db.dao().insert(ReportRecord(id, null, null, zone.id, null, zone.id, day.toString(), Shift.DAY,
+                    SubmissionWindow.endsAt(zone, day, Shift.DAY).toString(), "2", null, ReportStatus.DRAFT,
+                    null, 1, nonProjectKey = key))
+                db.dao().insertLines(listOf(ReportLineRecord(id, 0, original)))
+                db.deliveryDao().save(FieldDeliveryState(id, version = "1"))
+            }
+        }
+        fun pick(work: String) {
+            compose.onNodeWithText("Справочник").performScrollTo().performClick()
+            compose.onNode(hasText(work) and hasClickAction()).performScrollTo().performClick()
+        }
+        fun openReport() {
+            awaitTag("report-row-$id")
+            compose.onNodeWithTag("report-row-$id").performScrollTo().performClick()
+        }
+        ActivityScenario.launch(EntryActivity::class.java).use {
+            openReport()
+            pick("Проверка изоляции")
+            saveReport()
+            pick("Маркировка линий")
+            compose.onNodeWithText("Объём (необязательно) · м").performScrollTo().performTextInput("12")
+            runBlocking {
+                withHistoryDatabase(context, owner) { db ->
+                    val delivery = FieldDeliveryStore(db)
+                    FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+                        assertEquals(UUID(0x2142, 33).toString(),
+                            request.body.getValue("lines").jsonArray.single().jsonObject.fieldText("workTypeId"))
+                        buildJsonObject {
+                            put("id", id)
+                            put("version", "2")
+                            put("seq", 2)
+                            put("isNonProject", true)
+                        }.toString().encodeToByteArray()
+                    }).deliver()
+                }
+            }
+            compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("Выберите вид работы снова", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(hasText("Объём (необязательно) · м") and hasText("12")).assertExists()
+            compose.onNodeWithText("Отчёты").performClick()
+            openReport()
+            pick("Маркировка линий")
+            compose.onNodeWithText("Объём (необязательно) · шт.").assertExists()
+            compose.onNode(hasText("Объём (необязательно) · шт.") and hasText("12")).assertDoesNotExist()
+            saveReport()
+        }
+        runBlocking {
+            withHistoryDatabase(context, owner) { db ->
+                assertEquals("2", db.deliveryDao().state(id)?.version)
+                assertEquals(original.copy(unitId = newUnit), db.dao().pending().single().snapshot().lines.single())
             }
         }
     }

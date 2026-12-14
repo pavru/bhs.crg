@@ -77,8 +77,9 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
     val editBase = model.nonProjectEditBase(reportId)
     fun queuedLine(id: String) = editBase?.line(id, lines)
     fun changeLine(line: WorkLine) = model.changeNonProjectDraft(draft.changeLine(line, queuedLine(line.id)))
-    fun originalLine(line: WorkLine): WorkLine? =
-        savedById[line.id] ?: draft.assignmentOrigins[line.id]?.takeUnless { origin ->
+    fun baseLine(id: String) = if (editBase == null) savedById[id] else queuedLine(id)
+    fun issuedLine(line: WorkLine): WorkLine? =
+        line.takeIf { it.dailyAssignmentId != null } ?: draft.assignmentOrigins[line.id]?.takeUnless { origin ->
             lines.any { it.id != line.id && it.dailyAssignmentId == origin.dailyAssignmentId }
         }
 
@@ -119,7 +120,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                     }
                 }
                 if (edit && existing != null && focus == existing.id && canEdit) {
-                    NonProjectLineEditor(existing, originalLine(existing), queuedLine(existing.id), profile,
+                    NonProjectLineEditor(existing, baseLine(existing.id), issuedLine(existing), profile,
                         onChange = ::changeLine,
                         onRemove = { model.changeNonProjectDraft(draft.removeLine(existing.id)); focus = null })
                 }
@@ -143,7 +144,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                 OutlinedCard(Modifier.fillMaxWidth().then(position)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(profile.lineName(line), style = MaterialTheme.typography.titleMedium)
-                        if (canEdit) NonProjectLineEditor(line, originalLine(line), queuedLine(line.id), profile,
+                        if (canEdit) NonProjectLineEditor(line, baseLine(line.id), issuedLine(line), profile,
                             onChange = ::changeLine,
                             onRemove = { model.changeNonProjectDraft(draft.removeLine(line.id)) })
                         else if (line.workTypeId != null) Text("Объём · ${line.volume ?: "без объёма"}")
@@ -207,7 +208,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
 
 @Composable
 private fun NonProjectLineEditor(
-    line: WorkLine, original: WorkLine?, queuedBase: WorkLine?, profile: FieldSession,
+    line: WorkLine, base: WorkLine?, issued: WorkLine?, profile: FieldSession,
     onChange: (WorkLine) -> Unit, onRemove: () -> Unit,
 ) {
     var choosing by remember(line.id) { mutableStateOf(false) }
@@ -223,10 +224,9 @@ private fun NonProjectLineEditor(
         OutlinedTextField(search, { search = it }, label = { Text("Найти вид работы") }, singleLine = true)
         profile.works.filter { it.name.contains(search.trim(), ignoreCase = true) }.take(12).forEach { work ->
             TextButton(onClick = {
-                // Повторный выбор сохраняет единицу строки, даже когда справочник уже обновился.
-                val queuedUnit = queuedBase?.takeIf { it.workTypeId == work.id }?.unitId
-                if (work.id != line.workTypeId || queuedUnit != null && queuedUnit != line.unitId) {
-                    val unitId = queuedUnit ?: original?.takeIf { it.workTypeId == work.id }?.unitId ?: work.unitId
+                val unitId = base?.takeIf { it.workTypeId == work.id }?.unitId
+                    ?: issued?.takeIf { it.workTypeId == work.id }?.unitId ?: work.unitId
+                if (work.id != line.workTypeId || unitId != line.unitId) {
                     onChange(line.copy(workTypeId = work.id, unitId = unitId, customName = null, volume = null))
                 }
                 choosing = false

@@ -30,6 +30,17 @@ internal fun EntryModel.saveNonProject(draft: NonProjectDraft, submitNow: Boolea
         lines.nonProjectLineError()?.let { error(it) }
         finishNonProjectDraft(draft.key) {
             val previous = nonProjectReport(draft.date, shift)
+            val base = previous?.let { nonProjectSaveBase(it) }
+            for (line in lines) {
+                val kind = session?.work(line.workTypeId) ?: continue
+                val persisted = base?.line(line.id, lines)
+                val unit = persisted?.takeIf { it.workTypeId == kind.id }?.unitId
+                    ?: line.unitId.takeIf { line.dailyAssignmentId != null }
+                    ?: kind.unitId
+                check(line.unitId == unit) {
+                    "Единица работы «${kind.name}» изменилась. Выберите вид работы снова и проверьте объём."
+                }
+            }
             val status = previous?.report?.status
             check(parsed != null || status != ReportStatus.SUBMITTED && status != ReportStatus.ACCEPTED) {
                 "Укажите часы за смену."

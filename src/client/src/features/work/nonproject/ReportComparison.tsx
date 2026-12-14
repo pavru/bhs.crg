@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { NonProjectLine, NonProjectReport } from '@/shared/api/nonProjectWork';
+import { sameNonProjectLine, type NonProjectLine, type NonProjectReport } from '@/shared/api/nonProjectWork';
 import type { ReportShift } from '@/shared/api/workReports';
 import { formatDatePrecise } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
@@ -9,13 +9,6 @@ import { Checkbox } from '@/shared/ui/Checkbox';
 import { StatusText } from '@/shared/ui/StatusText';
 import { reportShifts, reportStatuses } from '../entry/reportPresentation';
 
-function same(a?: NonProjectLine, b?: NonProjectLine) {
-  if (!a || !b) return a === b;
-  return (a.workTypeId ?? null) === (b.workTypeId ?? null) && (a.unitId ?? null) === (b.unitId ?? null) &&
-    (a.description ?? '') === (b.description ?? '') && (a.volume ?? null) === (b.volume ?? null) &&
-    (a.dailyAssignmentId ?? null) === (b.dailyAssignmentId ?? null) && (a.comment ?? '') === (b.comment ?? '');
-}
-
 function describe(line?: NonProjectLine) {
   if (!line) return 'Строка удалена';
   const volume = line.volume == null ? null : [line.volume, line.unitName].filter(value => value != null).join(' ');
@@ -23,8 +16,8 @@ function describe(line?: NonProjectLine) {
     line.dailyAssignmentId && 'По заданию'].filter(Boolean).join(' · ');
 }
 
-export function ReportComparison({ remote, base, day, shift, lines, hours, compareAll, onKeepShift, onApply }: {
-  remote: NonProjectReport; base?: NonProjectReport; compareAll?: boolean; day: string; shift: ReportShift;
+export function ReportComparison({ remote, base, day, shift, lines, hours, compareAll, correction, onKeepShift, onApply }: {
+  remote: NonProjectReport; base?: NonProjectReport; compareAll?: boolean; correction?: boolean; day: string; shift: ReportShift;
   onKeepShift?: () => void;
   lines: NonProjectLine[]; hours: string; onApply: (lines: NonProjectLine[], hours: string) => void;
 }) {
@@ -62,9 +55,9 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
     const local = mine.get(id);
     const server = office.get(id);
     const initial = original.get(id);
-    const changed = compareAll || !same(local, initial);
-    const takeLocal = changed && (choices[id] ?? same(server, initial));
-    return { id, local, server, takeLocal, choice: changed && !same(local, server) };
+    const changed = compareAll || !sameNonProjectLine(local, initial);
+    const takeLocal = changed && (choices[id] ?? sameNonProjectLine(server, initial));
+    return { id, local, server, takeLocal, choice: changed && !sameNonProjectLine(local, server) };
   });
   const result = rows.flatMap(row => (row.takeLocal ? row.local : row.server) ?? []);
   const remoteHours = remote.hours == null ? '' : String(remote.hours);
@@ -84,6 +77,6 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
       onChange={value => choose({ ...choices, [row.id]: value })} />)}
     <p>После сверки · {(localHours ? hours : remoteHours) || '—'} ч</p>
     {result.map(line => <p key={line.id}>{describe(line)}</p>)}
-    {remote.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
+    {!correction && remote.status === 'accepted' && <Banner tone="info">Сохранение изменений вернёт отчёт в приёмку.</Banner>}
   </Card>;
 }
