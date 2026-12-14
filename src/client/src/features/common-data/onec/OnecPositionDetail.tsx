@@ -36,8 +36,8 @@ export function OnecPositionDetail({ context, refKey, node, ancestry, unit, cata
       const updated = await write.mutateAsync({ seen, id });
       await client.cancelQueries({ queryKey: detailKey(context, refKey, catalog) });
       client.setQueryData(detailKey(context, refKey, catalog), updated);
-      if (updated.externalStatus === 'missing') {
-        // Удалённая строка сдвигает offset исчезнувших ключей. Чтение основного снимка продолжается.
+      if (updated.externalStatus === 'missing' || (id === null && !node)) {
+        // Снятая связь с отсутствующей или непригодной позицией сдвигает offset списка разбора.
         await client.resetQueries({ queryKey: missingKey(context, catalog), exact: true });
         onRemovedMissing();
       } else {

@@ -39,6 +39,9 @@ internal sealed class OnecNomenclatureConfiguration :
         b.Property(row => row.Id).HasColumnName("id").ValueGeneratedNever();
         b.Property(row => row.Profile).HasColumnName("profile").HasMaxLength(32);
         b.Property(row => row.CurrentGenerationId).HasColumnName("current_generation_id");
+        b.Property(row => row.WorkTypesGenerationId).HasColumnName("work_types_generation_id");
+        b.Property(row => row.ProjectsGenerationId).HasColumnName("projects_generation_id");
+        b.Property(row => row.UnitsGenerationId).HasColumnName("units_generation_id");
     }
 
     public void Configure(EntityTypeBuilder<OnecAttempt> b)
@@ -57,6 +60,13 @@ internal sealed class OnecNomenclatureConfiguration :
         b.Property(row => row.NomenclatureCount).HasColumnName("nomenclature_count");
         b.Property(row => row.CategoryCount).HasColumnName("category_count");
         b.Property(row => row.UnitCount).HasColumnName("unit_count");
+        b.Property(row => row.ProjectCount).HasColumnName("project_count");
+        b.Property(row => row.Scope).HasColumnName("scope").HasDefaultValue(OnecSnapshotScope.Stock);
+        b.Property(row => row.RevokedScope).HasColumnName("revoked_scope");
+        b.Property(row => row.NomenclatureError).HasColumnName("nomenclature_error").HasMaxLength(64);
+        b.Property(row => row.ProjectsError).HasColumnName("projects_error").HasMaxLength(64);
+        b.Property(row => row.UnitsError).HasColumnName("units_error").HasMaxLength(64);
+        b.Property(row => row.UnknownTypeCount).HasColumnName("unknown_type_count");
         b.HasOne<OnecSource>().WithMany().HasForeignKey(row => row.SourceId);
         b.HasIndex(row => row.JobId).IsUnique();
         b.HasIndex(row => new { row.SourceId, row.CreatedAt, row.Id });
@@ -69,6 +79,9 @@ internal sealed class OnecNomenclatureConfiguration :
         b.Property(row => row.Id).HasColumnName("id").ValueGeneratedNever();
         b.Property(row => row.SourceId).HasColumnName("source_id");
         b.Property(row => row.PublishedAt).HasColumnName("published_at");
+        b.Property(row => row.Kind).HasColumnName("kind").HasConversion<string>().HasMaxLength(16)
+            .HasDefaultValue(OnecSnapshotKind.Legacy);
+        b.Property(row => row.PublishedScope).HasColumnName("published_scope").HasDefaultValue(OnecSnapshotScope.Stock);
         b.HasOne<OnecSource>().WithMany().HasForeignKey(row => row.SourceId);
     }
 
@@ -88,6 +101,10 @@ internal sealed class OnecNomenclatureConfiguration :
         b.Property(row => row.DataVersion).HasColumnName("data_version");
         b.Property(row => row.IsFolder).HasColumnName("is_folder");
         b.Property(row => row.DeletionMark).HasColumnName("deletion_mark");
+        b.Property(row => row.ItemType).HasColumnName("item_type");
+        b.Property(row => row.FullDescription).HasColumnName("full_description");
+        b.Property(row => row.InternationalAbbreviation).HasColumnName("international_abbreviation");
+        b.Property(row => row.VisibleIn).HasColumnName("visible_in");
         b.HasOne<OnecGeneration>().WithMany().HasForeignKey(row => row.GenerationId);
     }
 }
