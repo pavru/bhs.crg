@@ -43,6 +43,21 @@ public static class MaterialIdentity
         ?? (marker is not null && value.ValueKind == JsonValueKind.Object && value.TryGetProperty(marker, out var entry)
             && entry.ValueKind == JsonValueKind.String && entry.TryGetGuid(out var id) ? id : null);
 
+    internal static IEnumerable<Guid> ReferenceIdsIn(JsonElement value, string? marker)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            if (ReferenceOf(value, marker) is { } id) yield return id;
+            foreach (var property in value.EnumerateObject())
+                foreach (var child in ReferenceIdsIn(property.Value, marker)) yield return child;
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray())
+                foreach (var child in ReferenceIdsIn(item, marker)) yield return child;
+        }
+    }
+
     internal static MaterialMatchKeys MatchKeysOf(JsonElement row, IReadOnlyList<string> fields,
         IReadOnlySet<string>? referenceFields, string? marker = null, Func<JsonElement, JsonElement>? resolveValue = null)
     {

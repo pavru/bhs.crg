@@ -4,10 +4,13 @@ using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,6 +19,43 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public sealed class RestoreWorkCatalogTypesTests
 {
+    [Fact]
+    public async Task LegacyWorkLineCopy_ReportsDeferredProjectionAndPreservesLegacyType()
+    {
+        await using var host = new WorkCatalogRestoreHost();
+        await host.InitializeAsync();
+        await host.ResetDatabaseAsync();
+        await using var copy = new MemoryStream();
+        Guid legacyId;
+        using (var seed = host.Services.CreateScope())
+        {
+            var m = seed.ServiceProvider.GetRequiredService<IMediator>();
+            var legacy = await m.Send(new CreateDocumentTypeCommand("Старые сведения строки", WorkRecordTypes.LineDetailsCode,
+                DocumentTypeKind.Composite, null, JsonDocument.Parse("""{"fields":[{"key":"Сведение","type":"string"}]}"""),
+                WorkModule.ModuleCode));
+            legacyId = legacy.Id;
+            await seed.ServiceProvider.ProjectModuleTypesAsync();
+            var (snapshot, _) = await seed.ServiceProvider.GetRequiredService<BackupService>().ExportAsync();
+            await using (snapshot) await snapshot.CopyToAsync(copy);
+        }
+
+        await host.ResetDatabaseAsync();
+        using var target = host.Services.CreateScope();
+        await target.ServiceProvider.ProjectModuleTypesAsync();
+        copy.Position = 0;
+        var report = await target.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(copy);
+        Assert.True(report.Success, string.Join("; ", report.Warnings));
+        var warning = Assert.Single(report.Warnings, warning => warning.Contains(WorkRecordTypes.LineDetailsCode)
+            && warning.Contains("отложена"));
+        Assert.Contains("Старые сведения строки", warning);
+        Assert.Null(await target.ServiceProvider.GetRequiredService<IModuleTypes>().FindAsync(WorkRecordTypes.LineDetailsCode));
+        var db = target.ServiceProvider.GetRequiredService<AppDbContext>();
+        var restored = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == WorkRecordTypes.LineDetailsCode);
+        Assert.Equal(legacyId, restored.Id);
+        Assert.Contains(restored.Schema.RootElement.GetProperty("fields").EnumerateArray(),
+            field => field.GetProperty("key").GetString() == "Сведение");
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]

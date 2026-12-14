@@ -138,4 +138,56 @@ public sealed partial class CoreCatalogProjectionTests
         Assert.Equal([new CoreCatalogUnitValue("empty", 1, 0), new CoreCatalogUnitValue("reference", 1, 0)],
             nomenclature.Units.OrderBy(group => group.Kind));
     }
+
+    [Theory]
+    [InlineData(TypeOwner.Core)]
+    [InlineData("id")]
+    public async Task NomenclatureInventory_DistinguishesUnitFromRequiredManufacturer(string manufacturerOwner)
+    {
+        using var seed = fixture.Services.CreateScope();
+        var m = seed.ServiceProvider.GetRequiredService<IMediator>();
+        var types = seed.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var records = seed.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var manufacturers = DocumentType.Create("Производители", "Manufacturers", DocumentTypeKind.Composite, null,
+            JsonDocument.Parse("""{"fields":[]}"""), manufacturerOwner, TypeVisibility.Shared);
+        var materials = CreateType("MaterialsWithManufacturer", null, $$"""
+            {"tags":["role.nomenclature"],"fields":[
+                {"key":"Наименование","type":"string","tags":["identity"]},
+                {"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{units.Id}}"},
+                {"key":"Производитель","type":"complex","typeId":"{{manufacturers.Id}}","required":true}]}
+            """);
+        await types.AddAsync(manufacturers);
+        await types.AddAsync(materials);
+        await types.SaveChangesAsync();
+        var unit = DomainObject.Create(units.Id, "шт", JsonDocument.Parse("""{"Наименование":"шт"}"""), CatalogScope.System, null);
+        var plant = DomainObject.Create(manufacturers.Id, "Завод", JsonDocument.Parse("{}"), CatalogScope.System, null);
+        await records.AddAsync(unit);
+        await records.AddAsync(plant);
+        await records.AddAsync(DomainObject.Create(materials.Id, "Кабель", JsonDocument.Parse($$"""
+            {"Наименование":"Кабель","ЕдиницаИзмерения":{"$ref":"catalog","entryId":"{{unit.Id}}"},
+                "Производитель":{"$ref":"catalog","entryId":"{{plant.Id}}" } }
+            """), CatalogScope.System, null));
+        await records.AddAsync(DomainObject.Create(materials.Id, "Муфта", JsonDocument.Parse($$"""
+            {"Наименование":"Муфта","Производитель":{"$ref":"catalog","entryId":"{{plant.Id}}" } }
+            """), CatalogScope.System, null));
+        await records.SaveChangesAsync();
+
+        using var http = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit, CorePermissions.CatalogRead);
+        var inventory = (await http.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory"))!;
+        var nomenclature = Assert.Single(inventory, catalog => catalog.RootId == materials.Id);
+        Assert.Equal([new CoreCatalogUnitValue("empty", 1, 0), new CoreCatalogUnitValue("reference", 1, 0)],
+            nomenclature.Units.OrderBy(group => group.Kind));
+        var projection = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
+        if (manufacturerOwner == TypeOwner.Core)
+        {
+            Assert.Null(nomenclature.Reason);
+            Assert.Null(projection.Reason);
+        }
+        else
+        {
+            Assert.Contains("принадлежит модулю", nomenclature.Reason);
+            Assert.Equal(nomenclature.Reason, projection.Reason);
+        }
+    }
 }

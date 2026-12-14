@@ -89,13 +89,21 @@ public sealed record WorkTypeKeys(
         // Состав с тэгами — один на три признака: каждый вызов TaggedKey разбирал бы цепочку заново.
         var tagged = SchemaTags.TaggedFieldsInSchemaOrder(type, all);
         string? Tagged(string tag) => tagged.Where(f => f.Tag.Code == tag).Select(f => f.Key).FirstOrDefault();
+        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, all.ToDictionary(t => t.Id));
+        string? CanonicalText(string key) => fields.FirstOrDefault(field => field.Key == key
+            && field.Type is "string" or "text" && !field.Computed && !field.Locked)?.Key;
+        var legacyCode = CanonicalText("Код");
+        var legacyName = CanonicalText("Наименование");
+        var useCanonical = identity.Count == 0 || identity.Count == 1 && legacyCode is not null && legacyName is not null;
         // Единица — по цели, а не по тэгу: тэга у поля нет, а цель ядро объявило само и заказчик её не
         // меняет (поле от ядра). По ключу искать нельзя — его переименуют.
-        var unit = DocumentTypeSchemaReader.EffectiveFields(type.Id, all.ToDictionary(t => t.Id))
+        var unit = fields
             .FirstOrDefault(f => DocumentTypeSchemaReader.IsSingleComposite(f.Type)
                 && f.TypeId is { } target && unitTypes.Contains(target))?.Key;
         return new(
-            identity.ElementAtOrDefault(0), identity.ElementAtOrDefault(1), unit,
+            useCanonical ? legacyCode : identity.ElementAtOrDefault(0),
+            useCanonical ? legacyName : identity.ElementAtOrDefault(1),
+            unit,
             Tagged(FunctionalTag.WorkRequiresLocation), Tagged(FunctionalTag.WorkRequiresMaterials),
             Tagged(FunctionalTag.WorkProducesId));
     }

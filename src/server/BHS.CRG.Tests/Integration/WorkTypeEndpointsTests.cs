@@ -82,6 +82,40 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         Assert.Equal(("03", "Прокладка кабеля", (Guid?)metre.Id), (read.Code, read.Name, read.UnitId));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EstimateQuickCreate_UsesCanonicalFieldsWhileProjectionIsDeferred(bool hasSingleIdentity)
+    {
+        var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var nameTags = hasSingleIdentity ? ""","tags":["identity"]""" : "";
+        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
+            {"fields":[{"key":"Код","type":"string"},{"key":"Наименование","type":"string"{{nameTags}}},
+                {"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{units.Id}}","required":true}]}
+            """);
+        await seed.RecordAsync(type.Id, "Старая карточка", """{"Код":"00","Наименование":"Старая карточка"}""");
+        var projection = await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType));
+        Assert.Contains(hasSingleIdentity ? "один компонент" : "без допустимой ссылки", projection.Reason);
+        var metre = await seed.RecordAsync(units.Id, "м");
+        using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
+        using var created = await estimator.PostAsJsonAsync("/api/work-types", new
+        {
+            displayName = "03 Прокладка кабеля",
+            workType = new { code = "03", name = "Прокладка кабеля", unitId = metre.Id, unitName = "м" },
+        });
+        created.EnsureSuccessStatusCode();
+        var body = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var choices = await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=03");
+        foreach (var answer in new[] { body, Assert.Single(choices.EnumerateArray()) })
+        {
+            Assert.Equal(type.Id, answer.GetProperty("compositeTypeId").GetGuid());
+            Assert.Equal("Код", answer.GetProperty("workTypeFields").GetProperty("code").GetString());
+            Assert.Equal("Наименование", answer.GetProperty("workTypeFields").GetProperty("name").GetString());
+            Assert.Equal("03", answer.GetProperty("data").GetProperty("Код").GetString());
+            Assert.Equal(metre.Id, answer.GetProperty("data").GetProperty("ЕдиницаИзмерения").GetProperty("entryId").GetGuid());
+        }
+    }
+
     /// <summary>
     /// Правка общих данных классификатор не открывает: право на него своё, и обратное («кто правит
     /// справочники, тот правит и виды работ») сделало бы его галкой без смысла.

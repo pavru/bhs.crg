@@ -30,17 +30,14 @@ public partial class ArchiveReadInventoryTests
             "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var rows = await objectRepo.FindAsync(row => ids.Contains(row.CompositeTypeId)",
             Service("предпросчёт читает архивные материалы и реквизиты документов, включая строки без типа материала"));
         reads.Add(
-            "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|pending = await objectRepo.FindAsync(row => baseIds.Contains(row.Id), ct);",
-            Service("базовые карточки из архива продолжают давать унаследованные значения ключа"));
-        reads.Add(
             "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set",
             Service("предпросчёт выявляет привязанные наборы у документов комплекта, включая сохранённые архивные данные"));
         reads.Add(
-            "BHS.CRG.Application/QualityDocs/MaterialDocumentFields.cs|var fieldDocuments = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set, ct);",
-            Service("сохранённая ссылка получает поле документа того же комплекта, включая архивные записи"));
+            "BHS.CRG.Application/QualityDocs/MaterialDocumentFields.cs|var linked = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id), ct);",
+            Service("предпросчёт читает цели сохранённых ссылок и базовые карточки, включая архив"));
         reads.Add(
             "BHS.CRG.Infrastructure/Persistence/DomainObjectRepository.cs|await Db.DomainObjects.AsNoTracking().Include(row => row.Facet)",
-            Service("предпросчёт получает сохранённые реквизиты и фасету документа, на который ссылаются целиком"));
+            Service("предпросчёт получает сохранённые реквизиты и данные плагинов документа"));
         reads.Add(
             "BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var names = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)",
             Shown("названия уже стоящих ссылок в материалах, в том числе из архивных записей"));

@@ -15,10 +15,12 @@ namespace BHS.CRG.Tests.Integration;
 public partial class QualityDocContextShapeTests
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task IdentityImpact_FindsLossInRowsWithoutMaterialTag(bool useDocumentReference, bool usePluginData)
+    [InlineData("inline")]
+    [InlineData("document")]
+    [InlineData("linked-document-plugin")]
+    [InlineData("owner-plugin")]
+    [InlineData("catalog")]
+    public async Task IdentityImpact_FindsLossInRowsWithoutMaterialTag(string sourceKind)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -27,10 +29,11 @@ public partial class QualityDocContextShapeTests
             {'fields':[{'key':'Артикул','type':'string','tags':['identity']},
               {'key':'Марка','type':'string'},{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """)));
+        var useDocumentReference = sourceKind is "document" or "linked-document-plugin";
         var rowKind = useDocumentReference ? DocumentTypeKind.Document : DocumentTypeKind.Composite;
         var rowType = await m.Send(new CreateDocumentTypeCommand("Строка другой схемы", "InlineRowWithoutTag",
             rowKind, null, J("{'fields':[{'key':'Артикул','type':'string'},{'key':'Марка','type':'string'}]}")));
-        var fieldKind = useDocumentReference ? "doc-ref" : "array";
+        var fieldKind = useDocumentReference ? "doc-ref" : sourceKind == "catalog" ? "complex" : "array";
         var actType = await m.Send(new CreateDocumentTypeCommand("Акт с двумя таблицами", "InlineMixedAct",
             DocumentTypeKind.Document, null, J($$"""
             {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
@@ -38,20 +41,31 @@ public partial class QualityDocContextShapeTests
             """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
         const string different = "{'Артикул':'Муфта','Марка':'Другая'}";
+        const string same = "{'Артикул':'Муфта','Марка':'Муфта'}";
         var otherRows = $"[{different}]";
         if (useDocumentReference)
         {
             var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, rowType.Id));
-            await m.Send(new UpdateRequisitesCommand(source.Id, J(usePluginData
-                ? "{'Артикул':'Муфта','Марка':'Муфта'}" : different)));
-            if (usePluginData)
-            {
-                var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
-                var stored = (await records.GetByIdAsync(source.Id))!;
-                stored.UpdatePluginData(J("{'Марка':'Другая'}"));
-                await records.SaveChangesAsync();
-            }
+            await m.Send(new UpdateRequisitesCommand(source.Id, J(sourceKind == "linked-document-plugin" ? same : different)));
+            if (sourceKind == "linked-document-plugin")
+                await m.Send(new UpdatePluginDataCommand(source.Id, J("{'Марка':'Другая'}")));
             otherRows = $$"""{'$ref':'instance','instanceId':'{{source.Id}}'}""";
+        }
+        else if (sourceKind == "owner-plugin")
+        {
+            otherRows = $"[{same}]";
+            await m.Send(new UpdatePluginDataCommand(act.Id, J($$"""{'ПрочиеСтроки':[{{different}}] }""")));
+        }
+        else if (sourceKind == "catalog")
+        {
+            var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+            var basis = DomainObject.Create(rowType.Id, "Карточка-основа", J(different), CatalogScope.System, null);
+            var source = DomainObject.Create(rowType.Id, "Карточка по ссылке",
+                J($$"""{'_baseRef':{'kind':'catalog','id':'{{basis.Id}}'} }"""), CatalogScope.System, null);
+            await records.AddAsync(basis);
+            await records.AddAsync(source);
+            await records.SaveChangesAsync();
+            otherRows = $$"""{'$ref':'catalog','entryId':'{{source.Id}}'}""";
         }
         await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
             {'Материалы':[{'Артикул':'Муфта','Марка':'Муфта'}],'ПрочиеСтроки':{{otherRows}}}
@@ -133,15 +147,21 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task QualityMaterials_ShowsReferenceNameForTabularAndScalarCsvBindings(bool scalar)
+    [InlineData("tabular")]
+    [InlineData("scalar")]
+    [InlineData("requisites")]
+    public async Task QualityMaterials_ShowsReferenceNameFromRequisitesAndCsv(string source)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
-        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
-        var unit = await CreateUnitAsync(scope, units.Id, "Штука");
+        var units = await m.Send(new CreateDocumentTypeCommand("Справочник единиц", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Сокращение','type':'string','tags':['identity']}]}")));
+        Assert.Null((await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit))).Reason);
+        var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+        var unit = DomainObject.Create(units.Id, "Штука", J("{'Сокращение':'шт'}"), CatalogScope.System, null);
+        await records.AddAsync(unit);
+        await records.SaveChangesAsync();
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
             {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
               {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
@@ -156,12 +176,17 @@ public partial class QualityDocContextShapeTests
             ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
         };
         const string csv = "A,U\nМуфта,Штука\n";
-        if (scalar)
+        if (source == "scalar")
         {
             var token = "@@inline:" + JsonSerializer.Serialize(new { typeId = seed.MaterialTypeId, fields = columns });
             await BindAsync(scope, act.Id, null, csv, new() { ["Материал"] = token });
         }
-        else await BindAsync(scope, act.Id, "Материал", csv, columns, seed.MaterialTypeId);
+        else if (source == "tabular")
+            await BindAsync(scope, act.Id, "Материал", csv, columns, seed.MaterialTypeId);
+        else
+            await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+                {'Материал':{'Артикул':'Муфта','Единица':{'$ref':'catalog','entryId':'{{unit.Id}}','displayName':'Штука'} } }
+                """)));
 
         var key = $"муфта | {unit.Id}";
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-WITH-UNIT");

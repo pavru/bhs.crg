@@ -72,31 +72,27 @@ public class IdentityImpactHandler(
         var rows = await objectRepo.FindAsync(row => ids.Contains(row.CompositeTypeId)
             || row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId), ct);
         var objects = rows.ToDictionary(row => row.Id);
-        var pending = rows;
-        for (var depth = 0; depth < BaseRefReader.MaxDepth && pending.Count > 0; depth++)
-        {
-            var baseIds = pending.SelectMany(row => new[] { BaseRefReader.GetBaseRefId(row.Data.RootElement),
-                    BaseRefReader.GetBaseRefId(replacements.GetValueOrDefault(row.Id)) })
-                .OfType<Guid>().Where(id => !objects.ContainsKey(id)).Distinct().ToArray();
-            if (baseIds.Length == 0) break;
-            pending = await objectRepo.FindAsync(row => baseIds.Contains(row.Id), ct);
-            foreach (var row in pending) objects[row.Id] = row;
-        }
-        await MaterialDocumentFields.LoadSourcesAsync(objects, replacements, objectRepo, documentReader, ct);
+        var documentIds = rows.Where(row => row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId))
+            .Select(row => row.Id).ToArray();
+        await MaterialDocumentFields.LoadSourcesAsync(objects, documentIds, replacements, objectRepo, documentReader, ct);
 
         var scopes = new MaterialScopes(subtree, ct);
         var candidates = new List<KeyChange>();
         foreach (var row in rows)
         {
             var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
-            var setId = scope.Level == CatalogScope.Set ? scope.Id : null;
-            var document = setId is not null && documentTypes.Contains(row.CompositeTypeId);
+            var document = scope.Level == CatalogScope.Set && scope.Id is not null && documentTypes.Contains(row.CompositeTypeId);
             var oldData = await EffectiveDataAsync(row, scope, objects, null, scopes);
             var nextData = await EffectiveDataAsync(row, scope, objects, replacements, scopes);
-            var old = MaterialRows(oldData, row.CompositeTypeId, before, oldSchema, beforeQualityField, document,
-                setId, objects, null);
-            var next = MaterialRows(nextData, row.CompositeTypeId, after, nextSchema, afterQualityField, document,
-                setId, objects, replacements);
+            if (document && objects[row.Id].Facet is { } facet)
+            {
+                oldData = MaterialDocumentFields.MergePluginData(oldData, facet.PluginData.RootElement);
+                nextData = MaterialDocumentFields.MergePluginData(nextData, facet.PluginData.RootElement);
+            }
+            var old = await MaterialRowsAsync(oldData, row.CompositeTypeId, before, oldSchema, beforeQualityField, document,
+                scope, scopes, objects, null);
+            var next = await MaterialRowsAsync(nextData, row.CompositeTypeId, after, nextSchema, afterQualityField, document,
+                scope, scopes, objects, replacements);
             foreach (var key in old.Keys.Union(next.Keys))
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
@@ -148,15 +144,16 @@ public class IdentityImpactHandler(
         return chain.Aggregate(BaseRefReader.MergeObjects);
     }
 
-    private static Dictionary<string, MaterialMatchKeys> MaterialRows(JsonElement data, Guid rootType,
-        string[] fields, MaterialKeySchema schema, string? qualityField, bool document, Guid? setId,
+    private static async Task<Dictionary<string, MaterialMatchKeys>> MaterialRowsAsync(JsonElement data, Guid rootType,
+        string[] fields, MaterialKeySchema schema, string? qualityField, bool document, MaterialScope scope, MaterialScopes scopes,
         IReadOnlyDictionary<Guid, DomainObject> objects, IReadOnlyDictionary<Guid, JsonElement>? replacements)
     {
+        var setId = scope.Level == CatalogScope.Set ? scope.Id : null;
         var rows = new Dictionary<string, MaterialMatchKeys>(StringComparer.Ordinal);
-        Walk(data, rootType, "", -1, 0, allowInstances: true);
+        await WalkAsync(data, rootType, "", -1, 0, allowInstances: true);
         return rows;
 
-        void Walk(JsonElement value, Guid? declaredType, string path, int depth, int refDepth, bool allowInstances)
+        async ValueTask WalkAsync(JsonElement value, Guid? declaredType, string path, int depth, int refDepth, bool allowInstances)
         {
             if (depth >= MaterialKeySchema.MaxDepth) return;
             (value, refDepth) = MaterialDocumentFields.ResolveFields(value, setId, objects, replacements, refDepth);
@@ -167,11 +164,18 @@ public class IdentityImpactHandler(
                 refDepth++;
                 allowInstances = false; // Генерация раскрывает целый документ только на один переход.
             }
+            else if (refDepth < RefReader.MaxReferenceDepth && CatalogRefs.EntryId(value) is { } entryId
+                && objects.TryGetValue(entryId, out var entry))
+            {
+                var effective = await EffectiveDataAsync(entry, scope, objects, replacements, scopes);
+                value = MaterialDocumentFields.Stamp(effective, entry.CompositeTypeId);
+                refDepth++;
+            }
             if (value.ValueKind == JsonValueKind.Array)
             {
                 var index = 0;
                 foreach (var item in value.EnumerateArray())
-                    Walk(item, declaredType, $"{path}/{index++}", depth + 1, refDepth, allowInstances);
+                    await WalkAsync(item, declaredType, $"{path}/{index++}", depth + 1, refDepth, allowInstances);
                 return;
             }
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
@@ -189,7 +193,7 @@ public class IdentityImpactHandler(
                 if (depth >= 0 && property.Name == qualityField) continue;
                 var childType = schema.FieldType(type, property.Name);
                 if (document || childType is not null)
-                    Walk(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1, refDepth, allowInstances);
+                    await WalkAsync(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1, refDepth, allowInstances);
             }
         }
     }

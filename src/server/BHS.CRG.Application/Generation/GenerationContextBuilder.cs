@@ -1,7 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
-using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
@@ -96,7 +95,8 @@ public class GenerationContextBuilder(
         var schemas = await LoadSchemasAsync(ct);
         var (context, _) = await PrepareQualityInputAsync(view, access, schemas, includeDataSets, null, ct);
         var refs = context.Data.Values
-            .OfType<JsonElement>().SelectMany(CatalogRefs.IdsIn).Distinct().ToArray();
+            .OfType<JsonElement>().SelectMany(value => MaterialIdentity.ReferenceIdsIn(value, context.QualityReferenceKey))
+            .Distinct().ToArray();
         var names = refs.Length == 0 ? null : await entityResolver.ReadQualityReferenceNamesAsync(view.DocumentSetId, refs, ct);
         return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, names);
     }

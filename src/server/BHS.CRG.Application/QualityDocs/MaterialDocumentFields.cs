@@ -7,24 +7,28 @@ using BHS.CRG.Domain.Objects;
 
 namespace BHS.CRG.Application.QualityDocs;
 
-/// <summary>Читает сохранённые реквизиты и фасеты документов, указанных целиком в ссылках.</summary>
+/// <summary>Читает сохранённые реквизиты и фасеты документов для проверки ключей сертификатов.</summary>
 public interface IDocumentReferenceSourceReader
 {
     Task<IReadOnlyList<DomainObject>> ReadDocumentReferenceSourcesAsync(Guid[] ids, CancellationToken ct);
 }
 
-/// <summary>Сохранённые реквизиты документов текущего комплекта для расчёта прежнего и итогового
-/// ключей. Поле читается из реквизитов, а документ целиком раскрывается вместе с данными плагинов.</summary>
+/// <summary>Сохранённые источники ключей сертификатов. Поле документа читается из реквизитов,
+/// а целый документ раскрывается вместе с данными плагинов.</summary>
 internal static class MaterialDocumentFields
 {
-    public static async Task LoadSourcesAsync(Dictionary<Guid, DomainObject> objects,
+    public static async Task LoadSourcesAsync(Dictionary<Guid, DomainObject> objects, Guid[] documentIds,
         IReadOnlyDictionary<Guid, JsonElement> replacements, IRepository<DomainObject> objectRepo,
         IDocumentReferenceSourceReader documentReader, CancellationToken ct)
     {
+        var documents = documentIds.Length == 0 ? [] : await documentReader.ReadDocumentReferenceSourcesAsync(documentIds, ct);
+        foreach (var target in documents) objects[target.Id] = target;
         IReadOnlyList<DomainObject> pending = objects.Values.ToArray();
         var asked = objects.Keys.ToHashSet();
-        var askedWhole = new HashSet<Guid>();
-        for (var depth = 0; depth < RefReader.MaxReferenceDepth && pending.Count > 0; depth++)
+        var askedWhole = documentIds.ToHashSet();
+        // Между переходами по ссылкам может быть собственная цепочка базовых карточек.
+        var maxHops = RefReader.MaxReferenceDepth * BaseRefReader.MaxDepth;
+        for (var depth = 0; depth < maxHops && pending.Count > 0; depth++)
         {
             var sources = pending.SelectMany(row => SourcesIn(row.Data.RootElement)
                 .Concat(SourcesIn(row.Facet?.PluginData.RootElement ?? default))
@@ -33,8 +37,8 @@ internal static class MaterialDocumentFields
             var wholeDocuments = wholeIds.Length == 0 ? [] : await documentReader.ReadDocumentReferenceSourcesAsync(wholeIds, ct);
             foreach (var target in wholeDocuments) asked.Add(target.Id);
             var ids = sources.Where(source => !source.Whole).Select(source => source.Id).Where(asked.Add).ToArray();
-            var fieldDocuments = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set, ct);
-            pending = [.. wholeDocuments, .. fieldDocuments];
+            var linked = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id), ct);
+            pending = [.. wholeDocuments, .. linked];
             foreach (var target in pending) objects[target.Id] = target;
         }
     }
@@ -58,8 +62,18 @@ internal static class MaterialDocumentFields
         if (!RefReader.TryDocumentInstance(value, out var id)
             || SourceOf(id, setId, objects) is not { Facet: { } facet } source) return null;
         var data = replacements?.GetValueOrDefault(id, source.Data.RootElement) ?? source.Data.RootElement;
-        var fields = new Dictionary<string, object?>(GenerationContext.FromJson(data, facet.PluginData.RootElement).Data);
-        fields[TypeStamper.TypeIdKey] = source.CompositeTypeId;
+        return Stamp(MergePluginData(data, facet.PluginData.RootElement), source.CompositeTypeId);
+    }
+
+    public static JsonElement MergePluginData(JsonElement data, JsonElement pluginData) =>
+        JsonSerializer.SerializeToElement(GenerationContext.FromJson(data, pluginData).Data);
+
+    public static JsonElement Stamp(JsonElement data, Guid typeId)
+    {
+        if (data.ValueKind != JsonValueKind.Object) return data;
+        var fields = new Dictionary<string, JsonElement>();
+        foreach (var property in data.EnumerateObject()) fields[property.Name] = property.Value;
+        fields[TypeStamper.TypeIdKey] = JsonSerializer.SerializeToElement(typeId);
         return JsonSerializer.SerializeToElement(fields);
     }
 
@@ -69,8 +83,10 @@ internal static class MaterialDocumentFields
 
     private static IEnumerable<(Guid Id, bool Whole)> SourcesIn(JsonElement value)
     {
-        if (RefReader.TryDocumentField(value, out var id, out _)) yield return (id, false);
-        else if (RefReader.TryDocumentInstance(value, out id)) yield return (id, true);
+        if (BaseRefReader.GetBaseRefId(value) is { } baseId) yield return (baseId, false);
+        if (CatalogRefs.EntryId(value) is { } entry) yield return (entry, false);
+        else if (RefReader.TryDocumentField(value, out var id, out _)) yield return (id, false);
+        else if (RefReader.TryDocumentInstance(value, out var instanceId)) yield return (instanceId, true);
         if (value.ValueKind == JsonValueKind.Object)
             foreach (var property in value.EnumerateObject())
                 foreach (var source in SourcesIn(property.Value)) yield return source;

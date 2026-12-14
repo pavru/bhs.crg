@@ -28,7 +28,7 @@ namespace BHS.CRG.Api.Modules;
 public static class ModuleTypeProjector
 {
     public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default,
-        ICollection<string>? catalogWarnings = null)
+        ICollection<string>? restoreWarnings = null)
     {
         var registry = services.GetRequiredService<ModuleRegistry>();
         var mediator = services.GetRequiredService<IMediator>();
@@ -52,7 +52,7 @@ public static class ModuleTypeProjector
                     {
                         services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector))
                             .LogWarning("Справочник «{Code}» ожидает предварительной сверки: {Reason}", core.Code, reason);
-                        catalogWarnings?.Add($"Справочник «{core.Code}» ожидает предварительной сверки: {reason}");
+                        restoreWarnings?.Add($"Справочник «{core.Code}» ожидает предварительной сверки: {reason}");
                     }
                     continue;
                 }
@@ -68,7 +68,7 @@ public static class ModuleTypeProjector
         {
             // Пропуск типа модуля получает то же объяснение, что пропуск типа ядра (issue #1076).
             if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
-                await LogSkipAsync(services, spec, ct);
+                await LogSkipAsync(services, spec, ct, restoreWarnings);
         }
     }
 
@@ -87,7 +87,8 @@ public static class ModuleTypeProjector
     /// не гадаем: сообщение, разошедшееся с действительностью, отправило бы администратора чинить
     /// не то.
     /// </summary>
-    private static async Task LogSkipAsync(IServiceProvider services, ModuleTypeSpec spec, CancellationToken ct)
+    private static async Task LogSkipAsync(IServiceProvider services, ModuleTypeSpec spec, CancellationToken ct,
+        ICollection<string>? restoreWarnings = null)
     {
         var all = await services.GetRequiredService<IRepository<DocumentType>>().GetAllAsync(ct);
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
@@ -108,6 +109,8 @@ public static class ModuleTypeProjector
             log.LogWarning("Проекция типа «{Code}» отложена: этот код занят пользовательским типом «{Name}» " +
                 "(вид {Kind}, носитель {Storage}). Переименуйте его в редакторе типов.",
                 spec.Code, existing.Name, existing.Kind, existing.Storage);
+            restoreWarnings?.Add($"Проекция типа «{spec.Code}» отложена: этот код занят пользовательским типом «{existing.Name}» " +
+                $"(вид {existing.Kind}, носитель {existing.Storage}). Переименуйте его в редакторе типов.");
             return;
         }
 
