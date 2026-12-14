@@ -285,10 +285,6 @@ public sealed class CoreCatalogProjectionHandler(
         if (spec == CoreRecordTypes.WorkType && WorkTypeKeys.Of(type, all, unitTypes).Unit is { } workUnit)
             return workUnit;
         if (CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit) is { } tagged) return tagged;
-        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId);
-        var known = fields.FirstOrDefault(field => field.Key == plannedKey)
-            ?? fields.FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode);
-        if (known is not null) return known.Key;
         if (spec == CoreRecordTypes.Nomenclature && !type.IsAbstract)
         {
             var intake = NomenclatureIntakeLayout.Describe(type, byId);
@@ -296,10 +292,12 @@ public sealed class CoreCatalogProjectionHandler(
             if (intake.Refusals.Count == 0)
             {
                 var choices = intake.Fields.Where(field => IsLegacyUnit(field, byId)).Take(2).ToArray();
-                if (choices.Length == 1) return choices[0].Key;
+                if (choices.Length > 0) return choices.Length == 1 ? choices[0].Key : null;
             }
         }
-        return null;
+        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId);
+        return (fields.FirstOrDefault(field => field.Key == plannedKey)
+            ?? fields.FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode))?.Key;
     }
 
     private static (string Type, string? Field)? LegacyIntakeField(IReadOnlyList<DocumentType> family,

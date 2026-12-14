@@ -116,12 +116,14 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         }
     }
 
-    [Fact]
-    public async Task DeferredWorkType_KeepsTaggedCipherForEstimateAndModuleLookup()
+    [Theory]
+    [InlineData("identity")]
+    [InlineData("identity:1")]
+    public async Task DeferredWorkType_KeepsTaggedCipherForEstimateAndModuleLookup(string codeTag)
     {
         var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
-            {"fields":[{"key":"Шифр","type":"string","tags":["identity"]},
+            {"fields":[{"key":"Шифр","type":"string","tags":["{{codeTag}}"]},
                 {"key":"Код","type":"string"},{"key":"Наименование","type":"string"},
                 {"key":"Ед","type":"complex","typeId":"{{units.Id}}"}]}
             """);
@@ -138,6 +140,44 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         using var scope = fixture.Services.CreateScope();
         var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
         Assert.Equal("PRJ-717", Assert.Single((await port.GetAsync([old.Id]))!).Code);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeferredWorkType_UsesSecondIdentityComponentAsName(bool hasAuxiliaryName)
+    {
+        var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var auxiliary = hasAuxiliaryName ? """,{"key":"Наименование","type":"string"}""" : "";
+        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
+            {"fields":[{"key":"Код","type":"string"},{"key":"Работа","type":"string","tags":["identity:2"]},
+                {"key":"Ед","type":"complex","typeId":"{{units.Id}}"}{{auxiliary}}]}
+            """);
+        var old = await seed.RecordAsync(type.Id, "Монтаж", """{"Код":"PRJ-717","Работа":"Монтаж"}""");
+        var metre = await seed.RecordAsync(units.Id, "м");
+        Assert.Contains("один компонент", (await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
+        using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
+        var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=PRJ-717"))
+            .EnumerateArray());
+        Assert.Equal(old.Id, choice.GetProperty("id").GetGuid());
+
+        using var created = await estimator.PostAsJsonAsync("/api/work-types", new
+        {
+            displayName = "R-17 Монтаж щита",
+            workType = new { code = "R-17", name = "Монтаж щита", unitId = metre.Id, unitName = "м" },
+        });
+        created.EnsureSuccessStatusCode();
+        var body = await created.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Код", body.GetProperty("workTypeFields").GetProperty("code").GetString());
+        Assert.Equal("Работа", body.GetProperty("workTypeFields").GetProperty("name").GetString());
+        var data = body.GetProperty("data");
+        Assert.Equal("R-17", data.GetProperty("Код").GetString());
+        Assert.Equal("Монтаж щита", data.GetProperty("Работа").GetString());
+        Assert.False(data.TryGetProperty("Наименование", out _));
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        var work = Assert.Single((await port.GetAsync([body.GetProperty("id").GetGuid()]))!);
+        Assert.Equal(("R-17", "Монтаж щита"), (work.Code, work.Name));
     }
 
     /// <summary>

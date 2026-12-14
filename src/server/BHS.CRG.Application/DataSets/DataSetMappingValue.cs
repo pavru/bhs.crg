@@ -169,7 +169,10 @@ public static class DataSetMappingValue
     /// берём маппинг с источника (тип↔тип). Единый источник истины для резолвера (генерация) и превью.
     /// </summary>
     public static string EffectiveMappingJson(string bindingMapping, Guid? sourceMaterializeTypeId, string? sourceMaterializeMapping)
-        => sourceMaterializeTypeId is not null && IsEmptyMapping(bindingMapping)
+        => UsesSourceMapping(bindingMapping, sourceMaterializeTypeId)
             ? (sourceMaterializeMapping ?? "{}")
             : bindingMapping;
+
+    public static bool UsesSourceMapping(string bindingMapping, Guid? sourceMaterializeTypeId) =>
+        sourceMaterializeTypeId is not null && IsEmptyMapping(bindingMapping);
 }

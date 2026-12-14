@@ -94,16 +94,25 @@ public sealed record WorkTypeKeys(
             && field.Type is "string" or "text" && !field.Computed && !field.Locked)?.Key;
         var legacyCode = CanonicalText("Код");
         var legacyName = CanonicalText("Наименование");
-        var first = identity.FirstOrDefault();
-        var completeLegacyPair = identity.Count == 1 && legacyCode is not null && legacyName is not null;
+        var code = identity.FirstOrDefault();
+        var name = identity.ElementAtOrDefault(1);
+        if (identity.Count == 0) (code, name) = (legacyCode, legacyName);
+        if (identity.Count == 1)
+        {
+            var order = tagged.First(field => field.Key == code && field.Tag.Code == FunctionalTag.Identity).Tag.Order;
+            var hasLegacyPair = legacyCode is not null && legacyName is not null;
+            if (order == 2 || order != 1 && hasLegacyPair && code == legacyName)
+                (code, name) = (legacyCode == code ? null : legacyCode, code);
+            else if (hasLegacyPair && code != legacyName)
+                name = legacyName;
+        }
         // Единица — по цели, а не по тэгу: тэга у поля нет, а цель ядро объявило само и заказчик её не
         // меняет (поле от ядра). По ключу искать нельзя — его переименуют.
         var unit = fields
             .FirstOrDefault(f => DocumentTypeSchemaReader.IsSingleComposite(f.Type)
                 && f.TypeId is { } target && unitTypes.Contains(target))?.Key;
         return new(
-            identity.Count == 0 || completeLegacyPair && first == legacyName ? legacyCode : first,
-            identity.Count == 0 || completeLegacyPair ? legacyName : identity.ElementAtOrDefault(1),
+            code, name,
             unit,
             Tagged(FunctionalTag.WorkRequiresLocation), Tagged(FunctionalTag.WorkRequiresMaterials),
             Tagged(FunctionalTag.WorkProducesId));

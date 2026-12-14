@@ -41,6 +41,13 @@ public sealed class MaterialKeySchema
     public IReadOnlySet<string>? ReferenceFields(Guid? type) =>
         type is { } id ? references.GetValueOrDefault(id) : untyped;
 
+    internal HashSet<string> ChangedUntypedReferenceFields(MaterialKeySchema other)
+    {
+        var changed = untyped.ToHashSet();
+        changed.SymmetricExceptWith(other.untyped);
+        return changed;
+    }
+
     public Guid? FieldType(Guid? parentType, string key) => parentType is { } parent
         && inline.TryGetValue(parent, out var fields) && fields.TryGetValue(key, out var id) ? id : null;
 

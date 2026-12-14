@@ -88,6 +88,7 @@ public sealed partial class CoreCatalogProjectionTests
     [Theory]
     [InlineData("ЕдПоставщика", "IndependentSupplierUnits", "ЕдПоставщика", true, false)]
     [InlineData("Uom", "SupplierUom", "Uom", true, false)]
+    [InlineData("Uom", "SupplierUom", "Uom", true, true)]
     [InlineData("Ref01", "SupplierValues", "в короткой форме уже есть поля выбора", false, false)]
     [InlineData("Ref01", "SupplierValues", "в короткой форме уже есть поля выбора", false, true)]
     public async Task LegacyNomenclature_KeepsInvoiceChoicesFromIndependentSupplierUnitCatalog(
@@ -142,8 +143,8 @@ public sealed partial class CoreCatalogProjectionTests
         var inventory = (await http.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory"))!;
         var nomenclature = Assert.Single(inventory, catalog => catalog.RootId == materials.Id);
         Assert.Contains(reason, nomenclature.Reason);
-        CoreCatalogUnitValue[] expected = hasCanonicalUnit ? [new("empty", 2, 0)] : recognized
-            ? [new("empty", 1, 0), new("reference", 1, 0)] : [new("unknown", 2, 0)];
+        CoreCatalogUnitValue[] expected = recognized ? [new("empty", 1, 0), new("reference", 1, 0)]
+            : hasCanonicalUnit ? [new("empty", 2, 0)] : [new("unknown", 2, 0)];
         Assert.Equal(expected,
             nomenclature.Units.OrderBy(group => group.Kind));
     }

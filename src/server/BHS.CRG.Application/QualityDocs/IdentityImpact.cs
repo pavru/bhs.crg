@@ -68,10 +68,12 @@ public class IdentityImpactHandler(
         var nextProfiles = LevelProfiles.ResolveTypes(proposed);
         schemaChanged |= !containers.SetEquals(nextContainers) || !oldSchema.SameMaterialPaths(nextSchema, containers);
         schemaChanged |= !oldProfiles.SequenceEqual(nextProfiles);
+        var untypedFields = oldSchema.ChangedUntypedReferenceFields(nextSchema);
+        var untypedChanged = untypedFields.Count > 0;
         var bindingSets = schemaChanged ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
-            q.TypeId, types, proposed, bindingRepo, sourceRepo, objectRepo, ct);
+            q.TypeId, types, proposed, before, oldSchema, untypedFields, bindingRepo, sourceRepo, objectRepo, ct);
         var scopes = new MaterialScopes(subtree, ct);
-        if (!schemaChanged && q.Changes is not { Count: > 0 })
+        if (!schemaChanged && !untypedChanged && q.Changes is not { Count: > 0 })
         {
             if (bindingSets.Count == 0) return new(false, before, after, 0);
             var linksToCheck = await VisibleLinksAsync(bindingSets.Select(id => (Guid?)id), await linkRepo.GetAllAsync(ct), scopes);
@@ -122,7 +124,7 @@ public class IdentityImpactHandler(
             ? await UnverifiedLinksAsync(documentTypes, links, scopes, ct)
             : await VisibleLinksAsync(bindingSets.Select(id => (Guid?)id), links, scopes);
         var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes, unverified);
-        return new(schemaChanged || bindingSets.Count > 0 || candidates.Any(row => row.Before != row.After), before, after,
+        return new(schemaChanged || untypedChanged || bindingSets.Count > 0 || candidates.Any(row => row.Before != row.After), before, after,
             effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
     }
 
