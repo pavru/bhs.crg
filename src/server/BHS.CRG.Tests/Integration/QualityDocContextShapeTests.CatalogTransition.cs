@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
@@ -67,17 +68,30 @@ public partial class QualityDocContextShapeTests
             Assert.Equal("QA-PROJECTION", (await ReadFirstRowAsync(act.Id, key)).GetProperty("Качество").GetProperty("displayName").GetString());
     }
 
-    [Fact]
-    public async Task CatalogProjection_ChecksNewTypeOfExistingNestedRequisites()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CatalogProjection_ChecksNewTypeOfExistingNestedRequisites(bool gainsReferenceComponent)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
         var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
         var unit = await CreateUnitAsync(scope, units.Id, "Штука");
+        var titleKey = gainsReferenceComponent ? "Наименование" : "Артикул";
+        var referenceShape = $$"""'type':'complex','typeId':'{{units.Id}}'""";
+        var materialUnitShape = gainsReferenceComponent ? "'type':'string'" : referenceShape;
+        if (gainsReferenceComponent)
+        {
+            var unitSchema = JsonNode.Parse(units.Schema.RootElement.GetRawText())!.AsObject();
+            var unitFields = unitSchema["fields"]!.AsArray();
+            unitFields.Add(JsonNode.Parse($$"""{"key":"Ед","type":"complex","typeId":"{{units.Id}}","tags":["identity:2"]}"""));
+            unitFields.Add(JsonNode.Parse("""{"key":"Качество","type":"complex","tags":["material.qualityDocLink"]}"""));
+            await m.Send(new UpdateDocumentTypeSchemaCommand(units.Id, JsonSerializer.SerializeToDocument(unitSchema)));
+        }
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
-            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
-              {'key':'Ед','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+            {'fields':[{'key':'{{titleKey}}','type':'string','tags':['identity:1']},
+              {'key':'Ед',{{materialUnitShape}},'tags':['identity:2']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """)));
         using var original = J("""
@@ -91,14 +105,21 @@ public partial class QualityDocContextShapeTests
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-NESTED-PROJECTION");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"flange | {unit.Id}", null)], cert.Id));
+        var expectedCertificate = cert.DisplayName;
+        if (gainsReferenceComponent)
+        {
+            var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY-PROJECTION");
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("flange | ", null)], legacy.Id));
+            expectedCertificate = legacy.DisplayName;
+        }
         using var http = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.edit");
         using var requisites = J($$"""
             {'Вложение':{'Наименование':'Хомут','ЕдиницаИзмерения':
-              {'Артикул':'flange','Ед':{'$ref':'catalog','entryId':'{{unit.Id}}'} } } }
+              {'{{titleKey}}':'flange','Ед':{'$ref':'catalog','entryId':'{{unit.Id}}'} } } }
             """);
         using var saved = await http.PutAsJsonAsync($"/api/document-sets/{seed.SetId}/documents/{act.Id}/requisites", requisites.RootElement);
         saved.EnsureSuccessStatusCode();
-        Assert.True(await HasCertificateAsync());
+        Assert.Equal(expectedCertificate, await ReadCertificateAsync());
 
         var projection = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
         Assert.False(projection.NeedsCreation);
@@ -106,13 +127,14 @@ public partial class QualityDocContextShapeTests
         var inventory = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()),
             item => item.Catalog == CoreRecordTypes.NomenclatureCode);
         Assert.Equal(projection.Reason, inventory.Reason);
-        Assert.True(await HasCertificateAsync());
+        Assert.Equal(expectedCertificate, await ReadCertificateAsync());
 
-        async Task<bool> HasCertificateAsync()
+        async Task<string?> ReadCertificateAsync()
         {
             using var read = fixture.Services.CreateScope();
             var value = (JsonElement)(await BuildAsync(read, act.Id)).Context.Data["Вложение"]!;
-            return value.GetProperty("ЕдиницаИзмерения").TryGetProperty("Качество", out _);
+            var row = value.GetProperty("ЕдиницаИзмерения");
+            return row.TryGetProperty("Качество", out var certificate) ? certificate.GetProperty("displayName").GetString() : null;
         }
     }
 

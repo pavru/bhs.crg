@@ -62,9 +62,9 @@ public static class QualityLinkScanner
         if (identityFields.Length == 0 || string.IsNullOrEmpty(targetField)) return; // тэги не настроены
 
         var schema = new MaterialKeySchema(allTypes);
-        foreach (var (key, typeId) in schema.InlineFields(documentTypeId))
+        foreach (var (key, raw) in ctx.Data)
         {
-            if (!ctx.Data.TryGetValue(key, out var raw) || raw is not JsonElement value) continue;
+            if (raw is not JsonElement value || schema.ContextFieldType(documentTypeId, key) is not { } typeId) continue;
             Walk(value, key, ctx.TabularBindingTypes.GetValueOrDefault(key) ?? typeId,
                 schema, identityFields, targetField, diagnostics, referenceAddresses, 0);
         }

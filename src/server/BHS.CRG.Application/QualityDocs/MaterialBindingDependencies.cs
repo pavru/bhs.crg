@@ -22,7 +22,7 @@ internal static class MaterialBindingDependencies
         IReadOnlyList<DocumentType> before, IReadOnlyList<DocumentType> after,
         IReadOnlyList<string> identityFields, MaterialKeySchema oldSchema, MaterialKeySchema nextSchema,
         bool referenceMatchingChanged,
-        IEffectiveDataSetBindingReader bindingReader, IRepository<DataSetSource> sourceRepo,
+        IEffectiveDataSetBindingReader bindingReader, IRepository<DataSetSource> sourceRepo, IRepository<PrimitiveType> primitiveRepo,
         IRepository<DomainObject> objectRepo, CancellationToken ct)
     {
         var oldTypes = before.ToDictionary(type => type.Id);
@@ -69,9 +69,12 @@ internal static class MaterialBindingDependencies
             && row.ScopeId != null && documentTypes.Contains(row.CompositeTypeId), ct);
         var owners = documents.ToDictionary(row => row.Id);
         var documentBindings = bindings.Where(binding => owners.ContainsKey(binding.OwnerId)).ToArray();
+        if (documentBindings.Length == 0) return [];
         var sourceIds = documentBindings.Select(binding => binding.SourceId).Distinct().ToArray();
-        var sources = sourceIds.Length == 0 ? [] : await sourceRepo.FindAsync(source => sourceIds.Contains(source.Id), ct);
+        var sources = await sourceRepo.FindAsync(source => sourceIds.Contains(source.Id), ct);
         var bySource = sources.ToDictionary(source => source.Id);
+        IReadOnlyDictionary<Guid, PrimitiveType> primitives = coercionChanged
+            ? (await primitiveRepo.GetAllAsync(ct)).ToDictionary(type => type.Id) : new Dictionary<Guid, PrimitiveType>();
         return documentBindings.Where(CanAffectBinding)
             .Select(binding => owners[binding.OwnerId].ScopeId!.Value).ToHashSet();
 
@@ -127,8 +130,9 @@ internal static class MaterialBindingDependencies
                         oldSchema.FieldType(oldType, pair.Key), nextSchema.FieldType(newType, pair.Key))));
         }
 
-        bool UsesChangedConversion(IReadOnlyDictionary<string, string> mapping, Guid? oldType, Guid? newType)
+        bool UsesChangedConversion(IReadOnlyDictionary<string, string> mapping, Guid? oldType, Guid? newType, int depth = 0)
         {
+            if (depth >= DataSetColumnCoercion.MaxInlineDepth) return false;
             var oldFields = FieldsOf(oldType, oldTypes, oldFieldsByType);
             var newFields = FieldsOf(newType, newTypes, newFieldsByType);
             if (oldFields.Count == 0 && newFields.Count == 0) return false;
@@ -137,10 +141,14 @@ internal static class MaterialBindingDependencies
                 if (string.IsNullOrEmpty(token)) continue;
                 var oldField = oldFields.GetValueOrDefault(key);
                 var newField = newFields.GetValueOrDefault(key);
-                if (keys.Contains(key) && ShapeOf(oldField) != ShapeOf(newField)) return true;
                 // Как при приведении значения: тип вложенного объекта задаёт поле, а не токен @@inline.
-                if (DataSetMappingValue.ParseInline(token) is { } inline
-                    && UsesChangedConversion(inline.Fields, oldField?.TypeId, newField?.TypeId)) return true;
+                if (DataSetMappingValue.ParseInline(token) is { } inline)
+                {
+                    if (UsesChangedConversion(inline.Fields, oldField?.TypeId, newField?.TypeId, depth + 1)) return true;
+                }
+                else if (keys.Contains(key) && DataSetColumnCoercion.ModeOf(oldField, primitives) != DataSetColumnCoercion.ModeOf(newField, primitives)
+                    && DataSetMappingValue.ParseRef(token) is null && DataSetMappingValue.ParseFile(token) is null)
+                    return true;
             }
             return false;
         }
@@ -157,7 +165,8 @@ internal static class MaterialBindingDependencies
         return fields;
     }
 
-    private static (string? Type, Guid? Target) ShapeOf(SchemaFieldInfo? field) => (field?.Type, field?.TypeId);
+    internal static (string? Type, Guid? Target) ShapeOf(SchemaFieldInfo? field) =>
+        (field?.Type == "text" ? "string" : field?.Type, field?.TypeId);
 
     private static string DefaultKeyValue(SchemaFieldInfo? field) =>
         field is { DefaultValue: { ValueKind: JsonValueKind.String } value } && SchemaFieldKinds.IsScalar(field.Type)

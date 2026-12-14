@@ -366,7 +366,9 @@ public sealed class CoreCatalogProjectionHandler(
         var newSchema = new MaterialKeySchema(after);
         var matchingChanged = !MaterialIdentity.KeysOf(all).SequenceEqual(MaterialIdentity.KeysOf(after))
             || !oldSchema.SameReferenceMatching(newSchema);
-        if ((matchingChanged || oldSchema.HasChangedUntypedPaths(newSchema))
+        if ((matchingChanged || oldSchema.HasChangedUntypedPaths(newSchema)
+                || oldSchema.HasChangedMaterialPaths(newSchema, oldSchema.MaterialContainers(requireReferenceFields: true),
+                    newSchema.MaterialContainers(requireReferenceFields: true)))
             && (await links.FindAsync(_ => true, ct)).Count > 0
             && (matchingChanged || (await mediator.Send(new IdentityImpactQuery(root.Id, draft), ct)).AffectedLinks > 0))
             return "Проекция изменила бы ключ подбора документов качества. Нужна предварительная сверка.";

@@ -149,6 +149,7 @@ public partial class QualityDocContextShapeTests
     [Theory]
     [InlineData("tabular")]
     [InlineData("scalar")]
+    [InlineData("scalar-with-stored-case")]
     [InlineData("requisites")]
     public async Task QualityMaterials_ShowsReferenceNameFromRequisitesAndCsv(string source)
     {
@@ -176,8 +177,21 @@ public partial class QualityDocContextShapeTests
             ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
         };
         const string csv = "A,U\nМуфта,Штука\n";
-        if (source == "scalar")
+        if (source is "scalar" or "scalar-with-stored-case")
         {
+            // Скалярная привязка замещает значение, сохраняя исходное написание имени в контексте.
+            if (source == "scalar-with-stored-case")
+            {
+                await m.Send(new UpdateRequisitesCommand(act.Id, J("{'материал':{}}")));
+                await m.Send(new CreateDocumentTypeCommand("Материал с текстовой единицей", "TextUnitMaterial",
+                    DocumentTypeKind.Composite, null, J("""
+                        {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                          {'key':'Единица','type':'string','tags':['identity:2']},
+                          {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                        """)));
+                var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY-UNIT");
+                await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("муфта | ", null)], legacy.Id));
+            }
             var token = "@@inline:" + JsonSerializer.Serialize(new { typeId = seed.MaterialTypeId, fields = columns });
             await BindAsync(scope, act.Id, null, csv, new() { ["Материал"] = token });
         }

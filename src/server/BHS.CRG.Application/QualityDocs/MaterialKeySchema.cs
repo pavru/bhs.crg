@@ -52,12 +52,27 @@ public sealed class MaterialKeySchema
     public Guid? FieldType(Guid? parentType, string key) => parentType is { } parent
         && inline.TryGetValue(parent, out var fields) && fields.TryGetValue(key, out var id) ? id : null;
 
+    // У верхнего уровня контекста имена сравниваются без учёта регистра. Во вложенном JSON
+    // сохраняется сравнение по точному имени поля.
+    internal Guid? ContextFieldType(Guid documentType, string key)
+    {
+        if (!inline.TryGetValue(documentType, out var fields)) return null;
+        if (fields.TryGetValue(key, out var id)) return id;
+        foreach (var (name, type) in fields)
+            if (string.Equals(name, key, StringComparison.OrdinalIgnoreCase)) return type;
+        return null;
+    }
+
+    public Guid? ContextFieldType(GenerationContext context, Guid documentType, string key) =>
+        context.TabularBindingTypes.GetValueOrDefault(key) ?? ContextFieldType(documentType, key);
+
     public IEnumerable<KeyValuePair<string, Guid>> InlineFields(Guid type) =>
         inline.TryGetValue(type, out var fields) ? fields : [];
 
-    internal HashSet<Guid> MaterialContainers()
+    internal HashSet<Guid> MaterialContainers(bool requireReferenceFields = false)
     {
-        var ids = MaterialTypesWithBases();
+        var ids = references.Where(pair => !requireReferenceFields || pair.Value.Count > 0)
+            .Select(pair => pair.Key).ToHashSet();
         int previous;
         do
         {
@@ -79,8 +94,9 @@ public sealed class MaterialKeySchema
         return ids;
     }
 
-    internal bool SameMaterialPaths(MaterialKeySchema other, IReadOnlySet<Guid> containers) =>
-        containers.All(type => InlineFields(type).Where(field => containers.Contains(field.Value)).ToHashSet()
+    internal bool HasChangedMaterialPaths(MaterialKeySchema other, IReadOnlySet<Guid> containers,
+        IReadOnlySet<Guid> nextContainers) => !containers.SetEquals(nextContainers)
+        || containers.Any(type => !InlineFields(type).Where(field => containers.Contains(field.Value)).ToHashSet()
             .SetEquals(other.InlineFields(type).Where(field => containers.Contains(field.Value))));
 
     // У обычных составных типов тоже меняется ключ: назначение типа может отключить вывод

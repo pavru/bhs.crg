@@ -17,8 +17,8 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         var unique = new Dictionary<string, QualityMaterialRow>(StringComparer.Ordinal);
         foreach (var (key, type) in schema.InlineFields(documentTypeId))
             if (!context.TabularBindingTypes.ContainsKey(key)) CollectField(key, type, tabular: false);
-        foreach (var (key, rowType) in context.TabularBindingTypes)
-            CollectField(key, rowType ?? schema.FieldType(documentTypeId, key), tabular: true);
+        foreach (var key in context.TabularBindingTypes.Keys)
+            CollectField(key, schema.ContextFieldType(context, documentTypeId, key), tabular: true);
         return [.. unique.Values];
 
         void CollectField(string key, Guid? type, bool tabular)

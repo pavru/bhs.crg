@@ -31,9 +31,9 @@ internal static class MaterialDocumentFields
         var qualitySources = new Dictionary<Guid, QualityDocument>();
         var asked = objects.Keys.ToHashSet();
         var askedWhole = documentIds.ToHashSet();
-        // Между переходами по ссылкам может быть собственная цепочка базовых карточек.
-        var maxHops = RefReader.MaxReferenceDepth * BaseRefReader.MaxDepth;
-        for (var depth = 0; depth < maxHops && (pending.Count > 0 || pendingQuality.Count > 0); depth++)
+        // Между ссылками возможны цепочки базовых карточек. Уже запрошенные источники
+        // не ставятся в очередь повторно, в том числе при цикле.
+        while (pending.Count > 0 || pendingQuality.Count > 0)
         {
             var sources = pending.SelectMany(row => SourcesIn(row.Data.RootElement)
                 .Concat(SourcesIn(row.Facet?.PluginData.RootElement ?? default))

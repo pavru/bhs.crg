@@ -44,7 +44,8 @@ public class IdentityImpactHandler(
     IEffectiveDataSetBindingReader bindingReader,
     IRepository<DataSetSource> sourceRepo,
     IDocumentReferenceSourceReader documentReader,
-    IRepository<QualityDocument> qualityRepo
+    IRepository<QualityDocument> qualityRepo,
+    IRepository<PrimitiveType> primitiveRepo
 ) : IRequestHandler<IdentityImpactQuery, IdentityImpact>
 {
     public async ValueTask<IdentityImpact> Handle(IdentityImpactQuery q, CancellationToken ct)
@@ -67,13 +68,13 @@ public class IdentityImpactHandler(
         var nextContainers = nextSchema.MaterialContainers();
         var oldProfiles = LevelProfiles.ResolveTypes(types);
         var nextProfiles = LevelProfiles.ResolveTypes(proposed);
-        schemaChanged |= !containers.SetEquals(nextContainers) || !oldSchema.SameMaterialPaths(nextSchema, containers);
+        schemaChanged |= oldSchema.HasChangedMaterialPaths(nextSchema, containers, nextContainers);
         schemaChanged |= !oldProfiles.SequenceEqual(nextProfiles);
         var untypedChanged = !oldSchema.SameUntypedReferenceFields(nextSchema);
         var untypedPathsChanged = oldSchema.HasChangedUntypedPaths(nextSchema);
         var bindingSets = schemaChanged ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
             q.TypeId, types, proposed, before, oldSchema, nextSchema, untypedChanged || untypedPathsChanged,
-            bindingReader, sourceRepo, objectRepo, ct);
+            bindingReader, sourceRepo, primitiveRepo, objectRepo, ct);
         var scopes = new MaterialScopes(subtree, ct);
         if (!schemaChanged && !untypedChanged && !untypedPathsChanged && q.Changes is not { Count: > 0 })
         {
@@ -188,7 +189,7 @@ public class IdentityImpactHandler(
         var chain = new List<JsonElement>();
         var visited = new HashSet<Guid>();
         var current = row;
-        while (chain.Count < BaseRefReader.MaxDepth && visited.Add(current.Id))
+        while (visited.Add(current.Id))
         {
             var data = replacements?.GetValueOrDefault(current.Id, current.Data.RootElement) ?? current.Data.RootElement;
             chain.Add(data);
@@ -248,7 +249,8 @@ public class IdentityImpactHandler(
             foreach (var property in value.EnumerateObject())
             {
                 if (depth >= 0 && property.Name == qualityField) continue;
-                var childType = schema.FieldType(type, property.Name);
+                var childType = document && depth < 0 ? schema.ContextFieldType(rootType, property.Name)
+                    : schema.FieldType(type, property.Name);
                 if (document || childType is not null)
                     await WalkAsync(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1, refDepth, allowInstances);
             }
@@ -274,7 +276,7 @@ public class IdentityImpactHandler(
     private static string EscapePath(string key) => key.Replace("~", "~0", StringComparison.Ordinal)
         .Replace("/", "~1", StringComparison.Ordinal);
 
-    private static Dictionary<Guid, (string Key, string Type, Guid? Target)[]> MaterialTypes(
+    private static Dictionary<Guid, (string Key, (string? Type, Guid? Target) Shape)[]> MaterialTypes(
         IReadOnlyList<DocumentType> types)
     {
         var all = types.ToDictionary(type => type.Id);
@@ -282,7 +284,7 @@ public class IdentityImpactHandler(
         {
             var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, all).ToDictionary(field => field.Key);
             return SchemaTags.OrderedKeysWithTag(type, types, FunctionalTag.Identity)
-                .Where(fields.ContainsKey).Select(key => (key, fields[key].Type, fields[key].TypeId)).ToArray();
+                .Where(fields.ContainsKey).Select(key => (key, MaterialBindingDependencies.ShapeOf(fields[key]))).ToArray();
         });
     }
 

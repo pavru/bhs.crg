@@ -229,9 +229,14 @@ public partial class QualityDocContextShapeTests
         await BindAsync(scope, act.Id, "Строки", "A\n17\n", new() { ["Артикул"] = "A" }, useSourceMapping ? row.Id : null);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-CSV-ROW-SCHEMA");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17 | old-lot", null)], cert.Id));
-        Assert.True((await ReadFirstRowAsync(act.Id, "Строки")).TryGetProperty("Качество", out _));
+        var original = await ReadFirstRowAsync(act.Id, "Строки");
+        Assert.True(original.TryGetProperty("Качество", out _));
+        using var text = Schema("text", "old-lot");
+        Assert.False((await ReadIdentityImpactAsync(row.Id, text)).Changed);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(row.Id, text));
+        Assert.True(JsonElement.DeepEquals(original, await ReadFirstRowAsync(act.Id, "Строки")));
 
-        using var sameKey = Schema("string", "OLD-LOT.");
+        using var sameKey = Schema("text", "OLD-LOT.");
         Assert.False((await ReadIdentityImpactAsync(row.Id, sameKey)).Changed);
         using var draft = changeType ? Schema("number", "old-lot") : Schema("string", "new-lot");
         var impact = await ReadIdentityImpactAsync(row.Id, draft);
@@ -366,9 +371,10 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task IdentityImpact_UsesVisibleQualityLibraryReferences(bool visible)
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 8)]
+    public async Task IdentityImpact_UsesVisibleQualityLibraryReferences(bool visible, int baseHops)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -380,8 +386,21 @@ public partial class QualityDocContextShapeTests
                 """)));
         var set = (await m.Send(new GetDocumentSetQuery(seed.SetId)))!;
         var another = await m.Send(new CreateDocumentSetCommand(set.SectionId, "Другой комплект"));
+        const string rowData = "{'Артикул':'Муфта','Марка':'Фланец'}";
+        var row = rowData;
+        if (baseHops > 0)
+        {
+            var catalog = await m.Send(new CreateDocumentTypeCommand("Карточки поставщика", "QualityLibrarySupplierRows",
+                DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Артикул','type':'string'},{'key':'Марка','type':'string'}]}")));
+            var entry = await m.Send(new CreateCommonDataEntryCommand("Базовая карточка", catalog.Id,
+                J(rowData), CatalogScope.System, null));
+            for (var hop = 0; hop < baseHops; hop++)
+                entry = await m.Send(new CreateCommonDataEntryCommand($"Карточка {hop + 1}", catalog.Id,
+                    J($$"""{'_baseRef':{'kind':'catalog','id':'{{entry.Id}}'} }"""), CatalogScope.System, null));
+            row = $$"""{'$ref':'catalog','entryId':'{{entry.Id}}'}""";
+        }
         var library = await m.Send(new CreateQualityDocumentCommand(register.Id, "Ведомость",
-            J("""{'Строки':[{'Артикул':'Муфта','Марка':'Фланец'}]}"""), CatalogScope.Set,
+            J($$"""{'Строки':[{{row}}]}"""), CatalogScope.Set,
             visible ? seed.SetId : another.Id, QualityDocSource.Manual, null, null, null));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, J($$"""
             {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
