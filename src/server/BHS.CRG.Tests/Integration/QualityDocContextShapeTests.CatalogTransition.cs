@@ -68,6 +68,55 @@ public partial class QualityDocContextShapeTests
     }
 
     [Fact]
+    public async Task CatalogProjection_ChecksNewTypeOfExistingNestedRequisites()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var unit = await CreateUnitAsync(scope, units.Id, "Штука");
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Ед','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        using var original = J("""
+            {'tags':['role.nomenclature'],'fields':[{'key':'Наименование','type':'string','tags':['identity:1']}]}
+            """);
+        var catalog = await m.Send(new CreateDocumentTypeCommand("Старая номенклатура", "OldNestedQualityNomenclature",
+            DocumentTypeKind.Composite, null, original, TypeOwner.Core));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, J($$"""
+            {'fields':[{'key':'Вложение','type':'complex','typeId':'{{catalog.Id}}'}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-NESTED-PROJECTION");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"flange | {unit.Id}", null)], cert.Id));
+        using var http = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.edit");
+        using var requisites = J($$"""
+            {'Вложение':{'Наименование':'Хомут','ЕдиницаИзмерения':
+              {'Артикул':'flange','Ед':{'$ref':'catalog','entryId':'{{unit.Id}}'} } } }
+            """);
+        using var saved = await http.PutAsJsonAsync($"/api/document-sets/{seed.SetId}/documents/{act.Id}/requisites", requisites.RootElement);
+        saved.EnsureSuccessStatusCode();
+        Assert.True(await HasCertificateAsync());
+
+        var projection = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
+        Assert.False(projection.NeedsCreation);
+        Assert.Contains("ключ подбора документов качества", projection.Reason);
+        var inventory = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()),
+            item => item.Catalog == CoreRecordTypes.NomenclatureCode);
+        Assert.Equal(projection.Reason, inventory.Reason);
+        Assert.True(await HasCertificateAsync());
+
+        async Task<bool> HasCertificateAsync()
+        {
+            using var read = fixture.Services.CreateScope();
+            var value = (JsonElement)(await BuildAsync(read, act.Id)).Context.Data["Вложение"]!;
+            return value.GetProperty("ЕдиницаИзмерения").TryGetProperty("Качество", out _);
+        }
+    }
+
+    [Fact]
     public async Task CertificateRows_IncludeUntypedCsvAndMatchReferenceInMaterializedSubtype()
     {
         TypstRequired.Ensure();

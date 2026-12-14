@@ -41,9 +41,10 @@ public class IdentityImpactHandler(
     IRepository<MaterialQualityLink> linkRepo,
     IRepository<DomainObject> objectRepo,
     IScopeSubtree subtree,
-    IRepository<DataSetBinding> bindingRepo,
+    IEffectiveDataSetBindingReader bindingReader,
     IRepository<DataSetSource> sourceRepo,
-    IDocumentReferenceSourceReader documentReader
+    IDocumentReferenceSourceReader documentReader,
+    IRepository<QualityDocument> qualityRepo
 ) : IRequestHandler<IdentityImpactQuery, IdentityImpact>
 {
     public async ValueTask<IdentityImpact> Handle(IdentityImpactQuery q, CancellationToken ct)
@@ -72,7 +73,7 @@ public class IdentityImpactHandler(
         var untypedPathsChanged = oldSchema.HasChangedUntypedPaths(nextSchema);
         var bindingSets = schemaChanged ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
             q.TypeId, types, proposed, before, oldSchema, nextSchema, untypedChanged || untypedPathsChanged,
-            bindingRepo, sourceRepo, objectRepo, ct);
+            bindingReader, sourceRepo, objectRepo, ct);
         var scopes = new MaterialScopes(subtree, ct);
         if (!schemaChanged && !untypedChanged && !untypedPathsChanged && q.Changes is not { Count: > 0 })
         {
@@ -94,7 +95,8 @@ public class IdentityImpactHandler(
         var profileRows = documentIds.Length == 0 || profileTypeIds.Length == 0 ? []
             : await objectRepo.FindAsync(row => profileTypeIds.Contains(row.CompositeTypeId) && row.ScopeId != null, ct);
         foreach (var row in profileRows) objects[row.Id] = row;
-        await MaterialDocumentFields.LoadSourcesAsync(objects, documentIds, replacements, objectRepo, documentReader, ct);
+        var qualitySources = await MaterialDocumentFields.LoadSourcesAsync(objects, documentIds, replacements,
+            objectRepo, documentReader, qualityRepo, ct);
 
         var setIds = rows.Where(row => row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId))
             .Select(row => row.ScopeId).OfType<Guid>().ToHashSet();
@@ -114,9 +116,9 @@ public class IdentityImpactHandler(
                 nextData = MaterialDocumentFields.DocumentData(nextData, plugin, nextLevelData.GetValueOrDefault(setId));
             }
             var old = await MaterialRowsAsync(oldData, row.CompositeTypeId, before, oldSchema, beforeQualityField, document,
-                scope, scopes, objects, null);
+                scope, scopes, objects, qualitySources, null);
             var next = await MaterialRowsAsync(nextData, row.CompositeTypeId, after, nextSchema, afterQualityField, document,
-                scope, scopes, objects, replacements);
+                scope, scopes, objects, qualitySources, replacements);
             foreach (var key in old.Keys.Union(next.Keys))
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
@@ -136,7 +138,7 @@ public class IdentityImpactHandler(
         // Реквизиты не содержат подставленных строк набора. Результат генерации зависит от входных
         // данных и прав на источники. Маппинг может передать ключ и в массив без типа материала,
         // поэтому владельцев ищем по самим привязкам, вне графа типизированных реквизитов.
-        var bindings = await bindingRepo.GetAllAsync(ct);
+        var bindings = await bindingReader.ReadAsync(ct);
         if (bindings.Count == 0) return [];
         var owners = bindings.Select(binding => binding.OwnerId).Distinct().ToArray();
         var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set
@@ -200,7 +202,8 @@ public class IdentityImpactHandler(
 
     private static async Task<Dictionary<string, MaterialMatchKeys>> MaterialRowsAsync(JsonElement data, Guid rootType,
         string[] fields, MaterialKeySchema schema, string? qualityField, bool document, MaterialScope scope, MaterialScopes scopes,
-        IReadOnlyDictionary<Guid, DomainObject> objects, IReadOnlyDictionary<Guid, JsonElement>? replacements)
+        IReadOnlyDictionary<Guid, DomainObject> objects, IReadOnlyDictionary<Guid, QualityDocument> qualitySources,
+        IReadOnlyDictionary<Guid, JsonElement>? replacements)
     {
         var setId = scope.Level == CatalogScope.Set ? scope.Id : null;
         var rows = new Dictionary<string, MaterialMatchKeys>(StringComparer.Ordinal);
@@ -211,8 +214,8 @@ public class IdentityImpactHandler(
         {
             if (depth >= MaterialKeySchema.MaxDepth) return;
             (value, refDepth) = MaterialDocumentFields.ResolveFields(value, setId, objects, replacements, refDepth);
-            if (allowInstances && refDepth < RefReader.MaxReferenceDepth
-                && MaterialDocumentFields.ResolveInstance(value, setId, objects, replacements) is { } instance)
+            if (allowInstances && refDepth < RefReader.MaxReferenceDepth && setId is not null
+                && RefReader.TryDocumentInstance(value, out var instanceId) && await ResolveInstanceAsync(instanceId) is { } instance)
             {
                 value = instance;
                 refDepth++;
@@ -256,6 +259,15 @@ public class IdentityImpactHandler(
                 // Как в генерации, ссылка на отсутствующее поле остаётся указателем с диагностикой.
                 return resolved.ValueKind == JsonValueKind.Undefined ? field : resolved;
             }
+        }
+
+        async ValueTask<JsonElement?> ResolveInstanceAsync(Guid id)
+        {
+            if (MaterialDocumentFields.ResolveInstance(id, setId, objects, replacements) is { } instance) return instance;
+            if (!qualitySources.TryGetValue(id, out var doc) || doc.Scope != CatalogScope.System && doc.ScopeId is null
+                || !await scopes.VisibleAsync(new(doc.Scope, doc.ScopeId), scope)) return null;
+            return QualityDocShape.Build(doc.Requisites.RootElement, doc.DisplayName, doc.DocumentTypeId,
+                doc.ScanBlobPath, doc.ScanFileName, doc.ScanMimeType);
         }
     }
 

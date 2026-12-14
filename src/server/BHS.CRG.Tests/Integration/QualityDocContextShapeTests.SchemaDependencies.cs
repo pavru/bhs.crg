@@ -365,6 +365,98 @@ public partial class QualityDocContextShapeTests
             """);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IdentityImpact_UsesVisibleQualityLibraryReferences(bool visible)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema("Артикул", "Марка")));
+        var register = await m.Send(new CreateDocumentTypeCommand("Ведомость качества", "ReferencedQualityRegister",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Строки','type':'array','typeId':'{{seed.MaterialTypeId}}'}]}
+                """)));
+        var set = (await m.Send(new GetDocumentSetQuery(seed.SetId)))!;
+        var another = await m.Send(new CreateDocumentSetCommand(set.SectionId, "Другой комплект"));
+        var library = await m.Send(new CreateQualityDocumentCommand(register.Id, "Ведомость",
+            J("""{'Строки':[{'Артикул':'Муфта','Марка':'Фланец'}]}"""), CatalogScope.Set,
+            visible ? seed.SetId : another.Id, QualityDocSource.Manual, null, null, null));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, J($$"""
+            {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+              {'key':'Ведомость','type':'doc-ref','typeId':'{{register.Id}}'}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-FROM-LIBRARY");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта", null)], cert.Id));
+        using var http = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit, "id.document.edit");
+        using var requisites = J($$"""
+            {'Материалы':[{'Артикул':'Муфта','Марка':'Муфта'}],
+              'Ведомость':{'$ref':'instance','instanceId':'{{library.Id}}'} }
+            """);
+        using var write = await http.PutAsJsonAsync($"/api/document-sets/{seed.SetId}/documents/{act.Id}/requisites", requisites.RootElement);
+        write.EnsureSuccessStatusCode();
+        Assert.Equal(visible, await HasNestedCertificateAsync());
+
+        using var draft = MaterialSchema("Марка", "Артикул");
+        var impact = await ReadIdentityImpactAsync(seed.MaterialTypeId, draft);
+        Assert.True(impact.Changed);
+        Assert.Equal(visible ? 1 : 0, impact.AffectedLinks);
+        Assert.Equal(visible ? 1 : 0, impact.ConflictingLinks);
+        using var save = await http.PutAsJsonAsync($"/api/document-types/{seed.MaterialTypeId}/schema", new { schema = draft.RootElement.GetRawText() });
+        save.EnsureSuccessStatusCode();
+        Assert.False(await HasNestedCertificateAsync());
+
+        async Task<bool> HasNestedCertificateAsync()
+        {
+            using var read = fixture.Services.CreateScope();
+            var data = (await BuildAsync(read, act.Id)).Context.Data;
+            Assert.True(((JsonElement)data["Материалы"]!)[0].TryGetProperty("Качество", out _));
+            return ((JsonElement)data["Ведомость"]!).TryGetProperty("Строки", out var rows)
+                && rows[0].TryGetProperty("Качество", out _);
+        }
+
+        static JsonDocument MaterialSchema(string key, string other) => J($$"""
+            {'fields':[{'key':'{{key}}','type':'string','tags':['identity']},{'key':'{{other}}','type':'string'},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+    }
+
+    [Fact]
+    public async Task IdentityImpact_IgnoresTabularBindingReplacedByALaterSource()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var parent = await m.Send(new CreateDocumentTypeCommand("Строка реестра", "EffectiveBindingRow",
+            DocumentTypeKind.Composite, null, RowSchema("string")));
+        var child = await m.Send(new CreateDocumentTypeCommand("Строка старого CSV", "OverriddenBindingRow",
+            DocumentTypeKind.Composite, parent.Id, J("{'fields':[]}")));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, J($$"""
+            {'fields':[{'key':'Строки','type':'array','typeId':'{{parent.Id}}'}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var mapping = new Dictionary<string, string> { ["Артикул"] = "A" };
+        await BindAsync(scope, act.Id, "Строки", "A\n29\n", mapping, child.Id);
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-ACTIVE-CSV");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], cert.Id));
+        using var draft = RowSchema("number");
+        Assert.Equal(1, (await ReadIdentityImpactAsync(child.Id, draft)).UnverifiedLinks);
+
+        await BindAsync(scope, act.Id, "Строки", "A\n17\n", mapping);
+        var before = await ReadFirstRowAsync(act.Id, "Строки");
+        Assert.Equal("QA-ACTIVE-CSV", before.GetProperty("Качество").GetProperty("displayName").GetString());
+        var impact = await ReadIdentityImpactAsync(child.Id, draft);
+        Assert.False(impact.Changed);
+        Assert.Equal(0, impact.AffectedLinks);
+        Assert.Equal(0, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(child.Id, draft));
+        Assert.True(JsonElement.DeepEquals(before, await ReadFirstRowAsync(act.Id, "Строки")));
+
+        static JsonDocument RowSchema(string type) => J($$"""{'fields':[{'key':'Артикул','type':'{{type}}'}]}""");
+    }
+
     private async Task<JsonElement> ReadFirstRowAsync(Guid id, string field)
     {
         using var read = fixture.Services.CreateScope();

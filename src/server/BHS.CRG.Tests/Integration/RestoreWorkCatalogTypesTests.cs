@@ -1,5 +1,7 @@
 using System.IO.Compression;
+using System.Net;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.Documents;
@@ -10,6 +12,7 @@ using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work;
+using BHS.CRG.Tests.Support;
 using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +22,37 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public sealed class RestoreWorkCatalogTypesTests
 {
+    [Fact]
+    public async Task LegacyOpenWorkType_AllowsVariantAndLineDetailsProjection()
+    {
+        await using var host = new WorkCatalogRestoreHost();
+        await host.InitializeAsync();
+        await host.ResetDatabaseAsync();
+        using var scope = host.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var unit = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        using var schema = JsonDocument.Parse($$"""
+            {"fields":[{"key":"Шифр","type":"string","tags":["identity"]},
+              {"key":"Ед","type":"complex","typeId":"{{unit.Id}}"}]}
+            """);
+        var work = await m.Send(new CreateDocumentTypeCommand("Старый классификатор", CoreRecordTypes.WorkTypeCode,
+            DocumentTypeKind.Composite, null, schema, TypeOwner.Core));
+
+        Assert.Contains("один компонент", (await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
+        await scope.ServiceProvider.ProjectModuleTypesAsync();
+
+        var types = await scope.ServiceProvider.GetRequiredService<AppDbContext>().DocumentTypes.AsNoTracking().ToDictionaryAsync(type => type.Id);
+        Assert.Equal(SchemaEditLevel.Open, types[work.Id].EditLevel);
+        Assert.True(JsonElement.DeepEquals(schema.RootElement, types[work.Id].Schema.RootElement));
+        var variant = Assert.Single(types.Values, type => type.Code == CoreRecordTypes.WorkVariantCode);
+        Assert.Equal(work.Id, DocumentTypeSchemaReader.Field(variant.Id, CoreRecordTypes.WorkVariantWorkTypeKey, types)?.TypeId);
+        var line = Assert.Single(types.Values, type => type.Code == WorkRecordTypes.LineDetailsCode);
+        Assert.Equal(variant.Id, DocumentTypeSchemaReader.Field(line.Id, "Вариант", types)?.TypeId);
+        using var http = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogRead);
+        using var response = await http.GetAsync("/api/work-variants?purpose=choice");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

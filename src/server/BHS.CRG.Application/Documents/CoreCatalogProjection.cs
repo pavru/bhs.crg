@@ -35,7 +35,8 @@ public sealed class CoreCatalogProjectionHandler(
     IRepository<QualityDocument> quality,
     IRepository<MaterialQualityLink> links,
     IReferenceIndex references,
-    TagCatalog tags)
+    TagCatalog tags,
+    IMediator mediator)
     : IRequestHandler<ProjectCoreCatalogCommand, CoreCatalogProjectionResult>,
       IRequestHandler<CoreCatalogInventoryQuery, IReadOnlyList<CoreCatalogInventory>>
 {
@@ -361,9 +362,13 @@ public sealed class CoreCatalogProjectionHandler(
     {
         var projected = root.WithSchema(draft);
         var after = all.Select(type => type.Id == root.Id ? projected : type).ToArray();
-        if ((!MaterialIdentity.KeysOf(all).SequenceEqual(MaterialIdentity.KeysOf(after))
-                || !new MaterialKeySchema(all).SameReferenceMatching(new MaterialKeySchema(after)))
-            && (await links.FindAsync(_ => true, ct)).Count > 0)
+        var oldSchema = new MaterialKeySchema(all);
+        var newSchema = new MaterialKeySchema(after);
+        var matchingChanged = !MaterialIdentity.KeysOf(all).SequenceEqual(MaterialIdentity.KeysOf(after))
+            || !oldSchema.SameReferenceMatching(newSchema);
+        if ((matchingChanged || oldSchema.HasChangedUntypedPaths(newSchema))
+            && (await links.FindAsync(_ => true, ct)).Count > 0
+            && (matchingChanged || (await mediator.Send(new IdentityImpactQuery(root.Id, draft), ct)).AffectedLinks > 0))
             return "Проекция изменила бы ключ подбора документов качества. Нужна предварительная сверка.";
 
         if (spec == CoreRecordTypes.Unit) return null;
@@ -414,7 +419,7 @@ public sealed class CoreCatalogProjectionHandler(
     private static DocumentType? TargetCatalog(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
         all.FirstOrDefault(type => Same(type.Code, spec == CoreRecordTypes.WorkVariant ? CoreRecordTypes.WorkTypeCode : CoreRecordTypes.UnitCode)
             && RoleResolution.IsDirectory(type) && TypeOwner.IsCore(type.Module)
-            && type.EditLevel == SchemaEditLevel.Extendable);
+            && (spec == CoreRecordTypes.WorkVariant || type.EditLevel == SchemaEditLevel.Extendable));
 
     private static DocumentType[] Family(DocumentType root, IReadOnlyList<DocumentType> all)
     {

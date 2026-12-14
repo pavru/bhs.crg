@@ -10,6 +10,11 @@ using BHS.CRG.Domain.Schema;
 
 namespace BHS.CRG.Application.QualityDocs;
 
+public interface IEffectiveDataSetBindingReader
+{
+    Task<IReadOnlyList<DataSetBinding>> ReadAsync(CancellationToken ct);
+}
+
 /// <summary>Зависимости сертификатов от сохранённой настройки привязки, без чтения строк источника.</summary>
 internal static class MaterialBindingDependencies
 {
@@ -17,7 +22,7 @@ internal static class MaterialBindingDependencies
         IReadOnlyList<DocumentType> before, IReadOnlyList<DocumentType> after,
         IReadOnlyList<string> identityFields, MaterialKeySchema oldSchema, MaterialKeySchema nextSchema,
         bool referenceMatchingChanged,
-        IRepository<DataSetBinding> bindingRepo, IRepository<DataSetSource> sourceRepo,
+        IEffectiveDataSetBindingReader bindingReader, IRepository<DataSetSource> sourceRepo,
         IRepository<DomainObject> objectRepo, CancellationToken ct)
     {
         var oldTypes = before.ToDictionary(type => type.Id);
@@ -55,7 +60,7 @@ internal static class MaterialBindingDependencies
         var anyOwner = referenceMatchingChanged || lookupTypes.Count > 0 || coercionChanged || defaultsByType.Count > 0;
         if (!anyOwner && targetFields.Count == 0) return [];
 
-        var bindings = await bindingRepo.GetAllAsync(ct);
+        var bindings = await bindingReader.ReadAsync(ct);
         if (bindings.Count == 0) return [];
         var ownerIds = bindings.Select(binding => binding.OwnerId).Distinct().ToArray();
         var documentTypes = before.Where(type => type.Kind == DocumentTypeKind.Document

@@ -13,6 +13,7 @@ using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Templates;
 using BHS.CRG.Infrastructure.Backup;
+using BHS.CRG.Infrastructure.DataSets;
 using BHS.CRG.Infrastructure.Generation;
 using BHS.CRG.Infrastructure.Http;
 using BHS.CRG.Infrastructure.Persistence;
@@ -42,6 +43,7 @@ internal static class DomainRegistration
     // ── Repositories ──────────────────────────────────────────────────────────────
     builder.Services.AddScoped<IRepository<CatalogEntity>, Repository<CatalogEntity>>();
     builder.Services.AddScoped<IRepository<DataSetBinding>, Repository<DataSetBinding>>();
+    builder.Services.AddScoped<IEffectiveDataSetBindingReader, EffectiveDataSetBindingReader>();
     builder.Services.AddScoped<IRepository<DataSetSource>, Repository<DataSetSource>>();
     builder.Services.AddScoped<IRepository<PrimitiveType>, Repository<PrimitiveType>>();
     builder.Services.AddScoped<IRepository<EnumType>, Repository<EnumType>>();
