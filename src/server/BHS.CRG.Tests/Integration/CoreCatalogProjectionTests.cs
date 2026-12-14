@@ -20,7 +20,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace BHS.CRG.Tests.Integration;
 
 [Collection("Integration")]
-public sealed class CoreCatalogProjectionTests(IntegrationTestFixture fixture) : IAsyncLifetime
+public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fixture) : IAsyncLifetime
 {
     public Task InitializeAsync() => fixture.ResetDatabaseAsync();
     public Task DisposeAsync() => Task.CompletedTask;

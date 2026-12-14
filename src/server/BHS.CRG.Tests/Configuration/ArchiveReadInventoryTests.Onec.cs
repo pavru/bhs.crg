@@ -27,8 +27,8 @@ public partial class ArchiveReadInventoryTests
             "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|return objects.FindAsync(row => ids.Contains(row.CompositeTypeId) && row.Facet == null, ct);",
             Service("предварительная инвентаризация охватывает все карточки семейства, включая архив"));
         reads.Add(
-            "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var rows = await objectRepo.FindAsync(row => ids.Contains(row.CompositeTypeId), ct);",
-            Service("влияние на подбор документов качества считают по активным и архивным материалам и реквизитам документов"));
+            "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var rows = await objectRepo.FindAsync(row => ids.Contains(row.CompositeTypeId)",
+            Service("предпросчёт читает архивные материалы и реквизиты документов, включая строки без типа материала"));
         reads.Add(
             "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|pending = await objectRepo.FindAsync(row => baseIds.Contains(row.Id), ct);",
             Service("базовые карточки из архива продолжают давать унаследованные значения ключа"));

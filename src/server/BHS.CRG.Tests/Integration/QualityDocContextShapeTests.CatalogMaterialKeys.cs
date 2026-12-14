@@ -1,0 +1,109 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+public partial class QualityDocContextShapeTests
+{
+    [Fact]
+    public async Task IdentityImpact_FindsLossInInlineRowsWithoutMaterialTag()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J("""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity']},
+              {'key':'Марка','type':'string'},{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var rowType = await m.Send(new CreateDocumentTypeCommand("Строка другой схемы", "InlineRowWithoutTag",
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Артикул','type':'string'},{'key':'Марка','type':'string'}]}")));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с двумя таблицами", "InlineMixedAct",
+            DocumentTypeKind.Document, null, J($$"""
+            {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+              {'key':'ПрочиеСтроки','type':'array','typeId':'{{rowType.Id}}'}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J("""
+            {'Материалы':[{'Артикул':'Муфта','Марка':'Муфта'}],
+             'ПрочиеСтроки':[{'Артикул':'Муфта','Марка':'Другая'}]}
+            """)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-INLINE");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("муфта", null)], certificate.Id));
+        Assert.True(await HasCertificateAsync("ПрочиеСтроки"));
+
+        using var draft = J("""
+            {'fields':[{'key':'Артикул','type':'string'},{'key':'Марка','type':'string','tags':['identity']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        using var response = await reader.PostAsJsonAsync($"/api/document-types/{seed.MaterialTypeId}/identity-impact",
+            new { schema = draft.RootElement.GetRawText() });
+        response.EnsureSuccessStatusCode();
+        var impact = (await response.Content.ReadFromJsonAsync<IdentityImpact>())!;
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(1, impact.ConflictingLinks);
+        Assert.Equal(0, impact.UnverifiedLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, draft));
+        Assert.True(await HasCertificateAsync("Материалы"));
+        Assert.False(await HasCertificateAsync("ПрочиеСтроки"));
+
+        async Task<bool> HasCertificateAsync(string key) =>
+            ((JsonElement)(await BuildAsync(scope, act.Id)).Context.Data[key]!).EnumerateArray().Single()
+                .TryGetProperty("Качество", out _);
+    }
+
+    [Fact]
+    public async Task LaterScalarCsvBindingUsesDeclaredMaterialTypeWhenReplacingEarlierSubtype()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var unit = await CreateUnitAsync(scope, units.Id, "Штука");
+        var baseSchema = J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Единица','type':'complex','typeId':'{{units.Id}}'},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, baseSchema));
+        var subtype = await m.Send(new CreateDocumentTypeCommand("Подтип с единицей в ключе", "ScalarBaseSubtype",
+            DocumentTypeKind.Composite, seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']}]}
+            """)));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с одним материалом", "MixedBindingsAct",
+            DocumentTypeKind.Document, null, J($$"""{'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}""")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY");
+        var exact = await AddCertAsync(scope, seed.CertTypeId, "QA-EXACT");
+        var exactKey = $"муфта | {unit.Id}";
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("муфта | ", null)], legacy.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new(exactKey, null)], exact.Id));
+
+        const string csv = "A,U\nМуфта,Штука\n";
+        var unitToken = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""";
+        var columns = new Dictionary<string, string> { ["Артикул"] = "A", ["Единица"] = unitToken };
+        await BindAsync(scope, act.Id, "Материал", csv, columns, subtype.Id);
+        var before = (await BuildAsync(scope, act.Id)).Context;
+        Assert.Equal(subtype.Id, before.TabularBindingTypes["Материал"]);
+        Assert.Equal("QA-EXACT", CertificateName((JsonElement)before.Data["Материал"]!));
+
+        var inline = "@@inline:" + JsonSerializer.Serialize(new { typeId = seed.MaterialTypeId, fields = columns });
+        await BindAsync(scope, act.Id, null, csv, new() { ["Материал"] = inline });
+        var after = (await BuildAsync(scope, act.Id)).Context;
+        Assert.False(after.TabularBindingTypes.ContainsKey("Материал"));
+        Assert.Equal("QA-LEGACY", CertificateName((JsonElement)after.Data["Материал"]!));
+        using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", CorePermissions.DataSetsRead);
+        var row = Assert.Single((await reader.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!);
+        Assert.Equal("муфта | ", row.Key);
+
+        static string? CertificateName(JsonElement row) => row.GetProperty("Качество").GetProperty("displayName").GetString();
+    }
+}

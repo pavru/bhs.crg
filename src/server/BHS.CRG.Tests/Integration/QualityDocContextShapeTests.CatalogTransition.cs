@@ -178,14 +178,15 @@ public partial class QualityDocContextShapeTests
         return await builder.BuildAsync(DocumentView.From(doc), TestAccess.All, await builder.LoadSchemasAsync(default), default);
     }
 
-    private static async Task BindAsync(IServiceScope scope, Guid owner, string target, string csv,
+    private static async Task BindAsync(IServiceScope scope, Guid owner, string? target, string csv,
         Dictionary<string, string> mapping, Guid? materializedType = null)
     {
         var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
+        var title = target ?? "Скалярные поля";
         var upload = await data.UploadFileAsync(new UploadFileInput(Encoding.UTF8.GetBytes(csv),
-            target + ".csv", "text/csv", "Материалы", "System", null), default);
+            title + ".csv", "text/csv", "Материалы", "System", null), default);
         var detected = Assert.Single(await data.DetectSourceCandidatesAsync(upload.Id, TestAccess.All, default));
-        var source = await data.CreateSourceAsync(upload.Id, new CreateSourceInput(target, detected.SheetOrPath, null), TestAccess.All, default);
+        var source = await data.CreateSourceAsync(upload.Id, new CreateSourceInput(title, detected.SheetOrPath, null), TestAccess.All, default);
         if (materializedType is { } type)
             await data.SetMaterializationAsync(source.Id, type, mapping, null, null, default);
         await data.CreateBindingAsync(new CreateBindingInput(owner, source.Id, target, materializedType is null ? mapping : null), default);

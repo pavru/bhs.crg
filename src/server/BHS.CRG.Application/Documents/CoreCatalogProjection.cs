@@ -203,7 +203,7 @@ public sealed class CoreCatalogProjectionHandler(
 
             if (spec == CoreRecordTypes.Nomenclature
                 && !tagged.Any(tag => tag.Key == key && declared.Tags.Contains(tag.Tag.Code))
-                && LegacyIntakeField(family, byId, declared, key, targetFamily) is { } legacy)
+                && LegacyIntakeField(family, all, byId, declared, key) is { } legacy)
                 return (null, unitKey, $"Сопоставьте поле «{legacy.Field}» у типа «{legacy.Type}» с назначением «{declared.Title}».");
 
             var old = fields.GetValueOrDefault(key);
@@ -242,6 +242,8 @@ public sealed class CoreCatalogProjectionHandler(
         var projected = root.WithSchema(draft);
         projected.SetOwner(TypeOwner.Core);
         byId[root.Id] = projected;
+        if (spec == CoreRecordTypes.Nomenclature && ChangedLookupKey(family, all, byId) is { } changedKey)
+            return (null, unitKey, $"Проекция изменила бы действующий ключ поиска номенклатуры у типа «{changedKey}». Требуется предварительная сверка.");
         var conflicts = TagCardinalityValidator.Validate(tags, projected, all).Select(v => v.Describe())
             .Concat(RoleResolution.OverlapProblems(tags, projected, all))
             .Concat(TypeOwnershipRules.Violations(projected, byId)).ToArray();
@@ -257,8 +259,21 @@ public sealed class CoreCatalogProjectionHandler(
         return (draft, unitKey, null);
     }
 
+    private static string? ChangedLookupKey(IReadOnlyList<DocumentType> family, IReadOnlyList<DocumentType> all,
+        IReadOnlyDictionary<Guid, DocumentType> byId)
+    {
+        var proposed = byId.Values.ToArray();
+        foreach (var type in family)
+        {
+            var key = SchemaTags.OrderedKeysWithTag(type, all, FunctionalTag.Identity);
+            if (key.Count > 0 && !key.SequenceEqual(SchemaTags.OrderedKeysWithTag(byId[type.Id], proposed, FunctionalTag.Identity)))
+                return type.Name;
+        }
+        return null;
+    }
+
     private static (string Type, string Field)? LegacyIntakeField(IReadOnlyList<DocumentType> family,
-        IReadOnlyDictionary<Guid, DocumentType> byId, ModuleFieldSpec declared, string key, IReadOnlySet<Guid> units)
+        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, ModuleFieldSpec declared, string key)
     {
         var article = declared.Tags.Contains(FunctionalTag.NomenclatureArticle);
         var unit = declared.Tags.Contains(FunctionalTag.NomenclatureUnit);
@@ -276,10 +291,14 @@ public sealed class CoreCatalogProjectionHandler(
                     && LooksLikeArticle(field.Key, field.Title));
                 if (legacy is not null && legacy.Key != key) return (type.Name, legacy.Title);
             }
-            else if (intake.Fields.FirstOrDefault(field => field.Key != key && field.TargetTypeId is { } id
-                         && units.Contains(id)) is { } legacy)
+            else
             {
-                return (type.Name, legacy.Title);
+                // Пока роль единицы не назначена, краткая форма подставляет её по имени
+                // во все подходящие поля выбора, в том числе из отдельного справочника.
+                var mapped = CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit);
+                var legacy = intake.Fields.FirstOrDefault(field => field.Key != key && field.TargetTypeId is not null
+                    && (mapped is null || field.Key == mapped));
+                if (legacy is not null) return (type.Name, legacy.Title);
             }
         }
         return null;

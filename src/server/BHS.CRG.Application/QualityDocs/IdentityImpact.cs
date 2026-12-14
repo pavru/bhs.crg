@@ -51,8 +51,9 @@ public class IdentityImpactHandler(
         var after = MaterialIdentity.KeysOf(proposed);
         var beforeTypes = MaterialTypes(types);
         var afterTypes = MaterialTypes(proposed);
+        var beforeQualityField = MaterialIdentity.QualityDocFieldOf(types);
         var afterQualityField = MaterialIdentity.QualityDocFieldOf(proposed);
-        var keyShapeChanged = !before.SequenceEqual(after) || MaterialIdentity.QualityDocFieldOf(types) != afterQualityField;
+        var keyShapeChanged = !before.SequenceEqual(after) || beforeQualityField != afterQualityField;
         var schemaChanged = keyShapeChanged || beforeTypes.Count != afterTypes.Count
             || beforeTypes.Any(pair => !afterTypes.TryGetValue(pair.Key, out var fields)
                 || !pair.Value.SequenceEqual(fields));
@@ -66,7 +67,9 @@ public class IdentityImpactHandler(
         var replacements = (q.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
         containers.UnionWith(nextContainers);
         var ids = containers.ToArray();
-        var rows = await objectRepo.FindAsync(row => ids.Contains(row.CompositeTypeId), ct);
+        var documentTypes = types.Where(type => type.Kind == DocumentTypeKind.Document).Select(type => type.Id).ToHashSet();
+        var rows = await objectRepo.FindAsync(row => ids.Contains(row.CompositeTypeId)
+            || row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId), ct);
         var objects = rows.ToDictionary(row => row.Id);
         var pending = rows;
         for (var depth = 0; depth < BaseRefReader.MaxDepth && pending.Count > 0; depth++)
@@ -86,24 +89,25 @@ public class IdentityImpactHandler(
         {
             var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
             var setId = scope.Level == CatalogScope.Set ? scope.Id : null;
+            var document = setId is not null && documentTypes.Contains(row.CompositeTypeId);
             var oldData = await EffectiveDataAsync(row, scope, objects, null, scopes);
             var nextData = await EffectiveDataAsync(row, scope, objects, replacements, scopes);
-            var old = MaterialRows(oldData, row.CompositeTypeId, before, oldSchema,
-                value => MaterialDocumentFields.Resolve(value, setId, objects, null)).ToDictionary();
-            var next = MaterialRows(nextData, row.CompositeTypeId, after, nextSchema,
-                value => MaterialDocumentFields.Resolve(value, setId, objects, replacements)).ToDictionary();
+            var old = MaterialRows(oldData, row.CompositeTypeId, before, oldSchema, beforeQualityField, document,
+                value => MaterialDocumentFields.Resolve(value, setId, objects, null));
+            var next = MaterialRows(nextData, row.CompositeTypeId, after, nextSchema, afterQualityField, document,
+                value => MaterialDocumentFields.Resolve(value, setId, objects, replacements));
             foreach (var key in old.Keys.Union(next.Keys))
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
         var links = await linkRepo.GetAllAsync(ct);
         var unverified = schemaChanged && links.Count > 0
-            ? await UnverifiedLinksAsync(types, links, scopes, ct) : [];
+            ? await UnverifiedLinksAsync(documentTypes, links, scopes, ct) : [];
         var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes, unverified);
         return new(schemaChanged || candidates.Any(row => row.Before != row.After), before, after,
             effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
     }
 
-    private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlyList<DocumentType> types,
+    private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlySet<Guid> documentTypes,
         IReadOnlyList<MaterialQualityLink> links, MaterialScopes scopes, CancellationToken ct)
     {
         // Реквизиты не содержат подставленных строк набора. Результат генерации зависит от входных
@@ -112,7 +116,6 @@ public class IdentityImpactHandler(
         var bindings = await bindingRepo.GetAllAsync(ct);
         if (bindings.Count == 0) return [];
         var owners = bindings.Select(binding => binding.OwnerId).Distinct().ToArray();
-        var documentTypes = types.Where(type => type.Kind == DocumentTypeKind.Document).Select(type => type.Id).ToArray();
         var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set
             && documentTypes.Contains(row.CompositeTypeId), ct);
         var unverified = new HashSet<Guid>();
@@ -144,28 +147,44 @@ public class IdentityImpactHandler(
         return chain.Aggregate(BaseRefReader.MergeObjects);
     }
 
-    private static IEnumerable<KeyValuePair<string, MaterialMatchKeys>> MaterialRows(JsonElement value, Guid type,
-        string[] fields, MaterialKeySchema schema, Func<JsonElement, JsonElement> resolveValue,
-        string path = "", int depth = -1)
+    private static Dictionary<string, MaterialMatchKeys> MaterialRows(JsonElement data, Guid rootType,
+        string[] fields, MaterialKeySchema schema, string? qualityField, bool document, Func<JsonElement, JsonElement> resolveValue)
     {
-        if (depth >= MaterialKeySchema.MaxDepth) yield break;
-        value = resolveValue(value);
-        if (value.ValueKind == JsonValueKind.Array)
+        var rows = new Dictionary<string, MaterialMatchKeys>(StringComparer.Ordinal);
+        Walk(data, rootType, "", -1);
+        return rows;
+
+        void Walk(JsonElement value, Guid? declaredType, string path, int depth)
         {
-            var index = 0;
-            foreach (var item in value.EnumerateArray())
-                foreach (var material in MaterialRows(item, type, fields, schema, resolveValue, $"{path}[{index++}]", depth + 1))
-                    yield return material;
-            yield break;
+            if (depth >= MaterialKeySchema.MaxDepth) return;
+            value = resolveValue(value);
+            if (value.ValueKind == JsonValueKind.Array)
+            {
+                var index = 0;
+                foreach (var item in value.EnumerateArray()) Walk(item, declaredType, $"{path}/{index++}", depth + 1);
+                return;
+            }
+            if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
+            var type = schema.TypeOf(value, declaredType);
+            // Генерация проверяет вложенные объекты реквизитов и при отсутствии тэга материала.
+            var candidate = document ? depth >= 0 : type is { } id && schema.IsMaterial(id);
+            if (candidate && (qualityField is null || !MaterialIdentity.HasQualityDoc(value, qualityField)))
+            {
+                var keys = MaterialIdentity.MatchKeysOf(value, fields, schema.ReferenceFields(type), resolveValue: resolveValue);
+                if (!IdentityKey.IsEmpty(keys.Current) || !IdentityKey.IsEmpty(keys.Legacy)) rows[path] = keys;
+            }
+            foreach (var property in value.EnumerateObject())
+            {
+                if (depth >= 0 && property.Name == qualityField) continue;
+                var childType = schema.FieldType(type, property.Name);
+                if (document || childType is not null)
+                    Walk(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1);
+            }
         }
-        if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) yield break;
-        if (schema.IsMaterial(type))
-            yield return new(path, MaterialIdentity.MatchKeysOf(value, fields, schema.ReferenceFields(type), resolveValue: resolveValue));
-        foreach (var (key, child) in schema.InlineFields(type))
-            if (value.TryGetProperty(key, out var item))
-                foreach (var material in MaterialRows(item, child, fields, schema, resolveValue, $"{path}.{key}", depth + 1))
-                    yield return material;
     }
+
+    private static string EscapePath(string key) => key.Replace("~", "~0", StringComparison.Ordinal)
+        .Replace("/", "~1", StringComparison.Ordinal);
 
     private static Dictionary<Guid, (string Key, string Type, Guid? Target)[]> MaterialTypes(
         IReadOnlyList<DocumentType> types)

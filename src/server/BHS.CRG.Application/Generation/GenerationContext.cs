@@ -18,6 +18,12 @@ public class GenerationContext
     /// <summary>Фактические типы строк привязанных наборов. Эти сведения не входят в данные шаблона.</summary>
     public IReadOnlyDictionary<string, Guid?> TabularBindingTypes => _tabularBindingTypes;
 
+    public void SetScalarBinding(string key, object value)
+    {
+        Set(key, value);
+        _tabularBindingTypes.Remove(key);
+    }
+
     public void SetTabularBinding(string key, JsonElement value, Guid? rowTypeId)
     {
         Set(key, value);

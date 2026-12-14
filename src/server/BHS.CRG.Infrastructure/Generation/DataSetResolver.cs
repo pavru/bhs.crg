@@ -302,7 +302,7 @@ public class DataSetResolver(
                                 // и ResolveContextRefsAsync, и ScanLeftoverRefs пропускают всё, что
                                 // не JsonElement, — то есть сырой маркер уехал бы в data.json и в
                                 // сохранённые данные записи неразрешённым и никем не замеченным.
-                                ctx.Set(fieldKey, value is Dictionary<string, object?> composite
+                                ctx.SetScalarBinding(fieldKey, value is Dictionary<string, object?> composite
                                     ? JsonSerializer.SerializeToElement(composite)
                                     : value);
                         }
