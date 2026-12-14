@@ -78,6 +78,12 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
     fun queuedLine(id: String) = editBase?.line(id, lines)
     fun changeLine(line: WorkLine) = model.changeNonProjectDraft(draft.changeLine(line, queuedLine(line.id)))
     fun baseLine(id: String) = if (editBase == null) savedById[id] else queuedLine(id)
+    fun missingProof(line: WorkLine): Boolean {
+        val persisted = if (editBase == null) savedById[line.id] else editBase.serverLine(line.id)
+        return line.missingNonProjectProof(persisted, assignments.find { it.id == line.dailyAssignmentId })
+    }
+
+    fun detach(line: WorkLine) = model.changeNonProjectDraft(draft.detachLine(line.id))
     fun issuedLine(line: WorkLine): WorkLine? =
         line.takeIf { it.dailyAssignmentId != null } ?: draft.assignmentOrigins[line.id]?.takeUnless { origin ->
             lines.any { it.id != line.id && it.dailyAssignmentId == origin.dailyAssignmentId }
@@ -121,7 +127,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                 }
                 if (edit && existing != null && focus == existing.id && canEdit) {
                     NonProjectLineEditor(existing, baseLine(existing.id), issuedLine(existing), profile,
-                        onChange = ::changeLine,
+                        onChange = ::changeLine, onDetach = if (missingProof(existing)) ({ detach(existing) }) else null,
                         onRemove = { model.changeNonProjectDraft(draft.removeLine(existing.id)); focus = null })
                 }
             }
@@ -145,7 +151,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(profile.lineName(line), style = MaterialTheme.typography.titleMedium)
                         if (canEdit) NonProjectLineEditor(line, baseLine(line.id), issuedLine(line), profile,
-                            onChange = ::changeLine,
+                            onChange = ::changeLine, onDetach = if (missingProof(line)) ({ detach(line) }) else null,
                             onRemove = { model.changeNonProjectDraft(draft.removeLine(line.id)) })
                         else if (line.workTypeId != null) Text("Объём · ${line.volume ?: "без объёма"}")
                     }
@@ -209,7 +215,7 @@ internal fun NonProjectEntry(model: EntryModel, profile: FieldSession, online: B
 @Composable
 private fun NonProjectLineEditor(
     line: WorkLine, base: WorkLine?, issued: WorkLine?, profile: FieldSession,
-    onChange: (WorkLine) -> Unit, onRemove: () -> Unit,
+    onChange: (WorkLine) -> Unit, onRemove: () -> Unit, onDetach: (() -> Unit)? = null,
 ) {
     var choosing by remember(line.id) { mutableStateOf(false) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -241,6 +247,10 @@ private fun NonProjectLineEditor(
         val unit = profile.unit(line.unitId)
         OutlinedTextField(line.volume.orEmpty(), { onChange(line.copy(volume = it.ifBlank { null })) },
             label = { Text(listOfNotNull("Объём (необязательно)", unit).joinToString(" · ")) }, singleLine = true)
+    }
+    if (onDetach != null) {
+        Text("Связь с заданием больше не подтверждена.")
+        TextButton(onClick = onDetach) { Text("Убрать связь с заданием") }
     }
     TextButton(onClick = onRemove) { Text("Убрать строку") }
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { NON_PROJECT_KEY, actOnNonProjectReport, useNonProjectReviewQueue, type NonProjectReport } from '@/shared/api/nonProjectWork';
+import { NON_PROJECT_KEY, actOnNonProjectReport, useNonProjectReviewQueue, useNonProjectSnapshot, useNonProjectVersions,
+  type NonProjectReport } from '@/shared/api/nonProjectWork';
 import { formatDatePrecise } from '@/shared/format/format';
 import { Banner } from '@/shared/ui/Banner';
 import { Button, IconButton } from '@/shared/ui/Button';
@@ -14,6 +15,7 @@ import { newUuid } from '@/shared/utils/localId';
 import { apiError } from '@/shared/utils/apiError';
 import { reviewMarkStyle } from '../review/reviewMarks';
 import { ReportJournal } from '../review/ReportJournal';
+import { ReportVersionBar } from '../review/ReportVersionBar';
 import { reportShifts } from '../entry/reportPresentation';
 
 export function NonProjectReview() {
@@ -66,6 +68,11 @@ function ReviewReport({ report, title, close, canDecide, correct }: {
 }) {
   const [returning, setReturning] = useState(false);
   const [comment, setComment] = useState('');
+  const [number, selectVersion] = useState<number>();
+  const currentVersion = report.currentVersion ?? 1;
+  const versions = useNonProjectVersions(report.id, currentVersion);
+  const snapshot = useNonProjectSnapshot(report.id, number);
+  const shown = number === undefined ? report : snapshot.data;
   const cache = useQueryClient();
   const decision = useMutation({
     mutationFn: (action: 'accept' | 'return') =>
@@ -78,8 +85,8 @@ function ReviewReport({ report, title, close, canDecide, correct }: {
   return <Card title={title} actions={
     <div className="flex flex-wrap justify-end gap-2">
       <Button variant="text" aria-expanded onClick={close}>Свернуть отчёт</Button>
-      {correct && <Button onClick={correct}>Исправить отчёт</Button>}
-      {canDecide && (returning ? <>
+      {correct && number === undefined && <Button onClick={correct}>Исправить отчёт</Button>}
+      {canDecide && number === undefined && (returning ? <>
         <Button disabled={!comment.trim()} loading={decision.isPending} onClick={() => decision.mutate('return')}>Вернуть отчёт</Button>
         <Button variant="text" onClick={() => setReturning(false)}>Отмена</Button>
       </> : <>
@@ -88,14 +95,28 @@ function ReviewReport({ report, title, close, canDecide, correct }: {
       </>)}
     </div>
   }>
-    <ReviewMarks report={report} />
-    {report.periodClosed && <StatusText>Период закрыт · версия {report.currentVersion}</StatusText>}
-    {report.lines.map((line, index) => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
-      <p className="text-label-medium">Строка {index + 1}</p>
-      {line.workTypeId && <p>Объём · {line.volume == null ? 'без объёма' : [line.volume, line.unitName].filter(value => value != null).join(' ')}</p>}
-      {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
-    </Card>)}
-    <p>Часы за смену · {report.hours ?? 'не указаны'}</p>
+    {versions.isError && <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void versions.refetch() }]}>
+      {apiError(versions.error, 'Не удалось загрузить версии отчёта.')}
+    </Banner>}
+    <ReportVersionBar currentVersion={currentVersion} versions={versions.data?.items ?? []}
+      viewedVersion={number ?? currentVersion} atClosingVersion={versions.data?.atClosingVersion ?? null}
+      onChange={selectVersion} />
+    {number !== undefined && snapshot.isPending && <p role="status">Загрузка версии…</p>}
+    {snapshot.isError && <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void snapshot.refetch() }]}>
+      {apiError(snapshot.error, 'Не удалось открыть версию отчёта.')}
+    </Banner>}
+    {shown && <>
+      <ReviewMarks report={shown} />
+      {shown.periodClosed && <StatusText>Период закрыт · версия {shown.currentVersion}</StatusText>}
+      {shown.lines.map((line, index) => <Card key={line.id} title={line.description || line.workTypeName || 'Работа'}>
+        <p className="text-label-medium">Строка {index + 1}</p>
+        {line.workTypeId && <p>Объём · {line.volume == null ? 'без объёма' : [line.volume, line.unitName].filter(value => value != null).join(' ')}</p>}
+        {line.comment && <p>{line.comment}</p>}
+        {line.assignmentCancelled && <StatusText tone="warning">Задание отменено</StatusText>}
+      </Card>)}
+      <p>Часы за смену · {shown.hours ?? 'не указаны'}</p>
+      {shown.note && <p className="whitespace-pre-wrap">{shown.note}</p>}
+    </>}
     <ReportJournal id={report.id} nonProjectVersion={report.version} />
     {returning && <TextField label="Что исправить" value={comment} onChange={event => setComment(event.target.value)} />}
     {decision.isError && <Banner tone="error">{apiError(decision.error, 'Не удалось сохранить решение.')}</Banner>}

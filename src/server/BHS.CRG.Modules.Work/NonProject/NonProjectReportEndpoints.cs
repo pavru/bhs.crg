@@ -67,13 +67,17 @@ internal static class NonProjectReportEndpoints
     }
 
     private static async Task<IResult> VersionsAsync(Guid id, IModuleUser user, IModuleEmployees employees,
-        ReportReads reads, CancellationToken ct)
+        ReportReads reads, ReportPeriods periods, CancellationToken ct)
     {
         var viewer = await ReaderAsync(user, employees, ct);
         if (await reads.FindAsync(viewer, id, ct) is not { } report || !ReportReads.ContentVisible(report, viewer, user.Id))
             throw NotFound();
         var versions = await reads.VersionListsAsync(viewer, user.Id, [report], ct);
-        return Results.Ok(new { items = versions.GetValueOrDefault(id) ?? [] });
+        int? atClosingVersion = null;
+        if (await periods.ClosingAsync(report, ct) is { } closing)
+            atClosingVersion = (await reads.VersionAtClosingAsync(viewer, user.Id, id, report.CurrentVersion, closing.Id, ct))
+                ?.Number ?? report.CurrentVersion;
+        return Results.Ok(new { items = versions.GetValueOrDefault(id) ?? [], atClosingVersion });
     }
 
     private static async Task<IResult> VersionAsync(Guid id, int number, IModuleUser user, IModuleEmployees employees,

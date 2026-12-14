@@ -36,7 +36,7 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
         val actions = dao.pending().groupBy { it.reportId }
         val deliveries = db.deliveryDao().states().associateBy { it.reportId }
         val bases = actions.filterKeys { it in nonProjectIds }.mapValues { (id, queue) ->
-            nonProjectEditBase(queue, deliveries[id])
+            nonProjectQueueBase(queue, deliveries[id])
         }
         ReportQueueState(actions.keys, deliveries, bases)
     }
@@ -360,8 +360,24 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
     internal suspend fun nonProjectSaveBase(report: LocalReport): NonProjectEditBase {
         val actions = dao.pendingAfter(report.report.id, 0)
         return if (actions.isEmpty()) NonProjectEditBase(report.lines)
-        else nonProjectEditBase(actions, db.deliveryDao().state(report.report.id))
+        else nonProjectQueueBase(actions, db.deliveryDao().state(report.report.id))
     }
+
+    private suspend fun nonProjectQueueBase(
+        actions: List<PendingReportAction>, delivery: FieldDeliveryState?,
+    ): NonProjectEditBase {
+        val first = actions.first()
+        // В старой очереди EDIT после CREATE мог остаться без базы. Берём только снимок подтверждённой версии.
+        val confirmed = if (first.action == ReportAction.EDIT && first.snapshot().repairBase == null) {
+            delivery?.version?.let { version ->
+                remoteReport(delivery.remoteId)?.takeIf { it.fieldText("version") == version }?.nonProjectWireLines()
+            }.orEmpty()
+        } else emptyList()
+        return nonProjectEditBase(actions, delivery, confirmed)
+    }
+
+    internal suspend fun nonProjectProofs(date: String, lines: List<WorkLine>) =
+        db.withNonProjectProofs(date, lines)
 
     internal suspend fun nonProjectSnapshots() = NonProjectSync(db).snapshots()
 
@@ -404,7 +420,8 @@ class OfflineReportStore internal constructor(private val db: OfflineDatabase,
                 }
                 if (rejected != null) rejected.repairBase else dao.loadReport(current).lines
             } else if ((current.constructionId != null || current.isNonProject) && delivery?.bindingJson == null &&
-                (current.status == ReportStatus.SUBMITTED || delivery?.version != null)) {
+                (current.status == ReportStatus.SUBMITTED || delivery?.version != null ||
+                    current.isNonProject && delivery?.request()?.version == "0")) {
                 dao.loadReport(current).lines
             } else null
             val placement = input.placement

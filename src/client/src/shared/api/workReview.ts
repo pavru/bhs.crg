@@ -176,6 +176,7 @@ export function editReviewReport(
 
 export interface ReviewJournalEntry {
   seq: number;
+  changeId?: string;
   kind: string;
   author: { name: string };
   executor: { name: string };
@@ -202,10 +203,11 @@ export function readReviewJournal(id: string, signal?: AbortSignal, nonProject =
     .then(response => response.data.items);
 }
 
-export function useReviewJournal(id: string, nonProjectVersion?: string) {
+export function useReviewJournal(id: string, nonProjectVersion?: string, enabled = true) {
   const nonProject = nonProjectVersion !== undefined;
   return useQuery({
     queryKey: nonProject ? [...REVIEW_JOURNAL_KEY, 'nonproject', id, nonProjectVersion] : [...REVIEW_JOURNAL_KEY, id],
+    enabled,
     queryFn: ({ signal }) => readReviewJournal(id, signal, nonProject),
   });
 }

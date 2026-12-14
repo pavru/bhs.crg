@@ -78,6 +78,41 @@ class NonProjectOfflineTest {
     }
 
     @Test
+    fun keepsTheUnitOfTheFrozenCreateForAnEditQueuedBeforeAcknowledgement() = runBlocking {
+        val id = UUID.randomUUID()
+        val line = WorkLine(UUID.randomUUID().toString(), workTypeId = UUID.randomUUID().toString(),
+            unitId = UUID.randomUUID().toString(), volume = "8")
+        val input = ReportInput(ReportPlacement(zone, nonProject = true), day, hours = "2", lines = listOf(line))
+        val db = OfflineDatabase.open(context, owner)
+        OfflineReportStore(db).use { store ->
+            val initial = store.create(id, input, LocalAction(UUID.randomUUID(), time))
+            val delivery = FieldDeliveryStore(db)
+            val edited = line.copy(volume = "12")
+            var calls = 0
+            FieldOutbox(delivery, get = { error(it) }, nonProjectReports = true, send = { request ->
+                assertEquals(0, calls++)
+                assertEquals("0", request.version)
+                store.edit(id, initial.report.revision, input.copy(lines = listOf(edited)), LocalAction(UUID.randomUUID(), time))
+                buildJsonObject {
+                    put("id", id.toString())
+                    put("version", "1")
+                    put("seq", 1)
+                    put("isNonProject", true)
+                    put("lines", request.body.getValue("lines"))
+                }.toString().encodeToByteArray()
+            }).deliver()
+            val edit = delivery.pending().single()
+            assertEquals(listOf(line), edit.snapshot().repairBase)
+            val current = requireNotNull(store.report(id))
+            assertEquals(line, store.nonProjectSaveBase(current).serverLine(line.id))
+            // Очередь прежней версии приложения восстанавливает основание из подтверждённого снимка.
+            db.dao().updateAction(edit.copy(snapshotJson = fieldSyncJson.encodeToString(edit.snapshot().copy(repairBase = null))))
+            assertEquals(line, store.nonProjectSaveBase(current).serverLine(line.id))
+            assertEquals(line, store.reportQueue(setOf(id.toString())).nonProjectBases[id.toString()]?.serverLine(line.id))
+        }
+    }
+
+    @Test
     fun restoresTheSameDraftAndSeparateShiftAfterReopen() = runBlocking {
         val id = UUID.randomUUID()
         val night = UUID.randomUUID()

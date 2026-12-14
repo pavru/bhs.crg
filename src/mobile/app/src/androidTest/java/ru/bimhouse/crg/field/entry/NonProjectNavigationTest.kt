@@ -253,13 +253,22 @@ class NonProjectNavigationTest {
     }
 
     @Test
-    fun keepsVolumeUntilTheInstallerChoosesTheCorrectUnitAfterDeliveryChangesTheBase() {
+    fun keepsVolumeUntilTheInstallerChoosesTheCorrectUnitAfterDeliveryChangesTheBase() =
+        deliveryChangesTheBase(linked = false)
+
+    @Test
+    fun detachesAnUnconfirmedCancelledAssignmentWithoutLosingVolume() =
+        deliveryChangesTheBase(linked = true)
+
+    private fun deliveryChangesTheBase(linked: Boolean) {
         context.deleteDatabase(owner.databaseName())
         val id = UUID(0x2142, 3).toString()
         val key = nonProjectKey(day.toString(), Shift.DAY)
         val oldUnit = UUID(0x2142, 40).toString()
         val newUnit = UUID(0x2142, 41).toString()
-        val original = WorkLine(UUID.randomUUID().toString(), workTypeId = UUID(0x2142, 32).toString(), unitId = oldUnit)
+        val original = WorkLine(UUID.randomUUID().toString(), workTypeId = UUID(0x2142, 32).toString(),
+            unitId = if (linked) newUnit else oldUnit, dailyAssignmentId = UUID.randomUUID().toString().takeIf { linked })
+        val originalVolume = if (linked) "Объём (необязательно) · шт." else "Объём (необязательно) · м"
         runBlocking {
             withHistoryDatabase(context, owner) { db ->
                 db.dao().insert(ReportRecord(id, null, null, zone.id, null, zone.id, day.toString(), Shift.DAY,
@@ -267,6 +276,12 @@ class NonProjectNavigationTest {
                     null, 1, nonProjectKey = key))
                 db.dao().insertLines(listOf(ReportLineRecord(id, 0, original)))
                 db.deliveryDao().save(FieldDeliveryState(id, version = "1"))
+                val taskId = original.dailyAssignmentId
+                if (taskId != null) {
+                    val task = NonProjectAssignment(taskId, "Маркировка линий", original.workTypeId, original.unitId, canTransfer = false)
+                    db.syncDao().saveReferenceState(ReferenceSyncState("nonproject-assignments", day.toString(), true,
+                        "device", fieldSyncJson.encodeToString(NonProjectAssignmentSnapshot(day.toString(), listOf(task)))))
+                }
             }
         }
         fun pick(work: String) {
@@ -282,7 +297,7 @@ class NonProjectNavigationTest {
             pick("Проверка изоляции")
             saveReport()
             pick("Маркировка линий")
-            compose.onNodeWithText("Объём (необязательно) · м").performScrollTo().performTextInput("12")
+            compose.onNodeWithText(originalVolume).performScrollTo().performTextInput("12")
             runBlocking {
                 withHistoryDatabase(context, owner) { db ->
                     val delivery = FieldDeliveryStore(db)
@@ -300,20 +315,29 @@ class NonProjectNavigationTest {
             }
             compose.onNodeWithText("Сохранить").performScrollTo().performClick()
             compose.waitUntil(5_000) {
-                compose.onAllNodes(hasText("Выберите вид работы снова", substring = true)).fetchSemanticsNodes().isNotEmpty()
+                val error = if (linked) "Уберите связь, чтобы сохранить работу и объём" else "Выберите вид работы снова"
+                compose.onAllNodes(hasText(error, substring = true)).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNode(hasText("Объём (необязательно) · м") and hasText("12")).assertExists()
+            compose.onNode(hasText(originalVolume) and hasText("12")).assertExists()
             compose.onNodeWithText("Отчёты").performClick()
             openReport()
-            pick("Маркировка линий")
-            compose.onNodeWithText("Объём (необязательно) · шт.").assertExists()
-            compose.onNode(hasText("Объём (необязательно) · шт.") and hasText("12")).assertDoesNotExist()
+            if (linked) {
+                val detach = "Убрать связь с заданием"
+                compose.waitUntil(5_000) { compose.onAllNodes(hasText(detach)).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText(detach).performScrollTo().performClick()
+                compose.onNode(hasText(originalVolume) and hasText("12")).assertExists()
+            } else {
+                pick("Маркировка линий")
+                compose.onNodeWithText("Объём (необязательно) · шт.").assertExists()
+                compose.onNode(hasText("Объём (необязательно) · шт.") and hasText("12")).assertDoesNotExist()
+            }
             saveReport()
         }
         runBlocking {
             withHistoryDatabase(context, owner) { db ->
                 assertEquals("2", db.deliveryDao().state(id)?.version)
-                assertEquals(original.copy(unitId = newUnit), db.dao().pending().single().snapshot().lines.single())
+                val expected = original.withoutAssignment().copy(unitId = newUnit, volume = "12".takeIf { linked })
+                assertEquals(expected, db.dao().pending().single().snapshot().lines.single())
             }
         }
     }

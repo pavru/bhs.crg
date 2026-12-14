@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from './client';
 import type { WorkMark } from './work';
+import type { ReviewReportVersion } from './workReview';
 import type { ReportShift, ReportStatus } from './workReports';
 
 const root = '/work/nonproject';
@@ -137,6 +138,24 @@ export type NonProjectSave = Pick<NonProjectReport, 'date' | 'shift' | 'hours' |
 
 export const readNonProjectReport = (id: string) =>
   apiClient.get<NonProjectReport>(root + '/reports/' + id).then(r => r.data);
+
+export function useNonProjectVersions(id: string, currentVersion?: number) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, 'versions', id, currentVersion],
+    enabled: (currentVersion ?? 1) > 1,
+    queryFn: ({ signal }) => apiClient.get<WithItems<ReviewReportVersion> & { atClosingVersion: number | null }>(
+      root + '/reports/' + id + '/versions', { signal }).then(r => r.data),
+  });
+}
+
+export function useNonProjectSnapshot(id: string, number?: number) {
+  return useQuery({
+    queryKey: [...NON_PROJECT_KEY, 'snapshot', id, number],
+    enabled: number !== undefined,
+    queryFn: ({ signal }) => apiClient.get<NonProjectReport>(root + '/reports/' + id + '/versions/' + number,
+      { signal }).then(r => r.data),
+  });
+}
 
 export const saveNonProjectReport = (id: string, seen: string, body: NonProjectSave) =>
   apiClient.put<NonProjectReport>(root + '/reports/' + id, body, version(seen)).then(r => r.data);

@@ -42,15 +42,18 @@ function journalDetails(entry: ReviewJournalEntry) {
   </>;
 }
 
-export function ReportJournal({ id, nonProjectVersion }: { id: string; nonProjectVersion?: string }) {
-  const journal = useReviewJournal(id, nonProjectVersion);
+export function ReportJournal({ id, nonProjectVersion, entries }: {
+  id: string; nonProjectVersion?: string; entries?: ReviewJournalEntry[];
+}) {
+  const journal = useReviewJournal(id, nonProjectVersion, entries === undefined);
+  const items = entries ?? journal.data;
   return <section className="min-w-0 space-y-3" aria-label="Журнал отчёта">
     <h2 className="text-title-medium">Журнал</h2>
-    {journal.isPending && <p role="status" className="text-body-small text-on-surface-variant">Загрузка журнала…</p>}
-    {journal.isError && <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void journal.refetch() }]}>
+    {entries === undefined && journal.isPending && <p role="status" className="text-body-small text-on-surface-variant">Загрузка журнала…</p>}
+    {entries === undefined && journal.isError && <Banner tone="error" actions={[{ label: 'Повторить', onClick: () => void journal.refetch() }]}>
       {apiError(journal.error, 'Не удалось загрузить журнал.')}
     </Banner>}
-    {journal.data && <JournalFeed entries={journal.data.map(entry => {
+    {items && <JournalFeed entries={items.map(entry => {
       const emptySave = nonProjectVersion !== undefined && entry.kind === 'updated' && entry.changes?.length === 0;
       const title = emptySave ? 'Отчёт сохранён без изменений' :
         Object.hasOwn(titleByKind, entry.kind) ? titleByKind[entry.kind] : entry.kind;

@@ -31,7 +31,11 @@ internal fun EntryModel.saveNonProject(draft: NonProjectDraft, submitNow: Boolea
         finishNonProjectDraft(draft.key) {
             val previous = nonProjectReport(draft.date, shift)
             val base = previous?.let { nonProjectSaveBase(it) }
-            for (line in lines) {
+            val proven = nonProjectProofs(draft.date, lines)
+            check(proven.none { it.missingNonProjectProof(base?.serverLine(it.id)) }) {
+                "Связь с заданием больше не подтверждена. Уберите связь, чтобы сохранить работу и объём."
+            }
+            for (line in proven) {
                 val kind = session?.work(line.workTypeId) ?: continue
                 val persisted = base?.line(line.id, lines)
                 val unit = persisted?.takeIf { it.workTypeId == kind.id }?.unitId
@@ -46,13 +50,13 @@ internal fun EntryModel.saveNonProject(draft: NonProjectDraft, submitNow: Boolea
                 "Укажите часы за смену."
             }
             val input = ReportInput(ReportPlacement(profile.companyZone, nonProject = true),
-                date, shift, parsed?.toPlainString(), previous?.report?.note, lines)
+                date, shift, parsed?.toPlainString(), previous?.report?.note, proven)
             val id = previous?.report?.id?.let(UUID::fromString) ?: UUID.randomUUID()
             val saved = when {
                 previous == null -> create(id, input, newEntryAction())
                 status == ReportStatus.ACCEPTED -> {
                     check(draft.repair) { "Откройте исправление принятого отчёта." }
-                    repairAccepted(previous.copy(report = previous.report.copy(hours = input.hours), lines = lines), newEntryAction())
+                    repairAccepted(previous.copy(report = previous.report.copy(hours = input.hours), lines = proven), newEntryAction())
                 }
                 else -> edit(id, previous.report.revision, input, newEntryAction())
             }

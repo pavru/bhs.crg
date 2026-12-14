@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { NON_PROJECT_KEY, correctNonProjectReport, readNonProjectReport, sameNonProjectLine, type NonProjectLine,
   type NonProjectReport } from '@/shared/api/nonProjectWork';
+import { readReviewJournal } from '@/shared/api/workReview';
 import { Banner } from '@/shared/ui/Banner';
 import { Button } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
@@ -15,6 +16,7 @@ import { apiError } from '@/shared/utils/apiError';
 import { newUuid } from '@/shared/utils/localId';
 import { NonProjectWorkChoice, type WorkInput } from './NonProjectWorkChoice';
 import { ReportComparison } from './ReportComparison';
+import { ReportJournal } from '../review/ReportJournal';
 
 function workMatches(work: WorkInput, line: NonProjectLine) {
   return (work.workTypeId ?? null) === (line.workTypeId ?? null) &&
@@ -42,7 +44,23 @@ export function NonProjectCorrection({ report, title, close }: {
     : Number.isFinite(Number(hours)) && Number(hours) >= 0 && Number(hours) <= 24;
   const valid = validHours && lines.every(line => line.workTypeId || line.description?.trim());
 
-  const read = useMutation({ mutationFn: () => readNonProjectReport(report.id) });
+  async function openCurrent() {
+    await Promise.all([
+      cache.invalidateQueries({ queryKey: NON_PROJECT_KEY }),
+      cache.invalidateQueries({ queryKey: ['work', 'summary'] }),
+    ]);
+    close();
+  }
+
+  const read = useMutation({
+    mutationFn: async (verify: boolean) => {
+      const journal = verify ? await readReviewJournal(report.id, undefined, true) : undefined;
+      const current = await readNonProjectReport(report.id);
+      const changeId = attempt.current?.id;
+      const recorded = !!changeId && journal?.some(entry => entry.kind === 'corrected' && entry.changeId === changeId) === true;
+      return { current, journal, recorded };
+    },
+  });
   const write = useMutation({
     mutationFn: () => {
       const body = { date: base.date, shift: base.shift, hours: hours === '' ? null : Number(hours), note, lines };
@@ -50,20 +68,17 @@ export function NonProjectCorrection({ report, title, close }: {
       if (attempt.current?.key !== key) attempt.current = { key, id: newUuid() };
       return correctNonProjectReport(base.id, base.version, { ...body, changeId: attempt.current.id }, reason.trim());
     },
-    onSuccess: async () => {
-      await Promise.all([
-        cache.invalidateQueries({ queryKey: NON_PROJECT_KEY }),
-        cache.invalidateQueries({ queryKey: ['work', 'summary'] }),
-      ]);
-      close();
-    },
+    onSuccess: openCurrent,
   });
   const busy = read.isPending || write.isPending;
-  const remote = read.data;
+  const remote = read.data?.current;
   const status = (write.error as { response?: { status?: number } } | null)?.response?.status;
   const conflict = status === 409;
   const unavailable = status === 403 || status === 404 || status === 501;
-  const disabled = busy || conflict || unavailable || !!remote;
+  const unknown = write.isError && (status === undefined || status >= 500) && !unavailable;
+  const recorded = read.data?.recorded === true;
+  const retry = unknown && !recorded && remote?.periodClosed && remote.version === base.version;
+  const disabled = busy || conflict || unavailable || unknown || !!remote;
   const originalById = new Map(base.lines.map(line => [line.id, line]));
   const remoteNote = remote?.note ?? '';
   const noteConflict = !!remote && note !== (base.note ?? '') && remoteNote !== (base.note ?? '') && note !== remoteNote;
@@ -75,16 +90,25 @@ export function NonProjectCorrection({ report, title, close }: {
   return <Card title={title}>
     <div className="grid gap-3">
       {remote?.periodClosed !== false && <StatusText>Период закрыт · версия {base.currentVersion}</StatusText>}
-      {write.isError && <Banner tone="error">
-        {apiError(write.error, 'Не удалось сохранить исправление. Ввод сохранён в форме.')}
+      {write.isError && !recorded && <Banner tone={unknown ? 'warning' : 'error'}>
+        {unknown ? 'Ответ на запись не получен. Проверьте действующую версию и журнал.'
+          : apiError(write.error, 'Не удалось сохранить исправление. Ввод сохранён в форме.')}
       </Banner>}
-      {conflict && !remote && <Button variant="outlined" loading={read.isPending} onClick={() => {
+      {(conflict || unknown) && !remote && <Button variant="outlined" loading={read.isPending} onClick={() => {
         setTakeNote(false);
-        read.mutate();
-      }}>Перечитать и сверить</Button>}
+        read.mutate(unknown);
+      }}>{unknown ? 'Проверить версию и журнал' : 'Перечитать и сверить'}</Button>}
       {read.isError && <Banner tone="error">{apiError(read.error, 'Не удалось перечитать отчёт.')}</Banner>}
-      {remote && !remote.periodClosed && <Banner tone="warning">Период открыт. Введённые данные остались в форме.</Banner>}
-      {remote?.periodClosed && <>
+      {read.data?.journal && remote && <ReportJournal id={remote.id} nonProjectVersion={remote.version} entries={read.data.journal} />}
+      {recorded && <Banner tone="info" actions={[{ label: 'Открыть действующую версию', onClick: () => void openCurrent() }]}>
+        Исправление записано. Сейчас действует версия {remote?.currentVersion}.
+      </Banner>}
+      {retry && <Banner tone="info" actions={[{ label: 'Повторить отправку', onClick: () => {
+        read.reset();
+        write.mutate();
+      } }]}>Версия {remote.currentVersion} по-прежнему действующая.</Banner>}
+      {remote && !recorded && !remote.periodClosed && <Banner tone="warning">Период открыт. Введённые данные остались в форме.</Banner>}
+      {remote?.periodClosed && !recorded && !retry && <>
         {noteConflict && <Checkbox label="Взять примечание из формы" checked={takeNote} onChange={setTakeNote}
           description={'На сервере · ' + (remoteNote || 'без примечания')} />}
         <ReportComparison key={remote.version} remote={remote} base={base} day={base.date} shift={base.shift}

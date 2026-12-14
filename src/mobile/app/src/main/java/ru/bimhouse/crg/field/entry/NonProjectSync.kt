@@ -6,6 +6,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.math.BigDecimal
 import java.util.UUID
@@ -49,7 +51,7 @@ internal data class NonProjectDraft(
             lines.none { it.id != line.id && it.dailyAssignmentId == origin.dailyAssignmentId }
         val previous = lines.first { it.id == line.id }
         val origin = previous.takeIf { it.dailyAssignmentId != null } ?: assignmentOrigins[line.id]
-            ?: queuedBase?.takeIf { it.dailyAssignmentId != null && matches(it) }
+            ?: queuedBase?.takeIf { line.id !in detachedLineIds && it.dailyAssignmentId != null && matches(it) }
             ?: return copy(lines = replace(line))
         if (!matches(origin)) return copy(lines = replace(line.withoutAssignment()),
             detachedLineIds = detachedLineIds + line.id, assignmentOrigins = assignmentOrigins + (line.id to origin))
@@ -61,6 +63,12 @@ internal data class NonProjectDraft(
         return copy(lines = replace(linked), detachedLineIds = detachedLineIds - line.id,
             assignmentOrigins = assignmentOrigins - line.id)
     }
+
+    fun detachLine(id: String): NonProjectDraft = copy(
+        lines = lines.map { if (it.id == id) it.withoutAssignment() else it },
+        detachedLineIds = detachedLineIds + id,
+        assignmentOrigins = assignmentOrigins - id,
+    )
 
     fun removeLine(id: String): NonProjectDraft =
         copy(lines = lines.filterNot { it.id == id }, detachedLineIds = detachedLineIds - id,
@@ -79,13 +87,17 @@ private suspend fun OfflineDatabase.activeNonProjectAssignments(date: String): M
     return day.items.filter { it.canTransfer && !it.assignmentProof.isNullOrBlank() }.associateBy { it.id }
 }
 
-private fun WorkLine.withAssignmentProof(active: Map<String, NonProjectAssignment>): WorkLine {
-    if (dailyAssignmentId == null || !assignmentProof.isNullOrBlank()) return this
-    val task = active[dailyAssignmentId] ?: return this
+private fun WorkLine.withAssignmentProof(task: NonProjectAssignment?): WorkLine {
+    if (dailyAssignmentId == null || !assignmentProof.isNullOrBlank() ||
+        task?.canTransfer != true || task.id != dailyAssignmentId || task.assignmentProof.isNullOrBlank()) return this
     if (task.workTypeId != workTypeId || task.unitId != unitId ||
         (workTypeId == null && task.name != customName?.trim())) return this
     return copy(assignmentProof = task.assignmentProof)
 }
+
+internal fun WorkLine.missingNonProjectProof(persisted: WorkLine?, task: NonProjectAssignment? = null): Boolean =
+    dailyAssignmentId != null && dailyAssignmentId != persisted?.dailyAssignmentId &&
+        withAssignmentProof(task).assignmentProof.isNullOrBlank()
 
 internal fun WorkLine.withSavedAssignmentProof(previous: WorkLine?): WorkLine {
     if (previous == null || dailyAssignmentId == null || dailyAssignmentId != previous.dailyAssignmentId ||
@@ -99,16 +111,24 @@ internal suspend fun OfflineDatabase.withNonProjectProofs(
     report: ReportRecord, lines: List<WorkLine>, remote: List<WorkLine> = emptyList(),
     saved: List<WorkLine> = emptyList(),
 ): List<WorkLine> {
-    if (!report.isNonProject || lines.none { it.dailyAssignmentId != null && it.assignmentProof.isNullOrBlank() }) return lines
+    if (!report.isNonProject) return lines
+    return withNonProjectProofs(report.date, lines, remote, saved)
+}
+
+internal suspend fun OfflineDatabase.withNonProjectProofs(
+    date: String, lines: List<WorkLine>, remote: List<WorkLine> = emptyList(),
+    saved: List<WorkLine> = emptyList(),
+): List<WorkLine> {
+    if (lines.none { it.dailyAssignmentId != null && it.assignmentProof.isNullOrBlank() }) return lines
     // При повторной сверке задание уже может быть отменено, а подтверждение
     // всё ещё принадлежит сохранённому на телефоне факту.
     val previous = saved.associateBy { it.id }
     val retained = if (saved.isEmpty()) lines else lines.map { it.withSavedAssignmentProof(previous[it.id]) }
-    val active = activeNonProjectAssignments(report.date)
+    val active = activeNonProjectAssignments(date)
     if (active.isEmpty()) return retained
     val existing = remote.associate { it.id to it.dailyAssignmentId }
     return retained.map { line ->
-        if (existing[line.id] == line.dailyAssignmentId) line else line.withAssignmentProof(active)
+        if (existing[line.id] == line.dailyAssignmentId) line else line.withAssignmentProof(active[line.dailyAssignmentId])
     }
 }
 
@@ -187,7 +207,7 @@ internal suspend fun OfflineDatabase.keepNonProjectShift(
     val ids = mutableMapOf<String, String>()
     fun newId(id: String) = ids.getOrPut(id) { UUID.randomUUID().toString() }
     val active = activeNonProjectAssignments(current.date)
-    fun copyLine(line: WorkLine) = line.withAssignmentProof(active).copy(id = newId(line.id))
+    fun copyLine(line: WorkLine) = line.withAssignmentProof(active[line.dailyAssignmentId]).copy(id = newId(line.id))
     val copied = lines.map(::copyLine)
     dao.update(report)
     dao.deleteLines(local)
@@ -348,6 +368,8 @@ internal suspend fun OfflineDao.moveNonProjectSubmitLast(queue: List<PendingRepo
 internal data class NonProjectEditBase(private val lines: List<WorkLine>, private val creating: Boolean = false) {
     private val byId = lines.associateBy { it.id }
 
+    fun serverLine(id: String): WorkLine? = byId[id].takeUnless { creating }
+
     fun line(id: String, current: List<WorkLine>): WorkLine? = byId[id]?.takeUnless { origin ->
         creating && current.any { it.id != id && it.dailyAssignmentId == origin.dailyAssignmentId }
     }
@@ -355,7 +377,9 @@ internal data class NonProjectEditBase(private val lines: List<WorkLine>, privat
 
 // Соседние правки передаются одним PUT. Подготовленный запрос и подача
 // образуют границу, после которой следующий PUT увидит другой состав строк.
-internal fun nonProjectEditBase(queue: List<PendingReportAction>, delivery: FieldDeliveryState?): NonProjectEditBase {
+internal fun nonProjectEditBase(
+    queue: List<PendingReportAction>, delivery: FieldDeliveryState?, confirmed: List<WorkLine> = emptyList(),
+): NonProjectEditBase {
     val boundary = if (delivery?.canCorrectRejection == true) null else {
         val prepared = delivery?.request()
         queue.lastOrNull { it.sequence == prepared?.sequence || it.action == ReportAction.SUBMIT }
@@ -364,10 +388,19 @@ internal fun nonProjectEditBase(queue: List<PendingReportAction>, delivery: Fiel
     val first = queue.first()
     val snapshot = first.snapshot()
     return when (first.action) {
-        ReportAction.EDIT -> NonProjectEditBase(snapshot.repairBase.orEmpty())
+        ReportAction.EDIT -> NonProjectEditBase(snapshot.repairBase ?: confirmed)
         ReportAction.SUBMIT -> NonProjectEditBase(snapshot.lines)
         ReportAction.CREATE -> NonProjectEditBase(snapshot.lines.filter { it.dailyAssignmentId != null }, creating = true)
     }
+}
+
+internal fun JsonObject.nonProjectWireLines(): List<WorkLine> = get("lines")?.jsonArray.orEmpty().map { entry ->
+    val line = entry.jsonObject
+    WorkLine(
+        id = line.requiredFieldId(), workTypeId = line.fieldText("workTypeId"), unitId = line.fieldText("unitId"),
+        customName = line.fieldText("description"), volume = line.fieldText("volume"), comment = line.fieldText("comment"),
+        dailyAssignmentId = line.fieldText("dailyAssignmentId"),
+    )
 }
 
 internal fun nonProjectRequest(

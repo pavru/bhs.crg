@@ -76,9 +76,14 @@ it('даёт принимающему исправить закрытый отч
   let report = { id: 'report', employeeId: 'employee', employeeName: 'Иван', shift: 'day', date: '2026-12-13',
     hours: 2, status: 'accepted', periodClosed: true, currentVersion: 1, version: 'v1',
     lines: [{ id: 'line', description: 'Склад' }] };
-  vi.mocked(apiClient.get).mockImplementation(async (path, config) => ({
-    data: { items: path.endsWith('/queue') && config?.params?.closedPeriod ? [report] : [], more: false },
-  }));
+  const original = report;
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path.endsWith('/versions/1')) return { data: original };
+    if (path.endsWith('/versions')) return { data: { items: [
+      { number: 1, reason: 'Уточнили время', author: { name: 'Анна' }, at: '2026-12-14T01:00:00Z' },
+    ], atClosingVersion: 1 } };
+    return { data: { items: path.endsWith('/queue') && config?.params?.closedPeriod ? [report] : [], more: false } };
+  });
   vi.mocked(apiClient.post).mockImplementationOnce(async () => {
     report = { ...report, hours: 3, currentVersion: 2, version: 'v2' };
     return { data: report };
@@ -97,6 +102,63 @@ it('даёт принимающему исправить закрытый отч
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/work/nonproject/reports/report/correction', {
     reason: 'Уточнили время', report: expect.objectContaining({ date: report.date, shift: 'day', hours: 3, lines: report.lines }),
   }, { headers: { 'If-Match': 'v1' } }));
+  expect(await screen.findByText('Период закрыт · версия 2')).toBeTruthy();
+  const version = await screen.findByRole('combobox', { name: 'Версия отчёта' });
+  fireEvent.keyDown(version, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Версия 1 · на момент закрытия' }));
+  expect(await screen.findByText('Часы за смену · 2')).toBeTruthy();
+  expect(screen.getByText('Причина исправления · Уточнили время')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Исправить отчёт' })).toBeNull();
+  fireEvent.keyDown(version, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Версия 2 · действующая' }));
+  expect(await screen.findByText('Часы за смену · 3')).toBeTruthy();
+});
+
+it.each([true, false])('сверяет потерянный ответ перед повтором, запись уже есть: %s', async recorded => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  let report = { id: 'report', employeeId: 'employee', employeeName: 'Иван', shift: 'day', date: '2026-12-13',
+    hours: 2, status: 'accepted', periodClosed: true, currentVersion: 1, version: 'v1', lines: [] };
+  let changeId: string | undefined;
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path.endsWith('/journal')) return { data: { items: recorded && changeId ? [{
+      changeId, seq: 2, kind: 'corrected', author: { name: 'Анна' }, comment: 'Уточнили время',
+      serverTime: '2026-12-14T01:00:00Z',
+    }] : [] } };
+    if (path.endsWith('/reports/report')) return { data: report };
+    return { data: { items: path.endsWith('/queue') && config?.params?.closedPeriod ? [report] : [], more: false } };
+  });
+  vi.mocked(apiClient.post).mockImplementationOnce(async (_path, payload) => {
+    changeId = (payload as { report: { changeId: string } }).report.changeId;
+    if (recorded) report = { ...report, hours: 3, currentVersion: 2, version: 'v2' };
+    throw new Error('Ответ потерян');
+  }).mockImplementationOnce(async () => {
+    report = { ...report, hours: 3, currentVersion: 2, version: 'v2' };
+    return { data: report };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><NonProjectReview /></QueryClientProvider>);
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Отчёты' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Закрытый период' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть отчёт' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Исправить отчёт' }));
+  fireEvent.change(screen.getByLabelText('Часы за смену'), { target: { value: '3' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Проверить изменения' }));
+  const reason = screen.getByLabelText('Причина исправления') as HTMLTextAreaElement;
+  fireEvent.change(reason, { target: { value: 'Уточнили время' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить новой версией' }));
+  const inspect = await screen.findByRole('button', { name: 'Проверить версию и журнал' });
+  expect((screen.getByRole('button', { name: 'Сохранить новой версией' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(inspect);
+  expect(await screen.findByRole('region', { name: 'Журнал отчёта' })).toBeTruthy();
+  expect(reason.value).toBe('Уточнили время');
+  if (recorded) {
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть действующую версию' }));
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+  } else {
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить отправку' }));
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(apiClient.post).mock.calls[1]).toEqual(vi.mocked(apiClient.post).mock.calls[0]);
+  }
   expect(await screen.findByText('Период закрыт · версия 2')).toBeTruthy();
 });
 

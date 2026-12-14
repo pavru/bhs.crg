@@ -351,6 +351,9 @@ public sealed class NonProjectReportTests(AssignmentHost host)
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         using var corrected = await PostAsync(reviewer, path + "/correction", Version(afterSiteClose), correction);
         Assert.Equal(2, (await ReadAsync(corrected, HttpStatusCode.OK)).GetProperty("currentVersion").GetInt32());
+        var history = await reviewer.GetFromJsonAsync<JsonElement>(path + "/versions");
+        Assert.Equal(1, history.GetProperty("atClosingVersion").GetInt32());
+        Assert.Equal("Уточнение часов", Assert.Single(history.GetProperty("items").EnumerateArray()).GetProperty("reason").GetString());
         var archived = await installer.GetFromJsonAsync<JsonElement>(path + "/versions/1");
         Assert.Equal(3m, archived.GetProperty("hours").GetDecimal());
     }
