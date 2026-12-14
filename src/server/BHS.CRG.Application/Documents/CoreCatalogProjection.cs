@@ -330,8 +330,10 @@ public sealed class CoreCatalogProjectionHandler(
                 var legacy = choices.FirstOrDefault(field => mapped is null ? IsLegacyUnit(field, byId) : field.Key == mapped);
                 if (legacy is not null) return (type.Name, legacy.Title);
                 // Без назначенного поля форма ищет единицу по вариантам всех полей выбора.
-                // Новое назначение изменит эту подстановку, даже если прежнее поле названо произвольно.
-                if (addingField && mapped is null && choices.Length > 0) return (type.Name, null);
+                // Тэг меняет подстановку и при принятии существующего поля. Явное поле производителя
+                // не мешает принять уже объявленную системную единицу.
+                if (mapped is null && choices.Any(field => addingField
+                    || !field.Key.Equals("Производитель", StringComparison.OrdinalIgnoreCase))) return (type.Name, null);
             }
         }
         return null;

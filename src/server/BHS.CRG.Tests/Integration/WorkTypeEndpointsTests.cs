@@ -116,6 +116,30 @@ public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLife
         }
     }
 
+    [Fact]
+    public async Task DeferredWorkType_KeepsTaggedCipherForEstimateAndModuleLookup()
+    {
+        var units = (await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
+            {"fields":[{"key":"Шифр","type":"string","tags":["identity"]},
+                {"key":"Код","type":"string"},{"key":"Наименование","type":"string"},
+                {"key":"Ед","type":"complex","typeId":"{{units.Id}}"}]}
+            """);
+        var old = await seed.RecordAsync(type.Id, "Монтаж", """
+            {"Шифр":"PRJ-717","Код":"INTERNAL-019","Наименование":"Монтаж"}
+            """);
+        Assert.Contains("один компонент", (await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
+        using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
+        var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=PRJ-717"))
+            .EnumerateArray());
+        Assert.Equal(old.Id, choice.GetProperty("id").GetGuid());
+        Assert.Equal("Шифр", choice.GetProperty("workTypeFields").GetProperty("code").GetString());
+        Assert.Equal("Наименование", choice.GetProperty("workTypeFields").GetProperty("name").GetString());
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        Assert.Equal("PRJ-717", Assert.Single((await port.GetAsync([old.Id]))!).Code);
+    }
+
     /// <summary>
     /// Правка общих данных классификатор не открывает: право на него своё, и обратное («кто правит
     /// справочники, тот правит и виды работ») сделало бы его галкой без смысла.

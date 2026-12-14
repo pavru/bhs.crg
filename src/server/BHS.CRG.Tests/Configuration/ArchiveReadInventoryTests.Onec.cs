@@ -36,6 +36,9 @@ public partial class ArchiveReadInventoryTests
             "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set",
             Service("предпросчёт выявляет привязанные наборы у документов комплекта, включая сохранённые архивные данные"));
         reads.Add(
+            "BHS.CRG.Application/QualityDocs/MaterialBindingDependencies.cs|var documents = await objectRepo.FindAsync(row => ownerIds.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set",
+            Service("предпросчёт определяет комплекты документов с затронутыми привязками CSV, включая сохранённые архивные данные"));
+        reads.Add(
             "BHS.CRG.Application/QualityDocs/MaterialDocumentFields.cs|var linked = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id), ct);",
             Service("предпросчёт читает цели сохранённых ссылок и базовые карточки, включая архив"));
         reads.Add(

@@ -86,24 +86,27 @@ public sealed partial class CoreCatalogProjectionTests
     }
 
     [Theory]
-    [InlineData("ЕдПоставщика", "IndependentSupplierUnits", "ЕдПоставщика", true)]
-    [InlineData("Uom", "SupplierUom", "Uom", true)]
-    [InlineData("Ref01", "SupplierValues", "в короткой форме уже есть поля выбора", false)]
+    [InlineData("ЕдПоставщика", "IndependentSupplierUnits", "ЕдПоставщика", true, false)]
+    [InlineData("Uom", "SupplierUom", "Uom", true, false)]
+    [InlineData("Ref01", "SupplierValues", "в короткой форме уже есть поля выбора", false, false)]
+    [InlineData("Ref01", "SupplierValues", "в короткой форме уже есть поля выбора", false, true)]
     public async Task LegacyNomenclature_KeepsInvoiceChoicesFromIndependentSupplierUnitCatalog(
-        string unitKey, string unitTypeCode, string reason, bool recognized)
+        string unitKey, string unitTypeCode, string reason, bool recognized, bool hasCanonicalUnit)
     {
         using var seed = fixture.Services.CreateScope();
         var m = seed.ServiceProvider.GetRequiredService<IMediator>();
         var types = seed.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
         var records = seed.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
-        await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
+        var coreUnits = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
         var units = DocumentType.Create(unitTypeCode, unitTypeCode, DocumentTypeKind.Composite, null,
             JsonDocument.Parse("""{"fields":[{"key":"Наименование","type":"string","tags":["identity"]}]}"""),
             TypeOwner.Core, TypeVisibility.Shared);
+        var canonicalUnit = hasCanonicalUnit
+            ? $$""",{"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{coreUnits.Id}}"}""" : "";
         var materials = CreateType("IndependentSupplierMaterials", null, $$"""
             {"tags":["role.nomenclature"],"fields":[
                 {"key":"Наименование","type":"string","tags":["identity"]},
-                {"key":"{{unitKey}}","type":"complex","typeId":"{{units.Id}}","required":true}]}
+                {"key":"{{unitKey}}","type":"complex","typeId":"{{units.Id}}","required":true}{{canonicalUnit}}]}
             """);
         await types.AddAsync(units);
         await types.AddAsync(materials);
@@ -139,7 +142,7 @@ public sealed partial class CoreCatalogProjectionTests
         var inventory = (await http.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory"))!;
         var nomenclature = Assert.Single(inventory, catalog => catalog.RootId == materials.Id);
         Assert.Contains(reason, nomenclature.Reason);
-        CoreCatalogUnitValue[] expected = recognized
+        CoreCatalogUnitValue[] expected = hasCanonicalUnit ? [new("empty", 2, 0)] : recognized
             ? [new("empty", 1, 0), new("reference", 1, 0)] : [new("unknown", 2, 0)];
         Assert.Equal(expected,
             nomenclature.Units.OrderBy(group => group.Kind));

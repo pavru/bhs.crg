@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace BHS.CRG.Infrastructure.DataSets;
+namespace BHS.CRG.Application.DataSets;
 
 /// <summary>
 /// Значение маппинга колонки-ссылки на запись каталога (составное поле). Два вида резолва «строка→объект»

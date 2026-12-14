@@ -94,15 +94,16 @@ public sealed record WorkTypeKeys(
             && field.Type is "string" or "text" && !field.Computed && !field.Locked)?.Key;
         var legacyCode = CanonicalText("Код");
         var legacyName = CanonicalText("Наименование");
-        var useCanonical = identity.Count == 0 || identity.Count == 1 && legacyCode is not null && legacyName is not null;
+        var first = identity.FirstOrDefault();
+        var completeLegacyPair = identity.Count == 1 && legacyCode is not null && legacyName is not null;
         // Единица — по цели, а не по тэгу: тэга у поля нет, а цель ядро объявило само и заказчик её не
         // меняет (поле от ядра). По ключу искать нельзя — его переименуют.
         var unit = fields
             .FirstOrDefault(f => DocumentTypeSchemaReader.IsSingleComposite(f.Type)
                 && f.TypeId is { } target && unitTypes.Contains(target))?.Key;
         return new(
-            useCanonical ? legacyCode : identity.ElementAtOrDefault(0),
-            useCanonical ? legacyName : identity.ElementAtOrDefault(1),
+            identity.Count == 0 || completeLegacyPair && first == legacyName ? legacyCode : first,
+            identity.Count == 0 || completeLegacyPair ? legacyName : identity.ElementAtOrDefault(1),
             unit,
             Tagged(FunctionalTag.WorkRequiresLocation), Tagged(FunctionalTag.WorkRequiresMaterials),
             Tagged(FunctionalTag.WorkProducesId));

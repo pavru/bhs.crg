@@ -42,6 +42,7 @@ public class IdentityImpactHandler(
     IRepository<DomainObject> objectRepo,
     IScopeSubtree subtree,
     IRepository<DataSetBinding> bindingRepo,
+    IRepository<DataSetSource> sourceRepo,
     IDocumentReferenceSourceReader documentReader
 ) : IRequestHandler<IdentityImpactQuery, IdentityImpact>
 {
@@ -67,7 +68,15 @@ public class IdentityImpactHandler(
         var nextProfiles = LevelProfiles.ResolveTypes(proposed);
         schemaChanged |= !containers.SetEquals(nextContainers) || !oldSchema.SameMaterialPaths(nextSchema, containers);
         schemaChanged |= !oldProfiles.SequenceEqual(nextProfiles);
-        if (!schemaChanged && q.Changes is not { Count: > 0 }) return new(false, before, after, 0);
+        var bindingSets = schemaChanged ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
+            q.TypeId, types, proposed, bindingRepo, sourceRepo, objectRepo, ct);
+        var scopes = new MaterialScopes(subtree, ct);
+        if (!schemaChanged && q.Changes is not { Count: > 0 })
+        {
+            if (bindingSets.Count == 0) return new(false, before, after, 0);
+            var linksToCheck = await VisibleLinksAsync(bindingSets.Select(id => (Guid?)id), await linkRepo.GetAllAsync(ct), scopes);
+            return new(true, before, after, linksToCheck.Count, UnverifiedLinks: linksToCheck.Count);
+        }
 
         var replacements = (q.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
         containers.UnionWith(nextContainers);
@@ -84,7 +93,6 @@ public class IdentityImpactHandler(
         foreach (var row in profileRows) objects[row.Id] = row;
         await MaterialDocumentFields.LoadSourcesAsync(objects, documentIds, replacements, objectRepo, documentReader, ct);
 
-        var scopes = new MaterialScopes(subtree, ct);
         var setIds = rows.Where(row => row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId))
             .Select(row => row.ScopeId).OfType<Guid>().ToHashSet();
         var oldLevelData = await ReadProfilesAsync(oldProfiles, profileRows, setIds, objects, null, scopes);
@@ -110,10 +118,11 @@ public class IdentityImpactHandler(
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
         var links = await linkRepo.GetAllAsync(ct);
-        var unverified = schemaChanged && links.Count > 0
-            ? await UnverifiedLinksAsync(documentTypes, links, scopes, ct) : [];
+        var unverified = links.Count == 0 ? [] : schemaChanged
+            ? await UnverifiedLinksAsync(documentTypes, links, scopes, ct)
+            : await VisibleLinksAsync(bindingSets.Select(id => (Guid?)id), links, scopes);
         var effects = await AssessAsync(links, candidates, keyShapeChanged, afterQualityField is not null, scopes, unverified);
-        return new(schemaChanged || candidates.Any(row => row.Before != row.After), before, after,
+        return new(schemaChanged || bindingSets.Count > 0 || candidates.Any(row => row.Before != row.After), before, after,
             effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
     }
 
@@ -128,8 +137,14 @@ public class IdentityImpactHandler(
         var owners = bindings.Select(binding => binding.OwnerId).Distinct().ToArray();
         var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set
             && documentTypes.Contains(row.CompositeTypeId), ct);
+        return await VisibleLinksAsync(documents.Select(row => row.ScopeId), links, scopes);
+    }
+
+    private static async Task<HashSet<Guid>> VisibleLinksAsync(IEnumerable<Guid?> sets,
+        IReadOnlyList<MaterialQualityLink> links, MaterialScopes scopes)
+    {
         var unverified = new HashSet<Guid>();
-        foreach (var set in documents.Select(row => row.ScopeId).Distinct())
+        foreach (var set in sets.Distinct())
             foreach (var link in links)
                 if (await scopes.VisibleAsync(MaterialScope.Of(link), new(CatalogScope.Set, set)))
                     unverified.Add(link.Id);
@@ -217,7 +232,7 @@ public class IdentityImpactHandler(
             var type = schema.TypeOf(value, declaredType);
             // Генерация проверяет вложенные объекты реквизитов и при отсутствии тэга материала.
             var candidate = document ? depth >= 0 : type is { } id && schema.IsMaterial(id);
-            if (candidate && (qualityField is null || !MaterialIdentity.HasQualityDoc(value, qualityField)))
+            if (candidate && (qualityField is null || !MaterialIdentity.HasQualityDoc(value, qualityField, ResolveQualityField)))
             {
                 var keys = MaterialIdentity.MatchKeysOf(value, fields, schema.ReferenceFields(type), resolveValue: part =>
                     MaterialDocumentFields.ResolveFields(part, setId, objects, replacements, refDepth).Value);
@@ -229,6 +244,13 @@ public class IdentityImpactHandler(
                 var childType = schema.FieldType(type, property.Name);
                 if (document || childType is not null)
                     await WalkAsync(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1, refDepth, allowInstances);
+            }
+
+            JsonElement ResolveQualityField(JsonElement field)
+            {
+                var resolved = MaterialDocumentFields.ResolveFields(field, setId, objects, replacements, refDepth).Value;
+                // Как в генерации, ссылка на отсутствующее поле остаётся указателем с диагностикой.
+                return resolved.ValueKind == JsonValueKind.Undefined ? field : resolved;
             }
         }
     }

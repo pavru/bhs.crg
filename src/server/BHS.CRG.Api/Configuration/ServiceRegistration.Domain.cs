@@ -9,6 +9,7 @@ using BHS.CRG.Application.Settings;
 using BHS.CRG.Infrastructure.Recognition;
 using BHS.CRG.Infrastructure.Settings;
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Templates;
 using BHS.CRG.Infrastructure.Backup;
@@ -40,8 +41,8 @@ internal static class DomainRegistration
 
     // ── Repositories ──────────────────────────────────────────────────────────────
     builder.Services.AddScoped<IRepository<CatalogEntity>, Repository<CatalogEntity>>();
-    builder.Services.AddScoped<IRepository<BHS.CRG.Domain.DataSets.DataSetBinding>,
-        Repository<BHS.CRG.Domain.DataSets.DataSetBinding>>();
+    builder.Services.AddScoped<IRepository<DataSetBinding>, Repository<DataSetBinding>>();
+    builder.Services.AddScoped<IRepository<DataSetSource>, Repository<DataSetSource>>();
     builder.Services.AddScoped<IRepository<PrimitiveType>, Repository<PrimitiveType>>();
     builder.Services.AddScoped<IRepository<EnumType>, Repository<EnumType>>();
     builder.Services.AddScoped<IRepository<BHS.CRG.Domain.Recognition.RecognitionProfile>, Repository<BHS.CRG.Domain.Recognition.RecognitionProfile>>();

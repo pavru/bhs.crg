@@ -131,9 +131,10 @@ public static class MaterialIdentity
     /// есть материал одновременно получал предупреждение «привязка не найдена» и пропускался при
     /// подмешивании существующей связки.
     /// </summary>
-    public static bool HasQualityDoc(JsonElement item, string field)
+    public static bool HasQualityDoc(JsonElement item, string field, Func<JsonElement, JsonElement>? resolveValue = null)
     {
         if (!item.TryGetProperty(field, out var v)) return false;
+        v = resolveValue?.Invoke(v) ?? v;
         return v.ValueKind switch
         {
             JsonValueKind.Null or JsonValueKind.Undefined => false,
