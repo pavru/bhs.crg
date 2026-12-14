@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { isConflict } from '@/shared/utils/apiError';
 import { apiClient } from './client';
 import type { WorkMark } from './work';
 import type { ReviewReportVersion } from './workReview';
@@ -127,10 +128,11 @@ export function useNonProjectWorkTypes(q: string, office: boolean, enabled: bool
   });
 }
 
-async function readNonProjectItemsById<T>(path: string, key: string, ids: string[], signal: AbortSignal) {
+async function readNonProjectItemsById<T>(path: string, key: string, ids: string[], signal: AbortSignal, version?: string) {
   const items: T[] = [];
   for (let start = 0; start < ids.length; start += 100) {
     const params = new URLSearchParams(ids.slice(start, start + 100).map(id => [key, id]));
+    if (version !== undefined) params.set('version', version);
     const { data } = await apiClient.get<WithItems<T>>(root + path, { params, signal });
     items.push(...data.items);
   }
@@ -151,8 +153,9 @@ export function useNonProjectAssignmentLinks(report: Pick<NonProjectReport, 'id'
     queryKey: [...NON_PROJECT_KEY, 'assignment-links', report.id, report.version, ids],
     enabled: ids.length > 0,
     staleTime: 0,
+    retry: (count, error) => count < 1 && !isConflict(error),
     queryFn: ({ signal }) => readNonProjectItemsById<string>(
-      '/reports/' + encodeURIComponent(report.id) + '/assignment-links', 'assignmentId', ids, signal),
+      '/reports/' + encodeURIComponent(report.id) + '/assignment-links', 'assignmentId', ids, signal, report.version),
   });
 }
 

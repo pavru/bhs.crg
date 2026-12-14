@@ -84,6 +84,11 @@ export function NonProjectCorrection({ report, title, close }: {
   const remoteNote = remote?.note ?? '';
   const noteConflict = !!remote && note !== (base.note ?? '') && remoteNote !== (base.note ?? '') && note !== remoteNote;
 
+  function reread() {
+    setTakeNote(false);
+    read.mutate(unknown);
+  }
+
   function patchLine(id: string, patch: Partial<NonProjectLine>) {
     setLines(current => current.map(line => line.id === id ? { ...line, ...patch } : line));
   }
@@ -95,10 +100,9 @@ export function NonProjectCorrection({ report, title, close }: {
         {unknown ? 'Ответ на запись не получен. Проверьте действующую версию и журнал.'
           : apiError(write.error, 'Не удалось сохранить исправление. Ввод сохранён в форме.')}
       </Banner>}
-      {(conflict || unknown) && !remote && <Button variant="outlined" loading={read.isPending} onClick={() => {
-        setTakeNote(false);
-        read.mutate(unknown);
-      }}>{unknown ? 'Проверить версию и журнал' : 'Перечитать и сверить'}</Button>}
+      {(conflict || unknown) && !remote && <Button variant="outlined" loading={read.isPending} onClick={reread}>
+        {unknown ? 'Проверить версию и журнал' : 'Перечитать и сверить'}
+      </Button>}
       {read.isError && <Banner tone="error">{apiError(read.error, 'Не удалось перечитать отчёт.')}</Banner>}
       {read.data?.journal && remote && <ReportJournal id={remote.id} nonProjectVersion={remote.version} entries={read.data.journal} />}
       {recorded && <Banner tone="info" actions={[{ label: 'Открыть действующую версию', onClick: () => void openCurrent() }]}>
@@ -113,7 +117,7 @@ export function NonProjectCorrection({ report, title, close }: {
         {noteConflict && <Checkbox label="Взять примечание из формы" checked={takeNote} onChange={setTakeNote}
           description={'На сервере · ' + (remoteNote || 'без примечания')} />}
         <ReportComparison key={remote.version} remote={remote} base={base} day={base.date} shift={base.shift}
-          lines={lines} hours={hours} correction onApply={(merged, nextHours) => {
+          lines={lines} hours={hours} correction onReread={reread} onApply={(merged, nextHours) => {
             if (noteConflict ? !takeNote : note === (base.note ?? '')) setNote(remoteNote);
             setBase(remote);
             setLines(merged);

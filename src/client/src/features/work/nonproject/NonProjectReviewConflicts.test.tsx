@@ -101,11 +101,12 @@ it.each([
   { serverLine: 'removed', cancelledAtOpen: false },
   { serverLine: 'removed', cancelledAtOpen: false, active: true, newUnit: true },
   { serverLine: 'removed', cancelledAtOpen: false, active: true, cancelOnSave: true },
+  { serverLine: 'removed', cancelledAtOpen: false, active: true, advanceOnLookup: true },
   { serverLine: 'removed', cancelledAtOpen: true, newUnit: true },
   { serverLine: 'detached', cancelledAtOpen: true, newUnit: true },
   { serverLine: 'removed', cancelledAtOpen: true, archived: true },
 ])('при сверке исправления сохраняет ввод с учётом текущей строки и единицы (%j)', async ({
-  serverLine, cancelledAtOpen, newUnit, archived, active, cancelOnSave,
+  serverLine, cancelledAtOpen, newUnit, archived, active, cancelOnSave, advanceOnLookup,
 }) => {
   let available = active;
   const fact = { id: 'line', workTypeId: 'cable', workTypeName: 'Кабель', unitId: 'm', unitName: 'м',
@@ -116,11 +117,17 @@ it.each([
   const keepLink = linked || active;
   const unit = newUnit ? { unitId: 'pcs', unitName: 'шт' } : { unitId: fact.unitId, unitName: fact.unitName };
   const existing = { ...fact, volume: 4, dailyAssignmentId: linked ? fact.dailyAssignmentId : null, assignmentCancelled: linked };
-  const remote = { ...report, currentVersion: 2, version: 'v2', lines: serverLine === 'removed' ? [] : [{ ...existing, ...unit }] };
+  let remote = { ...report, currentVersion: 2, version: 'v2', lines: serverLine === 'removed' ? [] : [{ ...existing, ...unit }] };
   vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
     if (path === '/work/nonproject/reports/report') return config?.params?.includeVersions
       ? cardResponse(report) : { data: remote };
-    if (path.endsWith('/assignment-links')) return { data: { items: available ? ['task'] : [] } };
+    if (path.endsWith('/assignment-links')) {
+      if (advanceOnLookup && remote.version === 'v2') {
+        remote = { ...remote, version: 'v3', currentVersion: 3 };
+        throw { response: { status: 409, data: { code: 'version-conflict' } } };
+      }
+      return { data: { items: available ? ['task'] : [] } };
+    }
     if (path.endsWith('/catalog/work-types')) return { data: { items: archived ? [] : [{ id: 'cable', name: 'Кабель', ...unit }] } };
     return { data: { items: [], more: false } };
   });
@@ -139,6 +146,13 @@ it.each([
   fireEvent.change(screen.getByLabelText('Причина исправления'), { target: { value: 'Уточнили объём' } });
   fireEvent.click(screen.getByRole('button', { name: 'Сохранить новой версией' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Перечитать и сверить' }));
+  if (advanceOnLookup) {
+    const reread = await screen.findByRole('button', { name: 'Перечитать отчёт' });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Применить к форме' }).disabled).toBe(true);
+    fireEvent.click(reread);
+    await waitFor(() => expect(vi.mocked(apiClient.get).mock.calls.some(([path, config]) =>
+      path.endsWith('/assignment-links') && (config?.params as URLSearchParams).get('version') === 'v3')).toBe(true));
+  }
   fireEvent.click(await screen.findByRole('checkbox', {
     name: keepLink ? /^Взять из формы ·/ : /Взять из формы без связи/,
   }));
@@ -167,5 +181,5 @@ it.each([
         comment: 'Подтверждённый объём',
         ...(archived ? { description: 'Кабель', workTypeName: null, workTypeId: null, unitName: null, unitId: null } : {}) },
     ] }),
-  }, { headers: { 'If-Match': 'v2' } }));
+  }, { headers: { 'If-Match': advanceOnLookup ? 'v3' : 'v2' } }));
 });

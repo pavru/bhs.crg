@@ -10,6 +10,7 @@ internal sealed partial class WorkIsolationScenario
     private const string OutsideReport = OutsideReports + "/{id:guid}";
     private readonly Guid outsideTask = Guid.NewGuid();
     private readonly Guid pendingOutside = Guid.NewGuid();
+    private string? pendingOutsideVersion;
     private readonly Guid archivedOutside = Guid.NewGuid();
 
     private Probe[] NonProjectProbes(string date) =>
@@ -27,7 +28,7 @@ internal sealed partial class WorkIsolationScenario
             NonReportReason: "Виды работ для ввода своего отчёта и исправления закрытого отчёта принимающим."),
         new(OutsideReports + "/queue", Closed, Closed, Ok, Signal: "items[].id, note"),
         new(OutsideReport, Missing, Closed, Ok, Signal: "id, note"),
-        new(OutsideReport + "/assignment-links", Missing, Closed, Ok, $"assignmentId={outsideTask}",
+        new(OutsideReport + "/assignment-links", Missing, Closed, Ok, $"assignmentId={outsideTask}&version={pendingOutsideVersion}",
             NonReportReason: "Только идентификаторы действующих заданий сотрудника на дату видимого отчёта."),
         new(OutsideReport + "/journal", Missing, Closed, Ok, Signal: "items[].changes[note].after"),
         new(OutsideReport + "/versions", Missing, Closed, Ok, Signal: "items[].number, reason"),
@@ -47,7 +48,7 @@ internal sealed partial class WorkIsolationScenario
         await WorkPeriodWorld.CloseAsync(closer, through: previous);
         await WriteAsync(readers.Executive, path + "/correction", accepted,
             new { reason = marker, report = Content(previous, null, 3) });
-        await SubmitAsync(pendingOutside, Day, outsideTask);
+        pendingOutsideVersion = ReviewWorld.Version(await SubmitAsync(pendingOutside, Day, outsideTask));
 
         object Content(string date, Guid? taskId, int hours) => new
         {

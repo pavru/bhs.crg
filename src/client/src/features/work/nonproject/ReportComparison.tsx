@@ -8,6 +8,7 @@ import { Button } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
 import { Checkbox } from '@/shared/ui/Checkbox';
 import { StatusText } from '@/shared/ui/StatusText';
+import { isConflict } from '@/shared/utils/apiError';
 import { reportShifts, reportStatuses } from '../entry/reportPresentation';
 
 function describe(line?: NonProjectLine) {
@@ -17,9 +18,10 @@ function describe(line?: NonProjectLine) {
     line.dailyAssignmentId && 'По заданию'].filter(Boolean).join(' · ');
 }
 
-export function ReportComparison({ remote, base, day, shift, lines, hours, compareAll, correction, onKeepShift, onApply }: {
+export function ReportComparison({ remote, base, day, shift, lines, hours, compareAll, correction, onKeepShift, onReread, onApply }: {
   remote: NonProjectReport; base?: NonProjectReport; compareAll?: boolean; correction?: boolean; day: string; shift: ReportShift;
   onKeepShift?: () => void;
+  onReread?: () => void;
   lines: NonProjectLine[]; hours: string; onApply: (lines: NonProjectLine[], hours: string) => void;
 }) {
   const [choices, choose] = useState<Record<string, boolean>>({});
@@ -101,9 +103,12 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
     },
   );
   const unitsByLine = new Map(unitChoices.map(item => [item.id, item]));
-  const linksReady = !rows.some(row => row.takeLocal && row.assignmentId) || (assignmentLinks.isSuccess && !assignmentLinks.isFetching);
+  const checkingLinks = assignmentIds.length > 0 && (assignmentLinks.isPending || assignmentLinks.isFetching);
+  const reportChanged = isConflict(assignmentLinks.error);
+  const linksReady = !checkingLinks && (!rows.some(row => row.takeLocal && row.assignmentId) || assignmentLinks.isSuccess);
   const unitsReady = !catalogIds.length || (catalog.isSuccess && !catalog.isFetching);
-  const canApply = linksReady && unitsReady && unitChoices.every(item => item.line && unitConfirmations[item.id] === item.value);
+  const canApply = !reportChanged && linksReady && unitsReady &&
+    unitChoices.every(item => item.line && unitConfirmations[item.id] === item.value);
   const result = rows.flatMap(row => {
     const unit = unitsByLine.get(row.id);
     return (unit?.line && unitConfirmations[row.id] === unit.value ? unit.line : row.takeLocal ? row.fromForm : row.server) ?? [];
@@ -124,8 +129,11 @@ export function ReportComparison({ remote, base, day, shift, lines, hours, compa
       label={(row.detached ? 'Взять из формы без связи с заданием · ' : 'Взять из формы · ') + describe(row.fromForm)}
       description={'На сервере · ' + describe(row.server)}
       onChange={value => choose({ ...choices, [row.id]: value })} />)}
-    {assignmentIds.length > 0 && assignmentLinks.isFetching && <p role="status">Проверяем состояние заданий…</p>}
-    {assignmentIds.length > 0 && assignmentLinks.isError && <Banner tone="error"
+    {checkingLinks && <p role="status">Проверяем состояние заданий…</p>}
+    {reportChanged && <Banner tone="warning" actions={onReread ? [{ label: 'Перечитать отчёт', onClick: onReread }] : undefined}>
+      Отчёт изменился во время проверки заданий. Перечитайте его перед сверкой.
+    </Banner>}
+    {!reportChanged && assignmentIds.length > 0 && assignmentLinks.isError && <Banner tone="error"
       actions={[{ label: 'Повторить', onClick: () => void assignmentLinks.refetch() }]}>Не удалось проверить состояние заданий.</Banner>}
     {catalogIds.length > 0 && catalog.isFetching && <p role="status">Проверяем единицы видов работ…</p>}
     {catalogIds.length > 0 && catalog.isError && <Banner tone="error"

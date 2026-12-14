@@ -44,8 +44,8 @@ internal static class NonProjectReportEndpoints
         return Results.Ok(new { items });
     }
 
-    private static async Task<IResult> ActiveAssignmentLinksAsync(Guid id, [FromQuery] Guid[] assignmentId,
-        IModuleUser user, IModuleEmployees employees, ReportReads reads, NonProjectAssignments assignments, CancellationToken ct)
+    private static async Task<IResult> ActiveAssignmentLinksAsync(Guid id, [FromQuery] string version, [FromQuery] Guid[] assignmentId,
+        IModuleUser user, IModuleEmployees employees, ReportReads reads, WorkDbContext db, NonProjectAssignments assignments, CancellationToken ct)
     {
         if (assignmentId.Length > 100) throw new InvalidRequestException("Запросите не более 100 заданий.");
         var viewer = await user.HasAsync(WorkModule.NonProjectReview, ct)
@@ -53,6 +53,9 @@ internal static class NonProjectReportEndpoints
         if (await reads.FindAsync(viewer, id, ct) is not { } report || !ReportReads.ContentVisible(report, viewer, user.Id))
             throw NotFound();
 
+        // Дата проверки принадлежит той же версии, которую сверяет пользователь.
+        if (version != db.VersionOf(report))
+            return Results.Conflict(new { code = "version-conflict", error = ReportDesk.Stale });
         var items = assignmentId.Length == 0 ? [] : await assignments.ActiveForReportAsync(report.EmployeeId, report.Date, assignmentId, ct);
         return Results.Ok(new { items });
     }
