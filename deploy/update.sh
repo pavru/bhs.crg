@@ -176,8 +176,6 @@ preflight_common() {
     [ -n "$CURRENT" ] || stop \
         "В .env не задан APP_VERSION — непонятно, с какой версии обновляемся. Впишите текущую версию и повторите."
     WEB_PORT="$(env_get WEB_PORT)"; WEB_PORT="${WEB_PORT:-8080}"
-    PGUSER="$(env_get POSTGRES_USER)"; PGUSER="${PGUSER:-postgres}"
-    PGDB="$(env_get POSTGRES_DB)"; PGDB="${PGDB:-bhs_crg}"
 }
 
 # Видит ли compose эту установку. Спрашиваем ПЕРЕД обновлением, потому что отсутствие ответа даёт
@@ -337,11 +335,17 @@ database_settings() {
     # Поддерживаем DSN поставки и отклоняем неизвестный вариант, прежде чем
     # читать историю из базы, которой API может вообще не пользоваться.
     jq -ce '
+        .services.api as $api |
+        select(($api.command // []) == [] and $api.entrypoint == null) |
+        select([$api.environment | keys[] | ascii_downcase | gsub("__"; ":") |
+                select(test("^(aspnetcore_|dotnet_)?connectionstrings:postgres$|^(sqlconnstr_|sqlazureconnstr_|mysqlconnstr_|customconnstr_|postgresqlconnstr_)postgres$"))] ==
+               ["connectionstrings:postgres"]) |
         .services.postgres.environment as $db |
         [$db.POSTGRES_DB, $db.POSTGRES_USER, $db.POSTGRES_PASSWORD] as $values |
         select(all($values[]; type == "string" and length > 0 and
-            (test("[;\\r\\n]") | not) and (. == gsub("^\\s+|\\s+$"; "")))) |
-        select(.services.api.environment.ConnectionStrings__Postgres ==
+            (test("[;\\r\\n]") | not) and (. == gsub("^\\s+|\\s+$"; "")) and
+            (startswith("\"") or startswith("\u0027") | not))) |
+        select($api.environment.ConnectionStrings__Postgres ==
             ("Host=postgres;Port=5432;Database=" + $values[0] +
              ";Username=" + $values[1] + ";Password=" + $values[2])) |
         {database: $values[0], user: $values[1], password: $values[2],
@@ -352,15 +356,26 @@ database_settings() {
 
 database_identity() { jq -cS 'del(.password)' <<< "$1"; }
 
-database_psql() {
-    local settings="$1" database user password; shift
+database_client() {
+    local settings="$1" client="$2" database user password; shift 2
+    local -a options
+    [ -n "$settings" ] || return 1
+    case "$client" in
+        psql) options=(-X -qAt -w -v ON_ERROR_STOP=1) ;;
+        pg_dump) options=(-w -Fc) ;;
+        *) return 1 ;;
+    esac
     database="$(jq -er .database <<< "$settings")" &&
         user="$(jq -er .user <<< "$settings")" &&
         password="$(jq -er .password <<< "$settings")" || return 1
-    # Пароль передаётся по stdin. Запрос идёт по тому же TCP-адресу, что и API.
-    { printf '%s\n' "$password"; cat; } | compose "$@" exec -T -e PGCONNECT_TIMEOUT=10 postgres \
-        sh -ec 'IFS= read -r PGPASSWORD; export PGPASSWORD
-                exec psql -X -qAt -w -v ON_ERROR_STOP=1 -h postgres -p 5432 -U "$1" -d "$2"' sh "$user" "$database"
+    # PGDATABASE передаёт буквальное имя. psql -d мог бы разобрать его как conninfo.
+    { printf '%s\n' "$database" "$password"; cat; } | compose "$@" exec -T -e PGCONNECT_TIMEOUT=10 postgres \
+        sh -ec 'IFS= read -r PGDATABASE
+                IFS= read -r PGPASSWORD
+                export PGDATABASE PGPASSWORD
+                unset PGSERVICE PGSERVICEFILE
+                client="$1"; shift
+                exec "$client" -h postgres -p 5432 "$@"' sh "$client" -U "$user" "${options[@]}"
 }
 
 model_pg_major() {
@@ -368,12 +383,12 @@ model_pg_major() {
 }
 
 migrations_snapshot() {
-    local history mode="$1" model settings; shift
-    if ! model="$(compose_model "$@")" || ! settings="$(database_settings "$model")"; then
+    local history mode="$1" settings="$2"; shift 2
+    if [ -z "$settings" ]; then
         warn "Не удалось подтвердить, что API использует PostgreSQL этой поставки."
         return 1
     fi
-    if ! history="$(migration_history_sql "$mode" | database_psql "$settings" "$@")"; then
+    if ! history="$(migration_history_sql "$mode" | database_client "$settings" psql "$@")"; then
         warn "PostgreSQL не завершила чтение журналов EF."
         return 1
     fi
@@ -389,8 +404,8 @@ migrations_snapshot() {
 }
 
 save_migrations_snapshot() {
-    local history file="migrations.prev-$STAMP"
-    if history="$(migrations_snapshot read)" &&
+    local settings="$1" history file="migrations.prev-$STAMP"
+    if history="$(migrations_snapshot read "$settings")" &&
         printf 'format|%s\nattempt|%s\nfrom|%s\nto|%s\n%s\n' \
             "$MIGRATION_SNAPSHOT_FORMAT" "$STAMP" "$CURRENT" "$TARGET" "$history" |
             atomic_write "$file"; then
@@ -660,7 +675,7 @@ do_rollback() {
             rollback_refused "Рабочий Compose не указывает на записанный переход. Проверьте COMPOSE_FILE и override."
     fi
     stop_project_api "$TRANSITION_PROJECT"
-    now="$(migrations_snapshot drain -p "$TRANSITION_PROJECT" -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV")" ||
+    now="$(migrations_snapshot drain "$to_db" -p "$TRANSITION_PROJECT" -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV")" ||
         rollback_refused "Не удалось дождаться завершения миграций или прочитать все журналы EF. API оставлен остановленным."
     if [ "$now" != "$EXPECTED_HISTORY" ]; then
         rollback_refused "$(printf 'Журналы EF изменились. API оставлен остановленным:\n%s' \
@@ -802,7 +817,8 @@ probe_garage() {
     mapfile -t s3 < <(jq -r '.[]' <<< "$settings")
     docker run --rm --pull never --network "$net" --entrypoint /bin/sh \
         -e S3_KEY="${s3[0]}" -e S3_SECRET="${s3[1]}" -e S3_BUCKET="${s3[2]}" "$image" -ec '
-        curl --noproxy "*" --fail --silent --show-error --max-time 15 \
+        curl_local() { curl --noproxy "*" "$@"; }
+        curl_local --fail --silent --show-error --max-time 15 \
             --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_KEY:$S3_SECRET" \
             "http://garage:3900/$S3_BUCKET?list-type=2&max-keys=1" >/dev/null
     '
@@ -824,7 +840,7 @@ abort_rollback() {
         grep -Fxq "web ghcr.io/$REPO-web:$TARGET" <<< "$images" ||
         stop "Эффективный Compose не указывает на образы API и web выпуска $TARGET."
     model="$(compose_model)" && db="$(database_settings "$model")" &&
-        printf 'SELECT 1;\n' | database_psql "$db" | grep -Fx 1 >/dev/null ||
+        printf 'SELECT 1;\n' | database_client "$db" psql | grep -Fx 1 >/dev/null ||
         stop "Восстановленная PostgreSQL недоступна с настройками API."
     storage="$(storage_kind_of docker-compose.yml)"
     case "$storage" in
@@ -1071,10 +1087,12 @@ EOF
 # BY». Именно этот запрос и падал молча, пока ошибку глушило `2>/dev/null`: проверка отвечала
 # «задач нет» ВСЕГДА. Нашлось в ту же минуту, как ошибки перестали проглатываться.
 check_jobs() {
-    local out rc=0
-    out="$(compose exec -T postgres psql -U "$PGUSER" -d "$PGDB" -t -A \
-            -c "select \"Status\" || ': ' || count(*) from jobs where \"Status\" in ('Queued','Running') group by \"Status\";" \
-            2>&1)" || rc=$?
+    local settings="$1" out rc=0
+    out="$(
+        database_client "$settings" psql <<'SQL' 2>&1
+select "Status" || ': ' || count(*) from jobs where "Status" in ('Queued','Running') group by "Status";
+SQL
+    )" || rc=$?
 
     # Не сумели спросить — не делаем вид, что спросили. Пустой ответ на неудавшемся запросе выглядит
     # ровно как «задач нет», и обновление сносило бы чужую сборку комплекта, отчитавшись, что
@@ -1086,7 +1104,7 @@ check_jobs() {
         fi
         stop "$(printf 'Не удалось спросить базу о незавершённых фоновых задачах:\n\n%s\n\n%s' \
             "$(printf '%s' "$out" | tail -3)" \
-            "Проверьте, что контейнер postgres работает и POSTGRES_USER/POSTGRES_DB в .env те же, что у него. Обойти проверку — --force.")"
+            "Проверьте, что контейнер postgres работает и строка подключения API действительна. Обойти проверку — --force.")"
     fi
 
     out="$(printf '%s' "$out" | grep -v '^[[:space:]]*$' || true)"
@@ -1122,7 +1140,7 @@ backup_db() {
     # mktemp, а не фиксированный путь в /tmp: скрипт обычно выполняют от root на общей машине, и
     # предсказуемое имя в общедоступном каталоге — это чужой симлинк, которому наш `>` обрежет файл.
     local err; err="$(mktemp)"
-    if ! compose exec -T postgres pg_dump -U "$PGUSER" -d "$PGDB" -Fc > "$DUMP" 2>"$err"; then
+    if ! database_client "$1" pg_dump </dev/null > "$DUMP" 2>"$err"; then
         rm -f "$DUMP"
         local reason; reason="$(tail -5 "$err" 2>/dev/null)"; rm -f "$err"
         stop "$(printf 'Не удалось снять дамп базы:\n%s\n\nОбновление не начато — система работает на %s.' \
@@ -1600,22 +1618,37 @@ network_of() {
         | tr -s ' ' | cut -d' ' -f1
 }
 
+install_garage_config() {
+    [ -f "$NEW_DIR/garage.toml" ] || return 0
+    if [ -f garage.toml ] && ! cmp -s garage.toml "$NEW_DIR/garage.toml"; then
+        replace_config garage.toml "garage.toml.prev-$STAMP"
+        say "Конфигурация хранилища заменена файлом версии; прежняя сохранена: garage.toml.prev-$STAMP"
+    fi
+    if ! cmp -s "$NEW_DIR/garage.toml" garage.toml; then
+        cp -T -- "$NEW_DIR/garage.toml" garage.toml || stop "Не удалось установить garage.toml. Проверьте, что этот путь свободен или указывает на обычный файл."
+    fi
+}
+
 migrate_blobs() {
-    local env_new="$1"
+    local env_new="$1" source_model="$2" target_model="$3"
     crosses_storage || return 0
 
     head2 "Переносим файлы в новое хранилище"
 
-    local mc_image src_bucket dst_bucket src_key src_secret dst_key dst_secret net
-    mc_image="$(grep -oE 'image:[[:space:]]*[^[:space:]]*mc:[^[:space:]]+' docker-compose.yml | sed -E 's/^image:[[:space:]]*//' | head -1)"
-    src_bucket="$(env_get MINIO_BUCKET)"
-    src_key="$(env_get MINIO_ROOT_USER)"
-    src_secret="$(env_get MINIO_ROOT_PASSWORD)"
-    dst_bucket="$(env_get GARAGE_BUCKET "$env_new")"
-    dst_key="$(env_get GARAGE_KEY_ID "$env_new")"
-    dst_secret="$(env_get GARAGE_SECRET "$env_new")"
-    [ -n "$src_bucket" ] && [ -n "$dst_key" ] && [ -n "$dst_secret" ] || stop \
-        "Не удалось собрать данные для переноса (имя бакета или ключи). Система работает на $CURRENT, ничего не менялось."
+    local mc_image old_storage new_storage net
+    local -a source destination
+    mc_image="$(mc_image_of docker-compose.yml)" && [ -n "$mc_image" ] &&
+        old_storage="$(storage_settings minio:9000 "$source_model")" &&
+        new_storage="$(storage_settings garage:3900 "$target_model")" ||
+        stop "Не удалось подтвердить настройки бакетов API для переноса MinIO → Garage."
+    mapfile -t source < <(jq -r '.[]' <<< "$old_storage")
+    mapfile -t destination < <(jq -r '.[]' <<< "$new_storage")
+
+    # При --project-directory bind Garage указывает на корень установки.
+    # На первом переходе файл нужен ещё до запуска garage-init. Старый MinIO
+    # этот файл не использует, а последующее переключение не перезапишет его повторно.
+    [ -f "$NEW_DIR/garage.toml" ] || stop "Нет garage.toml целевого выпуска."
+    install_garage_config
 
     # Приложение — вниз. Хранилище и база остаются: из первого читает mc, вторая просто не при чём.
     say "Останавливаем приложение на время переноса…"
@@ -1636,8 +1669,8 @@ migrate_blobs() {
         stop "$(cat <<EOF
 Новое хранилище не удалось подготовить: инициализация (garage-init) завершилась с ошибкой.
 
-Файлы не тронуты, прежнее хранилище цело, система поднята обратно на $CURRENT. Посмотрите причину:
-  docker compose -f $NEW_DIR/docker-compose.yml --env-file $env_new logs garage-init
+Рабочие Compose и .env сохранены, система поднята обратно на $CURRENT. Посмотрите причину:
+  docker compose --project-directory . -f $NEW_DIR/docker-compose.yml ${OVERRIDE_ARGS[*]} --env-file $env_new logs garage-init
 EOF
 )"
     fi
@@ -1654,8 +1687,7 @@ EOF
     # хвост: там причина.
     say "Копируем файлы (прежнее хранилище не изменяется)…"
     local out
-    if ! out="$(mirror_blobs "$net" "$mc_image" "$src_key" "$src_secret" "$src_bucket" \
-                      "$dst_key" "$dst_secret" "$dst_bucket" mirror 2>&1)"; then
+    if ! out="$(mirror_blobs "$net" "$mc_image" "${source[@]}" "${destination[@]}" mirror 2>&1)"; then
         printf '%s\n' "$out" | tail -20 >&2
         compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" stop garage >/dev/null 2>&1 || true
         compose up -d >/dev/null 2>&1 || true
@@ -1715,7 +1747,17 @@ EOF
     check_project_visible
     check_postgres_major
     check_self_update
-    check_jobs
+    local source_model source_db target_model
+    source_model="$(compose_model)" || stop "Не удалось прочитать действующий Compose."
+    if ! source_db="$(database_settings "$source_model")"; then
+        if [ "$FORCE" -ne 1 ] || [ "$NO_BACKUP" -ne 1 ]; then
+            stop "Подключение API к PostgreSQL не подтверждено. Проверьте конфигурацию перед проверкой задач и созданием дампа."
+        fi
+        warn "Подключение API к PostgreSQL не подтверждено. При --force и --no-backup эта попытка обновления останется без штатного отката."
+    fi
+    if [ -n "$source_db" ]; then
+        check_jobs "$source_db"
+    fi
     fetch_release_files
     # ПОСЛЕ fetch_release_files, и это принципиально: проверка смотрит на файл ЦЕЛЕВОЙ версии —
     # понять, меняется ли хранилище, иначе не из чего. Стояла выше и не срабатывала никогда:
@@ -1726,7 +1768,7 @@ EOF
     check_compose_drift
     check_new_vars
     legacy_notes
-    backup_db
+    backup_db "$source_db"
 
     # Предполёт на ВРЕМЕННОМ .env: APP_VERSION в рабочий файл пишем только после успешного pull.
     # Иначе оборвавшаяся загрузка оставила бы .env с новой версией при старых образах — состояние,
@@ -1744,7 +1786,7 @@ EOF
     apply_autofill "$env_new"
     generate_secrets "$env_new"
 
-    compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" config -q || {
+    target_model="$(compose_model --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new")" || {
         rm -f "$env_new"
         stop "Compose-файл версии $TARGET не разбирается с вашим .env. Система работает на $CURRENT."
     }
@@ -1760,7 +1802,7 @@ EOF
     # теперь трогаем рабочие файлы — и прежние сохраняем С ДАТОЙ, чтобы второй запуск не затёр то,
     # на что откатываться.
     head2 "Переключаем версию"
-    save_migrations_snapshot
+    save_migrations_snapshot "$source_db"
 
     replace_config docker-compose.yml "docker-compose.yml.prev-$STAMP"
     replace_config .env ".env.prev-$STAMP"
@@ -1769,22 +1811,11 @@ EOF
     # Файлы переносим ДО подмены compose и .env: пока рабочие файлы прежние, отказ переноса
     # возвращает систему на текущую версию одной командой `up -d`, а не разбором полусостояния.
     write_transition "$env_new"
-    migrate_blobs "$env_new"
+    migrate_blobs "$env_new" "$source_model" "$target_model"
 
     replace_config ".update-compose-$STAMP" docker-compose.yml
     cp "$PRISTINE" "$RELEASE_REF"   # эталон — ЧИСТЫЙ файл версии, см. fetch_release_files
-    # Конфигурация хранилища — рядом с compose, иначе монтировать нечего. Прежнюю сохраняем с
-    # датой, как compose и .env: в ней могли поднять ёмкость узла или сменить движок метаданных,
-    # и молча затирать такую правку нельзя.
-    if [ -f "$NEW_DIR/garage.toml" ]; then
-        if [ -f garage.toml ] && ! cmp -s garage.toml "$NEW_DIR/garage.toml"; then
-            cp garage.toml "garage.toml.prev-$STAMP"
-            # Вслух: файл могли править (ёмкость узла, движок метаданных), и «тихо заменили»
-            # здесь равно «ваша настройка исчезла при обновлении».
-            say "Конфигурация хранилища заменена файлом версии; прежняя сохранена: garage.toml.prev-$STAMP"
-        fi
-        cp "$NEW_DIR/garage.toml" garage.toml
-    fi
+    install_garage_config
     cp "$NEW_DIR/env.example" .env.example
     replace_config ".update-env-$STAMP" .env
     activate_transition "$STAMP"

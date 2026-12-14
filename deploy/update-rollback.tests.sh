@@ -8,7 +8,7 @@ history_fixture() {
         costs\|present plan\|absent work\|present work\|migration\|20261211000000_Work end
 }
 
-preflight_common() { CURRENT="$(env_get APP_VERSION)"; PGUSER=postgres; PGDB=bhs_crg; }
+preflight_common() { CURRENT="$(env_get APP_VERSION)"; }
 drop_left_converter() { :; }
 wait_for_version() { [ ! -e wait-fails ]; }
 network_of() { [ -n "$1" ] && echo fixture_network; }
@@ -32,16 +32,19 @@ compose() {
             [ ! -e wrong-images ] || version=9.9.9
             kind="$(storage_kind_of "$compose_file")"
             case "$kind" in minio) endpoint=minio:9000 ;; *) endpoint=garage:3900 ;; esac
-            db="$(env_get POSTGRES_DB "$env")"; db="${db:-bhs_crg}"
+            db="$(env_get POSTGRES_DB "$env")"; db="${EFFECTIVE_POSTGRES_DB:-${db:-bhs_crg}}"
             password="$(env_get POSTGRES_PASSWORD "$env")"; password="${password:-correct}"
             [ "$override" -eq 0 ] || extra="$(cat docker-compose.override.yml)"
             jq -cn --arg version "$version" --arg endpoint "$endpoint" --arg db "$db" --arg password "$password" --arg extra "$extra" \
-                --arg pg "$(pg_major_of "$compose_file")" --arg actual "${EFFECTIVE_API_DB:-$db}" --arg secret "$(env_get GARAGE_SECRET "$env")" \
+                --arg pg "$(pg_major_of "$compose_file")" --arg bucket "${EFFECTIVE_S3_BUCKET:-test-objects}" \
+                --arg command "${EFFECTIVE_API_COMMAND:-}" --arg entrypoint "${EFFECTIVE_API_ENTRYPOINT:-}" --arg actual "${EFFECTIVE_API_DB:-$db}" --arg secret "$(env_get GARAGE_SECRET "$env")" \
                 '{name:"test-deploy",services:{
                     postgres:{image:("postgres:"+$pg+"-alpine"),environment:{POSTGRES_USER:"postgres", POSTGRES_DB:$db, POSTGRES_PASSWORD:$password}},
-                    api:{image:("ghcr.io/pavru/bhs.crg-api:"+$version),extra:$extra,environment:{
+                    api:{image:("ghcr.io/pavru/bhs.crg-api:"+$version),extra:$extra,
+                        command:($command | if length > 0 then [.] else null end),
+                        entrypoint:($entrypoint | if length > 0 then [.] else null end),environment:{
                         ConnectionStrings__Postgres:("Host=postgres;Port=5432;Database="+$actual+";Username=postgres;Password="+$password),
-                        BlobStorage__Endpoint:$endpoint, BlobStorage__AccessKey:"key",BlobStorage__SecretKey:($secret|if length>0 then . else "secret" end), BlobStorage__Bucket:"test-objects"}},
+                        BlobStorage__Endpoint:$endpoint, BlobStorage__AccessKey:"key",BlobStorage__SecretKey:($secret|if length>0 then . else "secret" end), BlobStorage__Bucket:($bucket + "-" + ($endpoint | split(":")[0]))}},
                     web:{image:("ghcr.io/pavru/bhs.crg-web:"+$version)}}}'
             ;;
         'config '*)
@@ -53,10 +56,19 @@ compose() {
             printf '  web:\n    image: ghcr.io/pavru/bhs.crg-web:%s\n' "$version"
             ;;
         'exec -T')
-            local supplied sql
+            local database supplied sql
+            IFS= read -r database
             IFS= read -r supplied
             sql="$(cat)"
             if [ "$supplied" != correct ]; then return 1; fi
+            if [[ "$*" == *' sh pg_dump '* ]]; then
+                printf 'dump:%s\n' "$database" >> db-calls
+                printf 'фиктивный архив\n'; return
+            fi
+            if [[ "$sql" == *'from jobs'* ]]; then
+                printf 'jobs:%s\n' "$database" >> db-calls; return
+            fi
+            printf 'history:%s\n' "$database" >> db-calls
             if [[ "$sql" == 'SELECT 1;' ]]; then
                 [ ! -e unavailable-db ] && echo 1; return
             fi
@@ -67,13 +79,19 @@ compose() {
             [ ! -e stop-fails ] || return 1
             if [ -e commit-on-stop ]; then cp commit-on-stop current.history; fi
             : > stopped ;;
+        'stop api') : > stopped ;;
         'rm -f')
             [ -e stopped ] || return 1
             rm -f target-container old-container ;;
         'ps -q') echo garage-container ;;
+        'ps -aq') [ -f garage-started ] && echo garage-init ;;
         'ps ') : ;;
         'up -d')
             if [[ "$*" == *'--no-deps minio' ]]; then return 0; fi
+            if [[ "$*" == *'garage-init' ]]; then
+                cmp -s garage.toml "$NEW_DIR/garage.toml" && : > garage-started
+                return
+            fi
             printf '%s\n' "$override" > api-started
             if [ ! -e up-fails ]; then
                 cp .env old-container
@@ -100,6 +118,7 @@ docker() {
                 *) return 1 ;;
             esac ;;
         image) return 0 ;;
+        wait) echo 0 ;;
         run)
             [ ! -e unavailable-storage ] && [[ "$*" != *S3_SECRET=wrong* ]] ;;
         *) return 99 ;;
@@ -108,6 +127,10 @@ docker() {
 mirror_blobs() {
     [ -e stopped ] && [ ! -e target-container ] || return 1
     printf '%s\n' "${9}" >> copies
+    if [ "${9}" = mirror ]; then
+        printf '%s → %s\n' "$5" "$8" > used-buckets
+        return
+    fi
     if [ -f garage-objects ]; then cp garage-objects minio-objects; fi
 }
 
@@ -136,7 +159,7 @@ new_transition() {
     # Эта функция запускает те же операции переключения, что и do_update.
     replace_config docker-compose.yml "docker-compose.yml.prev-$STAMP"
     replace_config .env ".env.prev-$STAMP"
-    save_migrations_snapshot
+    save_migrations_snapshot "$(database_settings "$(compose_model)" || true)"
     write_transition target.env
 }
 
@@ -150,7 +173,6 @@ begin_case() {
     cd "$SB" || exit 1
     mkdir "$1" && cd "$1" || exit 1
     CURRENT=3.6.11; TARGET=3.6.12; STAMP=20261214-000000-1
-    PGUSER=postgres; PGDB=bhs_crg
     printf 'APP_VERSION=%s\nMODULES_ENABLED=\nGARAGE_KEY_ID=GKfixture\nGARAGE_BUCKET=test-objects\n' "$CURRENT" > .env
     prepare_release "${2:-garage}"
     cp "$NEW_DIR/docker-compose.yml" docker-compose.yml
@@ -172,7 +194,8 @@ unchanged_target() {
 }
 
 begin_case snapshot
-raw="$(migrations_snapshot read)"
+snapshot_settings="$(database_settings "$(compose_model)")"
+raw="$(migrations_snapshot read "$snapshot_settings")"
 check 'снимок содержит историю отключённого work' 0 "$(grep -q 'work|migration|' <<< "$raw"; echo $?)"
 check 'пустой Costs отличается от отсутствующего Plan' "costs|present plan|absent" "$(awk -F'|' '$1 == "costs" {c=$0} $1 == "plan"{p=$0} END {print c,p}' <<< "$raw")"
 for schema in public costs plan work; do
@@ -180,16 +203,16 @@ for schema in public costs plan work; do
 done
 check 'SQL использует один согласованный снимок psql' 0 "$(grep -q 'REPEATABLE READ READ ONLY' snapshot.sql; echo $?)"
 touch psql-fails
-check 'частичный вывод ошибочного psql не передаётся' '' "$(migrations_snapshot read)"
-check 'при сбое снимок не публикуется' 0 "$(run_e save_migrations_snapshot)"
+check 'частичный вывод ошибочного psql не передаётся' '' "$(migrations_snapshot read "$snapshot_settings")"
+check 'при сбое снимок не публикуется' 0 "$(run_e save_migrations_snapshot "$snapshot_settings")"
 check 'обновление предупреждает' да "$(said 'Штатный --rollback для этой попытки недоступен')"
 check 'нет файла снимка' 0 "$([ ! -e "migrations.prev-$STAMP" ]; echo $?)"
 rm psql-fails
 sed -i '/^public/d' current.history
-check 'отсутствие ядра делает снимок неполным' 1 "$(run_e migrations_snapshot read)"
+check 'отсутствие ядра делает снимок неполным' 1 "$(run_e migrations_snapshot read "$snapshot_settings")"
 check 'непрочитанный журнал ядра назван' да "$(said 'Журнал EF ядра (public)')"
 sed -i '1i public|present' current.history
-check 'пустой журнал ядра также не подтверждает совместимость' 1 "$(run_e migrations_snapshot read)"
+check 'пустой журнал ядра также не подтверждает совместимость' 1 "$(run_e migrations_snapshot read "$snapshot_settings")"
 
 for spec in \
     'work|20261212222337_NonProjectReports' 'costs|20261213000000_CostsOnly' 'plan|20261213000000_PlanOnly' \
@@ -450,85 +473,5 @@ for issue in migration damaged; do
 done
 
 echo
-echo '── проверка защищённого update.sh целевого выпуска ──'
-begin_case self-update
-SELF="$SRC"
-FORCE=1
-for asset in missing empty mismatched changed matching; do
-    curl() {
-        case "$asset" in
-            missing) return 22 ;;
-            empty) : > "${*: -1}" ;;
-            mismatched) printf '# no format marker\n' > "${*: -1}" ;;
-            changed) { cat "$SRC"; printf '# changed\n'; } > "${*: -1}" ;;
-            matching) cp "$SRC" "${*: -1}" ;;
-        esac
-    }
-    expected=1; [ "$asset" != matching ] || expected=0
-    check "проверка целевого скрипта с --force: $asset" "$expected" "$(run_e check_self_update)"
-done
-initial_failures=$bad
-
-(
-    check_project_visible() { :; }
-    check_postgres_major() { :; }
-    check_self_update() { :; }
-    check_jobs() { :; }
-    fetch_release_files() { cp "$NEW_DIR/docker-compose.yml" "$PRISTINE"; : > "$NEW_DIR/env.example"; }
-    check_storage_migration() { :; }
-    check_compose_drift() { :; }
-    check_new_vars() { :; }
-    legacy_notes() { :; }
-    backup_db() { :; }
-    pull_images() { :; }
-    verify_mobile() { :; }
-    curl() { :; }
-    begin_case forward-without-history
-    touch psql-fails
-    NO_BACKUP=1
-    check 'обновление реально переключает конфигурацию после ошибки снимка' 0 "$(run_e do_update)"
-    check 'оператор получил предупреждение' да "$(said 'Штатный --rollback для этой попытки недоступен')"
-    check 'новый выпуск переключён и запущен' 0 "$([ "$(env_get APP_VERSION)" = 3.6.12 ] && [ -f api-started ]; echo $?)"
-    check 'автоматического отката этой попытки нет' 1 "$(run_e do_rollback)"
-    [ "$bad" -eq "$initial_failures" ] || exit 1
-)
-check 'регрессия пути do_update при неизвестном состоянии журналов' 0 "$?"
-
-if command -v flock >/dev/null; then
-    begin_case concurrent-installation
-    for args in '3.6.12' '--rollback' '--abort-rollback 3.6.11'; do
-        (
-            exec 8>> .update.lock
-            flock -n 8
-            # shellcheck disable=SC2086 # параметры здесь намеренно заданы несколькими словами
-            bash "$SRC" $args > lock.out 2>&1
-        )
-        check "общая блокировка: $args" 1 "$?"
-        check 'отказ называет блокировку установки' 0 "$(grep -q 'уже выполняется обновление или откат' lock.out; echo $?)"
-    done
-fi
-
-begin_case bootstrap
-VER=3.6.12
-printf '#!/usr/bin/env bash\nprintf "old" > ran\n' > update.sh
-cp update.sh previous-script
-bootstrap="$(sed -n '/^    tmp=$(mktemp \.\/update.sh\.XXXXXX)/,/^)/p' "$(dirname "$SRC")/../docs/DEPLOYMENT.md" | sed '$d')"
-for asset in missing empty mismatched matching; do
-    curl() {
-        case "$asset" in
-            missing) return 22 ;;
-            empty) : > "${*: -1}" ;;
-            mismatched) printf '# no marker\n' > "${*: -1}" ;;
-            matching) printf '#!/usr/bin/env bash\nMIGRATION_SNAPSHOT_FORMAT=2\nprintf "new" > ran\n' > "${*: -1}" ;;
-        esac
-    }
-    if [ "$asset" = matching ]; then
-        check 'инструкция устанавливает и запускает защищённый скрипт' 0 "$(run_e eval "$bootstrap")"
-        check 'запустился установленный скрипт' new "$(cat ran)"
-    else
-        expected=1; [ "$asset" != missing ] || expected=22
-        check "инструкция останавливается после ошибки загрузки: $asset" "$expected" "$(run_e eval "$bootstrap")"
-        check 'установленный скрипт сохранён, обновление не запустилось' 0 "$(cmp -s update.sh previous-script && [ ! -e ran ]; echo $?)"
-    fi
-done
-cd "$SB" || exit 1
+# shellcheck source=update-first-transition.tests.sh
+source "$(dirname "$SRC")/update-first-transition.tests.sh"

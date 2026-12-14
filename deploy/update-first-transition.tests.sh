@@ -1,0 +1,123 @@
+
+echo '── общий источник снимка, задач и дампа ──'
+begin_case effective-database-operations
+printf 'POSTGRES_DB=from_file\n' >> .env
+EFFECTIVE_POSTGRES_DB='dbname=other'
+db_settings="$(database_settings "$(compose_model)")"
+check 'буквальное имя БД успешно проверено и передано по stdin' 0 "$(run_e check_jobs "$db_settings")"
+check 'дамп снимается из эффективной базы API' 0 "$(run_e backup_db "$db_settings")"
+check 'снимок снимается из эффективной базы API' 0 "$(run_e migrations_snapshot read "$db_settings")"
+check 'все три команды получают одно буквальное имя' \
+    $'jobs:dbname=other\ndump:dbname=other\nhistory:dbname=other' "$(cat db-calls)"
+unset EFFECTIVE_POSTGRES_DB
+
+for field in EFFECTIVE_API_COMMAND EFFECTIVE_API_ENTRYPOINT; do
+    begin_case "unverified-$field"
+    printf -v "$field" '%s' '--ConnectionStrings:Postgres=Host=postgres;Database=another'
+    check "$field делает выбор БД API неподтверждённым" 0 "$(
+        db="$(database_settings "$(compose_model)")"; [ -z "$db" ]; echo $?)"
+    new_transition
+    use_target_files
+    activate_transition "$STAMP"
+    check 'нет штатного отката по непроверенному подключению' 1 "$(run_e do_rollback)"
+    check 'прежний API не запустился' 0 "$(unchanged_target)"
+    unset "$field"
+done
+
+echo
+echo '── первая миграция MinIO → Garage ──'
+begin_case first-garage minio
+printf '# конфигурация из целевого выпуска\n' > "$NEW_DIR/garage.toml"
+compose_overrides
+EFFECTIVE_S3_BUCKET=from-override
+check 'том монтирует готовый файл до запуска garage-init' 0 "$(run_e migrate_blobs target.env \
+    "$(compose_model)" "$(compose_model -f "$NEW_DIR/docker-compose.yml" --env-file target.env)")"
+check 'запущена инициализация с действительным файлом' 0 "$([ -f garage-started ]; echo $?)"
+check 'копирование использует бакеты из эффективных конфигураций API' 'from-override-minio → from-override-garage' "$(cat used-buckets)"
+check 'конфигурация Garage уже на месте' 0 "$(cmp -s "$NEW_DIR/garage.toml" garage.toml; echo $?)"
+unset EFFECTIVE_S3_BUCKET
+cd "$SB" || exit 1
+
+echo
+echo '── проверка защищённого update.sh целевого выпуска ──'
+begin_case self-update
+SELF="$SRC"
+FORCE=1
+for asset in missing empty mismatched changed matching; do
+    curl() {
+        case "$asset" in
+            missing) return 22 ;;
+            empty) : > "${*: -1}" ;;
+            mismatched) printf '# no format marker\n' > "${*: -1}" ;;
+            changed) { cat "$SRC"; printf '# changed\n'; } > "${*: -1}" ;;
+            matching) cp "$SRC" "${*: -1}" ;;
+        esac
+    }
+    expected=1; [ "$asset" != matching ] || expected=0
+    check "проверка целевого скрипта с --force: $asset" "$expected" "$(run_e check_self_update)"
+done
+initial_failures=$bad
+
+(
+    check_project_visible() { :; }
+    check_postgres_major() { :; }
+    check_self_update() { :; }
+    check_jobs() { :; }
+    fetch_release_files() { cp "$NEW_DIR/docker-compose.yml" "$PRISTINE"; : > "$NEW_DIR/env.example"; }
+    check_storage_migration() { :; }
+    check_compose_drift() { :; }
+    check_new_vars() { :; }
+    legacy_notes() { :; }
+    backup_db() { :; }
+    pull_images() { :; }
+    verify_mobile() { :; }
+    curl() { :; }
+    begin_case forward-without-history
+    touch psql-fails
+    NO_BACKUP=1
+    check 'обновление реально переключает конфигурацию после ошибки снимка' 0 "$(run_e do_update)"
+    check 'оператор получил предупреждение' да "$(said 'Штатный --rollback для этой попытки недоступен')"
+    check 'новый выпуск переключён и запущен' 0 "$([ "$(env_get APP_VERSION)" = 3.6.12 ] && [ -f api-started ]; echo $?)"
+    check 'автоматического отката этой попытки нет' 1 "$(run_e do_rollback)"
+    [ "$bad" -eq "$initial_failures" ] || exit 1
+)
+check 'регрессия пути do_update при неизвестном состоянии журналов' 0 "$?"
+
+if command -v flock >/dev/null; then
+    begin_case concurrent-installation
+    for args in '3.6.12' '--rollback' '--abort-rollback 3.6.11'; do
+        (
+            exec 8>> .update.lock
+            flock -n 8
+            # shellcheck disable=SC2086 # параметры здесь намеренно заданы несколькими словами
+            bash "$SRC" $args > lock.out 2>&1
+        )
+        check "общая блокировка: $args" 1 "$?"
+        check 'отказ называет блокировку установки' 0 "$(grep -q 'уже выполняется обновление или откат' lock.out; echo $?)"
+    done
+fi
+
+begin_case bootstrap
+VER=3.6.12
+printf '#!/usr/bin/env bash\nprintf "old" > ran\n' > update.sh
+cp update.sh previous-script
+bootstrap="$(sed -n '/^    tmp=$(mktemp \.\/update.sh\.XXXXXX)/,/^)/p' "$(dirname "$SRC")/../docs/DEPLOYMENT.md" | sed '$d')"
+for asset in missing empty mismatched matching; do
+    curl() {
+        case "$asset" in
+            missing) return 22 ;;
+            empty) : > "${*: -1}" ;;
+            mismatched) printf '# no marker\n' > "${*: -1}" ;;
+            matching) printf '#!/usr/bin/env bash\nMIGRATION_SNAPSHOT_FORMAT=2\nprintf "new" > ran\n' > "${*: -1}" ;;
+        esac
+    }
+    if [ "$asset" = matching ]; then
+        check 'инструкция устанавливает и запускает защищённый скрипт' 0 "$(run_e eval "$bootstrap")"
+        check 'запустился установленный скрипт' new "$(cat ran)"
+    else
+        expected=1; [ "$asset" != missing ] || expected=22
+        check "инструкция останавливается после ошибки загрузки: $asset" "$expected" "$(run_e eval "$bootstrap")"
+        check 'установленный скрипт сохранён, обновление не запустилось' 0 "$(cmp -s update.sh previous-script && [ ! -e ran ]; echo $?)"
+    fi
+done
+cd "$SB" || exit 1
