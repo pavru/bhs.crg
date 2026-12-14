@@ -1,5 +1,7 @@
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Documents;
@@ -8,6 +10,7 @@ using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Domain.Schema;
+using BHS.CRG.Tests.Support;
 using Mediator;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -15,26 +18,34 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class CoreCatalogProjectionTests
 {
-    [Fact]
-    public async Task LegacyNomenclature_KeepsSavedCsvMatchingByCompoundIdentity()
+    [Theory]
+    [InlineData(false, "Изделие", "Марка", "Кабель", "ВВГ")]
+    [InlineData(true, "Сокращение", "Классификатор", "шт", "ОКЕИ")]
+    public async Task LegacyCatalog_KeepsSavedCsvMatchingByCompoundIdentity(bool isUnit, string firstKey,
+        string secondKey, string firstValue, string secondValue)
     {
         using var seed = fixture.Services.CreateScope();
         var m = seed.ServiceProvider.GetRequiredService<IMediator>();
         var dataSets = seed.ServiceProvider.GetRequiredService<IDataSetService>();
         var objects = seed.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
-        await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
-        var material = await m.Send(new CreateDocumentTypeCommand("Номенклатура", "CsvMaterials",
-            DocumentTypeKind.Composite, null, JsonDocument.Parse("""
-                {"tags":["role.nomenclature"],"fields":[
-                    {"key":"Изделие","type":"string","tags":["identity:1"]},
-                    {"key":"Марка","type":"string","tags":["identity:2"]}]}
+        var catalogSpec = isUnit ? CoreRecordTypes.Unit : CoreRecordTypes.Nomenclature;
+        if (!isUnit) await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
+        var tags = isUnit ? "[]" : """["role.nomenclature"]""";
+        var catalog = await m.Send(new CreateDocumentTypeCommand(catalogSpec.Name, catalogSpec.Code,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
+                {"tags":{{tags}},"fields":[
+                    {"key":"{{firstKey}}","type":"string","tags":["identity:1"]},
+                    {"key":"{{secondKey}}","type":"string","tags":["identity:2"]}]}
                 """)));
-        await objects.AddAsync(DomainObject.Create(material.Id, "Кабель",
-            JsonDocument.Parse("""{"Изделие":"Кабель","Марка":"ВВГ"}"""), CatalogScope.System, null));
+        var record = JsonSerializer.SerializeToDocument(new Dictionary<string, string>
+        {
+            [firstKey] = firstValue, [secondKey] = secondValue,
+        });
+        await objects.AddAsync(DomainObject.Create(catalog.Id, firstValue, record, CatalogScope.System, null));
         await objects.SaveChangesAsync();
         var row = await m.Send(new CreateDocumentTypeCommand("Строка", "CsvMaterialRow",
             DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
-                {"fields":[{"key":"Материал","type":"complex","typeId":"{{material.Id}}"}]}
+                {"fields":[{"key":"Значение","type":"complex","typeId":"{{catalog.Id}}"}]}
                 """)));
         var act = await m.Send(new CreateDocumentTypeCommand("Таблица материалов", "CsvMaterialAct",
             DocumentTypeKind.Document, null, JsonDocument.Parse($$"""
@@ -44,19 +55,19 @@ public sealed partial class CoreCatalogProjectionTests
         var section = await m.Send(new CreateSectionCommand(construction.Id, "Раздел"));
         var set = await m.Send(new CreateDocumentSetCommand(section.Id, "Комплект"));
         var actDoc = await m.Send(new AddDocumentToSetCommand(set.Id, act.Id));
-        var file = await dataSets.UploadFileAsync(new UploadFileInput(Encoding.UTF8.GetBytes("A,B\nКабель,ВВГ\n"),
+        var file = await dataSets.UploadFileAsync(new UploadFileInput(Encoding.UTF8.GetBytes($"A,B\n{firstValue},{secondValue}\n"),
             "materials.csv", "text/csv", "test", "System", null), default);
         var candidate = Assert.Single(await dataSets.DetectSourceCandidatesAsync(file.Id, TestAccess.All, default));
         var source = await dataSets.CreateSourceAsync(file.Id,
             new CreateSourceInput("Материал", candidate.SheetOrPath, null), TestAccess.All, default);
         await dataSets.CreateBindingAsync(new CreateBindingInput(actDoc.Id, source.Id, "Строки", new()
         {
-            ["Материал"] = $$"""@@ref:{"strategy":"Identity","identityColumns":{"Изделие":"A","Марка":"B"},"typeId":"{{material.Id}}"}"""
+            ["Значение"] = $$"""@@ref:{"strategy":"Identity","identityColumns":{"{{firstKey}}":"A","{{secondKey}}":"B"},"typeId":"{{catalog.Id}}"}"""
         }), default);
 
         await AssertCsvMatch();
-        var result = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
-        Assert.Contains("действующий ключ поиска номенклатуры", result.Reason);
+        var result = await m.Send(new ProjectCoreCatalogCommand(catalogSpec));
+        Assert.Contains("действующий ключ поиска", result.Reason);
         await AssertCsvMatch();
 
         async Task AssertCsvMatch()
@@ -67,9 +78,9 @@ public sealed partial class CoreCatalogProjectionTests
             var instance = DocumentView.From((await query.Send(new GetDocumentInstanceQuery(actDoc.Id)))!);
             var output = await builder.BuildAsync(instance, TestAccess.All, await builder.LoadSchemasAsync(default), default);
             var rows = Assert.IsType<JsonElement>(output.Context.Data["Строки"]);
-            var value = Assert.Single(rows.EnumerateArray()).GetProperty("Материал");
-            Assert.Equal("Кабель", value.GetProperty("Изделие").GetString());
-            Assert.Equal("ВВГ", value.GetProperty("Марка").GetString());
+            var value = Assert.Single(rows.EnumerateArray()).GetProperty("Значение");
+            Assert.Equal(firstValue, value.GetProperty(firstKey).GetString());
+            Assert.Equal(secondValue, value.GetProperty(secondKey).GetString());
             Assert.DoesNotContain(output.Resolution, warning => warning.Message.Contains("не найдено в каталоге"));
         }
     }
@@ -99,6 +110,12 @@ public sealed partial class CoreCatalogProjectionTests
             CatalogScope.System, null);
         await records.AddAsync(piece);
         await records.AddAsync(kilogram);
+        await records.AddAsync(DomainObject.Create(materials.Id, "Кабель", JsonDocument.Parse($$"""
+            {"Наименование":"Кабель","ЕдПоставщика":{"$ref":"catalog","entryId":"{{piece.Id}}" } }
+            """), CatalogScope.System, null));
+        await records.AddAsync(DomainObject.Create(materials.Id, "Старый кабель", JsonDocument.Parse("""
+            {"Наименование":"Старый кабель"}
+            """), CatalogScope.System, null));
         await records.SaveChangesAsync();
 
         var result = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
@@ -112,5 +129,13 @@ public sealed partial class CoreCatalogProjectionTests
         Assert.Equal([new IntakeOption(kilogram.Id, "кг"), new IntakeOption(piece.Id, "шт")],
             unit.Options.OrderBy(option => option.Name));
         Assert.DoesNotContain(FunctionalTag.NomenclatureUnit, form.Mapped ?? []);
+
+        using var http = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.TypesEdit, CorePermissions.CatalogRead);
+        var inventory = (await http.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory"))!;
+        var nomenclature = Assert.Single(inventory, catalog => catalog.RootId == materials.Id);
+        Assert.Contains("ЕдПоставщика", nomenclature.Reason);
+        Assert.Equal([new CoreCatalogUnitValue("empty", 1, 0), new CoreCatalogUnitValue("reference", 1, 0)],
+            nomenclature.Units.OrderBy(group => group.Kind));
     }
 }

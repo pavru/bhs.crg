@@ -47,8 +47,8 @@ namespace BHS.CRG.Application.Schema;
 /// </list>
 /// <para><b>Кто НЕ охраняется, и почему у каждого своя причина:</b></para>
 /// <list type="bullet">
-/// <item><c>ApplyAuditFixesCommand</c> — его работа и есть трогать кривые данные; охрана сделала бы
-/// битую запись непочинимой;</item>
+/// <item><c>ApplyAuditFixesCommand</c> сохраняет возможность чинить старые значения и отдельно
+/// защищает запертый ключ 1С;</item>
 /// <item><c>MigrateFieldKeyCommand</c> — переносит существующие значения по всем экземплярам сразу,
 /// и отказ из-за одной старой записи оборвал бы правку схемы на середине;</item>
 /// <item>восстановление резервной копии — возвращает то, что было; копия, которая не
@@ -122,11 +122,11 @@ public static class RecordWriteGuard
         return level;
     }
 
-    internal static AuditIssue? FirstLockedChange(JsonNode stored, JsonNode incoming, Guid typeId,
+    internal static AuditIssue? AuditOnecKeyChange(JsonNode stored, JsonNode incoming, Guid typeId,
         IReadOnlyDictionary<Guid, DocumentType> byId)
     {
         var refusals = new List<AuditIssue>();
-        CheckLocks(stored, incoming, typeId, byId, "", refusals);
+        CheckLocks(stored, incoming, typeId, byId, "", refusals, CoreRecordTypes.OnecKey);
         return refusals.FirstOrDefault();
     }
 
@@ -138,7 +138,7 @@ public static class RecordWriteGuard
     /// </summary>
     private static void CheckLocks(
         JsonNode? stored, JsonNode? incoming, Guid typeId,
-        IReadOnlyDictionary<Guid, DocumentType> byId, string basePath, List<AuditIssue> refusals)
+        IReadOnlyDictionary<Guid, DocumentType> byId, string basePath, List<AuditIssue> refusals, string? onlyKey = null)
     {
         if (stored is not JsonObject && incoming is not JsonObject) return;
         foreach (var f in DocumentTypeSchemaReader.EffectiveFields(typeId, byId))
@@ -147,7 +147,7 @@ public static class RecordWriteGuard
             var was = Child(stored, f.Key);
             var now = Child(incoming, f.Key);
 
-            if (f.Locked)
+            if (f.Locked && (onlyKey is null || f.Key == onlyKey))
             {
                 if (!JsonNode.DeepEquals(was, now))
                     refusals.Add(new AuditIssue(LockedField, AuditSeverity.Error, path,
@@ -157,7 +157,7 @@ public static class RecordWriteGuard
             }
 
             if (f.Type == "complex" && f.TypeId is { } tid && byId.ContainsKey(tid))
-                CheckLocks(was, now, tid, byId, path, refusals);
+                CheckLocks(was, now, tid, byId, path, refusals, onlyKey);
         }
     }
 

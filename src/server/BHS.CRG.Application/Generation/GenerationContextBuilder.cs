@@ -95,7 +95,7 @@ public class GenerationContextBuilder(
     {
         var schemas = await LoadSchemasAsync(ct);
         var (context, _) = await PrepareQualityInputAsync(view, access, schemas, includeDataSets, null, ct);
-        var refs = context.TabularBindingTypes.Keys.Select(key => context.Data.GetValueOrDefault(key))
+        var refs = context.Data.Values
             .OfType<JsonElement>().SelectMany(CatalogRefs.IdsIn).Distinct().ToArray();
         var names = refs.Length == 0 ? null : await entityResolver.ReadQualityReferenceNamesAsync(view.DocumentSetId, refs, ct);
         return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, names);

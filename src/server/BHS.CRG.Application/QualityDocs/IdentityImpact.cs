@@ -40,7 +40,8 @@ public class IdentityImpactHandler(
     IRepository<MaterialQualityLink> linkRepo,
     IRepository<DomainObject> objectRepo,
     IScopeSubtree subtree,
-    IRepository<DataSetBinding> bindingRepo
+    IRepository<DataSetBinding> bindingRepo,
+    IDocumentReferenceSourceReader documentReader
 ) : IRequestHandler<IdentityImpactQuery, IdentityImpact>
 {
     public async ValueTask<IdentityImpact> Handle(IdentityImpactQuery q, CancellationToken ct)
@@ -81,7 +82,7 @@ public class IdentityImpactHandler(
             pending = await objectRepo.FindAsync(row => baseIds.Contains(row.Id), ct);
             foreach (var row in pending) objects[row.Id] = row;
         }
-        await MaterialDocumentFields.LoadSourcesAsync(objects, replacements, objectRepo, ct);
+        await MaterialDocumentFields.LoadSourcesAsync(objects, replacements, objectRepo, documentReader, ct);
 
         var scopes = new MaterialScopes(subtree, ct);
         var candidates = new List<KeyChange>();
@@ -93,9 +94,9 @@ public class IdentityImpactHandler(
             var oldData = await EffectiveDataAsync(row, scope, objects, null, scopes);
             var nextData = await EffectiveDataAsync(row, scope, objects, replacements, scopes);
             var old = MaterialRows(oldData, row.CompositeTypeId, before, oldSchema, beforeQualityField, document,
-                value => MaterialDocumentFields.Resolve(value, setId, objects, null));
+                setId, objects, null);
             var next = MaterialRows(nextData, row.CompositeTypeId, after, nextSchema, afterQualityField, document,
-                value => MaterialDocumentFields.Resolve(value, setId, objects, replacements));
+                setId, objects, replacements);
             foreach (var key in old.Keys.Union(next.Keys))
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
@@ -148,20 +149,29 @@ public class IdentityImpactHandler(
     }
 
     private static Dictionary<string, MaterialMatchKeys> MaterialRows(JsonElement data, Guid rootType,
-        string[] fields, MaterialKeySchema schema, string? qualityField, bool document, Func<JsonElement, JsonElement> resolveValue)
+        string[] fields, MaterialKeySchema schema, string? qualityField, bool document, Guid? setId,
+        IReadOnlyDictionary<Guid, DomainObject> objects, IReadOnlyDictionary<Guid, JsonElement>? replacements)
     {
         var rows = new Dictionary<string, MaterialMatchKeys>(StringComparer.Ordinal);
-        Walk(data, rootType, "", -1);
+        Walk(data, rootType, "", -1, 0, allowInstances: true);
         return rows;
 
-        void Walk(JsonElement value, Guid? declaredType, string path, int depth)
+        void Walk(JsonElement value, Guid? declaredType, string path, int depth, int refDepth, bool allowInstances)
         {
             if (depth >= MaterialKeySchema.MaxDepth) return;
-            value = resolveValue(value);
+            (value, refDepth) = MaterialDocumentFields.ResolveFields(value, setId, objects, replacements, refDepth);
+            if (allowInstances && refDepth < RefReader.MaxReferenceDepth
+                && MaterialDocumentFields.ResolveInstance(value, setId, objects, replacements) is { } instance)
+            {
+                value = instance;
+                refDepth++;
+                allowInstances = false; // Генерация раскрывает целый документ только на один переход.
+            }
             if (value.ValueKind == JsonValueKind.Array)
             {
                 var index = 0;
-                foreach (var item in value.EnumerateArray()) Walk(item, declaredType, $"{path}/{index++}", depth + 1);
+                foreach (var item in value.EnumerateArray())
+                    Walk(item, declaredType, $"{path}/{index++}", depth + 1, refDepth, allowInstances);
                 return;
             }
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
@@ -170,7 +180,8 @@ public class IdentityImpactHandler(
             var candidate = document ? depth >= 0 : type is { } id && schema.IsMaterial(id);
             if (candidate && (qualityField is null || !MaterialIdentity.HasQualityDoc(value, qualityField)))
             {
-                var keys = MaterialIdentity.MatchKeysOf(value, fields, schema.ReferenceFields(type), resolveValue: resolveValue);
+                var keys = MaterialIdentity.MatchKeysOf(value, fields, schema.ReferenceFields(type), resolveValue: part =>
+                    MaterialDocumentFields.ResolveFields(part, setId, objects, replacements, refDepth).Value);
                 if (!IdentityKey.IsEmpty(keys.Current) || !IdentityKey.IsEmpty(keys.Legacy)) rows[path] = keys;
             }
             foreach (var property in value.EnumerateObject())
@@ -178,7 +189,7 @@ public class IdentityImpactHandler(
                 if (depth >= 0 && property.Name == qualityField) continue;
                 var childType = schema.FieldType(type, property.Name);
                 if (document || childType is not null)
-                    Walk(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1);
+                    Walk(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1, refDepth, allowInstances);
             }
         }
     }

@@ -36,8 +36,11 @@ public partial class ArchiveReadInventoryTests
             "BHS.CRG.Application/QualityDocs/IdentityImpact.cs|var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set",
             Service("предпросчёт выявляет привязанные наборы у документов комплекта, включая сохранённые архивные данные"));
         reads.Add(
-            "BHS.CRG.Application/QualityDocs/MaterialDocumentFields.cs|pending = await objectRepo.FindAsync(row => ids.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set, ct);",
+            "BHS.CRG.Application/QualityDocs/MaterialDocumentFields.cs|var fieldDocuments = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set, ct);",
             Service("сохранённая ссылка получает поле документа того же комплекта, включая архивные записи"));
+        reads.Add(
+            "BHS.CRG.Infrastructure/Persistence/DomainObjectRepository.cs|await Db.DomainObjects.AsNoTracking().Include(row => row.Facet)",
+            Service("предпросчёт получает сохранённые реквизиты и фасету документа, на который ссылаются целиком"));
         reads.Add(
             "BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var names = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)",
             Shown("названия уже стоящих ссылок в материалах, в том числе из архивных записей"));

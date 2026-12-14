@@ -85,6 +85,15 @@ public static class RefReader
         return true;
     }
 
+    public static bool TryDocumentInstance(JsonElement value, out Guid instanceId)
+    {
+        instanceId = default;
+        return value.ValueKind == JsonValueKind.Object && value.TryGetProperty("$ref", out var kind)
+            && kind.ValueKind == JsonValueKind.String && kind.GetString() == "instance"
+            && value.TryGetProperty("instanceId", out var id) && id.ValueKind == JsonValueKind.String
+            && Guid.TryParse(id.GetString(), out instanceId);
+    }
+
     /// <summary>
     /// id всех объектов, на которые ссылается data через «$ref», рекурсивно.
     /// </summary>

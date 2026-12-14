@@ -48,15 +48,20 @@ public class GenerationContext
         return copy;
     }
 
-    public static GenerationContext FromJson(JsonDocument requisites, JsonDocument pluginData)
+    public static GenerationContext FromJson(JsonDocument requisites, JsonDocument pluginData) =>
+        FromJson(requisites.RootElement, pluginData.RootElement);
+
+    internal static GenerationContext FromJson(JsonElement requisites, JsonElement pluginData)
     {
         var ctx = new GenerationContext();
 
-        foreach (var prop in requisites.RootElement.EnumerateObject())
-            ctx.Set(prop.Name, prop.Value.Clone());
+        if (requisites.ValueKind == JsonValueKind.Object)
+            foreach (var prop in requisites.EnumerateObject())
+                ctx.Set(prop.Name, prop.Value.Clone());
 
-        foreach (var prop in pluginData.RootElement.EnumerateObject())
-            ctx.Set(prop.Name, prop.Value.Clone());
+        if (pluginData.ValueKind == JsonValueKind.Object)
+            foreach (var prop in pluginData.EnumerateObject())
+                ctx.Set(prop.Name, prop.Value.Clone());
 
         return ctx;
     }

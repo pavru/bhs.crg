@@ -293,9 +293,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
             }
 
             // Разворачивание другого документа — один раз (allowInstanceRefs → false внутри).
-            case "instance"
-                when allowInstanceRefs
-                     && node.TryGetProperty("instanceId", out var docInstIdProp) && Guid.TryParse(docInstIdProp.GetString(), out var docInstId):
+            case "instance" when allowInstanceRefs && RefReader.TryDocumentInstance(node, out var docInstId):
             {
                 var (resolved, kind) = await ResolveDocumentInstanceAsync(docInstId, scope, refDepth, nodeDepth,
                     entryProvenanceKey, ct);

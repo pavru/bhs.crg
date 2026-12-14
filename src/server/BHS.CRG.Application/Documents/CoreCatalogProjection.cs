@@ -101,12 +101,10 @@ public sealed class CoreCatalogProjectionHandler(
                     .Select(field => field.GetProperty("key").GetString()!)],
                 counts[type.Id].Count(row => !row.IsArchived), counts[type.Id].Count(row => row.IsArchived))).ToArray();
             var schemaTypes = all.ToDictionary(type => type.Id);
-            var unitKeys = family.ToDictionary(type => type.Id, type =>
-                CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit)
-                ?? DocumentTypeSchemaReader.EffectiveFields(type.Id, schemaTypes)
-                    .FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode || field.Key == unitKey)?.Key);
+            var unitKeys = readableFamily.ToDictionary(type => type.Id,
+                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes));
             var unitValues = spec == CoreRecordTypes.Unit ? [] : rows
-                .GroupBy(row => UnitKind(row.Data.RootElement, unitKeys[row.CompositeTypeId]))
+                .GroupBy(row => unitKeys[row.CompositeTypeId] is { } key ? UnitKind(row.Data.RootElement, key) : "unknown")
                 .Select(g => new CoreCatalogUnitValue(g.Key, g.Count(row => !row.IsArchived),
                     g.Count(row => row.IsArchived))).ToArray();
             var incoming = query.IncludeIncomingReferrers
@@ -242,8 +240,11 @@ public sealed class CoreCatalogProjectionHandler(
         var projected = root.WithSchema(draft);
         projected.SetOwner(TypeOwner.Core);
         byId[root.Id] = projected;
-        if (spec == CoreRecordTypes.Nomenclature && ChangedLookupKey(family, all, byId) is { } changedKey)
-            return (null, unitKey, $"Проекция изменила бы действующий ключ поиска номенклатуры у типа «{changedKey}». Требуется предварительная сверка.");
+        if (ChangedLookupKey(family, all, byId) is { } changedKey)
+        {
+            var catalog = spec == CoreRecordTypes.Nomenclature ? "номенклатуры" : $"справочника «{spec.Name}»";
+            return (null, unitKey, $"Проекция изменила бы действующий ключ поиска {catalog} у типа «{changedKey}». Требуется предварительная сверка.");
+        }
         var conflicts = TagCardinalityValidator.Validate(tags, projected, all).Select(v => v.Describe())
             .Concat(RoleResolution.OverlapProblems(tags, projected, all))
             .Concat(TypeOwnershipRules.Violations(projected, byId)).ToArray();
@@ -270,6 +271,26 @@ public sealed class CoreCatalogProjectionHandler(
                 return type.Name;
         }
         return null;
+    }
+
+    private static string? InventoryUnitKey(ModuleTypeSpec spec, DocumentType type, string? plannedKey,
+        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId)
+    {
+        if (CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit) is { } tagged) return tagged;
+        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId);
+        var known = fields.FirstOrDefault(field => field.Key == plannedKey)
+            ?? fields.FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode);
+        if (spec == CoreRecordTypes.Nomenclature && !type.IsAbstract)
+        {
+            var intake = NomenclatureIntakeLayout.Describe(type, byId);
+            // Сводка читает действующее поле даже у справочника, проекция которого отложена.
+            if (intake.Refusals.Count == 0)
+            {
+                var choices = intake.Fields.Where(field => field.TargetTypeId is not null).Take(2).ToArray();
+                if (choices.Length == 1) return choices[0].Key;
+            }
+        }
+        return known?.Key;
     }
 
     private static (string Type, string Field)? LegacyIntakeField(IReadOnlyList<DocumentType> family,

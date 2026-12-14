@@ -161,7 +161,7 @@ public class DocumentTypeHandlers(
                 }
                 else { ok = false; reason = "Неизвестное действие."; }
                 if (ok && previous is not null
-                    && RecordWriteGuard.FirstLockedChange(previous, root, inst.CompositeTypeId, typesById) is { } refusal)
+                    && RecordWriteGuard.AuditOnecKeyChange(previous, root, inst.CompositeTypeId, typesById) is { } refusal)
                 {
                     root = previous;
                     ok = false;

@@ -55,6 +55,7 @@ internal static class DomainRegistration
     builder.Services.AddScoped<DomainObjectRepository>();
     builder.Services.AddScoped<IRepository<BHS.CRG.Domain.Objects.DomainObject>>(sp => sp.GetRequiredService<DomainObjectRepository>());
     builder.Services.AddScoped<IDomainObjectRepository>(sp => sp.GetRequiredService<DomainObjectRepository>());
+    builder.Services.AddScoped<IDocumentReferenceSourceReader>(sp => sp.GetRequiredService<DomainObjectRepository>());
     builder.Services.AddScoped<IRepository<Template>, Repository<Template>>();
     builder.Services.AddScoped<IRepository<TemplateAsset>, Repository<TemplateAsset>>();
     builder.Services.AddScoped<BHS.CRG.Application.Templates.IDocumentTemplateInvalidator,
