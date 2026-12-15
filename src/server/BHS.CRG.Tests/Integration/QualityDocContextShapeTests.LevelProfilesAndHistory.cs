@@ -338,6 +338,54 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_ChecksNamesInDataForCandidatesAndNamesakes(bool computed)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var formula = computed ? ",\"computed\":true,\"expression\":\"get('Марка')\"" : "";
+        var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "HistoryNamesInData",
+            DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
+                {"fields":[{"key":"ИНН","type":"string","tags":["identity"]},{"key":"Марка","type":"string"},
+                  {"key":"Наименование","type":"string"{{formula}}}]}
+                """)));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var north = await m.Send(new CreateCommonDataEntryCommand("Север", manufacturers.Id, J("{'ИНН':'001'}"), CatalogScope.System, null));
+        var east = await m.Send(new CreateCommonDataEntryCommand(" ", manufacturers.Id, MakerData("003", "Восток"), CatalogScope.System, null));
+        var northCert = await AddCertAsync(scope, seed.CertTypeId, "QA-СЕВЕР");
+        var eastCert = await AddCertAsync(scope, seed.CertTypeId, "QA-ВОСТОК");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("x20 автомат | север", null)], northCert.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("y30 муфта | восток", null)], eastCert.Id));
+        var northKey = $"x20 | {north.Id}";
+        var eastKey = $"y30 | {east.Id}";
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        var before = (await ReadHistoryAsync(editor, seed.SetId, northKey, eastKey)).ToDictionary(row => row.MaterialKey);
+        Assert.Equal(northCert.Id, before[northKey].QualityDocumentId);
+        Assert.Equal(eastCert.Id, before[eastKey].QualityDocumentId);
+
+        var namesake = await m.Send(new CreateCommonDataEntryCommand(" ", manufacturers.Id, MakerData("002", "Север"),
+            CatalogScope.Set, seed.SetId));
+        // Тёзка учитывается даже в запросе, где его карточка не названа.
+        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, northKey));
+        var namesakeKey = $"x20 | {namesake.Id}";
+        Assert.Equal(eastKey, Assert.Single(await ReadHistoryAsync(editor, seed.SetId, northKey, namesakeKey, eastKey)).MaterialKey);
+
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"x20 выключатель | {namesake.Id}", null)], northCert.Id));
+        Assert.Equal(namesakeKey, Assert.Single(await ReadHistoryAsync(editor, seed.SetId, northKey, namesakeKey)).MaterialKey);
+
+        JsonDocument MakerData(string inn, string name) => J($$"""
+            {'ИНН':'{{inn}}','{{(computed ? "Марка" : "Наименование")}}':'{{name}}'}
+            """);
+    }
+
+    [Theory]
     [InlineData("ЕдиницаУчета")]
     [InlineData("Мера")]
     public async Task HistorySuggestion_IgnoresLegacyUnitsIdentifiedByKeyOrTitle(string field)

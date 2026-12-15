@@ -37,7 +37,7 @@ public static class ComputedFieldResolver
         {
             if (ctx.Data[key] is not JsonElement je) continue;
             var childType = CompositeTypeOf(key, fields);
-            ctx.Set(key, ProcessObject(je, childType, byId, evaluator, diagnostics, key));
+            ctx.Set(key, ResolveObject(je, childType, byId, evaluator, diagnostics, key));
         }
     }
 
@@ -57,15 +57,15 @@ public static class ComputedFieldResolver
             ctx.Set(key, scope.GetValueOrDefault(key));
     }
 
-    // Рекурсивная пересборка значения с вычислением computed на каждом уровне-объекте (по образцу TypeStamper.Process).
-    private static JsonElement ProcessObject(
+    /// <summary>Вычисляет поля развёрнутого объекта и его вложенных значений.</summary>
+    public static JsonElement ResolveObject(
         JsonElement v, Guid? declaredTypeId,
         IReadOnlyDictionary<Guid, DocumentType> byId,
         IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics, string path)
     {
         if (v.ValueKind == JsonValueKind.Array)
             return JsonSerializer.SerializeToElement(
-                v.EnumerateArray().Select((it, i) => ProcessObject(it, declaredTypeId, byId, evaluator, diagnostics, $"{path}[{i}]")).ToList());
+                v.EnumerateArray().Select((it, i) => ResolveObject(it, declaredTypeId, byId, evaluator, diagnostics, $"{path}[{i}]")).ToList());
         if (v.ValueKind != JsonValueKind.Object) return v;
 
         Guid? actualFromRef = null;
@@ -85,7 +85,7 @@ public static class ComputedFieldResolver
         foreach (var p in v.EnumerateObject())
         {
             var childDeclared = fields is not null ? CompositeTypeOf(p.Name, fields) : null;
-            dict[p.Name] = ProcessObject(p.Value, childDeclared, byId, evaluator, diagnostics, $"{path}.{p.Name}");
+            dict[p.Name] = ResolveObject(p.Value, childDeclared, byId, evaluator, diagnostics, $"{path}.{p.Name}");
         }
 
         // Вычисляем computed-поля ЭТОГО типа против siblings объекта.

@@ -58,7 +58,8 @@ public class SuggestLinksHandler(
                 .Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? id : Guid.Empty)))
             .Where(position => position.Id != Guid.Empty).Distinct().ToArray();
         var ids = positions.Select(position => position.Id).Distinct().ToArray();
-        var records = ids.Length == 0 ? null : await entities.ReadQualityReferencesAsync(setId, ids, ct);
+        var records = ids.Length == 0 ? null
+            : await entities.ReadQualityReferencesAsync(setId, ids, types.ToDictionary(type => type.Id), ct);
         var unitIds = records?.Where(pair => unitTypes.Contains(pair.Value.TypeId)).Select(pair => pair.Key).ToHashSet() ?? [];
         var nameCandidates = records is null ? [] : positions
             .Where(position => !unitIds.Contains(position.Id) && records.ContainsKey(position.Id))

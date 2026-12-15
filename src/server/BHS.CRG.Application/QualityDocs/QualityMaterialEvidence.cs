@@ -34,11 +34,12 @@ internal sealed class QualityMaterialEvidence
             type => CoreDirectories.TaggedKey(type, types, FunctionalTag.NomenclatureUnit));
     }
 
-    public (string? Display, string? SearchText) Read(JsonElement value, string key, Guid? type, Guid? reference)
+    public (string? Display, string? SearchText) Read(JsonElement value, string key, Guid? type, Guid? reference,
+        bool preferResolvedName = false)
     {
         if (reference is null && value.ValueKind != JsonValueKind.String) return default;
         var record = reference is { } id ? references?.GetValueOrDefault(id) : null;
-        var text = DisplayComponent(value, record);
+        var text = DisplayComponent(value, record, preferResolvedName);
         var catalogType = record?.TypeId ?? schema.FieldType(type, key);
         var isUnit = !IsNomenclature(catalogType) && (IsUnitType(catalogType)
             || type is { } owner && (taggedUnits.GetValueOrDefault(owner) == key
@@ -51,17 +52,18 @@ internal sealed class QualityMaterialEvidence
 
     private bool IsNomenclature(Guid? type) => type is { } id && nomenclature.ContainsKey(id);
 
-    private static string? DisplayComponent(JsonElement value, QualityReferenceInfo? record)
+    private static string? DisplayComponent(JsonElement value, QualityReferenceInfo? record, bool preferResolvedName)
     {
         if (value.ValueKind == JsonValueKind.String)
         {
             var text = value.GetString()?.Replace("🔗", " ", StringComparison.Ordinal).Trim();
             return string.IsNullOrEmpty(text) ? null : text;
         }
-        // CSV передаёт сырую ссылку, аудит получает развёрнутую. Оба читают имя доступной карточки из одного источника.
-        if (record is not null) return record.DisplayName ?? record.NameInData;
-        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("Наименование", out var name)
+        if (record?.DisplayName is { } displayName) return displayName;
+        // Аудиту доступен результат формулы из финального контекста генерации.
+        if ((record is null || preferResolvedName) && value.ValueKind == JsonValueKind.Object
+            && value.TryGetProperty("Наименование", out var name)
             && name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString())) return name.GetString();
-        return null;
+        return record?.NameInData;
     }
 }

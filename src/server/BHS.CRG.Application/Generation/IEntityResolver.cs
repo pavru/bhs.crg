@@ -2,7 +2,10 @@ using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Generation;
 
-public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName, string? NameInData);
+public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName, string? NameInData)
+{
+    public string? EffectiveName => DisplayName ?? NameInData;
+}
 
 /// <summary>
 /// Разворачивает ссылки ($ref) и наследование (_baseRef) в реквизитах документа.
@@ -29,7 +32,8 @@ public interface IEntityResolver
         => ResolveAsync(instance, ct: ct);
 
     /// <summary>Названия и типы выбранных ссылок для списка материалов и поиска по библиотеке.</summary>
-    Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids, CancellationToken ct)
+    Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
+        IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct)
         => Task.FromResult<IReadOnlyDictionary<Guid, QualityReferenceInfo>>(new Dictionary<Guid, QualityReferenceInfo>());
 
     /// <summary>Имена для перехода от текста к ссылке с проверкой тёзок в каталогах этой позиции ключа.</summary>

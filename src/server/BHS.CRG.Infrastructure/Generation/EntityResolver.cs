@@ -5,6 +5,7 @@ using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Common;
 using BHS.CRG.Infrastructure.Persistence;
@@ -35,16 +36,19 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         return context;
     }
 
-    public async Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids, CancellationToken ct)
+    public async Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
+        IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct)
     {
         var scope = await ScopeChains.LoadAsync(db, setId, ct);
         var records = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)
-            .Select(row => new { row.Id, row.CompositeTypeId, row.DisplayName, row.ScopeLevel, row.ScopeId }).ToListAsync(ct);
+            .Select(row => new { row.Id, row.CompositeTypeId, row.DisplayName, row.ScopeLevel, row.ScopeId,
+                DataForName = string.IsNullOrWhiteSpace(row.DisplayName) ? row.Data : null }).ToListAsync(ct);
         var result = new Dictionary<Guid, QualityReferenceInfo>();
         foreach (var row in records.Where(row => scope.Contains(row.ScopeLevel, row.ScopeId)))
         {
             var displayName = string.IsNullOrWhiteSpace(row.DisplayName) ? null : row.DisplayName;
-            var nameInData = displayName is null ? await ReadMaterialNameInDataAsync(row.Id, scope, ct) : null;
+            var nameInData = row.DataForName is { } data
+                ? await ReadMaterialNameInDataAsync(row.Id, row.CompositeTypeId, data, scope, types, ct) : null;
             result.Add(row.Id, new(row.CompositeTypeId, displayName, nameInData));
         }
         return result;
@@ -490,10 +494,13 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
             return default; // защита от циклических ссылок
 
         var obj = await db.DomainObjects.AsNoTracking().FirstOrDefaultAsync(o => o.Id == id, ct);
-        if (obj is null) return default;
+        return obj is null ? default : await ResolveEntryDataAsync(obj.Data.RootElement, scope, visited, ct);
+    }
 
-        var ownData = obj.Data.RootElement;
-        if (!ownData.TryGetProperty("_baseRef", out var baseRefEl) || ParseBaseRef(baseRefEl) is not { } baseId)
+    private async Task<JsonElement> ResolveEntryDataAsync(JsonElement ownData, ScopeChain scope, HashSet<Guid> visited, CancellationToken ct)
+    {
+        if (ownData.ValueKind != JsonValueKind.Object || !ownData.TryGetProperty("_baseRef", out var baseRefEl)
+            || ParseBaseRef(baseRefEl) is not { } baseId)
             return ownData;
 
         // Scope-guard на цель базы/прокси (issue #89): вне скоуп-поддерева документа — не наследуем.

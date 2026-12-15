@@ -11,10 +11,18 @@ namespace BHS.CRG.Infrastructure.Generation;
 
 public partial class EntityResolver
 {
-    private async Task<string?> ReadMaterialNameInDataAsync(Guid id, ScopeChain scope, CancellationToken ct)
+    private async Task<string?> ReadMaterialNameInDataAsync(Guid id, Guid typeId, JsonDocument ownData, ScopeChain scope,
+        IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct)
     {
-        var data = await ResolveEntryByIdAsync(id, scope, [], ct);
-        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("Наименование", out var name)) return null;
+        const string nameField = "Наименование";
+        var data = await ResolveEntryDataAsync(ownData.RootElement, scope, [id], ct);
+        var field = DocumentTypeSchemaReader.Field(typeId, nameField, types);
+        if (field is { Computed: true } && !string.IsNullOrWhiteSpace(field.Expression))
+        {
+            data = await ResolveNode(data, scope, refDepth: 1, nodeDepth: 1, allowInstanceRefs: true, entryProvenanceKey: null, ct);
+            data = ComputedFieldResolver.ResolveObject(data, typeId, types, expressionEvaluator, [], path: "");
+        }
+        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(nameField, out var name)) return null;
         if (name.ValueKind == JsonValueKind.Object)
             name = await ResolveNode(name, scope, refDepth: 1, nodeDepth: 2, allowInstanceRefs: true, entryProvenanceKey: null, ct);
         return name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString()) ? name.GetString() : null;
@@ -24,7 +32,7 @@ public partial class EntityResolver
         IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
         IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct)
     {
-        var names = references.Select(pair => (pair.Key, Name: MatchKeyNormalizer.Normalize(pair.Value.DisplayName)))
+        var names = references.Select(pair => (pair.Key, Name: MatchKeyNormalizer.Normalize(pair.Value.EffectiveName)))
             .Where(pair => pair.Name.Length > 0).ToDictionary(pair => pair.Key, pair => pair.Name);
         if (names.Count == 0) return names;
         var requestedNames = names.Values.ToHashSet();
@@ -39,6 +47,8 @@ public partial class EntityResolver
         var family = allowedBySlot.Values.SelectMany(allowed => allowed)
             .Concat(rootByType.Where(pair => fallbackRoots.Contains(pair.Value)).Select(pair => pair.Key)).Distinct().ToArray();
         var scope = await ScopeChains.LoadAsync(db, setId, ct);
+        var knownNames = references.DistinctBy(pair => pair.Key.Id)
+            .ToDictionary(pair => pair.Key.Id, pair => pair.Value.EffectiveName);
         // Тёзки могут не фигурировать в ключах истории. Архивная карточка тоже могла дать прежнюю связь.
         var visible = await db.DomainObjects.AsNoTracking()
             .Where(row => row.Facet == null && family.Contains(row.CompositeTypeId)
@@ -46,9 +56,18 @@ public partial class EntityResolver
                     || row.ScopeLevel == CatalogScope.Set && row.ScopeId == scope.SetId
                     || row.ScopeLevel == CatalogScope.Section && row.ScopeId == scope.SectionId
                     || row.ScopeLevel == CatalogScope.Construction && row.ScopeId == scope.ConstructionId))
-            .Select(row => new { row.Id, row.CompositeTypeId, row.DisplayName }).ToListAsync(ct);
-        var byName = visible.Select(row => (row.Id, row.CompositeTypeId, Name: MatchKeyNormalizer.Normalize(row.DisplayName)))
-            .Where(row => requestedNames.Contains(row.Name)).ToLookup(row => row.Name);
+            .Select(row => new { row.Id, row.CompositeTypeId, row.DisplayName,
+                DataForName = string.IsNullOrWhiteSpace(row.DisplayName) ? row.Data : null }).ToListAsync(ct);
+        var visibleNames = new List<(Guid Id, Guid CompositeTypeId, string Name)>();
+        foreach (var row in visible)
+        {
+            var name = row.DisplayName;
+            if (row.DataForName is { } data && !knownNames.TryGetValue(row.Id, out name))
+                name = await ReadMaterialNameInDataAsync(row.Id, row.CompositeTypeId, data, scope, byId, ct);
+            var normalized = MatchKeyNormalizer.Normalize(name);
+            if (requestedNames.Contains(normalized)) visibleNames.Add((row.Id, row.CompositeTypeId, normalized));
+        }
+        var byName = visibleNames.ToLookup(row => row.Name);
         return names.Where(pair =>
         {
             var (slot, id) = pair.Key;

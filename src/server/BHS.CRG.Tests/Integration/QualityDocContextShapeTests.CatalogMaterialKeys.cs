@@ -63,13 +63,22 @@ public partial class QualityDocContextShapeTests
     [InlineData("untyped-csv", "inherited-field")]
     [InlineData("requisites", "field")]
     [InlineData("typed-csv", "no-name")]
+    [InlineData("typed-csv", "computed-field")]
+    [InlineData("untyped-csv", "computed-field")]
+    [InlineData("requisites", "computed-field")]
     public async Task QualityAudit_UsesTheSameReferenceNamesAsTheLibrary(string source, string nameForm)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
+        var manufacturerSchema = nameForm == "computed-field"
+            ? JsonDocument.Parse("""
+                {"fields":[{"key":"Марка","type":"string"},
+                  {"key":"Наименование","type":"string","computed":true,"expression":"get('Марка')"}]}
+                """)
+            : J("{'fields':[{'key':'Наименование','type':'string'}]}");
         var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "AuditMakerDirectory",
-            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Наименование','type':'string'}]}")));
+            DocumentTypeKind.Composite, null, manufacturerSchema));
         const string makerName = "Север";
         var displayName = nameForm is "display" or "different-field" ? makerName : " ";
         var lookupName = string.IsNullOrWhiteSpace(displayName) ? "Завод из CSV" : displayName;
@@ -77,6 +86,7 @@ public partial class QualityDocContextShapeTests
         {
             "different-field" => "{'Наименование':'Восток'}",
             "field" => "{'Наименование':'Север'}",
+            "computed-field" => "{'Марка':'Север'}",
             _ => "{}",
         };
         if (nameForm == "inherited-field")

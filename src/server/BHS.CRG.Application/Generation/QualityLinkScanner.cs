@@ -143,7 +143,7 @@ public static class QualityLinkScanner
         // Человеческие значения, а не ключ: сравнивать надо со словами, а ключ — машинный.
         var materialText = string.Join(' ', identityFields
             .Select(key => item.TryGetProperty(key, out var value)
-                ? evidence.Read(value, key, typeId, ReferenceAt(key)).SearchText
+                ? evidence.Read(value, key, typeId, ReferenceAt(key), preferResolvedName: true).SearchText
                 : null)
             .OfType<string>());
 

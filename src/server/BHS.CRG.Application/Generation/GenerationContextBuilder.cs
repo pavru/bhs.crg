@@ -85,7 +85,8 @@ public class GenerationContextBuilder(
         // Материалы без документа качества (issue #585) — предупреждениями: выпуск не блокируем, но и
         // молчать нельзя.
         var references = referenceAddresses is { Count: > 0 }
-            ? await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, referenceAddresses.Values.Distinct().ToArray(), ct)
+            ? await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, referenceAddresses.Values.Distinct().ToArray(),
+                schemas.DocumentTypes, ct)
             : null;
         QualityLinkScanner.Scan(context, view.DocumentTypeId, schemas.AllTypes, checks, referenceAddresses, references, deferredReferences);
 
@@ -100,7 +101,8 @@ public class GenerationContextBuilder(
         var refs = context.Data.Values
             .OfType<JsonElement>().SelectMany(value => MaterialIdentity.ReferenceIdsIn(value, context.QualityReferenceKey))
             .Distinct().ToArray();
-        var references = refs.Length == 0 ? null : await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, refs, ct);
+        var references = refs.Length == 0 ? null
+            : await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, refs, schemas.DocumentTypes, ct);
         return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, references);
     }
 
