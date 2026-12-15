@@ -770,6 +770,14 @@ do_rollback() {
 storage_settings() {
     jq -ce --arg endpoint "$1" '
         .services.api.environment as $api |
+        # ASP.NET Core объединяет ключи после замены __ на : и без учёта регистра.
+        if any($api | keys[];
+            (ascii_downcase | gsub("__"; ":") |
+                test("^(aspnetcore_|dotnet_)?blobstorage:(endpoint|usessl|accesskey|secretkey|bucket)$")) and
+            (IN("BlobStorage__Endpoint", "BlobStorage__UseSSL", "BlobStorage__AccessKey",
+                "BlobStorage__SecretKey", "BlobStorage__Bucket") | not))
+        then error("Параметры S3 API должны быть заданы только штатными ключами BlobStorage__*.")
+        else . end |
         select($api.BlobStorage__Endpoint == $endpoint and
                (($api.BlobStorage__UseSSL // "false") | ascii_downcase) == "false") |
         [$api.BlobStorage__AccessKey, $api.BlobStorage__SecretKey, $api.BlobStorage__Bucket] |

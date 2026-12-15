@@ -79,6 +79,26 @@ check 'прекращение с подменой Garage запрещено' 1 "
 check 'прекращение оставило запись отката открытой' 0 "$([ -f "$ROLLBACK_STATE" ]; echo $?)"
 unset EFFECTIVE_RELEASE_PATCHES
 
+begin_case storage-environment-aliases
+for alias in 'BlobStorage:Bucket' BLOBSTORAGE__BUCKET blobstorage__endpoint \
+             'BlobStorage:AccessKey' 'BlobStorage:SecretKey' 'DOTNET_BlobStorage__UseSSL'; do
+    EFFECTIVE_MODEL_PATCH="$(jq -cn --arg key "$alias" '{services:{api:{environment:{($key):"alternate"}}}}')"
+    check "дополнительный ключ S3 $alias отклоняется" 5 "$(run_e storage_settings garage:3900 "$(compose_model)")"
+done
+unset EFFECTIVE_MODEL_PATCH
+check 'штатные ключи S3 подтверждаются' 'test-objects-garage' "$(
+    storage_settings garage:3900 "$(compose_model)" | jq -r '.[2]')"
+
+EFFECTIVE_RELEASE_PATCHES='{"3.6.12":{"services":{"api":{"environment":{"BlobStorage:Bucket":"alternate"}}}}}'
+installed_case storage-ambiguous-bucket minio
+check 'два имени бакета Garage блокируют откат' 1 "$(run_e do_rollback)"
+check 'копирование не запустилось, рабочие файлы на месте' 0 "$([ ! -e copies ] && [ "$(unchanged_target)" = 0 ]; echo $?)"
+TARGET=3.6.12
+check 'неоднозначный бакет блокирует прекращение отката' 1 "$(run_e abort_rollback)"
+check 'при отказе запись отката остаётся открытой' 0 "$([ -f "$ROLLBACK_STATE" ]; echo $?)"
+unset EFFECTIVE_RELEASE_PATCHES
+check 'после восстановления однозначной настройки прекращение отката проходит' 0 "$(run_e abort_rollback)"
+
 EFFECTIVE_RELEASE_PATCHES='{"3.6.11":{"services":{"GARAGE":{"networks":{"default":null}}}}}'
 installed_case storage-duplicate-other-release minio
 check 'имя GARAGE из другого выпуска блокирует зеркалирование' 1 "$(run_e do_rollback)"
@@ -109,6 +129,15 @@ EFFECTIVE_RELEASE_PATCHES='{"3.6.11":{"services":{"api":{"extra_hosts":["MinIO=1
 check 'прямой перенос при перенаправленном MinIO запрещён' 1 "$(run_e migrate_blobs target.env \
     "$(compose_model)" "$(compose_model -f "$NEW_DIR/docker-compose.yml" --env-file target.env)")"
 check 'отказ до остановки приложения и запуска Garage' 0 "$([ ! -e stopped ] && [ ! -e garage-started ]; echo $?)"
+unset EFFECTIVE_RELEASE_PATCHES
+for version in 3.6.11 3.6.12; do
+    EFFECTIVE_RELEASE_PATCHES="$(jq -cn --arg version "$version" \
+        '{($version):{services:{api:{environment:{BLOBSTORAGE__BUCKET:"alternate"}}}}}')"
+    check "прямой перенос при неоднозначном бакете выпуска $version запрещён" 1 "$(run_e migrate_blobs target.env \
+        "$(compose_model)" "$(compose_model -f "$NEW_DIR/docker-compose.yml" --env-file target.env)")"
+    check 'при неоднозначном бакете отказ до остановки и копирования' 0 "$(
+        [ ! -e stopped ] && [ ! -e garage-started ] && [ ! -e copies ]; echo $?)"
+done
 unset EFFECTIVE_RELEASE_PATCHES
 check 'том монтирует готовый файл до запуска garage-init' 0 "$(run_e migrate_blobs target.env \
     "$(compose_model)" "$(compose_model -f "$NEW_DIR/docker-compose.yml" --env-file target.env)")"
