@@ -89,13 +89,15 @@ public partial class QualityDocContextShapeTests
         var otherArticle = Guid.NewGuid().ToString();
         var batch = Guid.NewGuid().ToString();
         var otherBatch = Guid.NewGuid().ToString();
+        var partialHistoryBatch = Guid.NewGuid().ToString();
+        var secondPartialHistoryBatch = Guid.NewGuid().ToString();
         var makerKey = maker.Id.ToString();
         var oldMaker = legacyManufacturer ? makerName : makerKey;
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [
                 new(Key(article, "кабель ввг", batch, oldMaker), null),
-                new(Key(null, "синий гибкий", batch, oldMaker), null),
-                new(Key(null, "длинный наружный", otherBatch, oldMaker), null),
+                new(Key(null, "синий гибкий", partialHistoryBatch, oldMaker), null),
+                new(Key(null, "длинный наружный", secondPartialHistoryBatch, oldMaker), null),
             ], certificate.Id));
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [
@@ -120,7 +122,9 @@ public partial class QualityDocContextShapeTests
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
         var suggestions = (await ReadHistoryAsync(editor, seed.SetId, keys))
             .ToDictionary(item => item.MaterialKey, item => item.QualityDocumentId);
-        Assert.Equal(4, suggestions.Count);
+        Assert.Equal(
+            new[] { withoutBatch, renamed, withoutArticle, addedArticle }.Order(StringComparer.Ordinal),
+            suggestions.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(certificate.Id, suggestions[withoutBatch]);
         Assert.Equal(certificate.Id, suggestions[renamed]);
         Assert.Equal(certificate.Id, suggestions[withoutArticle]);
