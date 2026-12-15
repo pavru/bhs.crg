@@ -3,21 +3,18 @@ import { Icon } from '@/shared/ui/Icon';
 import { Info, Warning } from '@/shared/ui/icons';
 import { Modal, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { useChangedSince } from '@/shared/hooks/useChangedSince';
-import { dtCard } from '@/shared/ui/dataTable';
-import { DataGrid, type DataGridColumn } from '@/shared/ui/DataGrid';
 import { TypePickerField } from '@/shared/ui/TypePickerField';
 import type { PickType } from '@/shared/ui/TypePicker';
 import { useListDocumentTypes } from '@/shared/api/documentTypes';
 import { useSetMaterialization, useMaterializePreview } from '@/shared/api/datasets';
-import { MappingEditor } from '@/features/document-sets/editor/DataSetsTab';
+import { MappingEditor } from '@/features/document-sets/editor/MappingEditor';
 import { VariantPicker } from '@/features/document-sets/fields/VariantPicker';
 import { UnionDiscriminatorEditor } from './UnionDiscriminatorEditor';
 import { discriminatorProblem } from './unionDiscriminator';
-import { buildPreviewModel, getPath, type LeafCol } from './materializePreviewModel';
+import { MaterializationPreview } from './MaterializationPreview';
 import { resolveEffectiveFields, type SchemaField } from '@/shared/api/schema';
 import { parseSourceColumnNames } from '@/shared/api/datasetHelpers';
 import { FUNCTIONAL_TAG } from '@/shared/api/tags';
-import { isFileAttachment, formatBytes } from '@/shared/api/attachments';
 import { apiError } from '@/shared/utils/apiError';
 import type { DataSetSource, DocumentType, MaterializeDiscriminator } from '@/shared/api/types';
 import { Select, SelectItem } from '@/shared/ui/Select';
@@ -220,32 +217,6 @@ export function MaterializationDialog({ source, onClose }: { source: DataSetSour
     );
   }
 
-  // Модель предпросмотра (issue #393): разворачиваем вложенные объекты в колонки-листья (столбец на
-  // лист = прямое «колонка источника → поле»); single-child unwrap разматывает общий верхний ключ
-  // (кейс union — поля варианта показываются напрямую, имя — подписью над таблицей); двухэтажная шапка.
-  const previewModel = useMemo(
-    () => buildPreviewModel(
-      (preview.data?.rows ?? []) as Record<string, unknown>[],
-      key => effectiveFields.find(f => f.key === key)?.title,
-    ),
-    [preview.data, effectiveFields],
-  );
-  // Колонка варианта нужна только когда вариант вообще выбирается построчно.
-  const variantColumn = !!preview.data?.variants?.some(v => v !== null);
-  const variantTitle = (key: string | null | undefined) =>
-    key ? effectiveFields.find(f => f.key === key)?.title ?? key : '—';
-  // Двухэтажная шапка: поля вложенного объекта стоят под его именем. Вариант — ПЕРВОЙ колонкой: в этом
-  // режиме он и есть главное, что хочет увидеть человек, а имена полей у вариантов совпадают.
-  const previewColumns: DataGridColumn<Record<string, unknown>>[] = [
-    ...(variantColumn ? [{ key: '__variant', label: 'Вариант',
-      cell: (_: Record<string, unknown>, i: number) => <span className="text-on-surface-variant">{variantTitle(preview.data?.variants?.[i])}</span> }] : []),
-    ...previewModel.groups.flatMap(g => g.leaves.map((l): DataGridColumn<Record<string, unknown>> => ({
-      key: l.key, label: leafLabel(l), hint: l.key, wrap: true,
-      group: g.parentKey ? { key: g.parentKey, label: lastSeg(g.parentKey), hint: g.parentKey } : undefined,
-      cell: row => <span className="text-on-surface-variant">{renderCell(getPath(row, l.path))}</span>,
-    }))),
-  ];
-
   return (
     <Modal open onOpenChange={o => { if (!o) onClose(); }} title={`Материализация источника «${source.name}»`} wide
       isDirty={edited} busy={save.isPending}
@@ -385,46 +356,8 @@ export function MaterializationDialog({ source, onClose }: { source: DataSetSour
               {showPreview ? 'Скрыть предпросмотр' : 'Предпросмотр материализации'}
             </button>
             {showPreview && (
-              // Карточка не прокручивается сама: прокручивается сетка, и её шапка остаётся на месте, а
-              // пропущенные строки и их число — под ней, видны при любой прокрутке.
-              <div className={`mt-2 ${dtCard} max-h-72 flex flex-col`}>
-                {preview.isLoading ? (
-                  <p className="text-body-small text-on-surface-variant p-3">Загрузка…</p>
-                ) : preview.data?.error ? (
-                  <p className="text-body-small text-error p-3">{preview.data.error}</p>
-                ) : preview.data && preview.data.rows.length > 0 ? (
-                  previewModel.leaves.length === 0 ? (
-                    <p className="text-body-small text-on-surface-variant p-3">Нет заполненных полей — задайте маппинг.</p>
-                  ) : (
-                    <>
-                      {previewModel.unwrappedLabel && (
-                        <p className="text-label-small text-on-surface-variant px-2 pt-2">Вариант: <span className="text-on-surface-variant">{previewModel.unwrappedLabel}</span></p>
-                      )}
-                      <DataGrid framed={false} density="compact" className="min-h-0" columns={previewColumns} rows={previewModel.rows} />
-                    </>
-                  )
-                ) : (
-                  <p className="text-body-small text-on-surface-variant p-3">Нет строк.</p>
-                )}
-                {/* Пропущенные видны ВСЕГДА, а не по раскрытию: строка, не доехавшая до реестра, —
-                    это и есть то, ради чего предпросмотр открывают. */}
-                {!!preview.data?.skipped?.length && (
-                  <div className="px-2 py-1.5 border-t border-outline-variant space-y-0.5">
-                    <p className="text-label-small text-warning flex items-center gap-1">
-                      <Icon icon={Warning} size={18} /> Пропущено строк: {preview.data.skipped.length}
-                    </p>
-                    {preview.data.skipped.slice(0, 8).map(sk => (
-                      <p key={sk.rowNumber} className="text-label-small text-on-surface-variant">
-                        строка {sk.rowNumber}
-                        {sk.value ? <> · <span className="text-on-surface-variant">{sk.value}</span></> : null} — {sk.reason}
-                      </p>
-                    ))}
-                    {preview.data.skipped.length > 8 && (
-                      <p className="text-label-small text-on-surface-variant">…и ещё {preview.data.skipped.length - 8}</p>
-                    )}
-                  </div>
-                )}
-                {preview.data && <p className="text-label-small text-on-surface-variant px-2 py-1">Всего строк: {preview.data.totalRows}</p>}
+              <div className="mt-2">
+                <MaterializationPreview preview={preview} effectiveFields={effectiveFields} />
               </div>
             )}
           </div>
@@ -433,15 +366,3 @@ export function MaterializationDialog({ source, onClose }: { source: DataSetSour
     </Modal>
   );
 }
-
-function renderCell(v: unknown) {
-  if (v == null) return <span className="text-on-surface-variant">—</span>;
-  if (isFileAttachment(v)) return <span>{v.fileName} <span className="text-on-surface-variant">({formatBytes(v.size)})</span></span>;
-  // Массивы/doc-array — сводкой (issue #393): «одна материализованная строка = один ряд», не разворачиваем.
-  if (Array.isArray(v)) return <span className="text-on-surface-variant">▦ {v.length} элем.</span>;
-  if (typeof v === 'object') return <span className="text-on-surface-variant">{JSON.stringify(v)}</span>;
-  return String(v);
-}
-
-const leafLabel = (l: LeafCol) => l.path[l.path.length - 1];
-const lastSeg = (key: string) => key.split('.').pop() ?? key;

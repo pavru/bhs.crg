@@ -17,11 +17,12 @@ import { ruCount } from '@/shared/utils/pluralize';
  * рисуются из файла). Пока разбиение правят, кнопки нет: сохранение вырежет документы и так, а
  * перерезка по прежнему разбиению рядом с несохранённой правкой читалась бы как её сохранение.</p>
  */
-export function MissingPartsNotice({ fileId, missing, dirty }: {
+export function MissingPartsNotice({ fileId, missing, dirty, canEdit }: {
   fileId: string;
   /** Сколько документов без файла — `missingParts` из чтения страниц. */
   missing: number;
   dirty: boolean;
+  canEdit: boolean;
 }) {
   const recut = useRecutGrouping(fileId);
   const toast = useSnackbar();
@@ -29,7 +30,7 @@ export function MissingPartsNotice({ fileId, missing, dirty }: {
 
   return (
     <Banner tone="warning" urgent data-testid="missing-parts" className="mb-3"
-      actions={dirty ? [] : [{
+      actions={!canEdit || dirty ? [] : [{
         label: 'Вырезать документы заново', icon: ContentCut, loading: recut.isPending,
         onClick: () => recut.mutate(undefined, {
           onSuccess: r => r.missingParts > 0
@@ -40,9 +41,9 @@ export function MissingPartsNotice({ fileId, missing, dirty }: {
       }]}>
       {ruCount(missing, 'документ', 'документа', 'документов')} без файла в хранилище: генерация выпустит
       их без вложений.{' '}
-      {dirty
+      {canEdit && (dirty
         ? 'Сохранение разбиения вырежет их заново.'
-        : 'Вырезать их можно заново из файла набора — по текущему разбиению, оно не изменится.'}
+        : 'Вырезать их можно заново из файла набора — по текущему разбиению, оно не изменится.')}
     </Banner>
   );
 }
