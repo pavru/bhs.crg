@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.IO.Compression;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
@@ -27,14 +28,18 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public sealed class RestoreWorkCatalogTypesTests
 {
+    public enum ConcurrentUnitWrite { None, ExtendSchema, CreateBeforeLock, CreateAfterHolderCheck }
+
     [Theory]
-    [InlineData("id", false, false, false)]
-    [InlineData(WorkModule.ModuleCode, false, false, false)]
-    [InlineData(WorkModule.ModuleCode, true, false, false)]
-    [InlineData(WorkModule.ModuleCode, false, true, false)]
-    [InlineData(WorkModule.ModuleCode, false, false, true)]
+    [InlineData("id", false, false, ConcurrentUnitWrite.None)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.None)]
+    [InlineData(WorkModule.ModuleCode, true, false, ConcurrentUnitWrite.None)]
+    [InlineData(WorkModule.ModuleCode, false, true, ConcurrentUnitWrite.None)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ExtendSchema)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.CreateBeforeLock)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.CreateAfterHolderCheck)]
     public async Task LegacyCopyWithoutUnits_PreservesStartupAndWorkLookupAfterRollback(
-        string module, bool keepUnits, bool useLegacyIdentity, bool editWhileRestoring)
+        string module, bool keepUnits, bool useLegacyIdentity, ConcurrentUnitWrite concurrentWrite)
     {
         await using var host = new WorkCatalogRestoreHost(module);
         await host.InitializeAsync();
@@ -70,9 +75,9 @@ public sealed class RestoreWorkCatalogTypesTests
                 "Форма с местной единицей", "LegacyCopyUnitHolder", DocumentTypeKind.Composite, null,
                 JsonDocument.Parse($$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{unit.Id}}"}]}""")));
         const string extension = "Примечание";
-        if (editWhileRestoring)
+        host.BeforeTypeDelete.TypeId = unit.Id;
+        if (concurrentWrite == ConcurrentUnitWrite.ExtendSchema)
         {
-            host.BeforeTypeDelete.TypeId = unit.Id;
             host.BeforeTypeDelete.Edit = async ct =>
             {
                 var draft = JsonNode.Parse(unit.Schema.RootElement.GetRawText())!;
@@ -84,16 +89,45 @@ public sealed class RestoreWorkCatalogTypesTests
             };
         }
 
+        const string cardName = "Параллельная единица";
+        var createFirst = concurrentWrite == ConcurrentUnitWrite.CreateBeforeLock;
+        var createDuringRestore = concurrentWrite == ConcurrentUnitWrite.CreateAfterHolderCheck;
+        using var editor = createFirst || createDuringRestore
+            ? await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit) : null;
+        var createAttempted = false;
+        if (editor is not null)
+        {
+            async Task CreateUnit(CancellationToken ct)
+            {
+                using var response = await editor.PostAsJsonAsync("/api/common-data/", new
+                {
+                    displayName = cardName, compositeTypeId = unit.Id, scope = "System",
+                    data = """{"Наименование":"Параллельная единица"}""",
+                }, ct);
+                Assert.Equal(createFirst ? HttpStatusCode.OK : HttpStatusCode.Conflict, response.StatusCode);
+                createAttempted = true;
+            }
+            if (createFirst) host.BeforeTypeDelete.BeforeLock = CreateUnit;
+            else host.BeforeTypeDelete.Edit = CreateUnit;
+        }
+
         copy.Position = 0;
         var report = await target.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(copy);
         var restored = await db.DocumentTypes.AsNoTracking().ToListAsync();
-        if (keepUnits || editWhileRestoring)
+        if (editor is not null)
+        {
+            Assert.True(createAttempted);
+            Assert.Equal(createFirst, await db.DomainObjects.AnyAsync(row => row.CompositeTypeId == unit.Id
+                && row.DisplayName == cardName));
+        }
+        var editedSchema = concurrentWrite == ConcurrentUnitWrite.ExtendSchema;
+        if (keepUnits || editedSchema || createFirst)
         {
             Assert.False(report.Success);
-            var reason = editWhileRestoring ? "изменился во время восстановления" : "держит";
+            var reason = editedSchema ? "изменился во время восстановления" : "держит";
             Assert.Contains(report.Warnings, warning => warning.Contains(unit.Name) && warning.Contains(reason));
             var retained = Assert.Single(restored, type => type.Id == unit.Id);
-            if (editWhileRestoring)
+            if (editedSchema)
                 Assert.Contains(retained.Schema.RootElement.GetProperty("fields").EnumerateArray(),
                     field => field.GetProperty("key").GetString() == extension);
             Assert.Contains(restored, type => type.Id == workBefore.Id);
@@ -425,13 +459,19 @@ public sealed class WorkCatalogRestoreHost(string moduleCode = WorkModule.Module
     internal sealed class EditBeforeTypeDelete : DbCommandInterceptor
     {
         public Guid TypeId { get; set; }
+        public Func<CancellationToken, Task>? BeforeLock { get; set; }
         public Func<CancellationToken, Task>? Edit { get; set; }
 
         public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
-            if (Edit is { } edit && command.CommandText.StartsWith("DELETE FROM document_types", StringComparison.Ordinal)
-                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))
+            if (!command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId))) return result;
+            if (BeforeLock is { } beforeLock && command.CommandText.StartsWith("SELECT pg_advisory_xact_lock(", StringComparison.Ordinal))
+            {
+                BeforeLock = null;
+                await beforeLock(cancellationToken);
+            }
+            if (Edit is { } edit && command.CommandText.StartsWith("DELETE FROM document_types", StringComparison.Ordinal))
             {
                 Edit = null;
                 await edit(cancellationToken);

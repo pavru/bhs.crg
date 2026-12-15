@@ -87,8 +87,10 @@ public partial class QualityDocContextShapeTests
         var byName = await AddCertAsync(scope, seed.CertTypeId, "QA-NAME");
         var article = Guid.NewGuid().ToString();
         var otherArticle = Guid.NewGuid().ToString();
+        var competitorArticle = Guid.NewGuid().ToString();
         var batch = Guid.NewGuid().ToString();
         var otherBatch = Guid.NewGuid().ToString();
+        var sharedBatch = Guid.NewGuid().ToString();
         var partialHistoryBatch = Guid.NewGuid().ToString();
         var secondPartialHistoryBatch = Guid.NewGuid().ToString();
         var makerKey = maker.Id.ToString();
@@ -96,6 +98,7 @@ public partial class QualityDocContextShapeTests
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [
                 new(Key(article, "кабель ввг", batch, oldMaker), null),
+                new(Key(competitorArticle, "кабель ввг", null, oldMaker), null),
                 new(Key(null, "синий гибкий", partialHistoryBatch, oldMaker), null),
                 new(Key(null, "длинный наружный", secondPartialHistoryBatch, oldMaker), null),
             ], certificate.Id));
@@ -103,15 +106,19 @@ public partial class QualityDocContextShapeTests
             [
                 new(Key(null, "провод", null, oldMaker), null),
                 new(Key(null, "муфта", null, oldMaker), null),
+                new(Key(null, "шкаф управления", sharedBatch, oldMaker), null),
             ], byName.Id));
 
         var withoutBatch = Key(article, "кабель ввг", null, makerKey);
         var renamed = Key(article, "провод", null, makerKey);
         var withoutArticle = Key(null, "кабель ввг", null, makerKey);
         var addedArticle = Key(otherArticle, "муфта", null, makerKey);
+        var articleBeatsBatch = Key(competitorArticle, "шкаф управления", sharedBatch, makerKey);
         var keys = new[]
         {
-            withoutBatch, renamed, withoutArticle, addedArticle,
+            withoutBatch, renamed, withoutArticle, addedArticle, articleBeatsBatch,
+            Key(otherArticle, "изолятор", sharedBatch, makerKey),
+            Key(null, "изолятор", batch, makerKey),
             Key(otherArticle, "кабель ввг", batch, makerKey),
             Key(article, "кабель ввг", otherBatch, makerKey),
             Key("другой", "кабель ввг", batch, makerKey),
@@ -123,12 +130,13 @@ public partial class QualityDocContextShapeTests
         var suggestions = (await ReadHistoryAsync(editor, seed.SetId, keys))
             .ToDictionary(item => item.MaterialKey, item => item.QualityDocumentId);
         Assert.Equal(
-            new[] { withoutBatch, renamed, withoutArticle, addedArticle }.Order(StringComparer.Ordinal),
+            new[] { withoutBatch, renamed, withoutArticle, addedArticle, articleBeatsBatch }.Order(StringComparer.Ordinal),
             suggestions.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(certificate.Id, suggestions[withoutBatch]);
         Assert.Equal(certificate.Id, suggestions[renamed]);
         Assert.Equal(certificate.Id, suggestions[withoutArticle]);
         Assert.Equal(byName.Id, suggestions[addedArticle]);
+        Assert.Equal(certificate.Id, suggestions[articleBeatsBatch]);
 
         static string Key(string? article, string name, string? batch, string maker) =>
             IdentityKey.From([article, name, batch, maker]);

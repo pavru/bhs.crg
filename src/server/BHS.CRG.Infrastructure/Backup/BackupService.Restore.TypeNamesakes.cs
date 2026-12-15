@@ -5,6 +5,7 @@ using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
+using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 
@@ -46,6 +47,7 @@ public partial class BackupService
             if (namesake is null || copyIds.Contains(namesake.Id)) continue;
             if (!snapshots.TryGetValue(namesake.Id, out var snapshot)) throw TypeChangedDuringRestore(namesake.Name);
 
+            await CatalogTypeReplacementLock.LockForRemovalAsync(db, namesake.Id, ct);
             await RemoveUnusedFactoryTemplateAsync(namesake.Id, ct);
             if (await HolderOfAsync(holders, namesake.Id, ct) is { } holder)
                 throw new ConflictException(Occupied(item, holder));
@@ -149,6 +151,7 @@ public partial class BackupService
             if (leaf == Guid.Empty)
                 throw new ConflictException("Заводские определения ссылаются друг на друга. Восстановление остановлено.");
             var factory = pristine[leaf].Type;
+            await CatalogTypeReplacementLock.LockForRemovalAsync(db, factory.Id, ct);
             await RemoveUnusedFactoryTemplateAsync(factory.Id, ct);
             var leafText = leaf.ToString();
             var holder = restoredTypes.Any(item => item.ParentId == leaf) ? "родитель типа из копии"

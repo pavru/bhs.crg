@@ -195,6 +195,15 @@ public class SuggestLinksHandler(
                 || !AddMatchingReferences(previous, material, qualifiers, names)) continue;
             if (!AllowArticleSlots(material, previous, qualifiers, out var matchedArticles)
                 || !AllowArticleSlots(previous, material, qualifiers, out _)) continue;
+            // Если более ранний UUID пропущен с одной стороны, одно совпадение более позднего
+            // компонента (например, партии) не подтверждает, что это одно изделие.
+            if (matchedArticles > 0)
+            {
+                var first = material.Articles.Keys.Concat(previous.Articles.Keys)
+                    .Where(index => !qualifiers.ContainsKey(index)).Min();
+                if (material.Articles.GetValueOrDefault(first) != previous.Articles.GetValueOrDefault(first))
+                    matchedArticles = 0;
+            }
             // Пустой компонент допускает отдельное предложение по истории, но не склеивает
             // покрытие строк с разными артикулами в один набор слов.
             var articles = ArticleSignature(previous.Articles.Where(pair => !qualifiers.ContainsKey(pair.Key)));

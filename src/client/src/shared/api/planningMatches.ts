@@ -1,6 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { invalidateConstructionProgress } from './progress';
+import { invalidateQualityMaterials } from './qualityDocs';
 import type { NomenclatureCandidates } from './nomenclatureCandidates';
 import type { NomenclatureSearchResult } from './invoices';
 import type { EstimateMaterial, EstimateRow, HiddenPart, PlanMark } from './planningEstimates';
@@ -219,6 +220,7 @@ export function useCreateWorkType() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: WORK_TYPE_CHOICES });
       void qc.invalidateQueries({ queryKey: ['planning', 'work-type-names'] });
+      return invalidateQualityMaterials(qc);
     },
   });
 }
