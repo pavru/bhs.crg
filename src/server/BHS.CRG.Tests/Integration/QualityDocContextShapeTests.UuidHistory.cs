@@ -1,3 +1,5 @@
+using System.Net.Http.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
@@ -9,6 +11,57 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
+    [Theory]
+    [InlineData("Код партии", false)]
+    [InlineData("Код склада", true)]
+    public async Task HistorySuggestion_UsesEachRowsTypeForSharedUuidSlot(string title, bool csv)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J("""
+            {'fields':[{'key':'Код','title':'Артикул поставщика','type':'string','tags':['identity:1']},
+              {'key':'Наименование','type':'string','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var batches = await m.Send(new CreateDocumentTypeCommand("Партии", "Batches", DocumentTypeKind.Composite, null,
+            J($$"""
+                {'fields':[{'key':'Код','title':'{{title}}','type':'string'},
+                  {'key':'Наименование','type':'string','tags':['identity:2']},
+                  {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                """)));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, J($$"""
+            {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+              {'key':'Партии','type':'array','typeId':'{{batches.Id}}'}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var code = Guid.NewGuid().ToString();
+        var rows = csv ? "[]" : $$"""[{'Код':'{{code}}','Наименование':'Изолятор'}]""";
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+            {'Материалы':[{'Код':'{{code}}','Наименование':'Провод'}],'Партии':{{rows}}}
+            """)));
+        if (csv)
+            await BindAsync(scope, act.Id, "Партии", $"C,N\n{code},Изолятор\n",
+                new() { ["Код"] = "C", ["Наименование"] = "N" }, batches.Id);
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"{code} | кабель")], cert.Id));
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture,
+            "id.document.read", "id.quality.edit", CorePermissions.DataSetsRead);
+        var materials = (await editor.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!;
+        Assert.Equal(seed.MaterialTypeId, Assert.Single(materials, row => row.Key == $"{code} | провод").MaterialTypeId);
+        Assert.Equal(batches.Id, Assert.Single(materials, row => row.Key == $"{code} | изолятор").MaterialTypeId);
+        using var response = await editor.PostAsJsonAsync("/api/quality-docs/suggest", new
+        {
+            seed.SetId, materials = materials.Select(row => new { row.Key, name = row.Label, row.MaterialTypeId }),
+        });
+        response.EnsureSuccessStatusCode();
+        var match = Assert.Single((await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!);
+        Assert.Equal($"{code} | провод", match.MaterialKey);
+        Assert.Equal(cert.Id, match.QualityDocumentId);
+        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, $"{code} | изолятор"));
+    }
+
     [Theory]
     [InlineData("Код", "Артикул", true)]
     [InlineData("АртикулПоставщика", "Код товара", false)]

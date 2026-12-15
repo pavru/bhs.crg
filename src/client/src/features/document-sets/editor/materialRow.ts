@@ -11,7 +11,13 @@
 import type { MaterialQualityLink } from '@/shared/api/qualityDocs';
 import { SCOPE_PRIORITY } from '@/shared/api/types';
 
-export interface MaterialRow { key: string; legacyKey?: string | null; label: string; idValues: string[] }
+export interface MaterialRow {
+  key: string;
+  legacyKey?: string | null;
+  materialTypeId?: string | null;
+  label: string;
+  idValues: string[];
+}
 
 export function materialLinkFor(row: MaterialRow, lookup: (key: string) => MaterialQualityLink | undefined) {
   const exact = lookup(row.key);

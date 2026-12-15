@@ -299,8 +299,7 @@ public class DocumentTypeHandlers(
             await FieldTypeDependencies.ValidateNewAsync(cmd.Module, dt.Schema, null, primitiveRepo, enumRepo, ct);
         dt.SetOwner(cmd.Module);
         EnsureOwnershipHolds(dt, all);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
 
         await journal.RecordAsync(ActivityActions.TypeOwnerChanged,
             dt.Id.ToString(), dt.Name, before: was, after: dt.Module, ct: ct);
@@ -380,8 +379,7 @@ public class DocumentTypeHandlers(
         // оказаться сразу у двух полей. Проверка после SetParent: считать надо по НОВОЙ цепочке.
         ValidateTagRestrictions(dt, all);
         EnsureOwnershipHolds(dt, all);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         return dt;
     }
 
@@ -440,7 +438,6 @@ public class DocumentTypeHandlers(
 
         dt.UpdateSchema(cmd.Schema);
         EnsureOwnershipHolds(dt, all);
-        repo.Update(dt);
         await repo.SaveWithReferencesAsync(TypeOwnershipRules.SchemaReferences(dt, previous, all), ct);
 
         // Правка схемы — в журнал действий (ТЗ CORE-28). Пишем ПОСЛЕ сохранения: запись о том, чего
@@ -508,8 +505,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetAbstract(cmd.IsAbstract);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         return dt;
     }
 
@@ -519,8 +515,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetAllowsProxy(cmd.AllowsProxy);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         return dt;
     }
 
@@ -530,8 +525,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetGroup(cmd.Group);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         return dt;
     }
 

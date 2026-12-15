@@ -3,6 +3,7 @@ using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Common;
+using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
@@ -27,6 +28,24 @@ namespace BHS.CRG.Infrastructure.Backup;
 /// </summary>
 public partial class BackupService
 {
+    // Маркер хранится строкой без внешнего ключа. Проверяем итоговый набор источников,
+    // включая пришедшие из копии, до фиксации транзакции. Старые оборванные ссылки пропускаем.
+    private async Task CheckSystemSourceTargetsAsync(IReadOnlyList<DocumentType> previous, CancellationToken ct)
+    {
+        var current = await db.DocumentTypes.Select(type => type.Id).ToHashSetAsync(ct);
+        var removed = previous.Where(type => !current.Contains(type.Id)).ToDictionary(type => type.Id);
+        if (removed.Count == 0) return;
+
+        var markers = await db.DataSetSources
+            .Where(source => source.File.Format == DataSetFormat.System
+                && source.SheetOrPath.StartsWith(SystemDataSets.ObjectsMarkerPrefix))
+            .Select(source => source.SheetOrPath).Distinct().ToListAsync(ct);
+        foreach (var marker in markers)
+            if (SystemDataSets.TryParseObjectsMarker(marker, out var id) && removed.TryGetValue(id, out var type))
+                throw new ConflictException(
+                    $"Справочник «{type.Name}» нельзя заменить определением из копии: его держит системный источник общих данных (public.dataset_sources.SheetOrPath).");
+    }
+
     private async Task<IReadOnlyList<DocumentType>> ReplaceTypeNamesakesAsync(
         BackupDocumentType[] items, List<string> warnings, CancellationToken ct)
     {

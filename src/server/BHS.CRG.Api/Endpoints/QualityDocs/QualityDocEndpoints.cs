@@ -227,8 +227,7 @@ public static class QualityDocEndpoints
         // ── Предложение связей по сходству наименований ──────────────────────────
         edit.MapPost("/suggest", async (SuggestReq req, IMediator m) =>
         {
-            var mats = (req.Materials ?? []).Select(x => new SuggestMaterial(x.Key, x.Name)).ToList();
-            var s = await m.Send(new SuggestLinksQuery(req.SetId, mats));
+            var s = await m.Send(new SuggestLinksQuery(req.SetId, req.Materials ?? []));
             return Results.Ok(s);
         });
     }
@@ -270,8 +269,7 @@ public static class QualityDocEndpoints
     private record RemoveLinksReq(Guid[]? Ids);
     private record RecognizeReq(string BlobPath, string MimeType, RecognizeFieldReq[]? Fields, bool? Silent, string? PromptKind);
     private record RecognizeFieldReq(string Path, string Title, string Type, string[]? Options);
-    private record SuggestReq(Guid SetId, SuggestMaterialReq[]? Materials);
-    private record SuggestMaterialReq(string Key, string Name);
+    private record SuggestReq(Guid SetId, SuggestMaterial[]? Materials);
     private record SearchReq(string Query);
     private record ImportUrlReq(string Url, string Title, Guid DocumentTypeId, string Scope, Guid? ScopeId);
 }

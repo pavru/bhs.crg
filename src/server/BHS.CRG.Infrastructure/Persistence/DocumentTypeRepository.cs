@@ -6,6 +6,14 @@ namespace BHS.CRG.Infrastructure.Persistence;
 
 public sealed class DocumentTypeRepository(AppDbContext db) : Repository<DocumentType>(db), IDocumentTypeRepository
 {
+    public async Task SaveMetadataAsync(DocumentType type, CancellationToken ct)
+    {
+        // GetByIdAsync вернул отслеживаемый тип. Update пометил бы все поля изменёнными
+        // и вернул бы прежнюю схему поверх восстановленной параллельным импортом.
+        await SaveChangesAsync(ct);
+        await Db.Entry(type).ReloadAsync(ct);
+    }
+
     public async Task SaveWithReferencesAsync(IEnumerable<Guid> references, CancellationToken ct)
     {
         var targets = references.Order().ToArray();

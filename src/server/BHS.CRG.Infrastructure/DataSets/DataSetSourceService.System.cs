@@ -2,6 +2,7 @@ using BHS.CRG.Application.DataSets;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.DataSets;
+using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Infrastructure.DataSets;
@@ -87,8 +88,7 @@ public partial class DataSetSourceService
 
         var source = AddSystemSource(file, name, marker, provider.Declaration, provided);
         source.SetProcessing(rowFilter, null, sortSpec);
-        db.DataSetSources.Add(source);
-        await db.SaveChangesAsync(ct);
+        await SaveSystemSourceAsync(source, ct);
         await transaction.CommitAsync(ct);
         return MapCreatedSystemSource(source, provided);
     }
@@ -106,9 +106,19 @@ public partial class DataSetSourceService
         var provided = await provider.ProvideAsync(marker, file.Scope, file.ScopeId, access, ct);
 
         var source = AddSystemSource(file, name, marker, provider.Declaration, provided);
+        await SaveSystemSourceAsync(source, ct);
+        return MapCreatedSystemSource(source, provided);
+    }
+
+    private async Task SaveSystemSourceAsync(DataSetSource source, CancellationToken ct)
+    {
+        var referencesType = SystemDataSets.TryParseObjectsMarker(source.SheetOrPath, out var typeId);
+        await using var own = referencesType && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct) : null;
+        if (referencesType) await CatalogTypeReplacementLock.EnsureReferenceAsync(db, typeId, ct);
         db.DataSetSources.Add(source);
         await db.SaveChangesAsync(ct);
-        return MapCreatedSystemSource(source, provided);
+        if (own is not null) await own.CommitAsync(ct);
     }
 
     private static DataSetSource AddSystemSource(

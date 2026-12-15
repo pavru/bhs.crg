@@ -124,7 +124,7 @@ public static class MaterialIdentity
             .Distinct()];
 
     /// <summary>Назначения позиций общего ключа по эффективным схемам материалов.</summary>
-    internal static (HashSet<int> Units, HashSet<int> Text, HashSet<int> Mixed, HashSet<int> Articles,
+    internal static (HashSet<int> Units, HashSet<int> Text, HashSet<int> Mixed, HistoryArticleSlots Articles,
         Dictionary<int, HashSet<Guid>> CatalogTypes) HistorySlotsOf(
         IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
     {
@@ -144,8 +144,8 @@ public static class MaterialIdentity
                     .Select(field => field.Key).ToHashSet();
                 // Текстовое значение участвует в общем ключе и без локального тэга identity.
                 return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Where(field => keySet.Contains(field.Key))
-                    .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits),
-                        IsText: field.Type is "string" or "text" or "primitive", IsIdentity: identity.Contains(field.Key),
+                    .Select(field => (type.Id, field.Key, IsUnit: IsUnitField(field, taggedUnits),
+                        IsText: field.Type is "string" or "text" or "primitive",
                         IsArticle: taggedArticles.Contains(field.Key) || taggedArticles.Count == 0
                             && CoreDirectories.IsLegacyArticleField(field.Key, field.Title),
                         IsReference: field.Type == "complex" && identity.Contains(field.Key),
@@ -155,22 +155,18 @@ public static class MaterialIdentity
         var unitSlots = new HashSet<int>();
         var textSlots = new HashSet<int>();
         var mixedSlots = new HashSet<int>();
-        var articleSlots = new HashSet<int>();
+        var articleSlots = new HistoryArticleSlots();
         var catalogTypes = new Dictionary<int, HashSet<Guid>>();
         for (var slot = 0; slot < keys.Length; slot++)
         {
             var definitions = fields[keys[slot]];
+            foreach (var field in definitions)
+                articleSlots.Add(field.Id, slot, field.IsText, field.IsArticle);
             if (definitions.Any() && definitions.All(field => field.IsUnit)) unitSlots.Add(slot);
             if (definitions.Any(field => field.IsText))
             {
                 if (definitions.Any(field => field.IsReference)) mixedSlots.Add(slot);
                 else textSlots.Add(slot);
-                // Назначение позиции задают схемы, включившие её в ключ. Одноимённое поле
-                // без identity сохраняет своё значение, но не отменяет артикул другого типа.
-                var textFields = definitions.Where(field => field.IsText);
-                var declared = textFields.Where(field => field.IsIdentity).ToArray();
-                var roles = declared.Length > 0 ? declared : textFields;
-                if (roles.All(field => field.IsArticle)) articleSlots.Add(slot);
             }
             var targets = definitions.Select(field => field.Target).OfType<Guid>().ToHashSet();
             if (targets.Count > 0) catalogTypes.Add(slot, targets);
@@ -227,6 +223,44 @@ public static class MaterialIdentity
             .Where(f => f.Tag == FunctionalTag.MaterialQualityDocLink)
             .Select(f => f.Key)
             .FirstOrDefault();
+}
+
+/// <summary>Один ключ может означать артикул, партию или склад в разных типах материалов.</summary>
+internal sealed class HistoryArticleSlots
+{
+    private readonly Dictionary<Guid, HashSet<int>> fields = [];
+    private readonly Dictionary<Guid, HashSet<int>> articles = [];
+    private readonly Dictionary<int, HashSet<Guid>> textTypes = [];
+
+    public void Add(Guid typeId, int slot, bool isText, bool isArticle)
+    {
+        if (!fields.TryGetValue(typeId, out var slots)) fields[typeId] = slots = [];
+        slots.Add(slot);
+        if (!isText) return;
+        if (!textTypes.TryGetValue(slot, out var types)) textTypes[slot] = types = [];
+        types.Add(typeId);
+        if (!isArticle) return;
+        if (!articles.TryGetValue(typeId, out var keys)) articles[typeId] = keys = [];
+        keys.Add(slot);
+    }
+
+    public IReadOnlySet<int> For(Guid? typeId, string[] parts, IEnumerable<int> uuidSlots)
+    {
+        if (typeId is { } id) return articles.GetValueOrDefault(id) ?? [];
+        // Старый клиент передаёт плоский ключ. Учитываем все схемы, которые могут
+        // заполнить его позиции, в том числе поля без собственного тэга identity.
+        var result = new HashSet<int>();
+        foreach (var slot in uuidSlots)
+        {
+            if (!textTypes.TryGetValue(slot, out var types)) continue;
+            var possible = types.Where(type => parts.Index().All(part =>
+                part.Item.Length == 0 || fields[type].Contains(part.Index))).ToArray();
+            var candidates = possible.Length > 0 ? possible : types.AsEnumerable();
+            if (candidates.All(type => articles.GetValueOrDefault(type)?.Contains(slot) == true))
+                result.Add(slot);
+        }
+        return result;
+    }
 }
 
 internal readonly record struct MaterialMatchKeys(string Current, string Legacy)

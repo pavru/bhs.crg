@@ -1,8 +1,11 @@
 using System.IO.Compression;
 using System.Text.Json;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.DataSets;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
 using Mediator;
@@ -33,6 +36,53 @@ public partial class BackupServiceTests
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         return (await db.DocumentTypes.AsNoTracking().SingleAsync(t => t.Code == code)).Schema.RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task Restore_GroupEditOnPreviouslyReadTypeKeepsImportedSchema()
+    {
+        using var edit = fixture.Services.CreateScope();
+        var m = edit.ServiceProvider.GetRequiredService<IMediator>();
+        var local = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var form = await m.Send(new CreateDocumentTypeCommand("Форма", "Форма", DocumentTypeKind.Composite, null,
+            JsonDocument.Parse($$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{local.Id}}"}]}"""), "core"));
+        var units = LegacyType(CoreRecordTypes.UnitCode, """{"fields":[]}""");
+        var restoredForm = LegacyType(form.Code, """{"fields":[{"key":"Примечание","type":"string"}]}""") with { Id = form.Id };
+
+        // Редактор уже отслеживает форму со старой ссылкой, импорт работает в отдельном контексте.
+        var report = await ImportManifestZipAsync(ManifestWith([units, restoredForm]));
+        Assert.True(report.Success, string.Join("; ", report.Warnings));
+        var saved = await m.Send(new SetDocumentTypeGroupCommand(form.Id, "Новая группа"));
+        Assert.Equal("Новая группа", saved.Group);
+        Assert.True(JsonElement.DeepEquals(restoredForm.Schema, saved.Schema.RootElement));
+        Assert.True(JsonElement.DeepEquals(restoredForm.Schema, await SchemaOfAsync(form.Code)));
+    }
+
+    [Theory]
+    [InlineData("D")]
+    [InlineData("N")]
+    public async Task Restore_ProtectsSystemSourceOfReplacedUnit(string format)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var local = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var datasets = scope.ServiceProvider.GetRequiredService<IDataSetService>();
+        var file = await datasets.CreateSystemFileAsync(new CreateSystemFileInput("System", null, null), default);
+        var marker = SystemDataSets.ObjectsMarkerPrefix + local.Id.ToString(format);
+        var source = await datasets.CreateSourceAsync(file.Id, new CreateSourceInput("Единицы", marker, null),
+            TestAccess.All, default);
+        var before = await datasets.PreviewSourceAsync(source.Id, 20, TestAccess.All, default);
+        Assert.NotNull(before);
+
+        var report = await ImportManifestZipAsync(ManifestWith([LegacyType(CoreRecordTypes.UnitCode, """{"fields":[]}""")]));
+
+        Assert.False(report.Success);
+        Assert.Contains(report.Warnings, warning => warning.Contains("dataset_sources.SheetOrPath"));
+        using var read = fixture.Services.CreateScope();
+        var after = await read.ServiceProvider.GetRequiredService<IDataSetService>()
+            .PreviewSourceAsync(source.Id, 20, TestAccess.All, default);
+        Assert.NotNull(after);
+        Assert.Equal(before.Columns, after.Columns);
     }
 
     [Fact]

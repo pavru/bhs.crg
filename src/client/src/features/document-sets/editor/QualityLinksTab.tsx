@@ -70,13 +70,25 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // пустой (до #554), а в строке имя материала под рукой.
   const [breaking, setBreaking] = useState<{ link: MaterialQualityLink; label: string; row: MaterialRow } | null>(null);
 
-  const hasReferenceIdentity = useMemo(() => allDocTypes.some(type => isMaterialType(type, allDocTypes)
-    && resolveEffectiveFields(type, allDocTypes).some(field =>
-      field.type === 'complex' && hasTag(field.tags, FUNCTIONAL_TAG.identity))), [allDocTypes]);
-  const serverRows = useQualityMaterials(instance.id, instance.updatedAt, hasReferenceIdentity);
+  const identityKeys = useMemo(() => materialIdentityKeys(allDocTypes), [allDocTypes]);
+  // Для одноимённых полей важен тип конкретной строки, в том числе у привязок CSV.
+  const needsTypedRows = useMemo(() => {
+    const seen = new Set<string>();
+    for (const type of allDocTypes) {
+      if (!isMaterialType(type, allDocTypes)) continue;
+      for (const field of resolveEffectiveFields(type, allDocTypes)) {
+        if (field.type === 'complex' && hasTag(field.tags, FUNCTIONAL_TAG.identity)) return true;
+        if (!identityKeys.includes(field.key)) continue;
+        if (seen.has(field.key)) return true;
+        seen.add(field.key);
+      }
+    }
+    return false;
+  }, [allDocTypes, identityKeys]);
+  const serverRows = useQualityMaterials(instance.id, instance.updatedAt, needsTypedRows);
   const legacyPreview = usePreviewDataSetBindings({ ownerId: instance.id });
   const preview = legacyPreview.data;
-  const { isFetching, refetch } = hasReferenceIdentity ? serverRows : legacyPreview;
+  const { isFetching, refetch } = needsTypedRows ? serverRows : legacyPreview;
   // Цепочка уровней комплекта (issue #587): раздел и стройка нужны и чтобы ЗАВЕСТИ связку выше
   // комплекта, и чтобы УВИДЕТЬ заведённую там — резолвер их учитывает с самого начала.
   const { data: set } = useGetDocumentSet(setId);
@@ -161,12 +173,9 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     return m;
   }, [linksSystem, linksConstruction, linksSection, linksSet]);
 
-  // Ключи полей-идентификаторов МАТЕРИАЛА — по тэгам, без хардкода имён (issue #569).
-  const identityKeys = useMemo(() => materialIdentityKeys(allDocTypes), [allDocTypes]);
-
   // Материалы из набора данных (превью) И из реквизитов (массивы материал-типа).
   const materials = useMemo<MaterialRow[]>(() => {
-    if (hasReferenceIdentity) return serverRows.data ?? [];
+    if (needsTypedRows) return serverRows.data ?? [];
     const rows: MaterialRow[] = [];
     const seen = new Set<string>();
     const add = (rec: Record<string, unknown>) => {
@@ -194,7 +203,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     if (docType)
       for (const row of collectMaterialRows(docType, allDocTypes, instance.requisites)) add(row);
     return rows;
-  }, [hasReferenceIdentity, serverRows.data, preview, identityKeys, allDocTypes, instance]);
+  }, [needsTypedRows, serverRows.data, preview, identityKeys, allDocTypes, instance]);
 
   // Строки, спорящие за одну связку (issue #585): совпало значение идентичности, но не ключ целиком.
   const colliding = useMemo(() => collidingIdentities(materials, normalizeKey), [materials]);
@@ -306,7 +315,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * окно и не сбрасывает выбор.
    */
   async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[]): Promise<boolean> {
-    if (hasReferenceIdentity && (serverRows.isFetching || serverRows.isError
+    if (needsTypedRows && (serverRows.isFetching || serverRows.isError
       || rows.some(row => !materialsByKey.has(row.key)))) {
       linksToast.error('Материалы изменились или ещё загружаются. Обновите список и выберите материалы снова.');
       return false;
@@ -338,7 +347,9 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     setSuggesting(true);
     try {
       const s = await suggestLinks({
-        setId, materials: materials.filter(m => !findLink(m)).map(m => ({ key: m.key, name: m.label })),
+        setId, materials: materials.filter(m => !findLink(m)).map(m => ({
+          key: m.key, name: m.label, materialTypeId: m.materialTypeId,
+        })),
       });
       setSuggestions(s);
       setSuggestSel(new Set(s.map(x => x.materialKey)));
@@ -411,7 +422,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
 
       {materials.length === 0 ? (
         <p className="text-body-medium text-on-surface-variant text-center py-6">
-          {hasReferenceIdentity && serverRows.isError
+          {needsTypedRows && serverRows.isError
             ? 'Не удалось прочитать материалы. Нажмите «Обновить материалы», чтобы повторить.'
             : isFetching ? 'Загрузка материалов…'
               : 'Нет материалов. Настройте набор данных (кнопка «Источники» в шапке документа) и нажмите «Обновить материалы».'}

@@ -7,6 +7,8 @@ namespace BHS.CRG.Application.QualityDocs;
 /// <summary>Строка для подбора и редактирования связки с тем же ключом, что получает генератор.</summary>
 public sealed record QualityMaterialRow(string Key, string? LegacyKey, string Label, IReadOnlyList<string> IdValues)
 {
+    public Guid? MaterialTypeId { get; init; }
+
     public static IReadOnlyList<QualityMaterialRow> Collect(GenerationContext context, Guid documentTypeId,
         IReadOnlyList<DocumentType> allTypes, IReadOnlyDictionary<Guid, QualityReferenceInfo>? references = null)
     {
@@ -42,7 +44,11 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
             {
                 var referenceFields = schema.ReferenceFields(type);
                 var keys = MaterialIdentity.MatchKeysOf(value, fields, referenceFields, context.QualityReferenceKey);
-                if (!IdentityKey.IsEmpty(keys.Current) && !unique.ContainsKey(keys.Current))
+                if (unique.TryGetValue(keys.Current, out var previous))
+                {
+                    if (previous.MaterialTypeId != type) unique[keys.Current] = previous with { MaterialTypeId = null };
+                }
+                else if (!IdentityKey.IsEmpty(keys.Current))
                 {
                     var label = new List<string>();
                     var idValues = new List<string>();
@@ -56,7 +62,7 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                         if (searchText is not null) idValues.Add(searchText);
                     }
                     unique.Add(keys.Current, new(keys.Current, keys.Legacy == keys.Current || IdentityKey.IsEmpty(keys.Legacy)
-                        ? null : keys.Legacy, string.Join(" · ", label), idValues));
+                        ? null : keys.Legacy, string.Join(" · ", label), idValues) { MaterialTypeId = type });
                 }
             }
             if (type is not { } known) return;

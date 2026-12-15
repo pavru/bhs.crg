@@ -42,6 +42,7 @@ export interface MaterialLinkInput {
 export interface QualityMaterial {
   key: string;
   legacyKey: string | null;
+  materialTypeId: string | null;
   label: string;
   idValues: string[];
 }
@@ -156,7 +157,10 @@ export interface LinkSuggestion {
   score: number;
 }
 
-export async function suggestLinks(req: { setId: string; materials: { key: string; name: string }[] }): Promise<LinkSuggestion[]> {
+export async function suggestLinks(req: {
+  setId: string;
+  materials: { key: string; name: string; materialTypeId?: string | null }[];
+}): Promise<LinkSuggestion[]> {
   const { data } = await apiClient.post<LinkSuggestion[]>('/quality-docs/suggest', req);
   return data;
 }

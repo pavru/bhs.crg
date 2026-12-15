@@ -10,7 +10,10 @@ using Mediator;
 
 namespace BHS.CRG.Application.QualityDocs;
 
-public record SuggestMaterial(string Key, string Name);
+public record SuggestMaterial(string Key, string Name)
+{
+    public Guid? MaterialTypeId { get; init; }
+}
 public record LinkSuggestion(string MaterialKey, string MaterialName, Guid QualityDocumentId, string DocDisplayName, double Score);
 
 /// <summary>
@@ -53,7 +56,7 @@ public class SuggestLinksHandler(
         if (materials.Length == 0) return [];
         var types = await typeRepo.GetAllAsync(ct);
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
-        var (unitSlots, textSlots, mixedSlots, articleSlots, catalogTypes) = MaterialIdentity.HistorySlotsOf(types, unitTypes);
+        var (unitSlots, textSlots, mixedSlots, articles, catalogTypes) = MaterialIdentity.HistorySlotsOf(types, unitTypes);
         var positions = linkedKeys.Concat(materials.Select(material => material.Key))
             .SelectMany(key => key.Split(IdentityKey.Separator)
                 .Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? (Guid?)id : null)))
@@ -100,6 +103,7 @@ public class SuggestLinksHandler(
         var result = new List<LinkSuggestion>();
         foreach (var (m, material) in probes)
         {
+            var articleSlots = articles.For(m.MaterialTypeId, material.Parts, material.Uuids.Keys);
             var articleCount = material.Uuids.Keys.Count(articleSlots.Contains);
             if (material.Tokens.Count == 0 && articleCount == 0) continue;
 
