@@ -334,7 +334,7 @@ public sealed class CoreCatalogProjectionHandler(
                 // Необязательные компоненты identity тоже входят в эту форму.
                 var name = intake.Fields.FirstOrDefault(field => field.Identity && field.TargetTypeId is null);
                 var legacy = intake.Fields.FirstOrDefault(field => field.TargetTypeId is null && field != name
-                    && LooksLikeArticle(field.Key, field.Title));
+                    && CoreDirectories.IsLegacyArticleField(field.Key, field.Title));
                 if (legacy is not null && legacy.Key != key) return MappingProblem(type.Name, legacy.Title);
             }
             else
@@ -373,10 +373,7 @@ public sealed class CoreCatalogProjectionHandler(
             || CoreDirectories.IsUnitFieldName(field.Key) || CoreDirectories.IsUnitFieldName(field.Title));
 
     private static bool LooksLikeArticle(SchemaFieldInfo field) => field.Type is "string" or "text"
-        && !field.Locked && !field.Computed && LooksLikeArticle(field.Key, field.Title);
-
-    private static bool LooksLikeArticle(string key, string? title) => key.Contains("артикул", StringComparison.OrdinalIgnoreCase)
-        || title?.Contains("артикул", StringComparison.OrdinalIgnoreCase) == true;
+        && !field.Locked && !field.Computed && CoreDirectories.IsLegacyArticleField(field.Key, field.Title);
 
     private async Task<string?> CheckDataAsync(ModuleTypeSpec spec, DocumentType root, JsonDocument draft, string? unitKey,
         IReadOnlyList<DocumentType> all, IReadOnlyList<DomainObject> rows, CancellationToken ct)

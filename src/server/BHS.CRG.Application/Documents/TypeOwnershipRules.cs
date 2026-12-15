@@ -43,18 +43,23 @@ public static class TypeOwnershipRules
         return supports;
     }
 
+    /// <summary>Цели всех ссылочных полей, включая группы и переопределения, в любом формате Guid.</summary>
+    public static IEnumerable<Guid> ReferencedTypeIds(JsonElement schema)
+    {
+        var references = new List<TypeSupport>();
+        Collect(schema, ReferenceKinds, references);
+        return references.Select(support => support.TypeId);
+    }
+
     internal static IEnumerable<Guid> SchemaReferences(
         DocumentType type, JsonDocument? previous, IReadOnlyList<DocumentType> currentTypes)
     {
-        var current = new List<TypeSupport>();
-        Collect(type.Schema.RootElement, ReferenceKinds, current);
-        var old = new List<TypeSupport>();
-        if (previous is not null) Collect(previous.RootElement, ReferenceKinds, old);
+        var old = previous is null ? [] : ReferencedTypeIds(previous.RootElement);
         var known = currentTypes.Select(candidate => candidate.Id).ToHashSet();
         // Старую оборванную ссылку можно оставить при правке другого поля. Действующие ссылки
         // держим и при повторной записи, если импорт тем временем перезаписывает этот же тип.
-        return current.Select(support => support.TypeId)
-            .Except(old.Select(support => support.TypeId).Where(id => !known.Contains(id)))
+        return ReferencedTypeIds(type.Schema.RootElement)
+            .Except(old.Where(id => !known.Contains(id)))
             .Where(id => id != type.Id);
     }
 

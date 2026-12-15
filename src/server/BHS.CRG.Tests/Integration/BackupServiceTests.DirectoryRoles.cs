@@ -1,9 +1,11 @@
 using System.IO.Compression;
 using System.Text.Json;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -31,6 +33,26 @@ public partial class BackupServiceTests
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         return (await db.DocumentTypes.AsNoTracking().SingleAsync(t => t.Code == code)).Schema.RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task Restore_RejectsCompactReferenceToReplacedUnitInIncomingSchema()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var local = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var units = LegacyType(CoreRecordTypes.UnitCode, """{"fields":[]}""");
+        var form = LegacyType("ФормаИзКопии", $$"""
+            {"fields":[{"key":"Ед","type":"complex","typeId":"{{local.Id:N}}"}]}
+            """);
+
+        var report = await ImportManifestZipAsync(ManifestWith([units, form]));
+
+        Assert.False(report.Success);
+        Assert.Contains(report.Warnings, warning => warning.Contains("схема типа из копии"));
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.True(await db.DocumentTypes.AnyAsync(type => type.Id == local.Id));
+        Assert.False(await db.DocumentTypes.AnyAsync(type => type.Id == form.Id || type.Id == units.Id));
     }
 
     [Fact]

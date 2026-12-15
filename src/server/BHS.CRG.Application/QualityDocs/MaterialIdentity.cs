@@ -145,9 +145,9 @@ public static class MaterialIdentity
                 // Текстовое значение участвует в общем ключе и без локального тэга identity.
                 return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Where(field => keySet.Contains(field.Key))
                     .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits),
-                        IsText: field.Type is "string" or "text" or "primitive",
+                        IsText: field.Type is "string" or "text" or "primitive", IsIdentity: identity.Contains(field.Key),
                         IsArticle: taggedArticles.Contains(field.Key) || taggedArticles.Count == 0
-                            && (IsLegacyArticleName(field.Key) || IsLegacyArticleName(field.Title)),
+                            && CoreDirectories.IsLegacyArticleField(field.Key, field.Title),
                         IsReference: field.Type == "complex" && identity.Contains(field.Key),
                         Target: field.Type == "complex" && identity.Contains(field.Key) ? field.TypeId : null));
             })
@@ -165,15 +165,17 @@ public static class MaterialIdentity
             {
                 if (definitions.Any(field => field.IsReference)) mixedSlots.Add(slot);
                 else textSlots.Add(slot);
-                if (definitions.Where(field => field.IsText).All(field => field.IsArticle)) articleSlots.Add(slot);
+                // Назначение позиции задают схемы, включившие её в ключ. Одноимённое поле
+                // без identity сохраняет своё значение, но не отменяет артикул другого типа.
+                var textFields = definitions.Where(field => field.IsText);
+                var declared = textFields.Where(field => field.IsIdentity).ToArray();
+                var roles = declared.Length > 0 ? declared : textFields;
+                if (roles.All(field => field.IsArticle)) articleSlots.Add(slot);
             }
             var targets = definitions.Select(field => field.Target).OfType<Guid>().ToHashSet();
             if (targets.Count > 0) catalogTypes.Add(slot, targets);
         }
         return (unitSlots, textSlots, mixedSlots, articleSlots, catalogTypes);
-
-        static bool IsLegacyArticleName(string? name) =>
-            string.Equals(name?.Trim(), "Артикул", StringComparison.OrdinalIgnoreCase);
 
         bool IsUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged)
         {

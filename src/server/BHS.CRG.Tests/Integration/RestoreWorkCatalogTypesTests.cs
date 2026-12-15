@@ -37,14 +37,16 @@ public sealed class RestoreWorkCatalogTypesTests
     [InlineData("id", false, false, ConcurrentUnitWrite.None)]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.None)]
     [InlineData(WorkModule.ModuleCode, true, false, ConcurrentUnitWrite.None)]
+    [InlineData(WorkModule.ModuleCode, true, false, ConcurrentUnitWrite.None, "N")]
     [InlineData(WorkModule.ModuleCode, false, true, ConcurrentUnitWrite.None)]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ExtendSchema)]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.CreateBeforeLock)]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.CreateAfterHolderCheck)]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ReferenceBeforeLock)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ReferenceBeforeLock, "N")]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ReferenceAfterHolderCheck)]
     public async Task LegacyCopyWithoutUnits_PreservesStartupAndWorkLookupAfterRollback(
-        string module, bool keepUnits, bool useLegacyIdentity, ConcurrentUnitWrite concurrentWrite)
+        string module, bool keepUnits, bool useLegacyIdentity, ConcurrentUnitWrite concurrentWrite, string referenceFormat = "D")
     {
         await using var host = new WorkCatalogRestoreHost(module);
         await host.InitializeAsync();
@@ -75,10 +77,12 @@ public sealed class RestoreWorkCatalogTypesTests
         var db = target.ServiceProvider.GetRequiredService<AppDbContext>();
         var unit = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == CoreRecordTypes.UnitCode);
         var workBefore = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == CoreRecordTypes.WorkTypeCode);
+        var linkedSchema = $$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{unit.Id.ToString(referenceFormat)}}"}]}""";
+        Guid? localFormId = null;
         if (keepUnits)
-            await target.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
+            localFormId = (await target.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
                 "Форма с местной единицей", "LegacyCopyUnitHolder", DocumentTypeKind.Composite, null,
-                JsonDocument.Parse($$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{unit.Id}}"}]}""")));
+                JsonDocument.Parse(linkedSchema)))).Id;
         const string extension = "Примечание";
         host.BeforeTypeDelete.TypeId = unit.Id;
         if (concurrentWrite == ConcurrentUnitWrite.ExtendSchema)
@@ -107,7 +111,6 @@ public sealed class RestoreWorkCatalogTypesTests
             holderId = (await target.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
                 "Форма для параллельной правки", "ConcurrentUnitHolder", DocumentTypeKind.Composite, null, empty))).Id;
         }
-        var linkedSchema = $$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{unit.Id}}"}]}""";
         var writeAttempted = false;
         if (editor is not null)
         {
@@ -154,6 +157,9 @@ public sealed class RestoreWorkCatalogTypesTests
             var reason = editedSchema ? "изменился во время восстановления" : "держит";
             Assert.Contains(report.Warnings, warning => warning.Contains(unit.Name) && warning.Contains(reason));
             var retained = Assert.Single(restored, type => type.Id == unit.Id);
+            if (localFormId is { } formId)
+                Assert.True(DocumentTypeSchemaReader.ReferencesType(
+                    Assert.Single(restored, type => type.Id == formId).Schema, retained.Id));
             if (editedSchema)
                 Assert.Contains(retained.Schema.RootElement.GetProperty("fields").EnumerateArray(),
                     field => field.GetProperty("key").GetString() == extension);

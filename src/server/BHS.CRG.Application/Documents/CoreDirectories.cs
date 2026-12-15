@@ -31,6 +31,10 @@ public static class CoreDirectories
             .ToDictionary(t => t.Id);
     }
 
+    internal static bool IsLegacyArticleField(string key, string? title) =>
+        key.Contains("артикул", StringComparison.OrdinalIgnoreCase)
+        || title?.Contains("артикул", StringComparison.OrdinalIgnoreCase) == true;
+
     internal static bool IsUnitFieldName(string? name) => name is not null
         && (name.StartsWith("единиц", StringComparison.OrdinalIgnoreCase) || IsUnitAbbreviation(name));
 

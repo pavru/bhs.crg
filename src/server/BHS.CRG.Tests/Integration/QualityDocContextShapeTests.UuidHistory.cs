@@ -10,15 +10,49 @@ namespace BHS.CRG.Tests.Integration;
 public partial class QualityDocContextShapeTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HistorySuggestion_TreatsUuidInStringArticleAsOneTextComponent(bool mixed)
+    [InlineData("Код", "Артикул", true)]
+    [InlineData("АртикулПоставщика", "Код товара", false)]
+    [InlineData("Код", "АРТИКУЛ поставщика", false)]
+    [InlineData("Код", "Артикул поставщика", true)]
+    public async Task HistorySuggestion_UsesArticleIdentityAcrossMaterialSchemas(string key, string title, bool sharedKey)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
-        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J("""
-            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'{{key}}','title':'{{title}}','type':'string','tags':['identity:1']},
+              {'key':'Наименование','type':'string','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "Сертификат на кабель");
+        var article = Guid.NewGuid().ToString();
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"{article} | кабель ввг", null)], certificate.Id));
+        if (sharedKey)
+            await m.Send(new CreateDocumentTypeCommand("Шкаф", "CabinetWithWarehouseCode",
+                DocumentTypeKind.Composite, null, J($$"""
+                    {'fields':[{'key':'{{key}}','title':'Код склада','type':'string'},
+                      {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                    """)));
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        var renamed = $"{article} | провод";
+        var suggested = Assert.Single(await ReadHistoryAsync(editor, seed.SetId, renamed, $"{Guid.NewGuid()} | кабель ввг"));
+        Assert.Equal(renamed, suggested.MaterialKey);
+        Assert.Equal(certificate.Id, suggested.QualityDocumentId);
+    }
+
+    [Theory]
+    [InlineData(false, "Артикул")]
+    [InlineData(true, "Артикул")]
+    [InlineData(true, "АртикулПоставщика")]
+    public async Task HistorySuggestion_TreatsUuidInStringArticleAsOneTextComponent(bool mixed, string key)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'{{key}}','type':'string','tags':['identity:1']},
                        {'key':'Наименование','type':'string','tags':['identity:2']},
                        {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """)));
@@ -34,7 +68,7 @@ public partial class QualityDocContextShapeTests
                 DocumentTypeKind.Composite, null, J("{'fields':[]}")));
             await m.Send(new CreateDocumentTypeCommand("Материал со ссылочным артикулом", "MaterialWithArticleRef",
                 DocumentTypeKind.Composite, null, J($$"""
-                    {'fields':[{'key':'Артикул','type':'complex','typeId':'{{catalog.Id}}','tags':['identity:1']},
+                    {'fields':[{'key':'{{key}}','type':'complex','typeId':'{{catalog.Id}}','tags':['identity:1']},
                       {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
                     """)));
             var reference = await m.Send(new CreateCommonDataEntryCommand("RE-002", catalog.Id, J("{}"),

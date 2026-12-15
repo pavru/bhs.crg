@@ -144,6 +144,7 @@ public partial class BackupService
                 && item.Schema.ValueKind != JsonValueKind.Undefined)
             .ToArray();
         var restoredSchemas = restoredTypes.Select(item => JsonSerializer.Serialize(item.Schema)).ToArray();
+        var restoredReferences = restoredTypes.SelectMany(item => TypeOwnershipRules.ReferencedTypeIds(item.Schema)).ToHashSet();
         var replacedSchemaIds = restoredTypes.Select(item => item.Id).ToArray();
         while (removed.Count > 0)
         {
@@ -154,9 +155,10 @@ public partial class BackupService
             await CatalogTypeReplacementLock.LockForRemovalAsync(db, factory.Id, ct);
             await RemoveUnusedFactoryTemplateAsync(factory.Id, ct);
             var leafText = leaf.ToString();
+            var schemaRefersToLeaf = restoredReferences.Contains(leaf)
+                || restoredSchemas.Any(schema => schema.Contains(leafText, StringComparison.OrdinalIgnoreCase));
             var holder = restoredTypes.Any(item => item.ParentId == leaf) ? "родитель типа из копии"
-                : restoredSchemas.Any(schema => schema.Contains(leafText, StringComparison.OrdinalIgnoreCase))
-                    ? "схема типа из копии" : null;
+                : schemaRefersToLeaf ? "схема типа из копии" : null;
             if (holder is null)
             {
                 // ParentId — внешний ключ. До удаления отсоединяем только подтипы, которые
@@ -225,6 +227,17 @@ public partial class BackupService
     {
         var held = await modules.FindAsync([id], ct);
         if (held.Any) return held.IsUnverified ? "проверить не удалось: " + held.Lines[0] : held.Lines[0];
+        // Читаем после взятия замка. Текстовый поиск по UUID с дефисами пропускает
+        // другие допустимые записи typeId, в том числе 32 цифры без разделителей.
+        var remaining = db.DocumentTypes.AsNoTracking();
+        if (replacedDocumentSchemas is { Length: > 0 })
+            remaining = remaining.Where(type => !replacedDocumentSchemas.Contains(type.Id));
+        await foreach (var schema in remaining.Select(type => type.Schema).AsAsyncEnumerable().WithCancellation(ct))
+        {
+            using var current = schema;
+            if (TypeOwnershipRules.ReferencedTypeIds(current.RootElement).Contains(id))
+                return "public.document_types.Schema";
+        }
         return (await CoreHolderOfAsync([id], TypeIdColumn, history: [], ct, replacedDocumentSchemas))?.Address;
     }
 
