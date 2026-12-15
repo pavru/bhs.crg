@@ -6,7 +6,6 @@ using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
-using BHS.CRG.Modules.Work;
 using Mediator;
 
 namespace BHS.CRG.Api.Modules;
@@ -30,6 +29,8 @@ namespace BHS.CRG.Api.Modules;
 /// </summary>
 public static class ModuleTypeProjector
 {
+    private const string PreviousWorkLineCode = "СтрокаРаботыСведения";
+
     private static readonly ModuleTypeSpec PreviousWorkType = CoreRecordTypes.WorkType with
     {
         Fields = [.. CoreRecordTypes.WorkType.Fields
@@ -95,7 +96,7 @@ public static class ModuleTypeProjector
         var catalogs = CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit).ToArray();
         var before = await services.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
         ModuleTypeSpec[] previous = [PreviousWorkType, CoreRecordTypes.WorkVariant,
-            .. moduleTypes.Where(spec => spec.Module == "work" && spec.Code == WorkRecordTypes.LineDetailsCode)];
+            .. moduleTypes.Where(spec => spec.Module == "work" && spec.Code == PreviousWorkLineCode)];
         if (FindType(before, CoreRecordTypes.UnitCode) is not null
             || !previous.Any(spec => FindType(before, spec.Code) is not null))
         {
