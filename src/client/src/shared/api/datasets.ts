@@ -199,11 +199,11 @@ export interface MaterializeSkippedRow {
   reason: string;
 }
 
-/** Live-предпросмотр материализации по ТЕКУЩИМ (несохранённым) типу+маппингу (issue #294).
- *  Ключ включает typeId+mapping → перезапрос при их изменении; keepPreviousData — без мигания. */
+/** Предпросмотр материализации. `mapping: null` без typeId использует настройки, сохранённые на источнике.
+ *  Для несохранённых настроек ключ включает тип и маппинг, чтобы перезапрашивать данные при правках. */
 export function useMaterializePreview(
   sourceId: string | undefined, typeId: string | undefined,
-  mapping: Record<string, string>, enabled: boolean,
+  mapping: Record<string, string> | null, enabled: boolean,
   discriminator?: MaterializeDiscriminator | null,
   byIdColumn?: string | null,
 ) {

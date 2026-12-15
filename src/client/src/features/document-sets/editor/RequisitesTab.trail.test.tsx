@@ -33,9 +33,13 @@ const binding = { id: 'b1', ownerId: 'doc', sourceId: 's1', targetFieldKey: null
   mapping: { Количество: 'Количество', Примечание: 'Наименование' },
   source: { id: 's1', name: 'Шапка счёта', origin: 'Recognized', recognitionStale: false, staleReason: null } };
 
-function renderTab() {
-  vi.mocked(apiClient.get).mockImplementation(url =>
-    Promise.resolve({ data: url === '/datasets/bindings' ? [binding] : [] }));
+function renderTab(canEdit = true) {
+  vi.mocked(apiClient.get).mockImplementation(async url => {
+    if (url === '/account/access') {
+      return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
+    }
+    return { data: url === '/datasets/bindings' ? [binding] : [] };
+  });
   vi.mocked(apiClient.post).mockImplementation(() => Promise.resolve({ data: [] }));
   const instance = { id: 'doc', documentSetId: 'set', documentTypeId: 'type', name: 'АОСР',
     requisites: { Дата: '2026-05-12' }, updatedAt: '' } as unknown as DocumentInstance;
@@ -76,10 +80,19 @@ describe('RequisitesTab: хвост поля из источника и под �
     expect(within(lockOnly).queryByRole('img', { name: 'Заполняет модуль — вручную не правится' })).toBeNull();
   });
 
+  it('читатель видит происхождение реквизита без кнопок привязки', async () => {
+    renderTab(false);
+    fireEvent.click(await screen.findByRole('button', { name: /Заполняются автоматически/ }));
+    await screen.findAllByText(/значение распознано со скана/i);
+    expect(screen.getByLabelText('Примечание').getAttribute('aria-describedby')).toContain('doc-Примечание-origin');
+    expect(document.getElementById('doc-Примечание-origin')?.textContent).toContain('распознано со скана');
+    expect(screen.queryAllByRole('button', { name: /привяз.*источник/i })).toEqual([]);
+  });
+
   it('у редактируемого поля кнопка привязки осталась в углу ячейки', async () => {
     renderTab();
     const own = await screen.findByLabelText('Номер');
-    const lens = within(own.closest('.col-span-1') as HTMLElement).getByRole('button', { name: 'Привязать к источнику' });
+    const lens = await within(own.closest('.col-span-1') as HTMLElement).findByRole('button', { name: 'Привязать к источнику' });
     expect(lens.closest('.absolute.top-0\\.5')).not.toBeNull();
   });
 });
