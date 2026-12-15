@@ -113,8 +113,8 @@ public partial class QualityDocContextShapeTests
             await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
                 [new($"{referenceArticle} | кабель ввг", null)], certificate.Id));
         }
-        var exactKey = $"{article} | ";
-        var otherKey = (article[0] == 'f' ? "0" : "f") + article[1..] + " | ";
+        var exactKey = $"{article} | провод";
+        var otherKey = (article[0] == 'f' ? "0" : "f") + article[1..] + " | кабель ввг";
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [new($"{article} | кабель ввг", "Кабель ВВГ"), new($"{articleWithoutRecord} | муфта", null)], certificate.Id));
 

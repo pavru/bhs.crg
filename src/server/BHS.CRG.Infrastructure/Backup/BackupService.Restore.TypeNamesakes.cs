@@ -58,31 +58,35 @@ public partial class BackupService
     private async Task PreserveCatalogRollbackAsync(IReadOnlyList<DocumentType> previous, BackupDocumentType[] items,
         List<string> warnings, CancellationToken ct)
     {
+        if (items.Length == 0) return;
         var copyIds = items.Select(item => item.Id).ToHashSet();
-        var localUnit = previous.FirstOrDefault(type => IsUnit(type.Code) && !copyIds.Contains(type.Id));
-        if (localUnit is null || items.Any(item => IsUnit(item.Code))) return;
         var merged = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
-        if (!merged.Any(type => type.Id == localUnit.Id)) return;
+        var units = merged.FirstOrDefault(type => string.Equals(type.Code, CoreRecordTypes.UnitCode,
+            StringComparison.OrdinalIgnoreCase));
+        if (units is null) return;
 
-        // Старая копия и местная база могут запускаться порознь, а объединение открывает
-        // прежнюю проекцию вида работы. Проверяем до фиксации, чтобы сохранить местные данные при отказе.
+        // Справочник единиц может прийти как из копии, так и с местной базы. Только после
+        // объединения прежний проектор доходит до определения вида работы с другой стороны.
         var known = aftercare.PreviousCatalogRollbackConflicts(previous)
             .Concat(aftercare.PreviousCatalogRollbackConflicts(merged.Where(type => copyIds.Contains(type.Id)).ToArray()))
             .ToHashSet();
-        if (!NewConflicts(merged).Any()) return;
+        var conflicts = NewConflicts(merged);
+        if (conflicts.Length == 0) return;
 
-        await RemoveUnoccupiedCatalogShellsAsync(merged, items, copyIds, warnings, ct, localUnit.Id);
-        var remaining = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
-        foreach (var (code, reason) in NewConflicts(remaining))
+        // Убрать можно только местное пустое заводское определение. Единицы из копии
+        // нужны её данным, поэтому при конфликте сохраняем местную базу и отказываем в импорте.
+        if (!copyIds.Contains(units.Id))
+        {
+            await RemoveUnoccupiedCatalogShellsAsync(merged, items, copyIds, warnings, ct, units.Id);
+            conflicts = NewConflicts(await db.DocumentTypes.AsNoTracking().ToListAsync(ct));
+        }
+        if (conflicts is [var first, ..])
             throw new ConflictException(
-                $"Копия без справочника единиц несовместима с местными типами при откате проекции «{code}». " +
-                $"{reason} Восстановите копию на исходной версии до обновления.");
+                $"Копия несовместима с местными типами при откате проекции «{first.Code}». " +
+                $"{first.Reason} Восстановите копию на отдельном экземпляре исходной версии до обновления.");
 
-        IEnumerable<(string Code, string Reason)> NewConflicts(IReadOnlyList<DocumentType> types) =>
-            aftercare.PreviousCatalogRollbackConflicts(types).Where(conflict => !known.Contains(conflict));
-
-        static bool IsUnit(string code) =>
-            string.Equals(code, CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase);
+        (string Code, string Reason)[] NewConflicts(IReadOnlyList<DocumentType> types) =>
+            aftercare.PreviousCatalogRollbackConflicts(types).Where(conflict => !known.Contains(conflict)).ToArray();
     }
 
     /// <summary>

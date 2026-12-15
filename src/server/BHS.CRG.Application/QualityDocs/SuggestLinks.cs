@@ -75,8 +75,8 @@ public class SuggestLinksHandler(
             .ToDictionary(position => position, position => records[position.Id]);
         IReadOnlyDictionary<(int Slot, Guid Id), string>? names = null;
 
-        // Текстовое покрытие одного сертификата складывается из связей с одинаковыми значимыми ссылками.
-        var coverage = new Dictionary<(string References, Guid DocumentId), HashSet<string>>();
+        // Слова из истории объединяются только при одинаковых ссылках и UUID-артикулах.
+        var coverage = new Dictionary<((string References, string Articles) Signature, Guid DocumentId), HashSet<string>>();
         var history = links.Select(link => new HistoryRow(link.QualityDocumentId,
             ReadEvidence(IdentityKey.Canonicalize(link.MaterialKey)))).ToArray();
         foreach (var row in history)
@@ -86,7 +86,7 @@ public class SuggestLinksHandler(
             covered.UnionWith(row.Evidence.Tokens);
         }
 
-        var byReferences = coverage.ToLookup(pair => pair.Key.References);
+        var bySignature = coverage.ToLookup(pair => pair.Key.Signature);
         var byToken = nameCandidates.Count == 0 ? null : history.SelectMany(row => row.Evidence.Tokens.Select(token => (token, row)))
             .ToLookup(pair => pair.token, pair => pair.row);
         var docIds = coverage.Keys.Select(pair => pair.DocumentId).Distinct().ToArray();
@@ -101,8 +101,8 @@ public class SuggestLinksHandler(
 
             Guid bestDoc = Guid.Empty;
             double bestScore = 0;
-            foreach (var (group, covered) in byReferences[material.Signature])
-                Score(group.DocumentId, material.Tokens, covered);
+            foreach (var (group, covered) in bySignature[material.Signature])
+                Score(group.DocumentId, material.Tokens, covered, material.Signature.Articles.Length > 0);
             if (byToken is not null && bestScore < 1 && names?.Count != 0)
             {
                 var candidates = material.Tokens.SelectMany(token => byToken[token]).Distinct()
@@ -112,17 +112,18 @@ public class SuggestLinksHandler(
                 {
                     names ??= await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates, catalogTypes, types, ct);
                     foreach (var match in MixedCoverage(material, candidates, names))
-                        Score(match.DocumentId, match.MaterialTokens, match.Covered);
+                        Score(match.DocumentId, match.MaterialTokens, match.Covered, match.ArticleMatched);
                 }
             }
 
             if (bestScore >= Threshold && docName.TryGetValue(bestDoc, out var name))
                 result.Add(new LinkSuggestion(m.Key, m.Name, bestDoc, name, Math.Round(bestScore, 2)));
 
-            void Score(Guid doc, HashSet<string> materialTokens, HashSet<string> covered)
+            void Score(Guid doc, HashSet<string> materialTokens, HashSet<string> covered, bool articleMatched)
             {
                 if (materialTokens.Count == 0) return;
-                var score = (double)materialTokens.Count(covered.Contains) / materialTokens.Count;
+                var similarity = (double)materialTokens.Count(covered.Contains) / materialTokens.Count;
+                var score = articleMatched ? Threshold + (1 - Threshold) * similarity : similarity;
                 if (score > bestScore) { bestScore = score; bestDoc = doc; }
             }
         }
@@ -136,13 +137,18 @@ public class SuggestLinksHandler(
 
     private sealed record HistoryRow(Guid DocumentId, KeyEvidence Evidence);
 
-    private sealed record KeyEvidence(string[] Parts, Dictionary<int, Guid> References, Dictionary<int, string[]> Text)
+    private sealed record KeyEvidence(string[] Parts, Dictionary<int, Guid> References,
+        Dictionary<int, string[]> Text, Dictionary<int, string> Articles)
     {
-        public string Signature { get; } = ReferenceSignature(References);
+        public (string References, string Articles) Signature { get; } =
+            (ReferenceSignature(References), ArticleSignature(Articles));
         public HashSet<string> Tokens { get; } = Text.Values.SelectMany(tokens => tokens).ToHashSet();
 
         public HashSet<string> TokensOutside(IReadOnlyDictionary<int, Guid> qualifiers) => Text
             .Where(pair => !qualifiers.ContainsKey(pair.Key)).SelectMany(pair => pair.Value).ToHashSet();
+
+        public string ArticlesOutside(IReadOnlyDictionary<int, Guid> qualifiers) =>
+            ArticleSignature(Articles.Where(pair => !qualifiers.ContainsKey(pair.Key)));
     }
 
     private static KeyEvidence EvidenceOf(string key, IReadOnlySet<int> unitSlots, IReadOnlySet<int> textSlots,
@@ -150,6 +156,7 @@ public class SuggestLinksHandler(
     {
         var references = new Dictionary<int, Guid>();
         var text = new Dictionary<int, string[]>();
+        var articles = new Dictionary<int, string>();
         var parts = key.Split(IdentityKey.Separator);
         for (var index = 0; index < parts.Length; index++)
         {
@@ -157,7 +164,11 @@ public class SuggestLinksHandler(
             {
                 if (textSlots.Contains(index) || textUuids.Contains((index, id)))
                 {
-                    if (!unitSlots.Contains(index)) text.Add(index, [parts[index]]);
+                    if (!unitSlots.Contains(index))
+                    {
+                        articles.Add(index, parts[index]);
+                        text.Add(index, [parts[index]]);
+                    }
                 }
                 else if (!unitIds.Contains(id)) references.Add(index, id);
             }
@@ -165,24 +176,27 @@ public class SuggestLinksHandler(
                 text.Add(index, Splitter.Split(parts[index].ToLower(CultureInfo.InvariantCulture))
                     .Where(token => token.Length >= 2).ToArray());
         }
-        return new(parts, references, text);
+        return new(parts, references, text, articles);
     }
 
-    private static IEnumerable<(Guid DocumentId, HashSet<string> MaterialTokens, HashSet<string> Covered)> MixedCoverage(
+    private static IEnumerable<(Guid DocumentId, HashSet<string> MaterialTokens, HashSet<string> Covered, bool ArticleMatched)> MixedCoverage(
         KeyEvidence material, IEnumerable<HistoryRow> candidates, IReadOnlyDictionary<(int Slot, Guid Id), string> names)
     {
-        var coverage = new Dictionary<(Guid DocumentId, string References), (HashSet<string> Material, HashSet<string> Covered)>();
+        var coverage = new Dictionary<(Guid DocumentId, string References),
+            (HashSet<string> Material, HashSet<string> Covered, bool ArticleMatched)>();
         foreach (var (documentId, previous) in candidates)
         {
             var qualifiers = new Dictionary<int, Guid>(material.References);
             if (!AddMatchingReferences(material, previous, qualifiers, names)
                 || !AddMatchingReferences(previous, material, qualifiers, names)) continue;
+            var articles = material.ArticlesOutside(qualifiers);
+            if (articles != previous.ArticlesOutside(qualifiers)) continue;
             var group = (documentId, ReferenceSignature(qualifiers));
             if (!coverage.TryGetValue(group, out var entry))
-                coverage[group] = entry = (material.TokensOutside(qualifiers), []);
+                coverage[group] = entry = (material.TokensOutside(qualifiers), [], articles.Length > 0);
             entry.Covered.UnionWith(previous.TokensOutside(qualifiers));
         }
-        return coverage.Select(pair => (pair.Key.DocumentId, pair.Value.Material, pair.Value.Covered));
+        return coverage.Select(pair => (pair.Key.DocumentId, pair.Value.Material, pair.Value.Covered, pair.Value.ArticleMatched));
     }
 
     private static bool AddMatchingReferences(KeyEvidence owner, KeyEvidence other, Dictionary<int, Guid> qualifiers,
@@ -203,4 +217,7 @@ public class SuggestLinksHandler(
 
     private static string ReferenceSignature(IReadOnlyDictionary<int, Guid> references) =>
         string.Join("|", references.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value:D}"));
+
+    private static string ArticleSignature(IEnumerable<KeyValuePair<int, string>> articles) =>
+        string.Join("|", articles.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value}"));
 }

@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tansta
 import { apiClient } from './client';
 import { EMPLOYEES_KEY } from './employees';
 import { invalidateUngroupedNomenclature } from './nomenclatureGroups';
+import { invalidateQualityMaterials } from './qualityDocs';
 import type { CatalogScope, CommonDataEntry, CommonDataEntryWithScope, DocumentType, RecordsPurpose } from './types';
 
 const QK = 'common-data';
@@ -314,6 +315,7 @@ export function useUpdateCommonDataEntry(entry: CommonDataEntry | null | undefin
       // Расхождения значений с типом считает сервер по СОХРАНЁННЫМ данным (issue #644) — без сброса
       // подсказка висела бы у поля, которое только что исправили.
       qc.invalidateQueries({ queryKey: ['common-data-audit', id] });
+      return invalidateQualityMaterials(qc);
     },
   });
 }

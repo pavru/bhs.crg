@@ -86,6 +86,52 @@ public sealed class RestoreWorkCatalogTypesTests
     }
 
     [Fact]
+    public async Task LegacyCopyWithUnits_CannotOpenConflictingPreviousProjectionOnTarget()
+    {
+        await using var host = new WorkCatalogRestoreHost("id,work");
+        await host.InitializeAsync();
+        await host.ResetDatabaseAsync();
+        await using var copy = new MemoryStream();
+        Guid importedUnits;
+        using (var seed = host.Services.CreateScope())
+        {
+            var m = seed.ServiceProvider.GetRequiredService<IMediator>();
+            using var empty = JsonDocument.Parse("""{"fields":[]}""");
+            importedUnits = (await m.Send(new CreateDocumentTypeCommand("Локальный ОКЕИ", CoreRecordTypes.UnitCode,
+                DocumentTypeKind.Composite, null, empty, TypeOwner.Core))).Id;
+            await m.Send(new CreateDocumentTypeCommand(CoreRecordTypes.WorkType.Name, "ИмяВидаРаботыЗанято",
+                DocumentTypeKind.Composite, null, empty, TypeOwner.Core));
+            var (snapshot, _) = await seed.ServiceProvider.GetRequiredService<BackupService>().ExportAsync();
+            await using (snapshot) await snapshot.CopyToAsync(copy);
+        }
+
+        await host.ResetDatabaseAsync();
+        using var target = host.Services.CreateScope();
+        using var schema = JsonDocument.Parse("""
+            {"fields":[{"key":"Код","type":"number","tags":["identity:1"]},
+              {"key":"Наименование","type":"string","tags":["identity:2"]}]}
+            """);
+        var legacy = await target.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
+            "Старый вид работы", CoreRecordTypes.WorkTypeCode, DocumentTypeKind.Composite, null, schema, TypeOwner.Core));
+        await target.ServiceProvider.ProjectModuleTypesAsync();
+        var db = target.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.False(await db.DocumentTypes.AnyAsync(type => type.Code == CoreRecordTypes.UnitCode));
+
+        copy.Position = 0;
+        var report = await target.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(copy);
+
+        Assert.False(report.Success);
+        Assert.Contains(report.Warnings, warning => warning.Contains(CoreRecordTypes.WorkTypeCode)
+            && warning.Contains("Код") && warning.Contains("откате"));
+        var restored = await db.DocumentTypes.AsNoTracking().ToListAsync();
+        Assert.DoesNotContain(restored, type => type.Id == importedUnits || type.Code == "ИмяВидаРаботыЗанято");
+        var work = Assert.Single(restored, type => type.Code == CoreRecordTypes.WorkTypeCode);
+        Assert.Equal(legacy.Id, work.Id);
+        Assert.True(JsonElement.DeepEquals(schema.RootElement, work.Schema.RootElement));
+        Assert.Empty(target.ServiceProvider.GetRequiredService<IRestoreAftercare>().PreviousCatalogRollbackConflicts(restored));
+    }
+
+    [Fact]
     public async Task LegacyOpenWorkType_AllowsVariantAndLineDetailsProjection()
     {
         await using var host = new WorkCatalogRestoreHost();
