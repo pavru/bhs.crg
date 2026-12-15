@@ -58,8 +58,10 @@ internal sealed class QualityMaterialEvidence
             var text = value.GetString()?.Replace("🔗", " ", StringComparison.Ordinal).Trim();
             return string.IsNullOrEmpty(text) ? null : text;
         }
+        // CSV передаёт сырую ссылку, аудит получает развёрнутую. Имя карточки одинаково для обоих.
+        if (!string.IsNullOrWhiteSpace(referenceName)) return referenceName;
         if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("Наименование", out var name)
             && name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString())) return name.GetString();
-        return string.IsNullOrWhiteSpace(referenceName) ? null : referenceName;
+        return null;
     }
 }

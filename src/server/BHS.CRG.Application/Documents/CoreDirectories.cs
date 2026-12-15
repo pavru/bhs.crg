@@ -31,10 +31,6 @@ public static class CoreDirectories
             .ToDictionary(t => t.Id);
     }
 
-    internal static bool IsUnitName(string? name) => name is not null
-        && (name.Contains("единиц", StringComparison.OrdinalIgnoreCase)
-            || IsUnitFieldName(name));
-
     internal static bool IsUnitFieldName(string? name) => name is not null
         && (name.StartsWith("единиц", StringComparison.OrdinalIgnoreCase) || IsUnitAbbreviation(name));
 

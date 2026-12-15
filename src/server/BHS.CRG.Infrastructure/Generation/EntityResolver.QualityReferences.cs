@@ -1,5 +1,6 @@
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Common;
@@ -19,12 +20,14 @@ public partial class EntityResolver
         var requestedNames = names.Values.ToHashSet();
         var byId = types.ToDictionary(type => type.Id);
         var rootByType = types.ToDictionary(type => type.Id, type => RootOf(type.Id));
-        var declaredRoots = catalogTypes.ToDictionary(pair => pair.Key,
-            pair => pair.Value.Select(id => rootByType.GetValueOrDefault(id)).ToHashSet());
         var slots = names.Keys.Select(position => position.Slot).ToHashSet();
-        var roots = names.Keys.Select(position => rootByType.GetValueOrDefault(references[position].TypeId))
-            .Concat(declaredRoots.Where(pair => slots.Contains(pair.Key)).SelectMany(pair => pair.Value)).ToHashSet();
-        var family = rootByType.Where(pair => roots.Contains(pair.Value)).Select(pair => pair.Key).ToArray();
+        var allowedBySlot = catalogTypes.Where(pair => slots.Contains(pair.Key)).ToDictionary(pair => pair.Key,
+            pair => types.Where(type => pair.Value.Any(target =>
+                DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, target, byId))).Select(type => type.Id).ToHashSet());
+        var fallbackRoots = names.Keys.Where(position => !allowedBySlot.ContainsKey(position.Slot))
+            .Select(position => rootByType.GetValueOrDefault(references[position].TypeId)).ToHashSet();
+        var family = allowedBySlot.Values.SelectMany(allowed => allowed)
+            .Concat(rootByType.Where(pair => fallbackRoots.Contains(pair.Value)).Select(pair => pair.Key)).Distinct().ToArray();
         var scope = await ScopeChains.LoadAsync(db, setId, ct);
         // Тёзки могут не фигурировать в ключах истории. Архивная карточка тоже могла дать прежнюю связь.
         var visible = await db.DomainObjects.AsNoTracking()
@@ -34,16 +37,17 @@ public partial class EntityResolver
                     || row.ScopeLevel == CatalogScope.Section && row.ScopeId == scope.SectionId
                     || row.ScopeLevel == CatalogScope.Construction && row.ScopeId == scope.ConstructionId))
             .Select(row => new { row.Id, row.CompositeTypeId, row.DisplayName }).ToListAsync(ct);
-        var byName = visible.Select(row => (row.Id, Root: rootByType[row.CompositeTypeId], Name: MatchKeyNormalizer.Normalize(row.DisplayName)))
+        var byName = visible.Select(row => (row.Id, row.CompositeTypeId, Name: MatchKeyNormalizer.Normalize(row.DisplayName)))
             .Where(row => requestedNames.Contains(row.Name)).ToLookup(row => row.Name);
         return names.Where(pair =>
         {
             var (slot, id) = pair.Key;
-            var actualRoot = rootByType.GetValueOrDefault(references[pair.Key].TypeId);
-            var allowedRoots = declaredRoots.GetValueOrDefault(slot);
-            // Состав каталога для этого слота задан схемами. Соседние строки запроса его не меняют.
-            if (allowedRoots is not null && !allowedRoots.Contains(actualRoot)) return false;
-            var matches = byName[pair.Value].Where(row => allowedRoots?.Contains(row.Root) ?? row.Root == actualRoot)
+            var actualType = references[pair.Key].TypeId;
+            var allowed = allowedBySlot.GetValueOrDefault(slot);
+            if (allowed is not null && !allowed.Contains(actualType)) return false;
+            var actualRoot = rootByType.GetValueOrDefault(actualType);
+            var matches = byName[pair.Value].Where(row => allowed?.Contains(row.CompositeTypeId)
+                    ?? rootByType[row.CompositeTypeId] == actualRoot)
                 .Take(2).Select(row => row.Id).ToArray();
             return matches is [var match] && match == id;
         }).ToDictionary();

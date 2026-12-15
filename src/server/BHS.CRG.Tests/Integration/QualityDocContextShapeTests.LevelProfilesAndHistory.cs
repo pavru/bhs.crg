@@ -249,16 +249,20 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(1.0, suggestion.Score);
     }
 
-    [Fact]
-    public async Task HistorySuggestion_KeepsMixedMatchesWhenAnotherRowUsesAnUnrelatedNamesake()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_KeepsMixedMatchesWhenAnotherRowUsesAnUnrelatedNamesake(bool sharedParent)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
+        var parent = sharedParent ? (await m.Send(new CreateDocumentTypeCommand("Контрагенты", "BatchHistoryPartners",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")))).Id : (Guid?)null;
         var makers = await m.Send(new CreateDocumentTypeCommand("Производители", "BatchHistoryMakers",
-            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+            DocumentTypeKind.Composite, parent, J("{'fields':[]}")));
         var vendors = await m.Send(new CreateDocumentTypeCommand("Поставщики", "BatchHistoryVendors",
-            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+            DocumentTypeKind.Composite, parent, J("{'fields':[]}")));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
             {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{makers.Id}}','tags':['identity:2']},

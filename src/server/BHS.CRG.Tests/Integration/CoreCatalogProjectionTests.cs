@@ -233,22 +233,30 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
         Assert.Equal(1, unitInventory.GetProperty("incomingReferrers").GetInt32());
     }
 
-    [Fact]
-    public async Task TextUnits_LeaveLegacyDefinitionAvailableAndAppearInInventory()
+    [Theory]
+    [InlineData("ЕдТекст", "ЕдТекст", true, false)]
+    [InlineData("ЕдиницаУчета", "Учетная величина", false, false)]
+    [InlineData("Мера", "Единица измерения", false, true)]
+    public async Task TextUnits_LeaveLegacyDefinitionAvailableAndAppearInInventory(
+        string unitKey, string title, bool tagged, bool hasCanonicalField)
     {
         using var scope = fixture.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
         var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
         var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
-        await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
-        var root = CreateType("SkladItems", null, """
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var tag = tagged ? ",\"tags\":[\"nomenclature.unit\"]" : "";
+        var canonical = hasCanonicalField
+            ? $$""",{"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{units.Id}}"}""" : "";
+        var root = CreateType("SkladItems", null, $$"""
             {"tags":["role.nomenclature"],"fields":[
-                {"key":"ЕдТекст","type":"string","tags":["nomenclature.unit"]}]}
+                {"key":"Наименование","type":"string","tags":["identity"]},
+                {"key":"{{unitKey}}","title":"{{title}}","type":"string","required":true{{tag}}}{{canonical}}]}
             """);
         var before = root.Schema.RootElement.GetRawText();
         await types.AddAsync(root);
         await types.SaveChangesAsync();
-        var item = DomainObject.Create(root.Id, "Анкер", JsonDocument.Parse("""{"ЕдТекст":"шт."}"""),
+        var item = DomainObject.Create(root.Id, "Анкер", JsonDocument.Parse($$"""{"{{unitKey}}":"шт."}"""),
             CatalogScope.System, null);
         await records.AddAsync(item);
         await records.SaveChangesAsync();
@@ -260,11 +268,13 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
         await records.SaveChangesAsync();
 
         var projected = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature));
-        Assert.Contains("ЕдТекст", projected.Reason);
+        Assert.Contains(unitKey, projected.Reason);
+        Assert.Contains("хранит текстовые единицы", projected.Reason);
         Assert.Equal(before, (await types.GetByIdAsync(root.Id))!.Schema.RootElement.GetRawText());
         var inventory = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()),
             entry => entry.Catalog == CoreRecordTypes.NomenclatureCode);
         Assert.Equal(root.Id, inventory.RootId);
+        Assert.Equal(projected.Reason, inventory.Reason);
         Assert.Contains(inventory.Units, group => group.Kind == "text" && group.Active == 1);
         Assert.Equal(1, inventory.OutgoingReferences);
     }

@@ -53,17 +53,21 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData("typed-csv")]
-    [InlineData("untyped-csv")]
-    [InlineData("requisites")]
-    public async Task QualityAudit_UsesTheSameReferenceNamesAsTheLibrary(string source)
+    [InlineData("typed-csv", false)]
+    [InlineData("untyped-csv", false)]
+    [InlineData("requisites", false)]
+    [InlineData("typed-csv", true)]
+    [InlineData("untyped-csv", true)]
+    [InlineData("requisites", true)]
+    public async Task QualityAudit_UsesTheSameReferenceNamesAsTheLibrary(string source, bool differentNameField)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
         var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "AuditMakerDirectory",
-            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
-        var maker = await m.Send(new CreateCommonDataEntryCommand("Север", manufacturers.Id, J("{}"), CatalogScope.System, null));
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Наименование','type':'string'}]}")));
+        var maker = await m.Send(new CreateCommonDataEntryCommand("Север", manufacturers.Id,
+            J(differentNameField ? "{'Наименование':'Восток'}" : "{}"), CatalogScope.System, null));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
             {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:2']},

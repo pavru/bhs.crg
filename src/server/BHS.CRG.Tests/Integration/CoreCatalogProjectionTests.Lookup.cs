@@ -174,22 +174,24 @@ public sealed partial class CoreCatalogProjectionTests
     }
 
     [Theory]
-    [InlineData(TypeOwner.Core)]
-    [InlineData("id")]
-    public async Task NomenclatureInventory_DistinguishesUnitFromRequiredManufacturer(string manufacturerOwner)
+    [InlineData(TypeOwner.Core, "Производители", "Производитель")]
+    [InlineData(TypeOwner.Core, "Производители единиц оборудования", "Производитель единицы оборудования")]
+    [InlineData("id", "Производители", "Производитель")]
+    public async Task NomenclatureInventory_DistinguishesUnitFromRequiredManufacturer(
+        string manufacturerOwner, string catalogTitle, string fieldTitle)
     {
         using var seed = fixture.Services.CreateScope();
         var m = seed.ServiceProvider.GetRequiredService<IMediator>();
         var types = seed.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
         var records = seed.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
         var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
-        var manufacturers = DocumentType.Create("Производители", "Manufacturers", DocumentTypeKind.Composite, null,
+        var manufacturers = DocumentType.Create(catalogTitle, "Manufacturers", DocumentTypeKind.Composite, null,
             JsonDocument.Parse("""{"fields":[]}"""), manufacturerOwner, TypeVisibility.Shared);
         var materials = CreateType("MaterialsWithManufacturer", null, $$"""
             {"tags":["role.nomenclature"],"fields":[
                 {"key":"Наименование","type":"string","tags":["identity"]},
                 {"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{units.Id}}"},
-                {"key":"Производитель","type":"complex","typeId":"{{manufacturers.Id}}","required":true}]}
+                {"key":"Производитель","title":"{{fieldTitle}}","type":"complex","typeId":"{{manufacturers.Id}}","required":true}]}
             """);
         await types.AddAsync(manufacturers);
         await types.AddAsync(materials);

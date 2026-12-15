@@ -75,6 +75,7 @@ public sealed class CoreCatalogProjectionHandler(
         var all = await types.GetAllAsync(ct);
         var result = new List<CoreCatalogInventory>();
         var unitTypes = CoreDirectories.Family(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
+        var knownUnitTypes = CoreDirectories.KnownUnitTypes(all);
         foreach (var spec in CoreRecordTypes.All.Where(spec => Handles(spec) && spec != CoreRecordTypes.WorkVariant))
         {
             var (root, reason) = Locate(spec, all);
@@ -106,7 +107,7 @@ public sealed class CoreCatalogProjectionHandler(
             var workKeys = spec == CoreRecordTypes.WorkType
                 ? readableFamily.ToDictionary(type => type.Id, type => WorkTypeKeys.Of(type, all, unitTypes)) : [];
             var unitKeys = readableFamily.ToDictionary(type => type.Id,
-                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes));
+                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes, knownUnitTypes));
             var unitValues = spec == CoreRecordTypes.Unit ? [] : rows
                 .GroupBy(row => (workKeys.GetValueOrDefault(row.CompositeTypeId)?.ReadUnitKey(row.Data.RootElement)
                     ?? unitKeys[row.CompositeTypeId]) is { } key ? UnitKind(row.Data.RootElement, key) : "unknown")
@@ -213,13 +214,8 @@ public sealed class CoreCatalogProjectionHandler(
 
             if (spec == CoreRecordTypes.Nomenclature
                 && !tagged.Any(tag => tag.Key == key && declared.Tags.Contains(tag.Tag.Code))
-                && LegacyIntakeField(family, all, byId, declared, key, addingField: existing is null) is { } legacy)
-            {
-                var reason = legacy.Field is { } field
-                    ? $"Сопоставьте поле «{field}» у типа «{legacy.Type}» с назначением «{declared.Title}»."
-                    : $"Проверьте назначение единицы у типа «{legacy.Type}»: в короткой форме уже есть поля выбора.";
-                return (null, unitKey, reason);
-            }
+                && LegacyNomenclatureFieldProblem(family, all, byId, declared, key, addingField: existing is null) is { } legacy)
+                return (null, unitKey, legacy);
 
             var old = fields.GetValueOrDefault(key);
             var node = old.ValueKind == JsonValueKind.Object ? JsonNode.Parse(old.GetRawText())!.AsObject() : null;
@@ -291,33 +287,39 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private static string? InventoryUnitKey(ModuleTypeSpec spec, DocumentType type, string? plannedKey,
-        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId)
+        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, IReadOnlySet<Guid> knownUnitTypes)
     {
         if (CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit) is { } tagged) return tagged;
+        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId);
         if (spec == CoreRecordTypes.Nomenclature && !type.IsAbstract)
         {
             var intake = NomenclatureIntakeLayout.Describe(type, byId);
             // Сводка читает действующее поле даже у справочника, проекция которого отложена.
+            var choices = LegacyTextUnits(fields).Select(field => field.Key);
             if (intake.Refusals.Count == 0)
-            {
-                var choices = intake.Fields.Where(field => IsLegacyUnit(field, byId)).Take(2).ToArray();
-                if (choices.Length > 0) return choices.Length == 1 ? choices[0].Key : null;
-            }
+                choices = choices.Concat(intake.Fields.Where(field => IsLegacyUnitReference(field, knownUnitTypes))
+                    .Select(field => field.Key));
+            var known = choices.Take(2).ToArray();
+            if (known.Length > 0) return known.Length == 1 ? known[0] : null;
         }
-        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId);
         return (fields.FirstOrDefault(field => field.Key == plannedKey)
             ?? fields.FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode))?.Key;
     }
 
-    private static (string Type, string? Field)? LegacyIntakeField(IReadOnlyList<DocumentType> family,
+    private static string? LegacyNomenclatureFieldProblem(IReadOnlyList<DocumentType> family,
         IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, ModuleFieldSpec declared, string key,
         bool addingField)
     {
         var article = declared.Tags.Contains(FunctionalTag.NomenclatureArticle);
         var unit = declared.Tags.Contains(FunctionalTag.NomenclatureUnit);
         if (!article && !unit) return null;
-        foreach (var type in family.Where(type => !type.IsAbstract))
+        var knownUnitTypes = unit ? CoreDirectories.KnownUnitTypes(all) : [];
+        foreach (var type in family)
         {
+            var mapped = unit ? CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit) : null;
+            if (unit && LegacyTextUnits(DocumentTypeSchemaReader.EffectiveFields(type.Id, byId), mapped).FirstOrDefault() is { } text)
+                return $"Поле «{text.Key}» у типа «{type.Name}» хранит текстовые единицы. Требуется сверка со справочником.";
+            if (type.IsAbstract) continue;
             var intake = NomenclatureIntakeLayout.Describe(type, byId);
             if (intake.Refusals.Count > 0) continue;
             if (article)
@@ -327,29 +329,36 @@ public sealed class CoreCatalogProjectionHandler(
                 var name = intake.Fields.FirstOrDefault(field => field.Identity && field.TargetTypeId is null);
                 var legacy = intake.Fields.FirstOrDefault(field => field.TargetTypeId is null && field != name
                     && LooksLikeArticle(field.Key, field.Title));
-                if (legacy is not null && legacy.Key != key) return (type.Name, legacy.Title);
+                if (legacy is not null && legacy.Key != key) return MappingProblem(type.Name, legacy.Title);
             }
             else
             {
                 // Учитываем прежнюю единицу из короткой формы и отдельные справочники поставщиков.
-                var mapped = CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit);
                 var choices = intake.Fields.Where(field => field.Key != key && field.TargetTypeId is not null).ToArray();
-                var legacy = choices.FirstOrDefault(field => mapped is null ? IsLegacyUnit(field, byId) : field.Key == mapped);
-                if (legacy is not null) return (type.Name, legacy.Title);
+                var legacy = choices.FirstOrDefault(field => mapped is null
+                    ? IsLegacyUnitReference(field, knownUnitTypes) : field.Key == mapped);
+                if (legacy is not null) return MappingProblem(type.Name, legacy.Title);
                 // Без назначенного поля форма ищет единицу по вариантам всех полей выбора.
                 // Тэг меняет подстановку и при принятии существующего поля. Явное поле производителя
                 // не мешает принять уже объявленную системную единицу.
                 if (mapped is null && choices.Any(field => addingField
-                    || !field.Key.Equals("Производитель", StringComparison.OrdinalIgnoreCase))) return (type.Name, null);
+                    || !field.Key.Equals("Производитель", StringComparison.OrdinalIgnoreCase)))
+                    return $"Проверьте назначение единицы у типа «{type.Name}»: в короткой форме уже есть поля выбора.";
             }
         }
         return null;
+
+        string MappingProblem(string type, string field) =>
+            $"Сопоставьте поле «{field}» у типа «{type}» с назначением «{declared.Title}».";
     }
 
-    private static bool IsLegacyUnit(IntakeField field, IReadOnlyDictionary<Guid, DocumentType> byId) =>
-        field.TargetTypeId is { } target && (CoreDirectories.IsUnitName(field.Key) || CoreDirectories.IsUnitName(field.Title)
-            || byId.TryGetValue(target, out var type)
-                && (CoreDirectories.IsUnitName(type.Name) || CoreDirectories.IsUnitName(type.Code)));
+    private static IEnumerable<SchemaFieldInfo> LegacyTextUnits(IReadOnlyList<SchemaFieldInfo> fields, string? mapped = null) =>
+        fields.Where(field => (field.Type is "string" or "text") && !field.Computed && (mapped is not null ? field.Key == mapped
+            : CoreDirectories.IsLegacyUnitIdentityName(field.Key) || CoreDirectories.IsLegacyUnitIdentityName(field.Title)));
+
+    private static bool IsLegacyUnitReference(IntakeField field, IReadOnlySet<Guid> knownUnitTypes) =>
+        field.TargetTypeId is { } target && (knownUnitTypes.Contains(target)
+            || CoreDirectories.IsUnitFieldName(field.Key) || CoreDirectories.IsUnitFieldName(field.Title));
 
     private static bool LooksLikeArticle(SchemaFieldInfo field) => field.Type is "string" or "text"
         && !field.Locked && !field.Computed && LooksLikeArticle(field.Key, field.Title);
