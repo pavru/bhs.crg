@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { isConflict } from '@/shared/utils/apiError';
+import { invalidateQualityMaterials } from './qualityDocs';
 import type { DataSetSource } from './types';
 
 // Кэш списков наборов глазами мутаций источника: сбросить, вписать сохранённое, перечитать после
@@ -20,6 +21,7 @@ export function invalidateSources(qc: QueryClient) {
   // ...и список доступного документу: привязку выбирают ПО ИСТОЧНИКУ, так что создание или
   // удаление источника меняет и его. Ключ ['datasets','available'] под префикс files не попадает.
   qc.invalidateQueries({ queryKey: ['datasets', 'available'] });
+  invalidateQualityMaterials(qc);
 }
 
 type SourceField = keyof DataSetSource;

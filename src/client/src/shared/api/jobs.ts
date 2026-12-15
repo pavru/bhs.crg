@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { invalidatePlans } from './plans';
+import { invalidateQualityMaterials } from './qualityDocs';
 
 /** Активная фоновая задача (Queued/Running) текущего пользователя — для индикатора. */
 export interface ActiveJob {
@@ -57,6 +58,7 @@ export function useActiveJobs(): ActiveJob[] {
       // «не сработало», и следующим движением жмут кнопку ещё раз.
       qc.invalidateQueries({ queryKey: ['datasets', 'bindings'] });
       qc.invalidateQueries({ queryKey: ['datasets', 'bindings-preview'] });
+      invalidateQualityMaterials(qc);
       qc.invalidateQueries({ queryKey: ['notifications'] });
       // Сборка комплекта выпускает документы пачкой — без этого человек, дождавшийся её конца,
       // видел бы прежний процент готовности и решил, что сборка не сработала (issue #796).

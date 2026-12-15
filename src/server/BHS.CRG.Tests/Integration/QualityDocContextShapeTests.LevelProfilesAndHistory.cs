@@ -80,6 +80,33 @@ public partial class QualityDocContextShapeTests
     }
 
     [Fact]
+    public async Task HistorySuggestion_TreatsUuidInStringArticleAsOneTextComponent()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J("""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                       {'key':'Наименование','type':'string','tags':['identity:2']},
+                       {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "Сертификат на кабель");
+        var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var unit = await CreateUnitAsync(scope, units.Id, "Штука");
+        var article = unit.Id.ToString();
+        var exactKey = $"{article} | ";
+        var otherKey = (article[0] == 'f' ? "0" : "f") + article[1..] + " | ";
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"{article} | кабель ввг", "Кабель ВВГ")], certificate.Id));
+
+        var suggestions = await m.Send(new SuggestLinksQuery(seed.SetId,
+            [new(exactKey, "Тот же артикул"), new(otherKey, "Другой артикул")]));
+        var suggestion = Assert.Single(suggestions);
+        Assert.Equal(IdentityKey.Canonicalize(exactKey), suggestion.MaterialKey);
+        Assert.Equal(certificate.Id, suggestion.QualityDocumentId);
+    }
+
+    [Fact]
     public async Task HistorySuggestion_UsesTextSimilarityWithoutCountingReferenceGuidParts()
     {
         using var scope = fixture.Services.CreateScope();

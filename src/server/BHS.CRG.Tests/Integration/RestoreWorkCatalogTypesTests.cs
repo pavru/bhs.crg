@@ -144,15 +144,19 @@ public sealed class RestoreWorkCatalogTypesTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ForeignCopy_ReplacesUnitsWhenSharedWorkTypeIsUpdated(bool retainedHolder)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ForeignCopy_ReplacesUnitsWhenSharedWorkTypeIsUpdated(bool retainedHolder, bool sharedSubtype)
     {
         await using var host = new WorkCatalogRestoreHost();
         await host.InitializeAsync();
         await host.ResetDatabaseAsync();
 
+        const string subtypeCode = "ПодтипЗаводскихЕдиниц";
+        const string subtypeName = "Подтип единиц из общей копии";
         Guid workId;
+        Guid? subtypeId = null;
         await using var baseline = new MemoryStream();
         await using (var seed = host.Services.CreateAsyncScope())
         {
@@ -161,6 +165,12 @@ public sealed class RestoreWorkCatalogTypesTests
             var work = await m.Send(new CreateDocumentTypeCommand("Старый вид работы", CoreRecordTypes.WorkTypeCode,
                 DocumentTypeKind.Composite, null, schema, TypeOwner.Core));
             workId = work.Id;
+            if (sharedSubtype)
+            {
+                var subtype = await m.Send(new CreateDocumentTypeCommand(subtypeName, subtypeCode,
+                    DocumentTypeKind.Composite, null, JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core));
+                subtypeId = subtype.Id;
+            }
             var (snapshot, _) = await seed.ServiceProvider.GetRequiredService<BackupService>().ExportAsync();
             await using (snapshot) await snapshot.CopyToAsync(baseline);
         }
@@ -175,6 +185,9 @@ public sealed class RestoreWorkCatalogTypesTests
             var initial = await backup.ImportAsync(baseline);
             Assert.True(initial.Success, string.Join("; ", initial.Warnings));
             sourceUnitId = await ReadUnitsOfSharedWorkTypeAsync(source.ServiceProvider, workId);
+            if (subtypeId is { } sourceSubtype)
+                await source.ServiceProvider.GetRequiredService<IMediator>().Send(new UpdateDocumentTypeCommand(
+                    sourceSubtype, subtypeName, subtypeCode, sourceUnitId));
             var (snapshot, _) = await backup.ExportAsync();
             await using (snapshot) await snapshot.CopyToAsync(copy);
         }
@@ -187,6 +200,9 @@ public sealed class RestoreWorkCatalogTypesTests
         Assert.True(restoredBaseline.Success, string.Join("; ", restoredBaseline.Warnings));
         var localUnitId = await ReadUnitsOfSharedWorkTypeAsync(target.ServiceProvider, workId);
         Assert.NotEqual(sourceUnitId, localUnitId);
+        if (subtypeId is { } targetSubtype)
+            await target.ServiceProvider.GetRequiredService<IMediator>().Send(new UpdateDocumentTypeCommand(
+                targetSubtype, subtypeName, subtypeCode, localUnitId));
         if (retainedHolder)
         {
             using var schema = JsonDocument.Parse($$"""
@@ -208,8 +224,14 @@ public sealed class RestoreWorkCatalogTypesTests
         {
             Assert.True(report.Success, string.Join("; ", report.Warnings));
         }
-        Assert.Equal(retainedHolder ? localUnitId : sourceUnitId,
-            await ReadUnitsOfSharedWorkTypeAsync(target.ServiceProvider, workId));
+        var expectedUnitId = retainedHolder ? localUnitId : sourceUnitId;
+        Assert.Equal(expectedUnitId, await ReadUnitsOfSharedWorkTypeAsync(target.ServiceProvider, workId));
+        if (subtypeId is { } id)
+        {
+            var db = target.ServiceProvider.GetRequiredService<AppDbContext>();
+            var subtype = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == id);
+            Assert.Equal(expectedUnitId, subtype.ParentId);
+        }
     }
 
     private static async Task<Guid> ReadUnitsOfSharedWorkTypeAsync(IServiceProvider services, Guid workId)

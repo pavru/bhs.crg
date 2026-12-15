@@ -98,13 +98,13 @@ public partial class BackupService
                 $"В копии и на этой системе разные справочники номенклатуры. " +
                 $"Существующий тип «{existing.Code}» уже несёт эту роль.");
 
-        // RestoreDocumentTypesAsync заменит эти схемы целиком в той же транзакции. Не считаем
-        // прежние версии их Schema держателями; остальные колонки и таблицы проверяем как обычно.
-        var restoredSchemas = removed.Count == 0 ? [] : items
+        // RestoreDocumentTypesAsync заменит схемы и родителей этих типов в той же транзакции.
+        var restoredTypes = removed.Count == 0 ? [] : items
             .Where(item => Enum.TryParse<DocumentTypeKind>(item.Kind, out _)
                 && item.Schema.ValueKind != JsonValueKind.Undefined)
-            .ToDictionary(item => item.Id, item => JsonSerializer.Serialize(item.Schema));
-        var replacedSchemaIds = restoredSchemas.Keys.ToArray();
+            .ToArray();
+        var restoredSchemas = restoredTypes.Select(item => JsonSerializer.Serialize(item.Schema)).ToArray();
+        var replacedSchemaIds = restoredTypes.Select(item => item.Id).ToArray();
         while (removed.Count > 0)
         {
             var leaf = removed.FirstOrDefault(id => !removed.Any(other => pristine[other].Targets.Contains(id)));
@@ -112,9 +112,18 @@ public partial class BackupService
                 throw new ConflictException("Заводские определения ссылаются друг на друга. Восстановление остановлено.");
             var factory = pristine[leaf].Type;
             await RemoveUnusedFactoryTemplateAsync(factory.Id, ct);
-            var holder = restoredSchemas.Values.Any(schema => schema.Contains(leaf.ToString(), StringComparison.OrdinalIgnoreCase))
-                ? "схема типа из копии"
-                : await HolderOfAsync(holders, factory.Id, ct, replacedSchemaIds);
+            var leafText = leaf.ToString();
+            var holder = restoredTypes.Any(item => item.ParentId == leaf) ? "родитель типа из копии"
+                : restoredSchemas.Any(schema => schema.Contains(leafText, StringComparison.OrdinalIgnoreCase))
+                    ? "схема типа из копии" : null;
+            if (holder is null)
+            {
+                // ParentId — внешний ключ. До удаления отсоединяем только подтипы, которые
+                // импорт гарантированно обновит. При отказе вся транзакция вернёт их родителя.
+                await db.DocumentTypes.Where(type => type.ParentId == leaf && replacedSchemaIds.Contains(type.Id))
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(type => type.ParentId, (Guid?)null), ct);
+                holder = await HolderOfAsync(holders, factory.Id, ct, replacedSchemaIds);
+            }
             if (holder is not null)
                 throw new ConflictException(
                     $"Системный справочник «{factory.Name}» нельзя заменить определением из копии: его держит {holder}.");

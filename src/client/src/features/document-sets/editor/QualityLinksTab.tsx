@@ -306,6 +306,11 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * окно и не сбрасывает выбор.
    */
   async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[]): Promise<boolean> {
+    if (hasReferenceIdentity && (serverRows.isFetching || serverRows.isError
+      || rows.some(row => !materialsByKey.has(row.key)))) {
+      linksToast.error('Материалы изменились или ещё загружаются. Обновите список и выберите материалы снова.');
+      return false;
+    }
     // Уровень выбран, а его id ещё не доехал (комплект перезагружается) — связку класть некуда:
     // с пустым scopeId она стала бы «на все разделы разом», чего в селекторе никто не выбирал.
     // Спрашиваем, только если селектор вообще участвует: перепривязке в своей области он не нужен.

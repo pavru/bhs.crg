@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import type { CatalogScope } from './types';
 
@@ -46,9 +46,15 @@ export interface QualityMaterial {
   idValues: string[];
 }
 
+const qualityMaterialsKey = ['quality-materials'] as const;
+
+export function invalidateQualityMaterials(qc: QueryClient, documentId?: string | null) {
+  return qc.invalidateQueries({ queryKey: documentId ? [...qualityMaterialsKey, documentId] : qualityMaterialsKey });
+}
+
 export function useQualityMaterials(documentId: string, version: string, enabled: boolean) {
   return useQuery({
-    queryKey: ['quality-materials', documentId, version],
+    queryKey: [...qualityMaterialsKey, documentId, version],
     queryFn: ({ signal }) => apiClient.get<QualityMaterial[]>(`/quality-docs/materials/${documentId}`, { signal }).then(r => r.data),
     enabled,
   });

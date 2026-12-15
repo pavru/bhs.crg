@@ -219,12 +219,13 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// Прежний выпуск пропускал только отсутствующую цель и доходил до проверок
     /// схемы даже у несовместимого открытого типа. База и входные определения не меняются.
     /// </summary>
-    public static (string Code, string Reason)? PreviousCatalogConflict(
+    public static IReadOnlyList<(string Code, string Reason)> PreviousCatalogConflicts(
         IReadOnlyList<ModuleTypeSpec> specs, IReadOnlyList<DocumentType> all, TagCatalog tags,
-        IReadOnlyList<DocumentType>? beforeUpdate = null)
+        IReadOnlyList<DocumentType> beforeUpdate)
     {
         var catalog = all.ToList();
-        var originals = beforeUpdate?.ToDictionary(type => type.Id);
+        var originals = beforeUpdate.ToDictionary(type => type.Id);
+        var conflicts = new List<(string, string)>();
         foreach (var spec in specs)
         {
             try
@@ -232,26 +233,27 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
                 if (ProjectPreviousCatalog(spec, catalog, tags) is not { } projected) continue;
                 // Старый выпуск удаляет системные поля, которых нет в его объявлении. Сохраняем
                 // ключи, существовавшие до обновления, в том числе принятые под именем заказчика.
-                if (originals?.GetValueOrDefault(projected.Id) is { } original)
+                if (originals.GetValueOrDefault(projected.Id) is { } original)
                 {
                     var projectedKeys = DocumentTypeSchemaReader.OwnFields(projected.Schema).Select(field => field.Key).ToHashSet();
                     var removed = DocumentTypeSchemaReader.OwnFields(original.Schema).Select(field => field.Key)
                         .Where(key => !projectedKeys.Contains(key)).ToArray();
                     if (removed.Length > 0)
-                        return (spec.Code, $"Прежний проектор удалит существующие поля: {string.Join(", ", removed)}.");
+                        conflicts.Add((spec.Code, $"Прежний проектор удалит существующие поля: {string.Join(", ", removed)}."));
                 }
                 catalog.RemoveAll(type => type.Id == projected.Id);
                 catalog.Add(projected);
-                if (spec.Code == CoreRecordTypes.WorkTypeCode && beforeUpdate is not null
+                if (spec.Code == CoreRecordTypes.WorkTypeCode
                     && PreviousWorkLookupConflict(beforeUpdate, catalog) is { } reason)
-                    return (spec.Code, reason);
+                    conflicts.Add((spec.Code, reason));
             }
             catch (ConflictException error)
             {
-                return (spec.Code, error.Message);
+                conflicts.Add((spec.Code, error.Message));
+                break;
             }
         }
-        return null;
+        return conflicts;
     }
 
     private static string? PreviousWorkLookupConflict(IReadOnlyList<DocumentType> beforeUpdate,

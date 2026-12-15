@@ -52,11 +52,11 @@ public class SuggestLinksHandler(
         if (materials.Length == 0) return [];
         var types = await typeRepo.GetAllAsync(ct);
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
-        var (unitSlots, catalogTypes) = MaterialIdentity.HistorySlotsOf(types, unitTypes);
+        var (unitSlots, textSlots, catalogTypes) = MaterialIdentity.HistorySlotsOf(types, unitTypes);
         var positions = linkedKeys.Concat(materials.Select(material => material.Key))
             .SelectMany(key => key.Split(IdentityKey.Separator)
                 .Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? id : Guid.Empty)))
-            .Where(position => position.Id != Guid.Empty).Distinct().ToArray();
+            .Where(position => position.Id != Guid.Empty && !textSlots.Contains(position.Slot)).Distinct().ToArray();
         var ids = positions.Select(position => position.Id).Distinct().ToArray();
         var records = ids.Length == 0 ? null
             : await entities.ReadQualityReferencesAsync(setId, ids, types.ToDictionary(type => type.Id), ct);
@@ -69,7 +69,7 @@ public class SuggestLinksHandler(
         // Текстовое покрытие одного сертификата складывается из связей с одинаковыми значимыми ссылками.
         var coverage = new Dictionary<(string References, Guid DocumentId), HashSet<string>>();
         var history = links.Select(link => new HistoryRow(link.QualityDocumentId,
-            EvidenceOf(IdentityKey.Canonicalize(link.MaterialKey), unitSlots, unitIds))).ToArray();
+            EvidenceOf(IdentityKey.Canonicalize(link.MaterialKey), unitSlots, textSlots, unitIds))).ToArray();
         foreach (var row in history)
         {
             var group = (row.Evidence.Signature, row.DocumentId);
@@ -87,7 +87,7 @@ public class SuggestLinksHandler(
         var result = new List<LinkSuggestion>();
         foreach (var m in materials)
         {
-            var material = EvidenceOf(m.Key, unitSlots, unitIds);
+            var material = EvidenceOf(m.Key, unitSlots, textSlots, unitIds);
             if (material.Tokens.Count == 0) continue;
 
             Guid bestDoc = Guid.Empty;
@@ -134,7 +134,8 @@ public class SuggestLinksHandler(
             .Where(pair => !qualifiers.ContainsKey(pair.Key)).SelectMany(pair => pair.Value).ToHashSet();
     }
 
-    private static KeyEvidence EvidenceOf(string key, IReadOnlySet<int> unitSlots, IReadOnlySet<Guid> unitIds)
+    private static KeyEvidence EvidenceOf(string key, IReadOnlySet<int> unitSlots, IReadOnlySet<int> textSlots,
+        IReadOnlySet<Guid> unitIds)
     {
         var references = new Dictionary<int, Guid>();
         var text = new Dictionary<int, string[]>();
@@ -143,7 +144,11 @@ public class SuggestLinksHandler(
         {
             if (Guid.TryParse(parts[index], out var id))
             {
-                if (!unitIds.Contains(id)) references.Add(index, id);
+                if (textSlots.Contains(index))
+                {
+                    if (!unitSlots.Contains(index)) text.Add(index, [parts[index]]);
+                }
+                else if (!unitIds.Contains(id)) references.Add(index, id);
             }
             else if (!unitSlots.Contains(index))
                 text.Add(index, Splitter.Split(parts[index].ToLower(CultureInfo.InvariantCulture))

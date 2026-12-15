@@ -124,7 +124,7 @@ public static class MaterialIdentity
             .Distinct()];
 
     /// <summary>Назначения позиций общего ключа по эффективным схемам материалов.</summary>
-    internal static (HashSet<int> Units, Dictionary<int, HashSet<Guid>> CatalogTypes) HistorySlotsOf(
+    internal static (HashSet<int> Units, HashSet<int> Text, Dictionary<int, HashSet<Guid>> CatalogTypes) HistorySlotsOf(
         IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
     {
         var byId = types.ToDictionary(type => type.Id);
@@ -142,19 +142,24 @@ public static class MaterialIdentity
                 // Текстовое значение участвует в общем ключе и без локального тэга identity.
                 return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Where(field => keySet.Contains(field.Key))
                     .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits),
+                        IsText: field.Type is "string" or "text" or "primitive",
                         Target: field.Type == "complex" && identity.Contains(field.Key) ? field.TypeId : null));
             })
             .ToLookup(field => field.Key);
         var unitSlots = new HashSet<int>();
+        var textSlots = new HashSet<int>();
         var catalogTypes = new Dictionary<int, HashSet<Guid>>();
         for (var slot = 0; slot < keys.Length; slot++)
         {
             var definitions = fields[keys[slot]];
             if (definitions.Any() && definitions.All(field => field.IsUnit)) unitSlots.Add(slot);
+            // У истории есть только плоский ключ. Считаем UUID текстом, когда это подтверждают
+            // все эффективные схемы позиции. В смешанной или неизвестной позиции сохраняем ссылки.
+            if (definitions.Any() && definitions.All(field => field.IsText)) textSlots.Add(slot);
             var targets = definitions.Select(field => field.Target).OfType<Guid>().ToHashSet();
             if (targets.Count > 0) catalogTypes.Add(slot, targets);
         }
-        return (unitSlots, catalogTypes);
+        return (unitSlots, textSlots, catalogTypes);
 
         bool IsUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged)
         {

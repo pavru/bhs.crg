@@ -12,6 +12,32 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class CoreCatalogProjectionTests
 {
+    [Fact]
+    public async Task ExistingUnits_DoNotAllowProjectionThatWouldDropLegacyKeysOnRollback()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var units = await m.Send(new CreateDocumentTypeCommand("Прежние единицы", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse("""{"fields":[]}"""), "id"));
+        var legacy = await m.Send(new CreateDocumentTypeCommand("Старый вид работы", CoreRecordTypes.WorkTypeCode,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse("""
+                {"fields":[{"key":"Шифр","type":"string","tags":["identity:1"]},
+                           {"key":"Описание","type":"string","tags":["identity:2"]}]}
+                """), "id"));
+        await m.Send(new CreateDocumentTypeCommand("Старые варианты", CoreRecordTypes.WorkVariantCode,
+            DocumentTypeKind.Document, null, JsonDocument.Parse("""{"fields":[]}"""), "id"));
+
+        var warnings = new List<string>();
+        await scope.ServiceProvider.ProjectModuleTypesAsync(restoreWarnings: warnings);
+        using var read = fixture.Services.CreateScope();
+        var saved = await read.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
+        Assert.Equal("id", Assert.Single(saved, type => type.Id == units.Id).Module);
+        var savedWork = Assert.Single(saved, type => type.Id == legacy.Id);
+        Assert.Equal("id", savedWork.Module);
+        Assert.True(JsonElement.DeepEquals(legacy.Schema.RootElement, savedWork.Schema.RootElement));
+        Assert.Contains(warnings, warning => warning.Contains("отката") && warning.Contains("Шифр"));
+    }
+
     [Theory]
     [InlineData("Код", "Наименование", "number", false, false)]
     [InlineData("Код", "Наименование", "string", true, false)]

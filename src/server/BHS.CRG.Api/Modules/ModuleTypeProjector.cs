@@ -97,44 +97,50 @@ public static class ModuleTypeProjector
         var before = await services.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
         ModuleTypeSpec[] previous = [PreviousWorkType, CoreRecordTypes.WorkVariant,
             .. moduleTypes.Where(spec => spec.Module == "work" && spec.Code == PreviousWorkLineCode)];
-        if (FindType(before, CoreRecordTypes.UnitCode) is not null
-            || !previous.Any(spec => FindType(before, spec.Code) is not null))
+        if (!previous.Any(spec => FindType(before, spec.Code) is not null))
         {
             foreach (var spec in catalogs) await ProjectCoreTypeAsync(services, spec, restoreWarnings, ct);
             return;
         }
 
-        // Пока цель не существовала, 3.6.16 могла пропускать проекцию. Проверяем весь её порядок
-        // на новом состоянии, прежде чем сохранять справочники и открывать зависимые объявления.
+        // Проекция может открыть старое объявление после создания цели или смены владельца.
+        // Проверяем весь порядок 3.6.16 перед фиксацией, включая базы с имеющимися единицами.
         var tags = services.GetRequiredService<TagCatalog>();
-        var beforeConflict = ModuleTypeProjectionHandler.PreviousCatalogConflict(previous, before, tags);
-        (string Code, string Reason) conflict;
-        await using (var scope = services.CreateAsyncScope())
-        {
-            var catalogServices = scope.ServiceProvider;
-            await using var transaction = await catalogServices.GetRequiredService<AppDbContext>().Database.BeginTransactionAsync(ct);
-            var warnings = new List<string>();
-            foreach (var spec in catalogs) await ProjectCoreTypeAsync(catalogServices, spec, warnings, ct);
-            var after = await catalogServices.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
-            var afterConflict = ModuleTypeProjectionHandler.PreviousCatalogConflict(previous, after, tags, before);
-            if (FindType(after, CoreRecordTypes.UnitCode) is null || afterConflict is not { } found
-                || found == beforeConflict)
-            {
-                await transaction.CommitAsync(ct);
-                foreach (var warning in warnings) restoreWarnings?.Add(warning);
-                return;
-            }
-            conflict = found;
-            await transaction.RollbackAsync(ct);
-        }
+        var beforeConflicts = ModuleTypeProjectionHandler.PreviousCatalogConflicts(previous, before, tags, before);
+        if (await TryProjectAsync(catalogs) is not { } conflict) return;
 
-        var reason = $"Справочник «{CoreRecordTypes.UnitCode}» ожидает сверки: "
+        var reason = $"Проекция справочников ожидает сверки: "
             + $"после отката прежний проектор не сможет сохранить схему типа «{conflict.Code}». {conflict.Reason}";
         services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector))
             .LogWarning("{Reason}", reason);
         restoreWarnings?.Add(reason);
-        foreach (var spec in catalogs.Where(spec => spec != CoreRecordTypes.Unit))
-            await ProjectCoreTypeAsync(services, spec, restoreWarnings, ct);
+
+        // Когда единиц не было, часть справочников может проецироваться без них. На базе с
+        // единицами оставляем прежнюю схему семейства работ и пробуем только номенклатуру.
+        if (FindType(before, CoreRecordTypes.UnitCode) is null
+            && await TryProjectAsync(catalogs.Where(spec => spec != CoreRecordTypes.Unit)) is null)
+            return;
+        await TryProjectAsync([CoreRecordTypes.Nomenclature]);
+
+        async Task<(string Code, string Reason)?> TryProjectAsync(IEnumerable<ModuleTypeSpec> specs)
+        {
+            await using var scope = services.CreateAsyncScope();
+            var catalogServices = scope.ServiceProvider;
+            await using var transaction = await catalogServices.GetRequiredService<AppDbContext>().Database.BeginTransactionAsync(ct);
+            var warnings = new List<string>();
+            foreach (var spec in specs) await ProjectCoreTypeAsync(catalogServices, spec, warnings, ct);
+            var after = await catalogServices.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
+            var conflicts = ModuleTypeProjectionHandler.PreviousCatalogConflicts(previous, after, tags, before)
+                .Except(beforeConflicts).ToArray();
+            if (conflicts.Length > 0)
+            {
+                await transaction.RollbackAsync(ct);
+                return conflicts[0];
+            }
+            await transaction.CommitAsync(ct);
+            foreach (var warning in warnings) restoreWarnings?.Add(warning);
+            return null;
+        }
     }
 
     private static DocumentType? FindType(IReadOnlyList<DocumentType> types, string code) =>
