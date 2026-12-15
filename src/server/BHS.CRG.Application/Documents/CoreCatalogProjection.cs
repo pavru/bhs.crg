@@ -31,6 +31,7 @@ public sealed record CoreCatalogUnitValue(string Kind, int Active, int Archived)
 
 public sealed class CoreCatalogProjectionHandler(
     IRepository<DocumentType> types,
+    IRepository<PrimitiveType> primitives,
     IRepository<DomainObject> objects,
     IRepository<QualityDocument> quality,
     IRepository<MaterialQualityLink> links,
@@ -51,7 +52,8 @@ public sealed class CoreCatalogProjectionHandler(
         if (TargetProblem(command.Spec, all) is { } targetProblem) return new(false, targetProblem);
         if (root is null) return new(true);
 
-        var (draft, unitKey, problem) = Plan(command.Spec, root, all);
+        var textPrimitives = command.Spec == CoreRecordTypes.Nomenclature ? await ReadTextPrimitivesAsync(ct) : [];
+        var (draft, unitKey, problem) = Plan(command.Spec, root, all, textPrimitives);
         if (problem is not null || draft is null) return new(false, problem);
         var unchanged = JsonElement.DeepEquals(root.Schema.RootElement, draft.RootElement);
         if (unchanged && TypeOwner.IsCore(root.Module) && root.EditLevel == command.Spec.Level)
@@ -76,6 +78,7 @@ public sealed class CoreCatalogProjectionHandler(
         var result = new List<CoreCatalogInventory>();
         var unitTypes = CoreDirectories.Family(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
         var knownUnitTypes = CoreDirectories.KnownUnitTypes(all);
+        var textPrimitives = await ReadTextPrimitivesAsync(ct);
         foreach (var spec in CoreRecordTypes.All.Where(spec => Handles(spec) && spec != CoreRecordTypes.WorkVariant))
         {
             var (root, reason) = Locate(spec, all);
@@ -90,7 +93,7 @@ public sealed class CoreCatalogProjectionHandler(
             var readableFamily = root.Visibility == TypeVisibility.Shared
                 ? family.Where(type => type.Visibility == TypeVisibility.Shared).ToArray() : [];
             var rows = await ReadRowsAsync(readableFamily, ct);
-            var (draft, unitKey, problem) = Plan(spec, root, all);
+            var (draft, unitKey, problem) = Plan(spec, root, all, textPrimitives);
             if (family.Length != readableFamily.Length)
                 problem ??= "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам.";
             else if (reason is null && problem is null && draft is not null)
@@ -107,7 +110,7 @@ public sealed class CoreCatalogProjectionHandler(
             var workKeys = spec == CoreRecordTypes.WorkType
                 ? readableFamily.ToDictionary(type => type.Id, type => WorkTypeKeys.Of(type, all, unitTypes)) : [];
             var unitKeys = readableFamily.ToDictionary(type => type.Id,
-                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes, knownUnitTypes));
+                type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes, knownUnitTypes, textPrimitives));
             var unitValues = spec == CoreRecordTypes.Unit ? [] : rows
                 .GroupBy(row => (workKeys.GetValueOrDefault(row.CompositeTypeId)?.ReadUnitKey(row.Data.RootElement)
                     ?? unitKeys[row.CompositeTypeId]) is { } key ? UnitKind(row.Data.RootElement, key) : "unknown")
@@ -138,7 +141,7 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private (JsonDocument? Schema, string? UnitKey, string? Reason) Plan(
-        ModuleTypeSpec spec, DocumentType root, IReadOnlyList<DocumentType> all)
+        ModuleTypeSpec spec, DocumentType root, IReadOnlyList<DocumentType> all, IReadOnlySet<Guid> textPrimitives)
     {
         if (!RoleResolution.IsDirectory(root) || root.Visibility != TypeVisibility.Shared)
             return (null, null, $"Тип «{root.Code}» не является действующим общим справочником.");
@@ -214,7 +217,8 @@ public sealed class CoreCatalogProjectionHandler(
 
             if (spec == CoreRecordTypes.Nomenclature
                 && !tagged.Any(tag => tag.Key == key && declared.Tags.Contains(tag.Tag.Code))
-                && LegacyNomenclatureFieldProblem(family, all, byId, declared, key, addingField: existing is null) is { } legacy)
+                && LegacyNomenclatureFieldProblem(family, all, byId, declared, key, textPrimitives,
+                    addingField: existing is null) is { } legacy)
                 return (null, unitKey, legacy);
 
             var old = fields.GetValueOrDefault(key);
@@ -287,7 +291,8 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private static string? InventoryUnitKey(ModuleTypeSpec spec, DocumentType type, string? plannedKey,
-        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, IReadOnlySet<Guid> knownUnitTypes)
+        IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, IReadOnlySet<Guid> knownUnitTypes,
+        IReadOnlySet<Guid> textPrimitives)
     {
         if (CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit) is { } tagged) return tagged;
         var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId);
@@ -295,7 +300,7 @@ public sealed class CoreCatalogProjectionHandler(
         {
             var intake = NomenclatureIntakeLayout.Describe(type, byId);
             // Сводка читает действующее поле даже у справочника, проекция которого отложена.
-            var choices = LegacyTextUnits(fields).Select(field => field.Key);
+            var choices = LegacyTextUnits(fields, textPrimitives).Select(field => field.Key);
             if (intake.Refusals.Count == 0)
                 choices = choices.Concat(intake.Fields.Where(field => IsLegacyUnitReference(field, knownUnitTypes))
                     .Select(field => field.Key));
@@ -308,7 +313,7 @@ public sealed class CoreCatalogProjectionHandler(
 
     private static string? LegacyNomenclatureFieldProblem(IReadOnlyList<DocumentType> family,
         IReadOnlyList<DocumentType> all, IReadOnlyDictionary<Guid, DocumentType> byId, ModuleFieldSpec declared, string key,
-        bool addingField)
+        IReadOnlySet<Guid> textPrimitives, bool addingField)
     {
         var article = declared.Tags.Contains(FunctionalTag.NomenclatureArticle);
         var unit = declared.Tags.Contains(FunctionalTag.NomenclatureUnit);
@@ -317,7 +322,8 @@ public sealed class CoreCatalogProjectionHandler(
         foreach (var type in family)
         {
             var mapped = unit ? CoreDirectories.TaggedKey(type, all, FunctionalTag.NomenclatureUnit) : null;
-            if (unit && LegacyTextUnits(DocumentTypeSchemaReader.EffectiveFields(type.Id, byId), mapped).FirstOrDefault() is { } text)
+            if (unit && LegacyTextUnits(DocumentTypeSchemaReader.EffectiveFields(type.Id, byId), textPrimitives, mapped)
+                    .FirstOrDefault() is { } text)
                 return $"Поле «{text.Key}» у типа «{type.Name}» хранит текстовые единицы. Требуется сверка со справочником.";
             if (type.IsAbstract) continue;
             var intake = NomenclatureIntakeLayout.Describe(type, byId);
@@ -352,9 +358,15 @@ public sealed class CoreCatalogProjectionHandler(
             $"Сопоставьте поле «{field}» у типа «{type}» с назначением «{declared.Title}».";
     }
 
-    private static IEnumerable<SchemaFieldInfo> LegacyTextUnits(IReadOnlyList<SchemaFieldInfo> fields, string? mapped = null) =>
-        fields.Where(field => (field.Type is "string" or "text") && !field.Computed && (mapped is not null ? field.Key == mapped
-            : CoreDirectories.IsLegacyUnitIdentityName(field.Key) || CoreDirectories.IsLegacyUnitIdentityName(field.Title)));
+    private async Task<HashSet<Guid>> ReadTextPrimitivesAsync(CancellationToken ct) =>
+        (await primitives.FindAsync(primitive => primitive.BaseType == "string", ct)).Select(primitive => primitive.Id).ToHashSet();
+
+    private static IEnumerable<SchemaFieldInfo> LegacyTextUnits(IReadOnlyList<SchemaFieldInfo> fields,
+        IReadOnlySet<Guid> textPrimitives, string? mapped = null) =>
+        fields.Where(field => !field.Computed && (field.Type is "string" or "text"
+                || field.Type == "primitive" && field.TypeId is { } id && textPrimitives.Contains(id))
+            && (mapped is not null ? field.Key == mapped
+                : CoreDirectories.IsLegacyUnitIdentityName(field.Key) || CoreDirectories.IsLegacyUnitIdentityName(field.Title)));
 
     private static bool IsLegacyUnitReference(IntakeField field, IReadOnlySet<Guid> knownUnitTypes) =>
         field.TargetTypeId is { } target && (knownUnitTypes.Contains(target)

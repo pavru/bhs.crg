@@ -53,21 +53,40 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData("typed-csv", false)]
-    [InlineData("untyped-csv", false)]
-    [InlineData("requisites", false)]
-    [InlineData("typed-csv", true)]
-    [InlineData("untyped-csv", true)]
-    [InlineData("requisites", true)]
-    public async Task QualityAudit_UsesTheSameReferenceNamesAsTheLibrary(string source, bool differentNameField)
+    [InlineData("typed-csv", "display")]
+    [InlineData("untyped-csv", "display")]
+    [InlineData("requisites", "display")]
+    [InlineData("typed-csv", "different-field")]
+    [InlineData("untyped-csv", "different-field")]
+    [InlineData("requisites", "different-field")]
+    [InlineData("typed-csv", "field")]
+    [InlineData("untyped-csv", "inherited-field")]
+    [InlineData("requisites", "field")]
+    [InlineData("typed-csv", "no-name")]
+    public async Task QualityAudit_UsesTheSameReferenceNamesAsTheLibrary(string source, string nameForm)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
         var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "AuditMakerDirectory",
             DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Наименование','type':'string'}]}")));
-        var maker = await m.Send(new CreateCommonDataEntryCommand("Север", manufacturers.Id,
-            J(differentNameField ? "{'Наименование':'Восток'}" : "{}"), CatalogScope.System, null));
+        const string makerName = "Север";
+        var displayName = nameForm is "display" or "different-field" ? makerName : " ";
+        var lookupName = string.IsNullOrWhiteSpace(displayName) ? "Завод из CSV" : displayName;
+        var makerData = nameForm switch
+        {
+            "different-field" => "{'Наименование':'Восток'}",
+            "field" => "{'Наименование':'Север'}",
+            _ => "{}",
+        };
+        if (nameForm == "inherited-field")
+        {
+            var baseMaker = await m.Send(new CreateCommonDataEntryCommand("Базовая карточка", manufacturers.Id,
+                J("{'Наименование':'Север'}"), CatalogScope.System, null));
+            makerData = $$"""{'_baseRef':'{{baseMaker.Id}}'}""";
+        }
+        var maker = await m.Send(new CreateCommonDataEntryCommand(displayName, manufacturers.Id,
+            J(makerData), CatalogScope.System, null, Aliases: [lookupName]));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
             {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:2']},
@@ -79,7 +98,7 @@ public partial class QualityDocContextShapeTests
                 DocumentTypeKind.Document, null, J("{'fields':[{'key':'Материалы','type':'array'}]}")))).Id;
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actTypeId));
         if (source is "typed-csv" or "untyped-csv")
-            await BindAsync(scope, act.Id, "Материалы", "A,M\nA17,Север\n", new()
+            await BindAsync(scope, act.Id, "Материалы", $"A,M\nA17,{lookupName}\n", new()
             {
                 ["Артикул"] = "A",
                 ["Производитель"] = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{manufacturers.Id}}"}""",
@@ -99,11 +118,14 @@ public partial class QualityDocContextShapeTests
 
         using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", CorePermissions.DataSetsRead);
         var row = Assert.Single((await reader.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!);
-        Assert.Equal(["A17", "Север"], row.IdValues);
+        IReadOnlyList<string> expectedEvidence = nameForm == "no-name" ? ["A17"] : ["A17", makerName];
+        Assert.Equal(expectedEvidence, row.IdValues);
+        Assert.Equal($"A17 · {(nameForm == "no-name" ? maker.Id.ToString() : makerName)}", row.Label);
         var initial = await AuditAsync();
         Assert.Equal(0, initial.Failed);
-        Assert.Equal(1, initial.ImplausibleDocs);
-        Assert.Equal("Материалы[0].Качество", Assert.Single(initial.Rows).Path);
+        Assert.Equal(nameForm == "no-name" ? 0 : 1, initial.ImplausibleDocs);
+        if (nameForm == "no-name") Assert.Empty(initial.Rows);
+        else Assert.Equal("Материалы[0].Качество", Assert.Single(initial.Rows).Path);
 
         using (var update = fixture.Services.CreateScope())
             await M(update).Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key, null)], right.Id));

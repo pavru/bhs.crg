@@ -40,8 +40,14 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         var scope = await ScopeChains.LoadAsync(db, setId, ct);
         var records = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)
             .Select(row => new { row.Id, row.CompositeTypeId, row.DisplayName, row.ScopeLevel, row.ScopeId }).ToListAsync(ct);
-        return records.Where(row => scope.Contains(row.ScopeLevel, row.ScopeId))
-            .ToDictionary(row => row.Id, row => new QualityReferenceInfo(row.CompositeTypeId, row.DisplayName));
+        var result = new Dictionary<Guid, QualityReferenceInfo>();
+        foreach (var row in records.Where(row => scope.Contains(row.ScopeLevel, row.ScopeId)))
+        {
+            var displayName = string.IsNullOrWhiteSpace(row.DisplayName) ? null : row.DisplayName;
+            var nameInData = displayName is null ? await ReadMaterialNameInDataAsync(row.Id, scope, ct) : null;
+            result.Add(row.Id, new(row.CompositeTypeId, displayName, nameInData));
+        }
+        return result;
     }
 
     private async Task<GenerationContext> ResolveAsync(DocumentView instance, string? entryProvenanceKey,

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
+using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
@@ -234,24 +235,33 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
     }
 
     [Theory]
-    [InlineData("ЕдТекст", "ЕдТекст", true, false)]
-    [InlineData("ЕдиницаУчета", "Учетная величина", false, false)]
-    [InlineData("Мера", "Единица измерения", false, true)]
+    [InlineData("ЕдТекст", "ЕдТекст", true, false, false)]
+    [InlineData("ЕдиницаУчета", "Учетная величина", false, false, false)]
+    [InlineData("Мера", "Единица измерения", false, true, false)]
+    [InlineData("ЕдиницаУчета", "Единица измерения", false, false, true)]
+    [InlineData("Мера", "Единица измерения", false, true, true)]
     public async Task TextUnits_LeaveLegacyDefinitionAvailableAndAppearInInventory(
-        string unitKey, string title, bool tagged, bool hasCanonicalField)
+        string unitKey, string title, bool tagged, bool hasCanonicalField, bool customType)
     {
         using var scope = fixture.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
         var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
         var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
         var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var fieldType = "\"type\":\"string\"";
+        if (customType)
+        {
+            var primitive = await m.Send(new CreatePrimitiveTypeCommand("Строка единицы", "LegacyUnitText", "string", null,
+                JsonDocument.Parse("{}")));
+            fieldType = $"\"type\":\"primitive\",\"typeId\":\"{primitive.Id}\"";
+        }
         var tag = tagged ? ",\"tags\":[\"nomenclature.unit\"]" : "";
         var canonical = hasCanonicalField
             ? $$""",{"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{units.Id}}"}""" : "";
         var root = CreateType("SkladItems", null, $$"""
             {"tags":["role.nomenclature"],"fields":[
                 {"key":"Наименование","type":"string","tags":["identity"]},
-                {"key":"{{unitKey}}","title":"{{title}}","type":"string","required":true{{tag}}}{{canonical}}]}
+                {"key":"{{unitKey}}","title":"{{title}}",{{fieldType}},"required":true{{tag}}}{{canonical}}]}
             """);
         var before = root.Schema.RootElement.GetRawText();
         await types.AddAsync(root);

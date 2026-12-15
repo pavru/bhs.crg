@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Application.Schema;
@@ -10,6 +11,15 @@ namespace BHS.CRG.Infrastructure.Generation;
 
 public partial class EntityResolver
 {
+    private async Task<string?> ReadMaterialNameInDataAsync(Guid id, ScopeChain scope, CancellationToken ct)
+    {
+        var data = await ResolveEntryByIdAsync(id, scope, [], ct);
+        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("Наименование", out var name)) return null;
+        if (name.ValueKind == JsonValueKind.Object)
+            name = await ResolveNode(name, scope, refDepth: 1, nodeDepth: 2, allowInstanceRefs: true, entryProvenanceKey: null, ct);
+        return name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString()) ? name.GetString() : null;
+    }
+
     public async Task<IReadOnlyDictionary<(int Slot, Guid Id), string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
         IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
         IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct)

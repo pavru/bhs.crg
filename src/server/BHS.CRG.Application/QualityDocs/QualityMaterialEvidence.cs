@@ -38,7 +38,7 @@ internal sealed class QualityMaterialEvidence
     {
         if (reference is null && value.ValueKind != JsonValueKind.String) return default;
         var record = reference is { } id ? references?.GetValueOrDefault(id) : null;
-        var text = DisplayComponent(value, record?.DisplayName);
+        var text = DisplayComponent(value, record);
         var catalogType = record?.TypeId ?? schema.FieldType(type, key);
         var isUnit = !IsNomenclature(catalogType) && (IsUnitType(catalogType)
             || type is { } owner && (taggedUnits.GetValueOrDefault(owner) == key
@@ -51,15 +51,15 @@ internal sealed class QualityMaterialEvidence
 
     private bool IsNomenclature(Guid? type) => type is { } id && nomenclature.ContainsKey(id);
 
-    private static string? DisplayComponent(JsonElement value, string? referenceName)
+    private static string? DisplayComponent(JsonElement value, QualityReferenceInfo? record)
     {
         if (value.ValueKind == JsonValueKind.String)
         {
             var text = value.GetString()?.Replace("🔗", " ", StringComparison.Ordinal).Trim();
             return string.IsNullOrEmpty(text) ? null : text;
         }
-        // CSV передаёт сырую ссылку, аудит получает развёрнутую. Имя карточки одинаково для обоих.
-        if (!string.IsNullOrWhiteSpace(referenceName)) return referenceName;
+        // CSV передаёт сырую ссылку, аудит получает развёрнутую. Оба читают имя доступной карточки из одного источника.
+        if (record is not null) return record.DisplayName ?? record.NameInData;
         if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("Наименование", out var name)
             && name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString())) return name.GetString();
         return null;

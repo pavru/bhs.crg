@@ -2,7 +2,7 @@ using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Generation;
 
-public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName);
+public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName, string? NameInData);
 
 /// <summary>
 /// Разворачивает ссылки ($ref) и наследование (_baseRef) в реквизитах документа.
