@@ -175,7 +175,10 @@ public static class DocumentTypeSchemaReader
                 // Замок (issue #957) — метка модуля, читается так же, как происхождение поля.
                 var locked = f.TryGetProperty(SchemaFieldLock.Property, out var lk) && lk.ValueKind == JsonValueKind.True;
                 var forAcceptance = f.TryGetProperty("forAcceptance", out var fa) && fa.ValueKind == JsonValueKind.True;
-                var referenceOnly = locked && f.TryGetProperty("referenceOnly", out var ro) && ro.ValueKind == JsonValueKind.True;
+                var systemField = locked || f.TryGetProperty(SchemaFieldOrigin.Property, out var origin)
+                    && origin.ValueKind == JsonValueKind.String && origin.GetString() == SchemaFieldOrigin.Module;
+                var referenceOnly = systemField && f.TryGetProperty("referenceOnly", out var ro)
+                    && ro.ValueKind == JsonValueKind.True;
                 fields.Add(new SchemaFieldInfo(key, type, typeId, title, defaultValue, options, required, computed,
                     expression, locked, forAcceptance, referenceOnly));
             }

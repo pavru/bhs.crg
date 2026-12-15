@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 
@@ -86,7 +87,12 @@ public record CommonDataEntryDto(
     Domain.Catalog.CatalogScope Scope, Guid? ScopeId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     bool Archived, string Version)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkTypeFieldKeysDto? WorkTypeFields { get; init; }
+
     public static CommonDataEntryDto From(DomainObject o) => new(
         o.Id, o.DisplayName ?? "", o.Aliases.ToArray(), o.CompositeTypeId, o.Data,
         o.ScopeLevel, o.ScopeId, o.CreatedAt, o.UpdatedAt, o.IsArchived, o.Version);
 }
+
+public record WorkTypeFieldKeysDto(string? Code, string? Name, string? Unit);

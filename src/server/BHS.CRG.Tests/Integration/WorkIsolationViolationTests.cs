@@ -4,6 +4,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.DailyAssignments;
 using BHS.CRG.Modules.Work.Data;
@@ -242,7 +245,8 @@ internal sealed partial class WorkIsolationScenario(WorkIsolationHost host)
         }
 
         var seed = new WorkTypeSeed(testHost);
-        var directory = await seed.TypeAsync(TestDirectories.NomenclatureCode, "Номенклатура");
+        var directory = Assert.Single(await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>()
+            .FindAsync(type => type.Code == CoreRecordTypes.NomenclatureCode));
         await TestDirectories.AssignRolesAsync(scope.ServiceProvider);
         return (await seed.RecordAsync(directory.Id, "Материал посева")).Id;
     }

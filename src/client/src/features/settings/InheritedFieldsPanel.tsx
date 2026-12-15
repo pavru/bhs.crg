@@ -35,6 +35,7 @@ export function InheritedFieldsPanel({
   onResetOverride: (key: string) => void;
 }) {
   const excludedSet = new Set(excludedFields);
+  const systemCatalog = parentEffectiveFields.some(field => field.key === 'КлючВ1С' && field.locked);
 
   if (parentEffectiveFields.length === 0) {
     return <p className="text-body-small text-on-surface-variant py-1">Родительский тип не содержит полей.</p>;
@@ -62,6 +63,7 @@ export function InheritedFieldsPanel({
       {parentEffectiveFields.map(field => {
         const isExcluded = excludedSet.has(field.key);
         const override = fieldOverrides[field.key];
+        const protectedField = field.locked || (systemCatalog && field.origin === 'module');
         return (
           <div key={field.key} className={`${cols} rounded-sm px-2 py-2 state-layer ${isExcluded ? 'opacity-55' : ''}`}>
             <span className="flex items-center gap-1.5 min-w-0">
@@ -82,7 +84,7 @@ export function InheritedFieldsPanel({
                 ? <span className="text-body-small truncate">{String(override?.defaultValue ?? field.defaultValue ?? '—')}</span>
                 : <DefaultValueCell field={field} override={override} enumTypes={enumTypes} onOverrideDefaultValue={onOverrideDefaultValue} />}
             <div className="flex justify-center">
-              <Switch checked={!isExcluded} disabled={!allowInclusion}
+              <Switch checked={!isExcluded} disabled={!allowInclusion || (!isExcluded && protectedField)}
                 onChange={on => on ? onInclude(field.key) : onExclude(field.key)}
                 title={isExcluded ? 'Включить поле' : 'Исключить поле'} label={`Поле ${field.key}: включено`} />
             </div>

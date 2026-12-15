@@ -7,7 +7,7 @@ import { usePreviewDataSetBindings } from '@/shared/api/datasets';
 import { useGetDocumentSet } from '@/shared/api/documentSets';
 import {
   useListQualityDocs, useListMaterialLinks, useSetMaterialLinks, useRemoveMaterialLink,
-  suggestLinks,
+  suggestLinks, useQualityMaterials,
   type LinkSuggestion, type QualityDocument, type MaterialLinkInput,
   type MaterialQualityLink,
 } from '@/shared/api/qualityDocs';
@@ -15,7 +15,8 @@ import {
   SCOPE_PRIORITY, type DocumentInstance, type DocumentType, type CatalogScope,
 } from '@/shared/api/types';
 import { groupByTargetScope, needsFallbackScope, widestTargetScope, type LinkScope } from './linkTargets';
-import { collectMaterialRows, materialIdentityKeys } from '@/shared/api/schema';
+import { collectMaterialRows, isMaterialType, materialIdentityKeys, resolveEffectiveFields } from '@/shared/api/schema';
+import { FUNCTIONAL_TAG, hasTag } from '@/shared/api/tags';
 import { identityKey, isIdentityKeyEmpty, normalizeKey } from '@/shared/api/identityKey';
 import {
   assessBulkLink, bestSuggestion, collectStrings, collidingIdentities, docHaystackStems,
@@ -24,7 +25,7 @@ import {
 import { QualityDocForm } from '@/features/quality-docs/QualityDocForm';
 import { useSnackbar } from '@/shared/ui/Snackbar';
 import { isExpired } from './qualityValidity';
-import type { MaterialRow } from './materialRow';
+import { materialLinkFor, type MaterialRow } from './materialRow';
 import { LinkPickerModal } from './LinkPickerModal';
 import { MaterialsTable } from './MaterialsTable';
 import { SuggestionsModal } from './SuggestionsModal';
@@ -67,9 +68,27 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // Разрыв связи — через подтверждение (issue #682): в проекте это общее правило для удаления, и
   // соседний экран контроля связок его уже соблюдает. Метку несём отдельно: у связки она бывает
   // пустой (до #554), а в строке имя материала под рукой.
-  const [breaking, setBreaking] = useState<{ link: MaterialQualityLink; label: string } | null>(null);
+  const [breaking, setBreaking] = useState<{ link: MaterialQualityLink; label: string; row: MaterialRow } | null>(null);
 
-  const { data: preview, isFetching, refetch } = usePreviewDataSetBindings({ ownerId: instance.id });
+  const identityKeys = useMemo(() => materialIdentityKeys(allDocTypes), [allDocTypes]);
+  // Для одноимённых полей важен тип конкретной строки, в том числе у привязок CSV.
+  const needsTypedRows = useMemo(() => {
+    const seen = new Set<string>();
+    for (const type of allDocTypes) {
+      if (!isMaterialType(type, allDocTypes)) continue;
+      for (const field of resolveEffectiveFields(type, allDocTypes)) {
+        if (field.type === 'complex' && hasTag(field.tags, FUNCTIONAL_TAG.identity)) return true;
+        if (!identityKeys.includes(field.key)) continue;
+        if (seen.has(field.key)) return true;
+        seen.add(field.key);
+      }
+    }
+    return false;
+  }, [allDocTypes, identityKeys]);
+  const serverRows = useQualityMaterials(instance.id, instance.updatedAt, needsTypedRows);
+  const legacyPreview = usePreviewDataSetBindings({ ownerId: instance.id });
+  const preview = legacyPreview.data;
+  const { isFetching, refetch } = needsTypedRows ? serverRows : legacyPreview;
   // Цепочка уровней комплекта (issue #587): раздел и стройка нужны и чтобы ЗАВЕСТИ связку выше
   // комплекта, и чтобы УВИДЕТЬ заведённую там — резолвер их учитывает с самого начала.
   const { data: set } = useGetDocumentSet(setId);
@@ -137,9 +156,10 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * убрать, узнал бы об этом из готового PDF.
    */
   const shadowedBy = (link: MaterialQualityLink): MaterialQualityLink | null => {
-    const rivals = allLinks.filter(l => l.materialKey === link.materialKey && l.id !== link.id);
-    if (rivals.length === 0) return null;
-    return rivals.reduce((a, b) => (SCOPE_PRIORITY[a.scope] <= SCOPE_PRIORITY[b.scope] ? a : b));
+    if (!breaking) return null;
+    return materialLinkFor(breaking.row, key => allLinks
+      .filter(candidate => candidate.materialKey === key && candidate.id !== link.id)
+      .sort((a, b) => SCOPE_PRIORITY[a.scope] - SCOPE_PRIORITY[b.scope])[0]) ?? null;
   };
 
   const linkByKey = useMemo(() => {
@@ -153,11 +173,9 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     return m;
   }, [linksSystem, linksConstruction, linksSection, linksSet]);
 
-  // Ключи полей-идентификаторов МАТЕРИАЛА — по тэгам, без хардкода имён (issue #569).
-  const identityKeys = useMemo(() => materialIdentityKeys(allDocTypes), [allDocTypes]);
-
   // Материалы из набора данных (превью) И из реквизитов (массивы материал-типа).
   const materials = useMemo<MaterialRow[]>(() => {
+    if (needsTypedRows) return serverRows.data ?? [];
     const rows: MaterialRow[] = [];
     const seen = new Set<string>();
     const add = (rec: Record<string, unknown>) => {
@@ -185,7 +203,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     if (docType)
       for (const row of collectMaterialRows(docType, allDocTypes, instance.requisites)) add(row);
     return rows;
-  }, [preview, identityKeys, allDocTypes, instance]);
+  }, [needsTypedRows, serverRows.data, preview, identityKeys, allDocTypes, instance]);
 
   // Строки, спорящие за одну связку (issue #585): совпало значение идентичности, но не ключ целиком.
   const colliding = useMemo(() => collidingIdentities(materials, normalizeKey), [materials]);
@@ -194,7 +212,12 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // поле идентичности» позволял двум связкам претендовать на один материал: на живых данных из 151
   // строки реестра у 49 нашлась связка и по артикулу, и по наименованию, и во всех 49 сертификаты
   // были разные — побеждала именная, потому что «Наименование» стоит в схеме раньше «Артикула».
-  const findLink = (m: MaterialRow) => linkByKey.get(m.key);
+  const findLink = (m: MaterialRow) => materialLinkFor(m, key => linkByKey.get(key));
+  const materialsByKey = new Map(materials.map(row => [row.key, row]));
+  const otherBreakingRows = breaking ? materials.filter(row => row.key !== breaking.row.key
+    && findLink(row)?.id === breaking.link.id) : [];
+  const breaksLegacyLink = breaking !== null && [breaking.row, ...otherBreakingRows]
+    .some(row => row.legacyKey === breaking.link.materialKey);
 
   // Авто-подсказки: лучший непросроченный документ из библиотеки (правило — в bestSuggestion, там
   // же и порог, общий с ручной проверкой: до issue #682 их было два, и совпадали они случайно).
@@ -228,7 +251,8 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
 
   /** Область действующей связки материала — та, в которую его перепривязка и обязана писать. */
   const existingScopeOf = (m: { key: string }): LinkScope | undefined => {
-    const l = linkByKey.get(m.key);
+    const row = materialsByKey.get(m.key);
+    const l = row && findLink(row);
     return l ? { scope: l.scope, scopeId: l.scopeId ?? null } : undefined;
   };
 
@@ -271,7 +295,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    */
   async function handlePick(doc: QualityDocument) {
     const chosen = pickerRows;
-    const assessment = assessBulkLink(chosen, m => m.label, docHaystackText(doc));
+    const assessment = assessBulkLink(chosen, m => m.idValues.join(' '), docHaystackText(doc));
 
     if (assessment.mismatched.length > 0) {
       setPickerOpen(false);
@@ -291,6 +315,11 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * окно и не сбрасывает выбор.
    */
   async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[]): Promise<boolean> {
+    if (needsTypedRows && (serverRows.isFetching || serverRows.isError
+      || rows.some(row => !materialsByKey.has(row.key)))) {
+      linksToast.error('Материалы изменились или ещё загружаются. Обновите список и выберите материалы снова.');
+      return false;
+    }
     // Уровень выбран, а его id ещё не доехал (комплект перезагружается) — связку класть некуда:
     // с пустым scopeId она стала бы «на все разделы разом», чего в селекторе никто не выбирал.
     // Спрашиваем, только если селектор вообще участвует: перепривязке в своей области он не нужен.
@@ -300,7 +329,10 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     for (const group of groupByTargetScope(rows, existingScopeOf, { scope, scopeId }))
       await setLinks.mutateAsync({
         scope: group.scope, scopeId: group.scopeId,
-        materials: group.materials.map(m => ({ key: m.key, label: m.label })), qualityDocumentId: docId,
+        materials: group.materials.map(m => ({
+          key: m.key, label: m.label, materialTypeId: materialsByKey.get(m.key)?.materialTypeId,
+        })),
+        qualityDocumentId: docId,
       });
     return true;
   }
@@ -317,7 +349,11 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   async function handleSuggest() {
     setSuggesting(true);
     try {
-      const s = await suggestLinks({ setId, materials: materials.map(m => ({ key: m.key, name: m.label })) });
+      const s = await suggestLinks({
+        setId, materials: materials.filter(m => !findLink(m)).map(m => ({
+          key: m.key, name: m.label, materialTypeId: m.materialTypeId,
+        })),
+      });
       setSuggestions(s);
       setSuggestSel(new Set(s.map(x => x.materialKey)));
     } catch (e) {
@@ -375,7 +411,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   /** Выбранные строки, чья связка живёт ШИРЕ выбранного в селекторе уровня, — им правка уйдёт туда. */
   const widerThanSelector = materials
     .filter(m => selected.has(m.key))
-    .map(m => linkByKey.get(m.key))
+    .map(findLink)
     .filter((l): l is MaterialQualityLink => !!l && SCOPE_PRIORITY[l.scope] > SCOPE_PRIORITY[scope]);
 
   return (
@@ -389,7 +425,10 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
 
       {materials.length === 0 ? (
         <p className="text-body-medium text-on-surface-variant text-center py-6">
-          Нет материалов. Настройте набор данных (кнопка «Источники» в шапке документа) и нажмите «Обновить материалы».
+          {needsTypedRows && serverRows.isError
+            ? 'Не удалось прочитать материалы. Нажмите «Обновить материалы», чтобы повторить.'
+            : isFetching ? 'Загрузка материалов…'
+              : 'Нет материалов. Настройте набор данных (кнопка «Источники» в шапке документа) и нажмите «Обновить материалы».'}
         </p>
       ) : (
         <MaterialsTable
@@ -422,6 +461,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
         setSingleTarget={setSingleTarget} linkChosen={linkChosen} />
 
       <BreakLinkDialog breaking={breaking} setBreaking={setBreaking} shadowedBy={shadowedBy}
+        otherMaterials={otherBreakingRows.map(row => row.label)} sharedLegacy={breaksLegacyLink}
         removeLink={id => removeLink.mutateAsync(id)} />
 
       {/* Область здесь — только про показ библиотеки и создание нового документа. Куда ляжет

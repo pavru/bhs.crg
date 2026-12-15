@@ -83,6 +83,8 @@ public class RecordDeletionInventoryTests
             "удаляет источник набора данных",
         ["BHS.CRG.Infrastructure/Generation/DocumentSetAssemblyService.cs"] =
             "удаляет прежний собранный вывод комплекта",
+        ["BHS.CRG.Infrastructure/Persistence/MaterialLinkHistory.cs"] =
+            "удаляет служебные снимки подбора сертификатов из service_state. Типы документов только читает",
         ["BHS.CRG.Infrastructure/Subscriptions/SubscriptionService.cs"] =
             "удаляет подписку на рассылку",
     };

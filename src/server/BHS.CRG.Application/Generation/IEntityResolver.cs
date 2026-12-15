@@ -1,4 +1,11 @@
+using BHS.CRG.Domain.Documents;
+
 namespace BHS.CRG.Application.Generation;
+
+public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName, string? NameInData)
+{
+    public string? EffectiveName => DisplayName ?? NameInData;
+}
 
 /// <summary>
 /// Разворачивает ссылки ($ref) и наследование (_baseRef) в реквизитах документа.
@@ -19,6 +26,21 @@ public interface IEntityResolver
     /// </param>
     Task<GenerationContext> ResolveAsync(DocumentView instance, bool keepRefProvenance = false,
         CancellationToken ct = default);
+
+    /// <summary>Сохраняет ID записей для подбора сертификатов отдельно от пользовательских реквизитов.</summary>
+    Task<GenerationContext> ResolveForQualityLinksAsync(DocumentView instance, CancellationToken ct = default)
+        => ResolveAsync(instance, ct: ct);
+
+    /// <summary>Названия и типы выбранных ссылок для списка материалов и поиска по библиотеке.</summary>
+    Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
+        IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct)
+        => Task.FromResult<IReadOnlyDictionary<Guid, QualityReferenceInfo>>(new Dictionary<Guid, QualityReferenceInfo>());
+
+    /// <summary>Имена для перехода от текста к ссылке с проверкой тёзок в каталогах этой позиции ключа.</summary>
+    Task<IReadOnlyDictionary<(int Slot, Guid Id), string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
+        IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
+        IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct)
+        => Task.FromResult<IReadOnlyDictionary<(int, Guid), string>>(new Dictionary<(int, Guid), string>());
 
     /// <summary>
     /// Повторно разрешает $ref-ссылки в уже собранном контексте. Применяется после

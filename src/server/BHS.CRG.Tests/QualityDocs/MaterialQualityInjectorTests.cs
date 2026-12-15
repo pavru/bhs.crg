@@ -1,5 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Tests.QualityDocs;
 
@@ -17,7 +19,8 @@ public class MaterialQualityInjectorTests
     private const string Target = "ДокументПодтверждающийКачество";
     private static readonly Guid DocId = Guid.Parse("11111111-1111-1111-1111-111111111111");
 
-    private static readonly Dictionary<string, Guid> ByKey = new() { ["проверка | 2342"] = DocId };
+    private static readonly Dictionary<string, MaterialCertificateMatch> ByKey = new()
+        { ["проверка | 2342"] = new(DocId, CatalogScope.System) };
     private static readonly Dictionary<Guid, JsonElement> Reqs = new()
     {
         [DocId] = JsonDocument.Parse("""{ "Номер": "ЕАЭС-1" }""").RootElement.Clone(),
@@ -85,6 +88,58 @@ public class MaterialQualityInjectorTests
         Assert.False(Inject("""[ { "Наименование": "проверка", "Артикул": "9999" } ]""", out var r));
         Assert.Null(CertNumberAt(r, "0"));
     }
+
+    [Fact]
+    public void UntaggedReferenceWithSameKeyAsAnotherTypesIdentity_KeepsLegacyLink()
+    {
+        var first = Material("First", """
+            {"fields":[{"key":"Артикул","type":"string","tags":["identity:2"]},
+              {"key":"ДокументПодтверждающийКачество","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        var second = Material("Second", """
+            {"fields":[{"key":"Наименование","type":"string","tags":["identity:1"]},
+              {"key":"Артикул","type":"complex"},
+              {"key":"ДокументПодтверждающийКачество","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        var types = new[] { first, second };
+        var row = JsonDocument.Parse("""
+            {"Наименование":"проверка","Артикул":{"$ref":"catalog","entryId":"078e2c6e-7df6-43d2-8e35-87f5221c7020"}}
+            """).RootElement;
+        var links = new Dictionary<string, MaterialCertificateMatch> { ["проверка | "] = new(DocId, CatalogScope.System) };
+        Assert.True(MaterialQualityInjector.TryInject(row, MaterialIdentity.KeysOf(types), Target, links, Reqs,
+            out var result, new MaterialKeySchema(types)));
+        Assert.Equal("ЕАЭС-1", CertNumberAt(result));
+    }
+
+    [Fact]
+    public void ReferenceIdentity_CanStillFindPreviousLinkUntilItIsTransferred()
+    {
+        var type = Material("ReferenceMaterial", """
+            {"fields":[{"key":"Наименование","type":"string","tags":["identity:1"]},
+              {"key":"Артикул","type":"complex","tags":["identity:2"]},
+              {"key":"ДокументПодтверждающийКачество","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        var row = JsonDocument.Parse("""
+            {"Наименование":"проверка","Артикул":{"$ref":"catalog","entryId":"078e2c6e-7df6-43d2-8e35-87f5221c7020"}}
+            """).RootElement;
+        var links = new Dictionary<string, MaterialCertificateMatch> { ["проверка | "] = new(DocId, CatalogScope.Set) };
+        Assert.True(MaterialQualityInjector.TryInject(row, IdentityFields, Target, links, Reqs,
+            out var result, new MaterialKeySchema([type])));
+        Assert.Equal("ЕАЭС-1", CertNumberAt(result));
+
+        // Локальная привязка со старым ключом перекрывает точный общесистемный ключ.
+        var otherId = Guid.NewGuid();
+        links[MaterialIdentity.KeyOf(row, IdentityFields, new HashSet<string> { "Артикул" })] = new(otherId, CatalogScope.System);
+        var both = new Dictionary<Guid, JsonElement>(Reqs)
+            { [otherId] = JsonSerializer.SerializeToElement(new { Номер = "общий" }) };
+        Assert.True(MaterialQualityInjector.TryInject(row, IdentityFields, Target, links, both,
+            out result, new MaterialKeySchema([type])));
+        Assert.Equal("ЕАЭС-1", CertNumberAt(result));
+    }
+
+    private static DocumentType Material(string code, string schema) =>
+        DocumentType.Create(code, code, DocumentTypeKind.Composite, null, JsonDocument.Parse(schema),
+            TypeOwner.Core, TypeVisibility.Shared);
 
     [Fact]
     public void DoesNotDescend_IntoInjectedRequisites()

@@ -13,7 +13,7 @@ using Mediator;
 namespace BHS.CRG.Application.Documents;
 
 public class DocumentTypeHandlers(
-    IRepository<DocumentType> repo,
+    IDocumentTypeRepository repo,
     IDomainObjectRepository objectRepo,
     IRepository<Template> templateRepo,
     IRepository<QualityDocument> qualityDocRepo,
@@ -60,7 +60,7 @@ public class DocumentTypeHandlers(
         var byId = all.ToDictionary(t => t.Id);
         var affectedTypes = all.Where(t => Schema.DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, cmd.TypeId, byId)).ToArray();
         foreach (var type in affectedTypes)
-            SchemaEditPolicy.EnsureCanMigrateFieldKey(type, cmd.OldKey, cmd.NewKey);
+            SchemaEditPolicy.EnsureCanMigrateFieldKey(type, cmd.OldKey, cmd.NewKey, byId);
         var typeIds = affectedTypes.Select(t => t.Id).ToList();
         var migrated = 0;
         List<Guid> instanceIds;
@@ -121,15 +121,8 @@ public class DocumentTypeHandlers(
     {
         var outcomes = new List<AuditFixOutcome>();
         var touched = false;
-        // Справочники схемы нужны только приведению (issue #643) — оно должно знать, К ЧЕМУ приводить.
-        // Читаем лениво: пакет из одних удалений (обычный случай) не должен платить за два SELECT'а.
-        Dictionary<Guid, DocumentType>? typesById = null;
+        var typesById = (await repo.GetAllAsync(ct)).ToDictionary(t => t.Id);
         Dictionary<Guid, PrimitiveType>? primitivesById = null;
-        async Task LoadSchemaAsync()
-        {
-            typesById ??= (await repo.GetAllAsync(ct)).ToDictionary(t => t.Id);
-            primitivesById ??= (await primitiveRepo.GetAllAsync(ct)).ToDictionary(t => t.Id);
-        }
         // Под блокировкой строк (issue #1232): починка правит данные преобразованием, и лечь оно
         // обязано на то, что лежит в базе сейчас, а не на снимок, снятый до чужого сохранения.
         await using var rows = await objectRepo.ReadForUpdateAsync(
@@ -148,9 +141,11 @@ public class DocumentTypeHandlers(
             }
             var root = System.Text.Json.Nodes.JsonNode.Parse(inst.Data.RootElement.GetRawText()) as System.Text.Json.Nodes.JsonObject
                 ?? new System.Text.Json.Nodes.JsonObject();
+            var guarded = RecordWriteGuard.EffectiveLevel(inst.CompositeTypeId, typesById) != SchemaEditLevel.Open;
             var changed = false;
             foreach (var f in grp)
             {
+                var previous = guarded ? root.DeepClone().AsObject() : null;
                 bool ok; string? oldVal = null; string? reason = null;
                 if (f.Action == "remove")
                 {
@@ -161,10 +156,18 @@ public class DocumentTypeHandlers(
                     ok = Schema.JsonPathEditor.Rename(root, f.Path, f.TargetKey!, out oldVal, out reason);
                 else if (f.Action == "coerce")
                 {
-                    await LoadSchemaAsync();
-                    ok = TryCoerceAt(root, f.Path, inst.CompositeTypeId, typesById!, primitivesById!, out oldVal, out reason);
+                    primitivesById ??= (await primitiveRepo.GetAllAsync(ct)).ToDictionary(t => t.Id);
+                    ok = TryCoerceAt(root, f.Path, inst.CompositeTypeId, typesById, primitivesById, out oldVal, out reason);
                 }
                 else { ok = false; reason = "Неизвестное действие."; }
+                if (ok && previous is not null
+                    && RecordWriteGuard.AuditOnecKeyChange(previous, root, inst.CompositeTypeId, typesById) is { } refusal)
+                {
+                    root = previous;
+                    ok = false;
+                    oldVal = null;
+                    reason = refusal.Message;
+                }
                 outcomes.Add(new(f.InstanceId, f.Path, f.Action, ok, reason, oldVal));
                 changed |= ok;
             }
@@ -274,7 +277,7 @@ public class DocumentTypeHandlers(
         ValidateTagRestrictions(dt, all);
         EnsureOwnershipHolds(dt, [.. all, dt]);
         await repo.AddAsync(dt, ct);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveWithReferencesAsync(TypeOwnershipRules.SchemaReferences(dt, null, all), ct);
         return dt;
     }
 
@@ -296,8 +299,7 @@ public class DocumentTypeHandlers(
             await FieldTypeDependencies.ValidateNewAsync(cmd.Module, dt.Schema, null, primitiveRepo, enumRepo, ct);
         dt.SetOwner(cmd.Module);
         EnsureOwnershipHolds(dt, all);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
 
         await journal.RecordAsync(ActivityActions.TypeOwnerChanged,
             dt.Id.ToString(), dt.Name, before: was, after: dt.Module, ct: ct);
@@ -377,8 +379,7 @@ public class DocumentTypeHandlers(
         // оказаться сразу у двух полей. Проверка после SetParent: считать надо по НОВОЙ цепочке.
         ValidateTagRestrictions(dt, all);
         EnsureOwnershipHolds(dt, all);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         return dt;
     }
 
@@ -431,13 +432,13 @@ public class DocumentTypeHandlers(
         await FieldTypeDependencies.ValidateNewAsync(dt.Module, cmd.Schema, dt.Schema, primitiveRepo, enumRepo, ct);
 
         // Прежнее состояние — ДО правки: после UpdateSchema сравнивать уже не с чем.
-        var wasFields = SchemaChangeSummary.Describe(dt.Schema);
-        var change = SchemaChangeSummary.Describe(dt.Schema, cmd.Schema);
+        var previous = dt.Schema;
+        var wasFields = SchemaChangeSummary.Describe(previous);
+        var change = SchemaChangeSummary.Describe(previous, cmd.Schema);
 
         dt.UpdateSchema(cmd.Schema);
         EnsureOwnershipHolds(dt, all);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveWithReferencesAsync(TypeOwnershipRules.SchemaReferences(dt, previous, all), ct);
 
         // Правка схемы — в журнал действий (ТЗ CORE-28). Пишем ПОСЛЕ сохранения: запись о том, чего
         // не случилось, хуже отсутствия записи.
@@ -455,6 +456,11 @@ public class DocumentTypeHandlers(
     private void EnsureSchemaEdit(DocumentType type, System.Text.Json.JsonDocument before, System.Text.Json.JsonDocument after)
     {
         TypstRenderSchema.EnsureValid(after.RootElement, type.Name);
+        if (capabilities.IsSystemManaged(type)
+            && SchemaTags.SchemaHasTypeTag(before, FunctionalTag.RoleNomenclature)
+            && !SchemaTags.SchemaHasTypeTag(after, FunctionalTag.RoleNomenclature))
+            throw new ConflictException("Роль системного справочника номенклатуры удалить нельзя.");
+
         if (SchemaEditPolicy.Refusals(before, after, type.EditLevel,
                 capabilities.SupportsAcceptance(type)) is { Count: > 0 } refusals)
             throw new ConflictException(
@@ -488,6 +494,7 @@ public class DocumentTypeHandlers(
             .Concat(RoleResolution.UnfitBearerProblems(tags, saving))
             // Пятая — два справочника с общими записями: роли на одном типе либо на типе и его предке.
             .Concat(RoleResolution.OverlapProblems(tags, saving, all))
+            .Concat(CoreCatalogProjectionHandler.InheritanceProblems(saving, all))
             .ToList();
         if (messages.Count > 0) throw new ConflictException(string.Join(" ", messages));
     }
@@ -498,8 +505,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetAbstract(cmd.IsAbstract);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         return dt;
     }
 
@@ -509,8 +515,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetAllowsProxy(cmd.AllowsProxy);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         return dt;
     }
 
@@ -520,8 +525,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetGroup(cmd.Group);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         return dt;
     }
 

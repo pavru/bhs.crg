@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Generation;
 
 namespace BHS.CRG.Tests.Generation;
@@ -113,5 +114,70 @@ public class ComputedFieldResolverTests
         Assert.Equal(5.0, Convert.ToDouble(eval.Evaluate("get('a') + get('b')", vars)));
         Assert.Equal("2шт", eval.Evaluate("get('a') + 'шт'", vars)); // JS: 2 + строка = конкатенация
         Assert.Null(eval.Evaluate("get('missing')", vars));          // нет переменной → null
+    }
+
+    [Fact]
+    public void Jint_GetUsesExactKeysAndUnambiguousLegacySpelling()
+    {
+        var eval = new JintExpressionEvaluator();
+        var vars = new Dictionary<string, object?> { ["Код"] = "Север", ["код"] = "Юг", ["Марка"] = "А17" };
+        Assert.Equal("Север", eval.Evaluate("get('Код')", vars));
+        Assert.Equal("Юг", eval.Evaluate("get('код')", vars));
+        Assert.Equal("А17", eval.Evaluate("get('марка')", vars));
+        Assert.Null(eval.Evaluate("get('КОД')", vars));
+    }
+
+    [Fact]
+    public void ResolveObject_PrefersComputedFieldOverOldSpellingAndPreservesDeclaredCasePair()
+    {
+        using var schema = JsonDocument.Parse("""
+            {"fields":[
+              {"key":"Итого","type":"number","computed":true,"expression":"get('цена') * get('Количество')"},
+              {"key":"Цена","type":"number","computed":true,"expression":"get('Расценка') * 2"},
+              {"key":"Расценка","type":"number"},{"key":"Количество","type":"number"},
+              {"key":"Код","type":"string"},{"key":"код","type":"string"},
+              {"key":"Пара","type":"string","computed":true,"expression":"get('Код') + ' / ' + get('код')"}
+            ]}
+            """);
+        var type = DocumentType.Create("Строка расчёта", "LegacyComputedRow", DocumentTypeKind.Composite,
+            null, schema, TypeOwner.Core, TypeVisibility.Shared);
+        using var data = JsonDocument.Parse("""
+            {"цена":1000,"расценка":5,"Количество":3,"Код":"Север","код":"Юг"}
+            """);
+        var diagnostics = new List<ResolutionDiagnostic>();
+
+        var result = ComputedFieldResolver.ResolveObject(data.RootElement, type.Id, new Dictionary<Guid, DocumentType> { [type.Id] = type },
+            new JintExpressionEvaluator(), diagnostics, "Строка");
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(30, result.GetProperty("Итого").GetInt32());
+        Assert.Equal(10, result.GetProperty("Цена").GetInt32());
+        Assert.Equal(1000, result.GetProperty("цена").GetInt32());
+        Assert.Equal("Север / Юг", result.GetProperty("Пара").GetString());
+    }
+
+    [Theory]
+    [InlineData("100 / get('Объём')")]
+    [InlineData("0 / get('Объём')")]
+    [InlineData("[100 / get('Объём')]")]
+    public void ResolveRoot_InvalidJsonResultIsAnIsolatedFieldWarning(string expression)
+    {
+        var ctx = new GenerationContext();
+        ctx.Set("Объём", 0);
+        var fields = new List<SchemaFieldInfo>
+        {
+            Computed("Наименование", "get('Ставка') === null ? 'Завод' : 'Другое'", "string"),
+            Computed("Ставка", expression),
+        };
+        var diagnostics = new List<ResolutionDiagnostic>();
+
+        ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diagnostics);
+
+        var warning = Assert.Single(diagnostics);
+        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
+        Assert.Equal("computed-error", warning.Code);
+        Assert.Equal("Ставка", warning.Path);
+        Assert.Null(ctx.Data["Ставка"]);
+        Assert.Equal("Завод", ctx.Data["Наименование"]);
     }
 }

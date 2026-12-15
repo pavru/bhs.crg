@@ -10,6 +10,7 @@ namespace BHS.CRG.Application.QualityDocs;
 public class QualityDocHandlers(
     IRepository<QualityDocument> repo,
     IRepository<MaterialQualityLink> linkRepo,
+    IMaterialLinkHistory history,
     IRepository<DocumentType> typeRepo,
     IRepository<PrimitiveType> primitiveRepo,
     IRepository<DomainObject> objRepo,
@@ -155,6 +156,8 @@ public class QualityDocHandlers(
         // Ключи, созданные ЭТИМ пакетом: их нельзя отдавать в Update — сущность ещё в состоянии Added,
         // и EF выпустил бы UPDATE по несуществующей строке («expected to affect 1 row, actually 0»).
         var created = new HashSet<string>();
+        var snapshots = new Dictionary<Guid, MaterialLinkSnapshot?>();
+        MaterialLinkSnapshotBuilder? builder = null;
         var count = 0;
         foreach (var material in cmd.Materials)
         {
@@ -172,18 +175,25 @@ public class QualityDocHandlers(
             }
             else
             {
-                var link2 = MaterialQualityLink.Create(
-                    cmd.Scope, cmd.ScopeId, key, cmd.QualityDocumentId, material.Label);
-                await linkRepo.AddAsync(link2, ct);
+                link = MaterialQualityLink.Create(cmd.Scope, cmd.ScopeId, key, cmd.QualityDocumentId, material.Label);
+                await linkRepo.AddAsync(link, ct);
                 // Кладём созданное в карту: два материала ОДНОГО пакета могут нормализоваться в один
                 // ключ («шт.» и «шт»), и без этого оба ушли бы в Add — с уникальным индексом (#554)
                 // SaveChanges бросил бы и откатил ВЕСЬ пакет. Достижимо из-за клиентской копии
                 // нормализатора, которая может разойтись с серверной.
-                byKey[key] = link2;
+                byKey[key] = link;
                 created.Add(key);
+            }
+            // Старый клиент при перепривязке передаёт только ключ и подпись.
+            if (material.MaterialTypeId.HasValue || created.Contains(key) && !snapshots.ContainsKey(link.Id)
+                && MaterialLinkSnapshotBuilder.ContainsUuid(key))
+            {
+                builder ??= new(await typeRepo.GetAllAsync(ct));
+                snapshots[link.Id] = builder.Capture(key, material.MaterialTypeId);
             }
             count++;
         }
+        await history.StageAsync(snapshots, ct);
         await linkRepo.SaveChangesAsync(ct);
         return count;
     }

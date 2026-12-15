@@ -10,6 +10,9 @@ namespace BHS.CRG.Application.Common;
 /// </summary>
 public interface IDomainObjectRepository : IRepository<DomainObject>
 {
+    /// <summary>Создаёт карточку, удерживая её тип от замены до фиксации записи.</summary>
+    Task CreateCatalogEntryAsync(DomainObject entry, CancellationToken ct = default);
+
     Task<HashSet<Guid>> OnecMatchTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct);
     Task<HashSet<Guid>> NomenclatureGroupTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct);
 

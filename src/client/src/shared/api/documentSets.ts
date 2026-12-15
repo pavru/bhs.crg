@@ -5,6 +5,7 @@ import type { DocumentSet, DocumentInstance, DocumentSearchResult } from './type
 import { filenameFromContentDisposition, saveBlob } from './attachments';
 import { openInNewTab, TabBlocked } from '@/shared/ui/viewer/openInNewTab';
 import type { Recipient } from './subscriptions';
+import { invalidateQualityMaterials } from './qualityDocs';
 
 /** Поиск документов по всем комплектам (имя документа/типа + текст реквизитов). Пустой q → без запроса. */
 export function useSearchDocuments(q: string, constructionId?: string) {
@@ -152,6 +153,8 @@ export function useUpdateRequisites() {
       // И расхождения значений с типом (issue #644): их показывает форма прямо у полей, а считает
       // сервер по СОХРАНЁННЫМ данным — без сброса подсказка висела бы на уже исправленном поле.
       qc.invalidateQueries({ queryKey: ['instance-audit', instanceId] });
+      // Документ может служить источником реквизитов и материалов другого акта.
+      return invalidateQualityMaterials(qc);
     },
   });
 }
@@ -404,6 +407,7 @@ export function useApplyInstanceAuditFixes(setId: string, instanceId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['instance-audit', instanceId] });
       qc.invalidateQueries({ queryKey: ['document-sets', setId] });
+      return invalidateQualityMaterials(qc);
     },
   });
 }

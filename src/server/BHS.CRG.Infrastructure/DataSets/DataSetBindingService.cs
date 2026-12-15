@@ -473,7 +473,7 @@ public class DataSetBindingService(
         IReadOnlyDictionary<Guid, DocumentType> typesById,
         CancellationToken ct)
     {
-        var config = MaterializeVariantSelector.ParseConfig(discriminatorJson);
+        var config = MaterializeDiscriminatorConfig.Parse(discriminatorJson);
         if (config is null) return null;
         Dictionary<Guid, Guid>? typeByDocument = null;
         var documentIds = MaterializeVariantSelector.DocumentIdsIn(config, rows).ToList();

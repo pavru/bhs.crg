@@ -265,21 +265,24 @@ public static class SchemaEditPolicy
         }
 
         var byId = all.ToDictionary(item => item.Id);
-        foreach (var member in all.Where(item => item.EditLevel != SchemaEditLevel.Open
-            && DocumentTypeSchemaReader.IsSameOrDescendant(item.Id, type.Id, byId)))
+        foreach (var member in all.Where(item => DocumentTypeSchemaReader.IsSameOrDescendant(item.Id, type.Id, byId)))
         {
             foreach (var rename in proposed)
-                EnsureCanMigrateFieldKey(member, rename.OldKey, rename.NewKey);
+                EnsureCanMigrateFieldKey(member, rename.OldKey, rename.NewKey, byId);
 
-            if (member.Id != type.Id && added.Count > 0
+            if (member.EditLevel != SchemaEditLevel.Open && member.Id != type.Id && added.Count > 0
                 && Snapshot(member.Schema).Fields.Values.FirstOrDefault(field =>
                     added.Contains(field.Key) && (member.EditLevel == SchemaEditLevel.Closed || field.FromModule)) is { } conflict)
                 throw new ConflictException($"Ключ «{conflict.Key}» занят защищённым полем типа «{member.Name}».");
         }
     }
 
-    public static void EnsureCanMigrateFieldKey(DocumentType type, string oldKey, string newKey)
+    public static void EnsureCanMigrateFieldKey(DocumentType type, string oldKey, string newKey,
+        IReadOnlyDictionary<Guid, DocumentType> byId)
     {
+        if (DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
+            .Any(field => field.Locked && (field.Key == oldKey || field.Key == newKey)))
+            throw new ConflictException($"Перенос ключа «{oldKey}» в типе «{type.Name}» затрагивает запертое поле.");
         if (type.EditLevel == SchemaEditLevel.Open) return;
         var fields = Snapshot(type.Schema).Fields;
         if (type.EditLevel == SchemaEditLevel.Closed

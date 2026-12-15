@@ -4,6 +4,7 @@ import { TYPEBLOCKS_KEY } from './typstUserLib';
 import type { DocumentType, DocumentTypeKind } from './types';
 import type { TypstRender } from './schema';
 import { reportDetailsSchemaKey } from './workReports';
+import { invalidateQualityMaterials } from './qualityDocs';
 
 /** Проблема сборки Typst-блоков (issue #309, фаза 2). Глобальна: `typeId` — где живёт блок. */
 export interface TypstBlockProblem {
@@ -65,7 +66,10 @@ export function useCreateDocumentType() {
       module: string;
       isAbstract?: boolean;
     }) => apiClient.post<DocumentType>('/document-types', payload).then(r => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['document-types'] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['document-types'] }),
+      invalidateQualityMaterials(qc),
+    ]),
   });
 }
 
@@ -74,7 +78,10 @@ export function useUpdateDocumentType() {
   return useMutation({
     mutationFn: ({ id, name, code, parentId }: { id: string; name: string; code: string; parentId: string | null }) =>
       apiClient.put<DocumentType>(`/document-types/${id}`, { name, code, parentId }).then(r => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['document-types'] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['document-types'] }),
+      invalidateQualityMaterials(qc),
+    ]),
   });
 }
 
@@ -159,6 +166,7 @@ export function useApplyAuditFixes(typeId: string | undefined) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['document-type-audit', typeId] });
       qc.invalidateQueries({ queryKey: ['document-sets'] });
+      return invalidateQualityMaterials(qc);
     },
   });
 }
@@ -182,6 +190,7 @@ export function useMigrateFieldKey(typeId: string | undefined) {
       // починенную привязку.
       qc.invalidateQueries({ queryKey: ['datasets', 'bindings'] });
       qc.invalidateQueries({ queryKey: ['binding-templates'] });
+      return invalidateQualityMaterials(qc);
     },
   });
 }
@@ -190,7 +199,10 @@ export function useDeleteDocumentType() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => apiClient.delete(`/document-types/${id}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['document-types'] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['document-types'] }),
+      invalidateQualityMaterials(qc),
+    ]),
   });
 }
 
@@ -207,8 +219,9 @@ export interface IdentityImpact {
   before: string[];
   /** Компоненты ключа после сохранения. */
   after: string[];
-  /** Сколько связок перестанут находиться (либо все, либо ни одной — ключ у материалов общий). */
+  /** Сколько связок затронуто изменением или требует сверки. */
   affectedLinks: number;
+  unverifiedLinks?: number;
 }
 
 export function useIdentityImpact() {
@@ -235,6 +248,7 @@ export function useUpdateDocumentTypeSchema() {
       // (issue #770). Без сброса он остался бы дореформенным до истечения таймера — экран
       // противоречил бы редактору, из которого только что сохранили.
       qc.invalidateQueries({ queryKey: TYPEBLOCKS_KEY });
+      return invalidateQualityMaterials(qc);
     },
   });
 }

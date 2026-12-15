@@ -163,6 +163,7 @@ public sealed class ManagedFieldTypeTests(IntegrationTestFixture fixture) : IAsy
             .AddSingleton(db)
             .AddSingleton(scope.ServiceProvider.GetRequiredService<IMediator>())
             .AddSingleton(scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>())
+            .AddSingleton(scope.ServiceProvider.GetRequiredService<TagCatalog>())
             .AddLogging()
             .BuildServiceProvider();
 

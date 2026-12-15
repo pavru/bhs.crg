@@ -1,4 +1,7 @@
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Modules;
 
 namespace BHS.CRG.Api.Modules;
@@ -13,15 +16,24 @@ namespace BHS.CRG.Api.Modules;
 /// уже зафиксировано, и отказ после фиксации отменил бы только сообщение о нём. Расхождение называется
 /// в отчёте, а остановит его следующий старт — с тем же текстом.</para>
 /// </summary>
-public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ILogger<ModuleTypesRestoreAftercare> log)
+public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ModuleRegistry modules, TagCatalog tags,
+    ILogger<ModuleTypesRestoreAftercare> log)
     : IRestoreAftercare
 {
+    public IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes =>
+        ModuleTypeProjector.ModuleTypes(modules.Enabled.Concat(modules.Disabled));
+
+    public IReadOnlyList<(string Code, string Reason)> PreviousCatalogRollbackConflicts(IReadOnlyList<DocumentType> types) =>
+        ModuleTypeProjectionHandler.PreviousCatalogConflicts(
+            ModuleTypeProjector.PreviousCatalogSpecs(ModuleTypeProjector.ModuleTypes(modules.Enabled)),
+            types, tags, beforeUpdate: types);
+
     public async Task RunAsync(List<string> warnings, CancellationToken ct = default)
     {
         await using var scope = scopes.CreateAsyncScope();
         try
         {
-            await scope.ServiceProvider.ProjectModuleTypesAsync(ct);
+            await scope.ServiceProvider.ProjectModuleTypesAsync(ct, warnings);
             await scope.ServiceProvider.SeedModulePrintTemplatesAsync(ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

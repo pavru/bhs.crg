@@ -1,7 +1,9 @@
 using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using Mediator;
@@ -27,10 +29,20 @@ namespace BHS.CRG.Api.Modules;
 /// </summary>
 public static class ModuleTypeProjector
 {
-    public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default)
+    private const string PreviousWorkLineCode = "СтрокаРаботыСведения";
+
+    private static readonly ModuleTypeSpec PreviousWorkType = CoreRecordTypes.WorkType with
+    {
+        Fields = [.. CoreRecordTypes.WorkType.Fields
+            .Where(field => field.Key is not ("ПапкаВ1С" or "КатегорияВ1С" or CoreRecordTypes.OnecKey))
+            .Select(field => field with { ReferenceOnly = false })],
+    };
+
+    public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default,
+        ICollection<string>? restoreWarnings = null)
     {
         var registry = services.GetRequiredService<ModuleRegistry>();
-        var mediator = services.GetRequiredService<IMediator>();
+        await new MaterialLinkHistory(services.GetRequiredService<AppDbContext>()).CaptureLegacyAsync(ct);
         var fieldTypes = services.GetService<FieldTypeDeclarations>() ?? ModuleFieldTypeDeclarations.Create(registry);
         var declarations = fieldTypes.Primitives.Cast<FieldTypeDeclaration>().Concat(fieldTypes.Enumerations)
             .Where(type => TypeOwner.IsCore(type.Module) || registry.IsEnabled(type.Module));
@@ -40,26 +52,106 @@ public static class ModuleTypeProjector
         // ядра (ТЗ CORE-30), и опора должна существовать к моменту проекции наследника. Обратной
         // зависимости не бывает — ядро о модулях не знает (CORE-2), — поэтому порядок здесь
         // односторонний и спорить с ним нечему.
-        foreach (var core in CoreRecordTypes.All)
-            if (await mediator.Send(new ProjectModuleTypeCommand(core), ct) is null)
-                // Не завели — и об этом надо сказать вслух, назвав ПРИЧИНУ. Молчание означало бы,
-                // что типа в системе нет, а почему — не знает никто: администратор ищет его
-                // в списке типов и не находит, а в журнале запуска ровно ничего.
-                await LogSkipAsync(services, core, ct);
+        foreach (var core in CoreRecordTypes.All.TakeWhile(spec => spec != CoreRecordTypes.Unit))
+            await ProjectCoreTypeAsync(services, core, restoreWarnings, ct);
+        var moduleTypes = ModuleTypes(registry.Enabled);
+        await ProjectCatalogsAsync(services, moduleTypes, restoreWarnings, ct);
 
-        foreach (var module in registry.Enabled)
-            foreach (var declared in module.RecordTypes)
-            {
-                var spec = Translate(module.Code, declared);
-
-                // Пропуск типа МОДУЛЯ тоже называется вслух (issue #1076). Прежде здесь ответ команды
-                // не смотрели вовсе: у модулей не было ни одного типа с послаблением, и пропуск был
-                // недостижим. С первым же таким типом молчание означало бы «модуль включён, а его
-                // записей в системе нет», и объяснения этому не нашлось бы ни в журнале, ни на экране.
-                if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
-                    await LogSkipAsync(services, spec, ct);
-            }
+        // Проекция справочников могла зафиксировать схему в отдельной области служб.
+        await using var moduleScope = services.CreateAsyncScope();
+        var moduleServices = moduleScope.ServiceProvider;
+        var mediator = moduleServices.GetRequiredService<IMediator>();
+        foreach (var spec in moduleTypes)
+        {
+            // Пропуск типа модуля получает то же объяснение, что пропуск типа ядра (issue #1076).
+            if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
+                await LogSkipAsync(moduleServices, spec, ct, restoreWarnings);
+        }
     }
+
+    private static async Task ProjectCoreTypeAsync(IServiceProvider services, ModuleTypeSpec core,
+        ICollection<string>? restoreWarnings, CancellationToken ct)
+    {
+        var mediator = services.GetRequiredService<IMediator>();
+        if (CoreCatalogProjectionHandler.Handles(core))
+        {
+            var preparation = await mediator.Send(new ProjectCoreCatalogCommand(core), ct);
+            if (!preparation.NeedsCreation)
+            {
+                if (preparation.Reason is { } reason)
+                {
+                    services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector))
+                        .LogWarning("Справочник «{Code}» ожидает предварительной сверки: {Reason}", core.Code, reason);
+                    restoreWarnings?.Add($"Справочник «{core.Code}» ожидает предварительной сверки: {reason}");
+                }
+                return;
+            }
+        }
+        if (await mediator.Send(new ProjectModuleTypeCommand(core), ct) is null)
+            await LogSkipAsync(services, core, ct);
+    }
+
+    private static async Task ProjectCatalogsAsync(IServiceProvider services, IReadOnlyList<ModuleTypeSpec> moduleTypes,
+        ICollection<string>? restoreWarnings, CancellationToken ct)
+    {
+        var catalogs = CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit).ToArray();
+        var before = await services.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
+        var previous = PreviousCatalogSpecs(moduleTypes);
+        if (!previous.Any(spec => FindType(before, spec.Code) is not null))
+        {
+            foreach (var spec in catalogs) await ProjectCoreTypeAsync(services, spec, restoreWarnings, ct);
+            return;
+        }
+
+        // Проекция может открыть старое объявление после создания цели или смены владельца.
+        // Проверяем весь порядок 3.6.16 перед фиксацией, включая базы с имеющимися единицами.
+        var tags = services.GetRequiredService<TagCatalog>();
+        var beforeConflicts = ModuleTypeProjectionHandler.PreviousCatalogConflicts(previous, before, tags, before);
+        if (await TryProjectAsync(catalogs) is not { } conflict) return;
+
+        var reason = $"Проекция справочников ожидает сверки: "
+            + $"после отката прежний проектор не сможет сохранить схему типа «{conflict.Code}». {conflict.Reason}";
+        services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector))
+            .LogWarning("{Reason}", reason);
+        restoreWarnings?.Add(reason);
+
+        // Когда единиц не было, часть справочников может проецироваться без них. На базе с
+        // единицами оставляем прежнюю схему семейства работ и пробуем только номенклатуру.
+        if (FindType(before, CoreRecordTypes.UnitCode) is null
+            && await TryProjectAsync(catalogs.Where(spec => spec != CoreRecordTypes.Unit)) is null)
+            return;
+        await TryProjectAsync([CoreRecordTypes.Nomenclature]);
+
+        async Task<(string Code, string Reason)?> TryProjectAsync(IEnumerable<ModuleTypeSpec> specs)
+        {
+            await using var scope = services.CreateAsyncScope();
+            var catalogServices = scope.ServiceProvider;
+            await using var transaction = await catalogServices.GetRequiredService<AppDbContext>().Database.BeginTransactionAsync(ct);
+            var warnings = new List<string>();
+            foreach (var spec in specs) await ProjectCoreTypeAsync(catalogServices, spec, warnings, ct);
+            var after = await catalogServices.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
+            var conflicts = ModuleTypeProjectionHandler.PreviousCatalogConflicts(previous, after, tags, before)
+                .Except(beforeConflicts).ToArray();
+            if (conflicts.Length > 0)
+            {
+                await transaction.RollbackAsync(ct);
+                return conflicts[0];
+            }
+            await transaction.CommitAsync(ct);
+            foreach (var warning in warnings) restoreWarnings?.Add(warning);
+            return null;
+        }
+    }
+
+    private static DocumentType? FindType(IReadOnlyList<DocumentType> types, string code) =>
+        types.FirstOrDefault(type => string.Equals(type.Code, code, StringComparison.OrdinalIgnoreCase));
+
+    internal static ModuleTypeSpec[] PreviousCatalogSpecs(IReadOnlyList<ModuleTypeSpec> moduleTypes) =>
+        [PreviousWorkType, CoreRecordTypes.WorkVariant,
+            .. moduleTypes.Where(spec => spec.Module == "work" && spec.Code == PreviousWorkLineCode)];
+
+    internal static IReadOnlyList<ModuleTypeSpec> ModuleTypes(IEnumerable<IAppModule> modules) =>
+        [.. modules.SelectMany(module => module.RecordTypes.Select(type => Translate(module.Code, type)))];
 
     /// <summary>
     /// Почему тип не завёлся — словами и по фактам из базы.
@@ -73,38 +165,46 @@ public static class ModuleTypeProjector
     /// не гадаем: сообщение, разошедшееся с действительностью, отправило бы администратора чинить
     /// не то.
     /// </summary>
-    private static async Task LogSkipAsync(IServiceProvider services, ModuleTypeSpec spec, CancellationToken ct)
+    private static async Task LogSkipAsync(IServiceProvider services, ModuleTypeSpec spec, CancellationToken ct,
+        ICollection<string>? restoreWarnings = null)
     {
         var all = await services.GetRequiredService<IRepository<DocumentType>>().GetAllAsync(ct);
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
 
         if (ModuleTypeProjectionHandler.ForeignCodeHolder(spec, all) is { } foreign)
         {
-            log.LogWarning(
-                "Тип «{Code}» не заведён: тип с таким кодом уже есть — это «{Name}», и " +
-                "принадлежит он не ядру. Проекция его не забирает: переименуйте код одного из двух " +
-                "в редакторе типов — тип появится при следующем запуске.",
-                spec.Code, foreign.Name);
+            Report($"Тип «{spec.Code}» не заведён: этот код уже занят типом «{foreign.Name}» " +
+                $"({TypeOwnershipRules.OwnerWords(foreign.Module)}). Переименуйте один из типов в редакторе.");
+            return;
+        }
+
+        var existing = all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null && ModuleTypeProjectionHandler.IncompatibleOpenDefinition(spec, existing))
+        {
+            Report($"Проекция типа «{spec.Code}» отложена: этот код занят пользовательским типом «{existing.Name}» " +
+                $"(вид {existing.Kind}, носитель {existing.Storage}). Переименуйте его в редакторе типов.");
             return;
         }
 
         if (ModuleTypeProjectionHandler.NameTakenBy(spec, all) is { } taken)
         {
-            log.LogWarning(
-                "Тип «{Code}» не заведён: имя «{Name}» занято типом с кодом «{TakenCode}». " +
-                "Переименуйте его в редакторе типов — тип появится при следующем запуске. " +
-                "Завести второй с тем же именем нельзя: после этого не сохранился бы ни один из двух.",
-                spec.Code, spec.Name, taken.Code);
+            Report($"Тип «{spec.Code}» не заведён: имя «{spec.Name}» занято типом с кодом «{taken.Code}». " +
+                "Переименуйте его в редакторе типов.");
             return;
         }
 
         if (spec.Parent is { Length: > 0 } parent
             && !all.Any(t => string.Equals(t.Code, parent, StringComparison.OrdinalIgnoreCase)))
         {
-            log.LogInformation(
-                "Тип «{Code}» не заведён: нет типа-родителя «{Parent}». Так и должно быть на " +
-                "новой установке — тип появится, как только появится родитель.",
-                spec.Code, parent);
+            Report($"Тип «{spec.Code}» не заведён: нет типа-родителя «{parent}». " +
+                "На новой установке тип появится вместе с родителем.", expectedAtStartup: true);
+            return;
+        }
+
+        // Если есть обе причины, после появления недостающего справочника несовместимость останется.
+        if (ModuleTypeProjectionHandler.IncompatibleTargetOf(spec, all) is { } incompatible)
+        {
+            Report($"Проекция типа «{spec.Code}» отложена: «{incompatible}» имеет несовместимый вид или владельца.");
             return;
         }
 
@@ -114,27 +214,25 @@ public static class ModuleTypeProjector
             // который ссылается поле этого типа. Поле осталось без цели: в форме оно не
             // нарисуется. Поэтому предупреждение, а не строчка в журнале наравне с прочими.
             if (all.Any(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase)))
-                log.LogWarning(
-                    "Тип «{Code}» остался без {Target}, на который ссылается его поле: " +
-                    "поле не нарисуется и не заполнится. Заведите тип-цель заново или укажите полю " +
-                    "другую цель — до тех пор тип работает без этого поля.",
-                    spec.Code, target);
+                Report($"Тип «{spec.Code}» остался без {target}, на который ссылается его поле. " +
+                    "Заведите тип-цель заново или укажите полю другую цель.");
             else
-                log.LogInformation(
-                    "Тип «{Code}» не заведён: нет {Target}, на который ссылается его " +
-                    "поле. Так и должно быть на новой установке — тип появится, как только " +
-                    "появится тип-цель.",
-                    spec.Code, target);
+                Report($"Тип «{spec.Code}» не заведён: нет {target}, на который ссылается его поле. " +
+                    "На новой установке тип появится вместе с целью.", expectedAtStartup: true);
             return;
         }
 
         // Сюда дорога есть: команда вернула «не завёл», а по базе причина не воспроизвелась —
         // значит она успела измениться либо пропуск случился по причине, о которой здесь не знают.
         // Молчать нельзя: типа в системе нет, и это единственное место, где это заметно.
-        log.LogWarning(
-            "Тип «{Code}» не заведён, а причину по базе установить не удалось. Сообщите о " +
-            "находке: пропуск без объяснения — это отсутствующая запись, которую никто не искал.",
-            spec.Code);
+        Report($"Тип «{spec.Code}» не заведён. Причину пропуска по базе установить не удалось.");
+
+        void Report(string message, bool expectedAtStartup = false)
+        {
+            if (expectedAtStartup) log.LogInformation("{Reason}", message);
+            else log.LogWarning("{Reason}", message);
+            restoreWarnings?.Add(message);
+        }
     }
 
     private static ModuleTypeSpec Translate(string moduleCode, ModuleRecordType declared) => new(

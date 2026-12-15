@@ -91,7 +91,8 @@ public static class EmployeeEndpoints
             if (Family(all) is not { } family) return DirectoryMissingResult(all);
             // Тип — сам справочник либо его подтип; иной тип дверь не заводит, иначе право на
             // сотрудников открывало бы заведение записей любого справочника.
-            var typeId = req.CompositeTypeId ?? family.Values.First(t => t.Code == CoreRecordTypes.EmployeeCode).Id;
+            var typeId = req.CompositeTypeId ?? family.Values.First(t =>
+                string.Equals(t.Code, CoreRecordTypes.EmployeeCode, StringComparison.OrdinalIgnoreCase)).Id;
             if (!family.ContainsKey(typeId)) return Results.BadRequest(new { error = NotAnEmployee });
 
             // Новая карточка без данных осмысленна: реквизиты заполнят следом. Негодный JSON — нет:

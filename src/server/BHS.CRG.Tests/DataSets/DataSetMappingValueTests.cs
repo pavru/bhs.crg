@@ -1,4 +1,4 @@
-using BHS.CRG.Infrastructure.DataSets;
+using BHS.CRG.Application.DataSets;
 
 namespace BHS.CRG.Tests.DataSets;
 

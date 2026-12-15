@@ -47,8 +47,8 @@ namespace BHS.CRG.Application.Schema;
 /// </list>
 /// <para><b>Кто НЕ охраняется, и почему у каждого своя причина:</b></para>
 /// <list type="bullet">
-/// <item><c>ApplyAuditFixesCommand</c> — его работа и есть трогать кривые данные; охрана сделала бы
-/// битую запись непочинимой;</item>
+/// <item><c>ApplyAuditFixesCommand</c> сохраняет возможность чинить старые значения и отдельно
+/// защищает запертый ключ 1С;</item>
 /// <item><c>MigrateFieldKeyCommand</c> — переносит существующие значения по всем экземплярам сразу,
 /// и отказ из-за одной старой записи оборвал бы правку схемы на середине;</item>
 /// <item>восстановление резервной копии — возвращает то, что было; копия, которая не
@@ -89,7 +89,11 @@ public static class RecordWriteGuard
         foreach (var issue in SchemaDataAuditor.Audit(incoming, typeId, byId, primitivesById))
         {
             if (issue.Code == SchemaDataAuditor.OrphanKey) continue;
-            var raw = incomingNode is null ? null : JsonPathEditor.ValueAt(incomingNode, issue.Path)?.ToJsonString();
+            var value = incomingNode is null ? null : JsonPathEditor.ValueAt(incomingNode, issue.Path);
+            if (value is JsonObject or JsonArray && storedNode is not null
+                && JsonNode.DeepEquals(value, JsonPathEditor.ValueAt(storedNode, issue.Path)))
+                continue; // прежнее составное значение остаётся на том же месте
+            var raw = value?.ToJsonString();
             if (raw is not null && already.TryGetValue(LeafKey(issue.Path), out var seen) && seen.Contains(raw))
                 continue; // значение не ново — с ним запись жила и дальше живёт, это забота аудита
             refusals.Add(issue with { Severity = AuditSeverity.Error });
@@ -118,6 +122,14 @@ public static class RecordWriteGuard
         return level;
     }
 
+    internal static AuditIssue? AuditOnecKeyChange(JsonNode stored, JsonNode incoming, Guid typeId,
+        IReadOnlyDictionary<Guid, DocumentType> byId)
+    {
+        var refusals = new List<AuditIssue>();
+        CheckLocks(stored, incoming, typeId, byId, "", refusals, CoreRecordTypes.OnecKey);
+        return refusals.FirstOrDefault();
+    }
+
     /// <summary>
     /// Запертые поля типа на этом уровне вложенности. Рекурсия — только в ОДИНОЧНОЕ составное поле:
     /// у строки таблицы личности нет (по индексу её не опознать после вставки), и запертые поля
@@ -126,15 +138,16 @@ public static class RecordWriteGuard
     /// </summary>
     private static void CheckLocks(
         JsonNode? stored, JsonNode? incoming, Guid typeId,
-        IReadOnlyDictionary<Guid, DocumentType> byId, string basePath, List<AuditIssue> refusals)
+        IReadOnlyDictionary<Guid, DocumentType> byId, string basePath, List<AuditIssue> refusals, string? onlyKey = null)
     {
+        if (stored is not JsonObject && incoming is not JsonObject) return;
         foreach (var f in DocumentTypeSchemaReader.EffectiveFields(typeId, byId))
         {
             var path = basePath.Length == 0 ? f.Key : $"{basePath}.{f.Key}";
             var was = Child(stored, f.Key);
             var now = Child(incoming, f.Key);
 
-            if (f.Locked)
+            if (f.Locked && (onlyKey is null || f.Key == onlyKey))
             {
                 if (!JsonNode.DeepEquals(was, now))
                     refusals.Add(new AuditIssue(LockedField, AuditSeverity.Error, path,
@@ -144,7 +157,7 @@ public static class RecordWriteGuard
             }
 
             if (f.Type == "complex" && f.TypeId is { } tid && byId.ContainsKey(tid))
-                CheckLocks(was, now, tid, byId, path, refusals);
+                CheckLocks(was, now, tid, byId, path, refusals, onlyKey);
         }
     }
 

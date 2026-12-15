@@ -13,7 +13,7 @@ import { Markdown } from '@/shared/ui/Markdown';
 import { Button } from '@/shared/ui/Button';
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
 import { useUpdateDocumentTypeSchema, useMigrateFieldKey, useIdentityImpact, type FieldKeyRename, type IdentityImpact } from '@/shared/api/documentTypes';
-import { ruCount, ruPlural } from '@/shared/utils/pluralize';
+import { ruCount } from '@/shared/utils/pluralize';
 import { useListPrimitiveTypes } from '@/shared/api/primitiveTypes';
 import { useListEnumTypes } from '@/shared/api/enumTypes';
 import type { DocumentType } from '@/shared/api/types';
@@ -464,29 +464,28 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
       <ConfirmDialog
         open={!!identityGate}
         onOpenChange={o => { if (!o) { identityGate?.decide(false); setIdentityGate(null); } }}
-        title="Изменение полей-идентификаторов осиротит связки"
-        errorTitle="Изменение полей-идентификаторов осиротит связки"
+        title="Проверьте связки документов качества"
+        errorTitle="Проверьте связки документов качества"
         description={identityGate && (
           <div className="space-y-2">
             <p>
-              Ключ материала склеивается из всех полей с тэгом «Идентификатор». После сохранения он
-              станет другим у ВСЕХ материалов, и{' '}
-              <b>{ruCount(identityGate.impact.affectedLinks, 'связка', 'связки', 'связок')}</b>{' '}
-              «материал → документ качества»{' '}
-              {ruPlural(identityGate.impact.affectedLinks, 'перестанет', 'перестанут', 'перестанут')}{' '}
-              находиться. Сертификаты просто не попадут в документ — ошибки при этом не будет.
+              Смена ключа может изменить подбор сертификатов. К сверке —{' '}
+              <b>{ruCount(identityGate.impact.affectedLinks, 'связка', 'связки', 'связок')}</b>.
             </p>
+            {!!identityGate.impact.unverifiedLinks && (
+              <p>Проверьте также материалы, которые заполняются из привязанных наборов данных.</p>
+            )}
             <div className="text-body-small font-mono text-on-surface-variant space-y-0.5">
               <p>было: {identityGate.impact.before.join(' | ') || '—'}</p>
               <p>станет: {identityGate.impact.after.join(' | ') || '—'}</p>
             </div>
             <p className="text-body-small text-on-surface-variant">
-              Связки придётся завести заново — на вкладке «Документы качества» в документе.
+              Связки можно сверить на вкладке «Документы качества» в документе.
             </p>
           </div>
         )}
         confirmLabel="Сохранить схему"
-        requireCheckbox="Понимаю, что связки материалов перестанут находиться"
+        requireCheckbox="Понимаю, что подбор сертификатов может измениться"
         onConfirm={() => { identityGate?.decide(true); setIdentityGate(null); }}
       />
 

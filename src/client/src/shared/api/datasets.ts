@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { filenameFromContentDisposition, saveBlob } from './attachments';
+import { invalidateQualityMaterials } from './qualityDocs';
 import type {
   CatalogScope, ColumnExprDef, DataSetBinding, DataSetBindingOwner, DataSetBindingPreviewResult, DataSetFile,
   DataSetPreview, DataSetSource, GostGrouping, GostGroupingGroup, MaterializeDiscriminator,
@@ -21,6 +22,7 @@ import {
 function invalidateFiles(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ['datasets', 'files'] });
   qc.invalidateQueries({ queryKey: ['datasets', 'available'] });
+  invalidateQualityMaterials(qc);
 }
 
 /**
@@ -587,6 +589,7 @@ export function useCreateDataSetBinding() {
       apiClient.post('/datasets/bindings', data).then(r => r.data),
     onSuccess: (_, owner) => {
       qc.invalidateQueries({ queryKey: ['datasets', 'bindings', ...ownerKey(owner)] });
+      invalidateQualityMaterials(qc, owner.ownerId);
     },
   });
 }
@@ -602,6 +605,7 @@ export function useUpdateDataSetBinding() {
       apiClient.put(`/datasets/bindings/${id}`, { targetFieldKey, mapping }).then(r => r.data),
     onSuccess: (_, owner) => {
       qc.invalidateQueries({ queryKey: ['datasets', 'bindings', ...ownerKey(owner)] });
+      invalidateQualityMaterials(qc, owner.ownerId);
     },
   });
 }
@@ -621,6 +625,7 @@ export function useDeleteDataSetBinding() {
     mutationFn: ({ id }) => apiClient.delete(`/datasets/bindings/${id}`).then(() => undefined),
     onSuccess: (_, owner) => {
       qc.invalidateQueries({ queryKey: ['datasets', 'bindings', ...ownerKey(owner)] });
+      invalidateQualityMaterials(qc, owner.ownerId);
     },
   });
 }

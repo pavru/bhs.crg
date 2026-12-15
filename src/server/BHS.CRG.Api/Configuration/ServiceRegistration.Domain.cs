@@ -1,5 +1,6 @@
 using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Templates;
 using BHS.CRG.Infrastructure.Templates;
@@ -9,9 +10,11 @@ using BHS.CRG.Application.Settings;
 using BHS.CRG.Infrastructure.Recognition;
 using BHS.CRG.Infrastructure.Settings;
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Templates;
 using BHS.CRG.Infrastructure.Backup;
+using BHS.CRG.Infrastructure.DataSets;
 using BHS.CRG.Infrastructure.Generation;
 using BHS.CRG.Infrastructure.Http;
 using BHS.CRG.Infrastructure.Persistence;
@@ -40,12 +43,14 @@ internal static class DomainRegistration
 
     // ── Repositories ──────────────────────────────────────────────────────────────
     builder.Services.AddScoped<IRepository<CatalogEntity>, Repository<CatalogEntity>>();
-    builder.Services.AddScoped<IRepository<BHS.CRG.Domain.DataSets.DataSetBinding>,
-        Repository<BHS.CRG.Domain.DataSets.DataSetBinding>>();
+    builder.Services.AddScoped<IRepository<DataSetBinding>, Repository<DataSetBinding>>();
+    builder.Services.AddScoped<IEffectiveDataSetBindingReader, EffectiveDataSetBindingReader>();
+    builder.Services.AddScoped<IRepository<DataSetSource>, Repository<DataSetSource>>();
     builder.Services.AddScoped<IRepository<PrimitiveType>, Repository<PrimitiveType>>();
     builder.Services.AddScoped<IRepository<EnumType>, Repository<EnumType>>();
     builder.Services.AddScoped<IRepository<BHS.CRG.Domain.Recognition.RecognitionProfile>, Repository<BHS.CRG.Domain.Recognition.RecognitionProfile>>();
-    builder.Services.AddScoped<IRepository<DocumentType>, Repository<DocumentType>>();
+    builder.Services.AddScoped<IDocumentTypeRepository, DocumentTypeRepository>();
+    builder.Services.AddScoped<IRepository<DocumentType>>(sp => sp.GetRequiredService<IDocumentTypeRepository>());
     builder.Services.AddScoped<IRepository<Construction>, ConstructionRepository>();
     builder.Services.AddScoped<IRepository<Section>, Repository<Section>>();
     builder.Services.AddScoped<IRepository<WorkPlanItem>, Repository<WorkPlanItem>>();
@@ -55,6 +60,7 @@ internal static class DomainRegistration
     builder.Services.AddScoped<DomainObjectRepository>();
     builder.Services.AddScoped<IRepository<BHS.CRG.Domain.Objects.DomainObject>>(sp => sp.GetRequiredService<DomainObjectRepository>());
     builder.Services.AddScoped<IDomainObjectRepository>(sp => sp.GetRequiredService<DomainObjectRepository>());
+    builder.Services.AddScoped<IDocumentReferenceSourceReader>(sp => sp.GetRequiredService<DomainObjectRepository>());
     builder.Services.AddScoped<IRepository<Template>, Repository<Template>>();
     builder.Services.AddScoped<IRepository<TemplateAsset>, Repository<TemplateAsset>>();
     builder.Services.AddScoped<BHS.CRG.Application.Templates.IDocumentTemplateInvalidator,
@@ -90,6 +96,7 @@ internal static class DomainRegistration
     builder.Services.AddScoped<IRepository<TypstUserLibFile>, Repository<TypstUserLibFile>>();
     builder.Services.AddScoped<IRepository<QualityDocument>, Repository<QualityDocument>>();
     builder.Services.AddScoped<IRepository<MaterialQualityLink>, Repository<MaterialQualityLink>>();
+    builder.Services.AddScoped<IMaterialLinkHistory, MaterialLinkHistory>();
     builder.Services.AddScoped<IRepository<QualityAuditRun>, Repository<QualityAuditRun>>();
     }
 

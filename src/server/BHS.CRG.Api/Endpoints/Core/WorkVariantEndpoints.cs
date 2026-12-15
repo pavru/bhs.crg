@@ -78,7 +78,8 @@ public static class WorkVariantEndpoints
             if (Family(all) is not { } family) return DirectoryMissingResult(all);
             // Тип — сам справочник либо его подтип: иначе право на классификатор заводило бы записи любого
             // справочника.
-            var typeId = req.CompositeTypeId ?? family.Values.First(t => t.Code == CoreRecordTypes.WorkVariantCode).Id;
+            var typeId = req.CompositeTypeId ?? family.Values.First(t =>
+                string.Equals(t.Code, CoreRecordTypes.WorkVariantCode, StringComparison.OrdinalIgnoreCase)).Id;
             if (!family.ContainsKey(typeId)) return Results.BadRequest(new { error = NotAVariant });
             if (RecordRequests.ParseData(req.Data) is not { } data) return Results.BadRequest(new { error = RecordRequests.DataNotJson });
 

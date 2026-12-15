@@ -109,6 +109,14 @@ public static class DocumentTypeEndpoints
         admin.MapPut("/{id:guid}/group", async (Guid id, SetGroupRequest req, IMediator m, IDocumentTypeCapabilities capabilities)
             => Results.Ok(await WrittenTypeViewAsync(await m.Send(new SetDocumentTypeGroupCommand(id, req.Group)), m, capabilities)));
 
+        admin.MapGet("/core-catalog-inventory", async (IMediator mediator, IUserPermissions permissions,
+            ClaimsPrincipal user, ModuleRegistry modules, CancellationToken ct) =>
+        {
+            var canReadDocuments = modules.IsEnabled("id")
+                && (await permissions.ForAsync(user, ct)).Contains("id.document.read");
+            return Results.Ok(await mediator.Send(new CoreCatalogInventoryQuery(canReadDocuments), ct));
+        }).RequireAuthorization(AppPolicies.Permission(CorePermissions.CatalogRead));
+
         // Аудит типа (issue #348): расхождения данных существующих инстансов с текущей схемой (read-only).
         admin.MapGet("/{id:guid}/audit", async (Guid id, IMediator m) =>
         {

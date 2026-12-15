@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import type { CatalogScope } from './types';
 
@@ -37,6 +37,29 @@ export interface MaterialQualityLink {
 export interface MaterialLinkInput {
   key: string;
   label?: string | null;
+  materialTypeId?: string | null;
+}
+
+export interface QualityMaterial {
+  key: string;
+  legacyKey: string | null;
+  materialTypeId: string | null;
+  label: string;
+  idValues: string[];
+}
+
+const qualityMaterialsKey = ['quality-materials'] as const;
+
+export function invalidateQualityMaterials(qc: QueryClient, documentId?: string | null) {
+  return qc.invalidateQueries({ queryKey: documentId ? [...qualityMaterialsKey, documentId] : qualityMaterialsKey });
+}
+
+export function useQualityMaterials(documentId: string, version: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...qualityMaterialsKey, documentId, version],
+    queryFn: ({ signal }) => apiClient.get<QualityMaterial[]>(`/quality-docs/materials/${documentId}`, { signal }).then(r => r.data),
+    enabled,
+  });
 }
 
 // ─── Library ────────────────────────────────────────────────────────────────
@@ -135,7 +158,10 @@ export interface LinkSuggestion {
   score: number;
 }
 
-export async function suggestLinks(req: { setId: string; materials: { key: string; name: string }[] }): Promise<LinkSuggestion[]> {
+export async function suggestLinks(req: {
+  setId: string;
+  materials: { key: string; name: string; materialTypeId?: string | null }[];
+}): Promise<LinkSuggestion[]> {
   const { data } = await apiClient.post<LinkSuggestion[]>('/quality-docs/suggest', req);
   return data;
 }

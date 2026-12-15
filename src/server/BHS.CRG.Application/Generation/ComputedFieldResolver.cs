@@ -18,6 +18,7 @@ public static class ComputedFieldResolver
 {
     // Ссылки на поля в выражении: get("ключ") / get('ключ').
     private static readonly Regex GetRef = new(@"get\(\s*[""']([^""']+)[""']\s*\)", RegexOptions.Compiled);
+    private static readonly JsonElement NullValue = JsonSerializer.SerializeToElement<object?>(null);
 
     /// <summary>
     /// Фаза 2 (#370): вычисляет расчётные поля по всему дереву — верхний уровень + вложенные составные.
@@ -37,7 +38,7 @@ public static class ComputedFieldResolver
         {
             if (ctx.Data[key] is not JsonElement je) continue;
             var childType = CompositeTypeOf(key, fields);
-            ctx.Set(key, ProcessObject(je, childType, byId, evaluator, diagnostics, key));
+            ctx.Set(key, ResolveObject(je, childType, byId, evaluator, diagnostics, key));
         }
     }
 
@@ -52,27 +53,29 @@ public static class ComputedFieldResolver
         if (computed.Count == 0) return;
 
         var scope = BuildVars(ctx);
-        var evaluated = RunComputedInScope(computed, scope, evaluator, diagnostics, path: "");
-        foreach (var key in evaluated)
-            ctx.Set(key, scope.GetValueOrDefault(key));
+        var schemaKeys = effectiveFields.Select(f => f.Key).ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
+        var evaluated = RunComputedInScope(computed, schemaKeys, scope, evaluator, diagnostics, path: "");
+        foreach (var key in evaluated.Keys)
+            ctx.Set(key, scope[key]);
     }
 
-    // Рекурсивная пересборка значения с вычислением computed на каждом уровне-объекте (по образцу TypeStamper.Process).
-    private static JsonElement ProcessObject(
+    /// <summary>Вычисляет поля развёрнутого объекта и его вложенных значений.</summary>
+    public static JsonElement ResolveObject(
         JsonElement v, Guid? declaredTypeId,
         IReadOnlyDictionary<Guid, DocumentType> byId,
         IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics, string path)
     {
         if (v.ValueKind == JsonValueKind.Array)
             return JsonSerializer.SerializeToElement(
-                v.EnumerateArray().Select((it, i) => ProcessObject(it, declaredTypeId, byId, evaluator, diagnostics, $"{path}[{i}]")).ToList());
+                v.EnumerateArray().Select((it, i) => ResolveObject(it, declaredTypeId, byId, evaluator, diagnostics, $"{path}[{i}]")).ToList());
         if (v.ValueKind != JsonValueKind.Object) return v;
 
         Guid? actualFromRef = null;
         foreach (var p in v.EnumerateObject())
         {
             if (p.Name == "$ref") return v; // неразрешённая ссылка — не данные
-            if (p.Name == TypeStamper.TypeIdKey && Guid.TryParse(p.Value.GetString(), out var tid)) actualFromRef = tid;
+            if (p.Name == TypeStamper.TypeIdKey && p.Value.ValueKind == JsonValueKind.String
+                && Guid.TryParse(p.Value.GetString(), out var tid)) actualFromRef = tid;
         }
 
         var typeId = actualFromRef ?? declaredTypeId;
@@ -85,7 +88,7 @@ public static class ComputedFieldResolver
         foreach (var p in v.EnumerateObject())
         {
             var childDeclared = fields is not null ? CompositeTypeOf(p.Name, fields) : null;
-            dict[p.Name] = ProcessObject(p.Value, childDeclared, byId, evaluator, diagnostics, $"{path}.{p.Name}");
+            dict[p.Name] = ResolveObject(p.Value, childDeclared, byId, evaluator, diagnostics, $"{path}.{p.Name}");
         }
 
         // Вычисляем computed-поля ЭТОГО типа против siblings объекта.
@@ -94,26 +97,26 @@ public static class ComputedFieldResolver
             var computed = fields.Values.Where(f => f.Computed && !string.IsNullOrWhiteSpace(f.Expression)).ToList();
             if (computed.Count > 0)
             {
-                var scope = dict.ToDictionary(kv => kv.Key, kv => ToClr(kv.Value), StringComparer.OrdinalIgnoreCase);
-                var evaluated = RunComputedInScope(computed, scope, evaluator, diagnostics, path);
-                foreach (var key in evaluated)
-                    dict[key] = JsonSerializer.SerializeToElement(scope.GetValueOrDefault(key));
+                var schemaKeys = fields.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
+                var scope = BuildObjectVars(dict, schemaKeys);
+                foreach (var (key, result) in RunComputedInScope(computed, schemaKeys, scope, evaluator, diagnostics, path))
+                    dict[key] = result;
             }
         }
         return JsonSerializer.SerializeToElement(dict);
     }
 
-    // Топосорт + вычисление computed-полей одного объекта; результаты пишутся в scope (для зависимых
-    // computed). Возвращает вычисленные ключи (в порядке; циклические исключены — их не пишем в вывод).
-    private static List<string> RunComputedInScope(
-        List<SchemaFieldInfo> computed, Dictionary<string, object?> scope,
+    // В scope остаются значения для зависимых формул. Для вложенных полей возвращаем уже проверенный JSON.
+    private static Dictionary<string, JsonElement> RunComputedInScope(
+        List<SchemaFieldInfo> computed, ILookup<string, string> schemaKeys, Dictionary<string, object?> scope,
         IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics, string path)
     {
         var byKey = computed.ToDictionary(f => f.Key);
         var computedKeys = byKey.Keys.ToHashSet();
         var deps = computed.ToDictionary(
             f => f.Key,
-            f => ReferencedKeys(f.Expression!).Where(computedKeys.Contains).ToHashSet());
+            f => ReferencedKeys(f.Expression!).Select(key => DeclaredKey(key, schemaKeys)).OfType<string>()
+                .Where(computedKeys.Contains).ToHashSet());
 
         var (order, cyclic) = TopoSort(computed.Select(f => f.Key).ToList(), deps);
 
@@ -121,22 +124,54 @@ public static class ComputedFieldResolver
             diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, key),
                 $"Циклическая зависимость расчётного поля «{Title(byKey[key])}».", "computed-cycle"));
 
+        var evaluated = new Dictionary<string, JsonElement>();
         foreach (var key in order)
         {
             var f = byKey[key];
             try
             {
-                scope[key] = evaluator.Evaluate(f.Expression!, scope);
+                var value = evaluator.Evaluate(f.Expression!, scope);
+                evaluated[key] = JsonSerializer.SerializeToElement(value);
+                scope[key] = value;
             }
             catch (Exception ex)
             {
                 diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, key),
                     $"Ошибка расчётного поля «{Title(f)}»: {ex.Message}", "computed-error"));
                 scope[key] = null;
+                evaluated[key] = NullValue;
             }
         }
-        return order; // только вычисленные (не циклические) — их пишем в вывод
+        return evaluated;
     }
+
+    private static Dictionary<string, object?> BuildObjectVars(Dictionary<string, JsonElement> data,
+        ILookup<string, string> schemaKeys)
+    {
+        var scope = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var storedKeys = data.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
+        foreach (var keys in schemaKeys)
+        {
+            var oldKey = keys.Count() == 1 ? OnlyKey(storedKeys[keys.Key]) : null;
+            foreach (var key in keys)
+            {
+                if (!data.TryGetValue(key, out var value) && oldKey is not null) value = data[oldKey];
+                scope[key] = ToClr(value);
+            }
+        }
+        // Реквизиты вне схемы по-прежнему доступны формулам, если не скрывают объявленное поле.
+        foreach (var (key, value) in data)
+            if (!schemaKeys.Contains(key)) scope[key] = ToClr(value);
+        return scope;
+    }
+
+    private static string? DeclaredKey(string key, ILookup<string, string> schemaKeys)
+    {
+        var matches = schemaKeys[key];
+        return matches.Contains(key, StringComparer.Ordinal) ? key : OnlyKey(matches);
+    }
+
+    private static string? OnlyKey(IEnumerable<string> keys) => keys.Take(2).ToArray() is [var match] ? match : null;
 
     /// <summary>Объявленный composite-тип поля (complex/doc-ref/array/doc-array), иначе null.</summary>
     private static Guid? CompositeTypeOf(string key, IReadOnlyDictionary<string, SchemaFieldInfo> fields)

@@ -48,9 +48,8 @@ public abstract class InvoiceLineTestBase(InvoiceLineHost host)
     protected static Guid conduit;
 
     /// <summary>
-    /// Посев: типы «Организация» и «Номенклатура» заводит ЧЕЛОВЕК (первый) и миграция ядра там, где есть
-    /// материалы (второй) — на чистой базе нет ни того, ни другого. Заводим оба, повторяем проекцию типов
-    /// модуля (она идемпотентна) и кладём две организации и две позиции номенклатуры.
+    /// Посев со старой схемой номенклатуры. Числовой внешний ключ требует сверки, поэтому проекция
+    /// сохраняет открытую схему заказчика. Системную номенклатуру проверяет чистый хост UNF-02.
     /// </summary>
     public async Task InitializeAsync()
     {
@@ -60,7 +59,8 @@ public abstract class InvoiceLineTestBase(InvoiceLineHost host)
             if (supplier != Guid.Empty) return;
 
             var organizations = await TypeAsync(TestDirectories.OrganizationCode, "Организация");
-            var nomenclature = await TypeAsync(TestDirectories.NomenclatureCode, "Номенклатура");
+            var nomenclature = await TypeAsync(TestDirectories.NomenclatureCode, "Номенклатура",
+                """{"fields":[{"key":"КлючВ1С","title":"Старый внешний ключ","type":"number"}]}""");
 
             using (var scope = host.Services.CreateScope())
                 await scope.ServiceProvider.ProjectModuleTypesAsync();
@@ -253,7 +253,7 @@ public abstract class InvoiceLineTestBase(InvoiceLineHost host)
         Assert.True(response.IsSuccessStatusCode,
             $"{(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
 
-    protected async Task<Guid> TypeAsync(string code, string name)
+    protected async Task<Guid> TypeAsync(string code, string name, string schema = """{"fields":[]}""")
     {
         using var scope = host.Services.CreateScope();
         var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
@@ -262,7 +262,7 @@ public abstract class InvoiceLineTestBase(InvoiceLineHost host)
         if (found.Count == 0)
         {
             found = [DocumentType.Create(name, code, DocumentTypeKind.Composite, null,
-                JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Shared)];
+                JsonDocument.Parse(schema), TypeOwner.Core, TypeVisibility.Shared)];
             await types.AddAsync(found[0]);
             await types.SaveChangesAsync();
         }

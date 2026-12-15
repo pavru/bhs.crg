@@ -1,4 +1,5 @@
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Domain.Reconciliation;
 using Microsoft.EntityFrameworkCore;
 
@@ -96,6 +97,7 @@ public partial class BackupService
         var dataSetBindings = full ? await db.DataSetBindings.AsNoTracking().ToListAsync(ct) : [];
         var reconciliations = full ? await db.Reconciliations.AsNoTracking().ToListAsync(ct) : [];
         var materialLinks = full ? await db.MaterialQualityLinks.AsNoTracking().ToListAsync(ct) : [];
+        var snapshots = await new MaterialLinkHistory(db).ReadAsync(materialLinks.Select(link => link.Id), ct);
 
         // Привязка, потерявшая объект-владельца, — та же сирота, что и шаблон без типа: внешнего
         // ключа на OwnerId нет, и на рабочей базе таких две из двенадцати. В копии от неё вреда
@@ -222,7 +224,8 @@ public partial class BackupService
                 r.CreatedAt, r.UpdatedAt)).ToArray() : null,
             MaterialQualityLinks: full ? materialLinks.Select(l => new BackupMaterialQualityLink(
                 l.Id, l.Scope.ToString(), l.ScopeId, l.MaterialKey, l.MaterialLabel,
-                l.QualityDocumentId, l.CreatedAt, l.UpdatedAt)).ToArray() : null,
+                l.QualityDocumentId, l.CreatedAt, l.UpdatedAt, snapshots.GetValueOrDefault(l.Id)?.MaterialTypeId,
+                snapshots.GetValueOrDefault(l.Id)?.ArticleSlots)).ToArray() : null,
             // Журнал действий — в любой копии, включая конфигурационную (ТЗ CORE-28). Читается
             // через службу, а не из набора: прямой доступ к журналу есть только у неё.
             ActivityLog: activity.Select(r => new BackupActivityRecord(

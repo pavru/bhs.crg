@@ -24,11 +24,50 @@ public static class CoreDirectories
     /// </summary>
     public static IReadOnlyDictionary<Guid, DocumentType>? Family(IReadOnlyList<DocumentType> all, string code)
     {
-        var root = all.FirstOrDefault(t => t.Code == code);
+        var root = all.FirstOrDefault(t => string.Equals(t.Code, code, StringComparison.OrdinalIgnoreCase));
         if (root is null) return null;
         var byId = all.ToDictionary(t => t.Id);
         return all.Where(t => DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, root.Id, byId))
             .ToDictionary(t => t.Id);
+    }
+
+    internal static bool IsLegacyArticleField(string key, string? title) =>
+        key.Contains("артикул", StringComparison.OrdinalIgnoreCase)
+        || title?.Contains("артикул", StringComparison.OrdinalIgnoreCase) == true;
+
+    internal static bool IsUnitFieldName(string? name) => name is not null
+        && (name.StartsWith("единиц", StringComparison.OrdinalIgnoreCase) || IsUnitAbbreviation(name));
+
+    internal static bool IsLegacyUnitIdentityName(string? name) => name is not null
+        && (name.Trim().Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant().Replace('Ё', 'Е')
+            is "ЕДИНИЦА" or "ЕДИНИЦЫ" or "ЕДИНИЦАИЗМЕРЕНИЯ" or "ЕДИНИЦЫИЗМЕРЕНИЯ" or "ЕДИНИЦАУЧЕТА"
+            || IsUnitAbbreviation(name));
+
+    private static bool IsUnitAbbreviation(string name) =>
+            name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("едизм", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("едпоставщика", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("uom", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith("uom", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ед", StringComparison.OrdinalIgnoreCase);
+
+    internal static HashSet<Guid> KnownUnitTypes(IReadOnlyList<DocumentType> all)
+    {
+        var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Family;
+        var system = Family(all, CoreRecordTypes.UnitCode);
+        var roots = all.Where(type => RoleResolution.IsDirectory(type) && !nomenclature.ContainsKey(type.Id)
+            && (IsUnitFieldName(type.Code) || IsUnitFieldName(type.Name)
+                || type.Code.Equals("ОКЕИ", StringComparison.OrdinalIgnoreCase)
+                || type.Code.Equals("OKEI", StringComparison.OrdinalIgnoreCase)
+                || type.Name.StartsWith("справочник единиц", StringComparison.OrdinalIgnoreCase)
+                || type.Name.StartsWith("классификатор единиц", StringComparison.OrdinalIgnoreCase)
+                || type.Name.Contains("классификатор единиц измерения", StringComparison.OrdinalIgnoreCase)))
+            .Select(type => type.Id).ToHashSet();
+        var byId = all.ToDictionary(type => type.Id);
+        return all.Where(type => RoleResolution.IsDirectory(type) && (system?.ContainsKey(type.Id) == true
+            || !nomenclature.ContainsKey(type.Id)
+                && roots.Any(id => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, id, byId))))
+            .Select(type => type.Id).ToHashSet();
     }
 
     /// <summary>Строковое значение поля; пустое и отсутствующее — <c>null</c>. Число — его записью.</summary>
@@ -82,6 +121,11 @@ public static class CoreDirectories
 public sealed record WorkTypeKeys(
     string? Code, string? Name, string? Unit, string? RequiresLocation, string? RequiresMaterials, string? ProducesId)
 {
+    private string? LegacyUnit { get; init; }
+
+    public string? ReadUnitKey(JsonElement data) =>
+        LegacyUnit is { } legacy && CoreDirectories.Reference(data, legacy) is not null ? legacy : Unit;
+
     /// <param name="unitTypes">Тип единиц и его подтипы: цель поля сверяется с ними.</param>
     public static WorkTypeKeys Of(DocumentType type, IReadOnlyList<DocumentType> all, IReadOnlyCollection<Guid> unitTypes)
     {
@@ -89,14 +133,41 @@ public sealed record WorkTypeKeys(
         // Состав с тэгами — один на три признака: каждый вызов TaggedKey разбирал бы цепочку заново.
         var tagged = SchemaTags.TaggedFieldsInSchemaOrder(type, all);
         string? Tagged(string tag) => tagged.Where(f => f.Tag.Code == tag).Select(f => f.Key).FirstOrDefault();
-        // Единица — по цели, а не по тэгу: тэга у поля нет, а цель ядро объявило само и заказчик её не
-        // меняет (поле от ядра). По ключу искать нельзя — его переименуют.
-        var unit = DocumentTypeSchemaReader.EffectiveFields(type.Id, all.ToDictionary(t => t.Id))
-            .FirstOrDefault(f => DocumentTypeSchemaReader.IsSingleComposite(f.Type)
-                && f.TypeId is { } target && unitTypes.Contains(target))?.Key;
-        return new(
-            identity.ElementAtOrDefault(0), identity.ElementAtOrDefault(1), unit,
+        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, all.ToDictionary(t => t.Id));
+        string? CanonicalText(string key) => fields.FirstOrDefault(field => field.Key == key
+            && field.Type is "string" or "text" && !field.Computed && !field.Locked)?.Key;
+        var legacyCode = CanonicalText("Код");
+        var legacyName = CanonicalText("Наименование");
+        var code = identity.FirstOrDefault();
+        var name = identity.ElementAtOrDefault(1);
+        if (identity.Count == 0) (code, name) = (legacyCode, legacyName);
+        if (identity.Count == 1)
+        {
+            var order = tagged.First(field => field.Key == code && field.Tag.Code == FunctionalTag.Identity).Tag.Order;
+            var hasLegacyPair = legacyCode is not null && legacyName is not null;
+            if (order == 2 || order != 1 && hasLegacyPair && code == legacyName)
+                (code, name) = (legacyCode == code ? null : legacyCode, code);
+            else if (hasLegacyPair && code != legacyName)
+                name = legacyName;
+        }
+        var readableUnits = fields.Where(f => DocumentTypeSchemaReader.IsSingleComposite(f.Type)
+            && f.TypeId is { } target && unitTypes.Contains(target)).ToArray();
+        var units = readableUnits.Where(f => f.Type == "complex" && !f.Computed).ToArray();
+        // Проецированное поле сохраняет назначение при расширении схемы. В старой схеме
+        // короткая форма уже писала в каноническое поле, если справочник имеет несколько ссылок.
+        var projectedUnits = units.Where(f => f.ReferenceOnly).ToArray();
+        var unit = projectedUnits.Length == 1 ? projectedUnits[0].Key
+            : readableUnits.FirstOrDefault(f => f.Key == CoreRecordTypes.UnitCode && !f.Computed)?.Key
+                ?? (units.Length == 1 ? units[0].Key : null);
+        return new WorkTypeKeys(
+            code, name,
+            unit,
             Tagged(FunctionalTag.WorkRequiresLocation), Tagged(FunctionalTag.WorkRequiresMaterials),
-            Tagged(FunctionalTag.WorkProducesId));
+            Tagged(FunctionalTag.WorkProducesId))
+        {
+            // Старая запись могла хранить единицу в первом поле с нужной целью.
+            LegacyUnit = projectedUnits.Length == 0 && readableUnits.FirstOrDefault() is { } previous
+                && previous.Key != unit ? previous.Key : null,
+        };
     }
 }

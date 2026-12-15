@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Endpoints.Documents;
 using BHS.CRG.Application.Common;
@@ -57,15 +58,15 @@ public static class WorkTypeEndpoints
             if (CoreDirectories.Family(all, CoreRecordTypes.WorkTypeCode) is not { } family)
                 return DirectoryMissingResult(all);
 
-            // Ключи — по типу, а не по записи, и только под поиск: схема разбирается раз на тип.
-            var units = CoreDirectories.Family(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
+            // Схема разбирается один раз на тип для поиска и для отображения в короткой форме.
+            var units = UnitTypes(all);
+            var keys = family.ToDictionary(pair => pair.Key, pair => WorkTypeKeys.Of(pair.Value, all, units));
             var entries = new List<DomainObject>();
             foreach (var typeId in family.Keys)
             {
                 var found = await m.Send(new ListCommonDataEntriesQuery(records, CompositeTypeId: typeId), ct);
                 if (string.IsNullOrWhiteSpace(q)) { entries.AddRange(found); continue; }
-                var keys = WorkTypeKeys.Of(family[typeId], all, units);
-                entries.AddRange(found.Where(e => Matches(e, q.Trim(), keys)));
+                entries.AddRange(found.Where(e => Matches(e, q.Trim(), keys[typeId])));
             }
             if (groupId is not null || ungrouped == true)
             {
@@ -75,7 +76,7 @@ public static class WorkTypeEndpoints
                 if (matching is null) return WorkTypeGroupEndpoints.GroupNotFound();
                 entries.RemoveAll(entry => matching.Contains(entry.Id) == (ungrouped == true));
             }
-            return Results.Ok(entries.Select(CommonDataEntryDto.From).Select(RecordRequests.Elide));
+            return Results.Ok(entries.Select(entry => RecordRequests.Elide(WithFields(entry, keys[entry.CompositeTypeId]))));
         });
 
         // По идентификатору — запись ЦЕЛИКОМ: этот путь кормит редактор (issue #520).
@@ -89,15 +90,36 @@ public static class WorkTypeEndpoints
                 return DirectoryMissingResult(all);
             // Тип — сам классификатор либо его подтип; иной тип дверь не заводит, иначе право на
             // классификатор открывало бы заведение записей любого справочника.
-            var typeId = req.CompositeTypeId ?? family.Values.First(t => t.Code == CoreRecordTypes.WorkTypeCode).Id;
-            if (!family.ContainsKey(typeId)) return Results.BadRequest(new { error = NotAWorkType });
-            if (RecordRequests.ParseData(req.Data) is not { } data) return Results.BadRequest(new { error = RecordRequests.DataNotJson });
+            var typeId = req.CompositeTypeId ?? family.Values.First(t =>
+                string.Equals(t.Code, CoreRecordTypes.WorkTypeCode, StringComparison.OrdinalIgnoreCase)).Id;
+            if (!family.TryGetValue(typeId, out var type)) return Results.BadRequest(new { error = NotAWorkType });
+            var keys = WorkTypeKeys.Of(type, all, UnitTypes(all));
+            var data = req.WorkType is null ? RecordRequests.ParseData(req.Data) : null;
+            var displayName = req.DisplayName;
+            if (req.WorkType is { } quick)
+            {
+                if (req.Data is not null || string.IsNullOrWhiteSpace(quick.Code)
+                    || string.IsNullOrWhiteSpace(quick.Name) || quick.UnitId == Guid.Empty)
+                    return Results.BadRequest(new { error = "Назовите код, наименование и единицу нового вида работы отдельными полями." });
+                if (keys is not { Code: { } code, Name: { } name, Unit: { } unit } || code == unit || name == unit)
+                    return Results.Conflict(new { error = "В схеме вида работы нужно сопоставить код, наименование и единицу." });
+                data = JsonSerializer.SerializeToDocument(new Dictionary<string, object>
+                {
+                    [code] = quick.Code.Trim(), [name] = quick.Name.Trim(),
+                    [unit] = new Dictionary<string, object>
+                    {
+                        ["$ref"] = "catalog", ["entryId"] = quick.UnitId, ["displayName"] = quick.UnitName ?? "",
+                    },
+                });
+                displayName = $"{quick.Code.Trim()} {quick.Name.Trim()}";
+            }
+            if (data is null) return Results.BadRequest(new { error = RecordRequests.DataNotJson });
 
             try
             {
-                return Results.Ok(CommonDataEntryDto.From(await m.Send(new CreateCommonDataEntryCommand(
-                    req.DisplayName, typeId, data, Scope(req.Scope), req.ScopeId, req.Aliases,
-                    req.CreateAnyway ?? false, req.RefsStandIn), ct)));
+                return Results.Ok(WithFields(await m.Send(new CreateCommonDataEntryCommand(
+                    displayName, typeId, data, Scope(req.Scope), req.ScopeId, req.Aliases,
+                    req.CreateAnyway ?? false, req.RefsStandIn), ct), keys));
             }
             // Тот же ответ, что у общего адреса (issue #1185): вид с тем же кодом лежит в архиве, и экран
             // предлагает вернуть его кнопкой или завести, подтвердив.
@@ -167,6 +189,12 @@ public static class WorkTypeEndpoints
     /// <summary>Версия из <c>If-Match</c> — общим помощником дверей, отказ — словами вида работы.</summary>
     private static IResult? Seen(HttpRequest http, DomainObject entry, out string seen) =>
         OwnDoorWrites.Seen(http, entry, Moved, out seen);
+
+    internal static HashSet<Guid> UnitTypes(IReadOnlyList<DocumentType> all) =>
+        CoreDirectories.Family(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
+
+    internal static CommonDataEntryDto WithFields(DomainObject entry, WorkTypeKeys keys) =>
+        CommonDataEntryDto.From(entry) with { WorkTypeFields = new(keys.Code, keys.Name, keys.ReadUnitKey(entry.Data.RootElement)) };
 
     /// <summary>Совпадает ли вид работы с поиском: код, наименование, название записи, псевдонимы.</summary>
     private static bool Matches(DomainObject entry, string q, WorkTypeKeys keys)
@@ -243,7 +271,9 @@ public static class WorkTypeEndpoints
     /// </summary>
     private record CreateWorkTypeRequest(
         string DisplayName, string? Data, string[]? Aliases, bool? CreateAnyway = null, string? Scope = null, Guid? ScopeId = null,
-        Guid? RefsStandIn = null, Guid? CompositeTypeId = null);
+        Guid? RefsStandIn = null, Guid? CompositeTypeId = null, QuickWorkType? WorkType = null);
+
+    private record QuickWorkType(string? Code, string? Name, Guid UnitId, string? UnitName);
 
     private record UpdateWorkTypeRequest(string DisplayName, string? Data, string[]? Aliases);
 }

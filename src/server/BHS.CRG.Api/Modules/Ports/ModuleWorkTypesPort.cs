@@ -53,7 +53,7 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
 
         var keys = family.ToDictionary(t => t.Key, t => WorkTypeKeys.Of(t.Value, all, [.. units.Keys]));
         var read = entries.Select(e => (Entry: e, Keys: keys[e.CompositeTypeId],
-            Unit: CoreDirectories.Reference(e.Data.RootElement, keys[e.CompositeTypeId].Unit))).ToList();
+            Unit: CoreDirectories.Reference(e.Data.RootElement, keys[e.CompositeTypeId].ReadUnitKey(e.Data.RootElement)))).ToList();
 
         // Название единицы — по самой записи единицы, а не по снимку в ссылке: единицу переименовывают,
         // а снимок в данных вида работы остаётся прежним.

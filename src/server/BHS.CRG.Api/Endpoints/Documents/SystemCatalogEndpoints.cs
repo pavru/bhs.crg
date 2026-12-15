@@ -69,12 +69,17 @@ internal static class SystemCatalogEndpoints
             ? editors.Where(row => row.Value is not null && !moduleEditors.ContainsKey(row.Key)).Select(row => row.Key).ToArray()
             : [];
         var workTypeFamily = CoreDirectories.Family(allTypes, CoreRecordTypes.WorkTypeCode);
+        var units = WorkTypeEndpoints.UnitTypes(allTypes);
+        var workTypeFields = workTypeFamily?.ToDictionary(pair => pair.Key,
+            pair => WorkTypeKeys.Of(pair.Value, allTypes, units)) ?? [];
         return Results.Ok(new
         {
-            entries = visible.Select(CommonDataEntryDto.From).Select(RecordRequests.Elide),
+            entries = visible.Select(entry => workTypeFields.TryGetValue(entry.CompositeTypeId, out var fields)
+                ? WorkTypeEndpoints.WithFields(entry, fields) : CommonDataEntryDto.From(entry)).Select(RecordRequests.Elide),
             createTypeIds,
             types = summaries,
-            workTypeRootId = workTypeFamily?.Values.FirstOrDefault(type => type.Code == CoreRecordTypes.WorkTypeCode)?.Id,
+            workTypeRootId = workTypeFamily?.Values.FirstOrDefault(type =>
+                string.Equals(type.Code, CoreRecordTypes.WorkTypeCode, StringComparison.OrdinalIgnoreCase))?.Id,
             workTypeTypeIds = workTypeFamily?.Keys.ToArray() ?? [],
             groups,
             trees,

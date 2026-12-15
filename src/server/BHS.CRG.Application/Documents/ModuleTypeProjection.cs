@@ -5,6 +5,7 @@ using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 using Mediator;
 
 namespace BHS.CRG.Application.Documents;
@@ -157,6 +158,8 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
             || all.Any(existing => existing.Id == id && existing != type)))
             throw new ConflictException($"Код или идентификатор системного типа «{spec.Code}» занят чужим определением.");
 
+        if (type is not null && IncompatibleOpenDefinition(spec, type)) return null;
+
         var parentId = ResolveParent(spec, all, typeExists: type is not null);
         // Родителя нет, наследника тоже — заводить нечего (см. SkipWhenBlocked).
         if (parentId is null && spec.Parent is { Length: > 0 } && type is null) return null;
@@ -181,7 +184,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
                 : DocumentType.Create(spec.Name, spec.Code, spec.Kind, parentId, schema,
                     spec.Module, TypeVisibility.Shared, storage: spec.Storage, editLevel: spec.Level);
             type.SetGroup(spec.Group);
-            EnsureCardinalityHolds(type, all, spec);
+            EnsureCardinalityHolds(tags, type, all, spec);
             await repo.AddAsync(type, ct);
             await repo.SaveChangesAsync(ct);
             return type;
@@ -199,7 +202,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         if (spec.Parent is { Length: > 0 }) type.SetParent(parentId);
         EnsureCarrierUnchanged(type, spec);
         EnsureKindUnchanged(type, spec);
-        EnsureCardinalityHolds(type.WithSchema(projected), all, spec);
+        EnsureCardinalityHolds(tags, type.WithSchema(projected), all, spec);
         type.UpdateSchema(projected);
         // Уровень и владелец — свойства модуля, и он их подтверждает каждым стартом.
         // Название и группу НЕ трогаем после создания: их правит администратор, и возвращать их
@@ -209,6 +212,94 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         repo.Update(type);
         await repo.SaveChangesAsync(ct);
         return type;
+    }
+
+    /// <summary>
+    /// Пробная проекция справочников и сведений строки в порядке запуска 3.6.16.
+    /// Прежний выпуск пропускал только отсутствующую цель и доходил до проверок
+    /// схемы даже у несовместимого открытого типа. База и входные определения не меняются.
+    /// </summary>
+    public static IReadOnlyList<(string Code, string Reason)> PreviousCatalogConflicts(
+        IReadOnlyList<ModuleTypeSpec> specs, IReadOnlyList<DocumentType> all, TagCatalog tags,
+        IReadOnlyList<DocumentType> beforeUpdate)
+    {
+        var catalog = all.ToList();
+        var originals = beforeUpdate.ToDictionary(type => type.Id);
+        var conflicts = new List<(string, string)>();
+        foreach (var spec in specs)
+        {
+            try
+            {
+                if (ProjectPreviousCatalog(spec, catalog, tags) is not { } projected) continue;
+                // Старый выпуск удаляет системные поля, которых нет в его объявлении. Сохраняем
+                // ключи, существовавшие до обновления, в том числе принятые под именем заказчика.
+                if (originals.GetValueOrDefault(projected.Id) is { } original)
+                {
+                    var projectedKeys = DocumentTypeSchemaReader.OwnFields(projected.Schema).Select(field => field.Key).ToHashSet();
+                    var removed = DocumentTypeSchemaReader.OwnFields(original.Schema).Select(field => field.Key)
+                        .Where(key => !projectedKeys.Contains(key)).ToArray();
+                    if (removed.Length > 0)
+                        conflicts.Add((spec.Code, $"Прежний проектор удалит существующие поля: {string.Join(", ", removed)}."));
+                }
+                catalog.RemoveAll(type => type.Id == projected.Id);
+                catalog.Add(projected);
+                if (spec.Code == CoreRecordTypes.WorkTypeCode
+                    && PreviousWorkLookupConflict(beforeUpdate, catalog) is { } reason)
+                    conflicts.Add((spec.Code, reason));
+            }
+            catch (ConflictException error)
+            {
+                conflicts.Add((spec.Code, error.Message));
+                break;
+            }
+        }
+        return conflicts;
+    }
+
+    private static string? PreviousWorkLookupConflict(IReadOnlyList<DocumentType> beforeUpdate,
+        IReadOnlyList<DocumentType> projected)
+    {
+        if (CoreDirectories.Family(beforeUpdate, CoreRecordTypes.WorkTypeCode) is not { } workTypes) return null;
+        var projectedById = projected.ToDictionary(type => type.Id);
+        foreach (var original in workTypes.Values)
+        {
+            // 3.6.16 читает первые два identity. Добавленные при откате канонические поля
+            // могут вытеснить пользовательские из поиска, даже когда они остаются в схеме.
+            var keys = SchemaTags.OrderedKeysWithTag(original, beforeUpdate, FunctionalTag.Identity).Take(2).ToArray();
+            var previousKeys = SchemaTags.OrderedKeysWithTag(projectedById[original.Id], projected,
+                FunctionalTag.Identity).Take(keys.Length);
+            if (!keys.SequenceEqual(previousKeys))
+                return $"Прежний проектор изменит действующий ключ поиска у типа «{original.Name}»: {string.Join(", ", keys)}.";
+        }
+        return null;
+    }
+
+    private static DocumentType? ProjectPreviousCatalog(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all,
+        TagCatalog tags)
+    {
+        var type = all.FirstOrDefault(type => string.Equals(type.Code, spec.Code, StringComparison.OrdinalIgnoreCase));
+        if (ForeignCodeHolder(spec, all) is not null) return null;
+
+        var targets = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (var field in spec.Fields.Where(field => field.Target is not null))
+        {
+            if (TargetOf(field, all) is not { } target) return null;
+            if (!CanUseTarget(spec, target))
+                throw new ConflictException($"Тип «{target.Name}» несовместим с целью поля «{field.Key}».");
+            targets[field.Key] = target.Id;
+        }
+
+        if (type is null && NameTakenBy(spec, all) is not null) return null;
+        var schema = JsonDocument.Parse(Schema(spec, type?.Schema, targets).ToJsonString());
+        if (type is not null)
+        {
+            EnsureCarrierUnchanged(type, spec);
+            EnsureKindUnchanged(type, spec);
+        }
+        var projected = type?.WithSchema(schema) ?? DocumentType.Create(spec.Name, spec.Code, spec.Kind,
+            null, schema, spec.Module, TypeVisibility.Shared, storage: spec.Storage, editLevel: spec.Level);
+        EnsureCardinalityHolds(tags, projected, all, spec);
+        return projected;
     }
 
     /// <summary>
@@ -260,7 +351,8 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// <para>Отказ останавливает старт, как и прочие расхождения объявления с базой: тихо это
     /// значило бы оставить систему с типом, в котором код модуля найдёт не то поле.</para>
     /// </summary>
-    private void EnsureCardinalityHolds(DocumentType projected, IReadOnlyList<DocumentType> all, ModuleTypeSpec spec)
+    private static void EnsureCardinalityHolds(TagCatalog tags, DocumentType projected, IReadOnlyList<DocumentType> all,
+        ModuleTypeSpec spec)
     {
         var violations = TagCardinalityValidator.Validate(tags, projected, all);
         if (violations.Count == 0) return;
@@ -316,6 +408,25 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         return root;
     }
 
+    /// <summary>Неизменённое заводское определение, которое проекция может воссоздать.</summary>
+    public static bool IsInitialType(DocumentType type, ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
+    {
+        if (type.Code != spec.Code || type.Name != spec.Name || type.Kind != spec.Kind
+            || type.Module != spec.Module || type.Storage != spec.Storage || type.EditLevel != spec.Level
+            || spec.CanonicalId is not null || type.Visibility != TypeVisibility.Shared || type.ReadChannels.Count != 0
+            || spec.Parent is not null || type.ParentId is not null || type.Group != spec.Group
+            || type.IsAbstract || type.AllowsProxy || type.PluginBindings.RootElement.ValueKind != JsonValueKind.Array
+            || type.PluginBindings.RootElement.GetArrayLength() != 0)
+            return false;
+        var targets = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (var field in spec.Fields.Where(field => field.Target is not null || field.TargetRole is not null))
+        {
+            if (TargetOf(field, all) is not { } target) return false;
+            targets[field.Key] = target.Id;
+        }
+        return JsonNode.DeepEquals(JsonNode.Parse(type.Schema.RootElement.GetRawText()), Schema(spec, null, targets));
+    }
+
     public static JsonDocument ClassificationSchema() => JsonDocument.Parse(Schema(
         CoreRecordTypes.ClassificationGroup, null, new Dictionary<string, Guid>
         {
@@ -334,7 +445,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// класс ошибки стоил дефекта в #1004 и ещё одного в #1008; лечится он не памятью, а тем, что
     /// умолчание здесь — «сохранить», а не «забыть».</para>
     /// </summary>
-    private static JsonObject Field(
+    internal static JsonObject Field(
         ModuleFieldSpec f, JsonObject? existing, IReadOnlyDictionary<string, Guid> targets)
     {
         var node = existing ?? [];
@@ -370,12 +481,14 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// </summary>
     private static string MergedTitle(ModuleFieldSpec f, JsonObject node)
     {
-        if (node["title"]?.GetValue<string>() is not { Length: > 0 } shown) return f.Title;
+        if (node["title"] is not JsonValue title || !title.TryGetValue<string>(out var shown)
+            || string.IsNullOrEmpty(shown)) return f.Title;
 
         // Метки нет — поле легло до того, как она появилась. Отличить правку человека от прошлого
         // объявления уже нечем, и выбор здесь в пользу человека: его работа дороже одной подписи.
         // Метку ставим сейчас, и со следующего старта поле живёт по общему правилу.
-        if (node[SchemaFieldModuleTitle.Property]?.GetValue<string>() is not { } declared) return shown;
+        if (node[SchemaFieldModuleTitle.Property] is not JsonValue moduleTitle
+            || !moduleTitle.TryGetValue<string>(out var declared) || declared is null) return shown;
 
         return string.Equals(shown, declared, StringComparison.Ordinal) ? f.Title : shown;
     }
@@ -492,8 +605,9 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
 
             var target = TargetOf(f, all);
 
-            // Цели нет — пропуск, а не отказ, и для уже заведённого типа тоже (см. ниже).
-            if (target is null && spec.SkipWhenBlocked) return null;
+            // Зависимость может быть занята старым пользовательским определением. Для
+            // отложенной проекции непригодная цель равнозначна отсутствующей.
+            if (spec.SkipWhenBlocked && (target is null || !CanUseTarget(spec, target))) return null;
 
             if (target is null)
                 throw new ConflictException(f.TargetRole is { Length: > 0 } role
@@ -554,6 +668,16 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
                 : $"типа «{f.Target}»")
             .FirstOrDefault();
 
+    /// <summary>Занятая цель отложенной проекции, которую объявление не может использовать.</summary>
+    public static string? IncompatibleTargetOf(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
+        spec.Fields.Where(f => f.Type is not ("enum" or "primitive"))
+            .Where(f => f.Target is { Length: > 0 } || f.TargetRole is { Length: > 0 })
+            .Select(f => TargetOf(f, all))
+            .FirstOrDefault(target => target is not null && !CanUseTarget(spec, target))?.Name;
+
+    private static bool CanUseTarget(ModuleTypeSpec spec, DocumentType target) =>
+        target.Kind == DocumentTypeKind.Composite && TypeOwnershipRules.Allows(spec.Module, target.Module);
+
     /// <summary>
     /// Цель поля: по коду типа либо по роли (issue #1101). Роль разрешает тот же расчёт, которым
     /// справочник находит порт модулей, — иначе поле счёта и список организаций в его форме могли бы
@@ -600,6 +724,10 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     public static DocumentType? ForeignCodeHolder(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
         all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase)
                                 && !string.Equals(t.Module, spec.Module, StringComparison.OrdinalIgnoreCase));
+
+    public static bool IncompatibleOpenDefinition(ModuleTypeSpec spec, DocumentType type) =>
+        spec.SkipWhenBlocked && type.EditLevel == SchemaEditLevel.Open
+        && (type.Storage != spec.Storage || type.Kind != spec.Kind);
 
     private static ConflictException ForeignCodeRefusal(DocumentType type, ModuleTypeSpec spec) =>
         new(

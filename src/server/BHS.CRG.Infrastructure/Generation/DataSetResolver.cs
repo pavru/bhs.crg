@@ -210,9 +210,8 @@ public class DataSetResolver(
                 //
                 // Действует только когда материализация вообще применяется (собственный маппинг
                 // привязки замещает её целиком — то же правило, что у дискриминатора #716).
-                if (binding.Source.MaterializeTypeId is not null
-                    && DataSetMappingValue.IsEmptyMapping(binding.Mapping)
-                    && MaterializeByIdMode.IsOn(binding.Source.MaterializeByIdColumn))
+                var byMaterialization = DataSetMappingValue.UsesSourceMapping(binding.Mapping, binding.Source.MaterializeTypeId);
+                if (byMaterialization && MaterializeByIdMode.IsOn(binding.Source.MaterializeByIdColumn))
                 {
                     InjectDocumentRefs(ctx, binding, typeId, rows, await TypesAsync(), diagnostics);
                     continue;
@@ -254,8 +253,6 @@ public class DataSetResolver(
                 // маппинг взят С ИСТОЧНИКА: собственный маппинг привязки замещает материализацию
                 // целиком, вместе с правилом — плоский маппинг построчной вариативности не выражает,
                 // и оставить правило в силе значило бы применять его к чужим ключам.
-                var byMaterialization = binding.Source.MaterializeTypeId is not null
-                    && DataSetMappingValue.IsEmptyMapping(binding.Mapping);
                 var selector = byMaterialization
                     ? await BuildVariantSelectorAsync(
                         binding.Source.MaterializeDiscriminator, rows, await TypesAsync(), ct)
@@ -302,7 +299,7 @@ public class DataSetResolver(
                                 // и ResolveContextRefsAsync, и ScanLeftoverRefs пропускают всё, что
                                 // не JsonElement, — то есть сырой маркер уехал бы в data.json и в
                                 // сохранённые данные записи неразрешённым и никем не замеченным.
-                                ctx.Set(fieldKey, value is Dictionary<string, object?> composite
+                                ctx.SetScalarBinding(fieldKey, value is Dictionary<string, object?> composite
                                     ? JsonSerializer.SerializeToElement(composite)
                                     : value);
                         }
@@ -371,11 +368,11 @@ public class DataSetResolver(
                     if (field is not null && DocumentTypeSchemaReader.IsSingleComposite(field.Type))
                     {
                         if (mapped.Count > 0)
-                            ctx.Set(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped[0]));
+                            ctx.SetTabularBinding(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped[0]), rowTypeId);
                     }
                     else
                     {
-                        ctx.Set(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped));
+                        ctx.SetTabularBinding(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped), rowTypeId);
                     }
                 }
 
@@ -478,7 +475,7 @@ public class DataSetResolver(
         IReadOnlyDictionary<Guid, DocumentType> typesById,
         CancellationToken ct)
     {
-        var config = MaterializeVariantSelector.ParseConfig(discriminatorJson);
+        var config = MaterializeDiscriminatorConfig.Parse(discriminatorJson);
         if (config is null) return null;
 
         Dictionary<Guid, Guid>? typeByDocument = null;

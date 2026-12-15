@@ -209,8 +209,8 @@ public sealed class ReportWriter(
     /// <summary>
     /// Сведения строк — JSON-объект без часов (ТЗ WORK-7) и по схеме типа (ТЗ CORE-19.1, CORE-20.2): запертое поле
     /// модуля не кладётся в JSON рядом с колонкой, поле заказчика — по своему виду. Новые строки — одним пакетом
-    /// охраны, правленые — по одной и только с изменёнными сведениями. Пустые сведения при незаведённом типе — не
-    /// отказ: проверять нечего. Отказ называет первую по порядку строку.
+    /// охраны, правленые — по одной и только с изменёнными сведениями. Без типа сохраняем прежние сведения
+    /// и разрешаем пустые. Отказ называет первую по порядку строку с новыми непустыми сведениями.
     /// </summary>
     private async Task EnsureAllowedAsync(
         IReadOnlyList<ReportLineValues> lines, IReadOnlyDictionary<Guid, ReportLine> stored, CancellationToken ct)
@@ -221,11 +221,19 @@ public sealed class ReportWriter(
         var typeId = await types.FindAsync(WorkRecordTypes.LineDetailsCode, ct);
         if (typeId is not { } type)
         {
-            var at = Array.FindIndex(details, d => d != "{}");
-            if (at >= 0)
+            for (var i = 0; i < lines.Count; i++)
+            {
+                using var incoming = JsonDocument.Parse(details[i]);
+                if (!incoming.RootElement.EnumerateObject().Any()) continue;
+                if (stored.TryGetValue(lines[i].Id, out var was))
+                {
+                    using var previous = JsonDocument.Parse(was.Details);
+                    if (JsonElement.DeepEquals(previous.RootElement, incoming.RootElement)) continue;
+                }
                 throw new ConflictException(
-                    $"Строка {at + 1}: сведения не принять — тип «{WorkRecordTypes.LineDetailsCode}» на экземпляре не " +
+                    $"Строка {i + 1}: сведения не принять — тип «{WorkRecordTypes.LineDetailsCode}» на экземпляре не " +
                     "заведён (его справочники-цели появятся позже). Причину называет журнал запуска.");
+            }
             return;
         }
 

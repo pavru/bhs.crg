@@ -33,14 +33,38 @@ public static class CoreRecordTypes
     /// <summary>Код классификатора видов работ. По нему его найдут ссылки — см. <see cref="WorkType" />.</summary>
     public const string WorkTypeCode = "ВидРаботы";
 
-    /// <summary>
-    /// Код единого справочника единиц измерения (ТЗ TYPE-7.1, TYPE-Q3).
-    ///
-    /// <para>Ядро его НЕ заводит: он существует у заказчика потому, что его когда-то завёл человек,
-    /// и ТЗ велит «использовать как есть» — один справочник единиц на всю систему. Здесь только
-    /// код, которым на него ссылаются.</para>
-    /// </summary>
+    /// <summary>Код единого справочника единиц измерения.</summary>
     public const string UnitCode = "ЕдиницаИзмерения";
+
+    public const string NomenclatureCode = "Номенклатура";
+    public const string OnecKey = "КлючВ1С";
+
+    private static readonly ModuleFieldSpec OnecReferenceKey = new(OnecKey, "Ключ в 1С", "string");
+
+    public static ModuleTypeSpec Unit { get; } = new(
+        TypeOwner.Core, UnitCode, "Единица измерения", SchemaEditLevel.Extendable,
+        [
+            new("Наименование", "Наименование", "string", [FunctionalTag.Identity], Locked: false),
+            new("Код", "Код", "string", Locked: false),
+            new("ПолноеНаименование", "Полное наименование", "string", Locked: false),
+            new("МеждународноеОбозначение", "Международное обозначение", "string", Locked: false),
+            OnecReferenceKey,
+        ],
+        Kind: DocumentTypeKind.Composite, SkipWhenBlocked: true);
+
+    public static ModuleTypeSpec Nomenclature { get; } = new(
+        TypeOwner.Core, NomenclatureCode, "Номенклатура", SchemaEditLevel.Extendable,
+        [
+            new("Наименование", "Наименование", "string", [FunctionalTag.Identity], Locked: false),
+            new("Код", "Код", "string", Locked: false),
+            new("Артикул", "Артикул", "string", [FunctionalTag.NomenclatureArticle], Locked: false),
+            new(UnitCode, "Ед. изм.", "complex", [FunctionalTag.NomenclatureUnit], Locked: false,
+                Target: UnitCode, ReferenceOnly: true),
+            new("ПапкаВ1С", "Папка в 1С", "string", Locked: false),
+            new("КатегорияВ1С", "Категория в 1С", "string", Locked: false),
+            OnecReferenceKey,
+        ],
+        Kind: DocumentTypeKind.Composite, SkipWhenBlocked: true, TypeTags: [FunctionalTag.RoleNomenclature]);
 
     /// <summary>
     /// Справочник сотрудников (ТЗ CORE-7, TYPE-7.1, TYPE-9.1).
@@ -101,9 +125,8 @@ public static class CoreRecordTypes
     /// работа перестала бы попадать в исполнительную документацию молча, без единого отказа.</para>
     ///
     /// <para><b>Ссылка на единицу измерения — КОДОМ цели</b> (<see cref="UnitCode" />). ТЗ CORE-8
-    /// называет единицу частью классификатора и требует её обязательно, а второй справочник единиц
-    /// заводить запрещено (TYPE-7.1): «использовать как есть». Поэтому ссылка идёт на существующий
-    /// тип, а найти его в каждой установке можно только по коду — идентификатор везде свой.</para>
+    /// называет единицу обязательной частью классификатора. Виды работ и номенклатура используют
+    /// один справочник единиц; его идентификатор в каждой установке свой.</para>
     ///
     /// <para><b>Чего здесь нет.</b> «Варианты» из примера TYPE-9 — не массив у вида, а свой
     /// справочник со ссылкой на вид (<see cref="WorkVariant" />, WORK-49): так у варианта свой
@@ -127,8 +150,8 @@ public static class CoreRecordTypes
             new("Наименование", "Наименование", "string", [FunctionalTag.Identity + ":2"],
                 Required: true, Locked: false),
 
-            new("ЕдиницаИзмерения", "Ед. изм.", "complex", Required: true, Locked: false,
-                Target: UnitCode),
+            new(UnitCode, "Ед. изм.", "complex", Required: true, Locked: false,
+                Target: UnitCode, ReferenceOnly: true),
 
             new("ТребуетМесто", "Требует указания места", "boolean",
                 [FunctionalTag.WorkRequiresLocation], Locked: false),
@@ -136,15 +159,16 @@ public static class CoreRecordTypes
                 [FunctionalTag.WorkRequiresMaterials], Locked: false),
             new("ВходитВИД", "Попадает в исполнительную документацию", "boolean",
                 [FunctionalTag.WorkProducesId], Locked: false),
+            new("ПапкаВ1С", "Папка в 1С", "string", Locked: false),
+            new("КатегорияВ1С", "Категория в 1С", "string", Locked: false),
+            OnecReferenceKey,
         ],
         Group: null,
         Kind: DocumentTypeKind.Composite,
         // Родителя нет — классификатор ни из чего не выводится.
         Parent: null,
-        // На чистой установке справочника единиц ещё нет: его заводит человек. Отказ старта там
-        // означал бы, что новая установка не поднимается вовсе; классификатор появится сам, как
-        // только появятся единицы. У уже заведённого классификатора цель пропасть не вправе — это
-        // по-прежнему отказ старта.
+        // Справочник единиц проецируется раньше. У старой установки его определение может
+        // потребовать отдельного разбора; действующий классификатор при этом сохраняется.
         SkipWhenBlocked: true);
 
     /// <summary>Код справочника вариантов вида работ — см. <see cref="WorkVariant" />.</summary>
@@ -190,8 +214,8 @@ public static class CoreRecordTypes
         Group: null,
         Kind: DocumentTypeKind.Composite,
         Parent: null,
-        // Нет классификатора видов работ (на чистой установке — пока нет единиц) — нет и вариантов,
-        // а старт не останавливается: справочник заведётся сам, как только появится цель.
+        // Варианты создаются после видов работ. Если определение видов требует сверки и ещё
+        // отсутствует, приложение поднимется и назовёт пропущенную зависимость в журнале.
         SkipWhenBlocked: true);
 
     /// <summary>
@@ -211,5 +235,6 @@ public static class CoreRecordTypes
 
     public static ClassificationMembershipField WorkTypeMembership { get; } = new(ClassificationTrees.WorkType);
 
-    public static IReadOnlyList<ModuleTypeSpec> All { get; } = [Employee, ClassificationGroup, WorkType, WorkVariant];
+    public static IReadOnlyList<ModuleTypeSpec> All { get; } =
+        [Employee, ClassificationGroup, Unit, Nomenclature, WorkType, WorkVariant];
 }

@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Jobs;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Jobs;
@@ -43,6 +45,16 @@ public static class QualityDocEndpoints
             var doc = await m.Send(new GetQualityDocumentQuery(id));
             return doc is null ? Results.NotFound() : Results.Ok(ToDto(doc));
         });
+
+        g.MapGet("/materials/{documentId:guid}", async (Guid documentId, IMediator m, ClaimsPrincipal user,
+            IRequestDataAccessResolver accessResolver, IGenerationContextBuilder builder, CancellationToken ct) =>
+        {
+            var document = await m.Send(new GetDocumentInstanceQuery(documentId), ct);
+            if (document is null) return Results.NotFound();
+            var access = await accessResolver.ForAsync(user, ct);
+            return Results.Ok(await builder.ListQualityMaterialsAsync(DocumentView.From(document), access,
+                access.Allows(CorePermissions.DataSetsRead), ct));
+        }).RequireAuthorization(AppPolicies.Permission("id.document.read"));
 
         // 409 на занятое имя (issue #588): в области имена документов различаются, иначе выбор из
         // списка становится выбором вслепую.
@@ -173,7 +185,7 @@ public static class QualityDocEndpoints
             if (req.Materials is not { Length: > 0 })
                 return Results.BadRequest(new { error = "Не переданы материалы для привязки (поле materials)." });
 
-            var materials = req.Materials.Select(x => new MaterialLinkInput(x.Key, x.Label)).ToList();
+            var materials = req.Materials.Select(x => new MaterialLinkInput(x.Key, x.Label, x.MaterialTypeId)).ToList();
             var n = await m.Send(new SetMaterialLinksCommand(ParseScope(req.Scope), req.ScopeId, materials, req.QualityDocumentId));
             return Results.Ok(new { linked = n });
         });
@@ -215,8 +227,7 @@ public static class QualityDocEndpoints
         // ── Предложение связей по сходству наименований ──────────────────────────
         edit.MapPost("/suggest", async (SuggestReq req, IMediator m) =>
         {
-            var mats = (req.Materials ?? []).Select(x => new SuggestMaterial(x.Key, x.Name)).ToList();
-            var s = await m.Send(new SuggestLinksQuery(req.SetId, mats));
+            var s = await m.Send(new SuggestLinksQuery(req.SetId, req.Materials ?? []));
             return Results.Ok(s);
         });
     }
@@ -254,12 +265,11 @@ public static class QualityDocEndpoints
     private record ScanReq(string? ScanBlobPath, string? ScanFileName, string? ScanMimeType);
     private record SetLinksReq(string Scope, Guid? ScopeId, MaterialReq[]? Materials, Guid QualityDocumentId);
     /// <summary>Ключ идентичности материала и, если есть под рукой, человеческое имя (issue #554).</summary>
-    private record MaterialReq(string Key, string? Label);
+    private record MaterialReq(string Key, string? Label, Guid? MaterialTypeId);
     private record RemoveLinksReq(Guid[]? Ids);
     private record RecognizeReq(string BlobPath, string MimeType, RecognizeFieldReq[]? Fields, bool? Silent, string? PromptKind);
     private record RecognizeFieldReq(string Path, string Title, string Type, string[]? Options);
-    private record SuggestReq(Guid SetId, SuggestMaterialReq[]? Materials);
-    private record SuggestMaterialReq(string Key, string Name);
+    private record SuggestReq(Guid SetId, SuggestMaterial[]? Materials);
     private record SearchReq(string Query);
     private record ImportUrlReq(string Url, string Title, Guid DocumentTypeId, string Scope, Guid? ScopeId);
 }
