@@ -13,7 +13,7 @@ using Mediator;
 namespace BHS.CRG.Application.Documents;
 
 public class DocumentTypeHandlers(
-    IRepository<DocumentType> repo,
+    IDocumentTypeRepository repo,
     IDomainObjectRepository objectRepo,
     IRepository<Template> templateRepo,
     IRepository<QualityDocument> qualityDocRepo,
@@ -277,7 +277,7 @@ public class DocumentTypeHandlers(
         ValidateTagRestrictions(dt, all);
         EnsureOwnershipHolds(dt, [.. all, dt]);
         await repo.AddAsync(dt, ct);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveWithReferencesAsync(TypeOwnershipRules.SchemaReferences(dt, null, all), ct);
         return dt;
     }
 
@@ -434,13 +434,14 @@ public class DocumentTypeHandlers(
         await FieldTypeDependencies.ValidateNewAsync(dt.Module, cmd.Schema, dt.Schema, primitiveRepo, enumRepo, ct);
 
         // Прежнее состояние — ДО правки: после UpdateSchema сравнивать уже не с чем.
-        var wasFields = SchemaChangeSummary.Describe(dt.Schema);
-        var change = SchemaChangeSummary.Describe(dt.Schema, cmd.Schema);
+        var previous = dt.Schema;
+        var wasFields = SchemaChangeSummary.Describe(previous);
+        var change = SchemaChangeSummary.Describe(previous, cmd.Schema);
 
         dt.UpdateSchema(cmd.Schema);
         EnsureOwnershipHolds(dt, all);
         repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveWithReferencesAsync(TypeOwnershipRules.SchemaReferences(dt, previous, all), ct);
 
         // Правка схемы — в журнал действий (ТЗ CORE-28). Пишем ПОСЛЕ сохранения: запись о том, чего
         // не случилось, хуже отсутствия записи.

@@ -28,7 +28,10 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public sealed class RestoreWorkCatalogTypesTests
 {
-    public enum ConcurrentUnitWrite { None, ExtendSchema, CreateBeforeLock, CreateAfterHolderCheck }
+    public enum ConcurrentUnitWrite
+    {
+        None, ExtendSchema, CreateBeforeLock, CreateAfterHolderCheck, ReferenceBeforeLock, ReferenceAfterHolderCheck
+    }
 
     [Theory]
     [InlineData("id", false, false, ConcurrentUnitWrite.None)]
@@ -38,6 +41,8 @@ public sealed class RestoreWorkCatalogTypesTests
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ExtendSchema)]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.CreateBeforeLock)]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.CreateAfterHolderCheck)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ReferenceBeforeLock)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ReferenceAfterHolderCheck)]
     public async Task LegacyCopyWithoutUnits_PreservesStartupAndWorkLookupAfterRollback(
         string module, bool keepUnits, bool useLegacyIdentity, ConcurrentUnitWrite concurrentWrite)
     {
@@ -90,25 +95,36 @@ public sealed class RestoreWorkCatalogTypesTests
         }
 
         const string cardName = "Параллельная единица";
-        var createFirst = concurrentWrite == ConcurrentUnitWrite.CreateBeforeLock;
-        var createDuringRestore = concurrentWrite == ConcurrentUnitWrite.CreateAfterHolderCheck;
-        using var editor = createFirst || createDuringRestore
-            ? await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit) : null;
-        var createAttempted = false;
+        var writeFirst = concurrentWrite is ConcurrentUnitWrite.CreateBeforeLock or ConcurrentUnitWrite.ReferenceBeforeLock;
+        var writeDuringRestore = concurrentWrite is ConcurrentUnitWrite.CreateAfterHolderCheck or ConcurrentUnitWrite.ReferenceAfterHolderCheck;
+        var writeSchema = concurrentWrite is ConcurrentUnitWrite.ReferenceBeforeLock or ConcurrentUnitWrite.ReferenceAfterHolderCheck;
+        using var editor = writeFirst || writeDuringRestore
+            ? await GrantedSignIn.WithPermissionsAsync(host, writeSchema ? CorePermissions.TypesEdit : CorePermissions.CatalogEdit) : null;
+        Guid? holderId = null;
+        if (writeSchema)
+        {
+            using var empty = JsonDocument.Parse("""{"fields":[]}""");
+            holderId = (await target.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
+                "Форма для параллельной правки", "ConcurrentUnitHolder", DocumentTypeKind.Composite, null, empty))).Id;
+        }
+        var linkedSchema = $$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{unit.Id}}"}]}""";
+        var writeAttempted = false;
         if (editor is not null)
         {
-            async Task CreateUnit(CancellationToken ct)
+            async Task Write(CancellationToken ct)
             {
-                using var response = await editor.PostAsJsonAsync("/api/common-data/", new
-                {
-                    displayName = cardName, compositeTypeId = unit.Id, scope = "System",
-                    data = """{"Наименование":"Параллельная единица"}""",
-                }, ct);
-                Assert.Equal(createFirst ? HttpStatusCode.OK : HttpStatusCode.Conflict, response.StatusCode);
-                createAttempted = true;
+                using var response = holderId is { } id
+                    ? await editor.PutAsJsonAsync($"/api/document-types/{id}/schema", new { schema = linkedSchema }, ct)
+                    : await editor.PostAsJsonAsync("/api/common-data/", new
+                    {
+                        displayName = cardName, compositeTypeId = unit.Id, scope = "System",
+                        data = """{"Наименование":"Параллельная единица"}""",
+                    }, ct);
+                Assert.Equal(writeFirst ? HttpStatusCode.OK : HttpStatusCode.Conflict, response.StatusCode);
+                writeAttempted = true;
             }
-            if (createFirst) host.BeforeTypeDelete.BeforeLock = CreateUnit;
-            else host.BeforeTypeDelete.Edit = CreateUnit;
+            if (writeFirst) host.BeforeTypeDelete.BeforeLock = Write;
+            else host.BeforeTypeDelete.Edit = Write;
         }
 
         copy.Position = 0;
@@ -116,12 +132,23 @@ public sealed class RestoreWorkCatalogTypesTests
         var restored = await db.DocumentTypes.AsNoTracking().ToListAsync();
         if (editor is not null)
         {
-            Assert.True(createAttempted);
-            Assert.Equal(createFirst, await db.DomainObjects.AnyAsync(row => row.CompositeTypeId == unit.Id
-                && row.DisplayName == cardName));
+            Assert.True(writeAttempted);
+            if (holderId is { } id)
+            {
+                var saved = Assert.Single(restored, type => type.Id == id);
+                Assert.Equal(writeFirst, saved.Schema.RootElement.GetProperty("fields").GetArrayLength() > 0);
+                if (!writeFirst)
+                {
+                    using var retry = await editor.PutAsJsonAsync($"/api/document-types/{id}/schema", new { schema = linkedSchema });
+                    Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+                }
+            }
+            else
+                Assert.Equal(writeFirst, await db.DomainObjects.AnyAsync(row => row.CompositeTypeId == unit.Id
+                    && row.DisplayName == cardName));
         }
         var editedSchema = concurrentWrite == ConcurrentUnitWrite.ExtendSchema;
-        if (keepUnits || editedSchema || createFirst)
+        if (keepUnits || editedSchema || writeFirst)
         {
             Assert.False(report.Success);
             var reason = editedSchema ? "изменился во время восстановления" : "держит";

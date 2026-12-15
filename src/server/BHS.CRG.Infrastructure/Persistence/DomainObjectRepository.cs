@@ -2,7 +2,6 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
-using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Persistence.Configurations;
@@ -38,15 +37,7 @@ public partial class DomainObjectRepository(AppDbContext db) : Repository<Domain
     public async Task CreateCatalogEntryAsync(DomainObject entry, CancellationToken ct = default)
     {
         await using var own = await OwnTransactionAsync(ct);
-        if (!await CatalogTypeReplacementLock.TryLockForCreationAsync(Db, entry.CompositeTypeId, ct))
-            throw new ConflictException("Восстановление проверяет тип этой записи. Повторите создание после восстановления.");
-
-        // Тип мог быть заменён между проверкой реквизитов и получением замка.
-        var type = await Db.Database.SqlQuery<Guid>($"""
-            SELECT "Id" AS "Value" FROM document_types WHERE "Id" = {entry.CompositeTypeId} FOR KEY SHARE
-            """).ToListAsync(ct);
-        if (type.Count == 0)
-            throw new ConflictException("Тип записи был удалён или заменён. Обновите справочник и повторите создание.");
+        await CatalogTypeReplacementLock.EnsureReferenceAsync(Db, entry.CompositeTypeId, ct);
 
         await AddAsync(entry, ct);
         await SaveChangesAsync(ct);

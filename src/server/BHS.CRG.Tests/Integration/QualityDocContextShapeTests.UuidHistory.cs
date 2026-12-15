@@ -63,9 +63,11 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HistorySuggestion_PreservesEvidenceWhenAnArticleSlotIsEmpty(bool legacyManufacturer)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task HistorySuggestion_PreservesEvidenceWhenAnArticleSlotIsEmpty(bool legacyManufacturer, bool batchFirst)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -73,9 +75,10 @@ public partial class QualityDocContextShapeTests
         var makers = await m.Send(new CreateDocumentTypeCommand("Производители", "OptionalArticleMakers",
             DocumentTypeKind.Composite, null, J("{'fields':[]}")));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
-            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+            {'fields':[{'key':'{{(batchFirst ? "VendorSku" : "Артикул")}}','title':'Артикул',
+              'type':'string','tags':['identity:{{(batchFirst ? 3 : 1)}}']},
               {'key':'Наименование','type':'string','tags':['identity:2']},
-              {'key':'Партия','type':'string','tags':['identity:3']},
+              {'key':'Партия','type':'string','tags':['identity:{{(batchFirst ? 1 : 3)}}']},
               {'key':'Производитель','type':'complex','typeId':'{{makers.Id}}','tags':['identity:4']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """)));
@@ -118,6 +121,7 @@ public partial class QualityDocContextShapeTests
         {
             withoutBatch, renamed, withoutArticle, addedArticle, articleBeatsBatch,
             Key(otherArticle, "изолятор", sharedBatch, makerKey),
+            Key(null, "изолятор", sharedBatch, makerKey),
             Key(null, "изолятор", batch, makerKey),
             Key(otherArticle, "кабель ввг", batch, makerKey),
             Key(article, "кабель ввг", otherBatch, makerKey),
@@ -138,7 +142,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(byName.Id, suggestions[addedArticle]);
         Assert.Equal(certificate.Id, suggestions[articleBeatsBatch]);
 
-        static string Key(string? article, string name, string? batch, string maker) =>
-            IdentityKey.From([article, name, batch, maker]);
+        string Key(string? article, string name, string? batch, string maker) =>
+            IdentityKey.From(batchFirst ? [batch, name, article, maker] : [article, name, batch, maker]);
     }
 }

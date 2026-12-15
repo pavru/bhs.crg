@@ -124,7 +124,7 @@ public static class MaterialIdentity
             .Distinct()];
 
     /// <summary>Назначения позиций общего ключа по эффективным схемам материалов.</summary>
-    internal static (HashSet<int> Units, HashSet<int> Text, HashSet<int> Mixed,
+    internal static (HashSet<int> Units, HashSet<int> Text, HashSet<int> Mixed, HashSet<int> Articles,
         Dictionary<int, HashSet<Guid>> CatalogTypes) HistorySlotsOf(
         IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
     {
@@ -140,10 +140,14 @@ public static class MaterialIdentity
                     .Select(field => field.Key).ToHashSet();
                 var taggedUnits = type.Tags.Where(field => field.Tag.Code == FunctionalTag.NomenclatureUnit)
                     .Select(field => field.Key).ToHashSet();
+                var taggedArticles = type.Tags.Where(field => field.Tag.Code == FunctionalTag.NomenclatureArticle)
+                    .Select(field => field.Key).ToHashSet();
                 // Текстовое значение участвует в общем ключе и без локального тэга identity.
                 return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Where(field => keySet.Contains(field.Key))
                     .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits),
                         IsText: field.Type is "string" or "text" or "primitive",
+                        IsArticle: taggedArticles.Contains(field.Key) || taggedArticles.Count == 0
+                            && (IsLegacyArticleName(field.Key) || IsLegacyArticleName(field.Title)),
                         IsReference: field.Type == "complex" && identity.Contains(field.Key),
                         Target: field.Type == "complex" && identity.Contains(field.Key) ? field.TypeId : null));
             })
@@ -151,6 +155,7 @@ public static class MaterialIdentity
         var unitSlots = new HashSet<int>();
         var textSlots = new HashSet<int>();
         var mixedSlots = new HashSet<int>();
+        var articleSlots = new HashSet<int>();
         var catalogTypes = new Dictionary<int, HashSet<Guid>>();
         for (var slot = 0; slot < keys.Length; slot++)
         {
@@ -160,11 +165,15 @@ public static class MaterialIdentity
             {
                 if (definitions.Any(field => field.IsReference)) mixedSlots.Add(slot);
                 else textSlots.Add(slot);
+                if (definitions.Where(field => field.IsText).All(field => field.IsArticle)) articleSlots.Add(slot);
             }
             var targets = definitions.Select(field => field.Target).OfType<Guid>().ToHashSet();
             if (targets.Count > 0) catalogTypes.Add(slot, targets);
         }
-        return (unitSlots, textSlots, mixedSlots, catalogTypes);
+        return (unitSlots, textSlots, mixedSlots, articleSlots, catalogTypes);
+
+        static bool IsLegacyArticleName(string? name) =>
+            string.Equals(name?.Trim(), "Артикул", StringComparison.OrdinalIgnoreCase);
 
         bool IsUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged)
         {
