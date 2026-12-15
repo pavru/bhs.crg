@@ -319,13 +319,15 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LegacyWorkVariant_DoesNotStopProjectionWhenDependenciesAreCreated(bool hasUnmappedRows)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task LegacyWorkVariant_DoesNotStopProjectionWhenDependenciesAreCreated(bool hasUnmappedRows, bool unitsAlreadyExist)
     {
         using var scope = fixture.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
         var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        if (unitsAlreadyExist) await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
         var variant = await m.Send(new CreateDocumentTypeCommand("Старые варианты работ", CoreRecordTypes.WorkVariantCode,
             DocumentTypeKind.Composite, null, JsonDocument.Parse("""
                 {"fields":[{"key":"Наименование","title":"Прежнее название","type":"string"}]}
@@ -338,7 +340,8 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
             await records.SaveChangesAsync();
         }
 
-        await scope.ServiceProvider.ProjectModuleTypesAsync();
+        var warnings = new List<string>();
+        await scope.ServiceProvider.ProjectModuleTypesAsync(restoreWarnings: warnings);
 
         var all = await types.GetAllAsync();
         var saved = Assert.Single(all, type => type.Code == CoreRecordTypes.WorkVariantCode);
@@ -346,6 +349,12 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
         Assert.Equal(hasUnmappedRows ? SchemaEditLevel.Open : SchemaEditLevel.Extendable, saved.EditLevel);
         var fields = DocumentTypeSchemaReader.EffectiveFields(saved.Id, all.ToDictionary(type => type.Id));
         Assert.Equal("Прежнее название", fields.Single(field => field.Key == CoreRecordTypes.WorkVariantNameKey).Title);
+        if (hasUnmappedRows && !unitsAlreadyExist)
+        {
+            Assert.DoesNotContain(all, type => type.Code is CoreRecordTypes.UnitCode or CoreRecordTypes.WorkTypeCode);
+            Assert.Contains(warnings, warning => warning.Contains("отката") && warning.Contains(CoreRecordTypes.WorkVariantCode));
+            return;
+        }
         var workType = Assert.Single(all, type => type.Code == CoreRecordTypes.WorkTypeCode);
         Assert.Equal(!hasUnmappedRows, fields.Any(field => field.Key == CoreRecordTypes.WorkVariantWorkTypeKey && field.TypeId == workType.Id));
     }
