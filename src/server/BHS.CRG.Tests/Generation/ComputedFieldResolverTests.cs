@@ -114,4 +114,15 @@ public class ComputedFieldResolverTests
         Assert.Equal("2шт", eval.Evaluate("get('a') + 'шт'", vars)); // JS: 2 + строка = конкатенация
         Assert.Null(eval.Evaluate("get('missing')", vars));          // нет переменной → null
     }
+
+    [Fact]
+    public void Jint_GetUsesExactKeysAndUnambiguousLegacySpelling()
+    {
+        var eval = new JintExpressionEvaluator();
+        var vars = new Dictionary<string, object?> { ["Код"] = "Север", ["код"] = "Юг", ["Марка"] = "А17" };
+        Assert.Equal("Север", eval.Evaluate("get('Код')", vars));
+        Assert.Equal("Юг", eval.Evaluate("get('код')", vars));
+        Assert.Equal("А17", eval.Evaluate("get('марка')", vars));
+        Assert.Null(eval.Evaluate("get('КОД')", vars));
+    }
 }

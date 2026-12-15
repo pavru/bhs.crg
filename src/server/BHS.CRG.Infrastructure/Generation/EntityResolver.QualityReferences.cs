@@ -19,14 +19,37 @@ public partial class EntityResolver
         var field = DocumentTypeSchemaReader.Field(typeId, nameField, types);
         if (field is { Computed: true } && !string.IsNullOrWhiteSpace(field.Expression))
         {
-            data = await ResolveNode(data, scope, refDepth: 1, nodeDepth: 1, allowInstanceRefs: true, entryProvenanceKey: null, ct);
-            data = ComputedFieldResolver.ResolveObject(data, typeId, types, expressionEvaluator, [], path: "");
+            data = await ResolveCatalogDataAsync(data, scope, refDepth: 1, nodeDepth: 1, allowInstanceRefs: true,
+                entryProvenanceKey: null, finishDepthLimitedReferences: true, ct);
+            data = ComputedFieldResolver.ResolveObject(WithTypeId(data, typeId), typeId, types, expressionEvaluator, [], path: "");
         }
         if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(nameField, out var name)) return null;
         if (name.ValueKind == JsonValueKind.Object)
-            name = await ResolveNode(name, scope, refDepth: 1, nodeDepth: 2, allowInstanceRefs: true, entryProvenanceKey: null, ct);
+            name = await ResolveCatalogDataAsync(name, scope, refDepth: 1, nodeDepth: 2, allowInstanceRefs: true,
+                entryProvenanceKey: null, finishDepthLimitedReferences: true, ct);
         return name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString()) ? name.GetString() : null;
     }
+
+    private async Task<JsonElement> ResolveCatalogDataAsync(JsonElement data, ScopeChain scope, int refDepth, int nodeDepth,
+        bool allowInstanceRefs, string? entryProvenanceKey, bool finishDepthLimitedReferences, CancellationToken ct)
+    {
+        var resolved = await ResolveNode(data, scope, refDepth, nodeDepth, allowInstanceRefs, entryProvenanceKey, ct);
+        // Реквизиты проходят резолвер до и после подстановок. Напрямую прочитанной карточке и карточке,
+        // впервые пришедшей из CSV на последнем проходе, даём тот же повтор для ссылок за пределом глубины.
+        return finishDepthLimitedReferences && HasDepthLimitedReference(resolved)
+            ? await ResolveNode(resolved, scope, refDepth: 0, nodeDepth, allowInstanceRefs, entryProvenanceKey, ct)
+            : resolved;
+    }
+
+    private static bool HasDepthLimitedReference(JsonElement data) => data.ValueKind switch
+    {
+        JsonValueKind.Object => data.TryGetProperty("$ref", out _)
+            ? data.TryGetProperty(RefUnresolved.Key, out var reason) && reason.ValueKind == JsonValueKind.String
+                && reason.GetString() == RefUnresolved.DepthLimit
+            : data.EnumerateObject().Any(property => HasDepthLimitedReference(property.Value)),
+        JsonValueKind.Array => data.EnumerateArray().Any(HasDepthLimitedReference),
+        _ => false,
+    };
 
     public async Task<IReadOnlyDictionary<(int Slot, Guid Id), string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
         IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,

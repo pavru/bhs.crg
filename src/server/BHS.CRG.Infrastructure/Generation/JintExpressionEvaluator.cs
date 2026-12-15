@@ -17,7 +17,12 @@ public class JintExpressionEvaluator : IExpressionEvaluator
         var engine = JintSandbox.Create();
 
         engine.SetValue("get", new Func<string, object?>(key =>
-            variables.TryGetValue(key, out var v) ? v : null));
+        {
+            if (variables.TryGetValue(key, out var value)) return value;
+            var matches = variables.Where(pair => string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToArray();
+            return matches is [var match] ? match.Value : null;
+        }));
 
         var result = engine.Evaluate(expression);
         return result.IsNull() || result.IsUndefined() ? null : result.ToObject();

@@ -349,6 +349,7 @@ public partial class QualityDocContextShapeTests
         var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "HistoryNamesInData",
             DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
                 {"fields":[{"key":"ИНН","type":"string","tags":["identity"]},{"key":"Марка","type":"string"},
+                  {"key":"марка","type":"string"},
                   {"key":"Наименование","type":"string"{{formula}}}]}
                 """)));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
@@ -368,6 +369,15 @@ public partial class QualityDocContextShapeTests
         var before = (await ReadHistoryAsync(editor, seed.SetId, northKey, eastKey)).ToDictionary(row => row.MaterialKey);
         Assert.Equal(northCert.Id, before[northKey].QualityDocumentId);
         Assert.Equal(eastCert.Id, before[eastKey].QualityDocumentId);
+
+        var archiveData = computed
+            ? J("{'ИНН':'004','Марка':'Юг','марка':'Север'}")
+            : J("{'ИНН':'004','Наименование':{'$ref':'catalog','entryId':123}}");
+        var archived = await m.Send(new CreateCommonDataEntryCommand(" ", manufacturers.Id, archiveData,
+            CatalogScope.Set, seed.SetId));
+        await m.Send(new SetRecordArchiveCommand(archived.Id, true));
+        Assert.Equal(northCert.Id, Assert.Single(await ReadHistoryAsync(editor, seed.SetId, northKey)).QualityDocumentId);
+        Assert.Equal(2, (await ReadHistoryAsync(editor, seed.SetId, northKey, eastKey)).Length);
 
         var namesake = await m.Send(new CreateCommonDataEntryCommand(" ", manufacturers.Id, MakerData("002", "Север"),
             CatalogScope.Set, seed.SetId));

@@ -72,7 +72,8 @@ public static class ComputedFieldResolver
         foreach (var p in v.EnumerateObject())
         {
             if (p.Name == "$ref") return v; // неразрешённая ссылка — не данные
-            if (p.Name == TypeStamper.TypeIdKey && Guid.TryParse(p.Value.GetString(), out var tid)) actualFromRef = tid;
+            if (p.Name == TypeStamper.TypeIdKey && p.Value.ValueKind == JsonValueKind.String
+                && Guid.TryParse(p.Value.GetString(), out var tid)) actualFromRef = tid;
         }
 
         var typeId = actualFromRef ?? declaredTypeId;
@@ -94,7 +95,7 @@ public static class ComputedFieldResolver
             var computed = fields.Values.Where(f => f.Computed && !string.IsNullOrWhiteSpace(f.Expression)).ToList();
             if (computed.Count > 0)
             {
-                var scope = dict.ToDictionary(kv => kv.Key, kv => ToClr(kv.Value), StringComparer.OrdinalIgnoreCase);
+                var scope = dict.ToDictionary(kv => kv.Key, kv => ToClr(kv.Value), StringComparer.Ordinal);
                 var evaluated = RunComputedInScope(computed, scope, evaluator, diagnostics, path);
                 foreach (var key in evaluated)
                     dict[key] = JsonSerializer.SerializeToElement(scope.GetValueOrDefault(key));

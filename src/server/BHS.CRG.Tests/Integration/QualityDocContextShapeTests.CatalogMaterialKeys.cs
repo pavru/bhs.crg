@@ -3,6 +3,7 @@ using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -66,15 +67,19 @@ public partial class QualityDocContextShapeTests
     [InlineData("typed-csv", "computed-field")]
     [InlineData("untyped-csv", "computed-field")]
     [InlineData("requisites", "computed-field")]
+    [InlineData("typed-csv", "linked-computed-field")]
+    [InlineData("untyped-csv", "linked-computed-field")]
+    [InlineData("requisites", "linked-computed-field")]
     public async Task QualityAudit_UsesTheSameReferenceNamesAsTheLibrary(string source, string nameForm)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
-        var manufacturerSchema = nameForm == "computed-field"
+        var linkedName = nameForm == "linked-computed-field";
+        var manufacturerSchema = nameForm == "computed-field" || linkedName
             ? JsonDocument.Parse("""
                 {"fields":[{"key":"Марка","type":"string"},
-                  {"key":"Наименование","type":"string","computed":true,"expression":"get('Марка')"}]}
+                  {"key":"Наименование","type":"string","computed":true,"expression":"get('Марка') === 'Север' ? 'Север' : 'Восток'"}]}
                 """)
             : J("{'fields':[{'key':'Наименование','type':'string'}]}");
         var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "AuditMakerDirectory",
@@ -94,6 +99,22 @@ public partial class QualityDocContextShapeTests
             var baseMaker = await m.Send(new CreateCommonDataEntryCommand("Базовая карточка", manufacturers.Id,
                 J("{'Наименование':'Север'}"), CatalogScope.System, null));
             makerData = $$"""{'_baseRef':'{{baseMaker.Id}}'}""";
+        }
+        if (linkedName)
+        {
+            var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник марки", "AuditMakerSource",
+                DocumentTypeKind.Document, null, J("{'fields':[]}")));
+            var sourceDocument = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+            var fields = new Dictionary<string, object> { ["Марка0"] = makerName };
+            for (var index = 1; index < RefReader.MaxReferenceDepth; index++)
+                fields[$"Марка{index}"] = new Dictionary<string, object>
+                {
+                    ["$ref"] = "document", ["instanceId"] = sourceDocument.Id, ["fieldKey"] = $"Марка{index - 1}",
+                };
+            await m.Send(new UpdateRequisitesCommand(sourceDocument.Id, JsonSerializer.SerializeToDocument(fields)));
+            makerData = $$"""
+                {'Марка':{'$ref':'document','instanceId':'{{sourceDocument.Id}}','fieldKey':'Марка{{RefReader.MaxReferenceDepth - 1}}'} }
+                """;
         }
         var maker = await m.Send(new CreateCommonDataEntryCommand(displayName, manufacturers.Id,
             J(makerData), CatalogScope.System, null, Aliases: [lookupName]));
@@ -120,6 +141,16 @@ public partial class QualityDocContextShapeTests
         var wrong = await AddCertAsync(scope, seed.CertTypeId, "A17 Восток изделие крепление муфта стальная кабельная");
         var right = await AddCertAsync(scope, seed.CertTypeId, "A17 Север изделие крепление муфта стальная кабельная");
         var key = $"a17 | {maker.Id}";
+        if (linkedName)
+        {
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("a17 изделие | восток", null)], wrong.Id));
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("a17 изделие | север", null)], right.Id));
+            using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+            Assert.Equal(right.Id, Assert.Single(await ReadHistoryAsync(editor, seed.SetId, key)).QualityDocumentId);
+            var context = (await BuildAsync(scope, act.Id)).Context;
+            Assert.Equal(makerName, Assert.IsType<JsonElement>(context.Data["Материалы"])[0]
+                .GetProperty("Производитель").GetProperty("Наименование").GetString());
+        }
         var missing = await AuditAsync();
         Assert.Equal(0, missing.Failed);
         Assert.Equal(1, missing.MaterialsWithoutDoc);
