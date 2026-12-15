@@ -1,6 +1,8 @@
+using System.Data.Common;
 using System.IO.Compression;
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
@@ -14,7 +16,10 @@ using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Tests.Support;
 using Mediator;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -23,12 +28,13 @@ namespace BHS.CRG.Tests.Integration;
 public sealed class RestoreWorkCatalogTypesTests
 {
     [Theory]
-    [InlineData("id", false, false)]
-    [InlineData(WorkModule.ModuleCode, false, false)]
-    [InlineData(WorkModule.ModuleCode, true, false)]
-    [InlineData(WorkModule.ModuleCode, false, true)]
+    [InlineData("id", false, false, false)]
+    [InlineData(WorkModule.ModuleCode, false, false, false)]
+    [InlineData(WorkModule.ModuleCode, true, false, false)]
+    [InlineData(WorkModule.ModuleCode, false, true, false)]
+    [InlineData(WorkModule.ModuleCode, false, false, true)]
     public async Task LegacyCopyWithoutUnits_PreservesStartupAndWorkLookupAfterRollback(
-        string module, bool keepUnits, bool useLegacyIdentity)
+        string module, bool keepUnits, bool useLegacyIdentity, bool editWhileRestoring)
     {
         await using var host = new WorkCatalogRestoreHost(module);
         await host.InitializeAsync();
@@ -63,15 +69,33 @@ public sealed class RestoreWorkCatalogTypesTests
             await target.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
                 "Форма с местной единицей", "LegacyCopyUnitHolder", DocumentTypeKind.Composite, null,
                 JsonDocument.Parse($$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{unit.Id}}"}]}""")));
+        const string extension = "Примечание";
+        if (editWhileRestoring)
+        {
+            host.BeforeTypeDelete.TypeId = unit.Id;
+            host.BeforeTypeDelete.Edit = async ct =>
+            {
+                var draft = JsonNode.Parse(unit.Schema.RootElement.GetRawText())!;
+                draft["fields"]!.AsArray().Add(new JsonObject { ["key"] = extension, ["type"] = "string" });
+                using var updatedSchema = JsonDocument.Parse(draft.ToJsonString());
+                await using var edit = host.Services.CreateAsyncScope();
+                await edit.ServiceProvider.GetRequiredService<IMediator>()
+                    .Send(new UpdateDocumentTypeSchemaCommand(unit.Id, updatedSchema), ct);
+            };
+        }
 
         copy.Position = 0;
         var report = await target.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(copy);
         var restored = await db.DocumentTypes.AsNoTracking().ToListAsync();
-        if (keepUnits)
+        if (keepUnits || editWhileRestoring)
         {
             Assert.False(report.Success);
-            Assert.Contains(report.Warnings, warning => warning.Contains(unit.Name) && warning.Contains("держит"));
-            Assert.Contains(restored, type => type.Id == unit.Id);
+            var reason = editWhileRestoring ? "изменился во время восстановления" : "держит";
+            Assert.Contains(report.Warnings, warning => warning.Contains(unit.Name) && warning.Contains(reason));
+            var retained = Assert.Single(restored, type => type.Id == unit.Id);
+            if (editWhileRestoring)
+                Assert.Contains(retained.Schema.RootElement.GetProperty("fields").EnumerateArray(),
+                    field => field.GetProperty("key").GetString() == extension);
             Assert.Contains(restored, type => type.Id == workBefore.Id);
             Assert.DoesNotContain(restored, type => type.Id == legacyWorkId);
             return;
@@ -386,7 +410,33 @@ public sealed class RestoreWorkCatalogTypesTests
 
 public sealed class WorkCatalogRestoreHost(string moduleCode = WorkModule.ModuleCode) : ModuleOnlyHost
 {
+    internal EditBeforeTypeDelete BeforeTypeDelete { get; } = new();
     protected override string ModuleCode => moduleCode;
     protected override string DatabaseSuffix => "unfworkrestore";
     protected override bool UseConnectionPooling => false;
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+        builder.ConfigureTestServices(services =>
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(BeforeTypeDelete)));
+    }
+
+    internal sealed class EditBeforeTypeDelete : DbCommandInterceptor
+    {
+        public Guid TypeId { get; set; }
+        public Func<CancellationToken, Task>? Edit { get; set; }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Edit is { } edit && command.CommandText.StartsWith("DELETE FROM document_types", StringComparison.Ordinal)
+                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))
+            {
+                Edit = null;
+                await edit(cancellationToken);
+            }
+            return result;
+        }
+    }
 }

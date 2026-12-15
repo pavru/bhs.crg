@@ -229,6 +229,7 @@ export function useCreateCommonDataEntry() {
     onSuccess: (_, { doorCode, scope }) => Promise.all([
       invalidateRecords(qc, doorCode),
       scope === 'System' ? invalidateUngroupedNomenclature(qc) : undefined,
+      invalidateQualityMaterials(qc),
     ]),
   });
 }
@@ -447,6 +448,9 @@ export function useDeleteCommonDataEntry() {
     mutationFn: ({ id, doorCode, version }: { id: string; doorCode?: string; version?: string }) =>
       apiClient.delete(`${recordWriteBase(doorCode)}/${id}`,
         recordWriteBase(doorCode) !== COMMON.base && version ? { headers: { 'If-Match': version } } : undefined),
-    onSuccess: (_, { doorCode }) => invalidateRecords(qc, doorCode),
+    onSuccess: (_, { doorCode }) => Promise.all([
+      invalidateRecords(qc, doorCode),
+      invalidateQualityMaterials(qc),
+    ]),
   });
 }

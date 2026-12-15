@@ -35,6 +35,7 @@ public partial class BackupService
         var here = await db.DocumentTypes.AsNoTracking()
             .Select(t => new { t.Id, t.Code, t.Name })
             .ToListAsync(ct);
+        var snapshots = previous.ToDictionary(type => type.Id);
 
         foreach (var item in items)
         {
@@ -43,12 +44,13 @@ public partial class BackupService
             // Здешний тип есть в копии под ДРУГИМ кодом — это переименование, а не тёзка: его строку
             // восстановление обновит само.
             if (namesake is null || copyIds.Contains(namesake.Id)) continue;
+            if (!snapshots.TryGetValue(namesake.Id, out var snapshot)) throw TypeChangedDuringRestore(namesake.Name);
 
             await RemoveUnusedFactoryTemplateAsync(namesake.Id, ct);
             if (await HolderOfAsync(holders, namesake.Id, ct) is { } holder)
                 throw new ConflictException(Occupied(item, holder));
 
-            await db.DocumentTypes.Where(t => t.Id == namesake.Id).ExecuteDeleteAsync(ct);
+            await RemoveUnchangedTypeAsync(snapshot, ct);
             warnings.Add($"Тип «{namesake.Name}» этой системы заменён одноимённым из копии (код {item.Code}): " +
                          "данных у здешнего не было.");
         }
@@ -163,11 +165,25 @@ public partial class BackupService
             if (holder is not null)
                 throw new ConflictException(
                     $"Системный справочник «{factory.Name}» нельзя заменить определением из копии: его держит {holder}.");
-            await db.DocumentTypes.Where(type => type.Id == factory.Id).ExecuteDeleteAsync(ct);
+            await RemoveUnchangedTypeAsync(factory, ct);
             removed.Remove(leaf);
             warnings.Add($"Пустое системное определение «{factory.Name}» уступило место справочникам из копии.");
         }
     }
+
+    private async Task RemoveUnchangedTypeAsync(DocumentType snapshot, CancellationToken ct)
+    {
+        // Пока импорт проверял держателей, редактор мог сохранить расширение схемы.
+        // Сверяем снимок в самом удалении, чтобы откатить весь импорт при такой правке.
+        var removed = await db.DocumentTypes.Where(type => type.Id == snapshot.Id
+            && type.Code == snapshot.Code && type.UpdatedAt == snapshot.UpdatedAt
+            && type.ParentId == snapshot.ParentId && type.Schema == snapshot.Schema)
+            .ExecuteDeleteAsync(ct);
+        if (removed == 0) throw TypeChangedDuringRestore(snapshot.Name);
+    }
+
+    private static ConflictException TypeChangedDuringRestore(string name) =>
+        new($"Тип «{name}» изменился во время восстановления. Начните восстановление заново.");
 
     /// <summary>Чистая установка успевает завести форму. Пользовательские шаблоны и держатели остаются под защитой.</summary>
     private async Task RemoveUnusedFactoryTemplateAsync(Guid typeId, CancellationToken ct)
