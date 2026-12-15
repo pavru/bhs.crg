@@ -93,7 +93,7 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
         var tag = $"BHS.CRG tests, pid {Environment.ProcessId} {Guid.NewGuid():N}";
         var current = Registry(tag: tag);
         current.Track(Connection(name));
-        await using var pool = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(Connection(name))
+        await using var pool = BackendConnectionTrace.CreateDataSource(new NpgsqlConnectionStringBuilder(Connection(name))
         { Pooling = true, ApplicationName = tag }.ConnectionString);
         await using (var client = await pool.OpenConnectionAsync()) { }
         await current.CleanupAsync();

@@ -71,6 +71,9 @@ case "$1" in
         for _ in $(seq 1 100); do together && break; sleep 0.1; done
         together || { echo "соседний поток не начался: потоки идут по очереди"; exit 9; }
         cat "$STUB/$n.out" 2>/dev/null
+        if [ -n "${BHS_BACKEND_STREAM_DIR:-}" ] && [[ "$*" == *"trx;LogFileName=stream-$n.trx"* ]]; then
+            printf '<TestRun/>\n' > "$BHS_BACKEND_STREAM_DIR/stream-$n.trx"
+        fi
         [ -e "$STUB/$n.delay" ] && sleep "$(cat "$STUB/$n.delay")"
         # Зависший прогон. О том, что его погасили, говорит он сам — файлом: спрашивать «жив ли
         # процесс» ненадёжно, погашенный и ещё не прибранный родителем на вид тоже жив.
@@ -96,7 +99,7 @@ run() { out=$(bash "$RUN" "$@" 2>&1); rc=$?; calls=$(cat "$STUB/calls" 2>/dev/nu
 verdict() { # verdict НОМЕР — итоговая строка потока без времени: оно от прогона к прогону своё
     grep "^Поток $1:" <<<"$out" | sed 's/ за [0-9]*:[0-9]*//'
 }
-unset BHS_TEST_DB GITHUB_ACTIONS BACKEND_TESTS_MAX_SKEW
+unset BHS_TEST_DB GITHUB_ACTIONS BACKEND_TESTS_MAX_SKEW BHS_BACKEND_EVIDENCE_DIR
 
 echo
 echo '── Все потоки зелёные ──'
@@ -263,6 +266,20 @@ check 'упали оба — код 1'                       '1' "$rc"
 scene; echo 'The active test run was aborted. Reason: Test host process crashed' > "$STUB/2.out"; echo 1 > "$STUB/2.rc"; run
 check 'оборванный прогон — код 1'               '1' "$rc"
 check 'и назван упавшим, а не пустым'           'Поток 2: 0 тестов — УПАЛ' "$(verdict 2)"
+
+echo
+echo '── Артефакты зелёного и красного потоков ──'
+scene; failing > "$STUB/1.out"; echo 1 > "$STUB/1.rc"
+evidence="$SB/evidence with spaces"
+BHS_BACKEND_EVIDENCE_DIR="$evidence" run --shard 1/2 --no-build
+check 'красный поток сохраняет код шага'       '1' "$rc"
+check 'код красного потока сохранён'           '1' "$(cat "$evidence/stream-1/dotnet-exit-code")"
+check 'код зелёного потока сохранён'           '0' "$(cat "$evidence/stream-2/dotnet-exit-code")"
+has   'лог красного потока сохранён'           'Failed Some.Test' "$(cat "$evidence/stream-1/tests.log")"
+has   'отсутствие счётчика отмечено'            'timeout_counter=missing' "$(cat "$evidence/stream-1/status")"
+for n in 1 2; do
+    check "TRX потока $n сохранён отдельно" '0' "$(test -f "$evidence/stream-$n/stream-$n.trx"; echo $?)"
+done
 
 echo
 echo '── Пустой поток — отказ, а не «прошёл» ──'

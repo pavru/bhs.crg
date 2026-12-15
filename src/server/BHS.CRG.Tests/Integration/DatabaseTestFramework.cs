@@ -19,7 +19,9 @@ public sealed class DatabaseTestFramework(IMessageSink sink) : XunitTestFramewor
         protected override async void RunTestCases(IEnumerable<IXunitTestCase> cases, IMessageSink execution,
             ITestFrameworkExecutionOptions options)
         {
-            using var runner = new DatabaseRunner(TestAssembly, cases, DiagnosticMessageSink, execution, options);
+            using var trace = BackendConnectionTrace.Start(execution);
+            using var runner = new DatabaseRunner(TestAssembly, cases, DiagnosticMessageSink,
+                trace is null ? execution : trace, options);
             await runner.RunAsync();
         }
     }
@@ -28,6 +30,8 @@ public sealed class DatabaseTestFramework(IMessageSink sink) : XunitTestFramewor
         IMessageSink diagnostics, IMessageSink execution, ITestFrameworkExecutionOptions options)
         : XunitTestAssemblyRunner(assembly, cases, diagnostics, execution, options)
     {
+        private readonly BackendPoolTimeoutEvidence? _timeoutEvidence = BackendPoolTimeoutEvidence.Start();
+
         protected override async Task BeforeTestAssemblyFinishedAsync()
         {
             await base.BeforeTestAssemblyFinishedAsync();
@@ -39,7 +43,11 @@ public sealed class DatabaseTestFramework(IMessageSink sink) : XunitTestFramewor
                     NpgsqlConnection.ClearAllPools();
                     await TestDatabaseLifecycle.Registry.CleanupAsync();
                 }
-                finally { TestDatabaseLifecycle.Registry.Dispose(); }
+                finally
+                {
+                    try { TestDatabaseLifecycle.Registry.Dispose(); }
+                    finally { _timeoutEvidence?.Dispose(); }
+                }
             });
         }
     }

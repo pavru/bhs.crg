@@ -375,7 +375,7 @@ jobs:
           # Аргументами initdb, а не командой сервера: сервисам GitHub команду не передать. Только
           # ЗДЕСЬ, не в работе живых прогонов и не на стенде: там база либо проверяет поставку,
           # либо хранит данные разработчика.
-          POSTGRES_INITDB_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+          POSTGRES_INITDB_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c log_line_prefix='%m|%p|%c|%e|' -c log_connections='${{ (github.head_ref == 'codex/ci-backend-postgres-connection-budget' || vars.BHS_BACKEND_POSTGRES_PROFILE == '1') && matrix.part == '1/3' && 'receipt,authorization' || '' }}' -c log_disconnections=${{ (github.head_ref == 'codex/ci-backend-postgres-connection-budget' || vars.BHS_BACKEND_POSTGRES_PROFILE == '1') && matrix.part == '1/3' && 'on' || 'off' }}"
         ports:
           - 5433:5432
         # Без health-проверки шаги стартуют раньше, чем сервер примет соединение, и падает первый
@@ -433,10 +433,32 @@ jobs:
       #
       # Имена баз потоков скрипт выводит из BHS_TEST_DB: bhs_crg_ci_s1 … _s6, у доли — свои два.
       - name: Тесты
+        id: backend-tests
         env:
           BHS_TEST_DB: bhs_crg_ci
+          BHS_BACKEND_EVIDENCE_DIR: ${{ runner.temp }}/backend-evidence
+          BHS_BACKEND_POSTGRES_PROFILE: ${{ (github.head_ref == 'codex/ci-backend-postgres-connection-budget' || vars.BHS_BACKEND_POSTGRES_PROFILE == '1') && matrix.part == '1/3' && '1' || '0' }}
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           TYPST_PATH: /usr/local/bin/typst
-        run: bash scripts/backend-tests.sh --shard ${{ matrix.part }} --no-build -c Debug
+        run: |
+          mkdir -p "$BHS_BACKEND_EVIDENCE_DIR"
+          if [ "$BHS_BACKEND_POSTGRES_PROFILE" = 1 ]; then
+            python3 scripts/backend-postgres-observer.py "$POSTGRES_CONTAINER" "$BHS_BACKEND_EVIDENCE_DIR" &
+            observer=$!
+            stop_observer() { kill -TERM "$observer" 2>/dev/null || true; wait "$observer"; }
+            trap stop_observer EXIT
+            for attempt in {1..50}; do
+              [[ -s "$BHS_BACKEND_EVIDENCE_DIR/postgres-activity.jsonl" ]] && break
+              kill -0 "$observer"
+              sleep 0.1
+            done
+            test -s "$BHS_BACKEND_EVIDENCE_DIR/postgres-activity.jsonl"
+          fi
+          bash scripts/backend-tests.sh --shard ${{ matrix.part }} --no-build -c Debug
+          if [ "$BHS_BACKEND_POSTGRES_PROFILE" = 1 ]; then
+            trap - EXIT
+            stop_observer
+          fi
 
       # База сервиса выделена этой доле и начинается только с postgres/template0/template1.
       # Зелёные тесты с оставшимися базами означают регрессию общего завершения xUnit.
@@ -451,6 +473,35 @@ jobs:
             printf '%s\n' "$remaining"
             exit 1
           fi
+
+      - name: Серверные SQLSTATE тестов backend
+        if: ${{ !cancelled() && (steps.backend-tests.outcome == 'success' || steps.backend-tests.outcome == 'failure') }}
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          BHS_BACKEND_POSTGRES_PROFILE: ${{ (github.head_ref == 'codex/ci-backend-postgres-connection-budget' || vars.BHS_BACKEND_POSTGRES_PROFILE == '1') && matrix.part == '1/3' && '1' || '0' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/backend-evidence"
+          set -o pipefail
+          docker logs "$POSTGRES_CONTAINER" 2>&1 |
+            awk -F'|' -v profile="$BHS_BACKEND_POSTGRES_PROFILE" '
+              $2 ~ /^[0-9]+$/ && $5 ~ /^(FATAL|PANIC):/ { print $1 "|" $2 "|" $3 "|" $4 "|fatal"; next }
+              profile == 1 && $2 ~ /^[0-9]+$/ && $5 ~ /^LOG: +connection received:/ { print $1 "|" $2 "|" $3 "|" $4 "|received" }
+              profile == 1 && $2 ~ /^[0-9]+$/ && $5 ~ /^LOG: +connection authorized:/ { print $1 "|" $2 "|" $3 "|" $4 "|authorized" }
+              profile == 1 && $2 ~ /^[0-9]+$/ && $5 ~ /^LOG: +disconnection:/ { print $1 "|" $2 "|" $3 "|" $4 "|disconnected" }
+            ' > "$RUNNER_TEMP/backend-evidence/postgres-events.txt"
+          touch "$RUNNER_TEMP/backend-evidence/postgres-events-complete"
+          if [ "$BHS_BACKEND_POSTGRES_PROFILE" = 1 ]; then
+            python3 scripts/backend-postgres-budget.py "$RUNNER_TEMP/backend-evidence" \
+              > "$RUNNER_TEMP/backend-evidence/postgres-budget.json"
+          fi
+
+      - name: Артефакты тестов backend
+        if: ${{ !cancelled() && (steps.backend-tests.outcome == 'success' || steps.backend-tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-evidence-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-evidence
+          if-no-files-found: error
 
   frontend:
     name: Frontend (типы + тесты + линт)

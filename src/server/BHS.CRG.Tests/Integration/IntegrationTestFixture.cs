@@ -14,6 +14,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System.Threading.RateLimiting;
@@ -27,6 +28,19 @@ namespace BHS.CRG.Tests.Integration;
 /// </summary>
 public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLifetime
 {
+    protected override IHost CreateHost(IHostBuilder builder)
+    {
+        BackendConnectionTrace.Host("host-start", this, HostConnectionString);
+        var host = base.CreateHost(builder);
+        if (BackendConnectionTrace.IsActive)
+        {
+            BackendConnectionTrace.Host("host-ready", this, HostConnectionString);
+            host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopped.Register(
+                () => BackendConnectionTrace.Host("host-stopped", this, HostConnectionString));
+        }
+        return host;
+    }
+
     /// <summary>
     /// Клиент теста. Тот же, что даёт фабрика (переходы и куки), и ещё одно: правка счёта называет его
     /// версию сама — см. <see cref="SeenInvoiceVersion" /> (issue #1176).
