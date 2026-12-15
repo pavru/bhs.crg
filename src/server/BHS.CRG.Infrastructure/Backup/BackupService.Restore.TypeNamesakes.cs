@@ -98,6 +98,13 @@ public partial class BackupService
                 $"В копии и на этой системе разные справочники номенклатуры. " +
                 $"Существующий тип «{existing.Code}» уже несёт эту роль.");
 
+        // RestoreDocumentTypesAsync заменит эти схемы целиком в той же транзакции. Не считаем
+        // прежние версии их Schema держателями; остальные колонки и таблицы проверяем как обычно.
+        var restoredSchemas = removed.Count == 0 ? [] : items
+            .Where(item => Enum.TryParse<DocumentTypeKind>(item.Kind, out _)
+                && item.Schema.ValueKind != JsonValueKind.Undefined)
+            .ToDictionary(item => item.Id, item => JsonSerializer.Serialize(item.Schema));
+        var replacedSchemaIds = restoredSchemas.Keys.ToArray();
         while (removed.Count > 0)
         {
             var leaf = removed.FirstOrDefault(id => !removed.Any(other => pristine[other].Targets.Contains(id)));
@@ -105,7 +112,10 @@ public partial class BackupService
                 throw new ConflictException("Заводские определения ссылаются друг на друга. Восстановление остановлено.");
             var factory = pristine[leaf].Type;
             await RemoveUnusedFactoryTemplateAsync(factory.Id, ct);
-            if (await HolderOfAsync(holders, factory.Id, ct) is { } holder)
+            var holder = restoredSchemas.Values.Any(schema => schema.Contains(leaf.ToString(), StringComparison.OrdinalIgnoreCase))
+                ? "схема типа из копии"
+                : await HolderOfAsync(holders, factory.Id, ct, replacedSchemaIds);
+            if (holder is not null)
                 throw new ConflictException(
                     $"Системный справочник «{factory.Name}» нельзя заменить определением из копии: его держит {holder}.");
             await db.DocumentTypes.Where(type => type.Id == factory.Id).ExecuteDeleteAsync(ct);
@@ -146,11 +156,12 @@ public partial class BackupService
     /// записи ядра: данные модулей — в том числе выключенного — он находит по схеме модулей и называет
     /// словами. Не ответил — удалять нельзя: «проверить не удалось» не значит «никто не держит».</para>
     /// </summary>
-    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, CancellationToken ct)
+    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, CancellationToken ct,
+        Guid[]? replacedDocumentSchemas = null)
     {
         var held = await modules.FindAsync([id], ct);
         if (held.Any) return held.IsUnverified ? "проверить не удалось: " + held.Lines[0] : held.Lines[0];
-        return (await CoreHolderOfAsync([id], TypeIdColumn, history: [], ct))?.Address;
+        return (await CoreHolderOfAsync([id], TypeIdColumn, history: [], ct, replacedDocumentSchemas))?.Address;
     }
 
     /// <summary>
@@ -173,7 +184,8 @@ public partial class BackupService
     /// есть на чужой для копии системе.</para>
     /// </summary>
     private async Task<(Guid Id, string Address)?> CoreHolderOfAsync(
-        IReadOnlyList<Guid> ids, (string Table, string Column) own, string[] history, CancellationToken ct)
+        IReadOnlyList<Guid> ids, (string Table, string Column) own, string[] history, CancellationToken ct,
+        Guid[]? replacedDocumentSchemas = null)
     {
         if (ids.Count == 0) return null;
         var (ownTable, ownColumn) = own;
@@ -205,10 +217,12 @@ public partial class BackupService
                 if (hit.Count > 0) return (hit[0], Address(c));
                 continue;
             }
-            if (!await MentionsAsync(target, column, patterns, ct)) continue;
+            var replacedRows = c is { Schema: "public", Table: "document_types", Column: "Schema" }
+                ? replacedDocumentSchemas : null;
+            if (!await MentionsAsync(target, column, patterns, ct, replacedRows)) continue;
             // Хоть один упомянут — уточняем, какой: путь отказа, его цена значения не имеет.
             foreach (var id in ids)
-                if (await MentionsAsync(target, column, [Contains(id)], ct)) return (id, Address(c));
+                if (await MentionsAsync(target, column, [Contains(id)], ct, replacedRows)) return (id, Address(c));
         }
         return null;
 
@@ -216,12 +230,16 @@ public partial class BackupService
         static string Address(HolderColumn c) => $"{c.Schema}.{c.Table}.{c.Column}";
     }
 
-    private Task<bool> MentionsAsync(string target, string column, string[] patterns, CancellationToken ct) =>
-        db.Database.SqlQueryRaw<bool>(
-            $"SELECT EXISTS (SELECT 1 FROM {target} WHERE {column}::text ILIKE ANY({{0}})) AS \"Value\"",
-            // string[] — сам по себе params object[]: без приведения массив разошёлся бы на параметры.
-            (object)patterns)
-            .SingleAsync(ct);
+    private Task<bool> MentionsAsync(string target, string column, string[] patterns, CancellationToken ct,
+        Guid[]? replacedRows)
+    {
+        var remainingRows = replacedRows is { Length: > 0 } ? " AND \"Id\" <> ALL({1})" : "";
+        // Каждый массив передаётся параметром целиком.
+        object[] parameters = remainingRows.Length == 0 ? [patterns] : [patterns, replacedRows!];
+        return db.Database.SqlQueryRaw<bool>(
+            $"SELECT EXISTS (SELECT 1 FROM {target} WHERE {column}::text ILIKE ANY({{0}}){remainingRows}) AS \"Value\"",
+            parameters).SingleAsync(ct);
+    }
 
     private static string Quoted(string name) => '"' + name.Replace("\"", "\"\"") + '"';
 

@@ -5,6 +5,7 @@ using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 using Mediator;
 
 namespace BHS.CRG.Application.Documents;
@@ -219,21 +220,54 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// схемы даже у несовместимого открытого типа. База и входные определения не меняются.
     /// </summary>
     public static (string Code, string Reason)? PreviousCatalogConflict(
-        IReadOnlyList<ModuleTypeSpec> specs, IReadOnlyList<DocumentType> all, TagCatalog tags)
+        IReadOnlyList<ModuleTypeSpec> specs, IReadOnlyList<DocumentType> all, TagCatalog tags,
+        IReadOnlyList<DocumentType>? beforeUpdate = null)
     {
         var catalog = all.ToList();
+        var originals = beforeUpdate?.ToDictionary(type => type.Id);
         foreach (var spec in specs)
         {
             try
             {
                 if (ProjectPreviousCatalog(spec, catalog, tags) is not { } projected) continue;
+                // Старый выпуск удаляет системные поля, которых нет в его объявлении. Сохраняем
+                // ключи, существовавшие до обновления, в том числе принятые под именем заказчика.
+                if (originals?.GetValueOrDefault(projected.Id) is { } original)
+                {
+                    var projectedKeys = DocumentTypeSchemaReader.OwnFields(projected.Schema).Select(field => field.Key).ToHashSet();
+                    var removed = DocumentTypeSchemaReader.OwnFields(original.Schema).Select(field => field.Key)
+                        .Where(key => !projectedKeys.Contains(key)).ToArray();
+                    if (removed.Length > 0)
+                        return (spec.Code, $"Прежний проектор удалит существующие поля: {string.Join(", ", removed)}.");
+                }
                 catalog.RemoveAll(type => type.Id == projected.Id);
                 catalog.Add(projected);
+                if (spec.Code == CoreRecordTypes.WorkTypeCode && beforeUpdate is not null
+                    && PreviousWorkLookupConflict(beforeUpdate, catalog) is { } reason)
+                    return (spec.Code, reason);
             }
             catch (ConflictException error)
             {
                 return (spec.Code, error.Message);
             }
+        }
+        return null;
+    }
+
+    private static string? PreviousWorkLookupConflict(IReadOnlyList<DocumentType> beforeUpdate,
+        IReadOnlyList<DocumentType> projected)
+    {
+        if (CoreDirectories.Family(beforeUpdate, CoreRecordTypes.WorkTypeCode) is not { } workTypes) return null;
+        var projectedById = projected.ToDictionary(type => type.Id);
+        foreach (var original in workTypes.Values)
+        {
+            // 3.6.16 читает первые два identity. Добавленные при откате канонические поля
+            // могут вытеснить пользовательские из поиска, даже когда они остаются в схеме.
+            var keys = SchemaTags.OrderedKeysWithTag(original, beforeUpdate, FunctionalTag.Identity).Take(2).ToArray();
+            var previousKeys = SchemaTags.OrderedKeysWithTag(projectedById[original.Id], projected,
+                FunctionalTag.Identity).Take(keys.Length);
+            if (!keys.SequenceEqual(previousKeys))
+                return $"Прежний проектор изменит действующий ключ поиска у типа «{original.Name}»: {string.Join(", ", keys)}.";
         }
         return null;
     }

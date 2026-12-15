@@ -143,6 +143,85 @@ public sealed class RestoreWorkCatalogTypesTests
         await RestoreAndVerifyAsync(disabledScope.ServiceProvider, manifest, initialLineId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForeignCopy_ReplacesUnitsWhenSharedWorkTypeIsUpdated(bool retainedHolder)
+    {
+        await using var host = new WorkCatalogRestoreHost();
+        await host.InitializeAsync();
+        await host.ResetDatabaseAsync();
+
+        Guid workId;
+        await using var baseline = new MemoryStream();
+        await using (var seed = host.Services.CreateAsyncScope())
+        {
+            var m = seed.ServiceProvider.GetRequiredService<IMediator>();
+            using var schema = JsonDocument.Parse("""{"fields":[{"key":"Комментарий","type":"string"}]}""");
+            var work = await m.Send(new CreateDocumentTypeCommand("Старый вид работы", CoreRecordTypes.WorkTypeCode,
+                DocumentTypeKind.Composite, null, schema, TypeOwner.Core));
+            workId = work.Id;
+            var (snapshot, _) = await seed.ServiceProvider.GetRequiredService<BackupService>().ExportAsync();
+            await using (snapshot) await snapshot.CopyToAsync(baseline);
+        }
+
+        await host.ResetDatabaseAsync();
+        Guid sourceUnitId;
+        await using var copy = new MemoryStream();
+        await using (var source = host.Services.CreateAsyncScope())
+        {
+            var backup = source.ServiceProvider.GetRequiredService<BackupService>();
+            baseline.Position = 0;
+            var initial = await backup.ImportAsync(baseline);
+            Assert.True(initial.Success, string.Join("; ", initial.Warnings));
+            sourceUnitId = await ReadUnitsOfSharedWorkTypeAsync(source.ServiceProvider, workId);
+            var (snapshot, _) = await backup.ExportAsync();
+            await using (snapshot) await snapshot.CopyToAsync(copy);
+        }
+
+        await host.ResetDatabaseAsync();
+        await using var target = host.Services.CreateAsyncScope();
+        var targetBackup = target.ServiceProvider.GetRequiredService<BackupService>();
+        baseline.Position = 0;
+        var restoredBaseline = await targetBackup.ImportAsync(baseline);
+        Assert.True(restoredBaseline.Success, string.Join("; ", restoredBaseline.Warnings));
+        var localUnitId = await ReadUnitsOfSharedWorkTypeAsync(target.ServiceProvider, workId);
+        Assert.NotEqual(sourceUnitId, localUnitId);
+        if (retainedHolder)
+        {
+            using var schema = JsonDocument.Parse($$"""
+                {"fields":[{"key":"Единица","type":"complex","typeId":"{{localUnitId}}"}]}
+                """);
+            await target.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
+                "Локальная форма с единицей", "ЛокальнаяФормаСЕдиницей", DocumentTypeKind.Composite,
+                null, schema, TypeOwner.Core));
+        }
+
+        copy.Position = 0;
+        var report = await targetBackup.ImportAsync(copy);
+        if (retainedHolder)
+        {
+            Assert.False(report.Success);
+            Assert.Contains(report.Warnings, warning => warning.Contains("public.document_types.Schema"));
+        }
+        else
+        {
+            Assert.True(report.Success, string.Join("; ", report.Warnings));
+        }
+        Assert.Equal(retainedHolder ? localUnitId : sourceUnitId,
+            await ReadUnitsOfSharedWorkTypeAsync(target.ServiceProvider, workId));
+    }
+
+    private static async Task<Guid> ReadUnitsOfSharedWorkTypeAsync(IServiceProvider services, Guid workId)
+    {
+        var db = services.GetRequiredService<AppDbContext>();
+        var all = await db.DocumentTypes.AsNoTracking().ToDictionaryAsync(type => type.Id);
+        var unit = Assert.Single(all.Values, type => type.Code == CoreRecordTypes.UnitCode);
+        Assert.Equal(CoreRecordTypes.WorkTypeCode, all[workId].Code);
+        Assert.Equal(unit.Id, DocumentTypeSchemaReader.Field(workId, CoreRecordTypes.UnitCode, all)?.TypeId);
+        return unit.Id;
+    }
+
     private static async Task RestoreAndVerifyAsync(IServiceProvider services, BackupManifest manifest, Guid initialLineId)
     {
         var db = services.GetRequiredService<AppDbContext>();

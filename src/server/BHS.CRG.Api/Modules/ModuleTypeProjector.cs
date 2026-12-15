@@ -116,7 +116,7 @@ public static class ModuleTypeProjector
             var warnings = new List<string>();
             foreach (var spec in catalogs) await ProjectCoreTypeAsync(catalogServices, spec, warnings, ct);
             var after = await catalogServices.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
-            var afterConflict = ModuleTypeProjectionHandler.PreviousCatalogConflict(previous, after, tags);
+            var afterConflict = ModuleTypeProjectionHandler.PreviousCatalogConflict(previous, after, tags, before);
             if (FindType(after, CoreRecordTypes.UnitCode) is null || afterConflict is not { } found
                 || found == beforeConflict)
             {
@@ -128,8 +128,8 @@ public static class ModuleTypeProjector
             await transaction.RollbackAsync(ct);
         }
 
-        var reason = $"Справочник «{CoreRecordTypes.UnitCode}» ожидает сверки: прежний выпуск не сможет "
-            + $"запуститься после отката из-за конфликта типа «{conflict.Code}». {conflict.Reason}";
+        var reason = $"Справочник «{CoreRecordTypes.UnitCode}» ожидает сверки: "
+            + $"после отката прежний проектор не сможет сохранить схему типа «{conflict.Code}». {conflict.Reason}";
         services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector))
             .LogWarning("{Reason}", reason);
         restoreWarnings?.Add(reason);
