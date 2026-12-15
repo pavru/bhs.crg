@@ -350,6 +350,8 @@ public partial class QualityDocContextShapeTests
             DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
                 {"fields":[{"key":"ИНН","type":"string","tags":["identity"]},{"key":"Марка","type":"string"},
                   {"key":"марка","type":"string"},
+                  {"key":"Объём","type":"number"},
+                  {"key":"Ставка","type":"number","computed":true,"expression":"100 / get('Объём')"},
                   {"key":"Наименование","type":"string"{{formula}}}]}
                 """)));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
@@ -371,7 +373,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(eastCert.Id, before[eastKey].QualityDocumentId);
 
         var archiveData = computed
-            ? J("{'ИНН':'004','Марка':'Юг','марка':'Север'}")
+            ? J("{'ИНН':'004','Марка':'Юг','марка':'Север','Объём':0}")
             : J("{'ИНН':'004','Наименование':{'$ref':'catalog','entryId':123}}");
         var archived = await m.Send(new CreateCommonDataEntryCommand(" ", manufacturers.Id, archiveData,
             CatalogScope.Set, seed.SetId));
@@ -379,7 +381,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(northCert.Id, Assert.Single(await ReadHistoryAsync(editor, seed.SetId, northKey)).QualityDocumentId);
         Assert.Equal(2, (await ReadHistoryAsync(editor, seed.SetId, northKey, eastKey)).Length);
 
-        var namesake = await m.Send(new CreateCommonDataEntryCommand(" ", manufacturers.Id, MakerData("002", "Север"),
+        var namesake = await m.Send(new CreateCommonDataEntryCommand(" ", manufacturers.Id, MakerData("002", "Север", volume: 0),
             CatalogScope.Set, seed.SetId));
         // Тёзка учитывается даже в запросе, где его карточка не названа.
         Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, northKey));
@@ -390,8 +392,8 @@ public partial class QualityDocContextShapeTests
             [new($"x20 выключатель | {namesake.Id}", null)], northCert.Id));
         Assert.Equal(namesakeKey, Assert.Single(await ReadHistoryAsync(editor, seed.SetId, northKey, namesakeKey)).MaterialKey);
 
-        JsonDocument MakerData(string inn, string name) => J($$"""
-            {'ИНН':'{{inn}}','{{(computed ? "Марка" : "Наименование")}}':'{{name}}'}
+        JsonDocument MakerData(string inn, string name, int volume = 2) => J($$"""
+            {'ИНН':'{{inn}}','{{(computed ? "Марка" : "Наименование")}}':'{{name}}','Объём':{{volume}} }
             """);
     }
 
