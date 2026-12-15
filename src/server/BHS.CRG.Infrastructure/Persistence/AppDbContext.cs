@@ -143,6 +143,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken ct = default)
     {
         RefuseAppendOnlyEdits();
+        await MaterialLinkHistory.RemoveDeletedAsync(this, ct);
         try { return await base.SaveChangesAsync(acceptAllChangesOnSuccess, ct); }
         catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException
             { SqlState: Npgsql.PostgresErrorCodes.ForeignKeyViolation, ConstraintName: OnecMatch.TargetForeignKey }

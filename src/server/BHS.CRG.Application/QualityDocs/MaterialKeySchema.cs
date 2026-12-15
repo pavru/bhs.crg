@@ -11,6 +11,7 @@ public sealed class MaterialKeySchema
     internal const int MaxDepth = 8;
 
     private readonly IReadOnlyDictionary<Guid, IReadOnlySet<string>> references;
+    private readonly HashSet<Guid> materials;
     private readonly Dictionary<Guid, Dictionary<string, Guid>> inline;
     private readonly Dictionary<Guid, Guid> parents;
     private readonly IReadOnlySet<string> untyped;
@@ -22,11 +23,12 @@ public sealed class MaterialKeySchema
             .ToDictionary(type => type.Id, type => type.ParentId!.Value);
         var fields = types.ToDictionary(type => type.Id, type => DocumentTypeSchemaReader.EffectiveFields(type.Id, byId));
         references = MaterialIdentity.ReferenceFieldsOf(types);
+        materials = types.Where(type => MaterialIdentity.IsMaterial(type, types)).Select(type => type.Id).ToHashSet();
         inline = fields.ToDictionary(pair => pair.Key, pair => pair.Value
             .Where(field => field.Type is "complex" or "array" && field.TypeId is { } target && byId.ContainsKey(target))
             .ToDictionary(field => field.Key, field => field.TypeId!.Value));
         // Без схемы остаются, например, произвольные строки набора. Берём лишь однозначные поля.
-        untyped = references.Keys.SelectMany(id => fields[id]
+        untyped = materials.SelectMany(id => fields[id]
                 .Select(field => (field.Key, ReferenceIdentity: references[id].Contains(field.Key))))
             .GroupBy(field => field.Key).Where(group => group.All(field => field.ReferenceIdentity))
             .Select(group => group.Key).ToHashSet();
@@ -36,7 +38,7 @@ public sealed class MaterialKeySchema
         row.ValueKind == JsonValueKind.Object && row.TryGetProperty(TypeStamper.TypeIdKey, out var stamp)
         && stamp.ValueKind == JsonValueKind.String && stamp.TryGetGuid(out var id) ? id : declared;
 
-    public bool IsMaterial(Guid typeId) => references.ContainsKey(typeId);
+    public bool IsMaterial(Guid typeId) => materials.Contains(typeId);
 
     public IReadOnlySet<string>? ReferenceFields(Guid? type) =>
         type is { } id ? references.GetValueOrDefault(id) : untyped;
@@ -86,7 +88,7 @@ public sealed class MaterialKeySchema
         return ids;
     }
 
-    internal HashSet<Guid> MaterialTypesWithBases() => IncludeBaseTypes(references.Keys, parents);
+    internal HashSet<Guid> MaterialTypesWithBases() => references.Keys.ToHashSet();
 
     internal static HashSet<Guid> IncludeBaseTypes(IEnumerable<Guid> typeIds, IReadOnlyDictionary<Guid, Guid> parents)
     {

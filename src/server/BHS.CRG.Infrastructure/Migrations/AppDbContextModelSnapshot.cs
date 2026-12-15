@@ -926,9 +926,6 @@ namespace BHS.CRG.Infrastructure.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
-                    b.Property<Guid?>("MaterialTypeId")
-                        .HasColumnType("uuid");
-
                     b.Property<Guid>("QualityDocumentId")
                         .HasColumnType("uuid");
 

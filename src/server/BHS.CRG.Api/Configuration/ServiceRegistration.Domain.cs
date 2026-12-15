@@ -96,6 +96,7 @@ internal static class DomainRegistration
     builder.Services.AddScoped<IRepository<TypstUserLibFile>, Repository<TypstUserLibFile>>();
     builder.Services.AddScoped<IRepository<QualityDocument>, Repository<QualityDocument>>();
     builder.Services.AddScoped<IRepository<MaterialQualityLink>, Repository<MaterialQualityLink>>();
+    builder.Services.AddScoped<IMaterialLinkHistory, MaterialLinkHistory>();
     builder.Services.AddScoped<IRepository<QualityAuditRun>, Repository<QualityAuditRun>>();
     }
 

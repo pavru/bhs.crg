@@ -1,9 +1,12 @@
 using System.Net.Http.Json;
+using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Maintenance;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -11,6 +14,137 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
+    [Fact]
+    public async Task HistorySuggestion_LegacyWarehouseCodeKeepsItsRoleAcrossRestarts()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, Schema("Код склада")));
+        var code = Guid.NewGuid().ToString();
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "Паспорт шкафа");
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.MaterialQualityLinks.Add(MaterialQualityLink.Create(CatalogScope.Set, seed.SetId, $"{code} | шкаф", cert.Id));
+        await db.SaveChangesAsync();
+        var history = new MaterialLinkHistory(db);
+        await history.CaptureLegacyAsync(default);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, Schema("Артикул поставщика")));
+        await history.CaptureLegacyAsync(default);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, $"{code} | кабель"));
+
+        static JsonDocument Schema(string title) => J($$"""
+            {'fields':[{'key':'Код','title':'{{title}}','type':'string','tags':['identity:1']},
+              {'key':'Наименование','type':'string','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HistorySuggestion_PreservesOriginalUuidRoleAfterLabelAndSchemaEdits(bool article)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, Schema(article)));
+        var other = await m.Send(new CreateDocumentTypeCommand("Другой материал", "OtherItem",
+            DocumentTypeKind.Composite, null, Schema(!article)));
+        var cableType = article ? seed.MaterialTypeId : other.Id;
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var code = Guid.NewGuid().ToString();
+        var name = article ? "Кабель" : "Шкаф";
+        var key = $"{code} | {name.ToLowerInvariant()}";
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+            {'Материалы':[{'Код':'{{code}}','Наименование':'{{name}}'}]}
+            """)));
+        var cert = await AddCertAsync(scope, seed.CertTypeId, $"Паспорт {name}");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new(key, MaterialTypeId: seed.MaterialTypeId)], cert.Id));
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        await CheckSuggestionAsync();
+        using (var maintenance = fixture.Services.CreateScope())
+        {
+            var report = await maintenance.ServiceProvider.GetRequiredService<MaterialLabelBackfill>().RunAsync(false);
+            Assert.Equal(1, report.Named);
+        }
+        await CheckSuggestionAsync();
+        using var updated = await editor.PostAsJsonAsync("/api/quality-docs/links", new
+        {
+            scope = "Set", scopeId = seed.SetId, qualityDocumentId = cert.Id,
+            materials = new[] { new { key, label = "Исправленная подпись" } },
+        });
+        updated.EnsureSuccessStatusCode();
+        await CheckSuggestionAsync();
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, Schema(!article)));
+        if (article) await m.Send(new UpdateDocumentTypeSchemaCommand(other.Id, Schema(true)));
+        cableType = other.Id;
+        await CheckSuggestionAsync();
+
+        async Task CheckSuggestionAsync()
+        {
+            using var response = await editor.PostAsJsonAsync("/api/quality-docs/suggest", new
+            {
+                seed.SetId, materials = new[] { new { key = $"{code} | провод", name = "Провод", materialTypeId = cableType } },
+            });
+            response.EnsureSuccessStatusCode();
+            var matches = (await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!;
+            if (article) Assert.Equal(cert.Id, Assert.Single(matches).QualityDocumentId);
+            else Assert.Empty(matches);
+        }
+
+        static JsonDocument Schema(bool isArticle) => J($$"""
+            {'fields':[{'key':'Код','title':'{{(isArticle ? "Артикул поставщика" : "Код склада")}}','type':'string','tags':['identity:1']},
+              {'key':'Наименование','type':'string','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BaseCsvReferenceKey_SeparatesNamesakesInPickerAndGeneration(bool sourceMapping)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await m.Send(new CreateDocumentTypeCommand("Единица измерения", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Наименование','type':'string','tags':['identity']}]}")));
+        var entries = new List<Guid>();
+        foreach (var name in new[] { "шт", "м" })
+            entries.Add((await m.Send(new CreateCommonDataEntryCommand(name, units.Id,
+                J($$"""{'Наименование':'{{name}}'}"""), CatalogScope.System, null))).Id);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']}]}
+            """)));
+        await m.Send(new CreateDocumentTypeCommand("Кабель", "Cable", DocumentTypeKind.Composite, seed.MaterialTypeId,
+            J("{'fields':[{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await BindAsync(scope, act.Id, "Материалы", "N,U\nКабель,шт\nКабель,м\n", new()
+        {
+            ["Наименование"] = "N",
+            ["Единица"] = $$"""@@ref:{"strategy":"Identity","identityColumns":{"Наименование":"U"},"typeId":"{{units.Id}}"}""",
+        }, sourceMapping ? seed.MaterialTypeId : null);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture,
+            "id.document.read", "id.quality.edit", CorePermissions.DataSetsRead);
+        var rows = (await editor.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!;
+        Assert.Equal(2, rows.Length);
+        for (var index = 0; index < entries.Count; index++)
+        {
+            var row = Assert.Single(rows, row => row.Key == $"кабель | {entries[index]}");
+            Assert.Equal(seed.MaterialTypeId, row.MaterialTypeId);
+            var cert = await AddCertAsync(scope, seed.CertTypeId, $"QA-{index}");
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+                [new(row.Key, row.Label, row.MaterialTypeId)], cert.Id));
+        }
+        using var read = fixture.Services.CreateScope();
+        var generated = Assert.IsType<JsonElement>((await BuildAsync(read, act.Id)).Context.Data["Материалы"]);
+        Assert.Equal(new[] { "QA-0", "QA-1" }, generated.EnumerateArray()
+            .Select(row => row.GetProperty("Качество").GetProperty("displayName").GetString()));
+    }
+
     [Theory]
     [InlineData("Код партии", false)]
     [InlineData("Код склада", true)]

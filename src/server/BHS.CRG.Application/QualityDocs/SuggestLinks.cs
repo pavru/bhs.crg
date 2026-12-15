@@ -27,6 +27,7 @@ public class SuggestLinksHandler(
     IRepository<DocumentSet> setRepo,
     IRepository<Section> sectionRepo,
     IRepository<MaterialQualityLink> linkRepo,
+    IMaterialLinkHistory linkHistory,
     IRepository<QualityDocument> docRepo,
     IRepository<DocumentType> typeRepo,
     IEntityResolver entities
@@ -79,11 +80,17 @@ public class SuggestLinksHandler(
         IReadOnlyDictionary<(int Slot, Guid Id), string>? names = null;
 
         // Слова из истории объединяются только при одинаковых ссылках и строковых UUID.
+        var snapshots = await linkHistory.ReadAsync(links.Select(link => link.Id), ct);
         var history = links.Select(link =>
         {
-            var evidence = ReadEvidence(IdentityKey.Canonicalize(link.MaterialKey), link.MaterialTypeId);
+            var snapshot = snapshots.GetValueOrDefault(link.Id);
+            var saved = snapshot?.ArticleSlots?.ToHashSet();
+            // У плоской связи без типа UUID в смешанной позиции может быть ссылкой на карточку.
+            var typedArticles = snapshot?.MaterialTypeId is { } typeId ? saved ?? articles.ForType(typeId) : articles.ForType(null);
+            var evidence = EvidenceOf(IdentityKey.Canonicalize(link.MaterialKey), unitSlots, textSlots,
+                textUuids, unitIds, typedArticles);
             return new HistoryRow(link.QualityDocumentId, evidence,
-                articles.For(link.MaterialTypeId, evidence.Parts, evidence.Uuids.Keys));
+                saved ?? articles.For(snapshot?.MaterialTypeId, evidence.Parts, evidence.Uuids.Keys));
         }).ToArray();
         var exactCoverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId,
                 Articles: string.Join(",", row.ArticleSlots.Order())))

@@ -71,7 +71,11 @@ public static class MaterialIdentity
     public static IReadOnlyDictionary<Guid, IReadOnlySet<string>> ReferenceFieldsOf(IReadOnlyList<DocumentType> types)
     {
         var byId = types.ToDictionary(type => type.Id);
-        return types.Where(type => IsMaterial(type, types)).ToDictionary(type => type.Id, type =>
+        var parents = types.Where(type => type.ParentId is { } parent && byId.ContainsKey(parent))
+            .ToDictionary(type => type.Id, type => type.ParentId!.Value);
+        var materialIds = MaterialKeySchema.IncludeBaseTypes(
+            types.Where(type => IsMaterial(type, types)).Select(type => type.Id), parents);
+        return types.Where(type => materialIds.Contains(type.Id)).ToDictionary(type => type.Id, type =>
         {
             var keys = SchemaTags.OrderedKeysWithTag(type, types, FunctionalTag.Identity).ToHashSet();
             return (IReadOnlySet<string>)DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)

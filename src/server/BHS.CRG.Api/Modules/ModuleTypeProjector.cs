@@ -42,6 +42,7 @@ public static class ModuleTypeProjector
         ICollection<string>? restoreWarnings = null)
     {
         var registry = services.GetRequiredService<ModuleRegistry>();
+        await new MaterialLinkHistory(services.GetRequiredService<AppDbContext>()).CaptureLegacyAsync(ct);
         var fieldTypes = services.GetService<FieldTypeDeclarations>() ?? ModuleFieldTypeDeclarations.Create(registry);
         var declarations = fieldTypes.Primitives.Cast<FieldTypeDeclaration>().Concat(fieldTypes.Enumerations)
             .Where(type => TypeOwner.IsCore(type.Module) || registry.IsEnabled(type.Module));
