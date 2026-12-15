@@ -169,8 +169,9 @@ public partial class BackupService
             await ValidateClassificationImportAsync(manifest, ct);
             // Тёзки — до типов (issue #1400): тип, который новая система завела сама, стоит под своим
             // идентификатором, и вставка одноимённого из копии упала бы на уникальности кода.
-            await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, warnings, ct);
+            var previousTypes = await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, warnings, ct);
             await RestoreDocumentTypesAsync(manifest.DocumentTypes, stats, warnings, ct);
+            await PreserveCatalogRollbackAsync(previousTypes, manifest.DocumentTypes, warnings, ct);
             await AssignDirectoryRolesAsync(manifest, warnings, ct);
             await RestoreTemplatesAsync(manifest.Templates, stats, warnings, ct);
             await RestoreTemplateAssetsAsync(manifest.TemplateAssets ?? [], stats, warnings, ct);

@@ -95,8 +95,7 @@ public static class ModuleTypeProjector
     {
         var catalogs = CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit).ToArray();
         var before = await services.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
-        ModuleTypeSpec[] previous = [PreviousWorkType, CoreRecordTypes.WorkVariant,
-            .. moduleTypes.Where(spec => spec.Module == "work" && spec.Code == PreviousWorkLineCode)];
+        var previous = PreviousCatalogSpecs(moduleTypes);
         if (!previous.Any(spec => FindType(before, spec.Code) is not null))
         {
             foreach (var spec in catalogs) await ProjectCoreTypeAsync(services, spec, restoreWarnings, ct);
@@ -145,6 +144,10 @@ public static class ModuleTypeProjector
 
     private static DocumentType? FindType(IReadOnlyList<DocumentType> types, string code) =>
         types.FirstOrDefault(type => string.Equals(type.Code, code, StringComparison.OrdinalIgnoreCase));
+
+    internal static ModuleTypeSpec[] PreviousCatalogSpecs(IReadOnlyList<ModuleTypeSpec> moduleTypes) =>
+        [PreviousWorkType, CoreRecordTypes.WorkVariant,
+            .. moduleTypes.Where(spec => spec.Module == "work" && spec.Code == PreviousWorkLineCode)];
 
     internal static IReadOnlyList<ModuleTypeSpec> ModuleTypes(IEnumerable<IAppModule> modules) =>
         [.. modules.SelectMany(module => module.RecordTypes.Select(type => Translate(module.Code, type)))];
@@ -197,6 +200,13 @@ public static class ModuleTypeProjector
             return;
         }
 
+        // Если есть обе причины, после появления недостающего справочника несовместимость останется.
+        if (ModuleTypeProjectionHandler.IncompatibleTargetOf(spec, all) is { } incompatible)
+        {
+            Report($"Проекция типа «{spec.Code}» отложена: «{incompatible}» имеет несовместимый вид или владельца.");
+            return;
+        }
+
         if (ModuleTypeProjectionHandler.MissingTargetOf(spec, all) is { } target)
         {
             // Тип есть, а цели нет — это уже не «новая установка», а потеря: кто-то удалил тип, на
@@ -208,12 +218,6 @@ public static class ModuleTypeProjector
             else
                 Report($"Тип «{spec.Code}» не заведён: нет {target}, на который ссылается его поле. " +
                     "На новой установке тип появится вместе с целью.", expectedAtStartup: true);
-            return;
-        }
-
-        if (ModuleTypeProjectionHandler.IncompatibleTargetOf(spec, all) is { } incompatible)
-        {
-            Report($"Проекция типа «{spec.Code}» отложена: «{incompatible}» имеет несовместимый вид или владельца.");
             return;
         }
 

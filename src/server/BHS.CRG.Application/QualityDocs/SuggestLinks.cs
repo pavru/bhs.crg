@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using Mediator;
@@ -52,24 +53,32 @@ public class SuggestLinksHandler(
         if (materials.Length == 0) return [];
         var types = await typeRepo.GetAllAsync(ct);
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
-        var (unitSlots, textSlots, catalogTypes) = MaterialIdentity.HistorySlotsOf(types, unitTypes);
+        var (unitSlots, textSlots, mixedSlots, catalogTypes) = MaterialIdentity.HistorySlotsOf(types, unitTypes);
         var positions = linkedKeys.Concat(materials.Select(material => material.Key))
             .SelectMany(key => key.Split(IdentityKey.Separator)
-                .Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? id : Guid.Empty)))
-            .Where(position => position.Id != Guid.Empty && !textSlots.Contains(position.Slot)).Distinct().ToArray();
-        var ids = positions.Select(position => position.Id).Distinct().ToArray();
+                .Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? (Guid?)id : null)))
+            .Where(position => position.Id.HasValue && !textSlots.Contains(position.Slot))
+            .Select(position => (position.Slot, Id: position.Id!.Value)).Distinct().ToArray();
+        var ids = positions.Select(position => position.Id).Where(id => id != Guid.Empty).Distinct().ToArray();
+        var typesById = types.ToDictionary(type => type.Id);
         var records = ids.Length == 0 ? null
-            : await entities.ReadQualityReferencesAsync(setId, ids, types.ToDictionary(type => type.Id), ct);
+            : await entities.ReadQualityReferencesAsync(setId, ids, typesById, ct);
+        // У истории есть только плоский ключ. В смешанной позиции UUID остаётся ссылкой,
+        // когда найдена видимая запись подходящего типа; иначе строковая схема допускает артикул.
+        var textUuids = positions.Where(position => mixedSlots.Contains(position.Slot) &&
+            (records?.GetValueOrDefault(position.Id) is not { } entry ||
+             catalogTypes.TryGetValue(position.Slot, out var targets) && !targets.Any(target =>
+                 DocumentTypeSchemaReader.IsSameOrDescendant(entry.TypeId, target, typesById)))).ToHashSet();
         var unitIds = records?.Where(pair => unitTypes.Contains(pair.Value.TypeId)).Select(pair => pair.Key).ToHashSet() ?? [];
         var nameCandidates = records is null ? [] : positions
-            .Where(position => !unitIds.Contains(position.Id) && records.ContainsKey(position.Id))
+            .Where(position => !textUuids.Contains(position) && !unitIds.Contains(position.Id) && records.ContainsKey(position.Id))
             .ToDictionary(position => position, position => records[position.Id]);
         IReadOnlyDictionary<(int Slot, Guid Id), string>? names = null;
 
         // Текстовое покрытие одного сертификата складывается из связей с одинаковыми значимыми ссылками.
         var coverage = new Dictionary<(string References, Guid DocumentId), HashSet<string>>();
         var history = links.Select(link => new HistoryRow(link.QualityDocumentId,
-            EvidenceOf(IdentityKey.Canonicalize(link.MaterialKey), unitSlots, textSlots, unitIds))).ToArray();
+            ReadEvidence(IdentityKey.Canonicalize(link.MaterialKey)))).ToArray();
         foreach (var row in history)
         {
             var group = (row.Evidence.Signature, row.DocumentId);
@@ -87,7 +96,7 @@ public class SuggestLinksHandler(
         var result = new List<LinkSuggestion>();
         foreach (var m in materials)
         {
-            var material = EvidenceOf(m.Key, unitSlots, textSlots, unitIds);
+            var material = ReadEvidence(m.Key);
             if (material.Tokens.Count == 0) continue;
 
             Guid bestDoc = Guid.Empty;
@@ -119,6 +128,8 @@ public class SuggestLinksHandler(
         }
 
         return result.OrderByDescending(r => r.Score).ToList();
+
+        KeyEvidence ReadEvidence(string key) => EvidenceOf(key, unitSlots, textSlots, textUuids, unitIds);
     }
 
     private static readonly Regex Splitter = new(@"[^\p{L}\p{Nd}]+", RegexOptions.Compiled);
@@ -135,7 +146,7 @@ public class SuggestLinksHandler(
     }
 
     private static KeyEvidence EvidenceOf(string key, IReadOnlySet<int> unitSlots, IReadOnlySet<int> textSlots,
-        IReadOnlySet<Guid> unitIds)
+        IReadOnlySet<(int Slot, Guid Id)> textUuids, IReadOnlySet<Guid> unitIds)
     {
         var references = new Dictionary<int, Guid>();
         var text = new Dictionary<int, string[]>();
@@ -144,7 +155,7 @@ public class SuggestLinksHandler(
         {
             if (Guid.TryParse(parts[index], out var id))
             {
-                if (textSlots.Contains(index))
+                if (textSlots.Contains(index) || textUuids.Contains((index, id)))
                 {
                     if (!unitSlots.Contains(index)) text.Add(index, [parts[index]]);
                 }

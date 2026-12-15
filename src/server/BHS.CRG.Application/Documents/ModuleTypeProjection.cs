@@ -670,7 +670,8 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
 
     /// <summary>Занятая цель отложенной проекции, которую объявление не может использовать.</summary>
     public static string? IncompatibleTargetOf(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
-        spec.Fields.Where(f => f.Target is { Length: > 0 } || f.TargetRole is { Length: > 0 })
+        spec.Fields.Where(f => f.Type is not ("enum" or "primitive"))
+            .Where(f => f.Target is { Length: > 0 } || f.TargetRole is { Length: > 0 })
             .Select(f => TargetOf(f, all))
             .FirstOrDefault(target => target is not null && !CanUseTarget(spec, target))?.Name;
 

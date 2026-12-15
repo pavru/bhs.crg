@@ -79,8 +79,10 @@ public partial class QualityDocContextShapeTests
         }
     }
 
-    [Fact]
-    public async Task HistorySuggestion_TreatsUuidInStringArticleAsOneTextComponent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_TreatsUuidInStringArticleAsOneTextComponent(bool mixed)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -94,16 +96,40 @@ public partial class QualityDocContextShapeTests
         var units = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
         var unit = await CreateUnitAsync(scope, units.Id, "Штука");
         var article = unit.Id.ToString();
+        var articleWithoutRecord = Guid.NewGuid().ToString();
+        string? referenceArticle = null;
+        if (mixed)
+        {
+            var catalog = await m.Send(new CreateDocumentTypeCommand("Каталог артикулов", "ArticleCatalogForHistory",
+                DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+            await m.Send(new CreateDocumentTypeCommand("Материал со ссылочным артикулом", "MaterialWithArticleRef",
+                DocumentTypeKind.Composite, null, J($$"""
+                    {'fields':[{'key':'Артикул','type':'complex','typeId':'{{catalog.Id}}','tags':['identity:1']},
+                      {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                    """)));
+            var reference = await m.Send(new CreateCommonDataEntryCommand("RE-002", catalog.Id, J("{}"),
+                CatalogScope.System, null));
+            referenceArticle = reference.Id.ToString();
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+                [new($"{referenceArticle} | кабель ввг", null)], certificate.Id));
+        }
         var exactKey = $"{article} | ";
         var otherKey = (article[0] == 'f' ? "0" : "f") + article[1..] + " | ";
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
-            [new($"{article} | кабель ввг", "Кабель ВВГ")], certificate.Id));
+            [new($"{article} | кабель ввг", "Кабель ВВГ"), new($"{articleWithoutRecord} | муфта", null)], certificate.Id));
 
-        var suggestions = await m.Send(new SuggestLinksQuery(seed.SetId,
-            [new(exactKey, "Тот же артикул"), new(otherKey, "Другой артикул")]));
-        var suggestion = Assert.Single(suggestions);
-        Assert.Equal(IdentityKey.Canonicalize(exactKey), suggestion.MaterialKey);
-        Assert.Equal(certificate.Id, suggestion.QualityDocumentId);
+        var materials = new List<SuggestMaterial>
+        {
+            new(exactKey, "Тот же артикул"),
+            new(otherKey, "Похожий артикул"),
+            new($"{articleWithoutRecord} | ", "Артикул без карточки"),
+        };
+        if (referenceArticle is not null) materials.Add(new($"{referenceArticle} | ", "Только ссылка"));
+        var suggestions = await m.Send(new SuggestLinksQuery(seed.SetId, materials));
+        Assert.Equal(2, suggestions.Count);
+        Assert.Contains(suggestions, item => item.MaterialKey == IdentityKey.Canonicalize(exactKey));
+        Assert.Contains(suggestions, item => item.MaterialKey == IdentityKey.Canonicalize($"{articleWithoutRecord} | "));
+        Assert.All(suggestions, item => Assert.Equal(certificate.Id, item.QualityDocumentId));
     }
 
     [Fact]

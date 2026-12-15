@@ -26,11 +26,12 @@ namespace BHS.CRG.Infrastructure.Backup;
 /// </summary>
 public partial class BackupService
 {
-    private async Task ReplaceTypeNamesakesAsync(
+    private async Task<IReadOnlyList<DocumentType>> ReplaceTypeNamesakesAsync(
         BackupDocumentType[] items, List<string> warnings, CancellationToken ct)
     {
         var copyIds = items.Select(i => i.Id).ToHashSet();
-        await RemoveUnoccupiedCatalogShellsAsync(items, copyIds, warnings, ct);
+        var previous = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+        await RemoveUnoccupiedCatalogShellsAsync(previous, items, copyIds, warnings, ct);
         var here = await db.DocumentTypes.AsNoTracking()
             .Select(t => new { t.Id, t.Code, t.Name })
             .ToListAsync(ct);
@@ -51,6 +52,37 @@ public partial class BackupService
             warnings.Add($"Тип «{namesake.Name}» этой системы заменён одноимённым из копии (код {item.Code}): " +
                          "данных у здешнего не было.");
         }
+        return previous;
+    }
+
+    private async Task PreserveCatalogRollbackAsync(IReadOnlyList<DocumentType> previous, BackupDocumentType[] items,
+        List<string> warnings, CancellationToken ct)
+    {
+        var copyIds = items.Select(item => item.Id).ToHashSet();
+        var localUnit = previous.FirstOrDefault(type => IsUnit(type.Code) && !copyIds.Contains(type.Id));
+        if (localUnit is null || items.Any(item => IsUnit(item.Code))) return;
+        var merged = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+        if (!merged.Any(type => type.Id == localUnit.Id)) return;
+
+        // Старая копия и местная база могут запускаться порознь, а объединение открывает
+        // прежнюю проекцию вида работы. Проверяем до фиксации, чтобы сохранить местные данные при отказе.
+        var known = aftercare.PreviousCatalogRollbackConflicts(previous)
+            .Concat(aftercare.PreviousCatalogRollbackConflicts(merged.Where(type => copyIds.Contains(type.Id)).ToArray()))
+            .ToHashSet();
+        if (!NewConflicts(merged).Any()) return;
+
+        await RemoveUnoccupiedCatalogShellsAsync(merged, items, copyIds, warnings, ct, localUnit.Id);
+        var remaining = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+        foreach (var (code, reason) in NewConflicts(remaining))
+            throw new ConflictException(
+                $"Копия без справочника единиц несовместима с местными типами при откате проекции «{code}». " +
+                $"{reason} Восстановите копию на исходной версии до обновления.");
+
+        IEnumerable<(string Code, string Reason)> NewConflicts(IReadOnlyList<DocumentType> types) =>
+            aftercare.PreviousCatalogRollbackConflicts(types).Where(conflict => !known.Contains(conflict));
+
+        static bool IsUnit(string code) =>
+            string.Equals(code, CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -58,9 +90,9 @@ public partial class BackupService
     /// разбираем эту цепь с листьев, но только для неизменённых заводских определений без держателей.
     /// </summary>
     private async Task RemoveUnoccupiedCatalogShellsAsync(
-        BackupDocumentType[] items, HashSet<Guid> copyIds, List<string> warnings, CancellationToken ct)
+        IReadOnlyList<DocumentType> all, BackupDocumentType[] items, HashSet<Guid> copyIds,
+        List<string> warnings, CancellationToken ct, Guid? obsoleteUnitId = null)
     {
-        var all = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
         var byId = all.ToDictionary(type => type.Id);
         var catalogSpecs = CoreRecordTypes.All.Where(CoreCatalogProjectionHandler.Handles).ToArray();
         var importedCodes = items.Select(item => item.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -83,7 +115,7 @@ public partial class BackupService
 
         var removed = new HashSet<Guid>();
         foreach (var (factory, catalog, targets) in pristine.Values)
-            if (catalog && (replaced.Contains(factory.Id) || targets.Overlaps(replaced)
+            if (catalog && (factory.Id == obsoleteUnitId || replaced.Contains(factory.Id) || targets.Overlaps(replaced)
                 || factory.Code == CoreRecordTypes.NomenclatureCode && role.Length == 1))
                 removed.Add(factory.Id);
         // Модульный тип может держать заменяемый справочник даже в копии без этого модуля.

@@ -22,6 +22,69 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public sealed class RestoreWorkCatalogTypesTests
 {
+    [Theory]
+    [InlineData("id", false, false)]
+    [InlineData(WorkModule.ModuleCode, false, false)]
+    [InlineData(WorkModule.ModuleCode, true, false)]
+    [InlineData(WorkModule.ModuleCode, false, true)]
+    public async Task LegacyCopyWithoutUnits_PreservesStartupAndWorkLookupAfterRollback(
+        string module, bool keepUnits, bool useLegacyIdentity)
+    {
+        await using var host = new WorkCatalogRestoreHost(module);
+        await host.InitializeAsync();
+        await host.ResetDatabaseAsync();
+        await using var copy = new MemoryStream();
+        using var schema = JsonDocument.Parse(useLegacyIdentity
+            ? """
+            {"fields":[{"key":"Шифр","type":"string","tags":["identity:1"]},
+              {"key":"Описание","type":"string","tags":["identity:2"]}]}
+            """
+            : """
+            {"fields":[{"key":"Код","type":"number","tags":["identity:1"]},
+              {"key":"Наименование","type":"string","tags":["identity:2"]}]}
+            """);
+        Guid legacyWorkId;
+        using (var seed = host.Services.CreateScope())
+        {
+            var work = await seed.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
+                "Старый вид работы", CoreRecordTypes.WorkTypeCode, DocumentTypeKind.Composite, null, schema, TypeOwner.Core));
+            legacyWorkId = work.Id;
+            var (snapshot, _) = await seed.ServiceProvider.GetRequiredService<BackupService>().ExportAsync();
+            await using (snapshot) await snapshot.CopyToAsync(copy);
+        }
+
+        await host.ResetDatabaseAsync();
+        using var target = host.Services.CreateScope();
+        await target.ServiceProvider.ProjectModuleTypesAsync();
+        var db = target.ServiceProvider.GetRequiredService<AppDbContext>();
+        var unit = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == CoreRecordTypes.UnitCode);
+        var workBefore = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == CoreRecordTypes.WorkTypeCode);
+        if (keepUnits)
+            await target.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
+                "Форма с местной единицей", "LegacyCopyUnitHolder", DocumentTypeKind.Composite, null,
+                JsonDocument.Parse($$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{unit.Id}}"}]}""")));
+
+        copy.Position = 0;
+        var report = await target.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(copy);
+        var restored = await db.DocumentTypes.AsNoTracking().ToListAsync();
+        if (keepUnits)
+        {
+            Assert.False(report.Success);
+            Assert.Contains(report.Warnings, warning => warning.Contains(unit.Name) && warning.Contains("держит"));
+            Assert.Contains(restored, type => type.Id == unit.Id);
+            Assert.Contains(restored, type => type.Id == workBefore.Id);
+            Assert.DoesNotContain(restored, type => type.Id == legacyWorkId);
+            return;
+        }
+
+        Assert.True(report.Success, string.Join("; ", report.Warnings));
+        Assert.DoesNotContain(restored, type => type.Code == CoreRecordTypes.UnitCode);
+        var workAfter = Assert.Single(restored, type => type.Code == CoreRecordTypes.WorkTypeCode);
+        Assert.Equal(legacyWorkId, workAfter.Id);
+        Assert.True(JsonElement.DeepEquals(schema.RootElement, workAfter.Schema.RootElement));
+        Assert.Empty(target.ServiceProvider.GetRequiredService<IRestoreAftercare>().PreviousCatalogRollbackConflicts(restored));
+    }
+
     [Fact]
     public async Task LegacyOpenWorkType_AllowsVariantAndLineDetailsProjection()
     {

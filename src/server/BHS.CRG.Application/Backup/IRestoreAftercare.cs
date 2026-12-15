@@ -1,4 +1,5 @@
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Backup;
 
@@ -17,6 +18,9 @@ public interface IRestoreAftercare
 {
     /// <summary>Объявления заводских типов, в том числе оставшихся после выключения модуля.</summary>
     IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes { get; }
+
+    /// <summary>Ошибки запуска и изменения действующей схемы справочников при откате.</summary>
+    IReadOnlyList<(string Code, string Reason)> PreviousCatalogRollbackConflicts(IReadOnlyList<DocumentType> types);
 
     /// <summary>
     /// Выполнить шаги ПОСЛЕ фиксации восстановления.
