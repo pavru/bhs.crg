@@ -139,6 +139,14 @@ for version in 3.6.11 3.6.12; do
         [ ! -e stopped ] && [ ! -e garage-started ] && [ ! -e copies ]; echo $?)"
 done
 unset EFFECTIVE_RELEASE_PATCHES
+for startup in '{"command":["--BlobStorage:Bucket=alternate"]}' '{"entrypoint":["wrapper"]}'; do
+    EFFECTIVE_RELEASE_PATCHES="$(jq -cn --argjson startup "$startup" '{"3.6.12":{services:{api:$startup}}}')"
+    check "переопределение запуска целевого API блокирует прямой перенос: $startup" 1 "$(
+        run_e migrate_blobs target.env "$(compose_model)" "$(compose_model -f "$NEW_DIR/docker-compose.yml" --env-file target.env)")"
+    check 'текущий API работает, Garage не инициализирован, зеркало не запущено' 0 "$(
+        [ ! -e stopped ] && [ ! -e garage-started ] && [ ! -e copies ]; echo $?)"
+done
+unset EFFECTIVE_RELEASE_PATCHES
 check 'том монтирует готовый файл до запуска garage-init' 0 "$(run_e migrate_blobs target.env \
     "$(compose_model)" "$(compose_model -f "$NEW_DIR/docker-compose.yml" --env-file target.env)")"
 check 'запущена инициализация с действительным файлом' 0 "$([ -f garage-started ]; echo $?)"

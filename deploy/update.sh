@@ -769,18 +769,21 @@ do_rollback() {
 
 storage_settings() {
     jq -ce --arg endpoint "$1" '
-        .services.api.environment as $api |
+        .services.api |
+        if (.command // []) == [] and .entrypoint == null then .
+        else error("Параметры S3 API нельзя подтвердить при переопределении command или entrypoint.")
+        end | .environment as $env |
         # ASP.NET Core объединяет ключи после замены __ на : и без учёта регистра.
-        if any($api | keys[];
+        if any($env | keys[];
             (ascii_downcase | gsub("__"; ":") |
                 test("^(aspnetcore_|dotnet_)?blobstorage:(endpoint|usessl|accesskey|secretkey|bucket)$")) and
             (IN("BlobStorage__Endpoint", "BlobStorage__UseSSL", "BlobStorage__AccessKey",
                 "BlobStorage__SecretKey", "BlobStorage__Bucket") | not))
         then error("Параметры S3 API должны быть заданы только штатными ключами BlobStorage__*.")
         else . end |
-        select($api.BlobStorage__Endpoint == $endpoint and
-               (($api.BlobStorage__UseSSL // "false") | ascii_downcase) == "false") |
-        [$api.BlobStorage__AccessKey, $api.BlobStorage__SecretKey, $api.BlobStorage__Bucket] |
+        select($env.BlobStorage__Endpoint == $endpoint and
+               (($env.BlobStorage__UseSSL // "false") | ascii_downcase) == "false") |
+        [$env.BlobStorage__AccessKey, $env.BlobStorage__SecretKey, $env.BlobStorage__Bucket] |
         select(all(.[]; type == "string" and length > 0 and (test("[\\r\\n]") | not))) |
         select(.[2] | test("^[a-z0-9][a-z0-9.-]*$"))
     ' <<< "$2"
