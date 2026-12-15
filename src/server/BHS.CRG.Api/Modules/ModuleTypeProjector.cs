@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
@@ -6,7 +7,6 @@ using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using Mediator;
-using System.Text.Json;
 
 namespace BHS.CRG.Api.Modules;
 
@@ -33,7 +33,6 @@ public static class ModuleTypeProjector
         ICollection<string>? restoreWarnings = null)
     {
         var registry = services.GetRequiredService<ModuleRegistry>();
-        var mediator = services.GetRequiredService<IMediator>();
         var fieldTypes = services.GetService<FieldTypeDeclarations>() ?? ModuleFieldTypeDeclarations.Create(registry);
         var declarations = fieldTypes.Primitives.Cast<FieldTypeDeclaration>().Concat(fieldTypes.Enumerations)
             .Where(type => TypeOwner.IsCore(type.Module) || registry.IsEnabled(type.Module));
@@ -47,11 +46,15 @@ public static class ModuleTypeProjector
             await ProjectCoreTypeAsync(services, core, restoreWarnings, ct);
         await ProjectCatalogsAsync(services, restoreWarnings, ct);
 
+        // Проекция справочников могла зафиксировать схему в отдельной области служб.
+        await using var moduleScope = services.CreateAsyncScope();
+        var moduleServices = moduleScope.ServiceProvider;
+        var mediator = moduleServices.GetRequiredService<IMediator>();
         foreach (var spec in ModuleTypes(registry.Enabled))
         {
             // Пропуск типа модуля получает то же объяснение, что пропуск типа ядра (issue #1076).
             if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
-                await LogSkipAsync(services, spec, ct, restoreWarnings);
+                await LogSkipAsync(moduleServices, spec, ct, restoreWarnings);
         }
     }
 
@@ -81,7 +84,7 @@ public static class ModuleTypeProjector
         CancellationToken ct)
     {
         var catalogs = CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit).ToArray();
-        var before = await services.GetRequiredService<IRepository<DocumentType>>().GetAllAsync(ct);
+        var before = await services.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
         var awakened = FindType(before, CoreRecordTypes.WorkTypeCode) is null
             ? CoreRecordTypes.WorkVariant : CoreRecordTypes.WorkType;
         if (FindType(before, CoreRecordTypes.UnitCode) is not null || !ConflictsWithPreviousProjector(before, awakened))
@@ -98,7 +101,7 @@ public static class ModuleTypeProjector
             await using var transaction = await catalogServices.GetRequiredService<AppDbContext>().Database.BeginTransactionAsync(ct);
             var warnings = new List<string>();
             foreach (var spec in catalogs) await ProjectCoreTypeAsync(catalogServices, spec, warnings, ct);
-            var after = await catalogServices.GetRequiredService<IRepository<DocumentType>>().GetAllAsync(ct);
+            var after = await catalogServices.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
             var previousTarget = awakened == CoreRecordTypes.WorkType ? CoreRecordTypes.UnitCode : CoreRecordTypes.WorkTypeCode;
             if (FindType(after, previousTarget) is null || !ConflictsWithPreviousProjector(after, awakened))
             {

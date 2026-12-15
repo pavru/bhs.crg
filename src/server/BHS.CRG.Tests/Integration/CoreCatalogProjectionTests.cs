@@ -326,7 +326,6 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
     {
         using var scope = fixture.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
-        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
         if (unitsAlreadyExist) await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
         var variant = await m.Send(new CreateDocumentTypeCommand("Старые варианты работ", CoreRecordTypes.WorkVariantCode,
             DocumentTypeKind.Composite, null, JsonDocument.Parse("""
@@ -343,7 +342,8 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
         var warnings = new List<string>();
         await scope.ServiceProvider.ProjectModuleTypesAsync(restoreWarnings: warnings);
 
-        var all = await types.GetAllAsync();
+        using var read = fixture.Services.CreateScope();
+        var all = await read.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
         var saved = Assert.Single(all, type => type.Code == CoreRecordTypes.WorkVariantCode);
         Assert.Equal(variant.Id, saved.Id);
         Assert.Equal(hasUnmappedRows ? SchemaEditLevel.Open : SchemaEditLevel.Extendable, saved.EditLevel);
@@ -486,7 +486,8 @@ public sealed class CoreCatalogProjectionStartupTests
         using var restarted = restart.Services.CreateScope();
         Assert.Equal("work", Assert.Single(restarted.ServiceProvider.GetRequiredService<ModuleRegistry>().Enabled).Code);
         var all = await restarted.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
-        Assert.Contains(all, type => type.Code == CoreRecordTypes.WorkTypeCode);
+        Assert.Equal(legacyWorkLine, all.Any(type => type.Code == CoreRecordTypes.WorkTypeCode));
+        Assert.Equal(legacyWorkLine, all.Any(type => type.Code == CoreRecordTypes.UnitCode));
         Assert.Contains(all, type => type.Id == legacyId && type.Kind == kind
             && type.Storage == TypeStorage.SharedObject && type.EditLevel == SchemaEditLevel.Open);
         var moduleTypes = restarted.ServiceProvider.GetRequiredService<BHS.CRG.Modules.Ports.IModuleTypes>();
