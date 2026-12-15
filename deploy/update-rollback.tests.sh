@@ -11,7 +11,6 @@ history_fixture() {
 preflight_common() { CURRENT="$(env_get APP_VERSION)"; }
 drop_left_converter() { :; }
 wait_for_version() { [ ! -e wait-fails ]; }
-network_of() { [ -n "$1" ] && echo fixture_network; }
 compose() {
     local env=.env compose_file=docker-compose.yml override=0
     while [[ "$1" == -* ]]; do
@@ -27,7 +26,7 @@ compose() {
         'logs --tail=50') : ;;
         'config --format')
             [ ! -e config-fails ] || return 1
-            local version kind endpoint db password extra=''
+            local version kind endpoint db password extra='' empty_model='{}'
             version="$(env_get APP_VERSION "$env")"
             [ ! -e wrong-images ] || version=9.9.9
             kind="$(storage_kind_of "$compose_file")"
@@ -37,6 +36,7 @@ compose() {
             [ "$override" -eq 0 ] || extra="$(cat docker-compose.override.yml)"
             jq -cn --arg version "$version" --arg endpoint "$endpoint" --arg db "$db" --arg password "$password" --arg extra "$extra" \
                 --arg pg "$(pg_major_of "$compose_file")" --arg bucket "${EFFECTIVE_S3_BUCKET:-test-objects}" \
+                --argjson patch "${EFFECTIVE_MODEL_PATCH:-$empty_model}" --argjson release_patches "${EFFECTIVE_RELEASE_PATCHES:-$empty_model}" \
                 --arg extra_host "${EFFECTIVE_API_EXTRA_HOST:-}" --arg network_alias "${EFFECTIVE_NETWORK_ALIAS:-}" \
                 --arg command "${EFFECTIVE_API_COMMAND:-}" --arg entrypoint "${EFFECTIVE_API_ENTRYPOINT:-}" --arg actual "${EFFECTIVE_API_DB:-$db}" --arg secret "$(env_get GARAGE_SECRET "$env")" \
                 '{name:"test-deploy",networks:{default:{name:"test-deploy_default"}},services:{
@@ -47,8 +47,9 @@ compose() {
                         entrypoint:($entrypoint | if length > 0 then [.] else null end),environment:{
                         ConnectionStrings__Postgres:("Host=postgres;Port=5432;Database="+$actual+";Username=postgres;Password="+$password),
                         BlobStorage__Endpoint:$endpoint, BlobStorage__AccessKey:"key",BlobStorage__SecretKey:($secret|if length>0 then . else "secret" end), BlobStorage__Bucket:($bucket + "-" + ($endpoint | split(":")[0]))}},
+                    ($endpoint | split(":")[0]):{networks:{default:null}},
                     web:{image:("ghcr.io/pavru/bhs.crg-web:"+$version),
-                         networks:{default:{aliases:($network_alias | if length > 0 then [.] else [] end)}}}}}'
+                         networks:{default:{aliases:($network_alias | if length > 0 then [.] else [] end)}}}}} * $patch * ($release_patches[$version] // {})'
             ;;
         'config '*)
             [ ! -e config-fails ] || return 1
@@ -91,7 +92,7 @@ compose() {
         'rm -f')
             [ -e stopped ] || return 1
             rm -f target-container old-container ;;
-        'ps -q') echo garage-container ;;
+        'ps -q') printf '%s-container\n' "$3" ;;
         'ps -aq') [ -f garage-started ] && echo garage-init ;;
         'ps ') : ;;
         'up -d')
@@ -121,6 +122,9 @@ docker() {
             fi ;;
         inspect)
             case "$4" in
+                garage-container|minio-container)
+                    local networks='{"aaa_unrelated":{},"test-deploy_default":{}}'
+                    printf '%s\n' "${EFFECTIVE_LIVE_NETWORKS:-$networks}" ;;
                 old-api) echo "ghcr.io/pavru/bhs.crg-api:$(env_get APP_VERSION old-container)" ;;
                 target-api) echo "ghcr.io/pavru/bhs.crg-api:$(env_get APP_VERSION target-container)" ;;
                 *) return 1 ;;
@@ -128,12 +132,12 @@ docker() {
         image) return 0 ;;
         wait) echo 0 ;;
         run)
-            [ ! -e unavailable-storage ] && [[ "$*" != *S3_SECRET=wrong* ]] ;;
+            [ ! -e unavailable-storage ] && [ "$6" = test-deploy_default ] && [[ "$*" != *S3_SECRET=wrong* ]] ;;
         *) return 99 ;;
     esac
 }
 mirror_blobs() {
-    [ -e stopped ] && [ ! -e target-container ] || return 1
+    [ "$1" = test-deploy_default ] && [ -e stopped ] && [ ! -e target-container ] || return 1
     printf '%s\n' "${9}" >> copies
     if [ "${9}" = mirror ]; then
         printf '%s → %s\n' "$5" "$8" > used-buckets

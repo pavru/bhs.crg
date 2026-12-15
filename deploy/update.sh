@@ -339,44 +339,65 @@ compose_overrides() {
     done
 }
 
+compose_route() {
+    # Для переноса обе модели действуют одновременно: даже сервис из другого
+    # выпуска может объявить то же DNS-имя в общей сети.
+    printf '%s\n' "$1" "${3:-null}" | jq -ers --arg service "$2" --arg peer "${4:-}" '
+        def matches_host($host): ascii_downcase | rtrimstr(".") == $host;
+        def standard_resolver($host):
+            .network_mode == null and ((.dns // []) | length == 0) and
+            ((.dns_search // []) | length == 0) and ((.dns_opt // []) | length == 0) and
+            (any(.volumes[]?.target, .configs[]?.target, .secrets[]?.target;
+                IN("/", "/etc", "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf")) | not) and
+            (any(
+                ((.extra_hosts // []) |
+                    if type == "object" then keys[] else .[] | split("[=:]"; "g")[0] end),
+                ((.links // [])[], (.external_links // [])[] | split(":")[-1]);
+                matches_host($host)) | not);
+        def managed($project; $key):
+            .name == ($project + "_" + $key) and (.external // false | not) and
+            (.driver // "bridge") == "bridge";
+        def unique_host($host; $nets):
+            all(.services | to_entries[] | select(.key != $host) |
+                .key as $name | .value as $service |
+                ($service.networks // {} | to_entries[] | select(.key | IN($nets[]))) |
+                [$name, $service.hostname, $service.container_name, (.value.aliases // [] | .[])] |
+                .[] | strings; matches_host($host) | not);
+        def routes($host; $other):
+            . as $model |
+            .services.api as $api |
+            .services[$host] as $server |
+            select(all($api, $server; standard_resolver($host))) |
+            ($api.networks | keys) as $api_nets |
+            ($server.networks | keys) as $server_nets |
+            ($api_nets + $server_nets | unique) as $nets |
+            select(all($nets[]; . as $key | $model.networks[$key] | managed($model.name; $key))) |
+            select($model | unique_host($host; $nets)) |
+            select($other == null or ($other | unique_host($host; $nets))) |
+            [$api_nets[] | select(IN($server_nets[])) | $model.networks[.].name];
+        .[0] as $model | .[1] as $other |
+        select($other == null or $model.name == $other.name) |
+        ($model | routes($service; $other)) as $nets |
+        (if $other == null then $nets
+         else ($other | routes($peer; $model)) as $peer_nets | [$nets[] | select(IN($peer_nets[]))]
+         end) | .[0] // empty
+    '
+}
+
 database_settings() {
     # Поддерживаем DSN поставки и отклоняем неизвестный вариант, прежде чем
     # читать историю из базы, которой API может вообще не пользоваться.
+    compose_route "$1" postgres >/dev/null || return 4
     jq -ce '
-        def db_hostname: ascii_downcase | rtrimstr(".") == "postgres";
-        def extra_host_names:
-            ((.extra_hosts // []) |
-                if type == "object" then keys else map(split("[=:]"; "g")[0]) end) +
-            [(.links // [])[], (.external_links // [])[] | split(":")[-1]];
-        def custom_resolver_files:
-            any(.volumes[]?.target, .configs[]?.target, .secrets[]?.target;
-                IN("/", "/etc", "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf"));
-        def project_network($project; $key):
-            .[$key] |
-            .name == ($project + "_" + $key) and (.external // false | not) and
-            (.driver // "bridge") == "bridge";
-        . as $model |
         .services.api as $api |
         .services.postgres as $postgres |
-        select(($api.command // []) == [] and $api.entrypoint == null) |
+        select(($api.command // []) == [] and $api.entrypoint == null and
+               $postgres.command == null and $postgres.entrypoint == null) |
         select(($api.environment.PGOPTIONS // "") == "") |
-        select(all($api, $postgres;
-            .network_mode == null and ((.dns // []) | length == 0) and
-            ((.dns_search // []) | length == 0) and ((.dns_opt // []) | length == 0) and
-            (custom_resolver_files | not) and (extra_host_names | any(.[]; db_hostname) | not))) |
-        ($api.networks | keys) as $api_nets |
-        ($postgres.networks | keys) as $pg_nets |
-        ($api_nets + $pg_nets | unique) as $nets |
-        select(any($api_nets[]; IN($pg_nets[]))) |
-        select(all($nets[]; . as $key | $model.networks | project_network($model.name; $key))) |
-        select(all($model.services | to_entries[] | select(.key != "postgres") | .value as $service |
-            ($service.networks // {} | to_entries[] | select(.key | IN($nets[]))) |
-            [$service.hostname, $service.container_name, (.value.aliases // [] | .[])] | .[] | strings;
-            db_hostname | not)) |
         select([$api.environment | keys[] | ascii_downcase | gsub("__"; ":") |
-                select(test("^(aspnetcore_|dotnet_)?connectionstrings:postgres$|^(sqlconnstr_|sqlazureconnstr_|mysqlconnstr_|customconnstr_|postgresqlconnstr_)postgres$"))] ==
+                select(test("^(aspnetcore_|dotnet_)?connectionstrings:postgres$|^[a-z0-9_]*connstr_postgres$"))] ==
                ["connectionstrings:postgres"]) |
-        .services.postgres.environment as $db |
+        $postgres.environment as $db |
         [$db.POSTGRES_DB, $db.POSTGRES_USER, $db.POSTGRES_PASSWORD] as $values |
         select(all($values[]; type == "string" and length > 0 and
             (test("[;\\r\\n]") | not) and (. == gsub("^\\s+|\\s+$"; "")) and
@@ -385,7 +406,7 @@ database_settings() {
             ("Host=postgres;Port=5432;Database=" + $values[0] +
              ";Username=" + $values[1] + ";Password=" + $values[2])) |
         {database: $values[0], user: $values[1], password: $values[2],
-         volumes: [.services.postgres.volumes[]? as $mount |
+         pgdata: $db.PGDATA, volumes: [$postgres.volumes[]? as $mount |
             $mount + { volume_name: (.volumes[$mount.source].name // null) }], project: .name}
     ' <<< "$1"
 }
@@ -793,10 +814,11 @@ rollback_storage() {
     done
     mc_image="$(mc_image_of "$FROM_COMPOSE")" && [ -n "$mc_image" ] ||
         stop "В $FROM_COMPOSE нет образа mc. Сверьте хранилища вручную (§8.7)."
-    net="$(network_of "$(compose -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV" ps -q garage)")" && [ -n "$net" ] ||
-        stop "Garage недоступен. Запустите только garage без API и повторите --rollback."
-    garage="$(storage_settings garage:3900 "$to_model")" && minio="$(storage_settings minio:9000 "$from_model")" ||
-        stop "Не удалось подтвердить параметры Garage и MinIO из конфигураций API. Сверьте хранилища вручную (§8.7)."
+    garage="$(storage_settings garage:3900 "$to_model")" && minio="$(storage_settings minio:9000 "$from_model")" &&
+        net="$(compose_route "$to_model" garage "$from_model" minio)" ||
+        stop "Не удалось подтвердить параметры и общую сеть Garage и MinIO из конфигураций API. Сверьте хранилища вручную (§8.7)."
+    storage_on_network garage "$net" -f "$TO_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$TO_ENV" ||
+        stop "Garage недоступен в сети $net. Запустите только garage без API и повторите --rollback."
     if [ "$ROLLBACK_GARAGE_HASH" != none ] && [ "$valid" -eq 1 ] &&
         checked="$(garage_inventory "$net" "$mc_image" "$garage")" && [ "$checked" = "$ROLLBACK_GARAGE_HASH" ]; then
         say "Перенос Garage → MinIO уже сверён, состав Garage совпадает."
@@ -815,6 +837,8 @@ rollback_storage() {
     head2 "Возвращаем файлы в MinIO при остановленном API"
     compose -f "$FROM_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$FROM_ENV" up -d --no-deps minio ||
         stop "Не удалось поднять MinIO. API оставлен остановленным. Повторите --rollback."
+    storage_on_network minio "$net" -f "$FROM_COMPOSE" "${OVERRIDE_ARGS[@]}" --env-file "$FROM_ENV" ||
+        stop "MinIO недоступен в сети $net. API оставлен остановленным. Повторите --rollback."
     local -a source destination
     mapfile -t source < <(jq -r '.[]' <<< "$garage")
     mapfile -t destination < <(jq -r '.[]' <<< "$minio")
@@ -832,10 +856,10 @@ rollback_storage() {
 }
 
 probe_minio() {
-    local model="$1" cid net image settings
+    local model="$1" net image settings
     local -a s3
-    cid="$(compose ps -q minio)" && net="$(network_of "$cid")" && [ -n "$net" ] || return 1
-    image="$(mc_image_of docker-compose.yml)" && [ -n "$image" ] &&
+    net="$(compose_route "$model" minio)" && storage_on_network minio "$net" &&
+        image="$(mc_image_of docker-compose.yml)" && [ -n "$image" ] &&
         settings="$(storage_settings minio:9000 "$model")" || return 1
     mapfile -t s3 < <(jq -r '.[]' <<< "$settings")
     docker run --rm --pull never --network "$net" --entrypoint /bin/sh \
@@ -846,9 +870,9 @@ probe_minio() {
 }
 
 probe_garage() {
-    local model="$1" cid net image settings
+    local model="$1" net image settings
     local -a s3
-    cid="$(compose ps -q garage)" && net="$(network_of "$cid")" && [ -n "$net" ] &&
+    net="$(compose_route "$model" garage)" && storage_on_network garage "$net" &&
         image="$(jq -er .services.web.image <<< "$model")" &&
         settings="$(storage_settings garage:3900 "$model")" || return 1
     mapfile -t s3 < <(jq -r '.[]' <<< "$settings")
@@ -1076,7 +1100,7 @@ EOF
     # Том спрашиваем у САМОГО КОНТЕЙНЕРА, а не собираем из имени проекта. Имя можно переопределить
     # (`COMPOSE_PROJECT_NAME` в .env), и собранное «на глазок» `<name>_minio_data` тогда указывает в
     # никуда: `docker run -v` создал бы НОВЫЙ пустой том, `du` вернул бы ноль, и проверка места
-    # прошла бы, отчитавшись «файлов 0 МБ» — та же ошибка, от которой уже страхует network_of.
+    # прошла бы, отчитавшись «файлов 0 МБ».
     vol="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' \
         "$(compose ps -q minio 2>/dev/null | head -1)" 2>/dev/null || true)"
     if [ -z "$vol" ]; then
@@ -1641,18 +1665,13 @@ mirror_blobs() {
     '
 }
 
-# Сеть проекта спрашиваем у самого Docker, а не собираем из имени: имя проекта можно задать в .env
-# (COMPOSE_PROJECT_NAME), и собранное «на глазок» имя сети завело бы контейнер mc в пустоту, где
-# ни minio, ни garage не отзываются.
-#
-# Принимает УЖЕ НАЙДЕННЫЙ контейнер, а не имя сервиса. Первая редакция искала его через `compose ps`
-# по рабочему compose-файлу — а на переносе хранилище поднято из ФАЙЛА ЦЕЛЕВОЙ ВЕРСИИ, и в рабочем
-# сервиса garage ещё нет вовсе: сеть не находилась никогда (поймано живым прогоном обновления).
-network_of() {
-    local cid="$1"
-    [ -n "$cid" ] || return 1
-    docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$cid" 2>/dev/null \
-        | tr -s ' ' | cut -d' ' -f1
+# Compose-модель даёт имя сети. Проверяем, что нужный сервис в самом деле
+# подключён к ней, прежде чем пускать туда временный контейнер с клиентом S3.
+storage_on_network() {
+    local service="$1" net="$2" cid; shift 2
+    cid="$(compose "$@" ps -q "$service")" && [ -n "$cid" ] &&
+        docker inspect -f '{{json .NetworkSettings.Networks}}' "$cid" |
+        jq -e --arg net "$net" 'has($net)' >/dev/null
 }
 
 install_garage_config() {
@@ -1676,8 +1695,9 @@ migrate_blobs() {
     local -a source destination
     mc_image="$(mc_image_of docker-compose.yml)" && [ -n "$mc_image" ] &&
         old_storage="$(storage_settings minio:9000 "$source_model")" &&
-        new_storage="$(storage_settings garage:3900 "$target_model")" ||
-        stop "Не удалось подтвердить настройки бакетов API для переноса MinIO → Garage."
+        new_storage="$(storage_settings garage:3900 "$target_model")" &&
+        net="$(compose_route "$source_model" minio "$target_model" garage)" && storage_on_network minio "$net" ||
+        stop "Не удалось подтвердить настройки бакетов API и общую сеть для переноса MinIO → Garage."
     mapfile -t source < <(jq -r '.[]' <<< "$old_storage")
     mapfile -t destination < <(jq -r '.[]' <<< "$new_storage")
 
@@ -1712,11 +1732,10 @@ EOF
 )"
     fi
 
-    # Контейнер хранилища ищем по ФАЙЛУ ЦЕЛЕВОЙ ВЕРСИИ: только он знает про сервис garage.
-    net="$(network_of "$(compose --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" ps -q garage 2>/dev/null | head -1)")" || net=""
-    [ -n "$net" ] || {
+    # Только в целевом Compose объявлен сервис garage.
+    storage_on_network garage "$net" --project-directory "$PWD" -f "$NEW_DIR/docker-compose.yml" "${OVERRIDE_ARGS[@]}" --env-file "$env_new" || {
         compose up -d >/dev/null 2>&1 || true
-        stop "Не удалось определить сеть Compose — переносить файлы некуда. Система поднята обратно на $CURRENT."
+        stop "Garage недоступен в сети $net — переносить файлы некуда. Система поднята обратно на $CURRENT."
     }
 
     # Вывод придерживаем: `mc mirror` печатает строку на КАЖДЫЙ файл, и на боевой библиотеке это

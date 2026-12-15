@@ -41,6 +41,56 @@ EFFECTIVE_NETWORK_ALIAS=postgres
 check 'другой сервис с алиасом postgres делает маршрут неясным' 4 "$(run_e database_settings "$(compose_model)")"
 unset EFFECTIVE_NETWORK_ALIAS
 
+begin_case competing-postgres-settings
+for alias in APIHUBCONNSTR DOCDBCONNSTR EVENTHUBCONNSTR NOTIFICATIONHUBCONNSTR REDISCACHECONNSTR SERVICEBUSCONNSTR; do
+    EFFECTIVE_MODEL_PATCH="$(jq -cn --arg key "${alias}_Postgres" '{services:{api:{environment:{($key):"Host=elsewhere"}}}}')"
+    check "дополнительный ключ $alias не даёт подтвердить базу API" 4 "$(run_e database_settings "$(compose_model)")"
+done
+unset EFFECTIVE_MODEL_PATCH
+EFFECTIVE_RELEASE_PATCHES='{"3.6.12":{"services":{"POSTGRES":{"networks":{"default":null}}}}}'
+installed_case duplicate-postgres-service
+check 'имя соседнего сервиса POSTGRES блокирует откат' 1 "$(run_e do_rollback)"
+check 'отказ по маршруту до остановки API' 0 "$([ ! -e stopped ]; echo $?)"
+unset EFFECTIVE_RELEASE_PATCHES
+
+EFFECTIVE_RELEASE_PATCHES='{"3.6.11":{"services":{"postgres":{"environment":{"PGDATA":"/pg/old"}}}},
+                            "3.6.12":{"services":{"postgres":{"environment":{"PGDATA":"/pg/new"}}}}}'
+installed_case changed-pgdata
+check 'совпавшие журналы в разных PGDATA не разрешают откат' 1 "$(run_e do_rollback)"
+check 'отказ по PGDATA до остановки API' 0 "$([ ! -e stopped ]; echo $?)"
+check 'активные файлы преждевременно не заменены' 0 "$(unchanged_target)"
+unset EFFECTIVE_RELEASE_PATCHES
+EFFECTIVE_MODEL_PATCH='{"services":{"postgres":{"environment":{"PGDATA":"/pg/same"}}}}'
+installed_case unchanged-pgdata
+check 'при одинаковом PGDATA и журналах штатный откат проходит' 0 "$(run_e do_rollback)"
+for startup in '{"command":["postgres","-D","/pg/new"]}' \
+               '{"command":["postgres","-c","data_directory=/pg/new"]}' '{"entrypoint":["wrapper"]}'; do
+    EFFECTIVE_MODEL_PATCH='{"services":{"postgres":'"$startup"'}}'
+    check "нестандартная команда PostgreSQL отклонена: $startup" 4 "$(run_e database_settings "$(compose_model)")"
+done
+unset EFFECTIVE_MODEL_PATCH
+
+EFFECTIVE_RELEASE_PATCHES='{"3.6.12":{"services":{"api":{"extra_hosts":{"GaRaGe.":"192.0.2.10"}}}}}'
+installed_case storage-override-garage minio
+check 'откат с подменой Garage через extra_hosts запрещён' 1 "$(run_e do_rollback)"
+check 'зеркалирование не запустилось, целевой Compose остался на месте' 0 "$([ ! -e copies ] && [ "$(unchanged_target)" = 0 ]; echo $?)"
+TARGET=3.6.12
+check 'прекращение с подменой Garage запрещено' 1 "$(run_e abort_rollback)"
+check 'прекращение оставило запись отката открытой' 0 "$([ -f "$ROLLBACK_STATE" ]; echo $?)"
+unset EFFECTIVE_RELEASE_PATCHES
+
+EFFECTIVE_RELEASE_PATCHES='{"3.6.11":{"services":{"GARAGE":{"networks":{"default":null}}}}}'
+installed_case storage-duplicate-other-release minio
+check 'имя GARAGE из другого выпуска блокирует зеркалирование' 1 "$(run_e do_rollback)"
+check 'при конфликте имён зеркалирование не запустилось' 0 "$([ ! -e copies ]; echo $?)"
+unset EFFECTIVE_RELEASE_PATCHES
+
+installed_case storage-container-wrong-network minio
+EFFECTIVE_LIVE_NETWORKS='{"aaa_unrelated":{}}'
+check 'контейнер Garage вне подтверждённой сети блокирует зеркалирование' 1 "$(run_e do_rollback)"
+check 'копирование не запустилось в посторонней сети' 0 "$([ ! -e copies ]; echo $?)"
+unset EFFECTIVE_LIVE_NETWORKS
+
 installed_case nonpublic-history
 touch history-shadowed
 check 'сверка отказывает, если EF видит другой журнал' 1 "$(run_e do_rollback)"
@@ -55,6 +105,11 @@ begin_case first-garage minio
 printf '# конфигурация из целевого выпуска\n' > "$NEW_DIR/garage.toml"
 compose_overrides
 EFFECTIVE_S3_BUCKET=from-override
+EFFECTIVE_RELEASE_PATCHES='{"3.6.11":{"services":{"api":{"extra_hosts":["MinIO=192.0.2.10"]}}}}'
+check 'прямой перенос при перенаправленном MinIO запрещён' 1 "$(run_e migrate_blobs target.env \
+    "$(compose_model)" "$(compose_model -f "$NEW_DIR/docker-compose.yml" --env-file target.env)")"
+check 'отказ до остановки приложения и запуска Garage' 0 "$([ ! -e stopped ] && [ ! -e garage-started ]; echo $?)"
+unset EFFECTIVE_RELEASE_PATCHES
 check 'том монтирует готовый файл до запуска garage-init' 0 "$(run_e migrate_blobs target.env \
     "$(compose_model)" "$(compose_model -f "$NEW_DIR/docker-compose.yml" --env-file target.env)")"
 check 'запущена инициализация с действительным файлом' 0 "$([ -f garage-started ]; echo $?)"
