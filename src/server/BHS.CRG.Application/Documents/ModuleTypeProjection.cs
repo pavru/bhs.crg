@@ -183,7 +183,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
                 : DocumentType.Create(spec.Name, spec.Code, spec.Kind, parentId, schema,
                     spec.Module, TypeVisibility.Shared, storage: spec.Storage, editLevel: spec.Level);
             type.SetGroup(spec.Group);
-            EnsureCardinalityHolds(type, all, spec);
+            EnsureCardinalityHolds(tags, type, all, spec);
             await repo.AddAsync(type, ct);
             await repo.SaveChangesAsync(ct);
             return type;
@@ -201,7 +201,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         if (spec.Parent is { Length: > 0 }) type.SetParent(parentId);
         EnsureCarrierUnchanged(type, spec);
         EnsureKindUnchanged(type, spec);
-        EnsureCardinalityHolds(type.WithSchema(projected), all, spec);
+        EnsureCardinalityHolds(tags, type.WithSchema(projected), all, spec);
         type.UpdateSchema(projected);
         // Уровень и владелец — свойства модуля, и он их подтверждает каждым стартом.
         // Название и группу НЕ трогаем после создания: их правит администратор, и возвращать их
@@ -211,6 +211,59 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         repo.Update(type);
         await repo.SaveChangesAsync(ct);
         return type;
+    }
+
+    /// <summary>
+    /// Пробная проекция справочников и сведений строки в порядке запуска 3.6.16.
+    /// Прежний выпуск пропускал только отсутствующую цель и доходил до проверок
+    /// схемы даже у несовместимого открытого типа. База и входные определения не меняются.
+    /// </summary>
+    public static (string Code, string Reason)? PreviousCatalogConflict(
+        IReadOnlyList<ModuleTypeSpec> specs, IReadOnlyList<DocumentType> all, TagCatalog tags)
+    {
+        var catalog = all.ToList();
+        foreach (var spec in specs)
+        {
+            try
+            {
+                if (ProjectPreviousCatalog(spec, catalog, tags) is not { } projected) continue;
+                catalog.RemoveAll(type => type.Id == projected.Id);
+                catalog.Add(projected);
+            }
+            catch (ConflictException error)
+            {
+                return (spec.Code, error.Message);
+            }
+        }
+        return null;
+    }
+
+    private static DocumentType? ProjectPreviousCatalog(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all,
+        TagCatalog tags)
+    {
+        var type = all.FirstOrDefault(type => string.Equals(type.Code, spec.Code, StringComparison.OrdinalIgnoreCase));
+        if (ForeignCodeHolder(spec, all) is not null) return null;
+
+        var targets = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (var field in spec.Fields.Where(field => field.Target is not null))
+        {
+            if (TargetOf(field, all) is not { } target) return null;
+            if (!CanUseTarget(spec, target))
+                throw new ConflictException($"Тип «{target.Name}» несовместим с целью поля «{field.Key}».");
+            targets[field.Key] = target.Id;
+        }
+
+        if (type is null && NameTakenBy(spec, all) is not null) return null;
+        var schema = JsonDocument.Parse(Schema(spec, type?.Schema, targets).ToJsonString());
+        if (type is not null)
+        {
+            EnsureCarrierUnchanged(type, spec);
+            EnsureKindUnchanged(type, spec);
+        }
+        var projected = type?.WithSchema(schema) ?? DocumentType.Create(spec.Name, spec.Code, spec.Kind,
+            null, schema, spec.Module, TypeVisibility.Shared, storage: spec.Storage, editLevel: spec.Level);
+        EnsureCardinalityHolds(tags, projected, all, spec);
+        return projected;
     }
 
     /// <summary>
@@ -262,7 +315,8 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// <para>Отказ останавливает старт, как и прочие расхождения объявления с базой: тихо это
     /// значило бы оставить систему с типом, в котором код модуля найдёт не то поле.</para>
     /// </summary>
-    private void EnsureCardinalityHolds(DocumentType projected, IReadOnlyList<DocumentType> all, ModuleTypeSpec spec)
+    private static void EnsureCardinalityHolds(TagCatalog tags, DocumentType projected, IReadOnlyList<DocumentType> all,
+        ModuleTypeSpec spec)
     {
         var violations = TagCardinalityValidator.Validate(tags, projected, all);
         if (violations.Count == 0) return;

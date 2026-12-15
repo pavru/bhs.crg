@@ -462,13 +462,22 @@ public sealed class CoreCatalogProjectionStartupTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RestartWithWork_PreservesIncompatibleLegacyDefinition(bool legacyWorkLine)
+    [InlineData(CoreRecordTypes.WorkVariantCode, DocumentTypeKind.Document, TypeOwner.Core,
+        """{"fields":[{"key":"Наименование","type":"string"}]}""")]
+    [InlineData(BHS.CRG.Modules.Work.WorkRecordTypes.LineDetailsCode, DocumentTypeKind.Composite, "work",
+        """{"fields":[{"key":"Наименование","type":"string"}]}""")]
+    [InlineData(CoreRecordTypes.WorkTypeCode, DocumentTypeKind.Composite, TypeOwner.Core,
+        """{"fields":[{"key":"Код","type":"number"}]}""")]
+    [InlineData(CoreRecordTypes.WorkTypeCode, DocumentTypeKind.Composite, TypeOwner.Core,
+        """
+        {"fields":[{"key":"Шифр","type":"string","tags":["identity"]},
+                   {"key":"НужнаЗона","type":"boolean","tags":["work.requiresLocation"]}]}
+        """)]
+    public async Task RestartWithWork_PreservesIncompatibleLegacyDefinition(string code, DocumentTypeKind kind,
+        string module, string schema)
     {
         var lineCode = BHS.CRG.Modules.Work.WorkRecordTypes.LineDetailsCode;
-        var code = legacyWorkLine ? lineCode : CoreRecordTypes.WorkVariantCode;
-        var kind = legacyWorkLine ? DocumentTypeKind.Composite : DocumentTypeKind.Document;
+        using var legacySchema = JsonDocument.Parse(schema);
         Guid legacyId;
         await using (var first = new LegacyWorkCatalogHost())
         {
@@ -477,8 +486,7 @@ public sealed class CoreCatalogProjectionStartupTests
             using var seed = first.Services.CreateScope();
             var m = seed.ServiceProvider.GetRequiredService<IMediator>();
             var legacy = await m.Send(new CreateDocumentTypeCommand("Старый тип", code, kind, null,
-                JsonDocument.Parse("""{"fields":[{"key":"Наименование","type":"string"}]}"""),
-                legacyWorkLine ? "work" : TypeOwner.Core));
+                legacySchema, module));
             legacyId = legacy.Id;
         }
 
@@ -486,10 +494,13 @@ public sealed class CoreCatalogProjectionStartupTests
         using var restarted = restart.Services.CreateScope();
         Assert.Equal("work", Assert.Single(restarted.ServiceProvider.GetRequiredService<ModuleRegistry>().Enabled).Code);
         var all = await restarted.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
-        Assert.Equal(legacyWorkLine, all.Any(type => type.Code == CoreRecordTypes.WorkTypeCode));
-        Assert.Equal(legacyWorkLine, all.Any(type => type.Code == CoreRecordTypes.UnitCode));
-        Assert.Contains(all, type => type.Id == legacyId && type.Kind == kind
-            && type.Storage == TypeStorage.SharedObject && type.EditLevel == SchemaEditLevel.Open);
+        Assert.DoesNotContain(all, type => type.Code == CoreRecordTypes.UnitCode);
+        var saved = Assert.Single(all, type => type.Code == code);
+        Assert.Equal(legacyId, saved.Id);
+        Assert.Equal(kind, saved.Kind);
+        Assert.Equal(TypeStorage.SharedObject, saved.Storage);
+        Assert.Equal(SchemaEditLevel.Open, saved.EditLevel);
+        Assert.True(JsonElement.DeepEquals(legacySchema.RootElement, saved.Schema.RootElement));
         var moduleTypes = restarted.ServiceProvider.GetRequiredService<BHS.CRG.Modules.Ports.IModuleTypes>();
         Assert.Null(await moduleTypes.FindAsync(lineCode));
     }

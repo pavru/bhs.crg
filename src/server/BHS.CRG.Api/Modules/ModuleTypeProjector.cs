@@ -1,11 +1,12 @@
-using System.Text.Json;
 using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
+using BHS.CRG.Modules.Work;
 using Mediator;
 
 namespace BHS.CRG.Api.Modules;
@@ -29,6 +30,13 @@ namespace BHS.CRG.Api.Modules;
 /// </summary>
 public static class ModuleTypeProjector
 {
+    private static readonly ModuleTypeSpec PreviousWorkType = CoreRecordTypes.WorkType with
+    {
+        Fields = [.. CoreRecordTypes.WorkType.Fields
+            .Where(field => field.Key is not ("ПапкаВ1С" or "КатегорияВ1С" or CoreRecordTypes.OnecKey))
+            .Select(field => field with { ReferenceOnly = false })],
+    };
+
     public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default,
         ICollection<string>? restoreWarnings = null)
     {
@@ -44,13 +52,14 @@ public static class ModuleTypeProjector
         // односторонний и спорить с ним нечему.
         foreach (var core in CoreRecordTypes.All.TakeWhile(spec => spec != CoreRecordTypes.Unit))
             await ProjectCoreTypeAsync(services, core, restoreWarnings, ct);
-        await ProjectCatalogsAsync(services, restoreWarnings, ct);
+        var moduleTypes = ModuleTypes(registry.Enabled);
+        await ProjectCatalogsAsync(services, moduleTypes, restoreWarnings, ct);
 
         // Проекция справочников могла зафиксировать схему в отдельной области служб.
         await using var moduleScope = services.CreateAsyncScope();
         var moduleServices = moduleScope.ServiceProvider;
         var mediator = moduleServices.GetRequiredService<IMediator>();
-        foreach (var spec in ModuleTypes(registry.Enabled))
+        foreach (var spec in moduleTypes)
         {
             // Пропуск типа модуля получает то же объяснение, что пропуск типа ядра (issue #1076).
             if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
@@ -80,21 +89,25 @@ public static class ModuleTypeProjector
             await LogSkipAsync(services, core, ct);
     }
 
-    private static async Task ProjectCatalogsAsync(IServiceProvider services, ICollection<string>? restoreWarnings,
-        CancellationToken ct)
+    private static async Task ProjectCatalogsAsync(IServiceProvider services, IReadOnlyList<ModuleTypeSpec> moduleTypes,
+        ICollection<string>? restoreWarnings, CancellationToken ct)
     {
         var catalogs = CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit).ToArray();
         var before = await services.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
-        var awakened = FindType(before, CoreRecordTypes.WorkTypeCode) is null
-            ? CoreRecordTypes.WorkVariant : CoreRecordTypes.WorkType;
-        if (FindType(before, CoreRecordTypes.UnitCode) is not null || !ConflictsWithPreviousProjector(before, awakened))
+        ModuleTypeSpec[] previous = [PreviousWorkType, CoreRecordTypes.WorkVariant,
+            .. moduleTypes.Where(spec => spec.Module == "work" && spec.Code == WorkRecordTypes.LineDetailsCode)];
+        if (FindType(before, CoreRecordTypes.UnitCode) is not null
+            || !previous.Any(spec => FindType(before, spec.Code) is not null))
         {
             foreach (var spec in catalogs) await ProjectCoreTypeAsync(services, spec, restoreWarnings, ct);
             return;
         }
 
-        // Пока цель не существовала, 3.6.16 пропускала проекцию. Пишем цель и зависимые типы атомарно:
-        // даже при прерванном обновлении прежний выпуск не должен встретить только половину проекции.
+        // Пока цель не существовала, 3.6.16 могла пропускать проекцию. Проверяем весь её порядок
+        // на новом состоянии, прежде чем сохранять справочники и открывать зависимые объявления.
+        var tags = services.GetRequiredService<TagCatalog>();
+        var beforeConflict = ModuleTypeProjectionHandler.PreviousCatalogConflict(previous, before, tags);
+        (string Code, string Reason) conflict;
         await using (var scope = services.CreateAsyncScope())
         {
             var catalogServices = scope.ServiceProvider;
@@ -102,18 +115,20 @@ public static class ModuleTypeProjector
             var warnings = new List<string>();
             foreach (var spec in catalogs) await ProjectCoreTypeAsync(catalogServices, spec, warnings, ct);
             var after = await catalogServices.GetRequiredService<IRepository<DocumentType>>().FindAsync(_ => true, ct);
-            var previousTarget = awakened == CoreRecordTypes.WorkType ? CoreRecordTypes.UnitCode : CoreRecordTypes.WorkTypeCode;
-            if (FindType(after, previousTarget) is null || !ConflictsWithPreviousProjector(after, awakened))
+            var afterConflict = ModuleTypeProjectionHandler.PreviousCatalogConflict(previous, after, tags);
+            if (FindType(after, CoreRecordTypes.UnitCode) is null || afterConflict is not { } found
+                || found == beforeConflict)
             {
                 await transaction.CommitAsync(ct);
                 foreach (var warning in warnings) restoreWarnings?.Add(warning);
                 return;
             }
+            conflict = found;
             await transaction.RollbackAsync(ct);
         }
 
         var reason = $"Справочник «{CoreRecordTypes.UnitCode}» ожидает сверки: прежний выпуск не сможет "
-            + $"запуститься после отката, пока сохранён конфликт схемы «{awakened.Code}».";
+            + $"запуститься после отката из-за конфликта типа «{conflict.Code}». {conflict.Reason}";
         services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector))
             .LogWarning("{Reason}", reason);
         restoreWarnings?.Add(reason);
@@ -123,24 +138,6 @@ public static class ModuleTypeProjector
 
     private static DocumentType? FindType(IReadOnlyList<DocumentType> types, string code) =>
         types.FirstOrDefault(type => string.Equals(type.Code, code, StringComparison.OrdinalIgnoreCase));
-
-    private static bool ConflictsWithPreviousProjector(IReadOnlyList<DocumentType> types, ModuleTypeSpec spec)
-    {
-        if (FindType(types, spec.Code) is not { } type || !TypeOwner.IsCore(type.Module)) return false;
-        if (type.Kind != spec.Kind || type.Storage != spec.Storage) return true;
-        // Ключи системных полей из 3.6.16. При появлении цели прежний проектор отвергнет
-        // одноимённое поле заказчика, даже если его вид совпадает с объявлением.
-        string[] previousKeys = spec == CoreRecordTypes.WorkType
-            ? ["Код", "Наименование", CoreRecordTypes.UnitCode, "ТребуетМесто", "ТребуетМатериалы", "ВходитВИД"]
-            : [CoreRecordTypes.WorkVariantWorkTypeKey, CoreRecordTypes.WorkVariantNameKey];
-        var schema = type.Schema.RootElement;
-        return schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("fields", out var fields)
-            && fields.ValueKind == JsonValueKind.Array && fields.EnumerateArray().Any(field =>
-                field.ValueKind == JsonValueKind.Object && field.TryGetProperty("key", out var key)
-                && key.ValueKind == JsonValueKind.String && previousKeys.Contains(key.GetString(), StringComparer.Ordinal)
-                && !(field.TryGetProperty(SchemaFieldOrigin.Property, out var origin)
-                    && origin.ValueKind == JsonValueKind.String && origin.GetString() == SchemaFieldOrigin.Module));
-    }
 
     internal static IReadOnlyList<ModuleTypeSpec> ModuleTypes(IEnumerable<IAppModule> modules) =>
         [.. modules.SelectMany(module => module.RecordTypes.Select(type => Translate(module.Code, type)))];
