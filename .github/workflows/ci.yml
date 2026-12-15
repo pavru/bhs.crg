@@ -447,7 +447,7 @@ jobs:
             observer=$!
             stop_observer() { kill -TERM "$observer" 2>/dev/null || true; wait "$observer"; }
             trap stop_observer EXIT
-            for attempt in {1..50}; do
+            for _ in {1..50}; do
               [[ -s "$BHS_BACKEND_EVIDENCE_DIR/postgres-activity.jsonl" ]] && break
               kill -0 "$observer"
               sleep 0.1
