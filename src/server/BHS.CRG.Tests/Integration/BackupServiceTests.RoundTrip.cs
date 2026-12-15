@@ -715,7 +715,7 @@ public partial class BackupServiceTests
 
             db.MaterialQualityLinks.Add(MaterialQualityLink.Restore(
                 sourceLinkId, CatalogScope.Set, setId, materialKey, "Кабель", qualityDocId,
-                DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+                DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, materialTypeId: typeId));
             await db.SaveChangesAsync();
         }
 
@@ -755,7 +755,7 @@ public partial class BackupServiceTests
                 .Where(l => l.ScopeId == setId && l.MaterialKey == materialKey).ToListAsync();
             // Ровно одна связка: копия поправила ту, что была, а не завела вторую на тот же материал.
             var link = Assert.Single(links);
-            Assert.Equal(qualityDocId, link.QualityDocumentId);
+            Assert.Equal((qualityDocId, (Guid?)typeId), (link.QualityDocumentId, link.MaterialTypeId));
         }
     }
 

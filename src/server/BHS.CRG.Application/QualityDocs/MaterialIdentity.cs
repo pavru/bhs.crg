@@ -132,8 +132,13 @@ public static class MaterialIdentity
         var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, types);
         var keys = KeysOf(types);
         var keySet = keys.ToHashSet();
-        var fields = types.Select(type => (type.Id, Tags: SchemaTags.TaggedFieldsInSchemaOrder(type, types)))
-            .Where(type => type.Tags.Any(field => field.Tag.Code == FunctionalTag.MaterialQualityDocLink))
+        var tagged = types.Select(type => (type.Id, Tags: SchemaTags.TaggedFieldsInSchemaOrder(type, types)))
+            .Select(type => (type.Id, type.Tags,
+                IsMaterial: type.Tags.Any(field => field.Tag.Code == FunctionalTag.MaterialQualityDocLink))).ToArray();
+        var parents = types.Where(type => type.ParentId is { } parent && byId.ContainsKey(parent))
+            .ToDictionary(type => type.Id, type => type.ParentId!.Value);
+        var materialTypes = MaterialKeySchema.IncludeBaseTypes(tagged.Where(type => type.IsMaterial).Select(type => type.Id), parents);
+        var fields = tagged.Where(type => materialTypes.Contains(type.Id))
             .SelectMany(type =>
             {
                 var identity = type.Tags.Where(field => field.Tag.Code == FunctionalTag.Identity)
@@ -144,7 +149,7 @@ public static class MaterialIdentity
                     .Select(field => field.Key).ToHashSet();
                 // Текстовое значение участвует в общем ключе и без локального тэга identity.
                 return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Where(field => keySet.Contains(field.Key))
-                    .Select(field => (type.Id, field.Key, IsUnit: IsUnitField(field, taggedUnits),
+                    .Select(field => (type.Id, field.Key, type.IsMaterial, IsUnit: IsUnitField(field, taggedUnits),
                         IsText: field.Type is "string" or "text" or "primitive",
                         IsArticle: taggedArticles.Contains(field.Key) || taggedArticles.Count == 0
                             && CoreDirectories.IsLegacyArticleField(field.Key, field.Title),
@@ -159,9 +164,9 @@ public static class MaterialIdentity
         var catalogTypes = new Dictionary<int, HashSet<Guid>>();
         for (var slot = 0; slot < keys.Length; slot++)
         {
-            var definitions = fields[keys[slot]];
-            foreach (var field in definitions)
+            foreach (var field in fields[keys[slot]])
                 articleSlots.Add(field.Id, slot, field.IsText, field.IsArticle);
+            var definitions = fields[keys[slot]].Where(field => field.IsMaterial).ToArray();
             if (definitions.Any() && definitions.All(field => field.IsUnit)) unitSlots.Add(slot);
             if (definitions.Any(field => field.IsText))
             {
@@ -246,7 +251,7 @@ internal sealed class HistoryArticleSlots
 
     public IReadOnlySet<int> For(Guid? typeId, string[] parts, IEnumerable<int> uuidSlots)
     {
-        if (typeId is { } id) return articles.GetValueOrDefault(id) ?? [];
+        if (typeId is not null) return uuidSlots.Where(ForType(typeId).Contains).ToHashSet();
         // Старый клиент передаёт плоский ключ. Учитываем все схемы, которые могут
         // заполнить его позиции, в том числе поля без собственного тэга identity.
         var result = new HashSet<int>();
@@ -261,6 +266,8 @@ internal sealed class HistoryArticleSlots
         }
         return result;
     }
+
+    public IReadOnlySet<int> ForType(Guid? typeId) => typeId is { } id ? articles.GetValueOrDefault(id) ?? [] : [];
 }
 
 internal readonly record struct MaterialMatchKeys(string Current, string Legacy)

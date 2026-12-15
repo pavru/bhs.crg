@@ -30,11 +30,19 @@ public partial class BackupService
 {
     // Маркер хранится строкой без внешнего ключа. Проверяем итоговый набор источников,
     // включая пришедшие из копии, до фиксации транзакции. Старые оборванные ссылки пропускаем.
-    private async Task CheckSystemSourceTargetsAsync(IReadOnlyList<DocumentType> previous, CancellationToken ct)
+    private async Task CheckDataSetSourceTargetsAsync(IReadOnlyList<DocumentType> previous, CancellationToken ct)
     {
         var current = await db.DocumentTypes.Select(type => type.Id).ToHashSetAsync(ct);
         var removed = previous.Where(type => !current.Contains(type.Id)).ToDictionary(type => type.Id);
         if (removed.Count == 0) return;
+
+        var removedIds = removed.Keys.ToArray();
+        var materialized = await db.DataSetSources.Where(source => source.MaterializeTypeId.HasValue
+                && removedIds.Contains(source.MaterializeTypeId.Value))
+            .Select(source => source.MaterializeTypeId).FirstOrDefaultAsync(ct);
+        if (materialized is { } target)
+            throw new ConflictException(
+                $"Тип «{removed[target].Name}» нельзя заменить определением из копии: его держит настройка материализации источника данных.");
 
         var markers = await db.DataSetSources
             .Where(source => source.File.Format == DataSetFormat.System
@@ -67,6 +75,11 @@ public partial class BackupService
             if (!snapshots.TryGetValue(namesake.Id, out var snapshot)) throw TypeChangedDuringRestore(namesake.Name);
 
             await CatalogTypeReplacementLock.LockForRemovalAsync(db, namesake.Id, ct);
+            var catalog = CoreRecordTypes.All.FirstOrDefault(spec => CoreCatalogProjectionHandler.Handles(spec)
+                && string.Equals(spec.Code, snapshot.Code, StringComparison.OrdinalIgnoreCase));
+            if (catalog is not null && !ModuleTypeProjectionHandler.IsInitialType(snapshot, catalog, previous))
+                throw new ConflictException(
+                    $"Справочник «{snapshot.Name}» нельзя заменить определением из копии: местная схема отличается от заводской.");
             await RemoveUnusedFactoryTemplateAsync(namesake.Id, ct);
             if (await HolderOfAsync(holders, namesake.Id, ct) is { } holder)
                 throw new ConflictException(Occupied(item, holder));

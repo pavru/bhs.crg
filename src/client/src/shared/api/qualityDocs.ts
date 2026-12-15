@@ -37,6 +37,7 @@ export interface MaterialQualityLink {
 export interface MaterialLinkInput {
   key: string;
   label?: string | null;
+  materialTypeId?: string | null;
 }
 
 export interface QualityMaterial {

@@ -721,7 +721,7 @@ public partial class BackupService
 
             db.Entry(MaterialQualityLink.Restore(
                 targetId, scope, item.ScopeId, item.MaterialKey, item.MaterialLabel,
-                item.QualityDocumentId, item.CreatedAt, item.UpdatedAt)).State =
+                item.QualityDocumentId, item.CreatedAt, item.UpdatedAt, item.MaterialTypeId)).State =
                 exists ? EntityState.Modified : EntityState.Added;
 
             if (exists) updated++; else created++;

@@ -517,8 +517,7 @@ public partial class DataSetSourceService(
                 source.SetMaterialization(targetType.Id, JsonSerializer.Serialize(cols.ToDictionary(c => c.Name, c => c.Name)));
             }
         }
-        db.DataSetSources.Add(source);
-        await db.SaveChangesAsync(ct);
+        await SaveNewSourceWithTypeReferencesAsync(source, ct);
         return DataSetDtoMapper.MapSource(source);
     }
 
@@ -633,8 +632,7 @@ public partial class DataSetSourceService(
         copy.SetMaterialization(source.MaterializeTypeId, source.MaterializeMapping, source.MaterializeDiscriminator,
             source.MaterializeByIdColumn);
         // file уже отслеживается — см. пояснение в CreateSourceAsync (иначе Modified вместо Added).
-        db.DataSetSources.Add(copy);
-        await db.SaveChangesAsync(ct);
+        await SaveNewSourceWithTypeReferencesAsync(copy, ct);
         return DataSetDtoMapper.MapSource(copy);
     }
 

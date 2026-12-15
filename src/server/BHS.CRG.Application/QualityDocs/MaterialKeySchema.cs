@@ -86,10 +86,12 @@ public sealed class MaterialKeySchema
         return ids;
     }
 
-    internal HashSet<Guid> MaterialTypesWithBases()
+    internal HashSet<Guid> MaterialTypesWithBases() => IncludeBaseTypes(references.Keys, parents);
+
+    internal static HashSet<Guid> IncludeBaseTypes(IEnumerable<Guid> typeIds, IReadOnlyDictionary<Guid, Guid> parents)
     {
-        var ids = references.Keys.ToHashSet();
-        foreach (var type in references.Keys)
+        var ids = typeIds.ToHashSet();
+        foreach (var type in typeIds)
             for (var current = type; parents.TryGetValue(current, out var parent) && ids.Add(parent); current = parent) { }
         return ids;
     }

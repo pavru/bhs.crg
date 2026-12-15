@@ -185,7 +185,7 @@ public static class QualityDocEndpoints
             if (req.Materials is not { Length: > 0 })
                 return Results.BadRequest(new { error = "Не переданы материалы для привязки (поле materials)." });
 
-            var materials = req.Materials.Select(x => new MaterialLinkInput(x.Key, x.Label)).ToList();
+            var materials = req.Materials.Select(x => new MaterialLinkInput(x.Key, x.Label, x.MaterialTypeId)).ToList();
             var n = await m.Send(new SetMaterialLinksCommand(ParseScope(req.Scope), req.ScopeId, materials, req.QualityDocumentId));
             return Results.Ok(new { linked = n });
         });
@@ -265,7 +265,7 @@ public static class QualityDocEndpoints
     private record ScanReq(string? ScanBlobPath, string? ScanFileName, string? ScanMimeType);
     private record SetLinksReq(string Scope, Guid? ScopeId, MaterialReq[]? Materials, Guid QualityDocumentId);
     /// <summary>Ключ идентичности материала и, если есть под рукой, человеческое имя (issue #554).</summary>
-    private record MaterialReq(string Key, string? Label);
+    private record MaterialReq(string Key, string? Label, Guid? MaterialTypeId);
     private record RemoveLinksReq(Guid[]? Ids);
     private record RecognizeReq(string BlobPath, string MimeType, RecognizeFieldReq[]? Fields, bool? Silent, string? PromptKind);
     private record RecognizeFieldReq(string Path, string Title, string Type, string[]? Options);

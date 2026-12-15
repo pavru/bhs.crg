@@ -220,7 +220,7 @@ public partial class BackupService
             // владельца, поэтому идёт последней из трёх и после документов с общими данными.
             await RestoreDataSetFilesAsync(manifest.DataSetFiles ?? [], stats, warnings, ct);
             await RestoreDataSetSourcesAsync(manifest.DataSetSources ?? [], stats, warnings, ct);
-            await CheckSystemSourceTargetsAsync(previousTypes, ct);
+            await CheckDataSetSourceTargetsAsync(previousTypes, ct);
             await RestoreDataSetBindingsAsync(manifest.DataSetBindings ?? [], stats, warnings, ct);
             // Определение сверки адресует источники по идентификатору — только после них.
             await RestoreReconciliationsAsync(manifest.Reconciliations ?? [], stats, warnings, ct);

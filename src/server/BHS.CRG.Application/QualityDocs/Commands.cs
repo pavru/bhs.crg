@@ -28,7 +28,7 @@ public record ListQualityDocumentsQuery(CatalogScope? Scope, Guid? ScopeId, stri
 /// Материал для привязки: ключ идентичности и, если есть под рукой, человекочитаемое имя.
 /// Имя необязательно — перепривязка с экрана контроля идёт без него (issue #554).
 /// </summary>
-public record MaterialLinkInput(string Key, string? Label = null);
+public record MaterialLinkInput(string Key, string? Label = null, Guid? MaterialTypeId = null);
 
 /// <summary>Пакетно привязывает набор материалов (по ключам идентичности) к одному документу.</summary>
 public record SetMaterialLinksCommand(

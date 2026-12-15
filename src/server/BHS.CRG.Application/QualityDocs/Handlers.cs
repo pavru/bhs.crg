@@ -167,13 +167,13 @@ public class QualityDocHandlers(
                 link.Retarget(cmd.QualityDocumentId);
                 // Метку обновляем, но пустой не затираем: перепривязка с экрана контроля идёт без
                 // имени, и она не должна отнимать имя, добытое при первой привязке.
-                link.DescribeMaterial(material.Label);
+                link.DescribeMaterial(material.Label, material.MaterialTypeId);
                 if (!created.Contains(key)) linkRepo.Update(link);
             }
             else
             {
                 var link2 = MaterialQualityLink.Create(
-                    cmd.Scope, cmd.ScopeId, key, cmd.QualityDocumentId, material.Label);
+                    cmd.Scope, cmd.ScopeId, key, cmd.QualityDocumentId, material.Label, material.MaterialTypeId);
                 await linkRepo.AddAsync(link2, ct);
                 // Кладём созданное в карту: два материала ОДНОГО пакета могут нормализоваться в один
                 // ключ («шт.» и «шт»), и без этого оба ушли бы в Add — с уникальным индексом (#554)

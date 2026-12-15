@@ -222,7 +222,7 @@ public partial class BackupService
                 r.CreatedAt, r.UpdatedAt)).ToArray() : null,
             MaterialQualityLinks: full ? materialLinks.Select(l => new BackupMaterialQualityLink(
                 l.Id, l.Scope.ToString(), l.ScopeId, l.MaterialKey, l.MaterialLabel,
-                l.QualityDocumentId, l.CreatedAt, l.UpdatedAt)).ToArray() : null,
+                l.QualityDocumentId, l.CreatedAt, l.UpdatedAt, l.MaterialTypeId)).ToArray() : null,
             // Журнал действий — в любой копии, включая конфигурационную (ТЗ CORE-28). Читается
             // через службу, а не из набора: прямой доступ к журналу есть только у неё.
             ActivityLog: activity.Select(r => new BackupActivityRecord(

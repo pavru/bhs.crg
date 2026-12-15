@@ -30,28 +30,34 @@ public class MaterialQualityLink : Entity
     /// </summary>
     public string? MaterialLabel { get; private set; }
 
+    /// <summary>Тип строки на момент привязки, если он известен. Используется в подборе по истории.</summary>
+    public Guid? MaterialTypeId { get; private set; }
+
     public Guid QualityDocumentId { get; private set; }
 
     private MaterialQualityLink() { }
 
     public static MaterialQualityLink Create(CatalogScope scope, Guid? scopeId, string materialKey,
-        Guid qualityDocumentId, string? materialLabel = null)
+        Guid qualityDocumentId, string? materialLabel = null, Guid? materialTypeId = null)
         => new()
         {
             Scope = scope,
             ScopeId = scopeId,
             MaterialKey = materialKey,
             MaterialLabel = Trim(materialLabel),
+            MaterialTypeId = materialTypeId,
             QualityDocumentId = qualityDocumentId,
         };
 
     /// <summary>Восстановление из резервной копии (issue #833).</summary>
     public static MaterialQualityLink Restore(Guid id, CatalogScope scope, Guid? scopeId, string materialKey,
-        string? materialLabel, Guid qualityDocumentId, DateTimeOffset createdAt, DateTimeOffset updatedAt)
+        string? materialLabel, Guid qualityDocumentId, DateTimeOffset createdAt, DateTimeOffset updatedAt,
+        Guid? materialTypeId = null)
         => new()
         {
             Id = id, Scope = scope, ScopeId = scopeId, MaterialKey = materialKey,
             MaterialLabel = Trim(materialLabel), QualityDocumentId = qualityDocumentId,
+            MaterialTypeId = materialTypeId,
             CreatedAt = createdAt, UpdatedAt = updatedAt,
         };
 
@@ -65,11 +71,13 @@ public class MaterialQualityLink : Entity
     /// Обновляет метку, если она пришла. Пустой меткой НЕ затираем: перепривязка из места, где
     /// человеческого имени под рукой нет, не должна отнимать имя, добытое при первой привязке.
     /// </summary>
-    public void DescribeMaterial(string? materialLabel)
+    public void DescribeMaterial(string? materialLabel, Guid? materialTypeId = null)
     {
         var label = Trim(materialLabel);
-        if (label is null || label == MaterialLabel) return;
-        MaterialLabel = label;
+        if (label is null && materialTypeId is null) return;
+        if ((label is null || label == MaterialLabel) && materialTypeId == MaterialTypeId) return;
+        if (label is not null) MaterialLabel = label;
+        MaterialTypeId = materialTypeId;
         TouchUpdatedAt();
     }
 

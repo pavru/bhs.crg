@@ -2,6 +2,7 @@ using System.Text.Json;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.DataSets;
+using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -100,6 +101,7 @@ public partial class DataSetSourceService
 
         await using var transaction = await LockAsync(source, ct);
         EnsureMaterializationCurrent(source, ifMatch);
+        if (typeId is { } targetId) await CatalogTypeReplacementLock.EnsureReferenceAsync(db, targetId, ct);
         source.SetMaterialization(typeId, mappingJson, discriminatorJson, byIdColumn);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);

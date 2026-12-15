@@ -28,6 +28,7 @@ public partial class QualityDocContextShapeTests
             J($$"""
                 {'fields':[{'key':'Код','title':'{{title}}','type':'string'},
                   {'key':'Наименование','type':'string','tags':['identity:2']},
+                  {'key':'ЗонаХранения','type':'string','tags':['identity:3']},
                   {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
                 """)));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, J($$"""
@@ -36,30 +37,82 @@ public partial class QualityDocContextShapeTests
             """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
         var code = Guid.NewGuid().ToString();
-        var rows = csv ? "[]" : $$"""[{'Код':'{{code}}','Наименование':'Изолятор'}]""";
+        var rows = csv ? "[]" : $$"""[{'Код':'{{code}}','Наименование':'Изолятор','ЗонаХранения':'Юг'}]""";
         await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
             {'Материалы':[{'Код':'{{code}}','Наименование':'Провод'}],'Партии':{{rows}}}
             """)));
         if (csv)
-            await BindAsync(scope, act.Id, "Партии", $"C,N\n{code},Изолятор\n",
-                new() { ["Код"] = "C", ["Наименование"] = "N" }, batches.Id);
+            await BindAsync(scope, act.Id, "Партии", $"C,N,Z\n{code},Изолятор,Юг\n",
+                new() { ["Код"] = "C", ["Наименование"] = "N", ["ЗонаХранения"] = "Z" }, batches.Id);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
-        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"{code} | кабель")], cert.Id));
+        var warehouse = await AddCertAsync(scope, seed.CertTypeId, "Паспорт шкафа");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"{code} | шкаф | север")], warehouse.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"{code} | шкаф управления | ", MaterialTypeId: batches.Id)], warehouse.Id));
 
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture,
             "id.document.read", "id.quality.edit", CorePermissions.DataSetsRead);
         var materials = (await editor.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!;
-        Assert.Equal(seed.MaterialTypeId, Assert.Single(materials, row => row.Key == $"{code} | провод").MaterialTypeId);
-        Assert.Equal(batches.Id, Assert.Single(materials, row => row.Key == $"{code} | изолятор").MaterialTypeId);
+        var cableKey = $"{code} | провод | ";
+        var batchKey = $"{code} | изолятор | юг";
+        Assert.Equal(seed.MaterialTypeId, Assert.Single(materials, row => row.Key == cableKey).MaterialTypeId);
+        Assert.Equal(batches.Id, Assert.Single(materials, row => row.Key == batchKey).MaterialTypeId);
+        Assert.Empty(await SuggestAsync());
+        using var saved = await editor.PostAsJsonAsync("/api/quality-docs/links", new
+        {
+            scope = "Set", scopeId = seed.SetId, qualityDocumentId = cert.Id,
+            materials = new[] { new MaterialLinkInput($"{code} | кабель | ", "Кабель", seed.MaterialTypeId) },
+        });
+        saved.EnsureSuccessStatusCode();
+        var match = Assert.Single(await SuggestAsync());
+        Assert.Equal(cableKey, match.MaterialKey);
+        Assert.Equal(cert.Id, match.QualityDocumentId);
+        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, batchKey, cableKey));
+
+        async Task<LinkSuggestion[]> SuggestAsync()
+        {
+            using var response = await editor.PostAsJsonAsync("/api/quality-docs/suggest", new
+            {
+                seed.SetId, materials = materials.Select(row => new { row.Key, name = row.Label, row.MaterialTypeId }),
+            });
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!;
+        }
+    }
+
+    [Fact]
+    public async Task HistorySuggestion_UsesInheritedArticleInBaseTypeCsvRows()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J("""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Наименование','type':'string','tags':['identity:2']}]}
+            """)));
+        foreach (var name in new[] { "Кабель", "Фитинг" })
+            await m.Send(new CreateDocumentTypeCommand(name, name, DocumentTypeKind.Composite, seed.MaterialTypeId,
+                J("{'fields':[{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var article = Guid.NewGuid().ToString();
+        await BindAsync(scope, act.Id, "Материалы", $"A,N\n{article},Провод\n",
+            new() { ["Артикул"] = "A", ["Наименование"] = "N" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"{article} | кабель")], certificate.Id));
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture,
+            "id.document.read", "id.quality.edit", CorePermissions.DataSetsRead);
+        var rows = (await editor.GetFromJsonAsync<QualityMaterialRow[]>($"/api/quality-docs/materials/{act.Id}"))!;
+        var row = Assert.Single(rows);
+        Assert.Equal(seed.MaterialTypeId, row.MaterialTypeId);
         using var response = await editor.PostAsJsonAsync("/api/quality-docs/suggest", new
         {
-            seed.SetId, materials = materials.Select(row => new { row.Key, name = row.Label, row.MaterialTypeId }),
+            seed.SetId, materials = new[] { new SuggestMaterial(row.Key, row.Label) { MaterialTypeId = row.MaterialTypeId } },
         });
         response.EnsureSuccessStatusCode();
-        var match = Assert.Single((await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!);
-        Assert.Equal($"{code} | провод", match.MaterialKey);
-        Assert.Equal(cert.Id, match.QualityDocumentId);
-        Assert.Empty(await ReadHistoryAsync(editor, seed.SetId, $"{code} | изолятор"));
+        Assert.Equal(certificate.Id, Assert.Single((await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!).QualityDocumentId);
     }
 
     [Theory]

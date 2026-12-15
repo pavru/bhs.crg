@@ -1,4 +1,3 @@
-using System.Data.Common;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
@@ -7,8 +6,12 @@ using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Common;
+using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
@@ -17,10 +20,7 @@ using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Tests.Support;
 using Mediator;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -30,7 +30,8 @@ public sealed class RestoreWorkCatalogTypesTests
 {
     public enum ConcurrentUnitWrite
     {
-        None, ExtendSchema, CreateBeforeLock, CreateAfterHolderCheck, ReferenceBeforeLock, ReferenceAfterHolderCheck
+        None, ExtendSchema, CreateBeforeLock, CreateAfterHolderCheck, ReferenceBeforeLock, ReferenceAfterHolderCheck,
+        CsvBeforeLock, CsvAfterHolderCheck
     }
 
     [Theory]
@@ -45,6 +46,8 @@ public sealed class RestoreWorkCatalogTypesTests
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ReferenceBeforeLock)]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ReferenceBeforeLock, "N")]
     [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.ReferenceAfterHolderCheck)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.CsvBeforeLock)]
+    [InlineData(WorkModule.ModuleCode, false, false, ConcurrentUnitWrite.CsvAfterHolderCheck)]
     public async Task LegacyCopyWithoutUnits_PreservesStartupAndWorkLookupAfterRollback(
         string module, bool keepUnits, bool useLegacyIdentity, ConcurrentUnitWrite concurrentWrite, string referenceFormat = "D")
     {
@@ -130,6 +133,7 @@ public sealed class RestoreWorkCatalogTypesTests
             else host.BeforeTypeDelete.Edit = Write;
         }
 
+        var csv = await ArrangeCsvWriteAsync(host, db, unit.Id, concurrentWrite);
         copy.Position = 0;
         var report = await target.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(copy);
         var restored = await db.DocumentTypes.AsNoTracking().ToListAsync();
@@ -151,7 +155,12 @@ public sealed class RestoreWorkCatalogTypesTests
                     && row.DisplayName == cardName));
         }
         var editedSchema = concurrentWrite == ConcurrentUnitWrite.ExtendSchema;
-        if (keepUnits || editedSchema || writeFirst)
+        if (csv is not null)
+        {
+            var stored = await db.DataSetSources.AsNoTracking().SingleAsync(row => row.Id == csv.Id);
+            Assert.Equal(concurrentWrite == ConcurrentUnitWrite.CsvBeforeLock ? unit.Id : (Guid?)null, stored.MaterializeTypeId);
+        }
+        if (keepUnits || editedSchema || writeFirst || concurrentWrite == ConcurrentUnitWrite.CsvBeforeLock)
         {
             Assert.False(report.Success);
             var reason = editedSchema ? "изменился во время восстановления" : "держит";
@@ -174,6 +183,30 @@ public sealed class RestoreWorkCatalogTypesTests
         Assert.Equal(legacyWorkId, workAfter.Id);
         Assert.True(JsonElement.DeepEquals(schema.RootElement, workAfter.Schema.RootElement));
         Assert.Empty(target.ServiceProvider.GetRequiredService<IRestoreAftercare>().PreviousCatalogRollbackConflicts(restored));
+    }
+
+    private static async Task<DataSetSource?> ArrangeCsvWriteAsync(WorkCatalogRestoreHost host, AppDbContext db,
+        Guid unitId, ConcurrentUnitWrite concurrentWrite)
+    {
+        if (concurrentWrite is not (ConcurrentUnitWrite.CsvBeforeLock or ConcurrentUnitWrite.CsvAfterHolderCheck)) return null;
+        var file = DataSetFile.Create("Тестовые единицы", DataSetFormat.Csv, "test/units.csv", CatalogScope.System, null);
+        var source = file.AddSource("Единицы", "csv", """[{"name":"Name","sampleValues":["шт"]}]""", 1);
+        db.DataSetFiles.Add(file);
+        await db.SaveChangesAsync();
+
+        async Task WriteAsync(CancellationToken ct)
+        {
+            using var editor = host.Services.CreateScope();
+            var service = editor.ServiceProvider.GetRequiredService<IDataSetService>();
+            var mapping = new Dictionary<string, string> { ["Наименование"] = "Name" };
+            if (concurrentWrite == ConcurrentUnitWrite.CsvBeforeLock)
+                Assert.Equal(unitId, (await service.SetMaterializationAsync(source.Id, unitId, mapping, null, null, ct))?.MaterializeTypeId);
+            else
+                await Assert.ThrowsAsync<ConflictException>(() => service.SetMaterializationAsync(source.Id, unitId, mapping, null, null, ct));
+        }
+        if (concurrentWrite == ConcurrentUnitWrite.CsvBeforeLock) host.BeforeTypeDelete.BeforeLock = WriteAsync;
+        else host.BeforeTypeDelete.Edit = WriteAsync;
+        return source;
     }
 
     [Fact]
@@ -472,44 +505,5 @@ public sealed class RestoreWorkCatalogTypesTests
         if (importedLine is not null) Assert.Equal(importedLine.Id, line.Id);
         Assert.Contains(DocumentTypeSchemaReader.EffectiveFields(line.Id, restored), field => field.TypeId == sourceUnits.Id);
         Assert.Contains(DocumentTypeSchemaReader.EffectiveFields(line.Id, restored), field => field.TypeId == sourceVariant.Id);
-    }
-}
-
-public sealed class WorkCatalogRestoreHost(string moduleCode = WorkModule.ModuleCode) : ModuleOnlyHost
-{
-    internal EditBeforeTypeDelete BeforeTypeDelete { get; } = new();
-    protected override string ModuleCode => moduleCode;
-    protected override string DatabaseSuffix => "unfworkrestore";
-    protected override bool UseConnectionPooling => false;
-
-    protected override void ConfigureWebHost(IWebHostBuilder builder)
-    {
-        base.ConfigureWebHost(builder);
-        builder.ConfigureTestServices(services =>
-            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(BeforeTypeDelete)));
-    }
-
-    internal sealed class EditBeforeTypeDelete : DbCommandInterceptor
-    {
-        public Guid TypeId { get; set; }
-        public Func<CancellationToken, Task>? BeforeLock { get; set; }
-        public Func<CancellationToken, Task>? Edit { get; set; }
-
-        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
-            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
-        {
-            if (!command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId))) return result;
-            if (BeforeLock is { } beforeLock && command.CommandText.StartsWith("SELECT pg_advisory_xact_lock(", StringComparison.Ordinal))
-            {
-                BeforeLock = null;
-                await beforeLock(cancellationToken);
-            }
-            if (Edit is { } edit && command.CommandText.StartsWith("DELETE FROM document_types", StringComparison.Ordinal))
-            {
-                Edit = null;
-                await edit(cancellationToken);
-            }
-            return result;
-        }
     }
 }

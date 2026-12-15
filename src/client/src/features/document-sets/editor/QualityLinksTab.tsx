@@ -329,7 +329,10 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     for (const group of groupByTargetScope(rows, existingScopeOf, { scope, scopeId }))
       await setLinks.mutateAsync({
         scope: group.scope, scopeId: group.scopeId,
-        materials: group.materials.map(m => ({ key: m.key, label: m.label })), qualityDocumentId: docId,
+        materials: group.materials.map(m => ({
+          key: m.key, label: m.label, materialTypeId: materialsByKey.get(m.key)?.materialTypeId,
+        })),
+        qualityDocumentId: docId,
       });
     return true;
   }

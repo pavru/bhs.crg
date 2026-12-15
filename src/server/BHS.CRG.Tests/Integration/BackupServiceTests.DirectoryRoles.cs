@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Documents;
@@ -36,6 +37,38 @@ public partial class BackupServiceTests
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         return (await db.DocumentTypes.AsNoTracking().SingleAsync(t => t.Code == code)).Schema.RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task Restore_RejectsReplacingEmptyLocalCatalogWithExtension()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var local = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        var schema = JsonNode.Parse(local.Schema.RootElement.GetRawText())!;
+        schema["fields"]!.AsArray().Add(new JsonObject { ["key"] = "Разрядность", ["type"] = "number" });
+        // Записываем схему как при первоначальном импорте, без записи о ручной правке в журнале.
+        var imported = LegacyType(local.Code, schema.ToJsonString()) with
+        {
+            Id = local.Id, Name = local.Name, EditLevel = local.EditLevel.ToString()
+        };
+        Assert.True((await ImportManifestZipAsync(ManifestWith([imported]))).Success);
+        using var project = fixture.Services.CreateScope();
+        var dependent = await project.ServiceProvider.GetRequiredService<IMediator>()
+            .Send(new ProjectModuleTypeCommand(CoreRecordTypes.WorkType));
+        Assert.NotNull(dependent);
+        var foreign = LegacyType(local.Code, """{"fields":[]}""");
+
+        var report = await ImportManifestZipAsync(ManifestWith([foreign]));
+
+        Assert.False(report.Success);
+        Assert.Contains(report.Warnings, warning => warning.Contains("местная схема отличается от заводской"));
+        using var verify = fixture.Services.CreateScope();
+        var db = verify.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.False(await db.DocumentTypes.AnyAsync(type => type.Id == foreign.Id));
+        var restored = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == local.Id);
+        Assert.Contains(DocumentTypeSchemaReader.OwnFields(restored.Schema), field => field.Key == "Разрядность");
+        Assert.True(await db.DocumentTypes.AnyAsync(type => type.Id == dependent.Id));
     }
 
     [Fact]
