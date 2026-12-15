@@ -19,7 +19,7 @@
 - [x] 0.2 [STG-14.2] Разнести вехи по зависимостям и проверить охват задач 2.1–3.4, матрицы приёмки и повторного использования тестов.
 - [x] 0.3 [STG-14.2] До ревью плана сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
 
-Проверка плана после повторного ревью — 363 изменённые строки, 1 файл. Оценка и первый диапазон соблюдены.
+Проверка плана после повторного ревью — 389 изменённых строк, 1 файл. Оценка и первый диапазон соблюдены.
 
 ## 1. PR 1. Макеты и решение владельца
 
@@ -154,7 +154,7 @@ SchemaDependencies, CatalogMaterialKeys и CatalogTransition. До 2U прове
 
 ### PR 2I. Сохранение и удаление снимка связи
 
-После 2H. Оценка 560–800 строк, 14–23 файла. Запись, восстановление и удаление снимка образуют единое правило целостности. Старые ключи без типа проверить до и после повторного запуска.
+После 2H. Оценка 620–800 строк, 15–24 файла. Запись, восстановление и удаление снимка образуют единое правило целостности. Старые ключи без типа проверить до и после повторного запуска.
 
 - [ ] 2.21 [ID-8] Перенести MaterialLinkHistory с регистрацией DI, MaterialLinkInput, запись из QualityDocHandlers и полную копию снимка с переназначением ID. В начале ModuleTypeProjector.ProjectModuleTypesAsync вызвать CaptureLegacyAsync до изменения схем при штатном запуске и после восстановления через ModuleTypesRestoreAftercare. Сохранить прежнюю проекцию до 2T. Исправить запись существующей связи, чтобы повтор команды с прежним ключом и сертификатом сохранял исходный снимок даже с переданным типом. Исправить очистку при удалении сертификата со связями вне области удаляемого комплекта и при обновлении после удаления связи в 3.6.16. Проверить, что оставшиеся снимки без живой связи не блокируют импорт свободного тёзки. Перенести очистку снимков в AppDbContext и OrphanObjectCleanup. Переместить тест из RoundTrip в BackupServiceTests.MaterialLinks, обновить BackupManifestCoverageTests, RecordDeletionInventoryTests и лимиты файлов. Добавить регрессию каскада в ScopeCascadeDeleteTests и сценарий удаления при откате.
 
@@ -163,6 +163,12 @@ SchemaDependencies, CatalogMaterialKeys и CatalogTransition. До 2U прове
 «Артикул поставщика» и перезапустить на той же базе. Прочитать снимок после каждого запуска,
 проверить исходную роль UUID и отсутствие дубликатов без ручного вызова CaptureLegacyAsync.
 Повторить на восстановленной копии. Проверку самого подбора добавить в 2J и через API в 2U.
+
+- [ ] 2.57 [ID-8] При переносе RestoreMaterialQualityLinksAsync из BackupService.Restore.MaterialLinks дополнить поиск по области и ключу чтением QualityDocumentId. Если в копии 3.6.16 отсутствуют MaterialTypeId и ArticleSlots, а область, ключ и сертификат совпадают, сохранить местный снимок по targetId. Исключить эту запись из удаления через StageAsync. При смене связи очистить прежнюю роль, при наличии снимка в копии перенести его на целевой ID, включая пустой список позиций.
+
+В BackupServiceTests.MaterialLinks дополнить FullBackup_RestoresOntoLiveSystem_WithSameMaterialLinkedById. После переименования из 2.21 дважды восстановить копию 3.6.16 поверх той же базы с одинаковыми и разными ID связи. Проверить роль склада после перезапуска, смену сертификата и новую копию со снимком.
+В 2J проверить подбор на этих данных, в 2U повторить через POST /suggest.
+
 - [ ] 2.22 [ID-8] До ревью 2I сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
 
 ### PR 2J. Исторический UUID
@@ -244,14 +250,26 @@ CoreCatalogInventoryQuery из DeferredWorkType_ReadsStoredUnitAndKeepsTheCanoni
 
 ### PR 2S1. Защита типов источников данных при восстановлении
 
-После 2S. Оценка 340–560 строк, 8–15 файлов. Писатели источников и рабочая замена типа переходят на общий замок в одном PR.
+После 2S. Оценка 510–790 строк, 10–18 файлов. Запись источников и замена типа должны одновременно учитывать один и тот же набор ссылок.
 
-- [ ] 2.47 [CORE-19] Перенести SaveNewSourceWithTypeReferencesAsync со всеми четырьмя вызовами. В DataSetSourceService.System.cs подключить CreateSystemSourceAsync и CreateTableCopyAsync, в DataSetSourceService.cs — CreateTableProjectionSourceAsync и DuplicateSourceAsync. Из Versioned перенести защиту изменения материализации. В BackupService включить замок замены и перенести CheckDataSetSourceTargetsAsync с вызовом перед фиксацией импорта. На явно заведённых типах перенести ArrangeCsvWriteAsync и обе очередности настройки CSV, проверить создание PDF-источника и дублирование. Дополнить Restore_ProtectsSystemSourceOfReplacedUnit гонками создания системного источника и копии таблицы с заменой типа для UUID с дефисами и без. Если источник записан первым, импорт сохраняет его цель. Если замок взял импорт, проверить конфликт при записи и отказ при повторе со старым ID. В каждом случае проверить, что фиксация операции не оставляет ссылку на удалённый тип.
+- [ ] 2.47 [CORE-19] Перенести SaveNewSourceWithTypeReferencesAsync со всеми четырьмя вызовами. В DataSetSourceService.System.cs подключить CreateSystemSourceAsync и CreateTableCopyAsync, в DataSetSourceService.cs — CreateTableProjectionSourceAsync и DuplicateSourceAsync. Из Versioned перенести защиту SetMaterializationAsync с повторной проверкой ifMatch. В BackupService включить замок замены из 2S и CheckDataSetSourceTargetsAsync после RestoreDataSetSourcesAsync до фиксации импорта.
+- [ ] 2.58 [CORE-19] Дополнить код #2332 общим чтением целей из MaterializeTypeId, системного маркера объектов, всех списков MaterializeDiscriminatorConfig.Rules и маппинга источника, включая @@ref и вложенные @@inline. Использовать разбор из 2A. При создании, дублировании и правке материализации в той же транзакции взять замки CatalogTypeReplacementLock.EnsureReferenceAsync для всех различных целей и проверить их существование. В CheckDataSetSourceTargetsAsync проверить итоговые источники, включая импортированные, на ссылки на удаляемые типы. Сохранить возможность восстановления при прежних оборванных ссылках вне замены.
+
+Взять ArrangeCsvWriteAsync и обе очередности настройки CSV из RestoreWorkCatalogTypesTests на явно
+созданных типах. Использовать выбор по коду из DataSetUnionDiscriminatorTests. Для гонки на хосте 2S
+завести отдельный тип документа без экземпляров, на который ссылается только правило варианта.
+Оставить прежний целевой тип union. Проверить запись правила, дублирование и импорт источника.
+Для дублирования взять Duplicate_InheritsProcessingTagsAndMaterialization и сверить правила копии.
+Если запись прошла первой, импорт с удалением цели откатывается. Если замок взял импорт, запись
+получает конфликт, повтор со старым ID отклоняется. Проверить выбор варианта по коду до и после
+отказа, а после успешной замены — с новым ID. Повторить проверку ссылок внутри маппинга.
+
+- [ ] 2.59 [CORE-19] Дополнить Restore_ProtectsSystemSourceOfReplacedUnit проверками обеих очередностей создания источника общих данных с маркером `system:objects:` и замены типа для UUID с дефисами и без. Проверить дублирование такого источника и создание PDF-источника с MaterializeTypeId. В TableDataSetBridgeTests отдельно создать копию через ModuleTableBridge с обычным SystemDataSets.TableMarker во время замены независимого типа. Обе операции должны завершиться успешно. Проверить чтение копии, её колонки, отбор и сортировку.
 - [ ] 2.48 [CORE-19] До ревью 2S1 сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
 
 ### PR 2S2. Защита записи системных единиц до автопроекции
 
-После 2S1 и архива unf-04-access. Оценка 420–690 строк, 9–17 файлов. Общее API и каталог проверяют одно предметное право по семейству типа, включая подтипы.
+После 2S1 и архива unf-04-access. Оценка 500–780 строк, 11–20 файлов. Общее API и каталог проверяют одно предметное право по семейству типа, включая подтипы.
 
 - [ ] 2.49 [AUTH-8] [AUTH-9] До включения проекции применить core.units.edit в CommonDataEndpoints, одиночном и пакетном purge и выдаче действий SystemCatalogEndpoints для системного семейства единиц. На явно заведённом системном определении и подтипе проверить отказы при одном core.catalog.edit и при одном core.catalog.purge, а также допустимые операции с core.units.edit и остальными правами выбранного маршрута. Сверить создание, изменение, архивирование, возврат, обычное и принудительное удаление. Проверить, что запись несвязанного пользовательского справочника работает по прежним общим правам. Специализированное управление и импорт остаются в 3D.
 
@@ -261,6 +279,14 @@ CoreCatalogInventoryQuery из DeferredWorkType_ReadsStoredUnitAndKeepsTheCanoni
 предметного права, разрешённую починку с обоими правами и защиту КлючВ1С из 2O. Обновить
 EndpointGateInventoryTests. В тестах конкурирующего создания системной единицы дать оператору
 оба права записи, чтобы проверять успешную запись и конфликт с импортом.
+
+- [ ] 2.60 [AUTH-8] [AUTH-9] Дополнить перенос из 2O проверкой прав для `POST /api/document-types/{id}/migrate-field-key`. Сохранить core.types.edit и EnsureCanMigrateFieldKey. В MigrateFieldKeyCommand проверить core.units.edit для системных единиц среди всех затронутых типов и потомков до первой записи данных, привязок и шаблонов. Включить маршрут в матрицу 2S2 и повторить её после проекции в 2T.
+
+По образцу FieldKeyMigration_RejectsProtectedDescendantBeforeAnyWrite добавить в CoreCatalogProjectionTests
+проверку переноса ключа разрешённого расширения на явно созданной единице и подтипе. С одним
+core.types.edit ожидать 403 и сверить сохранность всех трёх групп данных. С обоими правами проверить
+перенос, повтор и запрет изменения КлючВ1С. Для постороннего типа проверить прежнее поведение.
+
 - [ ] 2.50 [AUTH-8] [AUTH-9] До ревью 2S2 сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
 
 ### PR 2S3. Применение объявления к одному справочнику
@@ -373,6 +399,6 @@ EndpointGateInventoryTests. В тестах конкурирующего соз�
 
 ## 4. Верификация
 
-- [ ] 4.1 [CORE-19] [CORE-20.4] [TYPE-7.1] [TYPE-8] [ID-8] В src/server выполнить `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "CoreRecordTypeProjection|CoreCatalogProjection|NomenclatureFieldTags|IdentityImpact|MaterialQuality|QualityDocContextShape|WorkTypeEndpoints|WorkIsolationViolation|Backup|RestoreModuleTypes|RestoreWorkCatalogTypes|RecordDeletionInventory|EndpointGateInventory"` и `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet`. Зафиксировать результаты и причины пропусков.
+- [ ] 4.1 [CORE-19] [CORE-20.4] [TYPE-7.1] [TYPE-8] [ID-8] В src/server выполнить `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter "CoreRecordTypeProjection|CoreCatalogProjection|NomenclatureFieldTags|IdentityImpact|MaterialQuality|QualityDocContextShape|WorkTypeEndpoints|WorkIsolationViolation|Backup|RestoreModuleTypes|RestoreWorkCatalogTypes|RecordDeletionInventory|EndpointGateInventory|DataSetUnionDiscriminator|MaterializeVariantSelector|TableDataSetBridge|FieldKeyMigration|ScopeCascadeDelete"` и `dotnet test BHS.CRG.Tests/BHS.CRG.Tests.csproj --filter FileSizeRatchet`. Зафиксировать результаты и причины пропусков.
 - [ ] 4.2 [UI-82] В src/client выполнить `npx tsc -b`, `npm run ui:ratchet`, `npm test` и `npm run lint:ratchet`. Для изменённых путей проверить браузерные сценарии и отсутствие новых нарушений.
 - [ ] 4.3 [STG-14.2] Выполнить `openspec validate unf-02-system-catalogs --strict --no-interactive` и `openspec validate --all --strict --no-interactive`. Сверить реализованные требования с дельтами и приложить протокол приёмки.
