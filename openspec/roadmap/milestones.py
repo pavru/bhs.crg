@@ -4,11 +4,14 @@ import re
 PR = re.compile(r'\bPR\s+(\d+)\b', re.I)
 
 
+def matches_selector(number, selector):
+    return number == selector or (not selector or selector.endswith('.')) and number.startswith(selector)
+
+
 def select(tasks, selectors):
     selected = []
     for selector in selectors:
-        found = [t for t in tasks if t['n'] == selector or
-                 (not selector or selector.endswith('.')) and t['n'].startswith(selector)]
+        found = [t for t in tasks if matches_selector(t['n'], selector)]
         if not found:
             raise ValueError(f'Не найдены задачи по условию {selector!r}')
         selected.extend(t for t in found if t not in selected)
@@ -37,13 +40,17 @@ def attach_completions(changes, configs, tasks_by_change, resolve):
             task['completedBy'] = {
                 'change': source_name, 'label': completion['label'],
                 'tasks': numbers,
-                'done': source['archived'] and all(t['done'] for t in source_tasks),
+                'done': source['archived'] and all(task_checked(t) for t in source_tasks),
             }
     return graph
 
 
+def task_checked(task):
+    return task.get('merged', False) or (task['done'] and not task.get('reopened', False))
+
+
 def task_done(task):
-    return task['done'] or task.get('merged', False) or task.get('completedBy', {}).get('done', False)
+    return task_checked(task) or task.get('completedBy', {}).get('done', False)
 
 
 def condition_spec(raw):
@@ -174,6 +181,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     for name, tasks in tasks_by_change.items():
         source = evidence.get(name, {})
         confirmed = source.get('tasks', ())
+        previously_closed = set()
         if 'sections' in source:
             sections = source['sections']
             master_parts[name] = infer_parts({**changes[name], 'sections': sections}, configs.get(name, {}))
@@ -183,12 +191,15 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             sections = source['ancestorSections']
             ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, configs.get(name, {}))
             ancestor_vertices.update(declared_vertices(name, sections, configs.get(name, {})))
+            previously_closed = {task_key(t) for s in sections for t in s['items'] if t['done']}
+        reopened = previously_closed & master_pending.get(name, set())
         local_numbers = {t['n'] for t in tasks}
         changes[name]['hasUnseenMasterTasks'] = any(
             number not in local_numbers for _, number in master_pending.get(name, ()))
         for task in tasks:
             task['merged'] = task_key(task) in confirmed
             task['obsolete'] = task_key(task) in source.get('obsoleteTasks', ())
+            task['reopened'] = task['done'] and task_key(task) in reopened
         changes[name]['hasObsoleteTasks'] = any(t['obsolete'] for t in tasks)
     removed_edges = {node: set(ancestor_vertices.get(node, [])) - set(deps)
                      for node, deps in master_vertices.items()}
@@ -295,6 +306,25 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 return False
         return True
 
+    def selected_condition(target, selectors, own):
+        local = tasks_by_change[target]
+        confirmed = set(evidence.get(target, {}).get('tasks', ()))
+        published = confirmed | master_pending.get(target, set())
+        picked, remote = [], set()
+        for selector in selectors:
+            in_worktree = [t for t in local if matches_selector(t['n'], selector)]
+            in_master = {key for key in published if matches_selector(key[1], selector)}
+            if not in_worktree and not in_master:
+                raise ValueError(f'Не найдены задачи по условию {selector!r}')
+            picked.extend(t for t in in_worktree if not t['obsolete'] and t not in picked)
+            remote.update(in_master)
+        # Дополнительные задачи из master проверяем даже при отстающем tasks.md.
+        remote_only = remote - {task_key(t) for t in picked}
+        labels = list(dict.fromkeys([t['n'] for t in picked] + sorted({n for _, n in remote_only})))
+        pending_remote = remote_only - confirmed
+        done = bool(picked or remote) and not pending_remote and selector_done(picked, target, own)
+        return picked, labels, sorted({n for _, n in pending_remote}), done
+
     def condition(raw, own):
         raw = condition_spec(raw)
         ref, _, number = raw.get('ref', own).partition('#')
@@ -302,6 +332,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         target = changes[target_name]
         target_tasks = tasks_by_change[target_name]
         target_id = target_name + '#' + number if number else None
+        pending_remote = []
         if number:
             part = next((m for m in target['milestones'] if m['id'] == target_id), None)
             if part is None:
@@ -310,12 +341,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             done = bool(picked) and not extra_pending(target_name, number, picked) and selector_done(picked, target_name, own)
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
-            picked = select(target_tasks, raw['tasks'])
             if step := raw.get('step'):
+                picked = select(target_tasks, raw['tasks'])
                 done = step_done(step, own)
+                labels = [t['n'] for t in picked if not t['obsolete']]
             else:
-                done = selector_done(picked, target_name, own)
-            label = f'{target_name}: задачи ' + ', '.join(t['n'] for t in picked)
+                picked, labels, pending_remote, done = selected_condition(target_name, raw['tasks'], own)
+            label = f'{target_name}: задачи ' + (', '.join(labels) or 'сверьте состав в origin/master')
         else:
             picked = []
             done = archive_done(target_name)
@@ -325,6 +357,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return {
             'change': target_name, 'target': target_id, 'tasks': [t['n'] for t in visible],
             'explicitTasks': bool(number) or 'tasks' in raw,
+            'unseenTasks': pending_remote,
             'label': raw.get('label', label), 'done': done, 'optional': raw.get('optional', False),
             'for': raw.get('for'), 'source': target['path'] + '/tasks.md',
         }
@@ -361,6 +394,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             conditions = [c for c in conditions if c['applies']]
             part['conditions'] = conditions
             pending = [t['n'] for t in part_tasks if not task_done(t)]
+            reopened_tasks = [t['n'] for t in part_tasks if t['reopened']]
+            if reopened_tasks:
+                part['reopenedTasks'] = reopened_tasks
             config_wait = published_conditions_changed(config, evidence.get(name, {}), str(part['number']))
             task_wait = extra_pending(name, str(part['number']), part_tasks)
             plan_wait = config_wait or bool(task_wait)
@@ -371,7 +407,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             elif version_wait and pending:
                 part['versionWait'] = version_wait
             blocked = {n for c in conditions if not c['done'] and not c['optional'] for n in c['applies']}
-            blocked.update(t['n'] for t in part_tasks if 'completedBy' in t)
+            blocked.update(t['n'] for t in part_tasks if 'completedBy' in t or t['reopened'])
             for task in part_tasks:
                 if refs := pending_published_prerequisites(task.get('vertex')):
                     blocked.add(task['n'])

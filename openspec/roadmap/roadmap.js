@@ -6,7 +6,7 @@
   const titleOf = id => cap(CH[id].title);
   const tasksOf = id => CH[id].sections.flatMap(s => s.items);
   const partTasks = (id, part) => tasksOf(id).filter(t => part.tasks.includes(t.n));
-  const checked = task => task.done || task.merged;
+  const checked = task => task.merged || (task.done && !task.reopened);
   const stats = tasks => {
     const active = tasks.filter(t => !t.obsolete);
     return { done: active.filter(checked).length, total: active.length };
@@ -133,6 +133,7 @@
     + (done ? ' checked' : '') + ' disabled aria-label="' + esc(label) + '" title="Статус из OpenSpec">';
   const goto = (key, label) => '<button type="button" class="linkbtn" data-goto="' + esc(key) + '">' + esc(label) + '</button>';
   function renderCompletion(task) {
+    if (task.reopened) return '<p class="sub">Задача снова открыта в origin/master. Обновите рабочую ветку.</p>';
     const source = task.completedBy;
     if (task.done || !source) return '';
     return '<span class="sub">' + (source.done ? 'Выполнено в отдельном change ' : 'Выполняется в отдельном change ')
@@ -157,16 +158,20 @@
   function renderConditions(id, part) {
     let html = '<div class="conditions"><h4>Условия старта</h4>';
     if (part.versionWait) html += '<p class="milestone-note">' + esc(part.versionWait) + '</p>';
+    if (part.reopenedTasks) html += '<p class="milestone-note">В origin/master снова открыты задачи '
+      + esc(part.reopenedTasks.join(', ')) + '. Обновите рабочую ветку.</p>';
     if (!part.documented && part.state !== 'done') html += '<p class="sub">Условия этой вехи ещё не описаны. Готовность к старту не подтверждена.</p>';
     else if (!part.conditions.length && (part.state === 'done' || available(part))) {
       html += '<p class="sub">' + (part.state === 'done' ? 'Задачи вехи выполнены.' : 'В описанном объёме можно начать.') + '</p>';
     }
     const renderCondition = c => {
-      const target = c.target || (c.tasks.length ? c.change + ':' + c.tasks[0] : STEP_BY_CHANGE.get(c.change)?.key);
+      const unseen = c.unseenTasks?.length;
+      const target = c.target || (c.tasks.length && !unseen ? c.change + ':' + c.tasks[0] : STEP_BY_CHANGE.get(c.change)?.key);
       const applies = c.for ? ' · Для задач ' + c.applies.join(', ') : '';
       return '<li><div class="condition-head"><span class="condition-state ' + (c.done ? 'is-ok' : c.optional ? '' : 'is-waiting') + '">'
         + (c.done ? '✓ Выполнено' : c.optional ? 'Дополнение' : '△ Ожидает') + '</span><span>' + inline(c.label) + '</span></div>'
         + '<div class="condition-source">' + esc(c.source) + (c.tasks.length ? ' · ' + esc(c.tasks.join(', ')) : '') + esc(applies) + '</div>'
+        + (unseen ? '<p class="sub">В origin/master открыты задачи ' + esc(c.unseenTasks.join(', ')) + '. Обновите рабочую ветку.</p>' : '')
         + (target ? '<button type="button" class="linkbtn" data-goto="' + esc(target) + '">Открыть условие</button>' : '') + '</li>';
     };
     html += '<ul>' + part.conditions.filter(c => !c.done).map(renderCondition).join('') + '</ul>';

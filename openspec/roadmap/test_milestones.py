@@ -38,6 +38,17 @@ def confirm_steps(changes, master, name, *steps):
             confirmed.add((task['vertex'], task['n']))
 
 
+def catalog_steps(changes, name):
+    headings = next(s['prSteps'] for s in changes[name]['sections']
+                    if any(title.startswith('PR 2A.') for title in s.get('prSteps', [])))
+    return [title.split()[1].rstrip('.') for title in headings]
+
+
+def steps_before(changes, name, step):
+    order = catalog_steps(changes, name)
+    return order[:order.index(step)]
+
+
 def unf_without_progress():
     changes = load(UNF_CHANGE)
     definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
@@ -153,7 +164,7 @@ class RoadmapTests(unittest.TestCase):
                     moved['vertex'] = f'{catalogs}#2L'
                 else:
                     next(s for s in published[catalogs]['sections'] if moved in s['items'])['items'].remove(moved)
-                confirm_steps(published, master, catalogs, '1', *('2' + c for c in 'ABCDEFGHIJKL'))
+                confirm_steps(published, master, catalogs, '1', *steps_before(changes, catalogs, '2M'))
                 if move and not done:
                     moved['done'] = False
                     master[catalogs]['tasks'].remove((moved['vertex'], moved['n']))
@@ -174,7 +185,7 @@ class RoadmapTests(unittest.TestCase):
         steps = next(s['prSteps'] for s in sections if any(h.startswith('PR 2K.') for h in s.get('prSteps', [])))
         k = next(i for i, title in enumerate(steps) if title.startswith('PR 2K.'))
         steps[k], steps[k + 1] = steps[k + 1], steps[k]
-        confirm_steps(published, master, name, '1', *('2' + c for c in 'ABCDEFGHIJ'))
+        confirm_steps(published, master, name, '1', *steps_before(changes, name, '2K'))
         master[name].update(sections=sections, ancestorSections=original)
         attach_milestones(changes, definitions, master)
         part = changes[name]['milestones'][1]
@@ -230,7 +241,7 @@ class RoadmapTests(unittest.TestCase):
         name = 'unf-02-system-catalogs'
         master = {}
         published = copy.deepcopy(changes)
-        confirm_steps(published, master, name, '1', *('2' + c for c in 'ABCDEFGHIJ'))
+        confirm_steps(published, master, name, '1', *steps_before(changes, name, '2K'))
         sections = published[name]['sections']
         removed = next(t for t in tasks(published, name) if t['n'] == '2.25')
         next(s for s in sections if removed in s['items'])['items'].remove(removed)
@@ -410,6 +421,60 @@ class RoadmapTests(unittest.TestCase):
         master[schedule]['sections'] = published
         self.assertEqual(ready(), ['1.2', '1.4'])
 
+    def test_unf_section_selector_includes_published_tasks_absent_locally(self):
+        changes, definitions = unf_without_progress()
+        history, schedule = 'unf-12-history', 'unf-11-schedule'
+        master = published_archives('unf-10-apply-refresh')
+        published = copy.deepcopy(changes)
+        confirm_steps(published, master, schedule, '1', 'accept-1')
+        first = next(s for s in published[schedule]['sections'] if any(t['n'] == '1.3' for t in s['items']))
+        added = {'n': '1.5', 'vertex': f'{schedule}#accept-1', 'done': False}
+        first['items'].append(added)
+        master[schedule]['sections'] = published[schedule]['sections']
+        dependency = {'ref': schedule, 'tasks': ['1.'], 'for': ['1.1']}
+        definitions[history]['after'] = ['unf-10-apply-refresh', dependency]
+
+        def part():
+            attach_milestones(changes, definitions, master)
+            return changes[history]['milestones'][0]
+
+        self.assertEqual(part()['startable'], ['1.2', '1.4'])
+        gate = next(c for c in part()['conditions'] if c['change'] == schedule)
+        self.assertEqual(gate['unseenTasks'], ['1.5'])
+        dependency['tasks'] = ['1.3']
+        self.assertEqual(part()['startable'], ['1.1', '1.2', '1.4'])
+        dependency['tasks'] = ['1.5']
+        self.assertEqual(part()['startable'], ['1.2', '1.4'])
+        confirm_steps(published, master, schedule, 'accept-1')
+        self.assertEqual(part()['startable'], ['1.1', '1.2', '1.4'])
+        dependency['tasks'] = ['1.']
+        self.assertEqual(part()['startable'], ['1.1', '1.2', '1.4'])
+
+    def test_unf_inherited_acceptance_mark_cannot_override_reopening_in_master(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-13-packages'
+        master = published_archives('unf-10-apply-refresh')
+        confirm_steps(changes, master, name, '1', 'accept-1', '2A', '2B', '2C', 'accept-2')
+        ancestor = copy.deepcopy(changes)
+        published = copy.deepcopy(changes)
+        remote_task = next(t for t in tasks(published, name) if t['n'] == '2.4')
+        remote_task['done'] = False
+        master[name]['tasks'].remove((remote_task['vertex'], remote_task['n']))
+        master[name].update(sections=published[name]['sections'], ancestorSections=ancestor[name]['sections'])
+
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[name]['milestones'][1]['reopenedTasks'], ['2.4'])
+        self.assertEqual(changes[name]['milestones'][1]['state'], 'waiting')
+        self.assertEqual(changes[name]['milestones'][2]['startable'], [])
+
+        # После обновления ветки проверку можно заново пройти и отметить локально.
+        master[name]['ancestorSections'] = copy.deepcopy(published[name]['sections'])
+        attach_milestones(published, definitions, master)
+        self.assertEqual(published[name]['milestones'][1]['startable'], ['2.4'])
+        confirm_steps(published, {}, name, 'accept-2')
+        attach_milestones(published, definitions, master)
+        self.assertEqual(published[name]['milestones'][2]['startable'], ['3.11', '3.12'])
+
     def test_unf_readiness_waits_for_product_bump_across_planning_merges(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -501,9 +566,17 @@ class RoadmapTests(unittest.TestCase):
         definitions[catalogs]['parts']['2']['inProgress'] = '2B'
         self.assertEqual(parts()[0]['state'], 'active')
         confirm_steps(changes, master, catalogs, '2B')
-        self.assertEqual(parts()[0]['startable'], numbers('2C'))
+        steps = catalog_steps(changes, catalogs)
+        transition = steps[steps.index('2B') + 1:steps.index('2C') + 1]
+        if numbers('2B1'):
+            self.assertIn('2B1', transition[:-1])
+        for step in transition:
+            self.assertEqual(parts()[0]['startable'], numbers(step))
+            if step != '2C':
+                confirm_steps(changes, {}, catalogs, step)
+                self.assertEqual(parts()[0]['startable'], [])
+                confirm_steps(changes, master, catalogs, step)
 
-        steps = [heading.split()[1].rstrip('.') for heading in parts()[0]['prSteps']]
         confirm_steps(changes, master, catalogs, *steps[:steps.index('2S2')])
         self.assertEqual(parts()[0]['startable'], [])
         master.update(published_archives(access))

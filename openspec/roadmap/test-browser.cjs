@@ -166,6 +166,20 @@ const assert = require('node:assert/strict');
  await page.locator('#f-ready').click();
  assert.equal(await oldTask.count(), 0);
  await page.locator('#f-all').click();
+ const reopened = stale.changes['unf-13-packages'];
+ const approval = reopened.sections.flatMap(section => section.items).find(task => task.n === '2.4');
+ Object.assign(approval, {done: true, merged: false, reopened: true});
+ reopened.milestones[1].reopenedTasks = ['2.4'];
+ history.conditions.push({
+   change: 'unf-11-schedule', tasks: ['1.3'], unseenTasks: ['1.5'], label: 'Приёмка расписания',
+   done: false, source: 'tasks.md', for: ['2.19'], applies: ['2.19'],
+ });
+ await renderFixture(stale);
+ await page.locator('[data-milestone="unf-13-packages#2"]')
+   .getByText('В origin/master снова открыты задачи 2.4.', {exact: false}).waitFor();
+ assert.equal(await page.locator('#s-unf-13-packages_2_4 input').isChecked(), false);
+ await page.locator('[data-milestone="unf-12-history#2"]')
+   .getByText('В origin/master открыты задачи 1.5.', {exact: false}).waitFor();
  completed.hasUnseenMasterTasks = false;
  completed.completionWait = 'Итоговая проверка или её предшественники ещё не подтверждены.';
  await renderFixture(unknown);
