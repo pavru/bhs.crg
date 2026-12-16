@@ -35,7 +35,7 @@
 | ONEC-27 | `unf-00-epic`, `unf-13-packages` |
 | ONEC-28 | `unf-08-reconciliation`, `unf-12-history`, `unf-14-operator-desk` |
 | ONEC-29 | `unf-00-epic`, `unf-05-snapshots`, `unf-06-links`, `unf-10-apply-refresh`, `unf-12-history`, `unf-13-packages` |
-| ONEC-30 | `unf-04-access`, `unf-08-reconciliation`, `unf-12-history` |
+| ONEC-30 | `unf-04-access`, `unf-08-reconciliation`, `unf-12-history`, `unf-14-operator-desk` |
 | ONEC-31 | `unf-00-epic`, `unf-04-access`, `unf-09-local-create` |
 | ONEC-32 | `unf-00-epic`, `unf-01-odata-contract`, `unf-03-construction-profile`, `unf-06-links`, `unf-09-local-create`, `unf-10-apply-refresh`, `unf-14-operator-desk` |
 | ONEC-Q1 | `unf-06-links`, `unf-10-apply-refresh` |

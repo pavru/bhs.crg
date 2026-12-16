@@ -55,7 +55,7 @@
 | `unf-11-schedule` | Расписание, объединение запусков и восстановление повторов · [ONEC-18] [ONEC-19] [ONEC-20] [ONEC-21] [ONEC-22] [ONEC-Q4] [ONEC-23] [ONEC-Q5] |
 | `unf-12-history` | История изменений, журнал запусков и адресные уведомления · [ONEC-17] [ONEC-21] [ONEC-22] [ONEC-23] [ONEC-Q4] [ONEC-Q5] [ONEC-28] [ONEC-29] [ONEC-30] |
 | `unf-13-packages` | Самодостаточный пакет классификаторов · [ONEC-6] [ONEC-7] [ONEC-9] [ONEC-15] [ONEC-17] [ONEC-23] [ONEC-24] [ONEC-25] [ONEC-26] [ONEC-27] [ONEC-Q6] [ONEC-29] |
-| `unf-14-operator-desk` | Рабочее место оператора и карточки четырёх справочников · [ONEC-3] [ONEC-5] [ONEC-10] [ONEC-11] [ONEC-12] [ONEC-13] [ONEC-15] [ONEC-16] [ONEC-17] [ONEC-18] [ONEC-23] [ONEC-Q5] [ONEC-28] [ONEC-32] |
+| `unf-14-operator-desk` | Рабочее место оператора и карточки четырёх справочников · [ONEC-3] [ONEC-5] [ONEC-10] [ONEC-11] [ONEC-12] [ONEC-13] [ONEC-15] [ONEC-16] [ONEC-17] [ONEC-18] [ONEC-23] [ONEC-Q5] [ONEC-28] [ONEC-30] [ONEC-32] |
 
 ### D6. Порядок приёмки
 
