@@ -115,6 +115,55 @@ class RoadmapTests(unittest.TestCase):
         attach_milestones(changes, definitions, master)
         self.assertEqual(changes[history]['milestones'][1]['startable'], ['2.19', '2.20'])
 
+    def test_unf_stale_pr_waits_for_new_prerequisite_from_master(self):
+        changes, definitions = unf_without_progress()
+        history, schedule = 'unf-12-history', 'unf-11-schedule'
+        master = published_archives('unf-10-apply-refresh')
+        published = copy.deepcopy(changes)
+        confirm_steps(published, master, history, '1', 'accept-1', '2A', '2B', '2C', '2D')
+        confirm_steps(published, master, schedule, '1', 'accept-1', '2A', '2B', '2C', '2D')
+        master[history]['sections'] = published[history]['sections']
+        master[schedule]['sections'] = published[schedule]['sections']
+        edge = f'{schedule}#2E'
+        old_prerequisites = next(deps for section in changes[history]['sections']
+                                 for node, deps in section.get('vertices', []) if node == f'{history}#2E')
+        old_prerequisites.remove(edge)
+
+        def part():
+            attach_milestones(changes, definitions, master)
+            return changes[history]['milestones'][1]
+
+        self.assertEqual(part()['startable'], [])
+        self.assertEqual(part()['publishedWait'], {'2.19': [edge], '2.20': [edge]})
+        confirm_steps(changes, {}, schedule, '2E')
+        self.assertEqual(part()['startable'], [])
+        confirm_steps(published, master, schedule, '2E')
+        self.assertEqual(part()['startable'], ['2.19', '2.20'])
+
+    def test_unf_stale_catalog_never_offers_old_task_after_removal_or_move(self):
+        catalogs = 'unf-02-system-catalogs'
+        for move, done in ((False, False), (True, True), (True, False)):
+            with self.subTest(move=move, done=done):
+                changes, definitions = unf_without_progress()
+                published = copy.deepcopy(changes)
+                master = {}
+                moved = next(t for t in tasks(published, catalogs) if t['n'] == '2.79')
+                original = (moved['vertex'], moved['n'])
+                if move:
+                    moved['vertex'] = f'{catalogs}#2L'
+                else:
+                    next(s for s in published[catalogs]['sections'] if moved in s['items'])['items'].remove(moved)
+                confirm_steps(published, master, catalogs, '1', *('2' + c for c in 'ABCDEFGHIJKL'))
+                if move and not done:
+                    moved['done'] = False
+                    master[catalogs]['tasks'].remove((moved['vertex'], moved['n']))
+                master[catalogs].update(sections=published[catalogs]['sections'], obsoleteTasks={original})
+                attach_milestones(changes, definitions, master)
+                part = changes[catalogs]['milestones'][1]
+                expected = [] if move and not done else ['2.29', '2.62', '2.65', '2.70', '2.30']
+                self.assertEqual(part['startable'], expected)
+                self.assertTrue(next(t for t in tasks(changes, catalogs) if t['n'] == '2.79')['obsolete'])
+
     def test_unf_fetch_with_extra_pending_master_task_blocks_local_and_external_steps(self):
         changes, definitions = unf_without_progress()
         history, schedule = 'unf-12-history', 'unf-11-schedule'
@@ -173,7 +222,7 @@ class RoadmapTests(unittest.TestCase):
 
         def git(*args):
             command = args[0]
-            if command == 'rev-parse':
+            if command in ('rev-parse', 'merge-base'):
                 return subprocess.CompletedProcess(args, 0, 'master-sha', '')
             if command == 'ls-tree':
                 self.assertIn('master-sha', args)
@@ -331,6 +380,16 @@ class RoadmapTests(unittest.TestCase):
                 self.assertIsNotNone(master_evidence({}, manual)[1])
                 publish(version, '<Version>3.7.0</Version>', 'bump [skip bump]')
                 self.assertIsNone(master_evidence({})[1])
+                name = 'unf-02-system-catalogs'
+                path = f'openspec/changes/{name}/tasks.md'
+                publish(path, '## 2. Веха\n### PR 2K. Шаг\n- [ ] 2.79 Перенос\n- [ ] 2.80 Удаление\n', 'plan')
+                git('branch', 'working-plan')
+                publish(path, '## 2. Веха\n### PR 2L. Шаг\n- [x] 2.79 Перенос\n', 'revise plan')
+                git('checkout', 'working-plan')
+                master, wait = master_evidence({name})
+                self.assertIsNone(wait)
+                self.assertEqual(master[name]['obsoleteTasks'], {(f'{name}#2K', '2.79'), (f'{name}#2K', '2.80')})
+                self.assertEqual(master[name]['tasks'], {(f'{name}#2L', '2.79')})
 
     def test_unf_catalog_pr_steps_belong_to_their_parent_milestones(self):
         changes = load(UNF_CHANGE)

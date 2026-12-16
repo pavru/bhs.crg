@@ -139,11 +139,7 @@ def version_wait(sha, confirmed_manual_patch=None):
     return None
 
 
-def master_evidence(changes, confirmed_manual_patch=None):
-    revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
-    if revision.returncode:
-        return None, "Для проверки готовности нужна ссылка origin/master."
-    sha = revision.stdout.strip()
+def task_paths(sha, changes):
     tree = git("ls-tree", "-r", "--name-only", sha, "--", "openspec/changes")
     if tree.returncode:
         raise ValueError(f"Не прочитано дерево origin/master {sha}")
@@ -162,16 +158,40 @@ def master_evidence(changes, confirmed_manual_patch=None):
         if name in changes and (name not in paths or not archived or paths[name][1]):
             paths[name] = (path, archived)
 
+    return paths
+
+
+def task_sections(sha, name, path):
+    source = git("show", f"{sha}:{path}")
+    if source.returncode:
+        raise ValueError(f"Не прочитан {path} на коммите {sha}")
+    return parse_tasks(source.stdout, name)[1]
+
+
+def master_evidence(changes, confirmed_manual_patch=None):
+    revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
+    if revision.returncode:
+        return None, "Для проверки готовности нужна ссылка origin/master."
+    sha = revision.stdout.strip()
+    paths = task_paths(sha, changes)
+    ancestor = git("merge-base", "HEAD", sha)
+    base = ancestor.stdout.strip() if ancestor.returncode == 0 else None
+    old_paths = task_paths(base, changes) if base and base != sha else {}
     evidence = {}
-    for name, (path, archived) in paths.items():
-        source = git("show", f"{sha}:{path}")
-        if source.returncode:
-            raise ValueError(f"Не прочитан {path} из origin/master {sha}")
-        _, sections = parse_tasks(source.stdout, name)
+    for name in paths.keys() | old_paths.keys():
+        path, archived = paths.get(name, (None, False))
+        sections = task_sections(sha, name, path) if path else []
         evidence[name] = {'archived': archived, 'sections': sections, 'tasks': {
             (task.get('vertex'), task['n']) for section in sections
             for task in section['items'] if task['done']
         }}
+        # Только разница с общим предком отличает снятую в master задачу от новой местной.
+        if name in old_paths:
+            old_path = old_paths[name][0]
+            old = sections if path and git("diff", "--quiet", base, sha, "--", old_path, path).returncode == 0 else (
+                task_sections(base, name, old_path))
+            current = {(t.get('vertex'), t['n']) for s in sections for t in s['items']}
+            evidence[name]['obsoleteTasks'] = {(t.get('vertex'), t['n']) for s in old for t in s['items']} - current
     epic = evidence.get('unf-00-epic', {})
     marked = set()
     for section in epic.get('sections', []):
@@ -180,7 +200,10 @@ def master_evidence(changes, confirmed_manual_patch=None):
                 marked.add(match[1])
     for name, change in evidence.items():
         change['epicDone'] = name in marked
-    return evidence, version_wait(sha, confirmed_manual_patch)
+    wait = version_wait(sha, confirmed_manual_patch)
+    if not base and not wait:
+        wait = "Не найден общий предок с origin/master. Обновите историю Git и рабочую ветку."
+    return evidence, wait
 
 
 def read_why(path):

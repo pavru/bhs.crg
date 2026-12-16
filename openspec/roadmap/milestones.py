@@ -74,24 +74,28 @@ def task_key(task):
     return task.get('vertex'), task['n']
 
 
+def declared_vertices(name, sections, config):
+    for section in sections:
+        if config.get('sequentialSteps') and section.get('prSteps'):
+            steps = [f'{name}#{heading.split()[1].rstrip(".")}' for heading in section['prSteps']]
+            acceptance = f'{name}#accept-{section["title"].split(".", 1)[0]}'
+            yield steps[0], []
+            yield from ((current, [previous]) for previous, current in zip(steps, steps[1:]))
+            yield acceptance, steps
+        else:
+            yield from section.get('vertices', [])
+
+
 def pr_dependencies(changes, configs, tasks_by_change, resolve):
     vertices = {}
     vertex_tasks = {}
     for name, change in changes.items():
         if name.endswith('-00-epic'):
             continue
-        for section in change['sections']:
-            declared = section.get('vertices', [])
-            if configs.get(name, {}).get('sequentialSteps') and section.get('prSteps'):
-                steps = [f'{name}#{heading.split()[1].rstrip(".")}' for heading in section['prSteps']]
-                acceptance = f'{name}#accept-{section["title"].split(".", 1)[0]}'
-                declared = [(steps[0], [])]
-                declared.extend((current, [previous]) for previous, current in zip(steps, steps[1:]))
-                declared.append((acceptance, steps))
-            for node, deps in declared:
-                if node in vertices or node.partition('#')[0] != name:
-                    raise ValueError(f'Неверный или повторный идентификатор {node}')
-                vertices[node] = deps
+        for node, deps in declared_vertices(name, change['sections'], configs.get(name, {})):
+            if node in vertices or node.partition('#')[0] != name:
+                raise ValueError(f'Неверный или повторный идентификатор {node}')
+            vertices[node] = deps
         for task in tasks_by_change[name]:
             if node := task.get('vertex'):
                 vertex_tasks.setdefault(node, []).append(task['n'])
@@ -154,12 +158,14 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             sections = source['sections']
             master_parts[name] = infer_parts({**changes[name], 'sections': sections}, configs.get(name, {}))
             master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
-            master_vertices.update((node, deps) for s in sections for node, deps in s.get('vertices', []))
+            master_vertices.update(declared_vertices(name, sections, configs.get(name, {})))
         local_numbers = {t['n'] for t in tasks}
         changes[name]['hasUnseenMasterTasks'] = any(
             number not in local_numbers for _, number in master_pending.get(name, ()))
         for task in tasks:
             task['merged'] = task_key(task) in confirmed
+            task['obsolete'] = task_key(task) in source.get('obsoleteTasks', ())
+        changes[name]['hasObsoleteTasks'] = any(t['obsolete'] for t in tasks)
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
     for name, change in changes.items():
         if name.endswith('-00-epic'):
@@ -213,25 +219,29 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return any(key[0] == node for key in confirmed) and not any(
             key[0] == node for key in master_pending.get(name, ()))
 
+    def pending_published_prerequisites(node):
+        local = vertices.get(node, ())
+        return [ref for ref in master_vertices.get(node, ())
+                if ref not in local and not published_step_done(ref)]
+
     def step_done(node, own):
         name, _, step = node.partition('#')
         if not step:
             return archive_done(name)
         if step == 'start':
             return True
-        picked = [t for t in tasks_by_change[name] if t.get('vertex') == node]
+        picked = [t for t in tasks_by_change[name] if t.get('vertex') == node and not t['obsolete']]
         if not picked:
             return False
         local = {task_key(t) for t in picked}
         if any(key[0] == node and key not in local for key in master_pending.get(name, ())):
             return False
+        if pending_published_prerequisites(node):
+            return False
         # Приёмку после слияния записывают в рабочей копии следующего PR.
         if name == own and step.startswith('accept-'):
-            local_prerequisites = vertices[node]
-            added_prerequisites = set(master_vertices.get(node, [])) - set(local_prerequisites)
             return (all(task_done(t) for t in picked)
-                    and all(step_done(ref, own) for ref in local_prerequisites)
-                    and all(published_step_done(ref) for ref in added_prerequisites))
+                    and all(step_done(ref, own) for ref in vertices[node]))
         return all(t['merged'] for t in picked)
 
     def selector_done(picked, target, own):
@@ -257,8 +267,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             part = next((m for m in target['milestones'] if m['id'] == target_id), None)
             if part is None:
                 raise ValueError(f'Неизвестная веха {target_id}')
-            picked = select(target_tasks, part['tasks'])
-            done = not extra_pending(target_name, number, picked) and selector_done(picked, target_name, own)
+            picked = [t for t in select(target_tasks, part['tasks']) if not t['obsolete']]
+            done = bool(picked) and not extra_pending(target_name, number, picked) and selector_done(picked, target_name, own)
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             picked = select(target_tasks, raw['tasks'])
@@ -306,6 +316,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     raise ValueError(f'Веха зависит от самой себя: {part["id"]}')
                 c['applies'] = [t['n'] for t in select(part_tasks, c['for'])] if c['for'] else part['tasks']
             part['conditions'] = conditions
+            part_tasks = [t for t in part_tasks if not t['obsolete']]
             pending = [t['n'] for t in part_tasks if not task_done(t)]
             plan_wait = extra_pending(name, str(part['number']), part_tasks)
             if plan_wait:
@@ -314,6 +325,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 part['versionWait'] = version_wait
             blocked = {n for c in conditions if not c['done'] and not c['optional'] for n in c['applies']}
             blocked.update(t['n'] for t in part_tasks if 'completedBy' in t)
+            for task in part_tasks:
+                if refs := pending_published_prerequisites(task.get('vertex')):
+                    blocked.add(task['n'])
+                    part.setdefault('publishedWait', {})[task['n']] = refs
             part['startable'] = [n for n in pending if n not in blocked]
             active = settings.get('inProgress')
             active_step = isinstance(active, str) and any(

@@ -7,7 +7,10 @@
   const tasksOf = id => CH[id].sections.flatMap(s => s.items);
   const partTasks = (id, part) => tasksOf(id).filter(t => part.tasks.includes(t.n));
   const checked = task => task.done || task.merged;
-  const stats = tasks => ({ done: tasks.filter(checked).length, total: tasks.length });
+  const stats = tasks => {
+    const active = tasks.filter(t => !t.obsolete);
+    return { done: active.filter(checked).length, total: active.length };
+  };
   const taskDone = task => checked(task) || task.completedBy?.done;
   const available = part => ['ready', 'partial'].includes(part.state);
   const STATE = {
@@ -104,7 +107,8 @@
   const filterPart = p => ui.filter === 'all' || ui.filter === 'open' && p.state !== 'done'
     || ui.filter === 'ready' && available(p) || ui.filter === 'waiting' && ['waiting', 'unknown', 'partial', 'review', 'merged'].includes(p.state);
   const partMatches = (id, p) => matches(p.title) || matches(id) || p.conditions.some(c => matches(c.label))
-    || p.prSteps.some(matches) || partTasks(id, p).some(t => matches(t.text) || matches(t.n));
+    || p.prSteps.some(matches) || partTasks(id, p).some(t =>
+      (ui.filter !== 'ready' || !t.obsolete) && (matches(t.text) || matches(t.n)));
   function visibleParts(step) {
     const parentHit = matches(step.text) || matches(step.num) || matches(step.change) || matches(titleOf(step.change))
       || CH[step.change].requirements?.some(tag => tag.toLowerCase() === ui.q);
@@ -140,11 +144,14 @@
     const open = ui.open.has(key) || ui.open.has(STEP_BY_CHANGE.get(id)?.key)
       || !!ui.q && !matches(id) && tasks.some(t => matches(t.text));
     return '<details class="task-list" data-open-key="' + esc(key) + '"' + (open ? ' open' : '') + '><summary>'
-      + esc(label) + ' (' + st.done + '/' + st.total + ')</summary>' + tasks.filter(t => ui.filter !== 'open' || !taskDone(t)).map(t => {
+      + esc(label) + ' (' + st.done + '/' + st.total + ')</summary>' + tasks.filter(t =>
+        ui.filter === 'open' ? !t.obsolete && !taskDone(t) : ui.filter !== 'ready' || !t.obsolete).map(t => {
         const taskKey = id + ':' + t.n;
         return '<div class="task' + (checked(t) ? ' is-done' : '') + '" id="' + domId(taskKey) + '">'
           + checkbox(taskKey, checked(t), id + ' ' + t.n) + '<span class="tn">' + esc(t.n) + '</span><div class="tt">'
-          + inline(t.text, id) + stamp(taskKey) + renderCompletion(t) + '</div></div>';
+          + inline(t.text, id) + stamp(taskKey)
+          + (t.obsolete ? '<p class="sub">В origin/master задача снята или перенесена в другой шаг.</p>' : renderCompletion(t))
+          + '</div></div>';
       }).join('') + '</details>';
   }
   function renderConditions(id, part) {
@@ -166,6 +173,10 @@
     const complete = part.conditions.filter(c => c.done);
     if (complete.length) html += '<details class="completed-conditions"><summary>Выполненные условия (' + complete.length + ')</summary><ul>'
       + complete.map(renderCondition).join('') + '</ul></details>';
+    for (const [task, refs] of Object.entries(part.publishedWait || {})) {
+      html += '<p class="milestone-note">Задача ' + esc(task) + ' ждёт слияния предшественников по плану origin/master ('
+        + esc(refs.join(', ')) + ').</p>';
+    }
     if (part.state === 'partial') html += '<p class="milestone-note">Сейчас доступны задачи: ' + esc(part.startable.join(', ')) + '. Остальные ждут условий выше.</p>';
     if (part.note) html += '<p class="milestone-note">' + inline(part.note, id) + '</p>';
     return html + '</div>';
@@ -233,7 +244,8 @@
       if (['all', 'open'].includes(ui.filter) && common.length) html += renderTasks(step.change, common, step.change + ':common', 'Общие условия и проверка change');
       if (change.archiveNeedsEpicMark) html += '<p class="sub">Архив в master. Ожидается отметка зонтика.</p>';
       if (change.hasUnseenMasterTasks && !change.archived) html += '<p class="sub">В origin/master есть незакрытые задачи, которых нет в рабочей копии. Обновите ветку перед завершением change.</p>';
-      if (!archiveStatusUnknown && !change.hasUnseenMasterTasks && !change.archived
+      if (change.hasObsoleteTasks && !change.archived) html += '<p class="sub">Состав задач в origin/master изменился. Обновите ветку перед завершением change.</p>';
+      if (!archiveStatusUnknown && !change.hasUnseenMasterTasks && !change.hasObsoleteTasks && !change.archived
           && tasks.every(checked) && change.milestones.every(p => p.state === 'done')) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
     }
     return html + '</div></div>';
