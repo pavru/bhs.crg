@@ -81,6 +81,20 @@ public class ComputedFieldResolverTests
         Assert.Equal(42.0, D(ctx.Data["independent"]));
     }
 
+    [Fact]
+    public void ResolveRoot_CycleDoesNotCommitChangesToAComputedObject()
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+        ComputedFieldResolver.ResolveRoot(ctx, [
+            Computed("data", "({value: 0})", "complex"),
+            Computed("a", "get('data').value++; get('a')")
+        ], new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Equal("computed-cycle", Assert.Single(diagnostics).Code);
+        Assert.Equal(0, JsonSerializer.SerializeToElement(ctx.Data["data"]).GetProperty("value").GetInt32());
+    }
+
     [Theory]
     [InlineData("boom")]
     [InlineData("get(")]
@@ -270,6 +284,30 @@ public class ComputedFieldResolverTests
 
         Assert.Empty(diagnostics);
         Assert.Equal(33.0, D(ctx.Data["f0"]));
+    }
+
+    [Theory]
+    [InlineData("({ value: 0 })", "const obj = get('data'); obj.value++; read('f1'); obj.value", "0", 1)]
+    [InlineData("({ counter: {value: 0} })", "read('setup'); const obj = get('data').counter; obj.value++; read('f1'); obj.value",
+        "get('data').counter.value += 10", 11)]
+    public void ResolveRoot_DeferredReadRollsBackMutationsAndTentativeResults(
+        string dataFormula, string caller, string setupFormula, int expected)
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var fields = Enumerable.Range(1, 32).Reverse().Select(i => Computed($"f{i}", $"get('F{i + 1}') + 1"))
+            .Prepend(Computed("f33", "new Map([['f0', 0]])['get']('f0')"))
+            .Prepend(Computed("data", dataFormula, "complex"))
+            .Append(Computed("f0", $"const read = get; {caller}"))
+            .Append(Computed("setup", setupFormula)).ToList();
+
+        ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(expected, D(ctx.Data["f0"]));
+        var stored = JsonSerializer.SerializeToElement(ctx.Data["data"]);
+        if (stored.TryGetProperty("counter", out var counter)) stored = counter;
+        Assert.Equal(expected, stored.GetProperty("value").GetInt32());
     }
 
     [Theory]

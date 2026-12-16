@@ -125,6 +125,7 @@ public static class ComputedFieldResolver
         var blocked = new HashSet<string>();
         var suspended = new HashSet<string>();
         var retries = new Stack<string>();
+        var attempt = new ComputedFieldAttempt();
         string? deferredField = null;
 
         IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
@@ -146,7 +147,11 @@ public static class ComputedFieldResolver
             while (true)
             {
                 deferredField = null;
+                var diagnosticCount = diagnostics.Count;
                 EvaluateField(key);
+                var rollback = deferredField is not null || blocked.Contains(key);
+                attempt.Finish(rollback);
+                if (rollback) diagnostics.RemoveRange(diagnosticCount, diagnostics.Count - diagnosticCount);
                 if (deferredField is { } next)
                 {
                     // Движки уже вышли со стека. Сначала вычисляем запрошенное поле,
@@ -188,16 +193,14 @@ public static class ComputedFieldResolver
             {
                 var value = evaluator.Evaluate(f.Expression!, requested => ReadField(key, requested));
                 if (deferredField is not null || blocked.Contains(key)) return;
-                evaluated[key] = JsonSerializer.SerializeToElement(value);
-                scope[key] = value;
+                Save(key, value, JsonSerializer.SerializeToElement(value));
             }
             catch (Exception ex)
             {
                 if (deferredField is not null || blocked.Contains(key)) return;
                 diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, key),
                     $"Ошибка расчётного поля «{Title(f)}»: {ex.Message}", "computed-error"));
-                scope[key] = null;
-                evaluated[key] = NullValue;
+                Save(key, null, NullValue);
             }
             finally
             {
@@ -211,10 +214,23 @@ public static class ComputedFieldResolver
             if (blocked.Contains(caller) || ResolveKey(requested, keys) is not { } key) return null;
             if (byKey.ContainsKey(key)) EvaluateField(key);
             if (deferredField is not null) throw new DeferredReadException();
-            if (!blocked.Contains(key)) return scope[key];
+            if (!blocked.Contains(key)) return attempt.Read(scope[key]);
             blocked.Add(caller);
             return null;
         }
+
+        void Save(string key, object? value, JsonElement json)
+        {
+            var previous = scope[key];
+            attempt.OnRollback(() =>
+            {
+                scope[key] = previous;
+                evaluated.Remove(key);
+            });
+            evaluated[key] = json;
+            scope[key] = value;
+        }
+
     }
 
     private static Dictionary<string, object?> BuildVars<T>(IReadOnlyDictionary<string, T> data,
