@@ -24,6 +24,9 @@ public static class ComputedFieldResolver
 
     private sealed class DeferredReadException : Exception { }
 
+    private sealed record FieldRun(string? Dependency, object? Value, JsonElement Json, Exception? Error,
+        bool ReadSharedValue, bool ChangedSharedValue);
+
     /// <summary>
     /// Фаза 2 (#370): вычисляет расчётные поля по всему дереву — верхний уровень + вложенные составные.
     /// </summary>
@@ -131,23 +134,16 @@ public static class ComputedFieldResolver
             order.AddRange(pending.Keys.Except(order));
         }
 
-        // Фактическое чтение приостанавливает формулу. Независимые готовые поля сохраняют
-        // прежний порядок даже при наличии изменяемых объектов в общем скоупе.
         var priorities = order.Select((key, index) => (key, index)).ToDictionary(item => item.key, item => item.index);
         var ready = new PriorityQueue<string, int>(priorities.Select(entry => (entry.Key, entry.Value)));
         var waiters = new Dictionary<string, List<string>>();
         while (ready.TryDequeue(out var key, out _))
         {
-            if (EvaluateField(key) is { } dependency)
-            {
-                if (!waiters.TryGetValue(dependency, out var waiting))
-                    waiters.Add(dependency, waiting = []);
-                waiting.Add(key);
-            }
-            else if (waiters.Remove(key, out var woken))
-            {
-                foreach (var waiter in woken) ready.Enqueue(waiter, priorities[waiter]);
-            }
+            if (evaluated.ContainsKey(key) || EvaluateChain(key) is not { } dependency) continue;
+
+            if (!waiters.TryGetValue(dependency, out var waiting))
+                waiters.Add(dependency, waiting = []);
+            waiting.Add(key);
         }
 
         // Оставшиеся поля ждут друг друга по цепочкам фактических чтений.
@@ -174,12 +170,71 @@ public static class ComputedFieldResolver
         }
         return evaluated;
 
-        string? EvaluateField(string key)
+        string? EvaluateChain(string root)
+        {
+            var previews = new Dictionary<string, object?>();
+            var chain = new Stack<string>();
+            var pending = new HashSet<string> { root };
+            chain.Push(root);
+            string? waitingFor = null;
+            while (true)
+            {
+                var key = chain.Peek();
+                var preview = key != root;
+                var run = EvaluateField(key, previews, keepWrites: !preview);
+                if (run.Dependency is { } dependency)
+                {
+                    if (!preview) waitingFor = dependency;
+                    if (!pending.Add(dependency)) return waitingFor;
+                    chain.Push(dependency);
+                    continue;
+                }
+
+                if (!preview)
+                {
+                    Commit(root, run);
+                    return null;
+                }
+
+                // Записи происходят в очереди. Скалярный результат чтения общего объекта
+                // нужен только этой цепочке, поскольку к ходу поля объект может измениться.
+                if (run.ChangedSharedValue) return waitingFor;
+                if (!run.ReadSharedValue) Commit(key, run);
+                else if (run.Json.ValueKind is JsonValueKind.Undefined or JsonValueKind.Object or JsonValueKind.Array)
+                    return waitingFor;
+                else previews.Add(key, run.Value);
+
+                pending.Remove(chain.Pop());
+            }
+        }
+
+        void Commit(string key, FieldRun run)
+        {
+            if (run.Error is { } error) ReportError(byKey[key], error);
+            evaluated.Add(key, run.Json);
+            scope[key] = run.Value;
+
+            if (run.ChangedSharedValue)
+            {
+                // Условия прежних ожиданий могли измениться вместе с общим объектом.
+                foreach (var waiting in waiters.Values)
+                    foreach (var waiter in waiting) ready.Enqueue(waiter, priorities[waiter]);
+                waiters.Clear();
+            }
+            else if (waiters.Remove(key, out var woken))
+            {
+                foreach (var waiter in woken) ready.Enqueue(waiter, priorities[waiter]);
+            }
+        }
+
+        FieldRun EvaluateField(string key, Dictionary<string, object?> previews, bool keepWrites)
         {
             var f = byKey[key];
             string? deferredField = null;
             object? value = null;
+            Exception? error = null;
             var json = NullValue;
+            var usedPreview = false;
             try
             {
                 value = evaluator.Evaluate(f.Expression!, ReadField);
@@ -190,26 +245,24 @@ public static class ComputedFieldResolver
             }
             catch (Exception ex)
             {
-                if (deferredField is null) ReportError(f, ex);
+                error = ex;
                 value = null;
             }
-            finally
-            {
-                attempt.Finish(rollback: deferredField is not null);
-            }
 
-            if (deferredField is null)
-            {
-                evaluated.Add(key, json);
-                scope[key] = value;
-            }
-            return deferredField;
+            var readSharedValue = usedPreview || attempt.ReadSharedValue;
+            var changedSharedValue = attempt.Finish(completed: deferredField is null, keepWrites);
+            return new(deferredField, value, json, error, readSharedValue, changedSharedValue);
 
             object? ReadField(string requested)
             {
                 if (deferredField is not null) throw new DeferredReadException();
                 if (ResolveKey(requested, keys) is not { } field) return null;
                 if (!byKey.ContainsKey(field) || evaluated.ContainsKey(field)) return attempt.Read(scope[field]);
+                if (previews.TryGetValue(field, out var previewValue))
+                {
+                    usedPreview = true;
+                    return previewValue;
+                }
 
                 deferredField = field;
                 throw new DeferredReadException();

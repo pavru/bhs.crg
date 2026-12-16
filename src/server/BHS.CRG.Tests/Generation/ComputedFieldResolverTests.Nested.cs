@@ -76,6 +76,66 @@ public partial class ComputedFieldResolverTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ReadOnlyDependencyDoesNotMoveWriterBehindIndependentReader(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("writer", "(get ('coefficient') ?? 1) * (get('data').value = 1)"),
+            Computed("reader", "get('data').value"),
+            Computed("coefficient", "(get('data'), 1)")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("writer").GetInt32());
+        Assert.Equal(1, row.GetProperty("reader").GetInt32());
+        Assert.Equal(1, row.GetProperty("coefficient").GetInt32());
+        Assert.Equal(1, row.GetProperty("data").GetProperty("value").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedMutationRechecksAnEarlierConditionalWait(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("a", "get('data').value === 0 ? (get ('b') ?? 1) : 1"),
+            Computed("b", "(get('data'), get ('a') ?? 2)"),
+            Computed("edit", "get('data').value = 1")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("a").GetInt32());
+        Assert.Equal(1, row.GetProperty("b").GetInt32());
+        Assert.Equal(1, row.GetProperty("edit").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreviewOfSharedDataDoesNotPublishAStaleFieldOrItsDependent(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("writer", "get('data').value = get ('sum') + 1"),
+            Computed("reader", "get('data').value"),
+            Computed("sum", "(get('data'), get ('value') + 2)"),
+            Computed("value", "get('data').value")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(3, row.GetProperty("writer").GetInt32());
+        Assert.Equal(3, row.GetProperty("reader").GetInt32());
+        Assert.Equal(5, row.GetProperty("sum").GetInt32());
+        Assert.Equal(3, row.GetProperty("value").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void WaitingFormulasRollBackBeforeOtherReadersAndResumeInOrder(bool nested)
     {
         var diagnostics = new List<ResolutionDiagnostic>();

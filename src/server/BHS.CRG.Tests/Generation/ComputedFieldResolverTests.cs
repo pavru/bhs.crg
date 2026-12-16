@@ -328,7 +328,7 @@ public partial class ComputedFieldResolverTests
     [InlineData("({ value: 0 })", "const obj = get('data'); obj.value++; read('f1'); obj.value", "0", 1, true)]
     [InlineData("({ counter: {value: 0} })", "read('setup'); const obj = get('data').counter; obj.value++; read('f1'); obj.value",
         "get('data').counter.value += 10", 11, true)]
-    public void DeferredReadRollsBackMutationsAndKeepsCompletedDependencies(
+    public void DeferredReadRollsBackMutationsBeforeRetry(
         string dataFormula, string caller, string setupFormula, int expected, bool nested)
     {
         var diagnostics = new List<ResolutionDiagnostic>();
@@ -343,7 +343,6 @@ public partial class ComputedFieldResolverTests
 
         Assert.Empty(diagnostics);
         Assert.True(evaluator.Expressions.Count > fields.Count);
-        Assert.Single(evaluator.Expressions, expression => expression == setupFormula);
         Assert.Equal(expected, row.GetProperty("f0").GetInt32());
         var stored = row.GetProperty("data");
         if (stored.TryGetProperty("counter", out var counter)) stored = counter;
