@@ -40,6 +40,7 @@ public class ComputedFieldResolverTests
     [InlineData("get('b')", "get('a')")]
     [InlineData("get /* комментарий */ ('B')", "get('A')")]
     [InlineData("globalThis.get('B')", "get('A')")]
+    [InlineData("this.get('B')", "get('A')")]
     public void ResolveRoot_Cycle_EmitsErrorAndLeavesIndependentFormulaWorking(string forA, string forB)
     {
         var ctx = new GenerationContext();
@@ -125,7 +126,31 @@ public class ComputedFieldResolverTests
     [InlineData("(() => { try { throw () => 1; } catch (get) { return get('код'); } })()")]
     [InlineData("((globalThis) => globalThis.get('код'))({ get: () => 1 })")]
     [InlineData("function get() { return 1; } globalThis.get('код')")]
+    [InlineData("({ get: () => 1, value() { return this.get('код'); } }).value()")]
+    [InlineData("(class { static get() { return 1; } static answer = this.get('код'); }).answer")]
     public void ResolveRoot_LocalGetDoesNotCreateFieldDependency(string expression)
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+
+        ComputedFieldResolver.ResolveRoot(ctx, [Computed("Код", expression)], new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1.0, D(ctx.Data["Код"]));
+    }
+
+    [Theory]
+    [InlineData("var get = () => 1; get('код')")]
+    [InlineData("var get = () => 1; globalThis.get('код')")]
+    [InlineData("var get = () => 1; this.get('код')")]
+    [InlineData("{ var get = () => 1; get('код'); }")]
+    [InlineData("{ var get = () => 1; } get('код')")]
+    [InlineData("if (true) { var get = () => 1; get('код'); }")]
+    [InlineData("if (true) { var get = () => 1; } get('код')")]
+    [InlineData("var get = () => 1, result = get('код'); result")]
+    [InlineData("var get = () => 1; { let get; get = null; } get('код')")]
+    [InlineData("var globalThis = { get: () => 1 }; globalThis.get('код')")]
+    public void ResolveRoot_GlobalVarInitializerReplacesGetterForFollowingCalls(string expression)
     {
         var ctx = new GenerationContext();
         var diagnostics = new List<ResolutionDiagnostic>();
@@ -139,8 +164,21 @@ public class ComputedFieldResolverTests
     [Theory]
     [InlineData("globalThis.get('код') + 1")]
     [InlineData("((get) => globalThis['get']('код') + get())(() => 1)")]
+    [InlineData("this.get('Код') + 1")]
+    [InlineData("(() => this['get']('код') + 1)()")]
+    [InlineData("((get) => this.get('Код') + get())(() => 1)")]
     [InlineData("get('код') + (/а/.test('а') ? 1 : 0)")]
     [InlineData("{ var get; get('код') + 1; }")]
+    [InlineData("var result = get('код'); var get = () => -1; result + 1")]
+    [InlineData("var result = get('код'), get = () => -1; result + 1")]
+    [InlineData("if (false) { var get = () => -1; } get('код') + 1")]
+    [InlineData("var saved = get; var get = () => -1; var get = saved; get('код') + 1")]
+    [InlineData("var saved = get; var get = () => -1; get = saved; get('код') + 1")]
+    [InlineData("var saved = get; var get = () => -1; if (true) { get = saved; } get('код') + 1")]
+    [InlineData("var saved = get; var get = () => -1; for (let i = 0; i < 1; i++) { get = saved; } get('код') + 1")]
+    [InlineData("var globalThis = { get }; globalThis.get('код') + 1")]
+    [InlineData("var globalThis = { get: () => -1 }; this.get('код') + 1")]
+    [InlineData("var saved = get; var globalThis = { get: () => -1 }; globalThis.get = saved; globalThis.get('код') + 1")]
     public void ResolveRoot_GlobalGetStillOrdersFields(string expression)
     {
         var ctx = new GenerationContext();
