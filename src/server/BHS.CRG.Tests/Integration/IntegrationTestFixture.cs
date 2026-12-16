@@ -28,37 +28,6 @@ namespace BHS.CRG.Tests.Integration;
 /// </summary>
 public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLifetime
 {
-    protected override IHost CreateHost(IHostBuilder builder)
-    {
-        TestHostPostgresPools? pools = null;
-        BackendConnectionTrace.HostLifecycle? lifecycle = null;
-        builder.ConfigureServices((context, _) =>
-        {
-            if (pools is not null) return;
-            var connectionString = context.Configuration.GetConnectionString("Postgres")!;
-            pools = TestHostPostgresPools.Register(connectionString);
-            lifecycle = BackendConnectionTrace.StartHost(GetType(), connectionString);
-        });
-        try
-        {
-            var host = base.CreateHost(builder);
-            lifecycle?.Record("host-ready");
-            host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopped.Register(
-                () =>
-                {
-                    pools?.Dispose();
-                    lifecycle?.Record("host-stopped");
-                });
-            return host;
-        }
-        catch
-        {
-            pools?.Dispose();
-            lifecycle?.Record("host-start-failed");
-            throw;
-        }
-    }
-
     /// <summary>
     /// Клиент теста. Тот же, что даёт фабрика (переходы и куки), и ещё одно: правка счёта называет его
     /// версию сама — см. <see cref="SeenInvoiceVersion" /> (issue #1176).
