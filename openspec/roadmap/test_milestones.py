@@ -311,6 +311,56 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(first['startable'], [])
         self.assertIn('Циклическое условие старта', first['versionWait'])
 
+    def test_unf_published_after_can_close_cycle_without_new_pr_edges(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        for rule in (packages, {'ref': packages, 'tasks': ['1.1'], 'for': ['1.1']}):
+            with self.subTest(rule=rule):
+                changes, definitions = unf_without_progress()
+                graph = next(s['vertices'] for s in changes[packages]['sections'] if s.get('vertices'))
+                next(deps for node, deps in graph if node == f'{packages}#1').append(f'{desk}#1')
+                master = published_archives('unf-10-apply-refresh')
+                before = copy.deepcopy(definitions[desk])
+                current = copy.deepcopy(before)
+                current['after'].append(rule)
+                master[desk] = {'ancestorConfig': before, 'publishedConfig': current}
+                attach_milestones(changes, definitions, master)
+                for name in (packages, desk):
+                    part = changes[name]['milestones'][0]
+                    self.assertEqual(part['state'], 'waiting')
+                    self.assertEqual(part['startable'], [])
+                    self.assertIn('Циклическое условие старта', part['versionWait'])
+                    self.assertIn(packages, part['versionWait'])
+                    self.assertIn(desk, part['versionWait'])
+
+        current['after'][-1]['for'] = ['2.11']
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[desk]['milestones'][0]['startable'], ['1.1', '1.2', '1.4'])
+        self.assertNotIn('versionWait', changes[desk]['milestones'][0])
+
+    def test_unf_reopened_early_sequential_task_blocks_later_pr_after_merged_step(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-02-system-catalogs'
+        master = {}
+        confirm_steps(changes, master, name, '1', '2A', '2B')
+        published = copy.deepcopy(changes)
+        reopened = next(t for t in tasks(published, name) if t['n'] == '2.5')
+        reopened['done'] = False
+        master[name]['tasks'].remove((reopened['vertex'], reopened['n']))
+        master[name].update(sections=published[name]['sections'], ancestorSections=changes[name]['sections'])
+
+        attach_milestones(changes, definitions, master)
+        part = changes[name]['milestones'][1]
+        self.assertEqual(part['reopenedTasks'], ['2.5'])
+        self.assertEqual(part['startable'], [])
+        attach_milestones(published, definitions, master)
+        self.assertEqual(published[name]['milestones'][1]['startable'], ['2.5'])
+
+        confirm_steps(published, master, name, '2A')
+        attach_milestones(published, definitions, master)
+        next_step = catalog_steps(published, name)[2]
+        expected = [t['n'] for t in tasks(published, name) if t.get('vertex') == f'{name}#{next_step}']
+        self.assertEqual(published[name]['milestones'][1]['startable'], expected)
+
     def test_unf_cycle_check_keeps_local_placement_of_replanned_task(self):
         changes, definitions = unf_without_progress()
         profile, desk, schedule = 'unf-03-construction-profile', 'unf-14-operator-desk', 'unf-11-schedule'
