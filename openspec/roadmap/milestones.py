@@ -559,6 +559,38 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return {(gate['change'], number) for number in [*gate['tasks'], *gate['unseenTasks']]}
         return {gate['change']}
 
+    def published_part_tasks(name, part):
+        inferred = master_parts.get(name, {}).get(part)
+        if inferred is None:
+            return set()
+        published = evidence.get(name, {}).get('publishedConfig', configs.get(name, {}))
+        settings = published.get('parts', {}).get(part, {})
+        if 'tasks' in settings:
+            pending = master_pending.get(name, set())
+            confirmed = set(evidence.get(name, {}).get('tasks', ()))
+            return {n for _, n in pending | confirmed
+                    if any(matches_selector(n, selector) for selector in settings['tasks'])}
+        return {t['n'] for t in inferred['items']}
+
+    def published_waiting_refs(rules, name):
+        refs = set()
+        for ref, step, tasks in rules:
+            raw = {key: value for key, value in (('ref', ref), ('step', step), ('tasks', tasks))
+                   if value is not None}
+            try:
+                refs.update(waiting_refs(condition(raw, name)))
+            except ValueError:
+                # Веха-предшественник может существовать только в опубликованном плане.
+                target, _, part = (ref or name).partition('#')
+                if part:
+                    try:
+                        target = resolve(target)
+                    except ValueError:
+                        continue
+                    pending = {n for _, n in master_pending.get(target, ())}
+                    refs.update((target, n) for n in pending & published_part_tasks(target, part))
+        return refs
+
     waiting_graph = {}
     added_after = False
     for name, change in changes.items():
@@ -576,23 +608,19 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     if not c['done'] and key not in deltas[n][1]:
                         waiting_graph.setdefault((name, n), set()).update(waiting_refs(c) - {(name, n)})
             for n, (new_rules, _) in deltas.items():
-                for ref, step, tasks in new_rules:
-                    raw = {}
-                    if ref is not None:
-                        raw['ref'] = ref
-                    if step is not None:
-                        raw['step'] = step
-                    if tasks is not None:
-                        raw['tasks'] = tasks
-                    try:
-                        refs = waiting_refs(condition(raw, name))
-                    except ValueError:
-                        # Ссылка может вести к задаче или вехе, ещё не доступной в рабочей копии.
-                        # Проверка изменения конфигурации уже блокирует её потребителя.
-                        continue
-                    if refs:
-                        waiting_graph.setdefault((name, n), set()).update(refs)
-                        added_after = True
+                if refs := published_waiting_refs(new_rules, name):
+                    waiting_graph.setdefault((name, n), set()).update(refs)
+                    added_after = True
+        # У добавленной в master задачи ещё нет локальной вехи и локальных условий.
+        # Берём её принадлежность и действующие after из опубликованного плана.
+        local = {task['n'] for task in tasks_by_change[name] if not task['obsolete']}
+        unseen = {n for _, n in master_pending.get(name, ())} - local
+        published = evidence.get(name, {}).get('publishedConfig', configs.get(name, {}))
+        for part in master_parts.get(name, {}):
+            for n in unseen & published_part_tasks(name, part):
+                if refs := published_waiting_refs(required_after(published, part, n), name):
+                    waiting_graph.setdefault((name, n), set()).update(refs)
+                    added_after = True
     check_cycles(graph)
 
     added = {node: pending_published_prerequisites(node) for node in vertices.keys() | master_vertices.keys()}

@@ -361,6 +361,48 @@ class RoadmapTests(unittest.TestCase):
         expected = [t['n'] for t in tasks(published, name) if t.get('vertex') == f'{name}#{next_step}']
         self.assertEqual(published[name]['milestones'][1]['startable'], expected)
 
+    def test_unf_published_after_on_unseen_task_can_close_cycle(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        local = next(s['vertices'] for s in changes[packages]['sections'] if s.get('vertices'))
+        next(deps for node, deps in local if node == f'{packages}#1').append(f'{desk}#1')
+        sections = copy.deepcopy(changes[desk]['sections'])
+        first = next(s for s in sections if any(t['n'] == '1.1' for t in s['items']))
+        first['items'].append({'n': '1.5', 'vertex': f'{desk}#1', 'done': False})
+        base = copy.deepcopy(definitions[desk])
+        published = copy.deepcopy(base)
+        published['parts']['1']['after'].append({'ref': packages, 'tasks': ['1.1'], 'for': ['1.5']})
+        master = published_archives('unf-10-apply-refresh')
+        master[desk] = {'sections': sections, 'ancestorSections': changes[desk]['sections'],
+                        'ancestorConfig': base, 'publishedConfig': published}
+
+        attach_milestones(changes, definitions, master)
+        part = changes[desk]['milestones'][0]
+        self.assertIn('Циклическое условие старта', part['versionWait'])
+        self.assertIn(f'{desk}:1.5', part['versionWait'])
+
+    def test_unf_published_after_on_unseen_milestone_can_close_cycle(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        ancestor_sections = copy.deepcopy(changes[packages]['sections'])
+        local = next(s['vertices'] for s in changes[packages]['sections'] if s.get('vertices'))
+        next(deps for node, deps in local if node == f'{packages}#1').append(f'{desk}#1')
+        published_sections = copy.deepcopy(ancestor_sections)
+        published_sections.append({'title': '4. PR 4. Проверка в master',
+                                   'items': [{'n': '4.5', 'vertex': f'{packages}#4', 'done': False}],
+                                   'vertices': [(f'{packages}#4', [f'{packages}#1'])]})
+        base = copy.deepcopy(definitions[desk])
+        published = copy.deepcopy(base)
+        published['after'].append({'ref': f'{packages}#4', 'for': ['1.1']})
+        master = published_archives('unf-10-apply-refresh')
+        master[packages] = {'ancestorSections': ancestor_sections, 'sections': published_sections}
+        master[desk] = {'ancestorConfig': base, 'publishedConfig': published}
+
+        attach_milestones(changes, definitions, master)
+        part = changes[desk]['milestones'][0]
+        self.assertIn('Циклическое условие старта', part['versionWait'])
+        self.assertIn(f'{packages}:4.5', part['versionWait'])
+
     def test_unf_cycle_check_keeps_local_placement_of_replanned_task(self):
         changes, definitions = unf_without_progress()
         profile, desk, schedule = 'unf-03-construction-profile', 'unf-14-operator-desk', 'unf-11-schedule'
