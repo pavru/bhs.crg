@@ -549,9 +549,12 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             combined.setdefault(node, set()).update(refs)
             combined.setdefault(node.partition('#')[0], set()).add(node)
         for name, tasks in tasks_by_change.items():
-            membership = {task_key(t) for t in tasks if not t['obsolete']}
-            membership.update(master_pending.get(name, ()))
-            for vertex, number in membership:
+            # Номер задачи задаёт её вершину в графе. Если в рабочей ветке
+            # задачу перенесли, прежний шаг из master не должен стать её вторым владельцем.
+            membership = {t['n']: t.get('vertex') for t in tasks if not t['obsolete']}
+            for vertex, number in master_pending.get(name, ()):
+                membership.setdefault(number, vertex)
+            for number, vertex in membership.items():
                 key = (name, number)
                 combined.setdefault(name, set()).add(key)
                 if vertex in step_edges:

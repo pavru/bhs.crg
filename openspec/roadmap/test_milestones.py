@@ -311,6 +311,26 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(first['startable'], [])
         self.assertIn('Циклическое условие старта', first['versionWait'])
 
+    def test_unf_cycle_check_keeps_local_placement_of_replanned_task(self):
+        changes, definitions = unf_without_progress()
+        profile, desk, schedule = 'unf-03-construction-profile', 'unf-14-operator-desk', 'unf-11-schedule'
+        published = copy.deepcopy(changes)
+        old_task = next(t for t in tasks(published, profile) if t['n'] == '1.3')
+        self.assertEqual(old_task['vertex'], f'{profile}#accept-1')
+        old_task['vertex'] = f'{profile}#1'
+        original_desk = copy.deepcopy(published[desk]['sections'])
+        graph = next(s['vertices'] for s in published[desk]['sections'] if s.get('vertices'))
+        next(deps for node, deps in graph if node == f'{desk}#1').append(f'{schedule}#1')
+        master = published_archives('unf-10-apply-refresh')
+        old_sections = published[profile]['sections']
+        master[profile] = {'ancestorSections': old_sections, 'sections': old_sections}
+        master[desk] = {'ancestorSections': original_desk, 'sections': published[desk]['sections']}
+        attach_milestones(changes, definitions, master)
+        first = changes['unf-01-odata-contract']['milestones'][0]
+        self.assertEqual(first['state'], 'ready')
+        self.assertNotIn('versionWait', first)
+        self.assertEqual(changes[desk]['milestones'][0]['state'], 'waiting')
+
     def test_unf_stale_roadmap_waits_for_new_required_config(self):
         changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
