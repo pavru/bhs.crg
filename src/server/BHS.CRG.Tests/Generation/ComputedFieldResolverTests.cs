@@ -6,18 +6,9 @@ using BHS.CRG.Infrastructure.Generation;
 
 namespace BHS.CRG.Tests.Generation;
 
-/// <summary>Расчётные поля (issue #368): топосорт зависимостей, циклы, ошибки — без движка (fake eval),
-/// плюс дымовой тест реального Jint-вычислителя.</summary>
+/// <summary>Расчётные поля (issue #368): порядок зависимостей, циклы и ошибки в Jint.</summary>
 public class ComputedFieldResolverTests
 {
-    // Fake-вычислитель: сопоставляет строку выражения с лямбдой над переменными (Jint не задействован).
-    private sealed class FakeEvaluator(Dictionary<string, Func<IReadOnlyDictionary<string, object?>, object?>> map)
-        : IExpressionEvaluator
-    {
-        public object? Evaluate(string expression, IReadOnlyDictionary<string, object?> variables)
-            => map[expression](variables);
-    }
-
     private static SchemaFieldInfo Computed(string key, string expr, string type = "number")
         => new(key, type, null, Computed: true, Expression: expr);
 
@@ -36,72 +27,111 @@ public class ComputedFieldResolverTests
             Computed("withTax", "get(\"sum\") * 1.2"),
             Computed("sum", "get(\"x\") + get(\"y\")"),
         };
-        var eval = new FakeEvaluator(new()
-        {
-            ["get(\"x\") + get(\"y\")"] = v => D(v["x"]) + D(v["y"]),
-            ["get(\"sum\") * 1.2"] = v => D(v["sum"]) * 1.2,
-        });
         var diags = new List<ResolutionDiagnostic>();
 
-        ComputedFieldResolver.ResolveRoot(ctx, fields, eval, diags);
+        ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diags);
 
         Assert.Empty(diags);
         Assert.Equal(15.0, D(ctx.Data["sum"]));
         Assert.Equal(18.0, D(ctx.Data["withTax"]));
     }
 
-    [Fact]
-    public void ResolveRoot_Cycle_EmitsErrorAndDoesNotEvaluate()
+    [Theory]
+    [InlineData("get('b')", "get('a')")]
+    [InlineData("get /* комментарий */ ('B')", "get('A')")]
+    public void ResolveRoot_Cycle_EmitsErrorAndLeavesIndependentFormulaWorking(string forA, string forB)
     {
         var ctx = new GenerationContext();
         var fields = new List<SchemaFieldInfo>
         {
-            Computed("a", "get(\"b\")"),
-            Computed("b", "get(\"a\")"),
+            Computed("a", forA),
+            Computed("b", forB),
+            Computed("c", "6 * 7"),
         };
-        var eval = new FakeEvaluator(new()
-        {
-            ["get(\"b\")"] = v => v["b"],
-            ["get(\"a\")"] = v => v["a"],
-        });
         var diags = new List<ResolutionDiagnostic>();
 
-        ComputedFieldResolver.ResolveRoot(ctx, fields, eval, diags);
+        ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diags);
 
         Assert.Equal(2, diags.Count);
         Assert.All(diags, d => Assert.Equal("computed-cycle", d.Code));
         Assert.All(diags, d => Assert.Equal(DiagnosticSeverity.Error, d.Severity));
         Assert.False(ctx.Data.ContainsKey("a")); // циклические не вычисляются
         Assert.False(ctx.Data.ContainsKey("b"));
+        Assert.Equal(42.0, D(ctx.Data["c"]));
     }
 
-    [Fact]
-    public void ResolveRoot_EvalError_EmitsWarningAndSetsNull()
+    [Theory]
+    [InlineData("boom")]
+    [InlineData("get(")]
+    public void ResolveRoot_EvalError_EmitsWarningAndKeepsOtherFormulasWorking(string expression)
     {
         var ctx = new GenerationContext();
-        var fields = new List<SchemaFieldInfo> { Computed("c", "boom") };
-        var eval = new FakeEvaluator(new()
+        var fields = new List<SchemaFieldInfo>
         {
-            ["boom"] = _ => throw new InvalidOperationException("bad expr"),
-        });
+            Computed("next", "get('c') === null ? 7 : 0"),
+            Computed("c", expression),
+            Computed("independent", "6 * 7"),
+        };
         var diags = new List<ResolutionDiagnostic>();
 
-        ComputedFieldResolver.ResolveRoot(ctx, fields, eval, diags);
+        ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diags);
 
         var d = Assert.Single(diags);
         Assert.Equal("computed-error", d.Code);
         Assert.Equal(DiagnosticSeverity.Warning, d.Severity);
+        Assert.Equal("c", d.Path);
         Assert.True(ctx.Data.ContainsKey("c"));
         Assert.Null(ctx.Data["c"]);
+        Assert.Equal(7.0, D(ctx.Data["next"]));
+        Assert.Equal(42.0, D(ctx.Data["independent"]));
     }
 
     [Theory]
     [InlineData("get(\"a\") + get('b') + get(\"a\")", "a,b")]
     [InlineData("1 + 2", "")]
+    [InlineData("get /* get('комментарий') */ ('ключ') + `get('строка') ${get('выражение')}`", "ключ,выражение")]
+    [InlineData("obj.get('метод') + 'get(\"строка\")' // get('комментарий')", "")]
     public void ReferencedKeys_ExtractsDistinctGetTargets(string expr, string expectedCsv)
     {
-        var keys = ComputedFieldResolver.ReferencedKeys(expr);
+        var keys = new JintExpressionEvaluator().ReferencedKeys(expr);
         Assert.Equal(expectedCsv, string.Join(",", keys));
+    }
+
+    [Theory]
+    [InlineData("1 /* get('код') */", "1")]
+    [InlineData("'get(\"код\")'", "get(\"код\")")]
+    [InlineData("'текст' // get('код')", "текст")]
+    public void ResolveRoot_GetInCommentOrStringIsNotACycle(string expression, string expected)
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+
+        ComputedFieldResolver.ResolveRoot(ctx, [Computed("Код", expression)], new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(expected, ctx.Data["Код"]?.ToString());
+    }
+
+    [Fact]
+    public void ResolveRoot_ComputedCasePairRemainsDistinctForDependentFormula()
+    {
+        string[] keys = ["Код", "код", "Пара"];
+        var ctx = new GenerationContext(keys);
+        var diagnostics = new List<ResolutionDiagnostic>();
+
+        ComputedFieldResolver.ResolveRoot(ctx, [
+            Computed("Пара", "get('Код') + ' / ' + get('код')"),
+            Computed("Код", "'Север'"), Computed("код", "'Юг'")
+        ], new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("Север", ctx.Data["Код"]);
+        Assert.Equal("Юг", ctx.Data["код"]);
+        Assert.Equal("Север / Юг", ctx.Data["Пара"]);
+        var copy = ctx.With("params", new object());
+        Assert.Equal("Север", copy.Data["Код"]);
+        Assert.Equal("Юг", copy.Data["код"]);
+        Assert.False(copy.Data.ContainsKey("КОД"));
     }
 
     // ── Реальный Jint-вычислитель ────────────────────────────────────────────
@@ -168,6 +198,7 @@ public class ComputedFieldResolverTests
         {
             Computed("Наименование", "get('Ставка') === null ? 'Завод' : 'Другое'", "string"),
             Computed("Ставка", expression),
+            Computed("Независимое", "6 * 7"),
         };
         var diagnostics = new List<ResolutionDiagnostic>();
 
@@ -179,5 +210,6 @@ public class ComputedFieldResolverTests
         Assert.Equal("Ставка", warning.Path);
         Assert.Null(ctx.Data["Ставка"]);
         Assert.Equal("Завод", ctx.Data["Наименование"]);
+        Assert.Equal(42.0, D(ctx.Data["Независимое"]));
     }
 }

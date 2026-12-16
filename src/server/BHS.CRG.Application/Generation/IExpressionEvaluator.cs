@@ -8,6 +8,9 @@ namespace BHS.CRG.Application.Generation;
 /// </summary>
 public interface IExpressionEvaluator
 {
+    /// <summary>Ключи в вызовах get с литеральным аргументом. Ошибку синтаксиса сообщает Evaluate.</summary>
+    IReadOnlyList<string> ReferencedKeys(string expression);
+
     /// <summary>Вычисляет <paramref name="expression"/>; <c>get(key)</c> возвращает <paramref name="variables"/>[key]
     /// (или null). Бросает при ошибке выражения/таймауте — вызывающий переводит это в диагностику.</summary>
     object? Evaluate(string expression, IReadOnlyDictionary<string, object?> variables);

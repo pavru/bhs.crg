@@ -1,3 +1,5 @@
+using Acornima;
+using Acornima.Ast;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Infrastructure.Scripting;
 using Jint;   // расширения JsValue: IsNull/IsUndefined
@@ -12,6 +14,26 @@ namespace BHS.CRG.Infrastructure.Generation;
 /// </summary>
 public class JintExpressionEvaluator : IExpressionEvaluator
 {
+    public IReadOnlyList<string> ReferencedKeys(string expression)
+    {
+        Script script;
+        try
+        {
+            script = new Parser(new ParserOptions { RegExpParseMode = RegExpParseMode.Skip }).ParseScript(expression);
+        }
+        catch (ParseErrorException)
+        {
+            return []; // Вычисление выдаст диагностику для этой формулы.
+        }
+
+        var keys = new List<string>();
+        foreach (var call in script.DescendantNodes().OfType<CallExpression>())
+            if (call.Callee is Identifier { Name: "get" } && call.Arguments.Count == 1
+                && call.Arguments[0] is StringLiteral key)
+                keys.Add(key.Value);
+        return keys.Distinct(StringComparer.Ordinal).ToList();
+    }
+
     public object? Evaluate(string expression, IReadOnlyDictionary<string, object?> variables)
     {
         var engine = JintSandbox.Create();

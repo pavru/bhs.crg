@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
@@ -16,8 +15,6 @@ namespace BHS.CRG.Application.Generation;
 /// </summary>
 public static class ComputedFieldResolver
 {
-    // Ссылки на поля в выражении: get("ключ") / get('ключ').
-    private static readonly Regex GetRef = new(@"get\(\s*[""']([^""']+)[""']\s*\)", RegexOptions.Compiled);
     private static readonly JsonElement NullValue = JsonSerializer.SerializeToElement<object?>(null);
 
     /// <summary>
@@ -52,8 +49,8 @@ public static class ComputedFieldResolver
             .ToList();
         if (computed.Count == 0) return;
 
-        var scope = BuildVars(ctx);
         var schemaKeys = effectiveFields.Select(f => f.Key).ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
+        var scope = BuildVars(ctx.Data, schemaKeys);
         var evaluated = RunComputedInScope(computed, schemaKeys, scope, evaluator, diagnostics, path: "");
         foreach (var key in evaluated.Keys)
             ctx.Set(key, scope[key]);
@@ -98,7 +95,7 @@ public static class ComputedFieldResolver
             if (computed.Count > 0)
             {
                 var schemaKeys = fields.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
-                var scope = BuildObjectVars(dict, schemaKeys);
+                var scope = BuildVars(dict, schemaKeys);
                 foreach (var (key, result) in RunComputedInScope(computed, schemaKeys, scope, evaluator, diagnostics, path))
                     dict[key] = result;
             }
@@ -115,7 +112,7 @@ public static class ComputedFieldResolver
         var computedKeys = byKey.Keys.ToHashSet();
         var deps = computed.ToDictionary(
             f => f.Key,
-            f => ReferencedKeys(f.Expression!).Select(key => DeclaredKey(key, schemaKeys)).OfType<string>()
+            f => evaluator.ReferencedKeys(f.Expression!).Select(key => DeclaredKey(key, schemaKeys)).OfType<string>()
                 .Where(computedKeys.Contains).ToHashSet());
 
         var (order, cyclic) = TopoSort(computed.Select(f => f.Key).ToList(), deps);
@@ -145,7 +142,7 @@ public static class ComputedFieldResolver
         return evaluated;
     }
 
-    private static Dictionary<string, object?> BuildObjectVars(Dictionary<string, JsonElement> data,
+    private static Dictionary<string, object?> BuildVars<T>(IReadOnlyDictionary<string, T> data,
         ILookup<string, string> schemaKeys)
     {
         var scope = new Dictionary<string, object?>(StringComparer.Ordinal);
@@ -179,10 +176,6 @@ public static class ComputedFieldResolver
            && (DocumentTypeSchemaReader.IsSingleComposite(f.Type) || DocumentTypeSchemaReader.IsMultiValued(f.Type))
             ? tid : null;
 
-    /// <summary>Ключи полей, на которые ссылается выражение через get("…").</summary>
-    public static IReadOnlyList<string> ReferencedKeys(string expression)
-        => GetRef.Matches(expression).Select(m => m.Groups[1].Value).Distinct().ToList();
-
     // Kahn: порядок вычисления (зависимости раньше зависимых) + ключи в циклах (не вычисляются). Стабильно.
     private static (List<string> Order, List<string> Cyclic) TopoSort(
         List<string> nodes, Dictionary<string, HashSet<string>> deps)
@@ -206,14 +199,6 @@ public static class ComputedFieldResolver
         }
         var cyclic = nodes.Where(n => !order.Contains(n)).ToList();
         return (order, cyclic);
-    }
-
-    private static Dictionary<string, object?> BuildVars(GenerationContext ctx)
-    {
-        var vars = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (k, v) in ctx.Data)
-            vars[k] = ToClr(v);
-        return vars;
     }
 
     // JsonElement → CLR-примитив для движка (число → double; строка/bool как есть; объект/массив → сырой
