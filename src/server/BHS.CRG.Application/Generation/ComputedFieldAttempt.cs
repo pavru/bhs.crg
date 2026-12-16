@@ -92,6 +92,12 @@ internal sealed class ComputedFieldAttempt
 
     public bool HasChanges => _snapshots.Any(snapshot => snapshot.Changed());
 
+    public void PublishWrites(ComputedObjectOrigins origins)
+    {
+        foreach (var snapshot in _snapshots)
+            if (snapshot.Changed()) origins.Publish(snapshot.Collection);
+    }
+
     public bool Contains(object? value) => value is not null && _seen.Contains(value);
 
     public object? Read(object? value)

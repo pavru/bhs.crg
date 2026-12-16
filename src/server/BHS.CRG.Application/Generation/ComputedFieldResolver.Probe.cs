@@ -43,7 +43,8 @@ public static partial class ComputedFieldResolver
     // Проверка кандидата выполняется на живых объектах. Ни результат, ни запись
     // не выходят из пробы. Зависимость с собственной записью ждёт своей очереди.
     private static bool? Probe(string root, string? blocked, IReadOnlyDictionary<string, FieldRun>? available,
-        Func<PendingField, FieldEvaluation> evaluate, Func<PendingField, FieldRun, bool> inspect)
+        Func<PendingField, FieldEvaluation> evaluate, Func<PendingField, FieldRun, bool> inspect,
+        Func<string, bool>? isWaiting = null)
     {
         var pending = new HashSet<string> { root };
         if (blocked is not null) pending.Add(blocked);
@@ -59,7 +60,7 @@ public static partial class ComputedFieldResolver
 
                 if (dependency is not null)
                 {
-                    if (!pending.Add(dependency)) return null;
+                    if (!pending.Add(dependency) || isWaiting?.Invoke(dependency) == true) return null;
                     var changed = field.Attempt.HasChanges;
                     field.WroteBeforeRead |= changed;
                     chain.Push(new PendingField(dependency, field.Isolated || changed, available));
@@ -88,23 +89,43 @@ public static partial class ComputedFieldResolver
     {
         var trial = new ComputedFieldAttempt();
         var available = new Dictionary<string, FieldRun>();
+        var priorities = TrialPriorities(candidates);
+        var ready = TrialQueue(priorities);
+        var waiting = new Dictionary<string, string>();
         try
         {
-            foreach (var key in candidates)
+            while (ready.TryDequeue(out var key, out _))
             {
                 FieldRun? result = null;
                 ComputedFieldAttempt.Replay? writes = null;
+                string? dependency = null;
                 Probe(key, root, available, evaluate, (candidate, actual) =>
                 {
                     result = actual;
                     if (candidate.Attempt.HasChanges) writes = candidate.Attempt.CaptureReplay();
                     return true;
+                }, name =>
+                {
+                    if (!waiting.ContainsKey(name)) return false;
+                    dependency = name;
+                    return true;
                 });
+
+                // Если вход ещё впереди в просматриваемом порядке, запись ждёт его
+                // готового значения вместе с полями, которые читают её результат.
+                dependency ??= result?.Inputs.Keys.FirstOrDefault(priorities.ContainsKey);
+                if (dependency is not null)
+                {
+                    waiting.Add(key, dependency);
+                    continue;
+                }
                 if (result is null || writes?.TryApply(trial) == false) continue;
 
-                // Чистое поле с пробными входами в обычной очереди ждёт их публикации.
-                if (writes is not null || result.Inputs.Count == 0) available.Add(key, result);
-                // Состояние пробы сохраняет записи и готовые результаты просмотренного префикса.
+                if (writes is not null || result.Inputs.Count == 0)
+                {
+                    available.Add(key, result);
+                    WakeTrial(key, writes is not null, waiting, priorities, ready);
+                }
                 if (writes is not null && !inputsStillEquivalent(available)) return key;
             }
             return null;
@@ -141,15 +162,15 @@ public static partial class ComputedFieldResolver
     // Группа в порядке очереди может использовать общий скаляр, пока каждая запись
     // сохраняет его значение. Журнал откатывает всю пробу при выходе из группы.
     private static List<(string Key, FieldRun Run)>? TryRunStableWriters(IEnumerable<string> candidates,
-        string key, FieldRun input, Func<PendingField, ComputedFieldAttempt, FieldEvaluation> evaluate,
+        string writer, string key, FieldRun input, Func<PendingField, FieldEvaluation> probeField,
+        Func<PendingField, ComputedFieldAttempt, FieldEvaluation> evaluate,
         Func<bool> inputStillEquivalent)
     {
         var journal = new ComputedFieldAttempt();
         var runs = new List<(string Key, FieldRun Run)>();
-        var available = new Dictionary<string, FieldRun>();
-        var priorities = candidates.Select((name, index) => (name, index))
-            .ToDictionary(candidate => candidate.name, candidate => candidate.index);
-        var ready = new PriorityQueue<string, int>(priorities.Select(entry => (entry.Key, entry.Value)));
+        var available = new Dictionary<string, FieldRun> { [key] = input };
+        var priorities = TrialPriorities(candidates);
+        var ready = TrialQueue(priorities);
         var waiting = new Dictionary<string, string>();
         var deferred = new HashSet<string>();
         var accepted = false;
@@ -163,7 +184,14 @@ public static partial class ComputedFieldResolver
                 var changed = field.Attempt.HasChanges;
                 if (dependency is not null)
                 {
-                    if (changed || next == dependency || !priorities.ContainsKey(dependency)) return null;
+                    if (changed || next == dependency) return null;
+                    // Чистый читатель внешнего поля остаётся в обычной очереди.
+                    // Проба подтверждает отсутствие записи в его текущей ветви.
+                    if (!priorities.ContainsKey(dependency)
+                        && Probe(next, writer, available, probeField,
+                            (candidate, actual) => !candidate.WroteBeforeRead
+                                && !candidate.Attempt.HasChanges && actual.Error is null) != true)
+                        return null;
                     waiting.Add(next, dependency);
                     deferred.Add(next);
                     continue;
@@ -176,13 +204,9 @@ public static partial class ComputedFieldResolver
                 available.Add(next, run);
 
                 // Запись может переключить фактическую ветку даже у ожидающего читателя.
-                foreach (var candidate in waiting.Where(entry => changed || entry.Value == next).Select(entry => entry.Key).ToArray())
-                {
-                    waiting.Remove(candidate);
-                    ready.Enqueue(candidate, priorities[candidate]);
-                }
+                WakeTrial(next, changed, waiting, priorities, ready);
             }
-            if (waiting.Count != 0) return null;
+            if (waiting.Values.Any(priorities.ContainsKey)) return null;
             accepted = true;
             return runs;
         }
@@ -192,10 +216,27 @@ public static partial class ComputedFieldResolver
         }
     }
 
+    private static Dictionary<string, int> TrialPriorities(IEnumerable<string> names) =>
+        names.Select((name, index) => (name, index)).ToDictionary(candidate => candidate.name, candidate => candidate.index);
+
+    private static PriorityQueue<string, int> TrialQueue(Dictionary<string, int> priorities) =>
+        new(priorities.Select(entry => (entry.Key, entry.Value)));
+
+    private static void WakeTrial(string key, bool changed, Dictionary<string, string> waiting,
+        Dictionary<string, int> priorities, PriorityQueue<string, int> ready)
+    {
+        foreach (var candidate in waiting.Where(entry => changed || entry.Value == key).Select(entry => entry.Key).ToArray())
+        {
+            waiting.Remove(candidate);
+            ready.Enqueue(candidate, priorities[candidate]);
+        }
+    }
+
     // При исчерпании очереди выполняем зависимость в точке get. Журнал общий
     // для всей ветви, поэтому повторное чтение использует уже записанный результат.
     private static bool TryResolveContextual(string root,
-        Func<string, Func<string, FieldRun>, ComputedFieldAttempt, FieldRun> evaluate, Action<string, FieldRun> publish)
+        Func<string, Func<string, FieldRun>, ComputedFieldAttempt, FieldRun> evaluate, Action<string, FieldRun> publish,
+        Action<ComputedFieldAttempt> publishWrites)
     {
         var journal = new ComputedFieldAttempt();
         var active = new HashSet<string>();
@@ -216,6 +257,7 @@ public static partial class ComputedFieldResolver
             if (!complete) journal.Rollback();
         }
 
+        publishWrites(journal);
         foreach (var (key, run) in results) publish(key, run);
         return true;
 

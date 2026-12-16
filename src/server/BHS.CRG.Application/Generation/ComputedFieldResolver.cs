@@ -186,7 +186,8 @@ public static partial class ComputedFieldResolver
                 if (evaluated.ContainsKey(key) || !contextualWriters.Contains(key)) continue;
                 if (!TryResolveContextual(key,
                     (name, resolve, journal) => EvaluateField(new PendingField(name, isolated: true), resolve, journal).Run,
-                    (name, run) => Commit(name, run, changed: name == key))) continue;
+                    (name, run) => Commit(name, run, changed: name == key),
+                    journal => journal.PublishWrites(origins))) continue;
                 recovered = true;
                 break;
             }
@@ -272,7 +273,7 @@ public static partial class ComputedFieldResolver
 
                         chain.Pop();
                         SaveWrittenObjects(root, run);
-                        Commit(root, run, changed: true);
+                        Commit(root, run with { Reads = field.Attempt }, changed: true);
                         return null;
                     }
                     else
@@ -330,6 +331,7 @@ public static partial class ComputedFieldResolver
                     if (input.Snapshot?.HasChanges != true) continue;
                     if (!EquivalentInput(root, name, input, preserveReference: true)) continue;
                     scope[name] = input.Value;
+                    origins.Publish(input.Value);
                     evaluated.Add(name, default);
                 }
             }
@@ -350,6 +352,8 @@ public static partial class ComputedFieldResolver
             previews.Remove(key);
             evaluated.Add(key, run.Json);
             scope[key] = run.Value;
+            origins.Publish(run.Value);
+            run.Reads.PublishWrites(origins);
 
             if (changed)
             {
@@ -411,7 +415,7 @@ public static partial class ComputedFieldResolver
             if (!EquivalentInput(writer.Key, key, input)) return false;
 
             var candidates = order.Skip(first).Take(end - first).Where(next => !evaluated.ContainsKey(next));
-            var runs = TryRunStableWriters(candidates, key, input,
+            var runs = TryRunStableWriters(candidates, writer.Key, key, input, Evaluate,
                 (field, journal) => EvaluateField(field, journal: journal),
                 () => EquivalentInput(writer.Key, key, input));
             if (runs is null) return false;

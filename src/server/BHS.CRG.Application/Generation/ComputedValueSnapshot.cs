@@ -10,7 +10,7 @@ internal sealed class ComputedValueSnapshot
     private sealed record SharedReference(object Instance, ComputedObjectOrigins.Origin? Origin)
     {
         public bool Matches(SharedReference candidate) => ReferenceEquals(Instance, candidate.Instance)
-            || (Origin is not null && Origin == candidate.Origin);
+            || Origin?.Matches(candidate.Origin) == true;
     }
     private readonly List<Entry> _entries = [];
 
