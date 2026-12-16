@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BHS.CRG.Application.Schema;
@@ -10,14 +11,39 @@ namespace BHS.CRG.Application.Generation;
 /// (#370) — рекурсивный обход дерева контекста (<see cref="ResolveTree"/>) по образцу
 /// <see cref="TypeStamper"/>: расчётные поля вычисляются в КАЖДОМ объекте (inline complex, элементы
 /// array/doc-array, вложенные) в его собственном скоупе (siblings объекта). Тип объекта = сырой
-/// <c>_typeId</c> (факт. тип ссылки) ⟶ объявленный тип поля. Скоуп строго локальный — межобъектных
-/// ссылок/циклов нет, топосорт per-object (Kahn, как #309). Цикл → Error, ошибка/нет sibling → null+Warning.
+/// <c>_typeId</c> (факт. тип ссылки) ⟶ объявленный тип поля. Штатный get вычисляет зависимости
+/// внутри текущего объекта. Цикл → Error, ошибка формулы → null+Warning.
 /// Значения живут в контексте, в реквизиты не пишутся; <c>_typeId</c> сохраняется для TypeStamper.
 /// </summary>
 public static class ComputedFieldResolver
 {
-    // Ссылки на поля в выражении: get("ключ") / get('ключ').
-    private static readonly Regex GetRef = new(@"get\(\s*[""']([^""']+)[""']\s*\)", RegexOptions.Compiled);
+    private static readonly JsonElement NullValue = JsonSerializer.SerializeToElement<object?>(null);
+    private static readonly Regex LegacyOrderHint = new(@"get\(\s*[""']([^""']+)[""']\s*\)", RegexOptions.Compiled);
+
+    private const string CycleCode = "computed-cycle";
+
+    private sealed class DeferredReadException : Exception { }
+
+    private sealed record FieldRun(object? Value, JsonElement Json, Exception? Error, Dictionary<string, FieldRun> Inputs)
+    {
+        public ComputedFieldAttempt? Snapshot { get; private set; }
+
+        public void TrackOutput()
+        {
+            if (!HasSharedObject(Value)) return;
+            Snapshot = new ComputedFieldAttempt();
+            Snapshot.Read(Value);
+        }
+    }
+
+    private sealed class PendingField(string key, bool isolated)
+    {
+        public string Key { get; } = key;
+        public bool Isolated { get; } = isolated;
+        public Dictionary<string, FieldRun> Inputs { get; } = [];
+        public bool WroteBeforeRead { get; set; }
+        public ComputedFieldAttempt Attempt { get; set; } = new();
+    }
 
     /// <summary>
     /// Фаза 2 (#370): вычисляет расчётные поля по всему дереву — верхний уровень + вложенные составные.
@@ -37,7 +63,7 @@ public static class ComputedFieldResolver
         {
             if (ctx.Data[key] is not JsonElement je) continue;
             var childType = CompositeTypeOf(key, fields);
-            ctx.Set(key, ProcessObject(je, childType, byId, evaluator, diagnostics, key));
+            ctx.Set(key, ResolveObject(je, childType, byId, evaluator, diagnostics, key));
         }
     }
 
@@ -51,28 +77,30 @@ public static class ComputedFieldResolver
             .ToList();
         if (computed.Count == 0) return;
 
-        var scope = BuildVars(ctx);
+        var schemaKeys = effectiveFields.Select(f => f.Key).ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
+        var scope = BuildVars(ctx.Data, schemaKeys);
         var evaluated = RunComputedInScope(computed, scope, evaluator, diagnostics, path: "");
-        foreach (var key in evaluated)
-            ctx.Set(key, scope.GetValueOrDefault(key));
+        foreach (var key in evaluated.Keys)
+            ctx.Set(key, scope[key]);
     }
 
-    // Рекурсивная пересборка значения с вычислением computed на каждом уровне-объекте (по образцу TypeStamper.Process).
-    private static JsonElement ProcessObject(
+    /// <summary>Вычисляет поля развёрнутого объекта и его вложенных значений.</summary>
+    public static JsonElement ResolveObject(
         JsonElement v, Guid? declaredTypeId,
         IReadOnlyDictionary<Guid, DocumentType> byId,
         IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics, string path)
     {
         if (v.ValueKind == JsonValueKind.Array)
             return JsonSerializer.SerializeToElement(
-                v.EnumerateArray().Select((it, i) => ProcessObject(it, declaredTypeId, byId, evaluator, diagnostics, $"{path}[{i}]")).ToList());
+                v.EnumerateArray().Select((it, i) => ResolveObject(it, declaredTypeId, byId, evaluator, diagnostics, $"{path}[{i}]")).ToList());
         if (v.ValueKind != JsonValueKind.Object) return v;
 
         Guid? actualFromRef = null;
         foreach (var p in v.EnumerateObject())
         {
             if (p.Name == "$ref") return v; // неразрешённая ссылка — не данные
-            if (p.Name == TypeStamper.TypeIdKey && Guid.TryParse(p.Value.GetString(), out var tid)) actualFromRef = tid;
+            if (p.Name == TypeStamper.TypeIdKey && p.Value.ValueKind == JsonValueKind.String
+                && Guid.TryParse(p.Value.GetString(), out var tid)) actualFromRef = tid;
         }
 
         var typeId = actualFromRef ?? declaredTypeId;
@@ -85,7 +113,7 @@ public static class ComputedFieldResolver
         foreach (var p in v.EnumerateObject())
         {
             var childDeclared = fields is not null ? CompositeTypeOf(p.Name, fields) : null;
-            dict[p.Name] = ProcessObject(p.Value, childDeclared, byId, evaluator, diagnostics, $"{path}.{p.Name}");
+            dict[p.Name] = ResolveObject(p.Value, childDeclared, byId, evaluator, diagnostics, $"{path}.{p.Name}");
         }
 
         // Вычисляем computed-поля ЭТОГО типа против siblings объекта.
@@ -94,49 +122,276 @@ public static class ComputedFieldResolver
             var computed = fields.Values.Where(f => f.Computed && !string.IsNullOrWhiteSpace(f.Expression)).ToList();
             if (computed.Count > 0)
             {
-                var scope = dict.ToDictionary(kv => kv.Key, kv => ToClr(kv.Value), StringComparer.OrdinalIgnoreCase);
-                var evaluated = RunComputedInScope(computed, scope, evaluator, diagnostics, path);
-                foreach (var key in evaluated)
-                    dict[key] = JsonSerializer.SerializeToElement(scope.GetValueOrDefault(key));
+                var schemaKeys = fields.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
+                var scope = BuildVars(dict, schemaKeys);
+                foreach (var (key, result) in RunComputedInScope(computed, scope, evaluator, diagnostics, path))
+                    dict[key] = result;
             }
         }
         return JsonSerializer.SerializeToElement(dict);
     }
 
-    // Топосорт + вычисление computed-полей одного объекта; результаты пишутся в scope (для зависимых
-    // computed). Возвращает вычисленные ключи (в порядке; циклические исключены — их не пишем в вывод).
-    private static List<string> RunComputedInScope(
+    // В scope остаются живые значения для зависимых формул. Итоговый JSON отражает изменения всех формул.
+    private static Dictionary<string, JsonElement> RunComputedInScope(
         List<SchemaFieldInfo> computed, Dictionary<string, object?> scope,
         IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics, string path)
     {
         var byKey = computed.ToDictionary(f => f.Key);
-        var computedKeys = byKey.Keys.ToHashSet();
-        var deps = computed.ToDictionary(
-            f => f.Key,
-            f => ReferencedKeys(f.Expression!).Where(computedKeys.Contains).ToHashSet());
+        var keys = scope.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
+        var evaluated = new Dictionary<string, JsonElement>();
+        var previews = new Dictionary<string, FieldRun>();
 
-        var (order, cyclic) = TopoSort(computed.Select(f => f.Key).ToList(), deps);
-
-        foreach (var key in cyclic)
-            diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, key),
-                $"Циклическая зависимость расчётного поля «{Title(byKey[key])}».", "computed-cycle"));
-
-        foreach (var key in order)
+        IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
+        var order = EvaluationOrder(byKey, LegacyHints).ToList();
+        if (order.Count != byKey.Count)
         {
-            var f = byKey[key];
+            var pending = byKey.Keys.Except(order).ToDictionary(key => key, key => byKey[key]);
+            // Сохраняем рабочий порядок базового расчёта. Разбор синтаксиса помогает оставшимся полям.
+            order.AddRange(EvaluationOrder(pending, field => SyntaxHints(field)
+                .Select(hint => ResolveKey(hint, keys)).OfType<string>()));
+            order.AddRange(pending.Keys.Except(order));
+        }
+
+        var priorities = order.Select((key, index) => (key, index)).ToDictionary(item => item.key, item => item.index);
+        var ready = new PriorityQueue<string, int>(priorities.Select(entry => (entry.Key, entry.Value)));
+        var waiters = new Dictionary<string, List<string>>();
+        while (ready.TryDequeue(out var key, out _))
+        {
+            if (evaluated.ContainsKey(key) || EvaluateChain(key) is not { } dependency) continue;
+
+            if (!waiters.TryGetValue(dependency, out var waiting))
+                waiters.Add(dependency, waiting = []);
+            waiting.Add(key);
+        }
+
+        // Оставшиеся поля ждут друг друга по цепочкам фактических чтений.
+        foreach (var field in computed)
+        {
+            if (!evaluated.TryGetValue(field.Key, out var json))
+            {
+                diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, field.Key),
+                    $"Циклическая зависимость расчётного поля «{Title(field)}».", CycleCode));
+                continue;
+            }
+            if (json.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object or JsonValueKind.Array)) continue;
+
             try
             {
-                scope[key] = evaluator.Evaluate(f.Expression!, scope);
+                evaluated[field.Key] = JsonSerializer.SerializeToElement(scope[field.Key]);
             }
             catch (Exception ex)
             {
-                diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, key),
-                    $"Ошибка расчётного поля «{Title(f)}»: {ex.Message}", "computed-error"));
-                scope[key] = null;
+                ReportError(field, ex);
+                scope[field.Key] = null;
+                evaluated[field.Key] = NullValue;
             }
         }
-        return order; // только вычисленные (не циклические) — их пишем в вывод
+        return evaluated;
+
+        string? EvaluateChain(string root)
+        {
+            if (previews.TryGetValue(root, out var cached)) return PublishWhenReady(root, cached);
+
+            var chain = new Stack<PendingField>();
+            var pending = new HashSet<string> { root };
+            chain.Push(new PendingField(root, isolated: false));
+            string? waitingFor = null;
+            try
+            {
+                while (true)
+                {
+                    var field = chain.Peek();
+                    var run = EvaluateField(field, out var dependency);
+                    var changed = field.Attempt.HasChanges;
+                    if (dependency is not null)
+                    {
+                        if (field.Key == root) waitingFor = dependency;
+                        if (!pending.Add(dependency)) return waitingFor;
+                        field.WroteBeforeRead |= changed;
+                        // До возврата зависимости ей видны записи перед get. Такие чтения
+                        // принадлежат этой попытке и не попадают в общий кэш.
+                        chain.Push(new PendingField(dependency, field.Isolated || changed));
+                        continue;
+                    }
+
+                    if (changed || field.WroteBeforeRead)
+                    {
+                        if (field.Key != root) return waitingFor;
+                        chain.Pop();
+                        SaveWrittenObjects(run);
+                        Commit(root, run, changed: true);
+                        return null;
+                    }
+
+                    if (field.Key != root || run.Inputs.Count > 0)
+                    {
+                        run.TrackOutput();
+                        if (!field.Isolated) previews[field.Key] = run;
+                    }
+                    if (field.Key == root)
+                    {
+                        chain.Pop();
+                        return PublishWhenReady(root, run);
+                    }
+
+                    pending.Remove(chain.Pop().Key);
+                    var caller = chain.Peek();
+                    caller.Inputs.Add(field.Key, run);
+                    caller.Attempt.Rollback();
+                    caller.Attempt = new ComputedFieldAttempt();
+                }
+            }
+            finally
+            {
+                foreach (var field in chain) field.Attempt.Rollback();
+            }
+        }
+
+        // Несколько пробных полей могут вернуть один и тот же объект. Сохраняем
+        // подтверждённую запись и у источника, иначе повторный расчёт создаст его заново.
+        void SaveWrittenObjects(FieldRun writer)
+        {
+            var visited = new HashSet<string>();
+            var remaining = new Stack<FieldRun>();
+            remaining.Push(writer);
+            while (remaining.TryPop(out var run))
+            {
+                foreach (var (name, input) in run.Inputs)
+                {
+                    if (evaluated.ContainsKey(name) || !visited.Add(name)) continue;
+                    remaining.Push(input);
+                    if (input.Snapshot?.HasChanges != true) continue;
+                    scope[name] = input.Value;
+                    evaluated.Add(name, default);
+                }
+            }
+        }
+
+        string? PublishWhenReady(string key, FieldRun run)
+        {
+            // Пока хотя бы одно чтение пробное, итог потребителя может измениться.
+            foreach (var input in run.Inputs.Keys)
+                if (!evaluated.ContainsKey(input)) return input;
+            Commit(key, run, changed: false);
+            return null;
+        }
+
+        void Commit(string key, FieldRun run, bool changed)
+        {
+            if (run.Error is { } error) ReportError(byKey[key], error);
+            previews.Remove(key);
+            evaluated.Add(key, run.Json);
+            scope[key] = run.Value;
+
+            if (changed)
+            {
+                previews.Clear();
+                // Условия прежних ожиданий могли измениться вместе с общим объектом.
+                foreach (var waiting in waiters.Values)
+                    foreach (var waiter in waiting) ready.Enqueue(waiter, priorities[waiter]);
+                waiters.Clear();
+            }
+            else if (waiters.Remove(key, out var woken))
+            {
+                foreach (var waiter in woken) ready.Enqueue(waiter, priorities[waiter]);
+            }
+        }
+
+        FieldRun EvaluateField(PendingField current, out string? dependency)
+        {
+            var f = byKey[current.Key];
+            var attempt = current.Attempt;
+            string? deferredField = null;
+            object? value = null;
+            Exception? error = null;
+            var json = NullValue;
+            try
+            {
+                value = evaluator.Evaluate(f.Expression!, ReadField);
+                // Соседняя формула может исправить объект до сериализации. Скалярные
+                // результаты и массивы без общих объектов проверяются сразу.
+                if (deferredField is null)
+                    json = HasSharedObject(value) ? default : JsonSerializer.SerializeToElement(value);
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+                value = null;
+            }
+
+            dependency = deferredField;
+            return new(value, json, error, current.Inputs);
+
+            object? ReadField(string requested)
+            {
+                if (deferredField is not null) throw new DeferredReadException();
+                if (ResolveKey(requested, keys) is not { } field) return null;
+                if (!byKey.ContainsKey(field) || evaluated.ContainsKey(field)) return attempt.Read(scope[field]);
+                if (current.Inputs.TryGetValue(field, out var input)) return attempt.Read(input.Value);
+                if (!current.Isolated && previews.TryGetValue(field, out var cached) && !attempt.HasChanges)
+                {
+                    current.Inputs.Add(field, cached);
+                    return attempt.Read(cached.Value);
+                }
+
+                deferredField = field;
+                throw new DeferredReadException();
+            }
+        }
+
+        void ReportError(SchemaFieldInfo field, Exception ex) =>
+            diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, field.Key),
+                $"Ошибка расчётного поля «{Title(field)}»: {ex.Message}", "computed-error"));
     }
+
+    private static bool HasSharedObject(object? value)
+    {
+        if (value is IDictionary or IDictionary<string, object?>) return true;
+        if (value is not IList list) return false;
+
+        // Jint передаёт элементы массива в новый JS-массив, сохраняя ссылки на объекты.
+        var pending = new Stack<IList>();
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        pending.Push(list);
+        while (pending.TryPop(out var items))
+        {
+            if (!seen.Add(items)) continue;
+            foreach (var item in items)
+            {
+                if (item is IDictionary or IDictionary<string, object?>) return true;
+                if (item is IList nested) pending.Push(nested);
+            }
+        }
+        return false;
+    }
+
+    private static Dictionary<string, object?> BuildVars<T>(IReadOnlyDictionary<string, T> data,
+        ILookup<string, string> schemaKeys)
+    {
+        var scope = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var storedKeys = data.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
+        foreach (var keys in schemaKeys)
+        {
+            var oldKey = keys.Count() == 1 ? OnlyKey(storedKeys[keys.Key]) : null;
+            foreach (var key in keys)
+            {
+                if (!data.TryGetValue(key, out var value) && oldKey is not null) value = data[oldKey];
+                scope[key] = ToClr(value);
+            }
+        }
+        // Реквизиты вне схемы по-прежнему доступны формулам, если не скрывают объявленное поле.
+        foreach (var (key, value) in data)
+            if (!schemaKeys.Contains(key)) scope[key] = ToClr(value);
+        return scope;
+    }
+
+    private static string? ResolveKey(string key, ILookup<string, string> keys)
+    {
+        var matches = keys[key];
+        return matches.Contains(key, StringComparer.Ordinal) ? key : OnlyKey(matches);
+    }
+
+    private static string? OnlyKey(IEnumerable<string> keys) => keys.Take(2).ToArray() is [var match] ? match : null;
 
     /// <summary>Объявленный composite-тип поля (complex/doc-ref/array/doc-array), иначе null.</summary>
     private static Guid? CompositeTypeOf(string key, IReadOnlyDictionary<string, SchemaFieldInfo> fields)
@@ -144,42 +399,35 @@ public static class ComputedFieldResolver
            && (DocumentTypeSchemaReader.IsSingleComposite(f.Type) || DocumentTypeSchemaReader.IsMultiValued(f.Type))
             ? tid : null;
 
-    /// <summary>Ключи полей, на которые ссылается выражение через get("…").</summary>
-    public static IReadOnlyList<string> ReferencedKeys(string expression)
-        => GetRef.Matches(expression).Select(m => m.Groups[1].Value).Distinct().ToList();
-
-    // Kahn: порядок вычисления (зависимости раньше зависимых) + ключи в циклах (не вычисляются). Стабильно.
-    private static (List<string> Order, List<string> Cyclic) TopoSort(
-        List<string> nodes, Dictionary<string, HashSet<string>> deps)
+    // Подсказки задают порядок запуска. Циклы определяются по фактическим чтениям.
+    private static IEnumerable<string> EvaluationOrder(
+        Dictionary<string, SchemaFieldInfo> computed, Func<SchemaFieldInfo, IEnumerable<string>> getHints)
     {
-        var indeg = nodes.ToDictionary(n => n, n => deps[n].Count);
-        var dependents = nodes.ToDictionary(n => n, _ => new List<string>());
-        foreach (var n in nodes)
-            foreach (var d in deps[n])
-                dependents[d].Add(n);
-
-        var ready = new List<string>(nodes.Where(n => indeg[n] == 0));
-        var order = new List<string>();
-        while (ready.Count > 0)
+        var dependencies = new Dictionary<string, int>();
+        var dependents = computed.Keys.ToDictionary(key => key, _ => new List<string>());
+        foreach (var (key, field) in computed)
         {
-            var n = ready[0];
-            ready.RemoveAt(0);
-            order.Add(n);
-            foreach (var m in dependents[n])
-                if (--indeg[m] == 0)
-                    ready.Add(m);
+            var count = 0;
+            foreach (var dependency in getHints(field).Where(computed.ContainsKey).Distinct())
+            {
+                dependents[dependency].Add(key);
+                count++;
+            }
+            dependencies.Add(key, count);
         }
-        var cyclic = nodes.Where(n => !order.Contains(n)).ToList();
-        return (order, cyclic);
+
+        var ready = new Queue<string>(computed.Keys.Where(key => dependencies[key] == 0));
+        while (ready.TryDequeue(out var key))
+        {
+            yield return key;
+            foreach (var dependent in dependents[key])
+                if (--dependencies[dependent] == 0)
+                    ready.Enqueue(dependent);
+        }
     }
 
-    private static Dictionary<string, object?> BuildVars(GenerationContext ctx)
-    {
-        var vars = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (k, v) in ctx.Data)
-            vars[k] = ToClr(v);
-        return vars;
-    }
+    private static IEnumerable<string> LegacyHints(SchemaFieldInfo field) =>
+        LegacyOrderHint.Matches(field.Expression!).Select(match => match.Groups[1].Value);
 
     // JsonElement → CLR-примитив для движка (число → double; строка/bool как есть; объект/массив → сырой
     // JSON-текст). Не-JSON значения (напр. резолвнутый enum-label — строка) отдаём как есть.

@@ -111,6 +111,54 @@ public class EntityResolverTests(IntegrationTestFixture fixture) : IAsyncLifetim
     }
 
     [Fact]
+    public async Task Computed_KeysWithDifferentCaseSurviveDocumentAndReferenceResolution()
+    {
+        var setId = await SetupSetAsync();
+        using var s = fixture.Services.CreateScope();
+        var mediator = M(s);
+        using var sourceSchema = JsonDocument.Parse("""
+            {"fields":[
+              {"key":"Код","type":"string"}, {"key":"код","type":"string"}, {"key":"Марка","type":"string"},
+              {"key":"Пара","type":"string","computed":true,"expression":"get('Код') + ' / ' + get('код')"},
+              {"key":"Неоднозначный","type":"string","computed":true,"expression":"get('КОД')"},
+              {"key":"Маркировка","type":"string","computed":true,"expression":"get('МАРКА')"}
+            ]}
+            """);
+        var source = await mediator.Send(new CreateDocumentTypeCommand(
+            "Источник", "SOURCE_CASE_PAIR", DocumentTypeKind.Document, null, sourceSchema));
+        var sourceId = await DocAsync(setId, source.Id, "{'Код':'Север','код':'Запас','Марка':'А17'}");
+        await mediator.Send(new UpdatePluginDataCommand(sourceId, J("{'код':'Юг','марка':'Б23'}")));
+        using var ownerSchema = JsonSerializer.SerializeToDocument(new
+        {
+            fields = new[] { new { key = "Источник", type = "doc-ref", typeId = source.Id } },
+        });
+        var owner = await mediator.Send(new CreateDocumentTypeCommand(
+            "Владелец", "OWNER_CASE_PAIR", DocumentTypeKind.Document, null, ownerSchema));
+        var ownerId = await DocAsync(setId, owner.Id,
+            $"{{'Источник':{{'$ref':'instance','instanceId':'{sourceId}'}}}}");
+
+        var resolver = s.ServiceProvider.GetRequiredService<IEntityResolver>();
+        var sourceView = DocumentView.From((await mediator.Send(new GetDocumentInstanceQuery(sourceId)))!);
+        var ownerView = DocumentView.From((await mediator.Send(new GetDocumentInstanceQuery(ownerId)))!);
+        var sourceContext = await resolver.ResolveAsync(sourceView);
+        var ownerContext = await resolver.ResolveAsync(ownerView);
+        var diagnostics = new List<ResolutionDiagnostic>();
+        await resolver.ResolveComputedFieldsAsync(sourceContext, sourceView, diagnostics);
+        await resolver.ResolveComputedFieldsAsync(ownerContext, ownerView, diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("Север", E(sourceContext, "Код").GetString());
+        Assert.Equal("Юг", E(sourceContext, "код").GetString());
+        Assert.Equal("Север / Юг", sourceContext.Data["Пара"]);
+        Assert.Null(sourceContext.Data["Неоднозначный"]);
+        Assert.Equal("Б23", sourceContext.Data["Маркировка"]);
+        var resolvedSource = E(ownerContext, "Источник");
+        Assert.Equal("Север / Юг", resolvedSource.GetProperty("Пара").GetString());
+        Assert.Equal(JsonValueKind.Null, resolvedSource.GetProperty("Неоднозначный").ValueKind);
+        Assert.Equal("Б23", resolvedSource.GetProperty("Маркировка").GetString());
+    }
+
+    [Fact]
     public async Task Computed_NestedComposite_EvaluatedInOwnScope()
     {
         var setId = await SetupSetAsync();
