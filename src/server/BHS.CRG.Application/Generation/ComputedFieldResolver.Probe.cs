@@ -22,7 +22,7 @@ public static partial class ComputedFieldResolver
             return false;
         var original = preserveReference ? input.OriginalObject : input.OriginalValue;
         if (original is null) return ComputedFieldAttempt.SameValue(input.Value, actual.Value);
-        return original.Matches(ComputedValueSnapshot.Capture(actual.Value, actual.Reads.Contains,
+        return original.Matches(ComputedValueSnapshot.Capture(actual.Value, actual.Reads.Contains, actual.Origins,
             compareSharedContents: !preserveReference));
     }
 
@@ -102,8 +102,9 @@ public static partial class ComputedFieldResolver
                 });
                 if (result is null || writes?.TryApply(trial) == false) continue;
 
-                available.Add(key, result);
-                // Состояние пробы сохраняет и записи, и результаты просмотренного префикса.
+                // Чистое поле с пробными входами в обычной очереди ждёт их публикации.
+                if (writes is not null || result.Inputs.Count == 0) available.Add(key, result);
+                // Состояние пробы сохраняет записи и готовые результаты просмотренного префикса.
                 if (writes is not null && !inputsStillEquivalent(available)) return key;
             }
             return null;
@@ -146,19 +147,42 @@ public static partial class ComputedFieldResolver
         var journal = new ComputedFieldAttempt();
         var runs = new List<(string Key, FieldRun Run)>();
         var available = new Dictionary<string, FieldRun>();
+        var priorities = candidates.Select((name, index) => (name, index))
+            .ToDictionary(candidate => candidate.name, candidate => candidate.index);
+        var ready = new PriorityQueue<string, int>(priorities.Select(entry => (entry.Key, entry.Value)));
+        var waiting = new Dictionary<string, string>();
+        var deferred = new HashSet<string>();
         var accepted = false;
         try
         {
-            foreach (var next in candidates)
+            while (ready.TryDequeue(out var next, out _))
             {
                 var field = new PendingField(next, isolated: true, available);
                 field.Inputs.Add(key, input);
                 var (run, dependency) = evaluate(field, journal);
-                if (dependency is not null || run.Error is not null
-                    || (field.Attempt.HasChanges && !inputStillEquivalent())) return null;
+                var changed = field.Attempt.HasChanges;
+                if (dependency is not null)
+                {
+                    if (changed || next == dependency || !priorities.ContainsKey(dependency)) return null;
+                    waiting.Add(next, dependency);
+                    deferred.Add(next);
+                    continue;
+                }
+
+                // Поле, начавшее писать после отложенного get, проверяет обычная очередь.
+                if (run.Error is not null || (changed && (deferred.Contains(next) || !inputStillEquivalent())))
+                    return null;
                 runs.Add((next, run));
                 available.Add(next, run);
+
+                // Запись может переключить фактическую ветку даже у ожидающего читателя.
+                foreach (var candidate in waiting.Where(entry => changed || entry.Value == next).Select(entry => entry.Key).ToArray())
+                {
+                    waiting.Remove(candidate);
+                    ready.Enqueue(candidate, priorities[candidate]);
+                }
             }
+            if (waiting.Count != 0) return null;
             accepted = true;
             return runs;
         }

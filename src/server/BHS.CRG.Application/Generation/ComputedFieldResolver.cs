@@ -25,7 +25,8 @@ public static partial class ComputedFieldResolver
     private sealed class DeferredReadException : Exception { }
 
     private sealed record FieldRun(
-        object? Value, JsonElement Json, Exception? Error, Dictionary<string, FieldRun> Inputs, ComputedFieldAttempt Reads)
+        object? Value, JsonElement Json, Exception? Error, Dictionary<string, FieldRun> Inputs,
+        ComputedFieldAttempt Reads, ComputedObjectOrigins Origins)
     {
         public ComputedFieldAttempt? Snapshot { get; private set; }
         public ComputedValueSnapshot? OriginalValue { get; private set; }
@@ -33,8 +34,8 @@ public static partial class ComputedFieldResolver
 
         public void TrackOutput()
         {
-            OriginalValue = ComputedValueSnapshot.Capture(Value, Reads.Contains);
-            OriginalObject = ComputedValueSnapshot.Capture(Value, Reads.Contains, compareSharedContents: false);
+            OriginalValue = ComputedValueSnapshot.Capture(Value, Reads.Contains, Origins);
+            OriginalObject = ComputedValueSnapshot.Capture(Value, Reads.Contains, Origins, compareSharedContents: false);
             if (HasSharedObject(Value))
             {
                 Snapshot = new ComputedFieldAttempt();
@@ -151,6 +152,7 @@ public static partial class ComputedFieldResolver
         var keys = scope.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
         var evaluated = new Dictionary<string, JsonElement>();
         var previews = new Dictionary<string, FieldRun>();
+        var origins = new ComputedObjectOrigins();
 
         IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
         var order = EvaluationOrder(byKey, LegacyHints).ToList();
@@ -443,7 +445,8 @@ public static partial class ComputedFieldResolver
                 value = null;
             }
 
-            return new(new FieldRun(value, json, error, inputs, attempt), deferredField);
+            if (deferredField is null) origins.Remember(current.Key, value, attempt.Contains);
+            return new(new FieldRun(value, json, error, inputs, attempt, origins), deferredField);
 
             object? ReadField(string requested)
             {

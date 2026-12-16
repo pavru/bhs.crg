@@ -114,16 +114,99 @@ public partial class ComputedFieldResolverTests
     }
 
     [Theory]
-    [InlineData(32)]
-    [InlineData(80)]
-    public void Issue2358_AReaderOfTheLastWriterDoesNotRetryTheGroup(int length)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Issue2358_PureCandidateAwaitsItsFinalInputDuringTrial(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({flag:0,other:0,paid:0})", "complex"),
+            Computed("writer", "get('data').paid = get ('amount') ?? 2"),
+            Computed("pure", "(get('data'), get ('flag'))"),
+            Computed("editFlag", "get('data').flag=1"),
+            Computed("edit", "get('data').other=get ('pure')"),
+            Computed("flag", "get('data').flag"),
+            Computed("amount", "get('data').other ? 2 : 1"),
+            Computed("reader", "get('data').paid")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("pure").GetInt32());
+        foreach (var name in new[] { "writer", "amount", "reader" })
+            Assert.Equal(2, row.GetProperty(name).GetInt32());
+        Assert.Equal(2, row.GetProperty("data").GetProperty("paid").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Issue2358_RecreatedProvisionalSourceKeepsReaderAfterWriter(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({paid:0,other:0})", "complex"),
+            Computed("writer", "get('data').paid = get ('alias').child.value"),
+            Computed("reader", "get('data').paid"),
+            Computed("edit", "get('data').other=1"),
+            Computed("alias", "(get('data'), ({child:get ('item')}))", "complex"),
+            Computed("item", "(get('data'), ({value:1}))", "complex")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("reader").GetInt32());
+        Assert.Equal(1, row.GetProperty("data").GetProperty("paid").GetInt32());
+        Assert.Equal(1, row.GetProperty("alias").GetProperty("child").GetProperty("value").GetInt32());
+    }
+
+    [Fact]
+    public void Issue2358_ProvisionalLinksToDifferentPathsStayDistinct()
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({flag:0})", "complex"),
+            Computed("writer", "(get ('alias').child.value += 1, get('data').flag=1)"),
+            Computed("alias", "({child:get('data').flag === 0 ? get ('item').left : get ('item').right})", "complex"),
+            Computed("item", "(get('data'), ({left:{value:0},right:{value:0}}))", "complex")
+        ], new JintExpressionEvaluator(), diagnostics, nested: false);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(0, row.GetProperty("alias").GetProperty("child").GetProperty("value").GetInt32());
+        Assert.Equal(0, row.GetProperty("item").GetProperty("right").GetProperty("value").GetInt32());
+    }
+
+    [Fact]
+    public void Issue2358_GroupRechecksEarlierReaderAfterAWriteChangesItsBranch()
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value:0,ready:0,out:0})", "complex"),
+            Computed("w0", "get('data').p0=get ('amount')"),
+            Computed("reader", "get('data').ready ? get('data').out : get ('wLast')"),
+            Computed("edit", "get('data').ready=1"),
+            Computed("late", "get('data').out=1"),
+            Computed("wLast", "get('data').last=get ('amount')"),
+            Computed("amount", "get('data').value+1")
+        ], new JintExpressionEvaluator(), diagnostics, nested: false);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(0, row.GetProperty("reader").GetInt32());
+        Assert.Equal(1, row.GetProperty("data").GetProperty("out").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(32, true)]
+    [InlineData(32, false)]
+    [InlineData(80, true)]
+    [InlineData(80, false)]
+    public void Issue2358_AReaderOfTheLastWriterDoesNotRetryTheGroup(int length, bool readerBeforeLastWriter)
     {
         var fields = Enumerable.Range(0, length)
             .Select(i => Computed($"w{i}", $"get('data').p{i} = get ('amount')"))
             .Prepend(Computed("data", "({value:0})", "complex"))
-            .Append(Computed("reader", $"(get('data'), get ('w{length - 1}'))"))
             .Append(Computed("amount", "get('data').value+1"))
             .ToList();
+        var readerIndex = readerBeforeLastWriter ? length / 2 + 1 : length + 1;
+        fields.Insert(readerIndex, Computed("reader", $"(get('data'), get ('w{length - 1}'))"));
         var diagnostics = new List<ResolutionDiagnostic>();
         var evaluator = new CountingEvaluator();
         var row = ResolveFields(fields, evaluator, diagnostics, nested: false);
@@ -132,7 +215,7 @@ public partial class ComputedFieldResolverTests
         Assert.Equal(1, row.GetProperty("reader").GetInt32());
         for (var i = 0; i < length; i++)
             Assert.Equal(1, row.GetProperty("data").GetProperty($"p{i}").GetInt32());
-        output.WriteLine($"Jint calls for {length} writers with a dependent reader: {evaluator.Expressions.Count}");
+        output.WriteLine($"Jint calls for {length} writers with a dependent reader (before last writer: {readerBeforeLastWriter}): {evaluator.Expressions.Count}");
         Assert.InRange(evaluator.Expressions.Count, fields.Count, 4 * length + 2);
     }
 
