@@ -12,19 +12,10 @@ namespace BHS.CRG.Infrastructure.Generation;
 /// </summary>
 public class JintExpressionEvaluator : IExpressionEvaluator
 {
-    public IReadOnlyList<string> ReferencedKeys(string expression) => ComputedFieldDependencies.Read(expression);
-
-    public object? Evaluate(string expression, IReadOnlyDictionary<string, object?> variables)
+    public object? Evaluate(string expression, Func<string, object?> readField)
     {
         var engine = JintSandbox.Create();
-
-        engine.SetValue("get", new Func<string, object?>(key =>
-        {
-            if (variables.TryGetValue(key, out var value)) return value;
-            var matches = variables.Where(pair => string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
-                .Take(2).ToArray();
-            return matches is [var match] ? match.Value : null;
-        }));
+        engine.SetValue("get", readField);
 
         var result = engine.Evaluate(expression);
         return result.IsNull() || result.IsUndefined() ? null : result.ToObject();

@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
@@ -9,13 +11,20 @@ namespace BHS.CRG.Application.Generation;
 /// (#370) — рекурсивный обход дерева контекста (<see cref="ResolveTree"/>) по образцу
 /// <see cref="TypeStamper"/>: расчётные поля вычисляются в КАЖДОМ объекте (inline complex, элементы
 /// array/doc-array, вложенные) в его собственном скоупе (siblings объекта). Тип объекта = сырой
-/// <c>_typeId</c> (факт. тип ссылки) ⟶ объявленный тип поля. Скоуп строго локальный — межобъектных
-/// ссылок/циклов нет, топосорт per-object (Kahn, как #309). Цикл → Error, ошибка/нет sibling → null+Warning.
+/// <c>_typeId</c> (факт. тип ссылки) ⟶ объявленный тип поля. Штатный get вычисляет зависимости
+/// внутри текущего объекта. Цикл → Error, ошибка формулы → null+Warning.
 /// Значения живут в контексте, в реквизиты не пишутся; <c>_typeId</c> сохраняется для TypeStamper.
 /// </summary>
 public static class ComputedFieldResolver
 {
     private static readonly JsonElement NullValue = JsonSerializer.SerializeToElement<object?>(null);
+    private static readonly Regex OrderHint = new(@"get\(\s*[""']([^""']+)[""']\s*\)", RegexOptions.Compiled);
+
+    // Вложенное чтение оставляет вызывающий JS-движок активным. Длинные цепочки
+    // с литеральными ключами заранее упорядочиваются и обходятся без вложенности.
+    private const int MaxPendingFields = 32;
+    private const string CycleCode = "computed-cycle";
+    private const string DepthCode = "computed-depth";
 
     /// <summary>
     /// Фаза 2 (#370): вычисляет расчётные поля по всему дереву — верхний уровень + вложенные составные.
@@ -51,7 +60,7 @@ public static class ComputedFieldResolver
 
         var schemaKeys = effectiveFields.Select(f => f.Key).ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
         var scope = BuildVars(ctx.Data, schemaKeys);
-        var evaluated = RunComputedInScope(computed, schemaKeys, scope, evaluator, diagnostics, path: "");
+        var evaluated = RunComputedInScope(computed, scope, evaluator, diagnostics, path: "");
         foreach (var key in evaluated.Keys)
             ctx.Set(key, scope[key]);
     }
@@ -96,7 +105,7 @@ public static class ComputedFieldResolver
             {
                 var schemaKeys = fields.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
                 var scope = BuildVars(dict, schemaKeys);
-                foreach (var (key, result) in RunComputedInScope(computed, schemaKeys, scope, evaluator, diagnostics, path))
+                foreach (var (key, result) in RunComputedInScope(computed, scope, evaluator, diagnostics, path))
                     dict[key] = result;
             }
         }
@@ -105,41 +114,72 @@ public static class ComputedFieldResolver
 
     // В scope остаются значения для зависимых формул. Для вложенных полей возвращаем уже проверенный JSON.
     private static Dictionary<string, JsonElement> RunComputedInScope(
-        List<SchemaFieldInfo> computed, ILookup<string, string> schemaKeys, Dictionary<string, object?> scope,
+        List<SchemaFieldInfo> computed, Dictionary<string, object?> scope,
         IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics, string path)
     {
         var byKey = computed.ToDictionary(f => f.Key);
-        var computedKeys = byKey.Keys.ToHashSet();
-        var deps = computed.ToDictionary(
-            f => f.Key,
-            f => evaluator.ReferencedKeys(f.Expression!).Select(key => DeclaredKey(key, schemaKeys)).OfType<string>()
-                .Where(computedKeys.Contains).ToHashSet());
-
-        var (order, cyclic) = TopoSort(computed.Select(f => f.Key).ToList(), deps);
-
-        foreach (var key in cyclic)
-            diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, key),
-                $"Циклическая зависимость расчётного поля «{Title(byKey[key])}».", "computed-cycle"));
-
+        var keys = scope.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
         var evaluated = new Dictionary<string, JsonElement>();
-        foreach (var key in order)
+        var active = new HashSet<string>();
+        var blocked = new Dictionary<string, string>();
+
+        foreach (var key in EvaluationOrder(byKey, keys))
+            EvaluateField(key);
+
+        foreach (var field in computed)
         {
+            if (!blocked.TryGetValue(field.Key, out var code)) continue;
+            var message = code == CycleCode
+                ? $"Циклическая зависимость расчётного поля «{Title(field)}»."
+                : $"Превышена допустимая глубина вычисления поля «{Title(field)}».";
+            diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, field.Key), message, code));
+        }
+        return evaluated;
+
+        void EvaluateField(string key, string? caller = null)
+        {
+            if (evaluated.ContainsKey(key) || blocked.ContainsKey(key)) return;
+            if (active.Contains(key))
+            {
+                blocked.Add(key, CycleCode);
+                return;
+            }
+            if (caller is not null && (active.Count >= MaxPendingFields || !RuntimeHelpers.TryEnsureSufficientExecutionStack()))
+            {
+                blocked.Add(caller, DepthCode);
+                return;
+            }
+
             var f = byKey[key];
+            active.Add(key);
             try
             {
-                var value = evaluator.Evaluate(f.Expression!, scope);
+                var value = evaluator.Evaluate(f.Expression!, requested => ReadField(key, requested));
+                if (blocked.ContainsKey(key)) return;
                 evaluated[key] = JsonSerializer.SerializeToElement(value);
                 scope[key] = value;
             }
             catch (Exception ex)
             {
+                if (blocked.ContainsKey(key)) return;
                 diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, key),
                     $"Ошибка расчётного поля «{Title(f)}»: {ex.Message}", "computed-error"));
                 scope[key] = null;
                 evaluated[key] = NullValue;
             }
+            finally
+            {
+                active.Remove(key);
+            }
         }
-        return evaluated;
+
+        object? ReadField(string caller, string requested)
+        {
+            if (blocked.ContainsKey(caller) || ResolveKey(requested, keys) is not { } key) return null;
+            if (byKey.ContainsKey(key)) EvaluateField(key, caller);
+            if (blocked.TryGetValue(key, out var code)) blocked.TryAdd(caller, code);
+            return blocked.ContainsKey(caller) ? null : scope[key];
+        }
     }
 
     private static Dictionary<string, object?> BuildVars<T>(IReadOnlyDictionary<string, T> data,
@@ -162,9 +202,9 @@ public static class ComputedFieldResolver
         return scope;
     }
 
-    private static string? DeclaredKey(string key, ILookup<string, string> schemaKeys)
+    private static string? ResolveKey(string key, ILookup<string, string> keys)
     {
-        var matches = schemaKeys[key];
+        var matches = keys[key];
         return matches.Contains(key, StringComparer.Ordinal) ? key : OnlyKey(matches);
     }
 
@@ -176,29 +216,37 @@ public static class ComputedFieldResolver
            && (DocumentTypeSchemaReader.IsSingleComposite(f.Type) || DocumentTypeSchemaReader.IsMultiValued(f.Type))
             ? tid : null;
 
-    // Kahn: порядок вычисления (зависимости раньше зависимых) + ключи в циклах (не вычисляются). Стабильно.
-    private static (List<string> Order, List<string> Cyclic) TopoSort(
-        List<string> nodes, Dictionary<string, HashSet<string>> deps)
+    // Текстовые совпадения задают только порядок запуска. Каждая оставшаяся формула
+    // тоже выполняется: ложная подсказка не может объявить цикл или пропустить поле.
+    private static IEnumerable<string> EvaluationOrder(
+        Dictionary<string, SchemaFieldInfo> computed, ILookup<string, string> keys)
     {
-        var indeg = nodes.ToDictionary(n => n, n => deps[n].Count);
-        var dependents = nodes.ToDictionary(n => n, _ => new List<string>());
-        foreach (var n in nodes)
-            foreach (var d in deps[n])
-                dependents[d].Add(n);
-
-        var ready = new List<string>(nodes.Where(n => indeg[n] == 0));
-        var order = new List<string>();
-        while (ready.Count > 0)
+        var dependencies = new Dictionary<string, int>();
+        var dependents = computed.Keys.ToDictionary(key => key, _ => new List<string>());
+        foreach (var (key, field) in computed)
         {
-            var n = ready[0];
-            ready.RemoveAt(0);
-            order.Add(n);
-            foreach (var m in dependents[n])
-                if (--indeg[m] == 0)
-                    ready.Add(m);
+            var hints = OrderHint.Matches(field.Expression!).Select(match => ResolveKey(match.Groups[1].Value, keys))
+                .OfType<string>().Where(computed.ContainsKey).Distinct();
+            var count = 0;
+            foreach (var dependency in hints)
+            {
+                dependents[dependency].Add(key);
+                count++;
+            }
+            dependencies.Add(key, count);
         }
-        var cyclic = nodes.Where(n => !order.Contains(n)).ToList();
-        return (order, cyclic);
+
+        var ready = new Queue<string>(computed.Keys.Where(key => dependencies[key] == 0));
+        while (ready.TryDequeue(out var key))
+        {
+            yield return key;
+            foreach (var dependent in dependents[key])
+                if (--dependencies[dependent] == 0)
+                    ready.Enqueue(dependent);
+        }
+        foreach (var key in computed.Keys)
+            if (dependencies[key] != 0)
+                yield return key;
     }
 
     // JsonElement → CLR-примитив для движка (число → double; строка/bool как есть; объект/массив → сырой

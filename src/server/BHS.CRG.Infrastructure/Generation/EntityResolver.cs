@@ -165,7 +165,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
 
     /// <summary>
     /// Вычисляет расчётные поля верхнего уровня (issue #368) через <see cref="ComputedFieldResolver"/>:
-    /// движок делегирован <see cref="IExpressionEvaluator"/> (Jint), обход/топосорт/диагностика — в
+    /// движок делегирован <see cref="IExpressionEvaluator"/> (Jint), обход и диагностика — в
     /// Application-резолвере. enumTypesById передаём, чтобы формула видела enum-siblings как label.
     /// </summary>
     public async Task ResolveComputedFieldsAsync(GenerationContext ctx, DocumentView instance,
