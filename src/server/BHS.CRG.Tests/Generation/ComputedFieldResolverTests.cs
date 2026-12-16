@@ -152,18 +152,6 @@ public class ComputedFieldResolverTests
     [InlineData("function get() { return 1; } globalThis.get('код')")]
     [InlineData("({ get: () => 1, value() { return this.get('код'); } }).value()")]
     [InlineData("(class { static get() { return 1; } static answer = this.get('код'); }).answer")]
-    public void ResolveRoot_LocalGetDoesNotCreateFieldDependency(string expression)
-    {
-        var ctx = new GenerationContext();
-        var diagnostics = new List<ResolutionDiagnostic>();
-
-        ComputedFieldResolver.ResolveRoot(ctx, [Computed("Код", expression)], new JintExpressionEvaluator(), diagnostics);
-
-        Assert.Empty(diagnostics);
-        Assert.Equal(1.0, D(ctx.Data["Код"]));
-    }
-
-    [Theory]
     [InlineData("var get = () => 1; get('код')")]
     [InlineData("var get = () => 1; globalThis.get('код')")]
     [InlineData("var get = () => 1; this.get('код')")]
@@ -174,18 +162,6 @@ public class ComputedFieldResolverTests
     [InlineData("var get = () => 1, result = get('код'); result")]
     [InlineData("var get = () => 1; { let get; get = null; } get('код')")]
     [InlineData("var globalThis = { get: () => 1 }; globalThis.get('код')")]
-    public void ResolveRoot_GlobalVarInitializerReplacesGetterForFollowingCalls(string expression)
-    {
-        var ctx = new GenerationContext();
-        var diagnostics = new List<ResolutionDiagnostic>();
-
-        ComputedFieldResolver.ResolveRoot(ctx, [Computed("Код", expression)], new JintExpressionEvaluator(), diagnostics);
-
-        Assert.Empty(diagnostics);
-        Assert.Equal(1.0, D(ctx.Data["Код"]));
-    }
-
-    [Theory]
     [InlineData("globalThis.get = () => 1; globalThis.get('код')")]
     [InlineData("this.get = () => 1; get('код')")]
     [InlineData("(get = () => 1, get('код'))")]
@@ -243,13 +219,24 @@ public class ComputedFieldResolverTests
         Assert.Equal(42.0, D(ctx.Data["Итого"]));
     }
 
-    [Fact]
-    public void ResolveRoot_LongLiteralChainDoesNotNestEngines()
+    [Theory]
+    [InlineData("0", "f")]
+    [InlineData("0 /* get('F0') */", "f")]
+    [InlineData("0 /* get('f0') */", "f")]
+    [InlineData("'get(\"F0\")'; 0", "f")]
+    [InlineData("false ? get('f0') : 0", "f")]
+    [InlineData("if (false) { get('F0'); } 0", "f")]
+    [InlineData("1 || get('f0'); 0", "f")]
+    [InlineData("0 && get('f0')", "f")]
+    [InlineData("0 ?? get('f0')", "f")]
+    [InlineData("var get = () => 1; get('F0'); 0", "f")]
+    [InlineData("0 /* get('F0') */", "F")]
+    public void ResolveRoot_LongLiteralChainOrdersRealReadsAheadOfFalseHints(string lastFormula, string lookupPrefix)
     {
         var ctx = new GenerationContext();
         var diagnostics = new List<ResolutionDiagnostic>();
         var fields = Enumerable.Range(0, 100)
-            .Select(i => Computed($"f{i}", $"get('f{i + 1}') + 1")).Append(Computed("f100", "0")).ToList();
+            .Select(i => Computed($"f{i}", $"get('{lookupPrefix}{i + 1}') + 1")).Append(Computed("f100", lastFormula)).ToList();
 
         ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diagnostics);
 
@@ -295,6 +282,8 @@ public class ComputedFieldResolverTests
     {
         private readonly JintExpressionEvaluator _inner = new();
         public int Count { get; private set; }
+
+        public IEnumerable<string> GetOrderHints(string expression) => _inner.GetOrderHints(expression);
 
         public object? Evaluate(string expression, Func<string, object?> readField)
         {

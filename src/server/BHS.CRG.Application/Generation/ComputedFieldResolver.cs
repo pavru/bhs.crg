@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
@@ -18,7 +17,6 @@ namespace BHS.CRG.Application.Generation;
 public static class ComputedFieldResolver
 {
     private static readonly JsonElement NullValue = JsonSerializer.SerializeToElement<object?>(null);
-    private static readonly Regex OrderHint = new(@"get\(\s*[""']([^""']+)[""']\s*\)", RegexOptions.Compiled);
 
     // Вложенное чтение оставляет вызывающий JS-движок активным. Длинные цепочки
     // с литеральными ключами заранее упорядочиваются и обходятся без вложенности.
@@ -123,7 +121,16 @@ public static class ComputedFieldResolver
         var active = new HashSet<string>();
         var blocked = new Dictionary<string, string>();
 
-        foreach (var key in EvaluationOrder(byKey, keys))
+        var order = EvaluationOrder(byKey, keys, evaluator, useAliases: true).ToList();
+        if (order.Count != byKey.Count)
+        {
+            var pending = byKey.Keys.Except(order).ToDictionary(key => key, key => byKey[key]);
+            // Подсказка по прежнему написанию может замкнуть длинную цепочку точных ключей.
+            order.AddRange(EvaluationOrder(pending, keys, evaluator, useAliases: false));
+            order.AddRange(pending.Keys.Except(order));
+        }
+
+        foreach (var key in order)
             EvaluateField(key);
 
         foreach (var field in computed)
@@ -216,16 +223,16 @@ public static class ComputedFieldResolver
            && (DocumentTypeSchemaReader.IsSingleComposite(f.Type) || DocumentTypeSchemaReader.IsMultiValued(f.Type))
             ? tid : null;
 
-    // Текстовые совпадения задают только порядок запуска. Каждая оставшаяся формула
-    // тоже выполняется: ложная подсказка не может объявить цикл или пропустить поле.
+    // Подсказки задают порядок запуска. Циклы определяются по фактическим чтениям.
     private static IEnumerable<string> EvaluationOrder(
-        Dictionary<string, SchemaFieldInfo> computed, ILookup<string, string> keys)
+        Dictionary<string, SchemaFieldInfo> computed, ILookup<string, string> keys,
+        IExpressionEvaluator evaluator, bool useAliases)
     {
         var dependencies = new Dictionary<string, int>();
         var dependents = computed.Keys.ToDictionary(key => key, _ => new List<string>());
         foreach (var (key, field) in computed)
         {
-            var hints = OrderHint.Matches(field.Expression!).Select(match => ResolveKey(match.Groups[1].Value, keys))
+            var hints = evaluator.GetOrderHints(field.Expression!).Select(hint => useAliases ? ResolveKey(hint, keys) : hint)
                 .OfType<string>().Where(computed.ContainsKey).Distinct();
             var count = 0;
             foreach (var dependency in hints)
@@ -244,9 +251,6 @@ public static class ComputedFieldResolver
                 if (--dependencies[dependent] == 0)
                     ready.Enqueue(dependent);
         }
-        foreach (var key in computed.Keys)
-            if (dependencies[key] != 0)
-                yield return key;
     }
 
     // JsonElement → CLR-примитив для движка (число → double; строка/bool как есть; объект/массив → сырой

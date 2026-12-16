@@ -8,6 +8,9 @@ namespace BHS.CRG.Application.Generation;
 /// </summary>
 public interface IExpressionEvaluator
 {
+    /// <summary>Литеральные ключи для предварительного порядка вычисления.</summary>
+    IEnumerable<string> GetOrderHints(string expression);
+
     /// <summary>Вычисляет выражение. Штатный <c>get(key)</c> вызывает <paramref name="readField"/>.
     /// Исключения движка и ошибки выражения обрабатывает вызывающий.</summary>
     object? Evaluate(string expression, Func<string, object?> readField);
