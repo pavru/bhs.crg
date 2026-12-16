@@ -165,6 +165,14 @@ const assert = require('node:assert/strict');
  assert.equal(await oldTask.getByText('В origin/master задача снята или перенесена в другой шаг.').count(), 1);
  await page.locator('#f-ready').click();
  assert.equal(await oldTask.count(), 0);
+ await page.locator('#f-all').click();
+ completed.hasUnseenMasterTasks = false;
+ completed.completionWait = 'Итоговая проверка или её предшественники ещё не подтверждены.';
+ await renderFixture(unknown);
+ await page.locator('#s-unf-00-epic_2_2')
+   .getByText(completed.completionWait).waitFor();
+ assert.equal(await page.locator('#s-unf-00-epic_2_2')
+   .getByText('Осталось архивировать change', {exact: false}).count(), 0);
  assert.deepEqual(errors,[]);
  await browser.close();
  console.log('PASS: PR milestones match OpenSpec; original dates preserved; readiness filters, dependency navigation, disclosure persistence, dark theme and mobile width');

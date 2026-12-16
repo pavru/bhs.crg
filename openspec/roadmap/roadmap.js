@@ -246,7 +246,10 @@
       if (change.hasUnseenMasterTasks && !change.archived) html += '<p class="sub">В origin/master есть незакрытые задачи, которых нет в рабочей копии. Обновите ветку перед завершением change.</p>';
       if (change.hasObsoleteTasks && !change.archived) html += '<p class="sub">Состав задач в origin/master изменился. Обновите ветку перед завершением change.</p>';
       if (!archiveStatusUnknown && !change.hasUnseenMasterTasks && !change.hasObsoleteTasks && !change.archived
-          && tasks.every(checked) && change.milestones.every(p => p.state === 'done')) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
+          && tasks.every(checked) && change.milestones.every(p => p.state === 'done')) {
+        html += '<p class="sub">' + esc(change.completionWait
+          || 'Все задачи change выполнены. Осталось архивировать change и отметить зонтик.') + '</p>';
+      }
     }
     return html + '</div></div>';
   }

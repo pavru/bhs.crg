@@ -168,7 +168,18 @@ def task_sections(sha, name, path):
     return parse_tasks(source.stdout, name)[1]
 
 
-def master_evidence(changes, confirmed_manual_patch=None):
+def config_by_change(raw, changes):
+    result = {}
+    for key, value in raw.items():
+        matches = [name for name in changes if name == key or name.startswith(key + '-')]
+        if key in changes:
+            result[key] = value
+        elif len(matches) == 1:
+            result[matches[0]] = value
+    return result
+
+
+def master_evidence(changes, confirmed_manual_patch=None, conditions=None):
     revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
     if revision.returncode:
         return None, "Для проверки готовности нужна ссылка origin/master."
@@ -190,6 +201,7 @@ def master_evidence(changes, confirmed_manual_patch=None):
             old_path = old_paths[name][0]
             old = sections if path and git("diff", "--quiet", base, sha, "--", old_path, path).returncode == 0 else (
                 task_sections(base, name, old_path))
+            evidence[name]['ancestorSections'] = old
             current = {(t.get('vertex'), t['n']) for s in sections for t in s['items']}
             evidence[name]['obsoleteTasks'] = {(t.get('vertex'), t['n']) for s in old for t in s['items']} - current
     epic = evidence.get('unf-00-epic', {})
@@ -203,6 +215,18 @@ def master_evidence(changes, confirmed_manual_patch=None):
     wait = version_wait(sha, confirmed_manual_patch)
     if not base and not wait:
         wait = "Не найден общий предок с origin/master. Обновите историю Git и рабочую ветку."
+    if conditions and base and base != sha:
+        path = f"openspec/roadmap/{conditions}"
+        old = git("show", f"{base}:{path}")
+        new = git("show", f"{sha}:{path}")
+        if new.returncode:
+            return evidence, wait or "Не удалось проверить условия дорожной карты в origin/master."
+        if old.stdout != new.stdout:
+            old_config = config_by_change(json.loads(old.stdout)["changes"], changes) if old.returncode == 0 else {}
+            new_config = config_by_change(json.loads(new.stdout)["changes"], changes)
+            for name in changes:
+                evidence.setdefault(name, {}).update(ancestorConfig=old_config.get(name, {}),
+                                                     publishedConfig=new_config.get(name, {}))
     return evidence, wait
 
 
@@ -253,7 +277,7 @@ def build_page(stage, pattern, epics, conditions, title, lead, example, history)
 
     config = json.loads((HERE / conditions).read_text(encoding="utf-8"))
     definitions = config["changes"]
-    master, wait = master_evidence(changes, config.get("confirmedManualPatch")) if stage == "unf" else (None, None)
+    master, wait = master_evidence(changes, config.get("confirmedManualPatch"), conditions) if stage == "unf" else (None, None)
     if stage == "unf":
         for name, change in changes.items():
             if master is not None:

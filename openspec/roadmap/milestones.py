@@ -86,7 +86,7 @@ def declared_vertices(name, sections, config):
             yield from section.get('vertices', [])
 
 
-def pr_dependencies(changes, configs, tasks_by_change, resolve):
+def pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges):
     vertices = {}
     vertex_tasks = {}
     for name, change in changes.items():
@@ -95,7 +95,7 @@ def pr_dependencies(changes, configs, tasks_by_change, resolve):
         for node, deps in declared_vertices(name, change['sections'], configs.get(name, {})):
             if node in vertices or node.partition('#')[0] != name:
                 raise ValueError(f'Неверный или повторный идентификатор {node}')
-            vertices[node] = deps
+            vertices[node] = [ref for ref in deps if ref not in removed_edges.get(node, ())]
         for task in tasks_by_change[name]:
             if node := task.get('vertex'):
                 vertex_tasks.setdefault(node, []).append(task['n'])
@@ -134,6 +134,25 @@ def pr_dependencies(changes, configs, tasks_by_change, resolve):
     return conditions, vertices
 
 
+def required_after(config):
+    conditions = (condition_spec(raw) for raw in config.get('after', []))
+    return {(c.get('ref'), c.get('step'), tuple(sorted(c.get('for', []))),
+             tuple(sorted(c['tasks'])) if 'tasks' in c else None)
+            for c in conditions if not c.get('optional')}
+
+
+def published_conditions_changed(local, source, part):
+    if 'publishedConfig' not in source:
+        return False
+    base, published = source['ancestorConfig'], source['publishedConfig']
+    for before, current, working in ((base, published, local),
+                                     tuple(c.get('parts', {}).get(part, {}) for c in (base, published, local))):
+        required = required_after(current)
+        if required != required_after(before) and required != required_after(working):
+            return True
+    return False
+
+
 def attach_milestones(changes, definitions, master=None, version_wait=None):
     def resolve(short):
         if short in changes:
@@ -146,11 +165,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     configs = {resolve(short): value for short, value in definitions.items()}
     tasks_by_change = {name: [t for s in change['sections'] for t in s['items']]
                        for name, change in changes.items()}
-    internal, vertices = pr_dependencies(changes, configs, tasks_by_change, resolve)
     evidence = master if master is not None else {}
     master_parts = {}
     master_pending = {}
     master_vertices = {}
+    ancestor_vertices = {}
     for name, tasks in tasks_by_change.items():
         source = evidence.get(name, {})
         confirmed = source.get('tasks', ())
@@ -159,6 +178,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             master_parts[name] = infer_parts({**changes[name], 'sections': sections}, configs.get(name, {}))
             master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
             master_vertices.update(declared_vertices(name, sections, configs.get(name, {})))
+        if 'ancestorSections' in source:
+            ancestor_vertices.update(declared_vertices(name, source['ancestorSections'], configs.get(name, {})))
         local_numbers = {t['n'] for t in tasks}
         changes[name]['hasUnseenMasterTasks'] = any(
             number not in local_numbers for _, number in master_pending.get(name, ()))
@@ -166,6 +187,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             task['merged'] = task_key(task) in confirmed
             task['obsolete'] = task_key(task) in source.get('obsoleteTasks', ())
         changes[name]['hasObsoleteTasks'] = any(t['obsolete'] for t in tasks)
+    removed_edges = {node: set(ancestor_vertices.get(node, [])) - set(deps)
+                     for node, deps in master_vertices.items()}
+    internal, vertices = pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges)
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
     for name, change in changes.items():
         if name.endswith('-00-epic'):
@@ -224,6 +248,12 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return [ref for ref in master_vertices.get(node, ())
                 if ref not in local and not published_step_done(ref)]
 
+    try:
+        check_cycles({node: [*refs, *pending_published_prerequisites(node)]
+                      for node, refs in vertices.items()})
+    except ValueError:
+        version_wait = version_wait or 'Графы рабочей копии и origin/master задают несовместимый порядок PR. Обновите рабочую ветку.'
+
     def step_done(node, own):
         name, _, step = node.partition('#')
         if not step:
@@ -240,8 +270,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return False
         # Приёмку после слияния записывают в рабочей копии следующего PR.
         if name == own and step.startswith('accept-'):
+            if published_conditions_changed(configs.get(name, {}), evidence.get(name, {}), step.removeprefix('accept-')):
+                return False
             return (all(task_done(t) for t in picked)
-                    and all(step_done(ref, own) for ref in vertices[node]))
+                    and all(step_done(ref, own) for ref in vertices.get(node, ())))
         return all(t['merged'] for t in picked)
 
     def selector_done(picked, target, own):
@@ -282,8 +314,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             done = archive_done(target_name)
             label = (f'{target_name}: архив и отметка зонтика в master'
                      if master is not None else f'{target_name}: change архивирован')
+        visible = sorted((t for t in picked if not t['obsolete']), key=lambda t: t['merged'])
         return {
-            'change': target_name, 'target': target_id, 'tasks': [t['n'] for t in picked],
+            'change': target_name, 'target': target_id, 'tasks': [t['n'] for t in visible],
+            'explicitTasks': bool(number) or 'tasks' in raw,
             'label': raw.get('label', label), 'done': done, 'optional': raw.get('optional', False),
             'for': raw.get('for'), 'source': target['path'] + '/tasks.md',
         }
@@ -310,16 +344,22 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     step_dependencies.append(raw)
             conditions = [condition(raw, name) for raw in
                           step_dependencies + settings.get('after', [])]
-            part_tasks = select(tasks, part['tasks'])
+            all_part_tasks = select(tasks, part['tasks'])
+            part_tasks = [t for t in all_part_tasks if not t['obsolete']]
             for c in conditions:
                 if c['target'] == part['id']:
                     raise ValueError(f'Веха зависит от самой себя: {part["id"]}')
-                c['applies'] = [t['n'] for t in select(part_tasks, c['for'])] if c['for'] else part['tasks']
+                applies = select(all_part_tasks, c['for']) if c['for'] else part_tasks
+                c['applies'] = [t['n'] for t in applies if not t['obsolete']]
+            conditions = [c for c in conditions if c['applies']]
             part['conditions'] = conditions
-            part_tasks = [t for t in part_tasks if not t['obsolete']]
             pending = [t['n'] for t in part_tasks if not task_done(t)]
-            plan_wait = extra_pending(name, str(part['number']), part_tasks)
-            if plan_wait:
+            config_wait = published_conditions_changed(config, evidence.get(name, {}), str(part['number']))
+            task_wait = extra_pending(name, str(part['number']), part_tasks)
+            plan_wait = config_wait or bool(task_wait)
+            if config_wait:
+                part['versionWait'] = 'В origin/master изменились обязательные условия дорожной карты. Обновите рабочую ветку.'
+            elif task_wait:
                 part['versionWait'] = 'В origin/master есть незакрытые задачи этой вехи. Обновите рабочую ветку и пересоберите карту.'
             elif version_wait and pending:
                 part['versionWait'] = version_wait
@@ -357,13 +397,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             else:
                 part['state'] = 'ready'
 
+        final = f'{name}#accept-final'
+        change['completionWait'] = version_wait
+        if not version_wait and (final in vertices or final in master_vertices) and not step_done(final, name):
+            change['completionWait'] = 'Итоговая проверка или её предшественники ещё не подтверждены.'
+
     # Проверка графа именно задач: зависимость на часть PR не блокирует весь PR.
     for name, change in changes.items():
         for part in change.get('milestones', []):
             for c in part['conditions']:
                 if c['optional']:
                     continue
-                needs = c['tasks'] or [t['n'] for t in tasks_by_change[c['change']]]
+                needs = c['tasks'] if c['explicitTasks'] else [t['n'] for t in tasks_by_change[c['change']]]
                 for n in c['applies']:
                     graph.setdefault((name, n), set()).update(
                         (c['change'], other) for other in needs

@@ -164,6 +164,80 @@ class RoadmapTests(unittest.TestCase):
                 self.assertEqual(part['startable'], expected)
                 self.assertTrue(next(t for t in tasks(changes, catalogs) if t['n'] == '2.79')['obsolete'])
 
+    def test_unf_stale_catalog_uses_reordered_steps_from_master(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-02-system-catalogs'
+        master = {}
+        published = copy.deepcopy(changes)
+        original = changes[name]['sections']
+        sections = published[name]['sections']
+        steps = next(s['prSteps'] for s in sections if any(h.startswith('PR 2K.') for h in s.get('prSteps', [])))
+        k = next(i for i, title in enumerate(steps) if title.startswith('PR 2K.'))
+        steps[k], steps[k + 1] = steps[k + 1], steps[k]
+        confirm_steps(published, master, name, '1', *('2' + c for c in 'ABCDEFGHIJ'))
+        master[name].update(sections=sections, ancestorSections=original)
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[name]['milestones'][1]['startable'], ['2.27', '2.61', '2.28'])
+
+    def test_unf_stale_roadmap_waits_for_new_required_config(self):
+        changes, definitions = unf_without_progress()
+        desk = 'unf-14-operator-desk'
+        master = published_archives('unf-10-apply-refresh')
+        confirm_steps(changes, master, desk, '1', 'accept-1')
+        local = definitions[desk]
+        published = copy.deepcopy(local)
+        master[desk].update(ancestorConfig=copy.deepcopy(local), publishedConfig=published)
+        published['parts']['2']['note'] = 'Текст, не меняющий условий'
+
+        def ready():
+            attach_milestones(changes, definitions, master)
+            return changes[desk]['milestones'][1]['startable']
+
+        self.assertEqual(ready(), ['2.11', '2.12'])
+        published['parts']['2']['after'] = [{'ref': 'unf-11-schedule', 'for': ['2.11', '2.12']}]
+        self.assertEqual(ready(), [])
+        self.assertIn('изменились обязательные условия', changes[desk]['milestones'][1]['versionWait'])
+        local['parts']['2']['after'] = published['parts']['2']['after']
+        self.assertEqual(ready(), [])
+        master.update(published_archives('unf-11-schedule'))
+        self.assertEqual(ready(), ['2.11', '2.12'])
+
+    def test_unf_final_acceptance_and_version_gate_the_archive_hint(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-13-packages'
+        master = published_archives('unf-10-apply-refresh')
+        published = copy.deepcopy(changes)
+        sections = published[name]['sections']
+        final_deps = next(deps for s in sections for node, deps in s.get('vertices', [])
+                          if node == f'{name}#accept-final')
+        final_deps.append('unf-11-schedule')
+        confirm_steps(published, master, name, '1', 'accept-1', '2A', '2B', '2C', 'accept-2', '3A', '3B', '3C', 'accept-3')
+        confirm_steps(changes, {}, name, 'accept-final')
+        master[name]['sections'] = sections
+        attach_milestones(changes, definitions, master)
+        self.assertIn('предшественники', changes[name]['completionWait'])
+        master.update(published_archives('unf-11-schedule'))
+        attach_milestones(changes, definitions, master, 'Ожидается повышение версии')
+        self.assertEqual(changes[name]['completionWait'], 'Ожидается повышение версии')
+        attach_milestones(changes, definitions, master)
+        self.assertIsNone(changes[name]['completionWait'])
+
+    def test_unf_dependency_points_to_current_task_after_first_task_removed(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-02-system-catalogs'
+        master = {}
+        published = copy.deepcopy(changes)
+        confirm_steps(published, master, name, '1', *('2' + c for c in 'ABCDEFGHIJ'))
+        sections = published[name]['sections']
+        removed = next(t for t in tasks(published, name) if t['n'] == '2.25')
+        next(s for s in sections if removed in s['items'])['items'].remove(removed)
+        master[name].update(sections=sections, obsoleteTasks={(removed['vertex'], removed['n'])})
+        attach_milestones(changes, definitions, master)
+        part = changes[name]['milestones'][1]
+        gate = next(c for c in part['conditions'] if c['label'].startswith(f'{name}#2K:'))
+        self.assertEqual(part['startable'], ['2.79', '2.26'])
+        self.assertEqual(gate['tasks'], ['2.79', '2.26'])
+
     def test_unf_fetch_with_extra_pending_master_task_blocks_local_and_external_steps(self):
         changes, definitions = unf_without_progress()
         history, schedule = 'unf-12-history', 'unf-11-schedule'
@@ -383,13 +457,18 @@ class RoadmapTests(unittest.TestCase):
                 name = 'unf-02-system-catalogs'
                 path = f'openspec/changes/{name}/tasks.md'
                 publish(path, '## 2. Веха\n### PR 2K. Шаг\n- [ ] 2.79 Перенос\n- [ ] 2.80 Удаление\n', 'plan')
+                cfg = 'milestones-unf.json'
+                publish(f'openspec/roadmap/{cfg}', '{"changes":{"unf-02":{"after":[]}}}', 'plan')
                 git('branch', 'working-plan')
                 publish(path, '## 2. Веха\n### PR 2L. Шаг\n- [x] 2.79 Перенос\n', 'revise plan')
+                publish(f'openspec/roadmap/{cfg}', '{"changes":{"unf-02":{"after":["unf-04"]}}}', 'revise plan')
                 git('checkout', 'working-plan')
-                master, wait = master_evidence({name})
+                master, wait = master_evidence({name}, conditions=cfg)
                 self.assertIsNone(wait)
                 self.assertEqual(master[name]['obsoleteTasks'], {(f'{name}#2K', '2.79'), (f'{name}#2K', '2.80')})
                 self.assertEqual(master[name]['tasks'], {(f'{name}#2L', '2.79')})
+                self.assertEqual(master[name]['ancestorConfig']['after'], [])
+                self.assertEqual(master[name]['publishedConfig']['after'], ['unf-04'])
 
     def test_unf_catalog_pr_steps_belong_to_their_parent_milestones(self):
         changes = load(UNF_CHANGE)
