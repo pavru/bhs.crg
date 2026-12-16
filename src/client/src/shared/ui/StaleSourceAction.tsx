@@ -22,7 +22,7 @@ import { Tooltip } from './Tooltip';
  * наборы данных потерял бы несохранённые правки формы (и адреса у источника уровня комплекта там
  * попросту нет).
  */
-export function StaleSourceAction({ source }: { source: DataSetBindingSource | undefined }) {
+export function StaleSourceAction({ source, canEdit }: { source: DataSetBindingSource | undefined; canEdit: boolean }) {
   const recognize = useRecognizeSource();
   const [confirm, setConfirm] = useState(false);
   const [refusal, setRefusal] = useState<RecognitionRefusal | null>(null);
@@ -52,7 +52,7 @@ export function StaleSourceAction({ source }: { source: DataSetBindingSource | u
           <Icon icon={Warning} size={18} /> устарело
         </span>
       </Tooltip>
-      {scope !== 'None' && (
+      {canEdit && scope !== 'None' && (
       <Tooltip content="Перераспознать источник">
         <button type="button" onClick={() => setConfirm(true)} disabled={recognize.isPending}
           className="p-1.5 rounded-xs text-warning state-layer focus-ring disabled-content shrink-0" aria-label="Перераспознать источник">
@@ -61,7 +61,7 @@ export function StaleSourceAction({ source }: { source: DataSetBindingSource | u
       </Tooltip>
       )}
 
-      <ConfirmDialog open={confirm} onOpenChange={o => { if (!o) setConfirm(false); }}
+      <ConfirmDialog open={canEdit && confirm} onOpenChange={o => { if (!o) setConfirm(false); }}
         title="Перераспознать источник?"
         description={
           <div className="space-y-2">
@@ -83,13 +83,13 @@ export function StaleSourceAction({ source }: { source: DataSetBindingSource | u
         confirmLabel="Перераспознать"
         onConfirm={() => run()} />
 
-      <ConfirmDialog open={groupingConflict} onOpenChange={o => { if (!o) setGroupingConflict(false); }}
+      <ConfirmDialog open={canEdit && groupingConflict} onOpenChange={o => { if (!o) setGroupingConflict(false); }}
         title="Разбиение было скорректировано вручную"
         description={<p>Повторное распознавание сотрёт ручные правки разбиения на документы. Продолжить?</p>}
         confirmLabel="Перераспознать"
         onConfirm={() => run(true)} />
 
-      {refusal && (
+      {canEdit && refusal && (
         <RecognitionBlockedDialog message={refusal.message} configurable={refusal.configurable}
           onClose={() => setRefusal(null)} />
       )}

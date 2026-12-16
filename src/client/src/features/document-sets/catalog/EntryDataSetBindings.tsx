@@ -8,7 +8,8 @@ import {
   useListDataSetFiles, useAvailableDataSetFiles,
   useCreateDataSetBinding, useUpdateDataSetBinding, useDeleteDataSetBinding, useAutoMapDataSetSource,
 } from '@/shared/api/datasets';
-import { MappingEditor } from '@/features/document-sets/editor/DataSetsTab';
+import { useCan } from '@/shared/api/access';
+import { MappingEditor } from '@/features/document-sets/editor/MappingEditor';
 import type { CatalogScope, DataSetBinding, DataSetFile, DocumentType } from '@/shared/api/types';
 import { DATA_SET_FORMAT_LABELS, SCOPE_LABELS } from '@/shared/api/types';
 import { isScalarField, type SchemaField } from '@/shared/api/schema';
@@ -143,8 +144,9 @@ function AddEntryBindingPanel({
 }
 
 function EntryBindingRow({
-  binding, entryId, schemaFields, allDocTypes,
+  binding, entryId, schemaFields, allDocTypes, canEdit,
 }: {
+  canEdit: boolean;
   binding: DataSetBinding; entryId: string; schemaFields: SchemaField[]; allDocTypes: DocumentType[];
 }) {
   const [editing, setEditing] = useState(false);
@@ -183,19 +185,23 @@ function EntryBindingRow({
         </div>
         {/* Тот же признак и то же действие, что в форме документа (issue #815): строки привязок у
             каталога и документа свои, но расходиться им в этом нельзя. */}
-        <StaleSourceAction source={source} />
-        <IconButton label="Редактировать маппинг" onClick={() => setEditing(e => !e)} icon={Edit} />
-        {!confirming ? (
-          <IconButton label="Удалить" danger onClick={() => setConfirming(true)} icon={Delete} />
-        ) : (
-          <div className="flex items-center gap-1.5 text-body-small">
-            <button type="button" onClick={handleDelete} disabled={del.isPending} className="px-2 py-0.5 rounded-xs text-on-error text-body-small bg-error">Да</button>
-            <button type="button" onClick={() => setConfirming(false)} className="px-2 py-0.5 rounded-xs text-body-small bg-surface-container text-on-surface-variant">Нет</button>
-          </div>
+        <StaleSourceAction source={source} canEdit={canEdit} />
+        {canEdit && (
+          <>
+            <IconButton label="Редактировать маппинг" onClick={() => setEditing(e => !e)} icon={Edit} />
+            {!confirming ? (
+              <IconButton label="Удалить" danger onClick={() => setConfirming(true)} icon={Delete} />
+            ) : (
+              <div className="flex items-center gap-1.5 text-body-small">
+                <button type="button" onClick={handleDelete} disabled={del.isPending} className="px-2 py-0.5 rounded-xs text-on-error text-body-small bg-error">Да</button>
+                <button type="button" onClick={() => setConfirming(false)} className="px-2 py-0.5 rounded-xs text-body-small bg-surface-container text-on-surface-variant">Нет</button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      {editing && source && (
+      {canEdit && editing && source && (
         <div className="px-4 pb-4 space-y-3">
           <MappingEditor
             source={source}
@@ -226,6 +232,7 @@ export function EntryDataSetBindings({
   entryId: string; bindings: DataSetBinding[]; schemaFields: SchemaField[]; allDocTypes: DocumentType[];
   setId?: string; scope: CatalogScope; scopeId: string | null;
 }) {
+  const canEdit = useCan().permission('core.datasets.edit');
   const [adding, setAdding] = useState(false);
   const { data: files } = useEntryAvailableFiles(setId, scope, scopeId);
 
@@ -235,12 +242,12 @@ export function EntryDataSetBindings({
       {bindings.length > 0 && (
         <div className="-mx-4 mb-2 border-y border-outline-variant">
           {bindings.map(b => (
-            <EntryBindingRow key={b.id} binding={b} entryId={entryId} schemaFields={schemaFields} allDocTypes={allDocTypes} />
+            <EntryBindingRow key={b.id} binding={b} entryId={entryId} schemaFields={schemaFields} allDocTypes={allDocTypes} canEdit={canEdit} />
           ))}
         </div>
       )}
 
-      {adding ? (
+      {canEdit && (adding ? (
         <AddEntryBindingPanel
           entryId={entryId} files={files} schemaFields={schemaFields} allDocTypes={allDocTypes}
           onDone={() => setAdding(false)}
@@ -250,7 +257,7 @@ export function EntryDataSetBindings({
           className="flex items-center gap-1.5 text-body-medium text-primary state-layer">
           <Icon icon={Add} size={18} /> Привязать источник данных
         </button>
-      )}
+      ))}
     </Card>
   );
 }

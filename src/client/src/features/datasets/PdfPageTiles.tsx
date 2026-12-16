@@ -55,11 +55,11 @@ export function PageTile({
   fileId: string; pageIndex: number; selected: boolean; suspicious: boolean;
   /** Движок не ответил по этому листу — признак ЛИСТА, а не группы (issue #803). */
   noAnswer: boolean;
-  onToggle: (pageIndex: number, e: React.MouseEvent) => void;
+  onToggle?: (pageIndex: number, e: React.MouseEvent) => void;
   onView: (pageIndex: number) => void;
 }) {
   return (
-    <div onClick={e => onToggle(pageIndex, e)}
+    <div onClick={e => onToggle ? onToggle(pageIndex, e) : onView(pageIndex)}
       className="group group/tile relative p-1 text-left cursor-pointer">
       {/* Отклик на наведение — слой состояния миниатюры (`state-layer-group`): цель щелчка — вся плитка,
           и загорается она от курсора над подписью так же, как над самим листом. */}
