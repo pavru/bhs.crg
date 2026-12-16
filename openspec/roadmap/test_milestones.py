@@ -177,7 +177,10 @@ class RoadmapTests(unittest.TestCase):
         confirm_steps(published, master, name, '1', *('2' + c for c in 'ABCDEFGHIJ'))
         master[name].update(sections=sections, ancestorSections=original)
         attach_milestones(changes, definitions, master)
-        self.assertEqual(changes[name]['milestones'][1]['startable'], ['2.27', '2.61', '2.28'])
+        part = changes[name]['milestones'][1]
+        self.assertEqual(part['startable'], ['2.27', '2.61', '2.28'])
+        self.assertTrue(part['publishedSteps'][k].startswith('PR 2L.'))
+        self.assertTrue(part['publishedSteps'][k + 1].startswith('PR 2K.'))
 
     def test_unf_stale_roadmap_waits_for_new_required_config(self):
         changes, definitions = unf_without_progress()

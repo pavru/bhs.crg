@@ -107,7 +107,7 @@
   const filterPart = p => ui.filter === 'all' || ui.filter === 'open' && p.state !== 'done'
     || ui.filter === 'ready' && available(p) || ui.filter === 'waiting' && ['waiting', 'unknown', 'partial', 'review', 'merged'].includes(p.state);
   const partMatches = (id, p) => matches(p.title) || matches(id) || p.conditions.some(c => matches(c.label))
-    || p.prSteps.some(matches) || partTasks(id, p).some(t =>
+    || (p.publishedSteps || p.prSteps).some(matches) || partTasks(id, p).some(t =>
       (ui.filter !== 'ready' || !t.obsolete) && (matches(t.text) || matches(t.n)));
   function visibleParts(step) {
     const parentHit = matches(step.text) || matches(step.num) || matches(step.change) || matches(titleOf(step.change))
@@ -188,8 +188,10 @@
     const prNumber = part.pullRequest?.number;
     const prLink = prNumber ? '<a class="linkbtn" href="https://github.com/pavru/bhs.crg/pull/' + esc(prNumber)
       + '">GitHub #' + esc(prNumber) + '</a>' : '';
-    const steps = part.prSteps.length ? '<details class="task-list"><summary>Последовательность PR (' + part.prSteps.length
-      + ')</summary><ol>' + part.prSteps.map(step => '<li>' + esc(step) + '</li>').join('') + '</ol></details>' : '';
+    const order = part.publishedSteps || part.prSteps;
+    const steps = order.length ? '<details class="task-list"><summary>Последовательность PR'
+      + (part.publishedSteps ? ' в origin/master' : '') + ' (' + order.length
+      + ')</summary><ol>' + order.map(step => '<li>' + esc(step) + '</li>').join('') + '</ol></details>' : '';
     return '<article class="milestone" data-milestone="' + esc(part.id) + '" data-state="' + part.state + '" id="' + domId(part.id) + '">'
       + '<div class="milestone-head"><div><span class="pr-number">' + esc(part.label) + '</span><h3>' + inline(cap(part.title)) + '</h3></div>'
       + badge(part) + '</div><div class="meta"><span>' + st.done + '/' + st.total + ' задач'

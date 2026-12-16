@@ -27,7 +27,7 @@
             "unf-02-system-catalogs#1",
             { "ref": "unf-04-access", "for": ["2.49", "2.60", "2.50"] }
           ],
-          "note": "Действует план [#2353](https://github.com/pavru/bhs.crg/pull/2353). Шаги 2A и 2B слиты в [PR #2354](https://github.com/pavru/bhs.crg/pull/2354) и [PR #2355](https://github.com/pavru/bhs.crg/pull/2355). Приёмка второй вехи следует после 2U."
+          "note": "Действует план [#2353](https://github.com/pavru/bhs.crg/pull/2353) с уточнением [#2359](https://github.com/pavru/bhs.crg/pull/2359). Шаги 2A и 2B слиты в [PR #2354](https://github.com/pavru/bhs.crg/pull/2354) и [PR #2355](https://github.com/pavru/bhs.crg/pull/2355). Шаг 2C ждёт 2B1. Приёмка второй вехи следует после 2U."
         },
         "3": {
           "title": "Мастер миграции и управление единицами",

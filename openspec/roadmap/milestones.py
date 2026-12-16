@@ -167,6 +167,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                        for name, change in changes.items()}
     evidence = master if master is not None else {}
     master_parts = {}
+    ancestor_parts = {}
     master_pending = {}
     master_vertices = {}
     ancestor_vertices = {}
@@ -179,7 +180,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
             master_vertices.update(declared_vertices(name, sections, configs.get(name, {})))
         if 'ancestorSections' in source:
-            ancestor_vertices.update(declared_vertices(name, source['ancestorSections'], configs.get(name, {})))
+            sections = source['ancestorSections']
+            ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, configs.get(name, {}))
+            ancestor_vertices.update(declared_vertices(name, sections, configs.get(name, {})))
         local_numbers = {t['n'] for t in tasks}
         changes[name]['hasUnseenMasterTasks'] = any(
             number not in local_numbers for _, number in master_pending.get(name, ()))
@@ -217,6 +220,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 'tasks': ids, 'conditions': [], 'documented': name in configs,
                 'note': explicit.get('note', ''),
             })
+            published_steps = master_parts.get(name, {}).get(number, {}).get('prSteps', [])
+            old_steps = ancestor_parts.get(name, {}).get(number, {}).get('prSteps', [])
+            if published_steps and published_steps != steps and published_steps != old_steps:
+                change['milestones'][-1]['publishedSteps'] = published_steps
             if pull_request := explicit.get('pullRequest'):
                 change['milestones'][-1]['pullRequest'] = pull_request
         change['commonTasks'] = [t['n'] for t in tasks if t['n'] not in assigned]

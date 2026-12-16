@@ -116,11 +116,11 @@ const assert = require('node:assert/strict');
   assert.equal(await row.getByRole('link', {name: `GitHub #${number}`, exact: true}).getAttribute('href'),
     `https://github.com/pavru/bhs.crg/pull/${number}`);
  }
- for (const part of unfParts.filter(part => part.prSteps.length)) {
+ for (const part of unfParts.filter(part => (part.publishedSteps || part.prSteps).length)) {
   const row = page.locator(`[data-milestone="${part.id}"]`);
   const steps = row.locator('details').filter({hasText: 'Последовательность PR'});
   await steps.locator('summary').click();
-  assert.deepEqual(await steps.locator('ol > li').allTextContents(), part.prSteps);
+  assert.deepEqual(await steps.locator('ol > li').allTextContents(), part.publishedSteps || part.prSteps);
  }
  await page.locator('#f-ready').click();
  assert.equal(await page.locator('[data-milestone]').count(),
