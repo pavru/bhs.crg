@@ -28,17 +28,20 @@ public static partial class ComputedFieldResolver
         object? Value, JsonElement Json, Exception? Error, Dictionary<string, FieldRun> Inputs, ComputedFieldAttempt Reads)
     {
         public ComputedFieldAttempt? Snapshot { get; private set; }
-        public ComputedFieldAttempt.Replay? Replay { get; set; }
+        public ComputedValueSnapshot? OriginalValue { get; private set; }
 
         public void TrackOutput()
         {
-            if (!HasSharedObject(Value)) return;
-            Snapshot = new ComputedFieldAttempt();
-            Snapshot.Read(Value);
+            OriginalValue = ComputedValueSnapshot.Capture(Value);
+            if (HasSharedObject(Value))
+            {
+                Snapshot = new ComputedFieldAttempt();
+                Snapshot.Read(Value);
+            }
         }
     }
 
-    private readonly record struct FieldEvaluation(FieldRun Run, string? Dependency, bool ReplayMismatch);
+    private readonly record struct FieldEvaluation(FieldRun Run, string? Dependency);
 
     private sealed class PendingField(string key, bool isolated)
     {
@@ -175,8 +178,9 @@ public static partial class ComputedFieldResolver
             foreach (var key in order)
             {
                 if (evaluated.ContainsKey(key) || !contextualWriters.Contains(key)) continue;
-                EvaluateChain(key, allowNestedWrites: true);
-                if (!evaluated.ContainsKey(key)) continue;
+                if (!TryResolveContextual(key,
+                    (name, resolve, journal) => EvaluateField(new PendingField(name, isolated: true), resolve, journal).Run,
+                    (name, run) => Commit(name, run, changed: name == key))) continue;
                 recovered = true;
                 break;
             }
@@ -215,9 +219,9 @@ public static partial class ComputedFieldResolver
             waiting.Add(key);
         }
 
-        string? EvaluateChain(string root, bool allowNestedWrites = false)
+        string? EvaluateChain(string root)
         {
-            if (!allowNestedWrites && previews.TryGetValue(root, out var cached)) return PublishWhenReady(root, cached);
+            if (previews.TryGetValue(root, out var cached)) return PublishWhenReady(root, cached);
 
             var chain = new Stack<PendingField>();
             var pending = new HashSet<string> { root };
@@ -228,10 +232,8 @@ public static partial class ComputedFieldResolver
                 while (true)
                 {
                     var field = chain.Peek();
-                    var (run, dependency, replayMismatch) = EvaluateField(field);
-                    if (replayMismatch) return waitingFor;
+                    var (run, dependency) = EvaluateField(field);
                     var changed = field.Attempt.HasChanges;
-                    var nestedWrites = run.Inputs.Values.Any(input => input.Replay is not null);
                     if (dependency is not null)
                     {
                         if (field.Key == root) waitingFor = dependency;
@@ -243,30 +245,29 @@ public static partial class ComputedFieldResolver
                         continue;
                     }
 
-                    if (changed || field.WroteBeforeRead || nestedWrites)
+                    if (changed || field.WroteBeforeRead)
                     {
-                        if (field.Key == root)
-                        {
-                            if (!field.WroteBeforeRead && !nestedWrites
-                                && InterveningWriter(field, run) is { } writer)
-                                return writer;
-
-                            chain.Pop();
-                            SaveWrittenObjects(run);
-                            CommitNestedWrites(run);
-                            Commit(root, run, changed: true);
-                            return null;
-                        }
-
-                        if (!allowNestedWrites || !field.Isolated)
+                        if (field.Key != root)
                         {
                             if (field.Isolated) contextualWriters.Add(root);
                             else WaitForWriter(chain);
                             return waitingFor;
                         }
 
-                        run.Replay = field.Attempt.CaptureReplay();
-                        field.Attempt.Rollback();
+                        if (!field.WroteBeforeRead)
+                        {
+                            if (TryCommitStableWriters(field, run))
+                            {
+                                chain.Pop();
+                                return null;
+                            }
+                            if (InterveningWriter(field, run) is { } writer) return writer;
+                        }
+
+                        chain.Pop();
+                        SaveWrittenObjects(root, run);
+                        Commit(root, run, changed: true);
+                        return null;
                     }
                     else
                     {
@@ -307,24 +308,9 @@ public static partial class ComputedFieldResolver
             }
         }
 
-        void CommitNestedWrites(FieldRun root)
-        {
-            var remaining = new Stack<FieldRun>();
-            remaining.Push(root);
-            while (remaining.TryPop(out var run))
-            {
-                foreach (var (key, input) in run.Inputs)
-                {
-                    if (input.Replay is null || evaluated.ContainsKey(key)) continue;
-                    Commit(key, input, changed: false);
-                    remaining.Push(input);
-                }
-            }
-        }
-
         // Несколько пробных полей могут вернуть один и тот же объект. Сохраняем
         // подтверждённую запись и у источника, иначе повторный расчёт создаст его заново.
-        void SaveWrittenObjects(FieldRun writer)
+        void SaveWrittenObjects(string root, FieldRun writer)
         {
             var visited = new HashSet<string>();
             var remaining = new Stack<FieldRun>();
@@ -335,7 +321,8 @@ public static partial class ComputedFieldResolver
                 {
                     if (evaluated.ContainsKey(name) || !visited.Add(name)) continue;
                     remaining.Push(input);
-                    if (input.Snapshot?.HasChanges != true || InputReadsChanged(input)) continue;
+                    if (input.Snapshot?.HasChanges != true) continue;
+                    if (!EquivalentInput(root, name, input, preserveReference: true)) continue;
                     scope[name] = input.Value;
                     evaluated.Add(name, default);
                 }
@@ -377,52 +364,61 @@ public static partial class ComputedFieldResolver
             }
         }
 
+        bool EquivalentInput(string writer, string key, FieldRun input, bool preserveReference = false) =>
+            !InputReadsChanged(input) || Probe(key, writer, Evaluate, (probe, actual) =>
+                !probe.Attempt.HasChanges && EquivalentOutput(input, actual, preserveReference)) == true;
+
+        FieldEvaluation Evaluate(PendingField field) => EvaluateField(field);
+
         string? InterveningWriter(PendingField field, FieldRun run)
         {
             if (run.Inputs.Count == 0) return null;
+            var inputs = InputNames(run);
+            var start = priorities[field.Key] + 1;
+            var end = inputs.Max(name => priorities[name]);
+            if (start >= end) return null;
 
-            // Запись может опередить чистых читателей, но не другую запись,
-            // после которой пробный аргумент изменится до своего расчёта.
-            var inputs = new Dictionary<string, FieldRun>();
-            var remaining = new Stack<FieldRun>();
-            remaining.Push(run);
-            while (remaining.TryPop(out var consumer))
-                foreach (var (name, input) in consumer.Inputs)
-                    if (inputs.TryAdd(name, input)) remaining.Push(input);
-
-            var first = priorities[field.Key] + 1;
-            var end = inputs.Keys.Max(name => priorities[name]);
-            if (first >= end) return null;
-
-            var replay = field.Attempt.CaptureReplay();
+            var writes = field.Attempt.CaptureReplay();
             field.Attempt.Rollback();
-            for (var index = first; index < end; index++)
-            {
-                var key = order[index];
-                if (inputs.ContainsKey(key) || evaluated.ContainsKey(key) || waitingFields.Contains(key)) continue;
-                if (Probe(key, field.Key, isolated: false, EvaluateField, (candidate, _) =>
-                    candidate.Attempt.HasChanges && inputs.Values.Any(input => input.Reads.HasChanges)
-                    && run.Inputs.Any(input => !StillEquivalent(input))) == true)
-                    return key;
-            }
+            var candidates = order.Skip(start).Take(end - start).Where(key =>
+                !inputs.Contains(key) && !evaluated.ContainsKey(key) && !waitingFields.Contains(key));
+            var writer = FindInterveningWriter(field.Key, candidates, inputs, Evaluate,
+                () => run.Inputs.All(input => EquivalentInput(field.Key, input.Key, input.Value)));
+            if (writer is not null) return writer;
 
             field.Attempt = new ComputedFieldAttempt();
-            if (!replay.TryApply(field.Attempt))
+            if (!writes.TryApply(field.Attempt))
                 throw new InvalidOperationException("The formula's input changed during a rolled-back probe.");
             return null;
-
-            bool StillEquivalent(KeyValuePair<string, FieldRun> input) =>
-                !InputReadsChanged(input.Value) || Probe(input.Key, field.Key, isolated: true, EvaluateField,
-                    (probe, actual) => !probe.Attempt.HasChanges && actual.Error == input.Value.Error
-                        && ComputedFieldAttempt.SameValue(actual.Value, input.Value.Value)) == true;
         }
 
-        FieldEvaluation EvaluateField(PendingField current)
+        bool TryCommitStableWriters(PendingField writer, FieldRun run)
+        {
+            if (waitingFields.Count != 0 || run.Inputs.Count != 1) return false;
+            var (key, input) = run.Inputs.Single();
+            var first = priorities[writer.Key] + 1;
+            var end = priorities[key];
+            if (first >= end || input.Inputs.Count != 0 || input.OriginalValue is not null || input.Error is not null)
+                return false;
+            if (!EquivalentInput(writer.Key, key, input)) return false;
+
+            var candidates = order.Skip(first).Take(end - first).Where(next => !evaluated.ContainsKey(next));
+            var runs = TryRunStableWriters(candidates, key, input,
+                (field, journal) => EvaluateField(field, journal: journal),
+                () => EquivalentInput(writer.Key, key, input));
+            if (runs is null) return false;
+            Commit(writer.Key, run, changed: true);
+            foreach (var (name, candidate) in runs) Commit(name, candidate, changed: false);
+            Commit(key, input, changed: false);
+            return true;
+        }
+
+        FieldEvaluation EvaluateField(PendingField current,
+            Func<string, FieldRun>? resolve = null, ComputedFieldAttempt? journal = null)
         {
             var f = byKey[current.Key];
             var attempt = current.Attempt;
             string? deferredField = null;
-            var mismatched = false;
             var inputs = new Dictionary<string, FieldRun>();
             object? value = null;
             Exception? error = null;
@@ -441,30 +437,33 @@ public static partial class ComputedFieldResolver
                 value = null;
             }
 
-            return new(new FieldRun(value, json, error, inputs, attempt), deferredField, mismatched);
+            return new(new FieldRun(value, json, error, inputs, attempt), deferredField);
 
             object? ReadField(string requested)
             {
-                if (deferredField is not null || mismatched) throw new DeferredReadException();
+                if (deferredField is not null) throw new DeferredReadException();
                 if (ResolveKey(requested, keys) is not { } field) return null;
-                if (!byKey.ContainsKey(field) || evaluated.ContainsKey(field)) return attempt.Read(scope[field]);
+                if (!byKey.ContainsKey(field) || evaluated.ContainsKey(field)) return ReadValue(scope[field]);
                 if (!inputs.TryGetValue(field, out var input)
                     && !current.Inputs.TryGetValue(field, out input)
                     && !current.Isolated && !attempt.HasChanges)
                     previews.TryGetValue(field, out input);
 
+                input ??= resolve?.Invoke(field);
                 if (input is not null)
                 {
-                    if (inputs.TryAdd(field, input) && input.Replay?.TryApply(attempt) == false)
-                    {
-                        mismatched = true;
-                        throw new DeferredReadException();
-                    }
-                    return attempt.Read(input.Value);
+                    inputs.TryAdd(field, input);
+                    return ReadValue(input.Value);
                 }
 
                 deferredField = field;
                 throw new DeferredReadException();
+            }
+
+            object? ReadValue(object? value)
+            {
+                journal?.Read(value);
+                return attempt.Read(value);
             }
         }
 

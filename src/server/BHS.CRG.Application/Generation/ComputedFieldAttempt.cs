@@ -21,8 +21,8 @@ internal sealed class ComputedFieldAttempt
         }
     }
 
-    // Применяем запись дочернего поля там, где её впервые запросили через get.
-    // Запись остаётся частью попытки вызывающего и откатывается вместе с ней.
+    // Сохраняем эффекты завершённой пробы, чтобы применить их после отката
+    // в том же исходном состоянии и включить в журнал следующей попытки.
     public Replay CaptureReplay()
     {
         var reads = _snapshots.ToArray();
@@ -36,6 +36,8 @@ internal sealed class ComputedFieldAttempt
     }
 
     public bool HasChanges => _snapshots.Any(snapshot => snapshot.Changed());
+
+    public bool Contains(object? value) => value is not null && _seen.Contains(value);
 
     public object? Read(object? value)
     {
