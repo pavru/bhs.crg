@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace BHS.CRG.Application.DataSets;
@@ -28,4 +29,21 @@ public record MaterializeDiscriminatorConfig(
 
     [JsonIgnore]
     public bool IsByDocumentId => string.Equals(Kind, ByDocumentId, StringComparison.OrdinalIgnoreCase);
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    /// <summary>Без пригодного признака материализация остаётся статической.</summary>
+    public static MaterializeDiscriminatorConfig? Parse(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            var config = JsonSerializer.Deserialize<MaterializeDiscriminatorConfig>(json, JsonOptions);
+            return config is null || string.IsNullOrWhiteSpace(config.Column) ? null : config;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 }

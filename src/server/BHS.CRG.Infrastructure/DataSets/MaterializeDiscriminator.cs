@@ -1,4 +1,3 @@
-using System.Text.Json;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Domain.Documents;
 
@@ -74,23 +73,6 @@ public sealed class MaterializeVariantSelector
             .GroupBy(t => t.Code!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
     }
-
-    /// <summary>Разбирает конфигурацию; null — не задана либо негодна (тогда материализация статична).</summary>
-    public static MaterializeDiscriminatorConfig? ParseConfig(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json)) return null;
-        try
-        {
-            var parsed = JsonSerializer.Deserialize<MaterializeDiscriminatorConfig>(json, JsonOptions);
-            return parsed is null || string.IsNullOrWhiteSpace(parsed.Column) ? null : parsed;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     /// <summary>
     /// Идентификаторы документов, встреченные в колонке-признаке, — для ОДНОГО запроса типов до
