@@ -157,6 +157,136 @@ public partial class ComputedFieldResolverTests
         Assert.Equal(11, row.GetProperty("data").GetProperty("value").GetInt32());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DependencySeesCallerWriteBeforeChoosingBranch(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("a", "(get('data').value++, get ('b') ?? 1)"),
+            Computed("b", "get('data').value === 0 ? (get ('a') ?? 2) : get('data').value")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("a").GetInt32());
+        Assert.Equal(1, row.GetProperty("b").GetInt32());
+        Assert.Equal(1, row.GetProperty("data").GetProperty("value").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NegativeZeroIsRolledBackAndLaterWakesConditionalReaders(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("trigger", "(get('data'), get ('edit') ?? 1)"),
+            Computed("reader", "1 / get('data').value < 0 ? 1 : 0"),
+            Computed("a", "Object.is(get('data').value, -0) ? 1 : get ('b')"),
+            Computed("b", "(get('data'), get ('a'))"),
+            Computed("edit", "(get('data').value = -0, 1)")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(0, row.GetProperty("reader").GetInt32());
+        Assert.Equal(1, row.GetProperty("b").GetInt32());
+        Assert.True(double.IsNegative(row.GetProperty("data").GetProperty("value").GetDouble()));
+    }
+
+    [Theory]
+    [InlineData("complex", "get('data')", "(get ('alias') ?? get('data')).value = 1", false)]
+    [InlineData("complex", "get('data')", "(get ('alias') ?? get('data')).value = 1", true)]
+    [InlineData("array", "(get('data'), [1])", "(get ('alias') ?? [1])[0] * (get('data').value = 1)", true)]
+    public void ReadOnlyCompositeDependencyPreservesOrder(string type, string alias, string writer, bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("writer", writer),
+            Computed("reader", "get('data').value"),
+            Computed("alias", alias, type)
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("reader").GetInt32());
+        Assert.Equal(1, row.GetProperty("data").GetProperty("value").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConsumerUsesFinalAmountAfterInterveningEdit(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("consumer", "(get('data'), get ('amount') ?? 2)"),
+            Computed("edit", "get('data').value = 1"),
+            Computed("amount", "get('data').value + 1")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(2, row.GetProperty("consumer").GetInt32());
+        Assert.Equal(2, row.GetProperty("amount").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(32)]
+    [InlineData(80)]
+    public void SharedReadChainReusesItsTail(int length)
+    {
+        var fields = Enumerable.Range(0, length).Select(i => Computed($"f{i}", i == length - 1
+                ? "get('data').value" : $"(get('data'), get ('f{i + 1}') ?? 1)"))
+            .Prepend(Computed("data", "({value: 1})", "complex")).ToList();
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var evaluator = new CountingEvaluator();
+        var row = ResolveFields(fields, evaluator, diagnostics, nested: false);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("f0").GetInt32());
+        Assert.InRange(evaluator.Expressions.Count, fields.Count, 2 * length);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TransientWriteIsVisibleWhileChoosingDependencyBranch(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("writer", "const d = get('data'); d.value = 1; const result = get ('coef'); d.value = 0; result"),
+            Computed("coef", "get('data').value ? 1 : get ('writer')")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("writer").GetInt32());
+        Assert.Equal(1, row.GetProperty("coef").GetInt32());
+        Assert.Equal(0, row.GetProperty("data").GetProperty("value").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteToNewlyComputedObjectSurvivesInvalidation(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("writer", "get ('alias').value = 1"),
+            Computed("alias", "get ('data')", "complex"),
+            Computed("data", "({value: 0})", "complex"),
+            Computed("reader", "get('data').value")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("reader").GetInt32());
+        Assert.Equal(1, row.GetProperty("alias").GetProperty("value").GetInt32());
+        Assert.Equal(1, row.GetProperty("data").GetProperty("value").GetInt32());
+    }
+
     private static JsonElement ResolveFields(
         IReadOnlyList<SchemaFieldInfo> fields, IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics,
         bool nested)

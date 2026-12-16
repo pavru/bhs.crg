@@ -24,8 +24,26 @@ public static class ComputedFieldResolver
 
     private sealed class DeferredReadException : Exception { }
 
-    private sealed record FieldRun(string? Dependency, object? Value, JsonElement Json, Exception? Error,
-        bool ReadSharedValue, bool ChangedSharedValue);
+    private sealed record FieldRun(object? Value, JsonElement Json, Exception? Error, Dictionary<string, FieldRun> Inputs)
+    {
+        public ComputedFieldAttempt? Snapshot { get; private set; }
+
+        public void TrackOutput()
+        {
+            if (!HasSharedObject(Value)) return;
+            Snapshot = new ComputedFieldAttempt();
+            Snapshot.Read(Value);
+        }
+    }
+
+    private sealed class PendingField(string key, bool isolated)
+    {
+        public string Key { get; } = key;
+        public bool Isolated { get; } = isolated;
+        public Dictionary<string, FieldRun> Inputs { get; } = [];
+        public bool WroteBeforeRead { get; set; }
+        public ComputedFieldAttempt Attempt { get; set; } = new();
+    }
 
     /// <summary>
     /// Фаза 2 (#370): вычисляет расчётные поля по всему дереву — верхний уровень + вложенные составные.
@@ -121,7 +139,7 @@ public static class ComputedFieldResolver
         var byKey = computed.ToDictionary(f => f.Key);
         var keys = scope.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
         var evaluated = new Dictionary<string, JsonElement>();
-        var attempt = new ComputedFieldAttempt();
+        var previews = new Dictionary<string, FieldRun>();
 
         IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
         var order = EvaluationOrder(byKey, LegacyHints).ToList();
@@ -172,50 +190,102 @@ public static class ComputedFieldResolver
 
         string? EvaluateChain(string root)
         {
-            var previews = new Dictionary<string, object?>();
-            var chain = new Stack<string>();
+            if (previews.TryGetValue(root, out var cached)) return PublishWhenReady(root, cached);
+
+            var chain = new Stack<PendingField>();
             var pending = new HashSet<string> { root };
-            chain.Push(root);
+            chain.Push(new PendingField(root, isolated: false));
             string? waitingFor = null;
-            while (true)
+            try
             {
-                var key = chain.Peek();
-                var preview = key != root;
-                var run = EvaluateField(key, previews, keepWrites: !preview);
-                if (run.Dependency is { } dependency)
+                while (true)
                 {
-                    if (!preview) waitingFor = dependency;
-                    if (!pending.Add(dependency)) return waitingFor;
-                    chain.Push(dependency);
-                    continue;
+                    var field = chain.Peek();
+                    var run = EvaluateField(field, out var dependency);
+                    var changed = field.Attempt.HasChanges;
+                    if (dependency is not null)
+                    {
+                        if (field.Key == root) waitingFor = dependency;
+                        if (!pending.Add(dependency)) return waitingFor;
+                        field.WroteBeforeRead |= changed;
+                        // До возврата зависимости ей видны записи перед get. Такие чтения
+                        // принадлежат этой попытке и не попадают в общий кэш.
+                        chain.Push(new PendingField(dependency, field.Isolated || changed));
+                        continue;
+                    }
+
+                    if (changed || field.WroteBeforeRead)
+                    {
+                        if (field.Key != root) return waitingFor;
+                        chain.Pop();
+                        SaveWrittenObjects(run);
+                        Commit(root, run, changed: true);
+                        return null;
+                    }
+
+                    if (field.Key != root || run.Inputs.Count > 0)
+                    {
+                        run.TrackOutput();
+                        if (!field.Isolated) previews[field.Key] = run;
+                    }
+                    if (field.Key == root)
+                    {
+                        chain.Pop();
+                        return PublishWhenReady(root, run);
+                    }
+
+                    pending.Remove(chain.Pop().Key);
+                    var caller = chain.Peek();
+                    caller.Inputs.Add(field.Key, run);
+                    caller.Attempt.Rollback();
+                    caller.Attempt = new ComputedFieldAttempt();
                 }
-
-                if (!preview)
-                {
-                    Commit(root, run);
-                    return null;
-                }
-
-                // Записи происходят в очереди. Скалярный результат чтения общего объекта
-                // нужен только этой цепочке, поскольку к ходу поля объект может измениться.
-                if (run.ChangedSharedValue) return waitingFor;
-                if (!run.ReadSharedValue) Commit(key, run);
-                else if (run.Json.ValueKind is JsonValueKind.Undefined or JsonValueKind.Object or JsonValueKind.Array)
-                    return waitingFor;
-                else previews.Add(key, run.Value);
-
-                pending.Remove(chain.Pop());
+            }
+            finally
+            {
+                foreach (var field in chain) field.Attempt.Rollback();
             }
         }
 
-        void Commit(string key, FieldRun run)
+        // Несколько пробных полей могут вернуть один и тот же объект. Сохраняем
+        // подтверждённую запись и у источника, иначе повторный расчёт создаст его заново.
+        void SaveWrittenObjects(FieldRun writer)
+        {
+            var visited = new HashSet<string>();
+            var remaining = new Stack<FieldRun>();
+            remaining.Push(writer);
+            while (remaining.TryPop(out var run))
+            {
+                foreach (var (name, input) in run.Inputs)
+                {
+                    if (evaluated.ContainsKey(name) || !visited.Add(name)) continue;
+                    remaining.Push(input);
+                    if (input.Snapshot?.HasChanges != true) continue;
+                    scope[name] = input.Value;
+                    evaluated.Add(name, default);
+                }
+            }
+        }
+
+        string? PublishWhenReady(string key, FieldRun run)
+        {
+            // Пока хотя бы одно чтение пробное, итог потребителя может измениться.
+            foreach (var input in run.Inputs.Keys)
+                if (!evaluated.ContainsKey(input)) return input;
+            Commit(key, run, changed: false);
+            return null;
+        }
+
+        void Commit(string key, FieldRun run, bool changed)
         {
             if (run.Error is { } error) ReportError(byKey[key], error);
+            previews.Remove(key);
             evaluated.Add(key, run.Json);
             scope[key] = run.Value;
 
-            if (run.ChangedSharedValue)
+            if (changed)
             {
+                previews.Clear();
                 // Условия прежних ожиданий могли измениться вместе с общим объектом.
                 foreach (var waiting in waiters.Values)
                     foreach (var waiter in waiting) ready.Enqueue(waiter, priorities[waiter]);
@@ -227,14 +297,14 @@ public static class ComputedFieldResolver
             }
         }
 
-        FieldRun EvaluateField(string key, Dictionary<string, object?> previews, bool keepWrites)
+        FieldRun EvaluateField(PendingField current, out string? dependency)
         {
-            var f = byKey[key];
+            var f = byKey[current.Key];
+            var attempt = current.Attempt;
             string? deferredField = null;
             object? value = null;
             Exception? error = null;
             var json = NullValue;
-            var usedPreview = false;
             try
             {
                 value = evaluator.Evaluate(f.Expression!, ReadField);
@@ -249,19 +319,19 @@ public static class ComputedFieldResolver
                 value = null;
             }
 
-            var readSharedValue = usedPreview || attempt.ReadSharedValue;
-            var changedSharedValue = attempt.Finish(completed: deferredField is null, keepWrites);
-            return new(deferredField, value, json, error, readSharedValue, changedSharedValue);
+            dependency = deferredField;
+            return new(value, json, error, current.Inputs);
 
             object? ReadField(string requested)
             {
                 if (deferredField is not null) throw new DeferredReadException();
                 if (ResolveKey(requested, keys) is not { } field) return null;
                 if (!byKey.ContainsKey(field) || evaluated.ContainsKey(field)) return attempt.Read(scope[field]);
-                if (previews.TryGetValue(field, out var previewValue))
+                if (current.Inputs.TryGetValue(field, out var input)) return attempt.Read(input.Value);
+                if (!current.Isolated && previews.TryGetValue(field, out var cached) && !attempt.HasChanges)
                 {
-                    usedPreview = true;
-                    return previewValue;
+                    current.Inputs.Add(field, cached);
+                    return attempt.Read(cached.Value);
                 }
 
                 deferredField = field;
