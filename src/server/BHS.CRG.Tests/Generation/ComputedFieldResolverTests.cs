@@ -39,6 +39,7 @@ public class ComputedFieldResolverTests
     [Theory]
     [InlineData("get('b')", "get('a')")]
     [InlineData("get /* комментарий */ ('B')", "get('A')")]
+    [InlineData("globalThis.get('B')", "get('A')")]
     public void ResolveRoot_Cycle_EmitsErrorAndLeavesIndependentFormulaWorking(string forA, string forB)
     {
         var ctx = new GenerationContext();
@@ -63,6 +64,7 @@ public class ComputedFieldResolverTests
     [Theory]
     [InlineData("boom")]
     [InlineData("get(")]
+    [InlineData("get('C') + /(/")]
     public void ResolveRoot_EvalError_EmitsWarningAndKeepsOtherFormulasWorking(string expression)
     {
         var ctx = new GenerationContext();
@@ -91,6 +93,8 @@ public class ComputedFieldResolverTests
     [InlineData("1 + 2", "")]
     [InlineData("get /* get('комментарий') */ ('ключ') + `get('строка') ${get('выражение')}`", "ключ,выражение")]
     [InlineData("obj.get('метод') + 'get(\"строка\")' // get('комментарий')", "")]
+    [InlineData("switch (get('условие')) { case 1: let get; get('ветка'); }", "условие")]
+    [InlineData("((value = get('Код')) => { const get = () => 1; return value; })()", "Код")]
     public void ReferencedKeys_ExtractsDistinctGetTargets(string expr, string expectedCsv)
     {
         var keys = new JintExpressionEvaluator().ReferencedKeys(expr);
@@ -110,6 +114,43 @@ public class ComputedFieldResolverTests
 
         Assert.Empty(diagnostics);
         Assert.Equal(expected, ctx.Data["Код"]?.ToString());
+    }
+
+    [Theory]
+    [InlineData("((get) => get('код'))(() => 1)")]
+    [InlineData("((get, value = get('код')) => value)(() => 1)")]
+    [InlineData("(() => { const { get } = { get: () => 1 }; return get('код'); })()")]
+    [InlineData("(() => { return get('код'); function get() { return 1; } })()")]
+    [InlineData("(() => { if (true) { var get = () => 1; } return get('код'); })()")]
+    [InlineData("(() => { try { throw () => 1; } catch (get) { return get('код'); } })()")]
+    [InlineData("((globalThis) => globalThis.get('код'))({ get: () => 1 })")]
+    [InlineData("function get() { return 1; } globalThis.get('код')")]
+    public void ResolveRoot_LocalGetDoesNotCreateFieldDependency(string expression)
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+
+        ComputedFieldResolver.ResolveRoot(ctx, [Computed("Код", expression)], new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1.0, D(ctx.Data["Код"]));
+    }
+
+    [Theory]
+    [InlineData("globalThis.get('код') + 1")]
+    [InlineData("((get) => globalThis['get']('код') + get())(() => 1)")]
+    [InlineData("get('код') + (/а/.test('а') ? 1 : 0)")]
+    [InlineData("{ var get; get('код') + 1; }")]
+    public void ResolveRoot_GlobalGetStillOrdersFields(string expression)
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+
+        ComputedFieldResolver.ResolveRoot(ctx, [Computed("Итого", expression), Computed("Код", "41")],
+            new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(42.0, D(ctx.Data["Итого"]));
     }
 
     [Fact]
