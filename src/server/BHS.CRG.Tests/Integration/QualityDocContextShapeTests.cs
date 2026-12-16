@@ -39,14 +39,14 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
     /// Тип материала с полем идентичности и полем документа качества (тэги — как в рабочей
     /// настройке), акт со списком материалов и тип сертификата.
     /// </summary>
-    private async Task<Seed> SeedAsync(IServiceScope scope)
+    private async Task<Seed> SeedAsync(IServiceScope scope, string? materialSchema = null)
     {
         var m = M(scope);
         var certType = await m.Send(new CreateDocumentTypeCommand("Сертификат", $"CERT{Guid.NewGuid():N}"[..12],
             DocumentTypeKind.Document, null, J("{'fields':[{'key':'НомерДок','type':'string'}]}")));
 
         var materialType = await m.Send(new CreateDocumentTypeCommand("Материал", $"MAT{Guid.NewGuid():N}"[..12],
-            DocumentTypeKind.Composite, null, J("""
+            DocumentTypeKind.Composite, null, J(materialSchema ?? """
               {'fields':[
                 {'key':'Артикул','type':'string','tags':['identity']},
                 {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}
@@ -86,13 +86,19 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
     /// как пришедший ссылкой. Раньше здесь были голые реквизиты, и «.Скан» в шаблоне давал пустоту.
     /// </summary>
     [Fact]
-    public async Task MaterialLink_YieldsEnrichedShape()
+    public async Task SuggestedMaterialLink_YieldsEnrichedShape()
     {
         using var scope = fixture.Services.CreateScope();
-        var seed = await SeedAsync(scope);
+        var seed = await SeedAsync(scope, """
+            {'fields':[
+              {'key':'Артикул','type':'string','tags':['identity:2']},
+              {'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}
+            ]}
+            """);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "EKF — автоматы");
         await M(scope).Send(new SetMaterialLinksCommand(
-            CatalogScope.Set, seed.SetId, [new MaterialLinkInput("ВВГ-3х2.5", "Кабель")], cert.Id));
+            CatalogScope.Set, seed.SetId, [new MaterialLinkInput("Кабель | ВВГ-3х2.5", "Кабель")], cert.Id));
 
         using var client = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
         using var suggestion = await client.PostAsJsonAsync("/api/quality-docs/suggest", new
@@ -104,6 +110,16 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
         var proposed = Assert.Single((await suggestion.Content.ReadFromJsonAsync<LinkSuggestion[]>())!);
         Assert.Equal(" | ввг-3х2.5", proposed.MaterialKey);
         Assert.Equal(cert.Id, proposed.QualityDocumentId);
+
+        using var saved = await client.PostAsJsonAsync("/api/quality-docs/links", new
+        {
+            Scope = "Set",
+            ScopeId = seed.SetId,
+            Materials = new[] { new MaterialLinkInput(proposed.MaterialKey, proposed.MaterialName) },
+            proposed.QualityDocumentId,
+        });
+        saved.EnsureSuccessStatusCode();
+        Assert.Equal(1, (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("linked").GetInt32());
 
         var act = await M(scope).Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
         await M(scope).Send(new UpdateRequisitesCommand(act.Id,

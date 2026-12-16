@@ -25,6 +25,34 @@ public class CoreDirectoriesTests
         Assert.Null(CoreDirectories.TaggedKey(child, [parent, child], "employee.personnelNumber"));
     }
 
+    [Theory]
+    [InlineData(DocumentTypeKind.Document, false)]
+    [InlineData(DocumentTypeKind.Composite, true)]
+    public void KnownUnitTypesSkipsUnsuitableExactCodeBeforeChoosingFallback(DocumentTypeKind kind, bool nomenclature)
+    {
+        var schema = nomenclature ? """{"fields":[],"tags":["role.nomenclature"]}""" : """{"fields":[]}""";
+        var unsuitable = DocumentType.Create("Посторонний тип", CoreRecordTypes.UnitCode, kind, null,
+            JsonDocument.Parse(schema), TypeOwner.Core, TypeVisibility.Shared);
+        var unrelated = Directory("Warehouse", "Склад", unsuitable.Id);
+        var fallback = Directory(CoreRecordTypes.UnitCode.ToLowerInvariant(), "Изменённая подпись");
+        var fallbackSubtype = Directory("WarehouseMeasures", "Меры склада", fallback.Id);
+
+        Assert.Empty(CoreDirectories.KnownUnitTypes([unsuitable, unrelated]));
+        Assert.True(CoreDirectories.KnownUnitTypes([unsuitable, unrelated, fallback, fallbackSubtype])
+            .SetEquals([fallback.Id, fallbackSubtype.Id]));
+    }
+
+    [Fact]
+    public void KnownUnitTypesExcludesNomenclatureSubtreeFromSystemFamily()
+    {
+        var units = Directory(CoreRecordTypes.UnitCode, "Единицы");
+        var nomenclature = DocumentType.Create("Товары", "Goods", DocumentTypeKind.Composite, units.Id,
+            JsonDocument.Parse("""{"fields":[],"tags":["role.nomenclature"]}"""), TypeOwner.Core, TypeVisibility.Shared);
+        var goods = Directory("GoodsSubtype", "Расходные материалы", nomenclature.Id);
+
+        Assert.Equal(units.Id, Assert.Single(CoreDirectories.KnownUnitTypes([units, nomenclature, goods])));
+    }
+
     [Fact]
     public void Reference_читает_только_ссылку_на_запись()
     {

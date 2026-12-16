@@ -54,12 +54,12 @@ public static class CoreDirectories
     internal static HashSet<Guid> KnownUnitTypes(IReadOnlyList<DocumentType> all)
     {
         var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Family;
-        var candidates = all.Where(type => type.Code.Equals(CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase))
+        var directories = all.Where(type => RoleResolution.IsDirectory(type) && !nomenclature.ContainsKey(type.Id)).ToArray();
+        var candidates = directories.Where(type => type.Code.Equals(CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase))
             .ToArray();
         var system = candidates.FirstOrDefault(type => type.Code == CoreRecordTypes.UnitCode)
             ?? (candidates.Length == 1 ? candidates[0] : null);
-        var roots = all.Where(type => RoleResolution.IsDirectory(type) && !nomenclature.ContainsKey(type.Id)
-            && !type.Code.Equals(CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase)
+        var roots = directories.Where(type => !type.Code.Equals(CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase)
             && (IsUnitFieldName(type.Code) || IsUnitFieldName(type.Name)
                 || type.Code.Equals("ОКЕИ", StringComparison.OrdinalIgnoreCase)
                 || type.Code.Equals("OKEI", StringComparison.OrdinalIgnoreCase)
@@ -68,10 +68,8 @@ public static class CoreDirectories
                 || type.Name.Contains("классификатор единиц измерения", StringComparison.OrdinalIgnoreCase)))
             .Select(type => type.Id).ToHashSet();
         var byId = all.ToDictionary(type => type.Id);
-        return all.Where(type => RoleResolution.IsDirectory(type)
-            && (system is not null && DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, system.Id, byId)
-                || !nomenclature.ContainsKey(type.Id)
-                    && roots.Any(id => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, id, byId))))
+        return directories.Where(type => system is not null && DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, system.Id, byId)
+            || roots.Any(id => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, id, byId)))
             .Select(type => type.Id).ToHashSet();
     }
 
