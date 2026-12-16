@@ -253,19 +253,45 @@ public class ComputedFieldResolverTests
         Assert.Equal(34.0, D(ctx.Data["f0"]));
     }
 
-    [Fact]
-    public void ResolveRoot_DeepDynamicChainKeepsIndependentFormulaWorking()
+    [Theory]
+    [InlineData("new Map([['f0', 0]])['get']('f0')", false)]
+    [InlineData("const get = () => 0; get ('f0')", false)]
+    [InlineData("get('c') ?? 0", true)]
+    public void ResolveRoot_DeferredReadRecoversFromEarlyLaunch(string lastFormula, bool usesCoefficient)
     {
         var ctx = new GenerationContext();
         var diagnostics = new List<ResolutionDiagnostic>();
-        var fields = Enumerable.Range(0, 80).Select(i => Computed($"f{i}", $"get('f' + {i + 1}) + 1"))
-            .Append(Computed("f80", "0")).Append(Computed("independent", "42")).ToList();
+        var fields = Enumerable.Range(1, 33).Reverse().Select(i => Computed($"f{i}", i == 33 ? lastFormula
+            : usesCoefficient ? $"const read = get; read('f{i + 1}') + (get('c') ?? 0) + 1" : $"get('F{i + 1}') + 1"))
+            .Append(Computed("f0", "const read = get; read('f1') + 1")).ToList();
+        if (usesCoefficient) fields.Add(Computed("C", "0"));
 
         ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diagnostics);
 
-        Assert.NotEmpty(diagnostics);
-        Assert.All(diagnostics, d => Assert.Equal("computed-depth", d.Code));
-        Assert.False(ctx.Data.ContainsKey("f0"));
+        Assert.Empty(diagnostics);
+        Assert.Equal(33.0, D(ctx.Data["f0"]));
+    }
+
+    [Theory]
+    [InlineData("0", null)]
+    [InlineData("unknownVariable", "computed-error")]
+    [InlineData("get('f' + 17)", "computed-cycle")]
+    public void ResolveRoot_DeepDynamicChainKeepsIndependentFormulaWorking(string lastFormula, string? code)
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var fields = Enumerable.Range(0, 80)
+            .Select(i => Computed($"f{i}", $"try {{ get('f' + {i + 1}) + 1; }} catch {{ -999; }}"))
+            .Append(Computed("f80", lastFormula)).Append(Computed("independent", "42")).ToList();
+
+        ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Equal(code switch { "computed-cycle" => 81, null => 0, _ => 1 }, diagnostics.Count);
+        Assert.All(diagnostics, d => Assert.Equal(code, d.Code));
+        if (code == "computed-cycle")
+            Assert.False(ctx.Data.ContainsKey("f0"));
+        else
+            Assert.Equal(80.0, D(ctx.Data["f0"]));
         Assert.Equal(42.0, D(ctx.Data["independent"]));
     }
 

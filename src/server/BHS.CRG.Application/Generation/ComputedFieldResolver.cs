@@ -24,7 +24,8 @@ public static class ComputedFieldResolver
     // с литеральными ключами заранее упорядочиваются и обходятся без вложенности.
     private const int MaxPendingFields = 32;
     private const string CycleCode = "computed-cycle";
-    private const string DepthCode = "computed-depth";
+
+    private sealed class DeferredReadException : Exception { }
 
     /// <summary>
     /// Фаза 2 (#370): вычисляет расчётные поля по всему дереву — верхний уровень + вложенные составные.
@@ -121,7 +122,10 @@ public static class ComputedFieldResolver
         var keys = scope.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
         var evaluated = new Dictionary<string, JsonElement>();
         var active = new HashSet<string>();
-        var blocked = new Dictionary<string, string>();
+        var blocked = new HashSet<string>();
+        var suspended = new HashSet<string>();
+        var retries = new Stack<string>();
+        string? deferredField = null;
 
         IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
         var position = EvaluationOrder(byKey, LegacyHints).Concat(byKey.Keys).Distinct()
@@ -136,30 +140,45 @@ public static class ComputedFieldResolver
             order.AddRange(pending.Keys.Except(order));
         }
 
-        foreach (var key in order)
-            EvaluateField(key);
-
-        foreach (var field in computed)
+        foreach (var root in order)
         {
-            if (!blocked.TryGetValue(field.Key, out var code)) continue;
-            var message = code == CycleCode
-                ? $"Циклическая зависимость расчётного поля «{Title(field)}»."
-                : $"Превышена допустимая глубина вычисления поля «{Title(field)}».";
-            diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, field.Key), message, code));
+            var key = root;
+            while (true)
+            {
+                deferredField = null;
+                EvaluateField(key);
+                if (deferredField is { } next)
+                {
+                    // Движки уже вышли со стека. Сначала вычисляем запрошенное поле,
+                    // затем повторяем только незавершённую формулу.
+                    suspended.Add(key);
+                    retries.Push(key);
+                    key = next;
+                    continue;
+                }
+
+                if (!retries.TryPop(out var retry)) break;
+                suspended.Remove(retry);
+                key = retry;
+            }
         }
+
+        foreach (var field in computed.Where(f => blocked.Contains(f.Key)))
+            diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, field.Key),
+                $"Циклическая зависимость расчётного поля «{Title(field)}».", CycleCode));
         return evaluated;
 
-        void EvaluateField(string key, string? caller = null)
+        void EvaluateField(string key)
         {
-            if (evaluated.ContainsKey(key) || blocked.ContainsKey(key)) return;
-            if (active.Contains(key))
+            if (evaluated.ContainsKey(key) || blocked.Contains(key)) return;
+            if (active.Contains(key) || suspended.Contains(key))
             {
-                blocked.Add(key, CycleCode);
+                blocked.Add(key);
                 return;
             }
-            if (caller is not null && (active.Count >= MaxPendingFields || !RuntimeHelpers.TryEnsureSufficientExecutionStack()))
+            if (active.Count > 0 && (active.Count >= MaxPendingFields || !RuntimeHelpers.TryEnsureSufficientExecutionStack()))
             {
-                blocked.Add(caller, DepthCode);
+                deferredField = key;
                 return;
             }
 
@@ -168,13 +187,13 @@ public static class ComputedFieldResolver
             try
             {
                 var value = evaluator.Evaluate(f.Expression!, requested => ReadField(key, requested));
-                if (blocked.ContainsKey(key)) return;
+                if (deferredField is not null || blocked.Contains(key)) return;
                 evaluated[key] = JsonSerializer.SerializeToElement(value);
                 scope[key] = value;
             }
             catch (Exception ex)
             {
-                if (blocked.ContainsKey(key)) return;
+                if (deferredField is not null || blocked.Contains(key)) return;
                 diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, key),
                     $"Ошибка расчётного поля «{Title(f)}»: {ex.Message}", "computed-error"));
                 scope[key] = null;
@@ -188,10 +207,13 @@ public static class ComputedFieldResolver
 
         object? ReadField(string caller, string requested)
         {
-            if (blocked.ContainsKey(caller) || ResolveKey(requested, keys) is not { } key) return null;
-            if (byKey.ContainsKey(key)) EvaluateField(key, caller);
-            if (blocked.TryGetValue(key, out var code)) blocked.TryAdd(caller, code);
-            return blocked.ContainsKey(caller) ? null : scope[key];
+            if (deferredField is not null) throw new DeferredReadException();
+            if (blocked.Contains(caller) || ResolveKey(requested, keys) is not { } key) return null;
+            if (byKey.ContainsKey(key)) EvaluateField(key);
+            if (deferredField is not null) throw new DeferredReadException();
+            if (!blocked.Contains(key)) return scope[key];
+            blocked.Add(caller);
+            return null;
         }
     }
 
