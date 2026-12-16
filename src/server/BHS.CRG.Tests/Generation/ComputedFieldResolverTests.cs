@@ -127,21 +127,9 @@ public class ComputedFieldResolverTests
     }
 
     [Theory]
-    [InlineData("1 /* get('код') */", "1")]
-    [InlineData("'get(\"код\")'", "get(\"код\")")]
-    [InlineData("'текст' // get('код')", "текст")]
-    public void ResolveRoot_GetInCommentOrStringIsNotACycle(string expression, string expected)
-    {
-        var ctx = new GenerationContext();
-        var diagnostics = new List<ResolutionDiagnostic>();
-
-        ComputedFieldResolver.ResolveRoot(ctx, [Computed("Код", expression)], new JintExpressionEvaluator(), diagnostics);
-
-        Assert.Empty(diagnostics);
-        Assert.Equal(expected, ctx.Data["Код"]?.ToString());
-    }
-
-    [Theory]
+    [InlineData("1 /* get('код') */")]
+    [InlineData("'get(\"код\")'.length > 0 ? 1 : 0")]
+    [InlineData("1 // get('код')")]
     [InlineData("((get) => get('код'))(() => 1)")]
     [InlineData("((get, value = get('код')) => value)(() => 1)")]
     [InlineData("(() => { const { get } = { get: () => 1 }; return get('код'); })()")]
@@ -231,6 +219,9 @@ public class ComputedFieldResolverTests
     [InlineData("0 ?? get('f0')", "f")]
     [InlineData("var get = () => 1; get('F0'); 0", "f")]
     [InlineData("0 /* get('F0') */", "F")]
+    [InlineData("new Map([['f0', 0]])['get']('f0')", "f")]
+    [InlineData("const get = () => 0; get ('f0')", "f")]
+    [InlineData("0 === 1 ? get ('f0') : 0", "f")]
     public void ResolveRoot_LongLiteralChainOrdersRealReadsAheadOfFalseHints(string lastFormula, string lookupPrefix)
     {
         var ctx = new GenerationContext();
@@ -242,6 +233,24 @@ public class ComputedFieldResolverTests
 
         Assert.Empty(diagnostics);
         Assert.Equal(100.0, D(ctx.Data["f0"]));
+    }
+
+    [Theory]
+    [InlineData(false, "const read = get; read('f1') + 1")]
+    [InlineData(true, "const read = get; read('f1') + get('C')")]
+    public void ResolveRoot_NewlyReadyFieldsKeepPreviousEvaluationOrder(bool callerFirst, string callerFormula)
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var fields = Enumerable.Range(1, 33).Reverse()
+            .Select(i => Computed($"f{i}", i == 33 ? "get('c')" : $"const read = get; read('f{i + 1}') + get('c')"))
+            .Prepend(Computed("C", "1")).ToList();
+        fields.Insert(callerFirst ? 0 : fields.Count, Computed("f0", callerFormula));
+
+        ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(34.0, D(ctx.Data["f0"]));
     }
 
     [Fact]
@@ -293,21 +302,26 @@ public class ComputedFieldResolverTests
     }
 
     [Fact]
-    public void ResolveRoot_ComputedCasePairRemainsDistinctForDependentFormula()
+    public void ResolveRoot_GetPreservesCasePairAndUnambiguousLegacySpelling()
     {
-        string[] keys = ["Код", "код", "Пара"];
+        string[] keys = ["Код", "код", "Пара", "Марка", "Прежнее", "Неоднозначное"];
         var ctx = new GenerationContext(keys);
+        ctx.Set("Марка", "А17");
         var diagnostics = new List<ResolutionDiagnostic>();
 
         ComputedFieldResolver.ResolveRoot(ctx, [
+            new("Марка", "string", null),
             Computed("Пара", "get('Код') + ' / ' + get('код')"),
-            Computed("Код", "'Север'"), Computed("код", "'Юг'")
+            Computed("Код", "'Север'"), Computed("код", "'Юг'"),
+            Computed("Прежнее", "get('марка')"), Computed("Неоднозначное", "get('КОД')")
         ], new JintExpressionEvaluator(), diagnostics);
 
         Assert.Empty(diagnostics);
         Assert.Equal("Север", ctx.Data["Код"]);
         Assert.Equal("Юг", ctx.Data["код"]);
         Assert.Equal("Север / Юг", ctx.Data["Пара"]);
+        Assert.Equal("А17", ctx.Data["Прежнее"]);
+        Assert.Null(ctx.Data["Неоднозначное"]);
         var copy = ctx.With("params", new object());
         Assert.Equal("Север", copy.Data["Код"]);
         Assert.Equal("Юг", copy.Data["код"]);
@@ -324,27 +338,6 @@ public class ComputedFieldResolverTests
         Assert.Equal(5.0, Convert.ToDouble(eval.Evaluate("get('a') + get('b')", key => vars.GetValueOrDefault(key))));
         Assert.Equal("2шт", eval.Evaluate("get('a') + 'шт'", key => vars.GetValueOrDefault(key)));
         Assert.Null(eval.Evaluate("get('missing')", key => vars.GetValueOrDefault(key)));
-    }
-
-    [Fact]
-    public void ResolveRoot_GetUsesExactKeysAndUnambiguousLegacySpelling()
-    {
-        var ctx = new GenerationContext();
-        ctx.Set("Код", "Север");
-        ctx.Set("код", "Юг");
-        ctx.Set("Марка", "А17");
-        var diagnostics = new List<ResolutionDiagnostic>();
-        ComputedFieldResolver.ResolveRoot(ctx, [
-            new("Код", "string", null), new("код", "string", null), new("Марка", "string", null),
-            Computed("Пара", "get('Код') + ' / ' + get('код')", "string"),
-            Computed("Прежнее", "get('марка')", "string"),
-            Computed("Неоднозначное", "get('КОД')", "string")
-        ], new JintExpressionEvaluator(), diagnostics);
-
-        Assert.Empty(diagnostics);
-        Assert.Equal("Север / Юг", ctx.Data["Пара"]);
-        Assert.Equal("А17", ctx.Data["Прежнее"]);
-        Assert.Null(ctx.Data["Неоднозначное"]);
     }
 
     [Fact]

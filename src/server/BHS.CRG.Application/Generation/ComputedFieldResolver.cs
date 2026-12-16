@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
@@ -17,6 +18,7 @@ namespace BHS.CRG.Application.Generation;
 public static class ComputedFieldResolver
 {
     private static readonly JsonElement NullValue = JsonSerializer.SerializeToElement<object?>(null);
+    private static readonly Regex LegacyOrderHint = new(@"get\(\s*[""']([^""']+)[""']\s*\)", RegexOptions.Compiled);
 
     // Вложенное чтение оставляет вызывающий JS-движок активным. Длинные цепочки
     // с литеральными ключами заранее упорядочиваются и обходятся без вложенности.
@@ -121,12 +123,16 @@ public static class ComputedFieldResolver
         var active = new HashSet<string>();
         var blocked = new Dictionary<string, string>();
 
-        var order = EvaluationOrder(byKey, keys, evaluator, useAliases: true).ToList();
+        IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
+        var position = EvaluationOrder(byKey, LegacyHints).Concat(byKey.Keys).Distinct()
+            .Select((key, index) => (key, index)).ToDictionary(pair => pair.key, pair => pair.index);
+        var order = EvaluationOrder(byKey, field => SyntaxHints(field)
+            .Select(hint => ResolveKey(hint, keys)).OfType<string>(), position).ToList();
         if (order.Count != byKey.Count)
         {
             var pending = byKey.Keys.Except(order).ToDictionary(key => key, key => byKey[key]);
-            // Подсказка по прежнему написанию может замкнуть длинную цепочку точных ключей.
-            order.AddRange(EvaluationOrder(pending, keys, evaluator, useAliases: false));
+            // Если подсказки образовали цикл, вернёмся к связям, которые видел прежний планировщик.
+            order.AddRange(EvaluationOrder(pending, field => SyntaxHints(field).Intersect(LegacyHints(field)), position));
             order.AddRange(pending.Keys.Except(order));
         }
 
@@ -225,17 +231,15 @@ public static class ComputedFieldResolver
 
     // Подсказки задают порядок запуска. Циклы определяются по фактическим чтениям.
     private static IEnumerable<string> EvaluationOrder(
-        Dictionary<string, SchemaFieldInfo> computed, ILookup<string, string> keys,
-        IExpressionEvaluator evaluator, bool useAliases)
+        Dictionary<string, SchemaFieldInfo> computed, Func<SchemaFieldInfo, IEnumerable<string>> getHints,
+        IReadOnlyDictionary<string, int>? position = null)
     {
         var dependencies = new Dictionary<string, int>();
         var dependents = computed.Keys.ToDictionary(key => key, _ => new List<string>());
         foreach (var (key, field) in computed)
         {
-            var hints = evaluator.GetOrderHints(field.Expression!).Select(hint => useAliases ? ResolveKey(hint, keys) : hint)
-                .OfType<string>().Where(computed.ContainsKey).Distinct();
             var count = 0;
-            foreach (var dependency in hints)
+            foreach (var dependency in getHints(field).Where(computed.ContainsKey).Distinct())
             {
                 dependents[dependency].Add(key);
                 count++;
@@ -243,15 +247,23 @@ public static class ComputedFieldResolver
             dependencies.Add(key, count);
         }
 
-        var ready = new Queue<string>(computed.Keys.Where(key => dependencies[key] == 0));
-        while (ready.TryDequeue(out var key))
+        var ready = new PriorityQueue<string, int>();
+        var insertion = 0;
+        foreach (var key in computed.Keys.Where(key => dependencies[key] == 0))
+            Enqueue(key);
+        while (ready.TryDequeue(out var key, out _))
         {
             yield return key;
             foreach (var dependent in dependents[key])
                 if (--dependencies[dependent] == 0)
-                    ready.Enqueue(dependent);
+                    Enqueue(dependent);
         }
+
+        void Enqueue(string key) => ready.Enqueue(key, position is null ? insertion++ : position[key]);
     }
+
+    private static IEnumerable<string> LegacyHints(SchemaFieldInfo field) =>
+        LegacyOrderHint.Matches(field.Expression!).Select(match => match.Groups[1].Value);
 
     // JsonElement → CLR-примитив для движка (число → double; строка/bool как есть; объект/массив → сырой
     // JSON-текст). Не-JSON значения (напр. резолвнутый enum-label — строка) отдаём как есть.
