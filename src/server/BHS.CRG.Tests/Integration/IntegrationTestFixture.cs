@@ -31,14 +31,26 @@ public class IntegrationTestFixture : WebApplicationFactory<Program>, IAsyncLife
     protected override IHost CreateHost(IHostBuilder builder)
     {
         BackendConnectionTrace.Host("host-start", this, HostConnectionString);
-        var host = base.CreateHost(builder);
-        if (BackendConnectionTrace.IsActive)
+        TestHostPostgresPools? pools = null;
+        builder.ConfigureServices((context, _) => pools ??= TestHostPostgresPools.Register(
+            context.Configuration.GetConnectionString("Postgres")!));
+        try
         {
+            var host = base.CreateHost(builder);
             BackendConnectionTrace.Host("host-ready", this, HostConnectionString);
             host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopped.Register(
-                () => BackendConnectionTrace.Host("host-stopped", this, HostConnectionString));
+                () =>
+                {
+                    pools?.Dispose();
+                    BackendConnectionTrace.Host("host-stopped", this, HostConnectionString);
+                });
+            return host;
         }
-        return host;
+        catch
+        {
+            pools?.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
