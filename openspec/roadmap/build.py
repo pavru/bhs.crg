@@ -221,12 +221,11 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None):
         new = git("show", f"{sha}:{path}")
         if new.returncode:
             return evidence, wait or "Не удалось проверить условия дорожной карты в origin/master."
-        if old.stdout != new.stdout:
-            old_config = config_by_change(json.loads(old.stdout)["changes"], changes) if old.returncode == 0 else {}
-            new_config = config_by_change(json.loads(new.stdout)["changes"], changes)
-            for name in changes:
-                evidence.setdefault(name, {}).update(ancestorConfig=old_config.get(name, {}),
-                                                     publishedConfig=new_config.get(name, {}))
+        old_config = config_by_change(json.loads(old.stdout)["changes"], changes) if old.returncode == 0 else {}
+        new_config = config_by_change(json.loads(new.stdout)["changes"], changes)
+        for name in changes:
+            evidence.setdefault(name, {}).update(ancestorConfig=old_config.get(name, {}),
+                                                 publishedConfig=new_config.get(name, {}))
     return evidence, wait
 
 

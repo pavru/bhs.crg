@@ -178,6 +178,19 @@ def published_partition_changed(local, source, part, inferred, published_part):
     return published != partition(source['ancestorConfig']) and published != partition(local)
 
 
+def snapshot_graph_config(local, source):
+    def options(config):
+        return {'sequentialSteps': bool(config.get('sequentialSteps')),
+                'fallbackPart': str(config.get('fallbackPart', 1))}
+
+    before = options(source.get('ancestorConfig', local))
+    published = options(source.get('publishedConfig', local))
+    # Сопоставляем оба снимка по одним правилам вывода вех и рёбер.
+    # Неизменившийся в master параметр не отменяет настройку рабочей ветки.
+    return {key: published[key] if published[key] != before[key] else value
+            for key, value in options(local).items()}
+
+
 def attach_milestones(changes, definitions, master=None, version_wait=None):
     def resolve(short):
         if short in changes:
@@ -198,20 +211,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     ancestor_vertices = {}
     for name, tasks in tasks_by_change.items():
         source = evidence.get(name, {})
-        local_config = configs.get(name, {})
+        snapshot_config = snapshot_graph_config(configs.get(name, {}), source)
         confirmed = source.get('tasks', ())
         previously_closed = set()
         if 'sections' in source:
             sections = source['sections']
-            published_config = source.get('publishedConfig', local_config)
-            master_parts[name] = infer_parts({**changes[name], 'sections': sections}, published_config)
+            master_parts[name] = infer_parts({**changes[name], 'sections': sections}, snapshot_config)
             master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
-            master_vertices.update(declared_vertices(name, sections, published_config))
+            master_vertices.update(declared_vertices(name, sections, snapshot_config))
         if 'ancestorSections' in source:
             sections = source['ancestorSections']
-            ancestor_config = source.get('ancestorConfig', local_config)
-            ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, ancestor_config)
-            ancestor_vertices.update(declared_vertices(name, sections, ancestor_config))
+            ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, snapshot_config)
+            ancestor_vertices.update(declared_vertices(name, sections, snapshot_config))
             previously_closed = {task_key(t) for s in sections for t in s['items'] if t['done']}
         reopened = previously_closed & master_pending.get(name, set())
         local_numbers = {t['n'] for t in tasks}
