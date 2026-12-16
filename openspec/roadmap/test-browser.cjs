@@ -153,6 +153,7 @@ const assert = require('node:assert/strict');
  const stale = structuredClone(unfData);
  const history = stale.changes['unf-12-history'].milestones[1];
  history.publishedWait = {'2.19': ['unf-11-schedule#2E']};
+ history.configWait = ['2.20'];
  const catalogs = stale.changes['unf-02-system-catalogs'];
  catalogs.hasObsoleteTasks = true;
  catalogs.sections.flatMap(section => section.items).find(task => task.n === '2.79').obsolete = true;
@@ -161,6 +162,8 @@ const assert = require('node:assert/strict');
  await renderFixture(stale);
  await page.locator('[data-milestone="unf-12-history#2"]')
    .getByText('Задача 2.19 ждёт слияния', {exact: false}).waitFor();
+ await page.locator('[data-milestone="unf-12-history#2"]')
+   .getByText('В origin/master изменились обязательные условия для задач 2.20.', {exact: false}).waitFor();
  const oldTask = page.locator('#s-unf-02-system-catalogs_2_79');
  assert.equal(await oldTask.getByText('В origin/master задача снята или перенесена в другой шаг.').count(), 1);
  await page.locator('#f-ready').click();

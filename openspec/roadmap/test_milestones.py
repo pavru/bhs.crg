@@ -210,11 +210,47 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(ready(), ['2.11', '2.12'])
         published['parts']['2']['after'] = [{'ref': 'unf-11-schedule', 'for': ['2.11', '2.12']}]
         self.assertEqual(ready(), [])
-        self.assertIn('изменились обязательные условия', changes[desk]['milestones'][1]['versionWait'])
+        self.assertEqual(changes[desk]['milestones'][1]['configWait'], ['2.11', '2.12'])
         local['parts']['2']['after'] = published['parts']['2']['after']
         self.assertEqual(ready(), [])
         master.update(published_archives('unf-11-schedule'))
         self.assertEqual(ready(), ['2.11', '2.12'])
+
+    def test_unf_published_after_changes_only_guard_affected_tasks(self):
+        changes, definitions = unf_without_progress()
+        desk = 'unf-14-operator-desk'
+        master = published_archives('unf-10-apply-refresh')
+        local = definitions[desk]
+        published = copy.deepcopy(local)
+        base = copy.deepcopy(local)
+        master[desk] = {'ancestorConfig': base, 'publishedConfig': published}
+        rule = {'ref': 'unf-11-schedule', 'for': ['2.11']}
+        published['after'].append(rule)
+        attach_milestones(changes, definitions, master)
+        first, second = changes[desk]['milestones']
+        self.assertEqual(first['startable'], ['1.1', '1.2', '1.4'])
+        self.assertNotIn('configWait', first)
+        self.assertEqual(second['configWait'], ['2.11'])
+
+        confirm_steps(changes, master, desk, '1', 'accept-1')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[desk]['milestones'][1]['startable'], ['2.12'])
+
+        # Перенос того же правила на уровень вехи сохраняет его область действия.
+        base['after'].append(rule)
+        local['after'].append(rule)
+        published['after'].remove(rule)
+        published['parts']['2']['after'].append(rule)
+        attach_milestones(changes, definitions, master)
+        second = changes[desk]['milestones'][1]
+        self.assertEqual(second['startable'], ['2.12'])
+        self.assertNotIn('configWait', second)
+
+        # Снятое в master правило ждёт обновления только там, где осталось в рабочей копии.
+        published['parts']['2']['after'].remove(rule)
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[desk]['milestones'][1]['configWait'], ['2.11'])
+        self.assertEqual(changes[desk]['milestones'][1]['startable'], ['2.12'])
 
     def test_unf_final_acceptance_and_version_gate_the_archive_hint(self):
         changes, definitions = unf_without_progress()
@@ -449,6 +485,33 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(part()['startable'], ['1.1', '1.2', '1.4'])
         dependency['tasks'] = ['1.']
         self.assertEqual(part()['startable'], ['1.1', '1.2', '1.4'])
+
+    def test_unf_explicit_milestone_selector_checks_full_published_scope(self):
+        changes, definitions = unf_without_progress()
+        history, schedule = 'unf-12-history', 'unf-11-schedule'
+        master = published_archives('unf-10-apply-refresh')
+        published = copy.deepcopy(changes)
+        confirm_steps(published, master, schedule, '1', 'accept-1')
+        first = next(s for s in published[schedule]['sections'] if any(t['n'] == '1.3' for t in s['items']))
+        first['items'].append({'n': '1.5', 'vertex': f'{schedule}#1', 'done': False})
+        master[schedule]['sections'] = published[schedule]['sections']
+        settings = definitions[schedule]['parts']['1']
+        settings['tasks'] = ['1.']
+        definitions[history]['after'] = [
+            'unf-10-apply-refresh', {'ref': f'{schedule}#1', 'for': ['1.1']}]
+
+        def available():
+            attach_milestones(changes, definitions, master)
+            phase = changes[history]['milestones'][0]
+            gate = next(c for c in phase['conditions'] if c['change'] == schedule)
+            return phase['startable'], gate['unseenTasks']
+
+        self.assertEqual(available(), (['1.2', '1.4'], ['1.5']))
+        settings['tasks'] = [t['n'] for t in tasks(changes, schedule) if t['n'].startswith('1.')]
+        self.assertEqual(available(), (['1.1', '1.2', '1.4'], []))
+        settings['tasks'] = ['1.']
+        confirm_steps(published, master, schedule, '1')
+        self.assertEqual(available(), (['1.1', '1.2', '1.4'], []))
 
     def test_unf_inherited_acceptance_mark_cannot_override_reopening_in_master(self):
         changes, definitions = unf_without_progress()

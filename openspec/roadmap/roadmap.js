@@ -158,6 +158,8 @@
   function renderConditions(id, part) {
     let html = '<div class="conditions"><h4>Условия старта</h4>';
     if (part.versionWait) html += '<p class="milestone-note">' + esc(part.versionWait) + '</p>';
+    if (part.configWait) html += '<p class="milestone-note">В origin/master изменились обязательные условия для задач '
+      + esc(part.configWait.join(', ')) + '. Обновите рабочую ветку.</p>';
     if (part.reopenedTasks) html += '<p class="milestone-note">В origin/master снова открыты задачи '
       + esc(part.reopenedTasks.join(', ')) + '. Обновите рабочую ветку.</p>';
     if (!part.documented && part.state !== 'done') html += '<p class="sub">Условия этой вехи ещё не описаны. Готовность к старту не подтверждена.</p>';
