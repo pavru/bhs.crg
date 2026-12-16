@@ -30,6 +30,10 @@ class RoadmapTests(unittest.TestCase):
         changes = load(UNF_CHANGE)
         definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
         self.assertEqual(set(changes) - {'unf-00-epic'}, set(definitions))
+        for config in definitions.values():
+            for part in config['parts'].values():
+                part.pop('pullRequest', None)
+                part.pop('inProgress', None)
         for name, change in changes.items():
             change['archived'] = False
             for task in tasks(changes, name):
@@ -54,8 +58,66 @@ class RoadmapTests(unittest.TestCase):
             task['done'] = task['n'].startswith('1.')
         changes['unf-11-schedule']['archived'] = True
         self.assertNotIn('unf-14-operator-desk#2', ready())
+        desk = changes['unf-14-operator-desk']['milestones'][1]
+        self.assertEqual(desk['state'], 'partial')
+        self.assertIn('2.11', desk['startable'])
+        self.assertIn('2.15', desk['startable'])
+        self.assertNotIn('2.17', desk['startable'])
         changes['unf-12-history']['archived'] = True
         self.assertIn('unf-14-operator-desk#2', ready())
+
+    def test_unf_catalog_pr_steps_belong_to_their_parent_milestones(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        attach_milestones(changes, definitions)
+        first, second, third = changes['unf-02-system-catalogs']['milestones']
+        self.assertEqual(first['label'], 'PR 1')
+        for part, first_step, last_step, accepted in ((second, '2A', '2U', '2.4'), (third, '3A', '3F', '3.4')):
+            self.assertEqual(part['label'], f'Веха {part["number"]}')
+            self.assertTrue(part['prSteps'][0].startswith(f'PR {first_step}.'))
+            self.assertTrue(part['prSteps'][-1].startswith(f'PR {last_step}.'))
+            self.assertIn(accepted, part['tasks'])
+
+    def test_pull_request_status_does_not_close_openspec_dependencies(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        catalogs = 'unf-02-system-catalogs'
+        access = 'unf-04-access'
+        snapshots = 'unf-05-snapshots'
+        later_milestone = definitions[catalogs]['parts']['2']
+        later_milestone.pop('pullRequest', None)
+        later_milestone.pop('inProgress', None)
+        definitions[snapshots]['parts']['1'].pop('pullRequest', None)
+        changes[snapshots]['archived'] = False
+        for task in tasks(changes, snapshots):
+            task['done'] = False
+        for name, state in ((catalogs, 'merged'), (access, 'review')):
+            definitions[name]['parts']['1']['pullRequest'] = {'number': 123, 'state': state}
+            changes[name]['archived'] = False
+            for task in tasks(changes, name):
+                task['done'] = False
+
+        attach_milestones(changes, definitions)
+        self.assertEqual(changes[catalogs]['milestones'][0]['state'], 'merged')
+        self.assertEqual(changes[access]['milestones'][0]['state'], 'review')
+        self.assertEqual(changes[catalogs]['milestones'][1]['state'], 'waiting')
+
+        for task in tasks(changes, catalogs):
+            task['done'] = task['n'].startswith('1.')
+        attach_milestones(changes, definitions)
+        self.assertEqual(changes[catalogs]['milestones'][0]['state'], 'done')
+        self.assertEqual(changes[catalogs]['milestones'][1]['state'], 'ready')
+        self.assertEqual(changes['unf-05-snapshots']['milestones'][0]['state'], 'waiting')
+
+        definitions[snapshots]['parts']['1']['inProgress'] = True
+        attach_milestones(changes, definitions)
+        self.assertEqual(changes[snapshots]['milestones'][0]['state'], 'waiting')
+
+        changes['unf-01-odata-contract']['archived'] = True
+        changes[access]['archived'] = True
+        attach_milestones(changes, definitions)
+        self.assertEqual(changes[snapshots]['milestones'][0]['state'], 'active')
+        self.assertEqual(changes[snapshots]['milestones'][0]['startable'], [])
 
     def test_mobile_release_gate_and_independent_first_milestones(self):
         mobile = load(MOBILE_CHANGE)

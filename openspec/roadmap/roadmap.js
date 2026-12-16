@@ -12,6 +12,8 @@
   const STATE = {
     done: ['ok', '✓ Задачи выполнены'], ready: ['ready', 'Можно начать'],
     partial: ['ready', 'Доступна часть'], waiting: ['warn', '△ Ожидает условий'],
+    active: ['ready', 'В работе'],
+    review: ['warn', 'PR открыт'], merged: ['ok', 'PR слит · ждёт отметки'],
     unknown: ['off', 'Условия не описаны'],
   };
   const esc = value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -99,9 +101,9 @@
   };
   const matches = text => !ui.q || String(text).toLowerCase().includes(ui.q);
   const filterPart = p => ui.filter === 'all' || ui.filter === 'open' && p.state !== 'done'
-    || ui.filter === 'ready' && available(p) || ui.filter === 'waiting' && ['waiting', 'unknown', 'partial'].includes(p.state);
+    || ui.filter === 'ready' && available(p) || ui.filter === 'waiting' && ['waiting', 'unknown', 'partial', 'review', 'merged'].includes(p.state);
   const partMatches = (id, p) => matches(p.title) || matches(id) || p.conditions.some(c => matches(c.label))
-    || partTasks(id, p).some(t => matches(t.text) || matches(t.n));
+    || p.prSteps.some(matches) || partTasks(id, p).some(t => matches(t.text) || matches(t.n));
   function visibleParts(step) {
     const parentHit = matches(step.text) || matches(step.num) || matches(step.change) || matches(titleOf(step.change))
       || CH[step.change].requirements?.some(tag => tag.toLowerCase() === ui.q);
@@ -147,7 +149,9 @@
   function renderConditions(id, part) {
     let html = '<div class="conditions"><h4>Условия старта</h4>';
     if (!part.documented && part.state !== 'done') html += '<p class="sub">Условия этой вехи ещё не описаны. Готовность к старту не подтверждена.</p>';
-    else if (!part.conditions.length) html += '<p class="sub">' + (part.state === 'done' ? 'Задачи вехи выполнены.' : 'В описанном объёме можно начать.') + '</p>';
+    else if (!part.conditions.length && (part.state === 'done' || available(part))) {
+      html += '<p class="sub">' + (part.state === 'done' ? 'Задачи вехи выполнены.' : 'В описанном объёме можно начать.') + '</p>';
+    }
     const renderCondition = c => {
       const target = c.target || (c.tasks.length ? c.change + ':' + c.tasks[0] : STEP_BY_CHANGE.get(c.change)?.key);
       const applies = c.for ? ' · Для задач ' + c.applies.join(', ') : '';
@@ -161,19 +165,24 @@
     if (complete.length) html += '<details class="completed-conditions"><summary>Выполненные условия (' + complete.length + ')</summary><ul>'
       + complete.map(renderCondition).join('') + '</ul></details>';
     if (part.state === 'partial') html += '<p class="milestone-note">Сейчас доступны задачи: ' + esc(part.startable.join(', ')) + '. Остальные ждут условий выше.</p>';
-    if (part.note) html += '<p class="milestone-note">' + inline(part.note) + '</p>';
+    if (part.note) html += '<p class="milestone-note">' + inline(part.note, id) + '</p>';
     return html + '</div>';
   }
   function renderMilestone(id, part) {
     const tasks = partTasks(id, part);
     const st = stats(tasks);
     const transferred = tasks.some(t => !t.done && t.completedBy);
+    const prNumber = part.pullRequest?.number;
+    const prLink = prNumber ? '<a class="linkbtn" href="https://github.com/pavru/bhs.crg/pull/' + esc(prNumber)
+      + '">GitHub #' + esc(prNumber) + '</a>' : '';
+    const steps = part.prSteps.length ? '<details class="task-list"><summary>Последовательность PR (' + part.prSteps.length
+      + ')</summary><ol>' + part.prSteps.map(step => '<li>' + esc(step) + '</li>').join('') + '</ol></details>' : '';
     return '<article class="milestone" data-milestone="' + esc(part.id) + '" data-state="' + part.state + '" id="' + domId(part.id) + '">'
-      + '<div class="milestone-head"><div><span class="pr-number">PR ' + part.number + '</span><h3>' + inline(cap(part.title)) + '</h3></div>'
+      + '<div class="milestone-head"><div><span class="pr-number">' + esc(part.label) + '</span><h3>' + inline(cap(part.title)) + '</h3></div>'
       + badge(part) + '</div><div class="meta"><span>' + st.done + '/' + st.total + ' задач'
       + (transferred ? ' по исходным галочкам' : '') + '</span><span class="muted">'
-      + (CH[id].archived ? 'Change архивирован' : 'Change открыт') + '</span></div>'
-      + renderConditions(id, part) + renderTasks(id, part.tasks, part.id, 'Задачи PR') + '</article>';
+      + (CH[id].archived ? 'Change архивирован' : 'Change открыт') + '</span>' + prLink + '</div>'
+      + renderConditions(id, part) + steps + renderTasks(id, part.tasks, part.id, steps ? 'Задачи вехи' : 'Задачи PR') + '</article>';
   }
   function nextOf(track) {
     for (const step of ALL_STEPS.filter(s => s.track === track && s.change && !s.withdrawn)) {
@@ -190,7 +199,7 @@
       const pending = parts.filter(p => p.state !== 'done').length;
       const distributionGate = stage === '5' && ALL_STEPS.find(step => step.key === 'mob-00-epic:0.1' && !step.done);
       const hint = distributionGate ? '<div class="next"><span class="lbl">До начала реализации</span><p>Подтвердить канал установки APK на устройства заказчиков.</p>'
-        + goto(distributionGate.key, 'Открыть условие старта') + '</div>' : next ? '<div class="next"><span class="lbl">' + STATE[next.state][1] + ' · PR ' + next.number + '</span><p><code>'
+        + goto(distributionGate.key, 'Открыть условие старта') + '</div>' : next ? '<div class="next"><span class="lbl">' + STATE[next.state][1] + ' · ' + esc(next.label) + '</span><p><code>'
         + esc(next.change) + '</code></p><p>' + inline(cap(next.title)) + '</p><button type="button" class="linkbtn" data-goto="'
         + esc(next.id) + '">Перейти к вехе</button></div>' : '<p class="sub">' + (pending ? 'Доступных вех пока нет. У ' + pending + ' вех проверьте условия старта.' : 'Задачи всех вех выполнены. Архивы change и зонтика — отдельные шаги.') + '</p>';
       return '<div class="track-card"><div class="head"><h3>' + esc(track.short) + '</h3><span class="count">' + done + '/' + parts.length + ' вех</span></div>'

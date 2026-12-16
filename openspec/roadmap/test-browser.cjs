@@ -110,6 +110,18 @@ const assert = require('node:assert/strict');
  const unfData = await page.locator('#data').textContent().then(JSON.parse);
  const unfParts = Object.values(unfData.changes).flatMap(change => change.milestones || []);
  assert.equal(await page.locator('[data-milestone]').count(), unfParts.length);
+ for (const part of unfParts.filter(part => part.pullRequest)) {
+  const row = page.locator(`[data-milestone="${part.id}"]`);
+  const number = part.pullRequest.number;
+  assert.equal(await row.getByRole('link', {name: `GitHub #${number}`, exact: true}).getAttribute('href'),
+    `https://github.com/pavru/bhs.crg/pull/${number}`);
+ }
+ for (const part of unfParts.filter(part => part.prSteps.length)) {
+  const row = page.locator(`[data-milestone="${part.id}"]`);
+  const steps = row.locator('details').filter({hasText: 'Последовательность PR'});
+  await steps.locator('summary').click();
+  assert.deepEqual(await steps.locator('ol > li').allTextContents(), part.prSteps);
+ }
  await page.locator('#f-ready').click();
  assert.equal(await page.locator('[data-milestone]').count(),
    unfParts.filter(part => ['ready','partial'].includes(part.state)).length);

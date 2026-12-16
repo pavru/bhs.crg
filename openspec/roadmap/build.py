@@ -16,6 +16,7 @@ MOBILE_CHANGE = re.compile(r"mob-\d{2}-[a-z0-9-]+")
 UNF_CHANGE = re.compile(r"unf-\d{2}-[a-z0-9-]+")
 ARCHIVE = re.compile(r"\d{4}-\d{2}-\d{2}-(.+)")
 TASK = re.compile(r"^- \[([ xX])\] (\d+(?:\.\d+)*[a-zа-я]?)\.? (.+)$", re.IGNORECASE)
+PR_STEP = re.compile(r"^### (PR \d+[A-Z]\d*\.\s+.+)$")
 
 
 def change_dirs(pattern=CHANGE):
@@ -44,6 +45,9 @@ def read_tasks(path, change_id):
         elif line.startswith("## "):
             items = []
             sections.append({"title": line[3:].strip(), "items": items})
+            last = None
+        elif sections and (match := PR_STEP.fullmatch(line)):
+            sections[-1].setdefault("prSteps", []).append(match[1])
             last = None
         elif match := TASK.fullmatch(line):
             if not sections:

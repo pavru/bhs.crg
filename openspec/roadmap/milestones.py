@@ -1,4 +1,4 @@
-"""Вехи PR: состав и зависимости заданы явно, состояние — только из OpenSpec."""
+"""Вехи PR и зависимости из задач OpenSpec с отметками поставки."""
 import re
 
 PR = re.compile(r'\bPR\s+(\d+)\b', re.I)
@@ -67,11 +67,14 @@ def attach_milestones(changes, definitions):
         parts = {}
         for section in change['sections']:
             match = PR.search(section['title'])
+            if not match and section.get('prSteps'):
+                match = re.match(r'^(\d+)\.\s', section['title'])
             if not match or not section['items'] or re.search('Верификация|в каждом PR', section['title'], re.I):
                 continue
             number = match[1]
-            part = parts.setdefault(number, {'title': section['title'], 'tasks': []})
+            part = parts.setdefault(number, {'title': section['title'], 'tasks': [], 'prSteps': []})
             part['tasks'].extend(item['n'] for item in section['items'])
+            part['prSteps'].extend(section.get('prSteps', []))
         if not parts:
             body = [item['n'] for section in change['sections']
                     if not re.search(r'Верификация|^0\.', section['title'], re.I)
@@ -91,11 +94,15 @@ def attach_milestones(changes, definitions):
             title = re.sub(r'^\d+\.\s*', '', title)
             title = re.sub(r'^PR\s+\d+\s*:\s*', '', title, flags=re.I)
             title = re.sub(r'\s*\(PR\s+\d+\)', '', title, flags=re.I)
+            steps = inferred.get('prSteps', [])
             change['milestones'].append({
                 'id': f'{name}#{number}', 'number': int(number), 'title': title,
+                'label': f'Веха {number}' if steps else f'PR {number}', 'prSteps': steps,
                 'tasks': ids, 'conditions': [], 'documented': name in configs,
                 'note': explicit.get('note', ''),
             })
+            if pull_request := explicit.get('pullRequest'):
+                change['milestones'][-1]['pullRequest'] = pull_request
         change['commonTasks'] = [t['n'] for t in tasks if t['n'] not in assigned]
 
     def condition(raw, own):
@@ -111,7 +118,7 @@ def attach_milestones(changes, definitions):
                 raise ValueError(f'Неизвестная веха {target_id}')
             picked = select(target_tasks, part['tasks'])
             done = all(task_done(t) for t in picked)
-            label = f'{target_name} / PR {number}: задачи выполнены'
+            label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             picked = select(target_tasks, raw['tasks'])
             done = all(task_done(t) for t in picked)
@@ -148,6 +155,9 @@ def attach_milestones(changes, definitions):
                 part['state'] = 'unknown'
             elif not pending:
                 part['state'] = 'done'
+            elif pull_request := part.get('pullRequest'):
+                part['state'] = pull_request['state']
+                part['startable'] = []
             elif not part['documented']:
                 part['state'] = 'unknown'
                 part['startable'] = []
@@ -155,6 +165,9 @@ def attach_milestones(changes, definitions):
                 part['state'] = 'waiting'
             elif blocked.intersection(pending):
                 part['state'] = 'partial'
+            elif settings.get('inProgress'):
+                part['state'] = 'active'
+                part['startable'] = []
             else:
                 part['state'] = 'ready'
 

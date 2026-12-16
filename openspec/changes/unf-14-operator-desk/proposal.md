@@ -23,6 +23,10 @@ OnecSnapshotDesk работает с номенклатурой и одной ц
 
 - `core` — правила ядра в части «Рабочее место оператора и карточки четырёх справочников».
 
+## Поставка
+
+Размеры PR, проверки и предшественники описаны в [графе этой работы](tasks.md#граф-pr-и-приёмки). Зависимости от других changes определяет [карта УНФ](../../roadmap/unf.md#зависимости).
+
 ## Impact
 
 OnecNomenclaturePage, OnecSnapshotDesk, OnecPositionDetail, ConstructionDetail, ProfileDetail и shared/ui.
