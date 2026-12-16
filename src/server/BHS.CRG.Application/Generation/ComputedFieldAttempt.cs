@@ -9,8 +9,6 @@ internal sealed class ComputedFieldAttempt
     private readonly HashSet<object> _seen = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<Action> _undo = new();
 
-    public void OnRollback(Action undo) => _undo.Push(undo);
-
     public object? Read(object? value)
     {
         switch (value)
@@ -18,7 +16,7 @@ internal sealed class ComputedFieldAttempt
             case IDictionary<string, object?> properties when _seen.Add(properties):
             {
                 var previous = properties.ToArray();
-                if (!properties.IsReadOnly) OnRollback(() =>
+                if (!properties.IsReadOnly) _undo.Push(() =>
                 {
                     properties.Clear();
                     foreach (var (key, item) in previous) properties.Add(key, item);
@@ -30,7 +28,7 @@ internal sealed class ComputedFieldAttempt
             {
                 var previous = new List<DictionaryEntry>();
                 foreach (DictionaryEntry entry in dictionary) previous.Add(entry);
-                if (!dictionary.IsReadOnly) OnRollback(() =>
+                if (!dictionary.IsReadOnly) _undo.Push(() =>
                 {
                     if (!dictionary.IsFixedSize) dictionary.Clear();
                     foreach (var entry in previous) dictionary[entry.Key] = entry.Value;
@@ -41,7 +39,7 @@ internal sealed class ComputedFieldAttempt
             case IList list when _seen.Add(list):
             {
                 var previous = list.Cast<object?>().ToArray();
-                if (!list.IsReadOnly) OnRollback(() =>
+                if (!list.IsReadOnly) _undo.Push(() =>
                 {
                     if (list.IsFixedSize)
                     {

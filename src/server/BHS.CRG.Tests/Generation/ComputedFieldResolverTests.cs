@@ -328,7 +328,7 @@ public partial class ComputedFieldResolverTests
     [InlineData("({ value: 0 })", "const obj = get('data'); obj.value++; read('f1'); obj.value", "0", 1, true)]
     [InlineData("({ counter: {value: 0} })", "read('setup'); const obj = get('data').counter; obj.value++; read('f1'); obj.value",
         "get('data').counter.value += 10", 11, true)]
-    public void DeferredReadRollsBackMutationsAndTentativeResults(
+    public void DeferredReadRollsBackMutationsAndKeepsCompletedDependencies(
         string dataFormula, string caller, string setupFormula, int expected, bool nested)
     {
         var diagnostics = new List<ResolutionDiagnostic>();
@@ -339,20 +339,11 @@ public partial class ComputedFieldResolverTests
             .Append(Computed("f33", "get('data'); 0"))
             .Append(Computed("setup", setupFormula)).ToList();
 
-        JsonElement row;
-        if (nested)
-        {
-            row = ResolveRow(fields, evaluator, diagnostics);
-        }
-        else
-        {
-            var ctx = new GenerationContext();
-            ComputedFieldResolver.ResolveRoot(ctx, fields, evaluator, diagnostics);
-            row = JsonSerializer.SerializeToElement(ctx.Data);
-        }
+        var row = ResolveFields(fields, evaluator, diagnostics, nested);
 
         Assert.Empty(diagnostics);
-        Assert.True(evaluator.Count > fields.Count);
+        Assert.True(evaluator.Expressions.Count > fields.Count);
+        Assert.Single(evaluator.Expressions, expression => expression == setupFormula);
         Assert.Equal(expected, row.GetProperty("f0").GetInt32());
         var stored = row.GetProperty("data");
         if (stored.TryGetProperty("counter", out var counter)) stored = counter;
@@ -385,31 +376,32 @@ public partial class ComputedFieldResolverTests
     [Fact]
     public void ResolveRoot_RepeatedDynamicReadsEvaluateTheDependencyOnce()
     {
+        const string dependencyFormula = "41";
         var ctx = new GenerationContext();
         var diagnostics = new List<ResolutionDiagnostic>();
         var evaluator = new CountingEvaluator();
         ComputedFieldResolver.ResolveRoot(ctx, [
             Computed("first", "const read = get; read('Код') + read('код')"),
             Computed("second", "const read = get; read('Код') + 1"),
-            Computed("Код", "41")
+            Computed("Код", dependencyFormula)
         ], evaluator, diagnostics);
 
         Assert.Empty(diagnostics);
         Assert.Equal(82.0, D(ctx.Data["first"]));
         Assert.Equal(42.0, D(ctx.Data["second"]));
-        Assert.Equal(3, evaluator.Count);
+        Assert.Single(evaluator.Expressions, expression => expression == dependencyFormula);
     }
 
     private sealed class CountingEvaluator : IExpressionEvaluator
     {
         private readonly JintExpressionEvaluator _inner = new();
-        public int Count { get; private set; }
+        public List<string> Expressions { get; } = [];
 
         public IEnumerable<string> GetOrderHints(string expression) => _inner.GetOrderHints(expression);
 
         public object? Evaluate(string expression, Func<string, object?> readField)
         {
-            Count++;
+            Expressions.Add(expression);
             return _inner.Evaluate(expression, readField);
         }
     }

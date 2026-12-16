@@ -1,5 +1,4 @@
 using System.Collections;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BHS.CRG.Application.Schema;
@@ -21,9 +20,6 @@ public static class ComputedFieldResolver
     private static readonly JsonElement NullValue = JsonSerializer.SerializeToElement<object?>(null);
     private static readonly Regex LegacyOrderHint = new(@"get\(\s*[""']([^""']+)[""']\s*\)", RegexOptions.Compiled);
 
-    // Вложенное чтение оставляет вызывающий JS-движок активным. Длинные цепочки
-    // с литеральными ключами заранее упорядочиваются и обходятся без вложенности.
-    private const int MaxPendingFields = 32;
     private const string CycleCode = "computed-cycle";
 
     private sealed class DeferredReadException : Exception { }
@@ -122,12 +118,7 @@ public static class ComputedFieldResolver
         var byKey = computed.ToDictionary(f => f.Key);
         var keys = scope.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase);
         var evaluated = new Dictionary<string, JsonElement>();
-        var active = new HashSet<string>();
-        var blocked = new HashSet<string>();
-        var suspended = new HashSet<string>();
-        var retries = new Stack<string>();
         var attempt = new ComputedFieldAttempt();
-        string? deferredField = null;
 
         IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
         var order = EvaluationOrder(byKey, LegacyHints).ToList();
@@ -140,40 +131,35 @@ public static class ComputedFieldResolver
             order.AddRange(pending.Keys.Except(order));
         }
 
-        foreach (var root in order)
+        // Фактическое чтение приостанавливает формулу. Независимые готовые поля сохраняют
+        // прежний порядок даже при наличии изменяемых объектов в общем скоупе.
+        var priorities = order.Select((key, index) => (key, index)).ToDictionary(item => item.key, item => item.index);
+        var ready = new PriorityQueue<string, int>(priorities.Select(entry => (entry.Key, entry.Value)));
+        var waiters = new Dictionary<string, List<string>>();
+        while (ready.TryDequeue(out var key, out _))
         {
-            var key = root;
-            while (true)
+            if (EvaluateField(key) is { } dependency)
             {
-                deferredField = null;
-                var diagnosticCount = diagnostics.Count;
-                EvaluateField(key);
-                var rollback = deferredField is not null || blocked.Contains(key);
-                attempt.Finish(rollback);
-                if (rollback) diagnostics.RemoveRange(diagnosticCount, diagnostics.Count - diagnosticCount);
-                if (deferredField is { } next)
-                {
-                    // Движки уже вышли со стека. Сначала вычисляем запрошенное поле,
-                    // затем повторяем только незавершённую формулу.
-                    suspended.Add(key);
-                    retries.Push(key);
-                    key = next;
-                    continue;
-                }
-
-                if (!retries.TryPop(out var retry)) break;
-                suspended.Remove(retry);
-                key = retry;
+                if (!waiters.TryGetValue(dependency, out var waiting))
+                    waiters.Add(dependency, waiting = []);
+                waiting.Add(key);
+            }
+            else if (waiters.Remove(key, out var woken))
+            {
+                foreach (var waiter in woken) ready.Enqueue(waiter, priorities[waiter]);
             }
         }
 
+        // Оставшиеся поля ждут друг друга по цепочкам фактических чтений.
         foreach (var field in computed)
         {
-            if (blocked.Contains(field.Key))
+            if (!evaluated.TryGetValue(field.Key, out var json))
+            {
                 diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, field.Key),
                     $"Циклическая зависимость расчётного поля «{Title(field)}».", CycleCode));
-            if (!evaluated.TryGetValue(field.Key, out var json)
-                || json.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object or JsonValueKind.Array)) continue;
+                continue;
+            }
+            if (json.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object or JsonValueKind.Array)) continue;
 
             try
             {
@@ -188,63 +174,46 @@ public static class ComputedFieldResolver
         }
         return evaluated;
 
-        void EvaluateField(string key)
+        string? EvaluateField(string key)
         {
-            if (evaluated.ContainsKey(key) || blocked.Contains(key)) return;
-            if (active.Contains(key) || suspended.Contains(key))
-            {
-                blocked.Add(key);
-                return;
-            }
-            if (active.Count > 0 && (active.Count >= MaxPendingFields || !RuntimeHelpers.TryEnsureSufficientExecutionStack()))
-            {
-                deferredField = key;
-                return;
-            }
-
             var f = byKey[key];
-            active.Add(key);
+            string? deferredField = null;
+            object? value = null;
+            var json = NullValue;
             try
             {
-                var value = evaluator.Evaluate(f.Expression!, requested => ReadField(key, requested));
-                if (deferredField is not null || blocked.Contains(key)) return;
+                value = evaluator.Evaluate(f.Expression!, ReadField);
                 // Соседняя формула может исправить объект до сериализации. Скалярные
                 // результаты и массивы без общих объектов проверяются сразу.
-                Save(key, value, HasSharedObject(value) ? default : JsonSerializer.SerializeToElement(value));
+                if (deferredField is null)
+                    json = HasSharedObject(value) ? default : JsonSerializer.SerializeToElement(value);
             }
             catch (Exception ex)
             {
-                if (deferredField is not null || blocked.Contains(key)) return;
-                ReportError(f, ex);
-                Save(key, null, NullValue);
+                if (deferredField is null) ReportError(f, ex);
+                value = null;
             }
             finally
             {
-                active.Remove(key);
+                attempt.Finish(rollback: deferredField is not null);
             }
-        }
 
-        object? ReadField(string caller, string requested)
-        {
-            if (deferredField is not null) throw new DeferredReadException();
-            if (blocked.Contains(caller) || ResolveKey(requested, keys) is not { } key) return null;
-            if (byKey.ContainsKey(key)) EvaluateField(key);
-            if (deferredField is not null) throw new DeferredReadException();
-            if (!blocked.Contains(key)) return attempt.Read(scope[key]);
-            blocked.Add(caller);
-            return null;
-        }
-
-        void Save(string key, object? value, JsonElement json)
-        {
-            var previous = scope[key];
-            attempt.OnRollback(() =>
+            if (deferredField is null)
             {
-                scope[key] = previous;
-                evaluated.Remove(key);
-            });
-            evaluated[key] = json;
-            scope[key] = value;
+                evaluated.Add(key, json);
+                scope[key] = value;
+            }
+            return deferredField;
+
+            object? ReadField(string requested)
+            {
+                if (deferredField is not null) throw new DeferredReadException();
+                if (ResolveKey(requested, keys) is not { } field) return null;
+                if (!byKey.ContainsKey(field) || evaluated.ContainsKey(field)) return attempt.Read(scope[field]);
+
+                deferredField = field;
+                throw new DeferredReadException();
+            }
         }
 
         void ReportError(SchemaFieldInfo field, Exception ex) =>

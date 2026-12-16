@@ -49,6 +49,65 @@ public partial class ComputedFieldResolverTests
         Assert.Equal(1, stored.GetProperty("value").GetInt32());
     }
 
+    [Theory]
+    [InlineData("(get('data'), get ('edit') ?? 1)", false)]
+    [InlineData("(get('data'), get ('edit') ?? 1)", true)]
+    [InlineData("const read = get; get('data'); read('edit')", false)]
+    [InlineData("get('data'); this.get ('edit')", true)]
+    public void DynamicDependencyKeepsIndependentReaderAheadOfMutation(string expression, bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var fields = new[]
+        {
+            Computed("data", "({value: 0})", "complex"),
+            Computed("trigger", expression),
+            Computed("reader", "get('data').value"),
+            Computed("edit", "get('data').value = 1")
+        };
+        var row = ResolveFields(fields, new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(0, row.GetProperty("reader").GetInt32());
+        Assert.Equal(1, row.GetProperty("trigger").GetInt32());
+        Assert.Equal(1, row.GetProperty("edit").GetInt32());
+        Assert.Equal(1, row.GetProperty("data").GetProperty("value").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WaitingFormulasRollBackBeforeOtherReadersAndResumeInOrder(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({value: 0})", "complex"),
+            Computed("first", "const data = get('data'); data.value++; get ('edit'); data.value"),
+            Computed("second", "get('data'); get ('first') + 1"),
+            Computed("reader", "get('data').value"),
+            Computed("edit", "get('data').value += 10"),
+            Computed("after", "get('data').value")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(0, row.GetProperty("reader").GetInt32());
+        Assert.Equal(10, row.GetProperty("edit").GetInt32());
+        Assert.Equal(11, row.GetProperty("first").GetInt32());
+        Assert.Equal(12, row.GetProperty("second").GetInt32());
+        Assert.Equal(11, row.GetProperty("after").GetInt32());
+        Assert.Equal(11, row.GetProperty("data").GetProperty("value").GetInt32());
+    }
+
+    private static JsonElement ResolveFields(
+        IReadOnlyList<SchemaFieldInfo> fields, IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics,
+        bool nested)
+    {
+        if (nested) return ResolveRow(fields, evaluator, diagnostics);
+
+        var ctx = new GenerationContext();
+        ComputedFieldResolver.ResolveRoot(ctx, fields, evaluator, diagnostics);
+        return JsonSerializer.SerializeToElement(ctx.Data);
+    }
+
     private static JsonElement ResolveRow(
         IReadOnlyList<SchemaFieldInfo> fields, IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics)
     {
