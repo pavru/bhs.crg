@@ -7,7 +7,7 @@ using BHS.CRG.Infrastructure.Generation;
 namespace BHS.CRG.Tests.Generation;
 
 /// <summary>Расчётные поля (issue #368): порядок зависимостей, циклы и ошибки в Jint.</summary>
-public class ComputedFieldResolverTests
+public partial class ComputedFieldResolverTests
 {
     private static SchemaFieldInfo Computed(string key, string expr, string type = "number")
         => new(key, type, null, Computed: true, Expression: expr);
@@ -79,6 +79,23 @@ public class ComputedFieldResolverTests
         Assert.Empty(diagnostics);
         Assert.Equal(1.0, D(ctx.Data["read"]));
         Assert.Equal(11.0, D(ctx.Data["later"]));
+    }
+
+    [Fact]
+    public void ResolveRoot_LegacyIndirectGetterKeepsPreviousReadOrder()
+    {
+        var ctx = new GenerationContext();
+        var diagnostics = new List<ResolutionDiagnostic>();
+        ComputedFieldResolver.ResolveRoot(ctx, [
+            Computed("data", "({value: 0})", "complex"),
+            Computed("read", "get('data').value"),
+            Computed("edit", "get('data').value = 1"),
+            Computed("trigger", "const budget = get; budget('edit')")
+        ], new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(0.0, D(ctx.Data["read"]));
+        Assert.Equal(1.0, D(ctx.Data["trigger"]));
     }
 
     [Fact]
@@ -340,53 +357,6 @@ public class ComputedFieldResolverTests
         var stored = row.GetProperty("data");
         if (stored.TryGetProperty("counter", out var counter)) stored = counter;
         Assert.Equal(expected, stored.GetProperty("value").GetInt32());
-    }
-
-    [Theory]
-    [InlineData("get('data').value++; get('data').value", 1, false)]
-    [InlineData("get('data').value = 0 / 0; 7", 7, true)]
-    public void ResolveTree_SerializesFinalNestedComputedValue(string expression, int expected, bool invalid)
-    {
-        var diagnostics = new List<ResolutionDiagnostic>();
-        var row = ResolveRow([Computed("data", "({value: 0})", "complex"), Computed("a", expression)],
-            new JintExpressionEvaluator(), diagnostics);
-
-        Assert.Equal(expected, row.GetProperty("a").GetInt32());
-        if (invalid)
-        {
-            Assert.Equal(JsonValueKind.Null, row.GetProperty("data").ValueKind);
-            var diagnostic = Assert.Single(diagnostics);
-            Assert.Equal("computed-error", diagnostic.Code);
-            Assert.Equal("rows[0].data", diagnostic.Path);
-        }
-        else
-        {
-            Assert.Empty(diagnostics);
-            Assert.Equal(expected, row.GetProperty("data").GetProperty("value").GetInt32());
-        }
-    }
-
-    private static JsonElement ResolveRow(
-        IReadOnlyList<SchemaFieldInfo> fields, IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics)
-    {
-        var value = DocumentType.Create("Данные", "ComputedValue", DocumentTypeKind.Composite, null,
-            JsonDocument.Parse("""{"fields":[{"key":"value","type":"number"}]}"""), TypeOwner.Core, TypeVisibility.Shared);
-        var row = DocumentType.Create("Строка", "ComputedRow", DocumentTypeKind.Composite, null,
-            JsonSerializer.SerializeToDocument(new
-            {
-                fields = fields.Select(f => new {
-                    key = f.Key, type = f.Type, typeId = f.Type == "complex" ? (Guid?)value.Id : null,
-                    computed = f.Computed, expression = f.Expression
-                })
-            }), TypeOwner.Core, TypeVisibility.Shared);
-        var document = DocumentType.Create("Документ", "ComputedDocument", DocumentTypeKind.Document, null,
-            JsonDocument.Parse($$"""{"fields":[{"key":"rows","type":"array","typeId":"{{row.Id}}"}]}"""),
-            TypeOwner.Core, TypeVisibility.Shared);
-        var ctx = new GenerationContext();
-        ctx.Set("rows", JsonSerializer.SerializeToElement(new[] { new { } }));
-        ComputedFieldResolver.ResolveTree(ctx, document.Id, new[] { value, row, document }.ToDictionary(type => type.Id),
-            evaluator, diagnostics);
-        return Assert.IsType<JsonElement>(ctx.Data["rows"])[0];
     }
 
     [Theory]

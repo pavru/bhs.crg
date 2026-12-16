@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -129,7 +130,7 @@ public static class ComputedFieldResolver
         string? deferredField = null;
 
         IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
-        var order = EvaluationOrder(byKey, field => SyntaxHints(field).Intersect(LegacyHints(field))).ToList();
+        var order = EvaluationOrder(byKey, LegacyHints).ToList();
         if (order.Count != byKey.Count)
         {
             var pending = byKey.Keys.Except(order).ToDictionary(key => key, key => byKey[key]);
@@ -172,7 +173,7 @@ public static class ComputedFieldResolver
                 diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, field.Key),
                     $"Циклическая зависимость расчётного поля «{Title(field)}».", CycleCode));
             if (!evaluated.TryGetValue(field.Key, out var json)
-                || json.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array)) continue;
+                || json.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object or JsonValueKind.Array)) continue;
 
             try
             {
@@ -207,7 +208,9 @@ public static class ComputedFieldResolver
             {
                 var value = evaluator.Evaluate(f.Expression!, requested => ReadField(key, requested));
                 if (deferredField is not null || blocked.Contains(key)) return;
-                Save(key, value, JsonSerializer.SerializeToElement(value));
+                // Соседняя формула может исправить объект до сериализации. Скалярные
+                // результаты и массивы без общих объектов проверяются сразу.
+                Save(key, value, HasSharedObject(value) ? default : JsonSerializer.SerializeToElement(value));
             }
             catch (Exception ex)
             {
@@ -247,6 +250,27 @@ public static class ComputedFieldResolver
         void ReportError(SchemaFieldInfo field, Exception ex) =>
             diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, field.Key),
                 $"Ошибка расчётного поля «{Title(field)}»: {ex.Message}", "computed-error"));
+    }
+
+    private static bool HasSharedObject(object? value)
+    {
+        if (value is IDictionary or IDictionary<string, object?>) return true;
+        if (value is not IList list) return false;
+
+        // Jint передаёт элементы массива в новый JS-массив, сохраняя ссылки на объекты.
+        var pending = new Stack<IList>();
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        pending.Push(list);
+        while (pending.TryPop(out var items))
+        {
+            if (!seen.Add(items)) continue;
+            foreach (var item in items)
+            {
+                if (item is IDictionary or IDictionary<string, object?>) return true;
+                if (item is IList nested) pending.Push(nested);
+            }
+        }
+        return false;
     }
 
     private static Dictionary<string, object?> BuildVars<T>(IReadOnlyDictionary<string, T> data,
