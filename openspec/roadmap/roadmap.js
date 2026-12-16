@@ -6,8 +6,9 @@
   const titleOf = id => cap(CH[id].title);
   const tasksOf = id => CH[id].sections.flatMap(s => s.items);
   const partTasks = (id, part) => tasksOf(id).filter(t => part.tasks.includes(t.n));
-  const stats = tasks => ({ done: tasks.filter(t => t.done).length, total: tasks.length });
-  const taskDone = task => task.done || task.completedBy?.done;
+  const checked = task => task.done || task.merged;
+  const stats = tasks => ({ done: tasks.filter(checked).length, total: tasks.length });
+  const taskDone = task => checked(task) || task.completedBy?.done;
   const available = part => ['ready', 'partial'].includes(part.state);
   const STATE = {
     done: ['ok', '✓ Задачи выполнены'], ready: ['ready', 'Можно начать'],
@@ -43,7 +44,7 @@
         const m = item.text.match(/^`((?:plan|work|mob|unf)-\d\d-[a-z0-9-]+)`(?:\s*\(\d+\)(?:\s*—\s*|,\s*)?|\s*—\s*)/);
         const change = m && CH[m[1]] ? m[1] : null;
         const text = change ? item.text.slice(m[0].length) : item.text;
-        return { key: epic + ':' + item.n, num: prefix + item.n, text, done: item.done,
+        return { key: epic + ':' + item.n, num: prefix + item.n, text, done: checked(item),
           change, source: epic, refs: refsOf(text, change), withdrawn: /\*\*снят\*\*/.test(item.text) };
       }),
     }));
@@ -141,13 +142,14 @@
     return '<details class="task-list" data-open-key="' + esc(key) + '"' + (open ? ' open' : '') + '><summary>'
       + esc(label) + ' (' + st.done + '/' + st.total + ')</summary>' + tasks.filter(t => ui.filter !== 'open' || !taskDone(t)).map(t => {
         const taskKey = id + ':' + t.n;
-        return '<div class="task' + (t.done ? ' is-done' : '') + '" id="' + domId(taskKey) + '">'
-          + checkbox(taskKey, t.done, id + ' ' + t.n) + '<span class="tn">' + esc(t.n) + '</span><div class="tt">'
+        return '<div class="task' + (checked(t) ? ' is-done' : '') + '" id="' + domId(taskKey) + '">'
+          + checkbox(taskKey, checked(t), id + ' ' + t.n) + '<span class="tn">' + esc(t.n) + '</span><div class="tt">'
           + inline(t.text, id) + stamp(taskKey) + renderCompletion(t) + '</div></div>';
       }).join('') + '</details>';
   }
   function renderConditions(id, part) {
     let html = '<div class="conditions"><h4>Условия старта</h4>';
+    if (part.versionWait) html += '<p class="milestone-note">' + esc(part.versionWait) + '</p>';
     if (!part.documented && part.state !== 'done') html += '<p class="sub">Условия этой вехи ещё не описаны. Готовность к старту не подтверждена.</p>';
     else if (!part.conditions.length && (part.state === 'done' || available(part))) {
       html += '<p class="sub">' + (part.state === 'done' ? 'Задачи вехи выполнены.' : 'В описанном объёме можно начать.') + '</p>';
@@ -228,7 +230,7 @@
       if (change.why) html += '<details class="why"><summary>Зачем change</summary><p>' + inline(change.why, step.change) + '</p></details>';
       html += '<div class="milestones">' + visibleParts(step).map(p => renderMilestone(step.change, p)).join('') + '</div>';
       if (['all', 'open'].includes(ui.filter) && common.length) html += renderTasks(step.change, common, step.change + ':common', 'Общие условия и проверка change');
-      if (!change.archived && tasksOf(step.change).every(t => t.done)) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
+      if (!change.archived && tasksOf(step.change).every(checked) && change.milestones.every(p => p.state === 'done')) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
     }
     return html + '</div></div>';
   }

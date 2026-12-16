@@ -1,10 +1,13 @@
 """Проверки графа условий и сохранности задач и истории на реальной нарезке."""
 import copy
 import json
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from build import CHANGE, MOBILE_CHANGE, UNF_CHANGE, change_dirs, read_tasks
+from build import CHANGE, MOBILE_CHANGE, UNF_CHANGE, change_dirs, master_evidence, read_tasks
 from milestones import attach_milestones, select
 
 HERE = Path(__file__).resolve().parent
@@ -99,6 +102,100 @@ class RoadmapTests(unittest.TestCase):
         confirm_steps(changes, master, schedule, '2D')
         attach_milestones(changes, definitions, master)
         self.assertEqual(changes[history]['milestones'][1]['startable'], ['2.15', '2.16', '2.17', '2.18'])
+
+    def test_unf_fetch_with_stale_worktree_skips_merged_steps(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        desk = 'unf-14-operator-desk'
+        master = {'unf-10-apply-refresh': {'archived': True}}
+        confirm_steps(copy.deepcopy(changes), master, desk, '1', 'accept-1', '2A')
+        attach_milestones(changes, definitions, master)
+        first, second = changes[desk]['milestones']
+        self.assertEqual(first['state'], 'done')
+        self.assertEqual(first['startable'], [])
+        self.assertEqual(second['startable'], ['2.13', '2.14'])
+        self.assertFalse(any(t['done'] for t in tasks(changes, desk)))
+
+    def test_local_acceptance_depends_on_published_prs_and_version(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        desk = 'unf-14-operator-desk'
+        master = {'unf-10-apply-refresh': {'archived': True}}
+        confirm_steps(changes, {}, desk, '1', 'accept-1')
+
+        def startable(wait=None):
+            attach_milestones(changes, definitions, master, wait)
+            return changes[desk]['milestones'][1]['startable']
+
+        self.assertEqual(startable(), [])
+        confirm_steps(changes, master, desk, '1')
+        self.assertEqual(startable('Ожидается повышение версии'), [])
+        self.assertEqual(startable(), ['2.11', '2.12'])
+        self.assertNotIn((desk + '#accept-1', '1.3'), master[desk]['tasks'])
+
+    def test_local_second_milestone_acceptance_needs_all_its_prs(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        packages = 'unf-13-packages'
+        master = {'unf-10-apply-refresh': {'archived': True}}
+        confirm_steps(changes, master, packages, '1', 'accept-1', '2A', '2B')
+        confirm_steps(changes, {}, packages, 'accept-2', '2C')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[packages]['milestones'][2]['startable'], [])
+        confirm_steps(changes, master, packages, '2C')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[packages]['milestones'][2]['startable'], ['3.11', '3.12'])
+
+    def test_unf_change_after_accepts_objects_and_resolves_archive_cycles(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        history = 'unf-12-history'
+        definitions[history]['after'] = [{'ref': 'unf-10'}, {'ref': 'unf-14', 'optional': True}]
+        attach_milestones(changes, definitions, {'unf-10-apply-refresh': {'archived': True}})
+        self.assertEqual(changes[history]['milestones'][0]['startable'], ['1.1', '1.2', '1.4'])
+        definitions[history]['after'] = [{'ref': 'unf-14-operator-desk'}]
+        with self.assertRaisesRegex(ValueError, 'Циклическое'):
+            attach_milestones(changes, definitions)
+
+    def test_unf_change_after_keeps_task_scope(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        history = 'unf-12-history'
+        definitions[history]['after'] = [{'ref': 'unf-11', 'tasks': ['2.17'], 'for': ['1.1']}]
+        attach_milestones(changes, definitions, {})
+        self.assertEqual(changes[history]['milestones'][0]['startable'], ['1.2', '1.4'])
+
+    def test_unf_readiness_waits_for_product_bump_across_planning_merges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', tmp, *args],
+                               check=True, capture_output=True, timeout=15)
+
+            def publish(path, body, title):
+                file = repo / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(body, encoding='utf-8')
+                git('add', path)
+                git('-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                    '-c', 'commit.gpgSign=false', 'commit', '-m', title)
+                git('update-ref', 'refs/remotes/origin/master', 'HEAD')
+
+            with patch('build.HERE', repo / 'openspec/roadmap'):
+                git('init')
+                publish('README.md', 'start', 'init')
+                version = 'src/server/Directory.Build.props'
+                publish(version, '<Version>3.6.16</Version>', 'version')
+                publish('openspec/notes.md', '1', 'plan')
+                publish('test.txt', '1', 'explicit [skip bump]')
+                self.assertIsNone(master_evidence({})[1])
+                publish('test.txt', '2', 'product')
+                self.assertIsNotNone(master_evidence({})[1])
+                publish('docs/tz/notes.md', '2', 'plan')
+                self.assertIsNotNone(master_evidence({})[1])
+                publish(version, '<Version>3.6.17</Version>', 'bump [skip bump]')
+                self.assertIsNone(master_evidence({})[1])
 
     def test_unf_catalog_pr_steps_belong_to_their_parent_milestones(self):
         changes = load(UNF_CHANGE)

@@ -80,14 +80,43 @@ def parse_tasks(text, change_id):
     return title, sections
 
 
+def git(*args):
+    return subprocess.run(["git", "-C", str(HERE.parents[1]), *args],
+                          capture_output=True, encoding="utf-8", check=False)
+
+
+def version_wait(sha):
+    """Как в unbumped-merges.sh, но для зафиксированного SHA origin/master."""
+    unknown = "Не удалось подтвердить повышение версии. Проверьте историю origin/master."
+    boundary = git("log", "-1", "--first-parent", "--format=%H", "-G^[[:space:]]*<Version>[0-9]",
+                   sha, "--", "src/server/Directory.Build.props")
+    base = boundary.stdout.strip()
+    if boundary.returncode or not base:
+        return unknown
+    # На границе мелкого клона git может принять появление всего файла за правку версии.
+    if git("rev-parse", "--verify", f"{base}^").returncode:
+        return unknown
+    commits = git("log", "--first-parent", "--format=%H %s", f"{base}..{sha}")
+    if commits.returncode:
+        return unknown
+    for line in commits.stdout.splitlines():
+        commit, _, title = line.partition(" ")
+        if "[skip bump]" in title:
+            continue
+        diff = git("diff", "--no-renames", "--no-relative", "--name-only", "-z", f"{commit}^", commit)
+        if diff.returncode:
+            return unknown
+        paths = diff.stdout.rstrip("\0").split("\0")
+        if not all(path.startswith(("docs/tz/", "openspec/")) for path in paths):
+            return f"Ожидается повышение версии после {commit[:9]}. Обновите origin/master после коммита бота."
+    return None
+
+
 def master_evidence(changes):
-    def git(*args):
-        return subprocess.run(["git", "-C", str(HERE.parents[1]), *args],
-                              capture_output=True, encoding="utf-8", check=False)
 
     revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
     if revision.returncode:
-        return {}
+        return {}, "Для проверки готовности нужна ссылка origin/master."
     sha = revision.stdout.strip()
     tree = git("ls-tree", "-r", "--name-only", sha, "--", "openspec/changes")
     if tree.returncode:
@@ -117,7 +146,7 @@ def master_evidence(changes):
             (task.get('vertex'), task['n']) for section in sections
             for task in section['items'] if task['done']
         }}
-    return evidence
+    return evidence, version_wait(sha)
 
 
 def read_why(path):
@@ -166,11 +195,11 @@ def build_page(stage, pattern, epics, conditions, title, lead, example, history)
         raise SystemExit(f"Для карты {stage} нужны tasks.md зонтиков: {', '.join(sorted(missing))}")
 
     definitions = json.loads((HERE / conditions).read_text(encoding="utf-8"))["changes"]
-    master = master_evidence(changes) if stage == "unf" else None
+    master, wait = master_evidence(changes) if stage == "unf" else (None, None)
     if master is not None:
         for name, change in changes.items():
             change["archived"] = master.get(name, {}).get("archived", False)
-    attach_milestones(changes, definitions, master)
+    attach_milestones(changes, definitions, master, wait)
     payload = json.dumps({"stage": stage, "changes": changes, "claudeMarks": history}, ensure_ascii=False, separators=(",", ":"))
     template = (HERE / "roadmap.html").read_text(encoding="utf-8")
     page = template.replace("__TITLE__", title).replace("__LEAD__", lead).replace("__EXAMPLE__", example)
