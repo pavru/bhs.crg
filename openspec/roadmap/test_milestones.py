@@ -196,6 +196,12 @@ class RoadmapTests(unittest.TestCase):
                 self.assertIsNotNone(master_evidence({})[1])
                 publish(version, '<Version>3.6.17</Version>', 'manual patch')
                 self.assertIn('version:minor', master_evidence({})[1])
+                # Git считает первый доступный снимок в мелкой истории добавлением файла версии.
+                product = subprocess.check_output(['git', '-C', tmp, 'rev-parse', 'HEAD~2'], text=True)
+                shallow = repo / '.git' / 'shallow'
+                shallow.write_text(product, encoding='ascii', newline='\n')
+                self.assertIn('историю', master_evidence({})[1])
+                shallow.unlink()
                 manual = subprocess.check_output(['git', '-C', tmp, 'rev-parse', 'HEAD'], text=True).strip()
                 self.assertIsNone(master_evidence({}, manual)[1])
                 publish('test.txt', '3', 'next product')

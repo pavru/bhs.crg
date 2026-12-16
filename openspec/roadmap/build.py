@@ -117,9 +117,16 @@ def version_wait(sha, confirmed_manual_patch=None):
         return unknown
     if commit := first_product_merge(f"{base}..{sha}"):
         return f"Ожидается повышение версии после {commit[:9]}. Обновите origin/master после коммита бота."
-    if "[skip bump]" in subject or base == confirmed_manual_patch or len(boundaries) < 2:
+    if "[skip bump]" in subject or base == confirmed_manual_patch:
         return None
+    shallow = git("rev-parse", "--is-shallow-repository")
+    if shallow.returncode:
+        return unknown
+    if len(boundaries) < 2:
+        return unknown if shallow.stdout.strip() == "true" else None
     previous = boundaries[1].partition(" ")[0]
+    if shallow.stdout.strip() == "true" and git("rev-parse", "--verify", f"{previous}^").returncode:
+        return unknown
     minors = []
     for revision in (previous, base):
         content = git("show", f"{revision}:{props}")
