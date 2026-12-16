@@ -123,7 +123,7 @@ SchemaDependencies, CatalogMaterialKeys и CatalogTransition. До 2U прове
 
 [Issue #2358](https://github.com/pavru/bhs.crg/issues/2358) · [Сценарии и решения](design.md#повторный-расчёт-формул-с-записью-в-шаге-2b1).
 
-Идентификатор — `unf-02-system-catalogs#2B1`. Обязательный предшественник — `unf-02-system-catalogs#2B` ([#2355](https://github.com/pavru/bhs.crg/pull/2355), 218ce7c45). База 916bcf1e7 включает повышение версии. Начало 2C зависит от слияния 2B1 и актуальной версии master. 2D следует за 2C по прежнему плану.
+Идентификатор — `unf-02-system-catalogs#2B1`. Обязательный предшественник — `unf-02-system-catalogs#2B` ([#2355](https://github.com/pavru/bhs.crg/pull/2355), 218ce7c45). 2B1 начинаем после принятия и слияния [обновлённого плана (#2359)](https://github.com/pavru/bhs.crg/pull/2359) от актуального master.
 
 Проверяемый результат — согласованный порядок записей и чтений формул на реальном Jint, включая цепочку с записью в хвосте. Оценка 300–750 изменённых строк, 3–8 файлов, средний диапазон. Сценарии оставлены в одном PR, поскольку меняют общий путь фиксации и переиспользования вычислений. Раздельное слияние этих правок потребует доказать совместимость промежуточной версии.
 
@@ -135,9 +135,10 @@ SchemaDependencies, CatalogMaterialKeys и CatalogTransition. До 2U прове
 
 ### PR 2C. Идентичность материала
 
-После 2B1. Идентификатор — `unf-02-system-catalogs#2C`. Оценка 430–680 строк, 6–13 файлов. Построение точного и прежнего ключа использует общие определения и одну матрицу данных.
+После 2B1. Сохраняем уже подготовленные правки 2C. После слияния 2B1 и повышения версии, если оно предусмотрено, обновляем ветку 2C от актуального master и повторяем проверки 2.9 на этой базе до продолжения работы.
+Идентификатор — `unf-02-system-catalogs#2C`. Оценка 430–680 строк, 6–13 файлов. Построение точного и прежнего ключа использует общие определения и одну матрицу данных.
 
-- [ ] 2.9 [ID-8] Перенести MaterialKeySchema с ContextFieldType(Guid, string) и функции ключа из MaterialIdentity. Перегрузку с GenerationContext оставить 2D, здесь проверить сборку на контексте из 2B. Включить используемые ими методы DocumentTypeSchemaReader, CoreDirectories и константы CoreRecordTypes.UnitCode, NomenclatureCode и OnecKey. Из CoreDirectories взять KnownUnitTypes, IsUnitFieldName, IsLegacyArticleField, IsLegacyUnitIdentityName и нужные им функции чтения. Проверить порядок, пустые позиции, наследование, базовый тип и ссылки тестами ключа. Тесты вызова TryInject выполняются в 2D. Общие определения пока используются без автопроекции.
+- [ ] 2.9 [ID-8] Перенести MaterialKeySchema с ContextFieldType(Guid, string) и функции ключа из MaterialIdentity. Перегрузку с GenerationContext оставить 2D, здесь повторить сборку на обновлённой базе со слитым 2B1. Включить используемые ими методы DocumentTypeSchemaReader, CoreDirectories и константы CoreRecordTypes.UnitCode, NomenclatureCode и OnecKey. Из CoreDirectories взять KnownUnitTypes, IsUnitFieldName, IsLegacyArticleField, IsLegacyUnitIdentityName и нужные им функции чтения. Проверить порядок, пустые позиции, наследование, базовый тип и ссылки тестами ключа. Тесты вызова TryInject выполняются в 2D. Общие определения пока используются без автопроекции.
 
 До 2P1 оставить сравнение кода в публичном CoreDirectories.Family прежним. В KnownUnitTypes искать
 системный корень единиц по точному коду, а при его отсутствии принимать единственный код в другом
