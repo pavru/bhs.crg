@@ -37,19 +37,24 @@ def confirm_steps(changes, master, name, *steps):
             confirmed.add((task['vertex'], task['n']))
 
 
+def unf_without_progress():
+    changes = load(UNF_CHANGE)
+    definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+    for name, change in changes.items():
+        change['archived'] = False
+        for task in tasks(changes, name):
+            task['done'] = False
+    for config in definitions.values():
+        for part in config['parts'].values():
+            part.pop('pullRequest', None)
+            part.pop('inProgress', None)
+    return changes, definitions
+
+
 class RoadmapTests(unittest.TestCase):
     def test_unf_parallel_start_and_cross_change_gates(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        changes, definitions = unf_without_progress()
         self.assertEqual(set(changes) - {'unf-00-epic'}, set(definitions))
-        for config in definitions.values():
-            for part in config['parts'].values():
-                part.pop('pullRequest', None)
-                part.pop('inProgress', None)
-        for name, change in changes.items():
-            change['archived'] = False
-            for task in tasks(changes, name):
-                task['done'] = False
 
         def ready():
             attach_milestones(changes, definitions)
@@ -59,15 +64,9 @@ class RoadmapTests(unittest.TestCase):
             return {part['id'] for part in parts if part['state'] == 'ready'}
 
         self.assertEqual(ready(), {'unf-01-odata-contract#1', 'unf-02-system-catalogs#1', 'unf-04-access#1'})
-        for task in tasks(changes, 'unf-02-system-catalogs'):
-            task['done'] = task['n'].startswith(('1.', '2.'))
-        self.assertNotIn('unf-02-system-catalogs#3', ready())
-        changes['unf-04-access']['archived'] = True
-        self.assertIn('unf-02-system-catalogs#3', ready())
 
     def test_unf_operator_desk_respects_pr_and_acceptance_order(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
         master = {'unf-10-apply-refresh': {'archived': True}, 'unf-11-schedule': {'archived': True}}
 
@@ -90,8 +89,7 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(ready(), ['2.1', '2.2', '2.3'])
 
     def test_unf_history_requires_schedule_step_from_master(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        changes, definitions = unf_without_progress()
         history, schedule = 'unf-12-history', 'unf-11-schedule'
         master = {'unf-10-apply-refresh': {'archived': True}}
         confirm_steps(changes, master, history, '1', 'accept-1', '2A', '2B')
@@ -104,8 +102,7 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(changes[history]['milestones'][1]['startable'], ['2.15', '2.16', '2.17', '2.18'])
 
     def test_unf_fetch_with_stale_worktree_skips_merged_steps(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
         master = {'unf-10-apply-refresh': {'archived': True}}
         confirm_steps(copy.deepcopy(changes), master, desk, '1', 'accept-1', '2A')
@@ -117,8 +114,7 @@ class RoadmapTests(unittest.TestCase):
         self.assertFalse(any(t['done'] for t in tasks(changes, desk)))
 
     def test_local_acceptance_depends_on_published_prs_and_version(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
         master = {'unf-10-apply-refresh': {'archived': True}}
         confirm_steps(changes, {}, desk, '1', 'accept-1')
@@ -134,8 +130,7 @@ class RoadmapTests(unittest.TestCase):
         self.assertNotIn((desk + '#accept-1', '1.3'), master[desk]['tasks'])
 
     def test_local_second_milestone_acceptance_needs_all_its_prs(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        changes, definitions = unf_without_progress()
         packages = 'unf-13-packages'
         master = {'unf-10-apply-refresh': {'archived': True}}
         confirm_steps(changes, master, packages, '1', 'accept-1', '2A', '2B')
@@ -147,8 +142,7 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(changes[packages]['milestones'][2]['startable'], ['3.11', '3.12'])
 
     def test_unf_change_after_accepts_objects_and_resolves_archive_cycles(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        changes, definitions = unf_without_progress()
         history = 'unf-12-history'
         definitions[history]['after'] = [{'ref': 'unf-10'}, {'ref': 'unf-14', 'optional': True}]
         attach_milestones(changes, definitions, {'unf-10-apply-refresh': {'archived': True}})
@@ -158,12 +152,27 @@ class RoadmapTests(unittest.TestCase):
             attach_milestones(changes, definitions)
 
     def test_unf_change_after_keeps_task_scope(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
-        history = 'unf-12-history'
-        definitions[history]['after'] = [{'ref': 'unf-11', 'tasks': ['2.17'], 'for': ['1.1']}]
-        attach_milestones(changes, definitions, {})
-        self.assertEqual(changes[history]['milestones'][0]['startable'], ['1.2', '1.4'])
+        changes, definitions = unf_without_progress()
+        history, schedule = 'unf-12-history', 'unf-11-schedule'
+        master = {'unf-10-apply-refresh': {'archived': True}}
+
+        def ready():
+            attach_milestones(changes, definitions, master)
+            return changes[history]['milestones'][0]['startable']
+
+        definitions[history]['after'] = [
+            'unf-10-apply-refresh', {'ref': 'unf-11', 'tasks': ['2.17'], 'for': ['1.1']}]
+        confirm_steps(changes, {}, schedule, '2D')
+        self.assertEqual(ready(), ['1.2', '1.4'])
+        confirm_steps(changes, master, schedule, '2D')
+        self.assertEqual(ready(), ['1.1', '1.2', '1.4'])
+
+        definitions[history]['after'][1] = {'ref': 'unf-11#1', 'for': ['1.1']}
+        confirm_steps(changes, master, schedule, '1')
+        confirm_steps(changes, {}, schedule, 'accept-1')
+        self.assertEqual(ready(), ['1.2', '1.4'])
+        confirm_steps(changes, master, schedule, 'accept-1')
+        self.assertEqual(ready(), ['1.1', '1.2', '1.4'])
 
     def test_unf_readiness_waits_for_product_bump_across_planning_merges(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -221,24 +230,73 @@ class RoadmapTests(unittest.TestCase):
             self.assertTrue(part['prSteps'][-1].startswith(f'PR {last_step}.'))
             self.assertIn(accepted, part['tasks'])
 
+    def test_unf_catalog_follows_existing_pr_sequence(self):
+        changes, definitions = unf_without_progress()
+        catalogs, access = 'unf-02-system-catalogs', 'unf-04-access'
+        master = {}
+
+        def parts():
+            attach_milestones(changes, definitions, master)
+            return changes[catalogs]['milestones'][1:]
+
+        def numbers(step):
+            return [t['n'] for t in tasks(changes, catalogs) if t.get('vertex') == f'{catalogs}#{step}']
+
+        confirm_steps(changes, master, catalogs, '1', '2A')
+        definitions[catalogs]['parts']['2']['inProgress'] = '2B'
+        self.assertEqual(parts()[0]['state'], 'active')
+        confirm_steps(changes, master, catalogs, '2B')
+        self.assertEqual(parts()[0]['startable'], numbers('2C'))
+
+        steps = [heading.split()[1].rstrip('.') for heading in parts()[0]['prSteps']]
+        confirm_steps(changes, master, catalogs, *steps[:steps.index('2S2')])
+        self.assertEqual(parts()[0]['startable'], [])
+        master[access] = {'archived': True}
+        self.assertEqual(parts()[0]['startable'], numbers('2S2'))
+        confirm_steps(changes, master, catalogs, *steps)
+        self.assertEqual(parts()[0]['startable'], numbers('accept-2'))
+        self.assertEqual(parts()[1]['startable'], [])
+        confirm_steps(changes, {}, catalogs, 'accept-2')
+        self.assertEqual(parts()[1]['state'], 'partial')
+        for step in ('3A', '3B', '3C', '3D', '3E', '3F'):
+            self.assertEqual(parts()[1]['startable'], numbers(step))
+            if step == '3A':
+                confirm_steps(changes, {}, catalogs, step)
+                self.assertEqual(parts()[1]['startable'], [])
+            # Подтверждение видно и в рабочей копии без галочек слияния.
+            confirm_steps(copy.deepcopy(changes), master, catalogs, step)
+        self.assertEqual(parts()[1]['startable'], numbers('accept-3'))
+        confirm_steps(changes, {}, catalogs, 'accept-3')
+        self.assertEqual(parts()[1]['state'], 'done')
+
+    def test_unf_link_http_acceptance_needs_published_commands(self):
+        changes, definitions = unf_without_progress()
+        links = 'unf-06-links'
+        master = {name: {'archived': True} for name in
+                  ('unf-03-construction-profile', 'unf-05-snapshots')}
+
+        def parts():
+            attach_milestones(changes, definitions, master)
+            return changes[links]['milestones'][1:]
+
+        confirm_steps(changes, master, links, '1', '2A', '2B', '2C', '2D')
+        confirm_steps(changes, {}, links, 'accept-1')
+        self.assertEqual(parts()[0]['startable'], ['2.1', '2.2', '2.3', '2.4', '2.5'])
+        confirm_steps(changes, {}, links, 'accept-2')
+        self.assertEqual(parts()[1]['startable'], ['3.11', '3.12'])
+        confirm_steps(changes, master, links, '3A')
+        confirm_steps(changes, {}, links, '3B')
+        self.assertEqual(parts()[1]['startable'], [])
+        confirm_steps(changes, master, links, '3B')
+        self.assertEqual(parts()[1]['startable'], ['3.1', '3.2', '3.3'])
+
     def test_pull_request_status_does_not_close_openspec_dependencies(self):
-        changes = load(UNF_CHANGE)
-        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        changes, definitions = unf_without_progress()
         catalogs = 'unf-02-system-catalogs'
         access = 'unf-04-access'
         snapshots = 'unf-05-snapshots'
-        later_milestone = definitions[catalogs]['parts']['2']
-        later_milestone.pop('pullRequest', None)
-        later_milestone.pop('inProgress', None)
-        definitions[snapshots]['parts']['1'].pop('pullRequest', None)
-        changes[snapshots]['archived'] = False
-        for task in tasks(changes, snapshots):
-            task['done'] = False
         for name, state in ((catalogs, 'merged'), (access, 'review')):
             definitions[name]['parts']['1']['pullRequest'] = {'number': 123, 'state': state}
-            changes[name]['archived'] = False
-            for task in tasks(changes, name):
-                task['done'] = False
 
         attach_milestones(changes, definitions)
         self.assertEqual(changes[catalogs]['milestones'][0]['state'], 'merged')
@@ -249,7 +307,7 @@ class RoadmapTests(unittest.TestCase):
             task['done'] = task['n'].startswith('1.')
         attach_milestones(changes, definitions)
         self.assertEqual(changes[catalogs]['milestones'][0]['state'], 'done')
-        self.assertEqual(changes[catalogs]['milestones'][1]['state'], 'ready')
+        self.assertEqual(changes[catalogs]['milestones'][1]['state'], 'partial')
         self.assertEqual(changes['unf-05-snapshots']['milestones'][0]['state'], 'waiting')
 
         definitions[snapshots]['parts']['1']['inProgress'] = True

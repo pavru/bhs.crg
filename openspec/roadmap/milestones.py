@@ -57,7 +57,14 @@ def pr_dependencies(changes, configs, tasks_by_change, resolve):
         if name.endswith('-00-epic'):
             continue
         for section in change['sections']:
-            for node, deps in section.get('vertices', []):
+            declared = section.get('vertices', [])
+            if configs.get(name, {}).get('sequentialSteps') and section.get('prSteps'):
+                steps = [f'{name}#{heading.split()[1].rstrip(".")}' for heading in section['prSteps']]
+                acceptance = f'{name}#accept-{section["title"].split(".", 1)[0]}'
+                declared = [(steps[0], [])]
+                declared.extend((current, [previous]) for previous, current in zip(steps, steps[1:]))
+                declared.append((acceptance, steps))
+            for node, deps in declared:
                 if node in vertices or node.partition('#')[0] != name:
                     raise ValueError(f'Неверный или повторный идентификатор {node}')
                 vertices[node] = deps
@@ -179,6 +186,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 step_done(ref, own) for ref in vertices[node])
         return all(t['merged'] for t in picked)
 
+    def selector_done(picked, target, own):
+        if master is None:
+            return all(task_done(t) for t in picked)
+        for task in picked:
+            node = task.get('vertex')
+            if target == own and node in vertices and node.partition('#')[2].startswith('accept-'):
+                if not step_done(node, own):
+                    return False
+            elif not task['merged']:
+                return False
+        return True
+
     def condition(raw, own):
         raw = condition_spec(raw)
         ref, _, number = raw.get('ref', own).partition('#')
@@ -191,17 +210,14 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if part is None:
                 raise ValueError(f'Неизвестная веха {target_id}')
             picked = select(target_tasks, part['tasks'])
-            done = all(task_done(t) for t in picked)
-            if master is not None:
-                done = done and all(t['merged'] for t in picked
-                                    if '#accept-' not in (t.get('vertex') or ''))
+            done = selector_done(picked, target_name, own)
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             picked = select(target_tasks, raw['tasks'])
             if step := raw.get('step'):
                 done = step_done(step, own)
             else:
-                done = all(task_done(t) for t in picked)
+                done = selector_done(picked, target_name, own)
             label = f'{target_name}: задачи ' + ', '.join(t['n'] for t in picked)
         else:
             picked = []
@@ -247,6 +263,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             blocked = {n for c in conditions if not c['done'] and not c['optional'] for n in c['applies']}
             blocked.update(t['n'] for t in part_tasks if 'completedBy' in t)
             part['startable'] = [n for n in pending if n not in blocked]
+            active = settings.get('inProgress')
+            active_step = isinstance(active, str) and any(
+                t.get('vertex') == f'{name}#{active}' and t['n'] in part['startable']
+                for t in part_tasks)
             if not part_tasks:
                 part['state'] = 'unknown'
             elif not pending and (not internal[name] or not blocked):
@@ -262,11 +282,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 part['startable'] = []
             elif not part['startable']:
                 part['state'] = 'waiting'
-            elif blocked.intersection(pending):
-                part['state'] = 'partial'
-            elif settings.get('inProgress'):
+            elif active is True or active_step:
                 part['state'] = 'active'
                 part['startable'] = []
+            elif blocked.intersection(pending):
+                part['state'] = 'partial'
             else:
                 part['state'] = 'ready'
 
