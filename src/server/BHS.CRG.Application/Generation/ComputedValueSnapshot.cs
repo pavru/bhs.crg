@@ -5,11 +5,11 @@ namespace BHS.CRG.Application.Generation;
 // Снимок хранит содержимое до записи и связи внутри результата.
 internal sealed class ComputedValueSnapshot
 {
-    private enum Kind { Object, Array, Reference, Key, Scalar, End }
+    private enum Kind { Object, Array, Reference, SharedObject, Key, Scalar, End }
     private readonly record struct Entry(Kind Kind, object? Value = null);
     private readonly List<Entry> _entries = [];
 
-    private ComputedValueSnapshot(object value)
+    private ComputedValueSnapshot(object value, Func<object?, bool> isShared, bool compareSharedContents)
     {
         var seen = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
         Visit(value);
@@ -27,6 +27,11 @@ internal sealed class ComputedValueSnapshot
                 return;
             }
             seen.Add(item, seen.Count);
+            if (isShared(item))
+            {
+                _entries.Add(new(Kind.SharedObject, item));
+                if (!compareSharedContents) return;
+            }
             switch (item)
             {
                 case IDictionary<string, object?> properties:
@@ -52,12 +57,15 @@ internal sealed class ComputedValueSnapshot
         }
     }
 
-    public static ComputedValueSnapshot? Capture(object? value) =>
-        value is IDictionary<string, object?> or IDictionary or IList ? new(value) : null;
+    public static ComputedValueSnapshot? Capture(object? value, Func<object?, bool> isShared,
+        bool compareSharedContents = true) =>
+        value is IDictionary<string, object?> or IDictionary or IList ? new(value, isShared, compareSharedContents) : null;
 
-    public bool Matches(object? value) => Capture(value) is { } candidate
-        && _entries.SequenceEqual(candidate._entries, Comparer);
+    public bool Matches(ComputedValueSnapshot? candidate) =>
+        candidate is not null && _entries.SequenceEqual(candidate._entries, Comparer);
 
     private static readonly IEqualityComparer<Entry> Comparer = EqualityComparer<Entry>.Create(
-        (a, b) => a.Kind == b.Kind && ComputedFieldAttempt.SameValue(a.Value, b.Value));
+        (a, b) => a.Kind == b.Kind && (a.Kind == Kind.SharedObject
+            ? ReferenceEquals(a.Value, b.Value)
+            : ComputedFieldAttempt.SameValue(a.Value, b.Value)));
 }

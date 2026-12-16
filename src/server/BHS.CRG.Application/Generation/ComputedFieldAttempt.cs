@@ -9,7 +9,62 @@ internal sealed class ComputedFieldAttempt
     private readonly HashSet<object> _seen = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<Snapshot> _snapshots = new();
 
-    private sealed record Snapshot(object Collection, Func<bool> Changed, Action Restore, Func<Action> Capture);
+    private sealed record Snapshot(object Collection, Func<bool> Changed, Action Restore, Func<Action> Capture,
+        Func<Change[]> Changes);
+
+    private enum ChangeKind { Set, Remove, Reorder }
+    private readonly record struct Change(ChangeKind Kind, object Key, object? Value = null);
+
+    public sealed class Effects
+    {
+        private readonly Dictionary<object, Change[]> _collections = new(ReferenceEqualityComparer.Instance);
+
+        internal Effects(ComputedFieldAttempt attempt)
+        {
+            foreach (var snapshot in attempt._snapshots)
+                if (snapshot.Changed()) _collections.Add(snapshot.Collection, snapshot.Changes());
+        }
+
+        public bool Matches(Effects candidate) => _collections.Count == candidate._collections.Count
+            && _collections.All(entry => candidate._collections.TryGetValue(entry.Key, out var changes)
+                && entry.Value.SequenceEqual(changes, ChangeComparer));
+    }
+
+    public Effects CaptureEffects() => new(this);
+
+    // Сравниваем только изменённые позиции. Соседние свойства не входят в эффект формулы.
+    private static Change[] PropertyChanges<TKey>(IEnumerable<KeyValuePair<TKey, object?>> before,
+        IEnumerable<KeyValuePair<TKey, object?>> after) where TKey : notnull
+    {
+        var previous = before.ToDictionary(pair => pair.Key, pair => pair.Value);
+        var current = after.ToDictionary(pair => pair.Key, pair => pair.Value);
+        var changes = new List<Change>();
+        foreach (var key in previous.Keys)
+            if (!current.ContainsKey(key)) changes.Add(new(ChangeKind.Remove, key));
+        foreach (var (key, value) in current)
+            if (!previous.TryGetValue(key, out var old) || !SameValue(old, value))
+                changes.Add(new(ChangeKind.Set, key, value));
+
+        var commonBefore = previous.Keys.Where(current.ContainsKey);
+        var commonAfter = current.Keys.Where(previous.ContainsKey);
+        if (!commonBefore.SequenceEqual(commonAfter))
+            foreach (var key in current.Keys) changes.Add(new(ChangeKind.Reorder, key));
+        return changes.ToArray();
+    }
+
+    private static Change[] ItemChanges(object?[] before, IList after)
+    {
+        var changes = new List<Change>();
+        for (var index = 0; index < after.Count; index++)
+        {
+            var value = after[index];
+            if (index >= before.Length || !SameValue(before[index], value))
+                changes.Add(new(ChangeKind.Set, index, value));
+        }
+        for (var index = after.Count; index < before.Length; index++)
+            changes.Add(new(ChangeKind.Remove, index));
+        return changes.ToArray();
+    }
 
     public sealed class Replay(Func<bool> matches, Action<ComputedFieldAttempt> apply)
     {
@@ -52,7 +107,7 @@ internal sealed class ComputedFieldAttempt
                         {
                             var current = properties.ToArray();
                             return () => Restore(current);
-                        }));
+                        }, () => PropertyChanges(previous, properties)));
 
                 void Restore(KeyValuePair<string, object?>[] values)
                 {
@@ -71,7 +126,7 @@ internal sealed class ComputedFieldAttempt
                         {
                             var current = Entries(dictionary).ToArray();
                             return () => Restore(current);
-                        }));
+                        }, () => PropertyChanges(Pairs(previous), Pairs(Entries(dictionary)))));
 
                 void Restore(DictionaryEntry[] values)
                 {
@@ -90,7 +145,7 @@ internal sealed class ComputedFieldAttempt
                         {
                             var current = list.Cast<object?>().ToArray();
                             return () => Restore(current);
-                        }));
+                        }, () => ItemChanges(previous, list)));
 
                 void Restore(object?[] values)
                 {
@@ -123,6 +178,12 @@ internal sealed class ComputedFieldAttempt
         (float a, float b) => a.Equals(b) && float.IsNegative(a) == float.IsNegative(b),
         _ => Equals(left, right)
     };
+
+    private static readonly IEqualityComparer<Change> ChangeComparer = EqualityComparer<Change>.Create(
+        (a, b) => a.Kind == b.Kind && Equals(a.Key, b.Key) && SameValue(a.Value, b.Value));
+
+    private static IEnumerable<KeyValuePair<object, object?>> Pairs(IEnumerable<DictionaryEntry> entries) =>
+        entries.Select(entry => KeyValuePair.Create(entry.Key, entry.Value));
 
     private static readonly IEqualityComparer<object?> ItemComparer = EqualityComparer<object?>.Create(SameValue);
     private static readonly IEqualityComparer<KeyValuePair<string, object?>> PropertyComparer =

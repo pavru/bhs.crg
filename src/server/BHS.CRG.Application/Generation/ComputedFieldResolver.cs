@@ -29,10 +29,12 @@ public static partial class ComputedFieldResolver
     {
         public ComputedFieldAttempt? Snapshot { get; private set; }
         public ComputedValueSnapshot? OriginalValue { get; private set; }
+        public ComputedValueSnapshot? OriginalObject { get; private set; }
 
         public void TrackOutput()
         {
-            OriginalValue = ComputedValueSnapshot.Capture(Value);
+            OriginalValue = ComputedValueSnapshot.Capture(Value, Reads.Contains);
+            OriginalObject = ComputedValueSnapshot.Capture(Value, Reads.Contains, compareSharedContents: false);
             if (HasSharedObject(Value))
             {
                 Snapshot = new ComputedFieldAttempt();
@@ -43,10 +45,12 @@ public static partial class ComputedFieldResolver
 
     private readonly record struct FieldEvaluation(FieldRun Run, string? Dependency);
 
-    private sealed class PendingField(string key, bool isolated)
+    private sealed class PendingField(string key, bool isolated,
+        IReadOnlyDictionary<string, FieldRun>? available = null)
     {
         public string Key { get; } = key;
         public bool Isolated { get; } = isolated;
+        public IReadOnlyDictionary<string, FieldRun>? Available { get; } = available;
         public Dictionary<string, FieldRun> Inputs { get; } = [];
         public bool WroteBeforeRead { get; set; }
         public ComputedFieldAttempt Attempt { get; set; } = new();
@@ -365,7 +369,7 @@ public static partial class ComputedFieldResolver
         }
 
         bool EquivalentInput(string writer, string key, FieldRun input, bool preserveReference = false) =>
-            !InputReadsChanged(input) || Probe(key, writer, Evaluate, (probe, actual) =>
+            !InputReadsChanged(input) || Probe(key, writer, available: null, Evaluate, (probe, actual) =>
                 !probe.Attempt.HasChanges && EquivalentOutput(input, actual, preserveReference)) == true;
 
         FieldEvaluation Evaluate(PendingField field) => EvaluateField(field);
@@ -378,12 +382,14 @@ public static partial class ComputedFieldResolver
             var end = inputs.Max(name => priorities[name]);
             if (start >= end) return null;
 
+            run.TrackOutput();
+            var effects = field.Attempt.CaptureEffects();
             var writes = field.Attempt.CaptureReplay();
             field.Attempt.Rollback();
             var candidates = order.Skip(start).Take(end - start).Where(key =>
                 !inputs.Contains(key) && !evaluated.ContainsKey(key) && !waitingFields.Contains(key));
-            var writer = FindInterveningWriter(field.Key, candidates, inputs, Evaluate,
-                () => run.Inputs.All(input => EquivalentInput(field.Key, input.Key, input.Value)));
+            var writer = FindInterveningWriter(field.Key, candidates, Evaluate,
+                available => WriterInputsEquivalent(field.Key, run, effects, available, Evaluate));
             if (writer is not null) return writer;
 
             field.Attempt = new ComputedFieldAttempt();
@@ -444,6 +450,7 @@ public static partial class ComputedFieldResolver
                 if (deferredField is not null) throw new DeferredReadException();
                 if (ResolveKey(requested, keys) is not { } field) return null;
                 if (!byKey.ContainsKey(field) || evaluated.ContainsKey(field)) return ReadValue(scope[field]);
+                if (current.Available?.TryGetValue(field, out var prior) == true) return ReadValue(prior.Value);
                 if (!inputs.TryGetValue(field, out var input)
                     && !current.Inputs.TryGetValue(field, out input)
                     && !current.Isolated && !attempt.HasChanges)

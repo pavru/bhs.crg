@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace BHS.CRG.Application.Generation;
 
@@ -19,14 +20,10 @@ public static partial class ComputedFieldResolver
     {
         if (input.Error?.GetType() != actual.Error?.GetType() || input.Error?.Message != actual.Error?.Message)
             return false;
-        if (input.OriginalValue is { } original)
-        {
-            var sameReference = ReferenceEquals(input.Value, actual.Value);
-            if (preserveReference && sameReference) return true;
-            if (!sameReference && (input.Reads.Contains(input.Value) || actual.Reads.Contains(actual.Value))) return false;
-            return original.Matches(actual.Value);
-        }
-        return ComputedFieldAttempt.SameValue(input.Value, actual.Value);
+        var original = preserveReference ? input.OriginalObject : input.OriginalValue;
+        if (original is null) return ComputedFieldAttempt.SameValue(input.Value, actual.Value);
+        return original.Matches(ComputedValueSnapshot.Capture(actual.Value, actual.Reads.Contains,
+            compareSharedContents: !preserveReference));
     }
 
     private static bool InputReadsChanged(FieldRun run)
@@ -45,12 +42,13 @@ public static partial class ComputedFieldResolver
 
     // Проверка кандидата выполняется на живых объектах. Ни результат, ни запись
     // не выходят из пробы. Зависимость с собственной записью ждёт своей очереди.
-    private static bool? Probe(string root, string blocked,
+    private static bool? Probe(string root, string? blocked, IReadOnlyDictionary<string, FieldRun>? available,
         Func<PendingField, FieldEvaluation> evaluate, Func<PendingField, FieldRun, bool> inspect)
     {
-        var pending = new HashSet<string> { root, blocked };
+        var pending = new HashSet<string> { root };
+        if (blocked is not null) pending.Add(blocked);
         var chain = new Stack<PendingField>();
-        chain.Push(new PendingField(root, isolated: true));
+        chain.Push(new PendingField(root, isolated: true, available));
 
         try
         {
@@ -64,7 +62,7 @@ public static partial class ComputedFieldResolver
                     if (!pending.Add(dependency)) return null;
                     var changed = field.Attempt.HasChanges;
                     field.WroteBeforeRead |= changed;
-                    chain.Push(new PendingField(dependency, field.Isolated || changed));
+                    chain.Push(new PendingField(dependency, field.Isolated || changed, available));
                     continue;
                 }
 
@@ -86,22 +84,27 @@ public static partial class ComputedFieldResolver
     }
 
     private static string? FindInterveningWriter(string root, IEnumerable<string> candidates,
-        HashSet<string> inputs, Func<PendingField, FieldEvaluation> evaluate, Func<bool> inputsStillEquivalent)
+        Func<PendingField, FieldEvaluation> evaluate, Func<IReadOnlyDictionary<string, FieldRun>, bool> inputsStillEquivalent)
     {
         var trial = new ComputedFieldAttempt();
+        var available = new Dictionary<string, FieldRun>();
         try
         {
             foreach (var key in candidates)
             {
+                FieldRun? result = null;
                 ComputedFieldAttempt.Replay? writes = null;
-                Probe(key, root, evaluate, (candidate, actual) =>
+                Probe(key, root, available, evaluate, (candidate, actual) =>
                 {
-                    if (candidate.Attempt.HasChanges && !InputNames(actual).Overlaps(inputs))
-                        writes = candidate.Attempt.CaptureReplay();
+                    result = actual;
+                    if (candidate.Attempt.HasChanges) writes = candidate.Attempt.CaptureReplay();
                     return true;
                 });
-                // Сверяем входы после применения всех уже просмотренных независимых записей.
-                if (writes?.TryApply(trial) == true && !inputsStillEquivalent()) return key;
+                if (result is null || writes?.TryApply(trial) == false) continue;
+
+                available.Add(key, result);
+                // Состояние пробы сохраняет и записи, и результаты просмотренного префикса.
+                if (writes is not null && !inputsStillEquivalent(available)) return key;
             }
             return null;
         }
@@ -109,6 +112,29 @@ public static partial class ComputedFieldResolver
         {
             trial.Rollback();
         }
+    }
+
+    private static bool WriterInputsEquivalent(string root, FieldRun run, ComputedFieldAttempt.Effects effects,
+        IReadOnlyDictionary<string, FieldRun> available, Func<PendingField, FieldEvaluation> evaluate)
+    {
+        var verifyWriter = false;
+        foreach (var (key, input) in run.Inputs)
+        {
+            if (!InputReadsChanged(input)) continue;
+            if (Probe(key, root, available, evaluate, (probe, actual) =>
+            {
+                if (probe.Attempt.HasChanges) return false;
+                if (EquivalentOutput(input, actual, preserveReference: false)) return true;
+                if (input.OriginalValue is null || !EquivalentOutput(input, actual, preserveReference: true)) return false;
+
+                // Та же общая ссылка может измениться в свойстве, которое формула не читает.
+                verifyWriter = true;
+                return true;
+            }) != true) return false;
+        }
+
+        return !verifyWriter || Probe(root, blocked: null, available, evaluate, (probe, actual) =>
+            EquivalentOutput(run, actual, preserveReference: true) && effects.Matches(probe.Attempt.CaptureEffects())) == true;
     }
 
     // Группа в порядке очереди может использовать общий скаляр, пока каждая запись
@@ -119,17 +145,19 @@ public static partial class ComputedFieldResolver
     {
         var journal = new ComputedFieldAttempt();
         var runs = new List<(string Key, FieldRun Run)>();
+        var available = new Dictionary<string, FieldRun>();
         var accepted = false;
         try
         {
             foreach (var next in candidates)
             {
-                var field = new PendingField(next, isolated: true);
+                var field = new PendingField(next, isolated: true, available);
                 field.Inputs.Add(key, input);
                 var (run, dependency) = evaluate(field, journal);
                 if (dependency is not null || run.Error is not null
                     || (field.Attempt.HasChanges && !inputStillEquivalent())) return null;
                 runs.Add((next, run));
+                available.Add(next, run);
             }
             accepted = true;
             return runs;
@@ -171,17 +199,47 @@ public static partial class ComputedFieldResolver
         {
             if (blocked) throw new DeferredReadException();
             if (results.TryGetValue(key, out var result)) return result;
-            if (!active.Add(key) || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            if (!active.Add(key))
             {
                 blocked = true;
                 throw new DeferredReadException();
             }
 
-            var run = evaluate(key, Resolve, journal);
-            if (blocked) throw new DeferredReadException();
-            active.Remove(key);
-            results.Add(key, run);
-            return run;
+            // Внешний Jint ждёт возврата get, включая его локальные ссылки. На границе
+            // стека продолжаем ветвь последовательно на свежем стеке с тем же журналом.
+            return RuntimeHelpers.TryEnsureSufficientExecutionStack()
+                ? EvaluateDependency()
+                : ContinueOnFreshStack(EvaluateDependency);
+
+            FieldRun EvaluateDependency()
+            {
+                var run = evaluate(key, Resolve, journal);
+                if (blocked) throw new DeferredReadException();
+                active.Remove(key);
+                results.Add(key, run);
+                return run;
+            }
         }
+    }
+
+    private static FieldRun ContinueOnFreshStack(Func<FieldRun> continuation)
+    {
+        FieldRun? result = null;
+        ExceptionDispatchInfo? failure = null;
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                result = continuation();
+            }
+            catch (Exception exception)
+            {
+                failure = ExceptionDispatchInfo.Capture(exception);
+            }
+        }) { IsBackground = true };
+        worker.Start();
+        worker.Join();
+        failure?.Throw();
+        return result!;
     }
 }
