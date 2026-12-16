@@ -227,6 +227,90 @@ class RoadmapTests(unittest.TestCase):
                 self.assertEqual(part['startable'], ['2.27', '2.61', '2.28'])
                 self.assertNotIn('versionWait', part)
 
+    def test_unf_independent_reorders_wait_for_one_sequence(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-02-system-catalogs'
+        ancestor = copy.deepcopy(changes)
+        published = copy.deepcopy(changes)
+
+        def swap(plan, step):
+            headings = next(s['prSteps'] for s in plan[name]['sections']
+                            if any(h.startswith(f'PR {step}.') for h in s.get('prSteps', [])))
+            at = next(i for i, h in enumerate(headings) if h.startswith(f'PR {step}.'))
+            headings[at], headings[at + 1] = headings[at + 1], headings[at]
+
+        swap(published, '2K')
+        swap(changes, '2M')
+        master = {}
+        confirm_steps(published, master, name, '1', *steps_before(published, name, '2K'))
+        master[name].update(ancestorSections=ancestor[name]['sections'], sections=published[name]['sections'])
+
+        attach_milestones(changes, definitions, master)
+        part = changes[name]['milestones'][1]
+        self.assertEqual(part['startable'], [])
+        self.assertIn('Согласуйте последовательность', part['versionWait'])
+        self.assertEqual(changes['unf-14-operator-desk']['milestones'][0].get('versionWait'), None)
+
+        # После согласования порядка 2J → 2L → 2K → 2N → 2M ждём только 2K.
+        swap(changes, '2K')
+        master[name]['ancestorSections'] = published[name]['sections']
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[name]['milestones'][1]['startable'], ['2.25', '2.79', '2.26'])
+
+    def test_unf_published_edges_expose_cycles_through_archives_and_new_vertices(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        for through_archive in (True, False):
+            with self.subTest(through_archive=through_archive):
+                changes, definitions = unf_without_progress()
+                ancestor = copy.deepcopy(changes)
+                published = copy.deepcopy(changes)
+
+                def graph(plan, name):
+                    return next(s['vertices'] for s in plan[name]['sections'] if s.get('vertices'))
+
+                next(deps for node, deps in graph(changes, packages) if node == f'{packages}#1').append(f'{desk}#1')
+                if through_archive:
+                    ref = packages
+                else:
+                    ref = f'{packages}#1B'
+                    graph(published, packages).append((ref, [f'{packages}#1']))
+                    next(s for s in published[packages]['sections'] if any(t['n'] == '1.1' for t in s['items']))['items'].append(
+                        {'n': '1.5', 'vertex': ref, 'done': False})
+                next(deps for node, deps in graph(published, desk) if node == f'{desk}#1').append(ref)
+                master = published_archives('unf-10-apply-refresh')
+                for name in (packages, desk):
+                    master[name] = {'ancestorSections': ancestor[name]['sections'],
+                                    'sections': published[name]['sections']}
+                attach_milestones(changes, definitions, master)
+                for name in (packages, desk):
+                    part = changes[name]['milestones'][0]
+                    self.assertEqual(part['state'], 'waiting')
+                    self.assertEqual(part['startable'], [])
+                    self.assertIn('Циклическое условие старта', part['versionWait'])
+                    self.assertIn(packages, part['versionWait'])
+                    self.assertIn(desk, part['versionWait'])
+
+    def test_unf_published_cycles_keep_local_after_task_scope(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        published = copy.deepcopy(changes)
+        graph = next(s['vertices'] for s in published[desk]['sections'] if s.get('vertices'))
+        next(deps for node, deps in graph if node == f'{desk}#1').append(f'{packages}#1')
+        master = published_archives('unf-10-apply-refresh')
+        master[desk] = {'ancestorSections': changes[desk]['sections'], 'sections': published[desk]['sections']}
+        after = {'ref': desk, 'tasks': ['1.1'], 'for': ['2.11']}
+        definitions[packages]['after'].append(after)
+        attach_milestones(changes, definitions, master)
+        first = changes[packages]['milestones'][0]
+        self.assertEqual(first['startable'], ['1.1', '1.2', '1.4'])
+        self.assertNotIn('versionWait', first)
+
+        after['for'] = ['1.1']
+        attach_milestones(changes, definitions, master)
+        first = changes[packages]['milestones'][0]
+        self.assertEqual(first['startable'], [])
+        self.assertIn('Циклическое условие старта', first['versionWait'])
+
     def test_unf_stale_roadmap_waits_for_new_required_config(self):
         changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
