@@ -297,7 +297,7 @@ public partial class DataSetSourceService(
         // не приходит вовсе. Отдельного флага не заводим, чтобы не было двух способов сказать одно.
         var effDiscriminator = mapping is not null
             ? discriminator
-            : MaterializeVariantSelector.ParseConfig(source.MaterializeDiscriminator);
+            : MaterializeDiscriminatorConfig.Parse(source.MaterializeDiscriminator);
         // Колонка режима «по Ид» (issue #725) — живая по тому же признаку: диалог, ведущий настройку,
         // присылает маппинг, и переключение режима обязано быть видно в предпросмотре сразу.
         var effByIdColumn = mapping is not null ? byIdColumn : source.MaterializeByIdColumn;

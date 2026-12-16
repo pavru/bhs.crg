@@ -136,7 +136,7 @@ public class MaterializeVariantSelectorTests
     [InlineData("не json")]
     [InlineData("""{"kind":"docTypeCode","rules":{}}""")]
     public void UnusableConfig_ParsesToNull(string? json)
-        => Assert.Null(MaterializeVariantSelector.ParseConfig(json));
+        => Assert.Null(MaterializeDiscriminatorConfig.Parse(json));
 
     [Fact]
     public void DocumentIds_AreCollectedOnlyForIdKind()

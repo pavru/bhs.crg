@@ -1,3 +1,4 @@
+using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -21,20 +22,16 @@ namespace BHS.CRG.Infrastructure.DataSets;
 /// </summary>
 public static class DataSetValueCoercion
 {
-    /// <summary>Глубина обхода собранных объектов — защита от патологически вложенных схем.</summary>
-    private const int MaxDepth = 6;
-
     /// <summary>
-    /// Значение поля в объявленном типе. Приводим только числа: даты хранятся строкой ISO (объявленный
-    /// тип <c>date</c> строку и ожидает), логические из таблиц практически не приходят — выдумывать
-    /// правила под несуществующие случаи не нужно.
+    /// Значение поля в объявленном типе: приводим числа и ссылки на документы.
+    /// Даты и остальной текст ячеек остаются строками.
     /// </summary>
     public static object? Coerce(
         object? value, SchemaFieldInfo? field,
         IReadOnlyDictionary<Guid, PrimitiveType> primitivesById,
         IReadOnlyDictionary<Guid, DocumentType>? typesById = null, int depth = 0)
     {
-        if (field is null || depth >= MaxDepth) return value;
+        if (field is null || depth >= DataSetColumnCoercion.MaxInlineDepth) return value;
 
         // Собранный @@inline-объект: числа в нём лежат ГЛУБЖЕ, чем поле строки. На рабочих данных
         // длины кабеля живут в «КабельнаяЛинияТрасса.КабельПроложено.ДлинаЛинии» — без обхода внутрь
@@ -46,9 +43,10 @@ public static class DataSetValueCoercion
         if (value is not string text) return value;
 
         // Ссылка на документ комплекта из колонки с его Ид (issue #715).
-        if (field.Type == "doc-ref") return CoerceDocRef(text);
+        var mode = DataSetColumnCoercion.ModeOf(field, primitivesById);
+        if (mode == DataSetColumnMode.DocumentReference) return CoerceDocRef(text);
 
-        if (!IsNumeric(field, primitivesById)) return value;   // в строковом поле пустая строка законна
+        if (mode != DataSetColumnMode.Number) return value;   // в строковом поле пустая строка законна
 
         // Пустая ячейка — ОТСУТСТВИЕ значения, а не значение неверного типа (issue #544). Раньше она
         // возвращалась как есть и оседала пустой строкой в поле, объявленном числом: на протоколе
@@ -127,14 +125,4 @@ public static class DataSetValueCoercion
             ? new Dictionary<string, object?> { ["$ref"] = "instance", ["instanceId"] = instanceId.ToString() }
             : text;
     }
-
-    private static bool IsNumeric(
-        SchemaFieldInfo field, IReadOnlyDictionary<Guid, PrimitiveType> primitivesById) => field.Type switch
-    {
-        "number" => true,
-        "primitive" => field.TypeId is { } id
-            && primitivesById.TryGetValue(id, out var p)
-            && p.BaseType == "number",
-        _ => false,
-    };
 }
