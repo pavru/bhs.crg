@@ -161,6 +161,23 @@ def pending_config_tasks(local, source, part, tasks):
     return pending
 
 
+def published_partition_changed(local, source, part, inferred, published_part):
+    if 'publishedConfig' not in source:
+        return False
+
+    nested = inferred.get('prSteps') or published_part.get('prSteps')
+    fallback = 'prSteps' not in inferred
+
+    def partition(config):
+        value = config.get('parts', {}).get(part, {}).get('tasks')
+        return (None if value is None else frozenset(value),
+                bool(config.get('sequentialSteps')) if nested else None,
+                str(config.get('fallbackPart', 1)) if fallback else None)
+
+    published = partition(source['publishedConfig'])
+    return published != partition(source['ancestorConfig']) and published != partition(local)
+
+
 def attach_milestones(changes, definitions, master=None, version_wait=None):
     def resolve(short):
         if short in changes:
@@ -181,17 +198,20 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     ancestor_vertices = {}
     for name, tasks in tasks_by_change.items():
         source = evidence.get(name, {})
+        local_config = configs.get(name, {})
         confirmed = source.get('tasks', ())
         previously_closed = set()
         if 'sections' in source:
             sections = source['sections']
-            master_parts[name] = infer_parts({**changes[name], 'sections': sections}, configs.get(name, {}))
+            published_config = source.get('publishedConfig', local_config)
+            master_parts[name] = infer_parts({**changes[name], 'sections': sections}, published_config)
             master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
-            master_vertices.update(declared_vertices(name, sections, configs.get(name, {})))
+            master_vertices.update(declared_vertices(name, sections, published_config))
         if 'ancestorSections' in source:
             sections = source['ancestorSections']
-            ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, configs.get(name, {}))
-            ancestor_vertices.update(declared_vertices(name, sections, configs.get(name, {})))
+            ancestor_config = source.get('ancestorConfig', local_config)
+            ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, ancestor_config)
+            ancestor_vertices.update(declared_vertices(name, sections, ancestor_config))
             previously_closed = {task_key(t) for s in sections for t in s['items'] if t['done']}
         reopened = previously_closed & master_pending.get(name, set())
         local_numbers = {t['n'] for t in tasks}
@@ -207,6 +227,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     internal, vertices = pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges)
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
     config_waits = {}
+    selection_waits = set()
     for name, change in changes.items():
         if name.endswith('-00-epic'):
             continue
@@ -221,6 +242,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             ids = [t['n'] for t in selected]
             config_waits[(name, number)] = pending_config_tasks(
                 config, evidence.get(name, {}), number, (t['n'] for t in selected if not t['obsolete']))
+            published_part = master_parts.get(name, {}).get(number, {})
+            if published_partition_changed(config, evidence.get(name, {}), number, inferred, published_part):
+                selection_waits.add((name, number))
             if assigned.intersection(ids):
                 raise ValueError(f'{name}: задача назначена нескольким PR')
             assigned.update(ids)
@@ -235,7 +259,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 'tasks': ids, 'conditions': [], 'documented': name in configs,
                 'note': explicit.get('note', ''),
             })
-            published_steps = master_parts.get(name, {}).get(number, {}).get('prSteps', [])
+            published_steps = published_part.get('prSteps', [])
             old_steps = ancestor_parts.get(name, {}).get(number, {}).get('prSteps', [])
             if published_steps and published_steps != steps and published_steps != old_steps:
                 change['milestones'][-1]['publishedSteps'] = published_steps
@@ -296,7 +320,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return False
         # Приёмку после слияния записывают в рабочей копии следующего PR.
         if name == own and step.startswith('accept-'):
-            if config_waits.get((name, step.removeprefix('accept-'))):
+            phase = (name, step.removeprefix('accept-'))
+            if phase in selection_waits or config_waits.get(phase):
                 return False
             return (all(task_done(t) for t in picked)
                     and all(step_done(ref, own) for ref in vertices.get(node, ())))
@@ -347,7 +372,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 raise ValueError(f'Неизвестная веха {target_id}')
             picked = [t for t in select(target_tasks, part['tasks']) if not t['obsolete']]
             pending_remote = sorted(extra_pending(target_name, number, picked))
-            done = (bool(picked) and not pending_remote and not config_waits[(target_name, number)]
+            phase = (target_name, number)
+            done = (bool(picked) and not pending_remote and phase not in selection_waits and not config_waits[phase]
                     and selector_done(picked, target_name, own))
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
@@ -409,9 +435,12 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 part['reopenedTasks'] = reopened_tasks
             config_wait = config_waits[(name, str(part['number']))]
             task_wait = extra_pending(name, str(part['number']), part_tasks)
+            selection_wait = (name, str(part['number'])) in selection_waits
             if config_wait:
                 part['configWait'] = config_wait
-            if task_wait:
+            if selection_wait:
+                part['versionWait'] = 'В origin/master изменился состав или порядок задач вехи. Обновите рабочую ветку.'
+            elif task_wait:
                 part['versionWait'] = 'В origin/master есть незакрытые задачи этой вехи. Обновите рабочую ветку и пересоберите карту.'
             elif version_wait and pending:
                 part['versionWait'] = version_wait
@@ -429,9 +458,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 for t in part_tasks)
             if not part_tasks:
                 part['state'] = 'unknown'
-            elif not pending and not config_wait and not task_wait and (not internal[name] or not blocked):
+            elif not pending and not config_wait and not task_wait and not selection_wait and (not internal[name] or not blocked):
                 part['state'] = 'done'
-            elif version_wait or task_wait:
+            elif version_wait or task_wait or selection_wait:
                 part['state'] = 'waiting'
                 part['startable'] = []
             elif pull_request := part.get('pullRequest'):

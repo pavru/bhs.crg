@@ -513,6 +513,56 @@ class RoadmapTests(unittest.TestCase):
         confirm_steps(published, master, schedule, '1')
         self.assertEqual(available(), (['1.1', '1.2', '1.4'], []))
 
+    def test_unf_published_milestone_selector_change_guards_dependencies_until_update(self):
+        changes, definitions = unf_without_progress()
+        history, schedule = 'unf-12-history', 'unf-11-schedule'
+        master = published_archives('unf-10-apply-refresh')
+        confirm_steps(changes, master, schedule, '1')
+        local = definitions[schedule]
+        local['parts']['1']['tasks'] = ['1.1', '1.2', '1.4']
+        published = copy.deepcopy(local)
+        master[schedule].update(ancestorConfig=copy.deepcopy(local), publishedConfig=published)
+        published['parts']['1']['tasks'] = ['1.']
+        definitions[history]['after'] = [
+            'unf-10-apply-refresh', {'ref': f'{schedule}#1', 'for': ['1.1']}]
+
+        attach_milestones(changes, definitions, master)
+        phase = changes[schedule]['milestones'][0]
+        self.assertEqual(phase['state'], 'waiting')
+        self.assertIn('изменился состав или порядок задач вехи', phase['versionWait'])
+        self.assertEqual(changes[history]['milestones'][0]['startable'], ['1.2', '1.4'])
+
+        local['parts']['1']['tasks'] = ['1.']
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[schedule]['milestones'][0]['startable'], ['1.3'])
+        self.assertEqual(changes[history]['milestones'][0]['startable'], ['1.2', '1.4'])
+        confirm_steps(changes, master, schedule, 'accept-1')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[history]['milestones'][0]['startable'], ['1.1', '1.2', '1.4'])
+
+    def test_unf_published_sequential_mode_prevents_parallel_start_until_update(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-02-system-catalogs'
+        master = {}
+        confirm_steps(changes, master, name, '1', '2A', '2B')
+        published = copy.deepcopy(definitions[name])
+        del definitions[name]['sequentialSteps']
+        master[name].update(ancestorConfig=copy.deepcopy(definitions[name]), publishedConfig=published,
+                            sections=copy.deepcopy(changes[name]['sections']))
+
+        attach_milestones(changes, definitions, master)
+        first, second, _ = changes[name]['milestones']
+        self.assertEqual(first['state'], 'done')
+        self.assertEqual(second['state'], 'waiting')
+        self.assertEqual(second['startable'], [])
+        self.assertIn('изменился состав или порядок задач вехи', second['versionWait'])
+
+        definitions[name]['sequentialSteps'] = True
+        attach_milestones(changes, definitions, master)
+        next_step = catalog_steps(changes, name)[2]
+        expected = [t['n'] for t in tasks(changes, name) if t.get('vertex') == f'{name}#{next_step}']
+        self.assertEqual(changes[name]['milestones'][1]['startable'], expected)
+
     def test_unf_inherited_acceptance_mark_cannot_override_reopening_in_master(self):
         changes, definitions = unf_without_progress()
         name = 'unf-13-packages'
