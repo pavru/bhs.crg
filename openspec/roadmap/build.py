@@ -85,35 +85,54 @@ def git(*args):
                           capture_output=True, encoding="utf-8", check=False)
 
 
-def version_wait(sha):
-    """Как в unbumped-merges.sh, но для зафиксированного SHA origin/master."""
-    unknown = "Не удалось подтвердить повышение версии. Проверьте историю origin/master."
-    boundary = git("log", "-1", "--first-parent", "--format=%H", "-G^[[:space:]]*<Version>[0-9]",
-                   sha, "--", "src/server/Directory.Build.props")
-    base = boundary.stdout.strip()
-    if boundary.returncode or not base:
-        return unknown
-    # На границе мелкого клона git может принять появление всего файла за правку версии.
-    if git("rev-parse", "--verify", f"{base}^").returncode:
-        return unknown
-    commits = git("log", "--first-parent", "--format=%H %s", f"{base}..{sha}")
+def first_product_merge(span):
+    commits = git("log", "--first-parent", "--format=%H %s", span)
     if commits.returncode:
-        return unknown
+        raise ValueError(f"Не удалось прочитать историю {span}")
     for line in commits.stdout.splitlines():
         commit, _, title = line.partition(" ")
         if "[skip bump]" in title:
             continue
         diff = git("diff", "--no-renames", "--no-relative", "--name-only", "-z", f"{commit}^", commit)
         if diff.returncode:
-            return unknown
+            raise ValueError(f"Не удалось проверить состав коммита {commit}")
         paths = diff.stdout.rstrip("\0").split("\0")
         if not all(path.startswith(("docs/tz/", "openspec/")) for path in paths):
-            return f"Ожидается повышение версии после {commit[:9]}. Обновите origin/master после коммита бота."
+            return commit
     return None
 
 
-def master_evidence(changes):
+def version_wait(sha, confirmed_manual_patch=None):
+    """Проверка after и before из unbumped-merges.sh на одном SHA origin/master."""
+    unknown = "Не удалось подтвердить повышение версии. Проверьте историю origin/master."
+    props = "src/server/Directory.Build.props"
+    history = git("log", "-2", "--first-parent", "--format=%H %s", "-G^[[:space:]]*<Version>[0-9]",
+                  sha, "--", props)
+    boundaries = history.stdout.splitlines()
+    if history.returncode or not boundaries:
+        return unknown
+    base, _, subject = boundaries[0].partition(" ")
+    # На границе мелкого клона появление всего файла может выглядеть как правка версии.
+    if git("rev-parse", "--verify", f"{base}^").returncode:
+        return unknown
+    if commit := first_product_merge(f"{base}..{sha}"):
+        return f"Ожидается повышение версии после {commit[:9]}. Обновите origin/master после коммита бота."
+    if "[skip bump]" in subject or base == confirmed_manual_patch or len(boundaries) < 2:
+        return None
+    previous = boundaries[1].partition(" ")[0]
+    minors = []
+    for revision in (previous, base):
+        content = git("show", f"{revision}:{props}")
+        matches = re.findall(r"^\s*<Version>(\d+\.\d+)\.\d+</Version>\s*$", content.stdout, re.M)
+        if content.returncode or len(matches) != 1:
+            return unknown
+        minors.append(matches[0])
+    if minors[0] == minors[1] and first_product_merge(f"{previous}..{base}^"):
+        return f"После ручного PATCH {base[:9]} требуется подтверждение обработки меток version:minor."
+    return None
 
+
+def master_evidence(changes, confirmed_manual_patch=None):
     revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
     if revision.returncode:
         return {}, "Для проверки готовности нужна ссылка origin/master."
@@ -146,7 +165,7 @@ def master_evidence(changes):
             (task.get('vertex'), task['n']) for section in sections
             for task in section['items'] if task['done']
         }}
-    return evidence, version_wait(sha)
+    return evidence, version_wait(sha, confirmed_manual_patch)
 
 
 def read_why(path):
@@ -194,8 +213,9 @@ def build_page(stage, pattern, epics, conditions, title, lead, example, history)
     if missing := epics - changes.keys():
         raise SystemExit(f"Для карты {stage} нужны tasks.md зонтиков: {', '.join(sorted(missing))}")
 
-    definitions = json.loads((HERE / conditions).read_text(encoding="utf-8"))["changes"]
-    master, wait = master_evidence(changes) if stage == "unf" else (None, None)
+    config = json.loads((HERE / conditions).read_text(encoding="utf-8"))
+    definitions = config["changes"]
+    master, wait = master_evidence(changes, config.get("confirmedManualPatch")) if stage == "unf" else (None, None)
     if master is not None:
         for name, change in changes.items():
             change["archived"] = master.get(name, {}).get("archived", False)

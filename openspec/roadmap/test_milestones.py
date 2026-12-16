@@ -194,7 +194,13 @@ class RoadmapTests(unittest.TestCase):
                 self.assertIsNotNone(master_evidence({})[1])
                 publish('docs/tz/notes.md', '2', 'plan')
                 self.assertIsNotNone(master_evidence({})[1])
-                publish(version, '<Version>3.6.17</Version>', 'bump [skip bump]')
+                publish(version, '<Version>3.6.17</Version>', 'manual patch')
+                self.assertIn('version:minor', master_evidence({})[1])
+                manual = subprocess.check_output(['git', '-C', tmp, 'rev-parse', 'HEAD'], text=True).strip()
+                self.assertIsNone(master_evidence({}, manual)[1])
+                publish('test.txt', '3', 'next product')
+                self.assertIsNotNone(master_evidence({}, manual)[1])
+                publish(version, '<Version>3.7.0</Version>', 'bump [skip bump]')
                 self.assertIsNone(master_evidence({})[1])
 
     def test_unf_catalog_pr_steps_belong_to_their_parent_milestones(self):
