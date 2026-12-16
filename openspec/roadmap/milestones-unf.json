@@ -27,8 +27,7 @@
             "unf-02-system-catalogs#1",
             { "ref": "unf-04-access", "for": ["2.49", "2.60", "2.50"] }
           ],
-          "inProgress": "2B",
-          "note": "Действует план [#2353](https://github.com/pavru/bhs.crg/pull/2353). Шаг 2A слит в [PR #2354](https://github.com/pavru/bhs.crg/pull/2354). Шаг 2B открыт как [draft PR #2355](https://github.com/pavru/bhs.crg/pull/2355). Первая доля Backend [не прошла](https://github.com/pavru/bhs.crg/actions/runs/49740810960). Приёмка второй вехи следует после 2U."
+          "note": "Действует план [#2353](https://github.com/pavru/bhs.crg/pull/2353). Шаги 2A и 2B слиты в [PR #2354](https://github.com/pavru/bhs.crg/pull/2354) и [PR #2355](https://github.com/pavru/bhs.crg/pull/2355). Приёмка второй вехи следует после 2U."
         },
         "3": {
           "title": "Мастер миграции и управление единицами",

@@ -137,11 +137,18 @@ const assert = require('node:assert/strict');
  completed.archived = false;
  for (const section of completed.sections) for (const task of section.items) task.done = true;
  for (const part of completed.milestones) part.state = 'done';
- const unknownPage = readFileSync('openspec/roadmap/dist/roadmap-unf.html','utf8').replace(
+ const unfHtml = readFileSync('openspec/roadmap/dist/roadmap-unf.html','utf8');
+ const renderFixture = data => page.setContent(unfHtml.replace(
    /(<script type="application\/json" id="data">)[\s\S]*?(<\/script>)/,
-   (_, start, end) => start + JSON.stringify(unknown).replace(/</g,'\\u003c') + end);
- await page.setContent(unknownPage);
+   (_, start, end) => start + JSON.stringify(data).replace(/</g,'\\u003c') + end));
+ await renderFixture(unknown);
  await page.getByText('Статус архивов не проверен.', {exact: false}).waitFor();
+ assert.equal(await page.getByText('Осталось архивировать change', {exact: false}).count(), 0);
+ unknown.archiveStatusUnknown = false;
+ completed.hasUnseenMasterTasks = true;
+ await renderFixture(unknown);
+ await page.locator('#s-unf-00-epic_2_2')
+   .getByText('В origin/master есть незакрытые задачи, которых нет в рабочей копии.', {exact: false}).waitFor();
  assert.equal(await page.getByText('Осталось архивировать change', {exact: false}).count(), 0);
  assert.deepEqual(errors,[]);
  await browser.close();

@@ -146,12 +146,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     evidence = master if master is not None else {}
     master_parts = {}
     master_pending = {}
+    master_vertices = {}
     for name, tasks in tasks_by_change.items():
         source = evidence.get(name, {})
         confirmed = source.get('tasks', ())
         if 'sections' in source:
-            master_parts[name] = infer_parts({**changes[name], 'sections': source['sections']}, configs.get(name, {}))
-            master_pending[name] = {task_key(t) for s in source['sections'] for t in s['items'] if not t['done']}
+            sections = source['sections']
+            master_parts[name] = infer_parts({**changes[name], 'sections': sections}, configs.get(name, {}))
+            master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
+            master_vertices.update((node, deps) for s in sections for node, deps in s.get('vertices', []))
+        local_numbers = {t['n'] for t in tasks}
+        changes[name]['hasUnseenMasterTasks'] = any(
+            number not in local_numbers for _, number in master_pending.get(name, ()))
         for task in tasks:
             task['merged'] = task_key(task) in confirmed
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
@@ -195,7 +201,17 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         if 'tasks' in configs.get(name, {}).get('parts', {}).get(part, {}):
             return set()
         items = master_parts.get(name, {}).get(part, {}).get('items', [])
-        return {task_key(t) for t in items if not t['done']} - {task_key(t) for t in picked}
+        return {t['n'] for t in items if not t['done']} - {t['n'] for t in picked}
+
+    def published_step_done(node):
+        name, _, step = node.partition('#')
+        if not step:
+            return name in changes and archive_done(name)
+        if step == 'start':
+            return True
+        confirmed = evidence.get(name, {}).get('tasks', ())
+        return any(key[0] == node for key in confirmed) and not any(
+            key[0] == node for key in master_pending.get(name, ()))
 
     def step_done(node, own):
         name, _, step = node.partition('#')
@@ -211,8 +227,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return False
         # Приёмку после слияния записывают в рабочей копии следующего PR.
         if name == own and step.startswith('accept-'):
-            return all(task_done(t) for t in picked) and all(
-                step_done(ref, own) for ref in vertices[node])
+            local_prerequisites = vertices[node]
+            added_prerequisites = set(master_vertices.get(node, [])) - set(local_prerequisites)
+            return (all(task_done(t) for t in picked)
+                    and all(step_done(ref, own) for ref in local_prerequisites)
+                    and all(published_step_done(ref) for ref in added_prerequisites))
         return all(t['merged'] for t in picked)
 
     def selector_done(picked, target, own):

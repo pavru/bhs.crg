@@ -136,6 +136,35 @@ class RoadmapTests(unittest.TestCase):
         confirm_steps(published, master, schedule, '2D')
         self.assertEqual(ready(), [['2.19', '2.20'], ['2.15', '2.16', '2.17', '2.18']])
 
+    def test_unf_stale_acceptance_respects_new_master_pr_and_final_tasks(self):
+        changes, definitions = unf_without_progress()
+        packages = 'unf-13-packages'
+        master = published_archives('unf-10-apply-refresh')
+        published = copy.deepcopy(changes)
+        confirm_steps(published, master, packages, '1', 'accept-1', '2A', '2B', '2C')
+        confirm_steps(changes, {}, packages, 'accept-2')
+        sections = published[packages]['sections']
+        graph_section = next(s for s in sections if s.get('vertices'))
+        node = f'{packages}#2D'
+        graph_section['vertices'].append((node, [f'{packages}#2C']))
+        next(deps for accept, deps in graph_section['vertices'] if accept == f'{packages}#accept-2').append(node)
+        second = next(s for s in sections if any(t['n'] == '2.1' for t in s['items']))
+        second['items'].append({'n': '2.17', 'vertex': node, 'done': False})
+        sections[-1]['items'].append({'n': '4.4', 'vertex': f'{packages}#accept-final', 'done': False})
+        master[packages]['sections'] = sections
+
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[packages]['milestones'][2]['startable'], [])
+        self.assertTrue(changes[packages]['hasUnseenMasterTasks'])
+
+        confirm_steps(published, master, packages, '2D')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[packages]['milestones'][2]['startable'], ['3.11', '3.12'])
+        self.assertTrue(changes[packages]['hasUnseenMasterTasks'])
+        confirm_steps(published, master, packages, 'accept-final')
+        attach_milestones(changes, definitions, master)
+        self.assertFalse(changes[packages]['hasUnseenMasterTasks'])
+
     def test_archive_evidence_reads_epic_mark_from_the_same_master(self):
         changes, definitions = unf_without_progress()
         history, desk, epic = 'unf-12-history', 'unf-14-operator-desk', 'unf-00-epic'

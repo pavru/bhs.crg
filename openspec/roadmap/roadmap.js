@@ -232,7 +232,9 @@
       html += '<div class="milestones">' + visibleParts(step).map(p => renderMilestone(step.change, p)).join('') + '</div>';
       if (['all', 'open'].includes(ui.filter) && common.length) html += renderTasks(step.change, common, step.change + ':common', 'Общие условия и проверка change');
       if (change.archiveNeedsEpicMark) html += '<p class="sub">Архив в master. Ожидается отметка зонтика.</p>';
-      if (!archiveStatusUnknown && !change.archived && tasks.every(checked) && change.milestones.every(p => p.state === 'done')) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
+      if (change.hasUnseenMasterTasks && !change.archived) html += '<p class="sub">В origin/master есть незакрытые задачи, которых нет в рабочей копии. Обновите ветку перед завершением change.</p>';
+      if (!archiveStatusUnknown && !change.hasUnseenMasterTasks && !change.archived
+          && tasks.every(checked) && change.milestones.every(p => p.state === 'done')) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
     }
     return html + '</div></div>';
   }
