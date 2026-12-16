@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Data;
 using System.Diagnostics.Metrics;
-using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -25,6 +24,7 @@ internal sealed class BackendConnectionTrace : Xunit.LongLivedMarshalByRefObject
     private bool _disposed;
     private long _nextAttempt;
     private int _nextSource;
+    private long _nextHost;
 
     private BackendConnectionTrace(string directory, IMessageSink execution)
     {
@@ -61,8 +61,6 @@ internal sealed class BackendConnectionTrace : Xunit.LongLivedMarshalByRefObject
             backendPid = connection.State == ConnectionState.Open ? (int?)connection.ProcessID : null,
         });
 
-    internal static bool IsActive => _current is not null;
-
     internal static NpgsqlDataSource CreateDataSource(string connectionString)
     {
         if (_current is not { } trace)
@@ -84,15 +82,23 @@ internal sealed class BackendConnectionTrace : Xunit.LongLivedMarshalByRefObject
             Func<TState, Exception?, string> formatter) => trace.RecordConnection(eventId, state, name);
     }
 
-    internal static void Host(string action, object host, string connectionString)
+    internal static HostLifecycle? StartHost(Type fixtureType, string connectionString)
     {
-        if (_current is { } trace)
-            trace.Write(action, new
-            {
-                type = host.GetType().FullName,
-                instance = RuntimeHelpers.GetHashCode(host),
-                database = new NpgsqlConnectionStringBuilder(connectionString).Database,
-            });
+        if (_current is not { } trace)
+            return null;
+        var lifecycle = new HostLifecycle(trace, new
+        {
+            type = fixtureType.FullName,
+            instance = Interlocked.Increment(ref trace._nextHost),
+            database = new NpgsqlConnectionStringBuilder(connectionString).Database,
+        });
+        lifecycle.Record("host-start");
+        return lifecycle;
+    }
+
+    internal sealed class HostLifecycle(BackendConnectionTrace trace, object data)
+    {
+        internal void Record(string action) => trace.Write(action, data);
     }
 
     private void ObserveException(object? sender, FirstChanceExceptionEventArgs args)
@@ -197,7 +203,7 @@ internal sealed class BackendConnectionTrace : Xunit.LongLivedMarshalByRefObject
         {
             NpgsqlEventId.OpeningConnection => "rent-start",
             NpgsqlEventId.OpenedConnection => "rent-end",
-            NpgsqlEventId.ClosedConnection => "return",
+            NpgsqlEventId.ClosedConnection => "logical-close",
             NpgsqlEventId.OpeningPhysicalConnection => "physical-start",
             NpgsqlEventId.OpenedPhysicalConnection => "physical-open",
             NpgsqlEventId.ClosedPhysicalConnection => "physical-close",

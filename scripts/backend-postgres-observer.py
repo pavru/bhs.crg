@@ -2,10 +2,11 @@
 """Sample a disposable Backend CI PostgreSQL through one persistent connection."""
 
 import argparse
+import asyncio
 import json
 import signal
-import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -43,7 +44,10 @@ SELECT json_build_object('finished_at', clock_timestamp(), 'visible_pids', pids)
 """
 
 
-def observe(container: str, directory: Path, limit: int | None, stop_file: Path | None) -> None:
+IO_TIMEOUT = 5
+
+
+async def observe(container: str, directory: Path, limit: int | None, stop_file: Path | None) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     stopping = False
 
@@ -54,45 +58,57 @@ def observe(container: str, directory: Path, limit: int | None, stop_file: Path 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     with (directory / "observer.stderr").open("w", encoding="utf-8") as errors:
-        with subprocess.Popen(
-            ["docker", "exec", "-i", "-e", "PGAPPNAME=bhs-backend-observer",
-             "-e", "PGOPTIONS=-c statement_timeout=3000 -c timezone=UTC",
-             container, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8",
-        ) as process:
-            def sample(sql):
-                requested_at = time.monotonic_ns()
-                process.stdin.write(sql + "\n")
-                process.stdin.flush()
-                result = json.loads(process.stdout.readline())
-                result["requested_monotonic_ns"] = requested_at
-                result["received_monotonic_ns"] = time.monotonic_ns()
-                return result
+        process = await asyncio.create_subprocess_exec(
+            "docker", "exec", "-i", "-e", "PGAPPNAME=bhs-backend-observer",
+            "-e", "PGOPTIONS=-c statement_timeout=3000 -c timezone=UTC",
+            container, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=errors, limit=2**20,
+        )
 
+        async def query(sql):
+            process.stdin.write((sql + "\n").encode())
+            await process.stdin.drain()
+            line = await process.stdout.readline()
+            if not line:
+                raise RuntimeError("psql closed stdout before replying")
+            return json.loads(line)
+
+        async def sample(sql):
+            requested_at = time.monotonic_ns()
             try:
-                config = sample(SETTINGS)
-                (directory / "postgres-settings.json").write_text(json.dumps(config), encoding="utf-8")
-                with (directory / "postgres-activity.jsonl").open("w", encoding="utf-8") as samples:
-                    count = 0
-                    while True:
-                        activity = sample(ACTIVITY)
-                        # PostgreSQL читает /proc собственного PID namespace. Отсутствие
-                        # PID подтверждает выход даже после раннего FATAL без disconnection.
-                        process_scan = sample(PROCESS_SCAN)
-                        activity["visible_pids"] = process_scan["visible_pids"]
-                        activity["process_scan_finished_at"] = process_scan["finished_at"]
-                        samples.write(json.dumps(activity) + "\n")
-                        samples.flush()
-                        count += 1
-                        if stopping or count == limit or (stop_file is not None and stop_file.exists()):
-                            break
-                        time.sleep(0.25)
-            finally:
-                process.stdin.close()
-                process.wait(timeout=5)
+                result = await asyncio.wait_for(query(sql), IO_TIMEOUT)
+            except TimeoutError as error:
+                raise RuntimeError("Timed out waiting for a PostgreSQL sample") from error
+            result["requested_monotonic_ns"] = requested_at
+            result["received_monotonic_ns"] = time.monotonic_ns()
+            return result
 
-            if process.returncode:
+        try:
+            config = await sample(SETTINGS)
+            (directory / "postgres-settings.json").write_text(json.dumps(config), encoding="utf-8")
+            with (directory / "postgres-activity.jsonl").open("w", encoding="utf-8") as samples:
+                count = 0
+                while True:
+                    activity = await sample(ACTIVITY)
+                    # PostgreSQL читает /proc собственного PID namespace. Отсутствие
+                    # PID подтверждает выход даже после раннего FATAL без disconnection.
+                    process_scan = await sample(PROCESS_SCAN)
+                    activity["visible_pids"] = process_scan["visible_pids"]
+                    activity["process_scan_finished_at"] = process_scan["finished_at"]
+                    samples.write(json.dumps(activity) + "\n")
+                    samples.flush()
+                    count += 1
+                    if stopping or count == limit or (stop_file is not None and stop_file.exists()):
+                        break
+                    await asyncio.sleep(0.25)
+            process.stdin.close()
+            if await asyncio.wait_for(process.wait(), IO_TIMEOUT):
                 raise RuntimeError(f"psql exited with status {process.returncode}")
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await asyncio.wait_for(process.wait(), IO_TIMEOUT)
 
     (directory / "postgres-observer-complete").touch()
 
@@ -106,4 +122,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.samples is not None and args.samples < 1:
         parser.error("--samples must be positive")
-    observe(args.container, args.directory, args.samples, args.stop_file)
+    asyncio.run(observe(args.container, args.directory, args.samples, args.stop_file))

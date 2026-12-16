@@ -445,7 +445,19 @@ jobs:
           if [ "$BHS_BACKEND_POSTGRES_PROFILE" = 1 ]; then
             python3 scripts/backend-postgres-observer.py "$POSTGRES_CONTAINER" "$BHS_BACKEND_EVIDENCE_DIR" &
             observer=$!
-            stop_observer() { kill -TERM "$observer" 2>/dev/null || true; wait "$observer"; }
+            stop_observer() {
+              kill -TERM "$observer" 2>/dev/null || true
+              for _ in {1..60}; do
+                if ! kill -0 "$observer" 2>/dev/null; then
+                  wait "$observer"
+                  return
+                fi
+                sleep 0.25
+              done
+              kill -KILL "$observer" 2>/dev/null || true
+              echo '::error::Наблюдатель PostgreSQL не остановился за 15 секунд'
+              return 124
+            }
             trap stop_observer EXIT
             for _ in {1..50}; do
               [[ -s "$BHS_BACKEND_EVIDENCE_DIR/postgres-activity.jsonl" ]] && break
@@ -621,6 +633,9 @@ jobs:
       # подделкой вместо `dotnet` — ни .NET, ни база здесь не нужны.
       - name: Проверка логики backend-tests.sh
         run: bash scripts/backend-tests.tests.sh
+
+      - name: Проверка таймаутов наблюдателя PostgreSQL
+        run: python3 -B scripts/backend-postgres-observer.tests.py
 
       # Тот же довод: скрипт сводит коды возврата трёх ветвей подготовки живых прогонов в один
       # (issue #1178). Проверяется на командах оболочки.
