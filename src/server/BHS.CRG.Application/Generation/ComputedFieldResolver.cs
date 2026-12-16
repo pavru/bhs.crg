@@ -113,7 +113,7 @@ public static class ComputedFieldResolver
         return JsonSerializer.SerializeToElement(dict);
     }
 
-    // В scope остаются значения для зависимых формул. Для вложенных полей возвращаем уже проверенный JSON.
+    // В scope остаются живые значения для зависимых формул. Итоговый JSON отражает изменения всех формул.
     private static Dictionary<string, JsonElement> RunComputedInScope(
         List<SchemaFieldInfo> computed, Dictionary<string, object?> scope,
         IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics, string path)
@@ -129,15 +129,13 @@ public static class ComputedFieldResolver
         string? deferredField = null;
 
         IEnumerable<string> SyntaxHints(SchemaFieldInfo field) => evaluator.GetOrderHints(field.Expression!);
-        var position = EvaluationOrder(byKey, LegacyHints).Concat(byKey.Keys).Distinct()
-            .Select((key, index) => (key, index)).ToDictionary(pair => pair.key, pair => pair.index);
-        var order = EvaluationOrder(byKey, field => SyntaxHints(field)
-            .Select(hint => ResolveKey(hint, keys)).OfType<string>(), position).ToList();
+        var order = EvaluationOrder(byKey, field => SyntaxHints(field).Intersect(LegacyHints(field))).ToList();
         if (order.Count != byKey.Count)
         {
             var pending = byKey.Keys.Except(order).ToDictionary(key => key, key => byKey[key]);
-            // Если подсказки образовали цикл, вернёмся к связям, которые видел прежний планировщик.
-            order.AddRange(EvaluationOrder(pending, field => SyntaxHints(field).Intersect(LegacyHints(field)), position));
+            // Сохраняем рабочий порядок базового расчёта. Разбор синтаксиса помогает оставшимся полям.
+            order.AddRange(EvaluationOrder(pending, field => SyntaxHints(field)
+                .Select(hint => ResolveKey(hint, keys)).OfType<string>()));
             order.AddRange(pending.Keys.Except(order));
         }
 
@@ -168,9 +166,25 @@ public static class ComputedFieldResolver
             }
         }
 
-        foreach (var field in computed.Where(f => blocked.Contains(f.Key)))
-            diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, field.Key),
-                $"Циклическая зависимость расчётного поля «{Title(field)}».", CycleCode));
+        foreach (var field in computed)
+        {
+            if (blocked.Contains(field.Key))
+                diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, PathOf(path, field.Key),
+                    $"Циклическая зависимость расчётного поля «{Title(field)}».", CycleCode));
+            if (!evaluated.TryGetValue(field.Key, out var json)
+                || json.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array)) continue;
+
+            try
+            {
+                evaluated[field.Key] = JsonSerializer.SerializeToElement(scope[field.Key]);
+            }
+            catch (Exception ex)
+            {
+                ReportError(field, ex);
+                scope[field.Key] = null;
+                evaluated[field.Key] = NullValue;
+            }
+        }
         return evaluated;
 
         void EvaluateField(string key)
@@ -198,8 +212,7 @@ public static class ComputedFieldResolver
             catch (Exception ex)
             {
                 if (deferredField is not null || blocked.Contains(key)) return;
-                diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, key),
-                    $"Ошибка расчётного поля «{Title(f)}»: {ex.Message}", "computed-error"));
+                ReportError(f, ex);
                 Save(key, null, NullValue);
             }
             finally
@@ -231,6 +244,9 @@ public static class ComputedFieldResolver
             scope[key] = value;
         }
 
+        void ReportError(SchemaFieldInfo field, Exception ex) =>
+            diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, PathOf(path, field.Key),
+                $"Ошибка расчётного поля «{Title(field)}»: {ex.Message}", "computed-error"));
     }
 
     private static Dictionary<string, object?> BuildVars<T>(IReadOnlyDictionary<string, T> data,
@@ -269,8 +285,7 @@ public static class ComputedFieldResolver
 
     // Подсказки задают порядок запуска. Циклы определяются по фактическим чтениям.
     private static IEnumerable<string> EvaluationOrder(
-        Dictionary<string, SchemaFieldInfo> computed, Func<SchemaFieldInfo, IEnumerable<string>> getHints,
-        IReadOnlyDictionary<string, int>? position = null)
+        Dictionary<string, SchemaFieldInfo> computed, Func<SchemaFieldInfo, IEnumerable<string>> getHints)
     {
         var dependencies = new Dictionary<string, int>();
         var dependents = computed.Keys.ToDictionary(key => key, _ => new List<string>());
@@ -285,19 +300,14 @@ public static class ComputedFieldResolver
             dependencies.Add(key, count);
         }
 
-        var ready = new PriorityQueue<string, int>();
-        var insertion = 0;
-        foreach (var key in computed.Keys.Where(key => dependencies[key] == 0))
-            Enqueue(key);
-        while (ready.TryDequeue(out var key, out _))
+        var ready = new Queue<string>(computed.Keys.Where(key => dependencies[key] == 0));
+        while (ready.TryDequeue(out var key))
         {
             yield return key;
             foreach (var dependent in dependents[key])
                 if (--dependencies[dependent] == 0)
-                    Enqueue(dependent);
+                    ready.Enqueue(dependent);
         }
-
-        void Enqueue(string key) => ready.Enqueue(key, position is null ? insertion++ : position[key]);
     }
 
     private static IEnumerable<string> LegacyHints(SchemaFieldInfo field) =>

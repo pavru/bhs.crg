@@ -64,6 +64,24 @@ public class ComputedFieldResolverTests
     }
 
     [Fact]
+    public void ResolveRoot_UnusedOrderHintDoesNotMoveMutationAfterReaders()
+    {
+        var ctx = new GenerationContext();
+        ctx.Set("active", false);
+        var diagnostics = new List<ResolutionDiagnostic>();
+        ComputedFieldResolver.ResolveRoot(ctx, [
+            Computed("data", "({value: 0})", "complex"),
+            Computed("edit", "if (get('active')) get ('later'); get('data').value = 1"),
+            Computed("read", "get('data').value"),
+            Computed("later", "get('data').value + 10")
+        ], new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1.0, D(ctx.Data["read"]));
+        Assert.Equal(11.0, D(ctx.Data["later"]));
+    }
+
+    [Fact]
     public void ResolveRoot_ActualCycleBlocksItsReadersButNotUntakenBranch()
     {
         var ctx = new GenerationContext();
@@ -287,27 +305,88 @@ public class ComputedFieldResolverTests
     }
 
     [Theory]
-    [InlineData("({ value: 0 })", "const obj = get('data'); obj.value++; read('f1'); obj.value", "0", 1)]
+    [InlineData("({ value: 0 })", "const obj = get('data'); obj.value++; read('f1'); obj.value", "0", 1, false)]
     [InlineData("({ counter: {value: 0} })", "read('setup'); const obj = get('data').counter; obj.value++; read('f1'); obj.value",
-        "get('data').counter.value += 10", 11)]
-    public void ResolveRoot_DeferredReadRollsBackMutationsAndTentativeResults(
-        string dataFormula, string caller, string setupFormula, int expected)
+        "get('data').counter.value += 10", 11, false)]
+    [InlineData("({ value: 0 })", "const obj = get('data'); obj.value++; read('f1'); obj.value", "0", 1, true)]
+    [InlineData("({ counter: {value: 0} })", "read('setup'); const obj = get('data').counter; obj.value++; read('f1'); obj.value",
+        "get('data').counter.value += 10", 11, true)]
+    public void DeferredReadRollsBackMutationsAndTentativeResults(
+        string dataFormula, string caller, string setupFormula, int expected, bool nested)
     {
-        var ctx = new GenerationContext();
         var diagnostics = new List<ResolutionDiagnostic>();
-        var fields = Enumerable.Range(1, 32).Reverse().Select(i => Computed($"f{i}", $"get('F{i + 1}') + 1"))
-            .Prepend(Computed("f33", "new Map([['f0', 0]])['get']('f0')"))
+        var evaluator = new CountingEvaluator();
+        var fields = Enumerable.Range(1, 32).Select(i => Computed($"f{i}", $"get('data'); get('f' + {i + 1}) + 1"))
+            .Prepend(Computed("f0", $"const read = get; {caller}"))
             .Prepend(Computed("data", dataFormula, "complex"))
-            .Append(Computed("f0", $"const read = get; {caller}"))
+            .Append(Computed("f33", "get('data'); 0"))
             .Append(Computed("setup", setupFormula)).ToList();
 
-        ComputedFieldResolver.ResolveRoot(ctx, fields, new JintExpressionEvaluator(), diagnostics);
+        JsonElement row;
+        if (nested)
+        {
+            row = ResolveRow(fields, evaluator, diagnostics);
+        }
+        else
+        {
+            var ctx = new GenerationContext();
+            ComputedFieldResolver.ResolveRoot(ctx, fields, evaluator, diagnostics);
+            row = JsonSerializer.SerializeToElement(ctx.Data);
+        }
 
         Assert.Empty(diagnostics);
-        Assert.Equal(expected, D(ctx.Data["f0"]));
-        var stored = JsonSerializer.SerializeToElement(ctx.Data["data"]);
+        Assert.True(evaluator.Count > fields.Count);
+        Assert.Equal(expected, row.GetProperty("f0").GetInt32());
+        var stored = row.GetProperty("data");
         if (stored.TryGetProperty("counter", out var counter)) stored = counter;
         Assert.Equal(expected, stored.GetProperty("value").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("get('data').value++; get('data').value", 1, false)]
+    [InlineData("get('data').value = 0 / 0; 7", 7, true)]
+    public void ResolveTree_SerializesFinalNestedComputedValue(string expression, int expected, bool invalid)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveRow([Computed("data", "({value: 0})", "complex"), Computed("a", expression)],
+            new JintExpressionEvaluator(), diagnostics);
+
+        Assert.Equal(expected, row.GetProperty("a").GetInt32());
+        if (invalid)
+        {
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("data").ValueKind);
+            var diagnostic = Assert.Single(diagnostics);
+            Assert.Equal("computed-error", diagnostic.Code);
+            Assert.Equal("rows[0].data", diagnostic.Path);
+        }
+        else
+        {
+            Assert.Empty(diagnostics);
+            Assert.Equal(expected, row.GetProperty("data").GetProperty("value").GetInt32());
+        }
+    }
+
+    private static JsonElement ResolveRow(
+        IReadOnlyList<SchemaFieldInfo> fields, IExpressionEvaluator evaluator, List<ResolutionDiagnostic> diagnostics)
+    {
+        var value = DocumentType.Create("Данные", "ComputedValue", DocumentTypeKind.Composite, null,
+            JsonDocument.Parse("""{"fields":[{"key":"value","type":"number"}]}"""), TypeOwner.Core, TypeVisibility.Shared);
+        var row = DocumentType.Create("Строка", "ComputedRow", DocumentTypeKind.Composite, null,
+            JsonSerializer.SerializeToDocument(new
+            {
+                fields = fields.Select(f => new {
+                    key = f.Key, type = f.Type, typeId = f.Type == "complex" ? (Guid?)value.Id : null,
+                    computed = f.Computed, expression = f.Expression
+                })
+            }), TypeOwner.Core, TypeVisibility.Shared);
+        var document = DocumentType.Create("Документ", "ComputedDocument", DocumentTypeKind.Document, null,
+            JsonDocument.Parse($$"""{"fields":[{"key":"rows","type":"array","typeId":"{{row.Id}}"}]}"""),
+            TypeOwner.Core, TypeVisibility.Shared);
+        var ctx = new GenerationContext();
+        ctx.Set("rows", JsonSerializer.SerializeToElement(new[] { new { } }));
+        ComputedFieldResolver.ResolveTree(ctx, document.Id, new[] { value, row, document }.ToDictionary(type => type.Id),
+            evaluator, diagnostics);
+        return Assert.IsType<JsonElement>(ctx.Data["rows"])[0];
     }
 
     [Theory]
