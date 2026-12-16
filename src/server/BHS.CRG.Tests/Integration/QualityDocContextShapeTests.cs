@@ -1,9 +1,12 @@
+using System.Net.Http.Json;
 using System.Text.Json;
+using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Tests.Support;
 using Mediator;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -91,11 +94,27 @@ public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyn
         await M(scope).Send(new SetMaterialLinksCommand(
             CatalogScope.Set, seed.SetId, [new MaterialLinkInput("ВВГ-3х2.5", "Кабель")], cert.Id));
 
+        using var client = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        using var suggestion = await client.PostAsJsonAsync("/api/quality-docs/suggest", new
+        {
+            seed.SetId,
+            Materials = new[] { new SuggestMaterial(" | ВВГ-3х2.5", "Кабель") },
+        });
+        suggestion.EnsureSuccessStatusCode();
+        var proposed = Assert.Single((await suggestion.Content.ReadFromJsonAsync<LinkSuggestion[]>())!);
+        Assert.Equal(" | ввг-3х2.5", proposed.MaterialKey);
+        Assert.Equal(cert.Id, proposed.QualityDocumentId);
+
         var act = await M(scope).Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
         await M(scope).Send(new UpdateRequisitesCommand(act.Id,
             J("{'Материалы':[{'Артикул':'ВВГ-3х2.5'}]}")));
 
-        var ctx = await ResolveAsync(scope, act.Id);
+        var inst = await M(scope).Send(new GetDocumentInstanceQuery(act.Id));
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        var schemas = await builder.LoadSchemasAsync(CancellationToken.None);
+        var built = await builder.BuildAsync(DocumentView.From(inst!), DataAccess.OfSystem("Проверка генерации"),
+            schemas, CancellationToken.None);
+        var ctx = built.Context;
         var material = ((JsonElement)ctx.Data["Материалы"]!).EnumerateArray().Single();
         var quality = material.GetProperty("Качество");
 

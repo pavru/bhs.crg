@@ -123,12 +123,15 @@ SchemaDependencies, CatalogMaterialKeys и CatalogTransition. До 2U прове
 
 После 2B. Оценка 430–680 строк, 6–13 файлов. Построение точного и прежнего ключа использует общие определения и одну матрицу данных.
 
-- [ ] 2.9 [ID-8] Перенести MaterialKeySchema с ContextFieldType(Guid, string) и функции ключа из MaterialIdentity. Перегрузку с GenerationContext оставить 2D, здесь проверить сборку на контексте из 2B. Включить используемые ими методы DocumentTypeSchemaReader, CoreDirectories и константы CoreRecordTypes.UnitCode, NomenclatureCode и OnecKey. Из CoreDirectories взять KnownUnitTypes, IsUnitFieldName, IsLegacyArticleField, IsLegacyUnitIdentityName и нужные им функции чтения. Проверить порядок, пустые позиции, наследование, базовый тип и ссылки тестами ключа. Тесты вызова TryInject выполняются в 2D. Общие определения пока используются без автопроекции.
+- [x] 2.9 [ID-8] Перенести MaterialKeySchema с ContextFieldType(Guid, string) и функции ключа из MaterialIdentity. Перегрузку с GenerationContext оставить 2D, здесь проверить сборку на контексте из 2B. Включить используемые ими методы DocumentTypeSchemaReader, CoreDirectories и константы CoreRecordTypes.UnitCode, NomenclatureCode и OnecKey. Из CoreDirectories взять KnownUnitTypes, IsUnitFieldName, IsLegacyArticleField, IsLegacyUnitIdentityName и нужные им функции чтения. Проверить порядок, пустые позиции, наследование, базовый тип и ссылки тестами ключа. Тесты вызова TryInject выполняются в 2D. Общие определения пока используются без автопроекции.
 
 До 2P1 оставить сравнение кода в публичном CoreDirectories.Family прежним. В KnownUnitTypes искать
 системный корень единиц по точному коду, а при его отсутствии принимать единственный код в другом
 регистре. Проверить его подтип и переименованную подпись. Поиск прежних справочников поставщиков сохранить.
-- [ ] 2.10 [ID-8] До ревью 2C сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+- [x] 2.10 [ID-8] До ревью 2C сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+
+Фактически 394 изменённые строки в 9 файлах. Оба показателя в нижнем диапазоне.
+База 2C — `916bcf1e7` (3.6.18), после слияния 2B в #2355.
 
 ### PR 2D. Ссылки при генерации
 

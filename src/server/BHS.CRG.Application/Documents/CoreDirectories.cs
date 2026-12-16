@@ -31,6 +31,50 @@ public static class CoreDirectories
             .ToDictionary(t => t.Id);
     }
 
+    internal static bool IsLegacyArticleField(string key, string? title) =>
+        key.Contains("артикул", StringComparison.OrdinalIgnoreCase)
+        || title?.Contains("артикул", StringComparison.OrdinalIgnoreCase) == true;
+
+    internal static bool IsUnitFieldName(string? name) => name is not null
+        && (name.StartsWith("единиц", StringComparison.OrdinalIgnoreCase) || IsUnitAbbreviation(name));
+
+    internal static bool IsLegacyUnitIdentityName(string? name) => name is not null
+        && (name.Trim().Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant().Replace('Ё', 'Е')
+            is "ЕДИНИЦА" or "ЕДИНИЦЫ" or "ЕДИНИЦАИЗМЕРЕНИЯ" or "ЕДИНИЦЫИЗМЕРЕНИЯ" or "ЕДИНИЦАУЧЕТА"
+            || IsUnitAbbreviation(name));
+
+    private static bool IsUnitAbbreviation(string name) =>
+        name.StartsWith("ед. ", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("едизм", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("едпоставщика", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("uom", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("uom", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("ед", StringComparison.OrdinalIgnoreCase);
+
+    internal static HashSet<Guid> KnownUnitTypes(IReadOnlyList<DocumentType> all)
+    {
+        var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Family;
+        var candidates = all.Where(type => type.Code.Equals(CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var system = candidates.FirstOrDefault(type => type.Code == CoreRecordTypes.UnitCode)
+            ?? (candidates.Length == 1 ? candidates[0] : null);
+        var roots = all.Where(type => RoleResolution.IsDirectory(type) && !nomenclature.ContainsKey(type.Id)
+            && !type.Code.Equals(CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase)
+            && (IsUnitFieldName(type.Code) || IsUnitFieldName(type.Name)
+                || type.Code.Equals("ОКЕИ", StringComparison.OrdinalIgnoreCase)
+                || type.Code.Equals("OKEI", StringComparison.OrdinalIgnoreCase)
+                || type.Name.StartsWith("справочник единиц", StringComparison.OrdinalIgnoreCase)
+                || type.Name.StartsWith("классификатор единиц", StringComparison.OrdinalIgnoreCase)
+                || type.Name.Contains("классификатор единиц измерения", StringComparison.OrdinalIgnoreCase)))
+            .Select(type => type.Id).ToHashSet();
+        var byId = all.ToDictionary(type => type.Id);
+        return all.Where(type => RoleResolution.IsDirectory(type)
+            && (system is not null && DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, system.Id, byId)
+                || !nomenclature.ContainsKey(type.Id)
+                    && roots.Any(id => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, id, byId))))
+            .Select(type => type.Id).ToHashSet();
+    }
+
     /// <summary>Строковое значение поля; пустое и отсутствующее — <c>null</c>. Число — его записью.</summary>
     public static string? Text(JsonElement data, string? key) =>
         Value(data, key) switch

@@ -42,6 +42,9 @@ public static class CoreRecordTypes
     /// </summary>
     public const string UnitCode = "ЕдиницаИзмерения";
 
+    public const string NomenclatureCode = "Номенклатура";
+    public const string OnecKey = "КлючВ1С";
+
     /// <summary>
     /// Справочник сотрудников (ТЗ CORE-7, TYPE-7.1, TYPE-9.1).
     ///
