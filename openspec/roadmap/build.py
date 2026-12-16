@@ -197,7 +197,9 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None):
             for task in section['items'] if task['done']
         }}
         # Только разница с общим предком отличает снятую в master задачу от новой местной.
-        if name in old_paths:
+        if base == sha:
+            evidence[name]['ancestorSections'] = sections
+        elif name in old_paths:
             old_path = old_paths[name][0]
             old = sections if path and git("diff", "--quiet", base, sha, "--", old_path, path).returncode == 0 else (
                 task_sections(base, name, old_path))

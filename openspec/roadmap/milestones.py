@@ -306,8 +306,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
 
     def pending_published_prerequisites(node):
         local = vertices.get(node, ())
+        before = ancestor_vertices.get(node, ())
         return [ref for ref in master_vertices.get(node, ())
-                if ref not in local and not published_step_done(ref)]
+                if ref not in before and ref not in local and not published_step_done(ref)]
 
     try:
         check_cycles({node: [*refs, *pending_published_prerequisites(node)]

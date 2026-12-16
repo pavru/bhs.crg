@@ -201,6 +201,32 @@ class RoadmapTests(unittest.TestCase):
                 self.assertTrue(part['publishedSteps'][k].startswith('PR 2L.'))
                 self.assertTrue(part['publishedSteps'][k + 1].startswith('PR 2K.'))
 
+    def test_unf_local_reordering_does_not_inherit_unchanged_master_edges(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-02-system-catalogs'
+        master = {}
+        published = copy.deepcopy(changes)
+        confirm_steps(published, master, name, '1', *steps_before(published, name, '2K'))
+        sections = published[name]['sections']
+        master[name].update(sections=sections, ancestorSections=sections)
+
+        local_steps = next(s['prSteps'] for s in changes[name]['sections']
+                           if any(h.startswith('PR 2K.') for h in s.get('prSteps', [])))
+        k = next(i for i, title in enumerate(local_steps) if title.startswith('PR 2K.'))
+        local_steps[k], local_steps[k + 1] = local_steps[k + 1], local_steps[k]
+        baseline = copy.deepcopy(definitions[name])
+        baseline.pop('sequentialSteps')
+        note = copy.deepcopy(baseline)
+        note['parts']['2']['note'] = 'Уточнение после публикации'
+
+        for configs in ({}, {'ancestorConfig': baseline, 'publishedConfig': note}):
+            with self.subTest(has_note=bool(configs)):
+                master[name].update(configs)
+                attach_milestones(changes, definitions, master)
+                part = changes[name]['milestones'][1]
+                self.assertEqual(part['startable'], ['2.27', '2.61', '2.28'])
+                self.assertNotIn('versionWait', part)
+
     def test_unf_stale_roadmap_waits_for_new_required_config(self):
         changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
@@ -658,6 +684,10 @@ class RoadmapTests(unittest.TestCase):
                 self.assertEqual(master[name]['tasks'], {(f'{name}#2L', '2.79')})
                 self.assertEqual(master[name]['ancestorConfig']['after'], [])
                 self.assertEqual(master[name]['publishedConfig']['after'], ['unf-04'])
+                git('checkout', '--detach', 'refs/remotes/origin/master')
+                synced, wait = master_evidence({name}, conditions=cfg)
+                self.assertIsNone(wait)
+                self.assertEqual(synced[name]['ancestorSections'], synced[name]['sections'])
 
     def test_unf_catalog_pr_steps_belong_to_their_parent_milestones(self):
         changes = load(UNF_CHANGE)
