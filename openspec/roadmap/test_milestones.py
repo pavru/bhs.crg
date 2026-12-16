@@ -25,6 +25,15 @@ def tasks(changes, name):
     return [t for s in changes[name]['sections'] for t in s['items']]
 
 
+def confirm_steps(changes, master, name, *steps):
+    confirmed = master.setdefault(name, {}).setdefault('tasks', set())
+    vertices = {f'{name}#{step}' for step in steps}
+    for task in tasks(changes, name):
+        if task.get('vertex') in vertices:
+            task['done'] = True
+            confirmed.add((task['vertex'], task['n']))
+
+
 class RoadmapTests(unittest.TestCase):
     def test_unf_parallel_start_and_cross_change_gates(self):
         changes = load(UNF_CHANGE)
@@ -53,18 +62,43 @@ class RoadmapTests(unittest.TestCase):
         changes['unf-04-access']['archived'] = True
         self.assertIn('unf-02-system-catalogs#3', ready())
 
-        changes['unf-10-apply-refresh']['archived'] = True
-        for task in tasks(changes, 'unf-14-operator-desk'):
-            task['done'] = task['n'].startswith('1.')
-        changes['unf-11-schedule']['archived'] = True
-        self.assertNotIn('unf-14-operator-desk#2', ready())
-        desk = changes['unf-14-operator-desk']['milestones'][1]
-        self.assertEqual(desk['state'], 'partial')
-        self.assertIn('2.11', desk['startable'])
-        self.assertIn('2.15', desk['startable'])
-        self.assertNotIn('2.17', desk['startable'])
+    def test_unf_operator_desk_respects_pr_and_acceptance_order(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        desk = 'unf-14-operator-desk'
+        master = {'unf-10-apply-refresh': {'archived': True}, 'unf-11-schedule': {'archived': True}}
+
+        def ready():
+            attach_milestones(changes, definitions, master)
+            return changes[desk]['milestones'][1]['startable']
+
+        confirm_steps(changes, master, desk, '1')
+        self.assertEqual(ready(), [])
+        confirm_steps(changes, master, desk, 'accept-1')
+        self.assertEqual(ready(), ['2.11', '2.12'])
+        confirm_steps(changes, master, desk, '2A')
+        self.assertEqual(ready(), ['2.13', '2.14'])
+        confirm_steps(changes, master, desk, '2B')
         changes['unf-12-history']['archived'] = True
-        self.assertIn('unf-14-operator-desk#2', ready())
+        self.assertEqual(ready(), ['2.15', '2.16'])
+        master['unf-12-history'] = {'archived': True}
+        self.assertEqual(ready(), ['2.15', '2.16', '2.17', '2.18'])
+        confirm_steps(changes, master, desk, '2C', '2D')
+        self.assertEqual(ready(), ['2.1', '2.2', '2.3'])
+
+    def test_unf_history_requires_schedule_step_from_master(self):
+        changes = load(UNF_CHANGE)
+        definitions = json.loads((HERE / 'milestones-unf.json').read_text(encoding='utf-8'))['changes']
+        history, schedule = 'unf-12-history', 'unf-11-schedule'
+        master = {'unf-10-apply-refresh': {'archived': True}}
+        confirm_steps(changes, master, history, '1', 'accept-1', '2A', '2B')
+        confirm_steps(changes, {}, schedule, '2D')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[history]['milestones'][1]['startable'], [])
+
+        confirm_steps(changes, master, schedule, '2D')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[history]['milestones'][1]['startable'], ['2.15', '2.16', '2.17', '2.18'])
 
     def test_unf_catalog_pr_steps_belong_to_their_parent_milestones(self):
         changes = load(UNF_CHANGE)

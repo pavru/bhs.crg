@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import sys
@@ -16,7 +17,8 @@ MOBILE_CHANGE = re.compile(r"mob-\d{2}-[a-z0-9-]+")
 UNF_CHANGE = re.compile(r"unf-\d{2}-[a-z0-9-]+")
 ARCHIVE = re.compile(r"\d{4}-\d{2}-\d{2}-(.+)")
 TASK = re.compile(r"^- \[([ xX])\] (\d+(?:\.\d+)*[a-zа-я]?)\.? (.+)$", re.IGNORECASE)
-PR_STEP = re.compile(r"^### (PR \d+[A-Z]\d*\.\s+.+)$")
+PR_STEP = re.compile(r"^### (PR (\d+[A-Z]\d*)\.\s+.+)$")
+PR_VERTEX = re.compile(r"^\| `([^`]+#[^`]+)` \| (.*?) \|")
 
 
 def change_dirs(pattern=CHANGE):
@@ -33,11 +35,16 @@ def change_dirs(pattern=CHANGE):
 
 
 def read_tasks(path, change_id):
+    return parse_tasks(path.read_text(encoding="utf-8-sig"), change_id)
+
+
+def parse_tasks(text, change_id):
     title = change_id
     sections = []
     items = []
     last = None
-    for raw in path.read_text(encoding="utf-8-sig").splitlines():
+    vertex = None
+    for raw in text.splitlines():
         line = raw.rstrip()
         if line.startswith("# "):
             title = re.sub(r"^tasks:\s*", "", line[2:].strip(), flags=re.IGNORECASE)
@@ -45,20 +52,72 @@ def read_tasks(path, change_id):
         elif line.startswith("## "):
             items = []
             sections.append({"title": line[3:].strip(), "items": items})
+            match = re.match(r"^## \d+\. PR (\d+)\.", line)
+            vertex = match[1] if match else "accept-final" if line.endswith(". Верификация") else None
             last = None
         elif sections and (match := PR_STEP.fullmatch(line)):
             sections[-1].setdefault("prSteps", []).append(match[1])
+            vertex = match[2]
+            last = None
+        elif match := re.fullmatch(r"### Приёмка вехи (\d+)", line):
+            vertex = f"accept-{match[1]}"
+            last = None
+        elif sections and (match := PR_VERTEX.match(line)):
+            sections[-1].setdefault("vertices", []).append(
+                (match[1], re.findall(r"`([^`]+)`", match[2])))
             last = None
         elif match := TASK.fullmatch(line):
             if not sections:
                 sections.append({"title": "Задачи", "items": items})
             last = {"n": match[2], "text": match[3].strip(), "done": match[1] != " "}
+            if vertex:
+                last["vertex"] = f"{change_id}#{vertex}"
             items.append(last)
         elif last is not None and line.startswith(" "):
             last["text"] += " " + line.strip()
         elif line:
             last = None
     return title, sections
+
+
+def master_evidence(changes):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(HERE.parents[1]), *args],
+                              capture_output=True, encoding="utf-8", check=False)
+
+    revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
+    if revision.returncode:
+        return {}
+    sha = revision.stdout.strip()
+    tree = git("ls-tree", "-r", "--name-only", sha, "--", "openspec/changes")
+    if tree.returncode:
+        raise ValueError(f"Не прочитано дерево origin/master {sha}")
+    paths = {}
+    for path in tree.stdout.splitlines():
+        if not path.endswith("/tasks.md"):
+            continue
+        folder = Path(path).parent.parent.name
+        name = Path(path).parent.name
+        archived = folder == "archive"
+        if archived:
+            match = ARCHIVE.fullmatch(name)
+            if not match:
+                continue
+            name = match[1]
+        if name in changes and (name not in paths or not archived or paths[name][1]):
+            paths[name] = (path, archived)
+
+    evidence = {}
+    for name, (path, archived) in paths.items():
+        source = git("show", f"{sha}:{path}")
+        if source.returncode:
+            raise ValueError(f"Не прочитан {path} из origin/master {sha}")
+        _, sections = parse_tasks(source.stdout, name)
+        evidence[name] = {'archived': archived, 'tasks': {
+            (task.get('vertex'), task['n']) for section in sections
+            for task in section['items'] if task['done']
+        }}
+    return evidence
 
 
 def read_why(path):
@@ -107,7 +166,11 @@ def build_page(stage, pattern, epics, conditions, title, lead, example, history)
         raise SystemExit(f"Для карты {stage} нужны tasks.md зонтиков: {', '.join(sorted(missing))}")
 
     definitions = json.loads((HERE / conditions).read_text(encoding="utf-8"))["changes"]
-    attach_milestones(changes, definitions)
+    master = master_evidence(changes) if stage == "unf" else None
+    if master is not None:
+        for name, change in changes.items():
+            change["archived"] = master.get(name, {}).get("archived", False)
+    attach_milestones(changes, definitions, master)
     payload = json.dumps({"stage": stage, "changes": changes, "claudeMarks": history}, ensure_ascii=False, separators=(",", ":"))
     template = (HERE / "roadmap.html").read_text(encoding="utf-8")
     page = template.replace("__TITLE__", title).replace("__LEAD__", lead).replace("__EXAMPLE__", example)

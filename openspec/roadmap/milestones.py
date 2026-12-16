@@ -46,7 +46,49 @@ def task_done(task):
     return task['done'] or task.get('completedBy', {}).get('done', False)
 
 
-def attach_milestones(changes, definitions):
+def pr_dependencies(changes, configs, tasks_by_change):
+    vertices = {}
+    vertex_tasks = {}
+    for name, change in changes.items():
+        if name.endswith('-00-epic'):
+            continue
+        for section in change['sections']:
+            for node, deps in section.get('vertices', []):
+                if node in vertices or node.partition('#')[0] != name:
+                    raise ValueError(f'Неверный или повторный идентификатор {node}')
+                vertices[node] = deps
+        for task in tasks_by_change[name]:
+            if node := task.get('vertex'):
+                vertex_tasks.setdefault(node, []).append(task['n'])
+
+    conditions = {name: [] for name in changes}
+    if not vertices:
+        return conditions
+    graph = dict(vertices)
+    for name in configs:
+        owned = [node for node in vertices if node.partition('#')[0] == name]
+        graph[f'{name}#start'] = configs[name].get('after', [])
+        graph[name] = [f'{name}#start', *owned]
+    for node, deps in vertices.items():
+        name = node.partition('#')[0]
+        if not vertex_tasks.get(node):
+            raise ValueError(f'У вершины {node} нет чеклиста')
+        for ref in deps:
+            if ref not in graph:
+                raise ValueError(f'Неизвестный предшественник {node}: {ref}')
+            if ref == f'{name}#start':
+                continue
+            target, _, step = ref.partition('#')
+            condition = {'ref': target, 'for': vertex_tasks[node]}
+            if step:
+                condition.update(step=ref, tasks=vertex_tasks[ref],
+                                 label=f'{ref}: подтверждено в master')
+            conditions[name].append(condition)
+    check_cycles(graph)
+    return conditions
+
+
+def attach_milestones(changes, definitions, master=None):
     def resolve(short):
         if short in changes:
             return short
@@ -58,6 +100,8 @@ def attach_milestones(changes, definitions):
     configs = {resolve(short): value for short, value in definitions.items()}
     tasks_by_change = {name: [t for s in change['sections'] for t in s['items']]
                        for name, change in changes.items()}
+    internal = pr_dependencies(changes, configs, tasks_by_change)
+    evidence = master if master is not None else {}
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
     for name, change in changes.items():
         if name.endswith('-00-epic'):
@@ -121,11 +165,15 @@ def attach_milestones(changes, definitions):
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             picked = select(target_tasks, raw['tasks'])
-            done = all(task_done(t) for t in picked)
+            if step := raw.get('step'):
+                confirmed = evidence.get(target_name, {})
+                done = all((step, t['n']) in confirmed.get('tasks', ()) for t in picked)
+            else:
+                done = all(task_done(t) for t in picked)
             label = f'{target_name}: задачи ' + ', '.join(t['n'] for t in picked)
         else:
             picked = []
-            done = target['archived']
+            done = target['archived'] if master is None else evidence.get(target_name, {}).get('archived', False)
             label = f'{target_name}: change архивирован'
         return {
             'change': target_name, 'target': target_id, 'tasks': [t['n'] for t in picked],
@@ -140,7 +188,13 @@ def attach_milestones(changes, definitions):
         tasks = tasks_by_change[name]
         for part in change['milestones']:
             settings = config.get('parts', {}).get(str(part['number']), {})
-            conditions = [condition(raw, name) for raw in config.get('after', []) + settings.get('after', [])]
+            step_dependencies = []
+            for raw in internal[name]:
+                applies = [n for n in raw['for'] if n in part['tasks']]
+                if applies:
+                    step_dependencies.append({**raw, 'for': applies})
+            conditions = [condition(raw, name) for raw in
+                          config.get('after', []) + settings.get('after', []) + step_dependencies]
             part_tasks = select(tasks, part['tasks'])
             for c in conditions:
                 if c['target'] == part['id']:
@@ -153,7 +207,7 @@ def attach_milestones(changes, definitions):
             part['startable'] = [n for n in pending if n not in blocked]
             if not part_tasks:
                 part['state'] = 'unknown'
-            elif not pending:
+            elif not pending and (not step_dependencies or not blocked):
                 part['state'] = 'done'
             elif pull_request := part.get('pullRequest'):
                 part['state'] = pull_request['state']
@@ -182,6 +236,10 @@ def attach_milestones(changes, definitions):
                     graph.setdefault((name, n), set()).update(
                         (c['change'], other) for other in needs
                         if (name, n) != (c['change'], other))
+    check_cycles(graph)
+
+
+def check_cycles(graph):
     visiting, visited = set(), set()
 
     def walk(node):
