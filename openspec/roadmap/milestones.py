@@ -50,6 +50,30 @@ def condition_spec(raw):
     return {'ref': raw} if isinstance(raw, str) else dict(raw)
 
 
+def infer_parts(change, config):
+    parts = {}
+    for section in change['sections']:
+        match = PR.search(section['title'])
+        if not match and section.get('prSteps'):
+            match = re.match(r'^(\d+)\.\s', section['title'])
+        if not match or not section['items'] or re.search('Верификация|в каждом PR', section['title'], re.I):
+            continue
+        part = parts.setdefault(match[1], {'title': section['title'], 'items': [], 'prSteps': []})
+        part['items'].extend(section['items'])
+        part['prSteps'].extend(section.get('prSteps', []))
+    if not parts:
+        sections = change['sections']
+        body = [item for s in sections if not re.search(r'Верификация|^0\.', s['title'], re.I)
+                for item in s['items']]
+        number = str(config.get('fallbackPart', 1))
+        parts[number] = {'title': change['title'], 'items': body or [t for s in sections for t in s['items']]}
+    return parts
+
+
+def task_key(task):
+    return task.get('vertex'), task['n']
+
+
 def pr_dependencies(changes, configs, tasks_by_change, resolve):
     vertices = {}
     vertex_tasks = {}
@@ -120,38 +144,28 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                        for name, change in changes.items()}
     internal, vertices = pr_dependencies(changes, configs, tasks_by_change, resolve)
     evidence = master if master is not None else {}
+    master_parts = {}
+    master_pending = {}
     for name, tasks in tasks_by_change.items():
-        confirmed = evidence.get(name, {}).get('tasks', ())
+        source = evidence.get(name, {})
+        confirmed = source.get('tasks', ())
+        if 'sections' in source:
+            master_parts[name] = infer_parts({**changes[name], 'sections': source['sections']}, configs.get(name, {}))
+            master_pending[name] = {task_key(t) for s in source['sections'] for t in s['items'] if not t['done']}
         for task in tasks:
-            task['merged'] = (task.get('vertex'), task['n']) in confirmed
+            task['merged'] = task_key(task) in confirmed
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
     for name, change in changes.items():
         if name.endswith('-00-epic'):
             continue
         tasks = tasks_by_change[name]
         config = configs.get(name, {})
-        parts = {}
-        for section in change['sections']:
-            match = PR.search(section['title'])
-            if not match and section.get('prSteps'):
-                match = re.match(r'^(\d+)\.\s', section['title'])
-            if not match or not section['items'] or re.search('Верификация|в каждом PR', section['title'], re.I):
-                continue
-            number = match[1]
-            part = parts.setdefault(number, {'title': section['title'], 'tasks': [], 'prSteps': []})
-            part['tasks'].extend(item['n'] for item in section['items'])
-            part['prSteps'].extend(section.get('prSteps', []))
-        if not parts:
-            body = [item['n'] for section in change['sections']
-                    if not re.search(r'Верификация|^0\.', section['title'], re.I)
-                    for item in section['items']]
-            number = str(config.get('fallbackPart', 1))
-            parts[number] = {'title': change['title'], 'tasks': body or [t['n'] for t in tasks]}
+        parts = infer_parts(change, config)
         assigned = set()
         change['milestones'] = []
         for number, inferred in sorted(parts.items(), key=lambda p: int(p[0])):
             explicit = config.get('parts', {}).get(number, {})
-            selected = select(tasks, explicit.get('tasks', inferred['tasks']))
+            selected = select(tasks, explicit['tasks']) if 'tasks' in explicit else inferred['items']
             ids = [t['n'] for t in selected]
             if assigned.intersection(ids):
                 raise ValueError(f'{name}: задача назначена нескольким PR')
@@ -171,14 +185,29 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 change['milestones'][-1]['pullRequest'] = pull_request
         change['commonTasks'] = [t['n'] for t in tasks if t['n'] not in assigned]
 
+    def archive_done(name):
+        if master is None:
+            return changes[name]['archived']
+        source = evidence.get(name, {})
+        return source.get('archived', False) and source.get('epicDone', False)
+
+    def extra_pending(name, part, picked):
+        if 'tasks' in configs.get(name, {}).get('parts', {}).get(part, {}):
+            return set()
+        items = master_parts.get(name, {}).get(part, {}).get('items', [])
+        return {task_key(t) for t in items if not t['done']} - {task_key(t) for t in picked}
+
     def step_done(node, own):
         name, _, step = node.partition('#')
         if not step:
-            return evidence.get(name, {}).get('archived', False)
+            return archive_done(name)
         if step == 'start':
             return True
         picked = [t for t in tasks_by_change[name] if t.get('vertex') == node]
         if not picked:
+            return False
+        local = {task_key(t) for t in picked}
+        if any(key[0] == node and key not in local for key in master_pending.get(name, ())):
             return False
         # Приёмку после слияния записывают в рабочей копии следующего PR.
         if name == own and step.startswith('accept-'):
@@ -210,7 +239,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if part is None:
                 raise ValueError(f'Неизвестная веха {target_id}')
             picked = select(target_tasks, part['tasks'])
-            done = selector_done(picked, target_name, own)
+            done = not extra_pending(target_name, number, picked) and selector_done(picked, target_name, own)
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             picked = select(target_tasks, raw['tasks'])
@@ -221,8 +250,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             label = f'{target_name}: задачи ' + ', '.join(t['n'] for t in picked)
         else:
             picked = []
-            done = target['archived'] if master is None else evidence.get(target_name, {}).get('archived', False)
-            label = f'{target_name}: change архивирован'
+            done = archive_done(target_name)
+            label = (f'{target_name}: архив и отметка зонтика в master'
+                     if master is not None else f'{target_name}: change архивирован')
         return {
             'change': target_name, 'target': target_id, 'tasks': [t['n'] for t in picked],
             'label': raw.get('label', label), 'done': done, 'optional': raw.get('optional', False),
@@ -258,7 +288,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 c['applies'] = [t['n'] for t in select(part_tasks, c['for'])] if c['for'] else part['tasks']
             part['conditions'] = conditions
             pending = [t['n'] for t in part_tasks if not task_done(t)]
-            if version_wait and pending:
+            plan_wait = extra_pending(name, str(part['number']), part_tasks)
+            if plan_wait:
+                part['versionWait'] = 'В origin/master есть незакрытые задачи этой вехи. Обновите рабочую ветку и пересоберите карту.'
+            elif version_wait and pending:
                 part['versionWait'] = version_wait
             blocked = {n for c in conditions if not c['done'] and not c['optional'] for n in c['applies']}
             blocked.update(t['n'] for t in part_tasks if 'completedBy' in t)
@@ -269,9 +302,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 for t in part_tasks)
             if not part_tasks:
                 part['state'] = 'unknown'
-            elif not pending and (not internal[name] or not blocked):
+            elif not pending and not plan_wait and (not internal[name] or not blocked):
                 part['state'] = 'done'
-            elif version_wait:
+            elif version_wait or plan_wait:
                 part['state'] = 'waiting'
                 part['startable'] = []
             elif pull_request := part.get('pullRequest'):

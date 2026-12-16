@@ -1,6 +1,7 @@
 """Проверки графа условий и сохранности задач и истории на реальной нарезке."""
 import copy
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -51,6 +52,10 @@ def unf_without_progress():
     return changes, definitions
 
 
+def published_archives(*names):
+    return {name: {'archived': True, 'epicDone': True} for name in names}
+
+
 class RoadmapTests(unittest.TestCase):
     def test_unf_parallel_start_and_cross_change_gates(self):
         changes, definitions = unf_without_progress()
@@ -68,7 +73,7 @@ class RoadmapTests(unittest.TestCase):
     def test_unf_operator_desk_respects_pr_and_acceptance_order(self):
         changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
-        master = {'unf-10-apply-refresh': {'archived': True}, 'unf-11-schedule': {'archived': True}}
+        master = published_archives('unf-10-apply-refresh', 'unf-11-schedule')
 
         def ready():
             attach_milestones(changes, definitions, master)
@@ -84,6 +89,8 @@ class RoadmapTests(unittest.TestCase):
         changes['unf-12-history']['archived'] = True
         self.assertEqual(ready(), ['2.15', '2.16'])
         master['unf-12-history'] = {'archived': True}
+        self.assertEqual(ready(), ['2.15', '2.16'])
+        master.update(published_archives('unf-12-history'))
         self.assertEqual(ready(), ['2.15', '2.16', '2.17', '2.18'])
         confirm_steps(changes, master, desk, '2C', '2D')
         self.assertEqual(ready(), ['2.1', '2.2', '2.3'])
@@ -91,7 +98,7 @@ class RoadmapTests(unittest.TestCase):
     def test_unf_history_requires_schedule_step_from_master(self):
         changes, definitions = unf_without_progress()
         history, schedule = 'unf-12-history', 'unf-11-schedule'
-        master = {'unf-10-apply-refresh': {'archived': True}}
+        master = published_archives('unf-10-apply-refresh')
         confirm_steps(changes, master, history, '1', 'accept-1', '2A', '2B')
         confirm_steps(changes, {}, schedule, '2D')
         attach_milestones(changes, definitions, master)
@@ -101,10 +108,79 @@ class RoadmapTests(unittest.TestCase):
         attach_milestones(changes, definitions, master)
         self.assertEqual(changes[history]['milestones'][1]['startable'], ['2.15', '2.16', '2.17', '2.18'])
 
+        confirm_steps(changes, master, history, '2C', '2D')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[history]['milestones'][1]['startable'], [])
+        confirm_steps(changes, master, schedule, '2E')
+        attach_milestones(changes, definitions, master)
+        self.assertEqual(changes[history]['milestones'][1]['startable'], ['2.19', '2.20'])
+
+    def test_unf_fetch_with_extra_pending_master_task_blocks_local_and_external_steps(self):
+        changes, definitions = unf_without_progress()
+        history, schedule = 'unf-12-history', 'unf-11-schedule'
+        master = published_archives('unf-10-apply-refresh')
+        confirm_steps(changes, master, history, '1', 'accept-1', '2A', '2B')
+        published = copy.deepcopy(changes)
+        confirm_steps(published, master, schedule, '1', 'accept-1', '2A', '2B', '2C', '2D')
+        section = next(s for s in published[schedule]['sections'] if any(t['n'] == '2.17' for t in s['items']))
+        added = {'n': '2.50', 'vertex': f'{schedule}#2D', 'done': False}
+        section['items'].append(added)
+        master[schedule]['sections'] = published[schedule]['sections']
+
+        def ready():
+            attach_milestones(changes, definitions, master)
+            return [changes[name]['milestones'][1]['startable'] for name in (schedule, history)]
+
+        self.assertEqual(ready(), [[], []])
+        added['done'] = True
+        confirm_steps(published, master, schedule, '2D')
+        self.assertEqual(ready(), [['2.19', '2.20'], ['2.15', '2.16', '2.17', '2.18']])
+
+    def test_archive_evidence_reads_epic_mark_from_the_same_master(self):
+        changes, definitions = unf_without_progress()
+        history, desk, epic = 'unf-12-history', 'unf-14-operator-desk', 'unf-00-epic'
+        changelist = f'openspec/changes/{epic}/tasks.md\nopenspec/changes/archive/2026-12-14-{history}/tasks.md'
+        epic_text = '- [ ] 6.2 `unf-12-history` — История'
+
+        def git(*args):
+            command = args[0]
+            if command == 'rev-parse':
+                return subprocess.CompletedProcess(args, 0, 'master-sha', '')
+            if command == 'ls-tree':
+                self.assertIn('master-sha', args)
+                return subprocess.CompletedProcess(args, 0, changelist, '')
+            self.assertTrue(args[1].startswith('master-sha:'))
+            return subprocess.CompletedProcess(args, 0, epic_text if epic in args[1] else '', '')
+
+        def ready():
+            with patch('build.git', side_effect=git), patch('build.version_wait', return_value=None):
+                master, _ = master_evidence(changes)
+            master.update(published_archives('unf-10-apply-refresh', 'unf-11-schedule'))
+            confirm_steps(changes, master, desk, '1', 'accept-1', '2A', '2B')
+            attach_milestones(changes, definitions, master)
+            return changes[desk]['milestones'][1]['startable']
+
+        next(t for t in tasks(changes, epic) if t['n'] == '6.2')['done'] = True
+        self.assertEqual(ready(), ['2.15', '2.16'])
+        epic_text = epic_text.replace('[ ]', '[x]')
+        self.assertEqual(ready(), ['2.15', '2.16', '2.17', '2.18'])
+
+    def test_missing_master_reports_unknown_archive_status(self):
+        changes, definitions = unf_without_progress()
+        name = 'unf-05-snapshots'
+        changes[name]['archived'] = True
+        with patch('build.git', return_value=subprocess.CompletedProcess([], 128, '', 'missing ref')):
+            master, wait = master_evidence(changes)
+        self.assertIsNone(master)
+        self.assertIn('origin/master', wait)
+        attach_milestones(changes, definitions, master or {}, wait)
+        self.assertTrue(changes[name]['archived'])
+        self.assertFalse(any(p['startable'] for c in changes.values() for p in c.get('milestones', [])))
+
     def test_unf_fetch_with_stale_worktree_skips_merged_steps(self):
         changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
-        master = {'unf-10-apply-refresh': {'archived': True}}
+        master = published_archives('unf-10-apply-refresh')
         confirm_steps(copy.deepcopy(changes), master, desk, '1', 'accept-1', '2A')
         attach_milestones(changes, definitions, master)
         first, second = changes[desk]['milestones']
@@ -116,7 +192,7 @@ class RoadmapTests(unittest.TestCase):
     def test_local_acceptance_depends_on_published_prs_and_version(self):
         changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
-        master = {'unf-10-apply-refresh': {'archived': True}}
+        master = published_archives('unf-10-apply-refresh')
         confirm_steps(changes, {}, desk, '1', 'accept-1')
 
         def startable(wait=None):
@@ -132,7 +208,7 @@ class RoadmapTests(unittest.TestCase):
     def test_local_second_milestone_acceptance_needs_all_its_prs(self):
         changes, definitions = unf_without_progress()
         packages = 'unf-13-packages'
-        master = {'unf-10-apply-refresh': {'archived': True}}
+        master = published_archives('unf-10-apply-refresh')
         confirm_steps(changes, master, packages, '1', 'accept-1', '2A', '2B')
         confirm_steps(changes, {}, packages, 'accept-2', '2C')
         attach_milestones(changes, definitions, master)
@@ -145,7 +221,7 @@ class RoadmapTests(unittest.TestCase):
         changes, definitions = unf_without_progress()
         history = 'unf-12-history'
         definitions[history]['after'] = [{'ref': 'unf-10'}, {'ref': 'unf-14', 'optional': True}]
-        attach_milestones(changes, definitions, {'unf-10-apply-refresh': {'archived': True}})
+        attach_milestones(changes, definitions, published_archives('unf-10-apply-refresh'))
         self.assertEqual(changes[history]['milestones'][0]['startable'], ['1.1', '1.2', '1.4'])
         definitions[history]['after'] = [{'ref': 'unf-14-operator-desk'}]
         with self.assertRaisesRegex(ValueError, 'Циклическое'):
@@ -154,7 +230,7 @@ class RoadmapTests(unittest.TestCase):
     def test_unf_change_after_keeps_task_scope(self):
         changes, definitions = unf_without_progress()
         history, schedule = 'unf-12-history', 'unf-11-schedule'
-        master = {'unf-10-apply-refresh': {'archived': True}}
+        master = published_archives('unf-10-apply-refresh')
 
         def ready():
             attach_milestones(changes, definitions, master)
@@ -173,6 +249,11 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(ready(), ['1.2', '1.4'])
         confirm_steps(changes, master, schedule, 'accept-1')
         self.assertEqual(ready(), ['1.1', '1.2', '1.4'])
+        published = copy.deepcopy(changes[schedule]['sections'])
+        first = next(s for s in published if any(t['n'] == '1.3' for t in s['items']))
+        first['items'].append({'n': '1.5', 'vertex': f'{schedule}#accept-1', 'done': False})
+        master[schedule]['sections'] = published
+        self.assertEqual(ready(), ['1.2', '1.4'])
 
     def test_unf_readiness_waits_for_product_bump_across_planning_merges(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -196,7 +277,11 @@ class RoadmapTests(unittest.TestCase):
                 publish('README.md', 'start', 'init')
                 version = 'src/server/Directory.Build.props'
                 publish(version, '<Version>3.6.16</Version>', 'version')
-                publish('openspec/notes.md', '1', 'plan')
+                publish('openspec/notes.md', '1', 'План поставки')
+                with patch.dict(os.environ, {'GIT_CONFIG_COUNT': '1',
+                                            'GIT_CONFIG_KEY_0': 'i18n.logOutputEncoding',
+                                            'GIT_CONFIG_VALUE_0': 'cp1251'}):
+                    self.assertIsNone(master_evidence({})[1])
                 publish('test.txt', '1', 'explicit [skip bump]')
                 self.assertIsNone(master_evidence({})[1])
                 publish('test.txt', '2', 'product')
@@ -251,7 +336,7 @@ class RoadmapTests(unittest.TestCase):
         steps = [heading.split()[1].rstrip('.') for heading in parts()[0]['prSteps']]
         confirm_steps(changes, master, catalogs, *steps[:steps.index('2S2')])
         self.assertEqual(parts()[0]['startable'], [])
-        master[access] = {'archived': True}
+        master.update(published_archives(access))
         self.assertEqual(parts()[0]['startable'], numbers('2S2'))
         confirm_steps(changes, master, catalogs, *steps)
         self.assertEqual(parts()[0]['startable'], numbers('accept-2'))
@@ -272,8 +357,7 @@ class RoadmapTests(unittest.TestCase):
     def test_unf_link_http_acceptance_needs_published_commands(self):
         changes, definitions = unf_without_progress()
         links = 'unf-06-links'
-        master = {name: {'archived': True} for name in
-                  ('unf-03-construction-profile', 'unf-05-snapshots')}
+        master = published_archives('unf-03-construction-profile', 'unf-05-snapshots')
 
         def parts():
             attach_milestones(changes, definitions, master)

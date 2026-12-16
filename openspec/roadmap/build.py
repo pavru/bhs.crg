@@ -86,7 +86,7 @@ def git(*args):
 
 
 def first_product_merge(span):
-    commits = git("log", "--first-parent", "--format=%H %s", span)
+    commits = git("log", "--first-parent", "--encoding=UTF-8", "--format=%H %s", span)
     if commits.returncode:
         raise ValueError(f"Не удалось прочитать историю {span}")
     for line in commits.stdout.splitlines():
@@ -106,7 +106,7 @@ def version_wait(sha, confirmed_manual_patch=None):
     """Проверка after и before из unbumped-merges.sh на одном SHA origin/master."""
     unknown = "Не удалось подтвердить повышение версии. Проверьте историю origin/master."
     props = "src/server/Directory.Build.props"
-    history = git("log", "-2", "--first-parent", "--format=%H %s", "-G^[[:space:]]*<Version>[0-9]",
+    history = git("log", "-2", "--first-parent", "--encoding=UTF-8", "--format=%H %s", "-G^[[:space:]]*<Version>[0-9]",
                   sha, "--", props)
     boundaries = history.stdout.splitlines()
     if history.returncode or not boundaries:
@@ -142,7 +142,7 @@ def version_wait(sha, confirmed_manual_patch=None):
 def master_evidence(changes, confirmed_manual_patch=None):
     revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
     if revision.returncode:
-        return {}, "Для проверки готовности нужна ссылка origin/master."
+        return None, "Для проверки готовности нужна ссылка origin/master."
     sha = revision.stdout.strip()
     tree = git("ls-tree", "-r", "--name-only", sha, "--", "openspec/changes")
     if tree.returncode:
@@ -168,10 +168,18 @@ def master_evidence(changes, confirmed_manual_patch=None):
         if source.returncode:
             raise ValueError(f"Не прочитан {path} из origin/master {sha}")
         _, sections = parse_tasks(source.stdout, name)
-        evidence[name] = {'archived': archived, 'tasks': {
+        evidence[name] = {'archived': archived, 'sections': sections, 'tasks': {
             (task.get('vertex'), task['n']) for section in sections
             for task in section['items'] if task['done']
         }}
+    epic = evidence.get('unf-00-epic', {})
+    marked = set()
+    for section in epic.get('sections', []):
+        for task in section['items']:
+            if task['done'] and (match := re.match(r'^\x60(unf-\d{2}-[a-z0-9-]+)\x60', task['text'])):
+                marked.add(match[1])
+    for name, change in evidence.items():
+        change['epicDone'] = name in marked
     return evidence, version_wait(sha, confirmed_manual_patch)
 
 
@@ -223,11 +231,17 @@ def build_page(stage, pattern, epics, conditions, title, lead, example, history)
     config = json.loads((HERE / conditions).read_text(encoding="utf-8"))
     definitions = config["changes"]
     master, wait = master_evidence(changes, config.get("confirmedManualPatch")) if stage == "unf" else (None, None)
-    if master is not None:
+    if stage == "unf":
         for name, change in changes.items():
-            change["archived"] = master.get(name, {}).get("archived", False)
-    attach_milestones(changes, definitions, master, wait)
-    payload = json.dumps({"stage": stage, "changes": changes, "claudeMarks": history}, ensure_ascii=False, separators=(",", ":"))
+            if master is not None:
+                state = master.get(name, {})
+                change["archived"] = state.get("archived", False)
+                change["archiveNeedsEpicMark"] = (name != "unf-00-epic" and change["archived"]
+                                                   and not state.get("epicDone", False))
+    attach_milestones(changes, definitions, (master or {}) if stage == "unf" else None, wait)
+    payload = json.dumps({"stage": stage, "changes": changes, "claudeMarks": history,
+                          "archiveStatusUnknown": stage == "unf" and master is None},
+                         ensure_ascii=False, separators=(",", ":"))
     template = (HERE / "roadmap.html").read_text(encoding="utf-8")
     page = template.replace("__TITLE__", title).replace("__LEAD__", lead).replace("__EXAMPLE__", example)
     page = page.replace("__ROADMAP_DATA__", payload.replace("<", "\\u003c"))

@@ -1,5 +1,5 @@
 (function () {
-  const { stage, changes: CH, claudeMarks } = JSON.parse(document.getElementById('data').textContent);
+  const { stage, changes: CH, claudeMarks, archiveStatusUnknown } = JSON.parse(document.getElementById('data').textContent);
   const storageKey = stage === '3-4' ? 'roadmap-ui' : 'roadmap-ui-' + stage;
   const CHANGE_IDS = Object.keys(CH);
   const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
@@ -183,7 +183,8 @@
       + '<div class="milestone-head"><div><span class="pr-number">' + esc(part.label) + '</span><h3>' + inline(cap(part.title)) + '</h3></div>'
       + badge(part) + '</div><div class="meta"><span>' + st.done + '/' + st.total + ' задач'
       + (transferred ? ' по исходным галочкам' : '') + '</span><span class="muted">'
-      + (CH[id].archived ? 'Change архивирован' : 'Change открыт') + '</span>' + prLink + '</div>'
+      + (archiveStatusUnknown ? 'Статус в master не проверен'
+        : CH[id].archived ? 'Change архивирован' : 'Change открыт') + '</span>' + prLink + '</div>'
       + renderConditions(id, part) + steps + renderTasks(id, part.tasks, part.id, steps ? 'Задачи вехи' : 'Задачи PR') + '</article>';
   }
   function nextOf(track) {
@@ -230,7 +231,8 @@
       if (change.why) html += '<details class="why"><summary>Зачем change</summary><p>' + inline(change.why, step.change) + '</p></details>';
       html += '<div class="milestones">' + visibleParts(step).map(p => renderMilestone(step.change, p)).join('') + '</div>';
       if (['all', 'open'].includes(ui.filter) && common.length) html += renderTasks(step.change, common, step.change + ':common', 'Общие условия и проверка change');
-      if (!change.archived && tasksOf(step.change).every(checked) && change.milestones.every(p => p.state === 'done')) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
+      if (change.archiveNeedsEpicMark) html += '<p class="sub">Архив в master. Ожидается отметка зонтика.</p>';
+      if (!archiveStatusUnknown && !change.archived && tasks.every(checked) && change.milestones.every(p => p.state === 'done')) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
     }
     return html + '</div></div>';
   }
@@ -248,7 +250,8 @@
       }).join('');
       return content ? '<section class="track"><div class="th"><h2>' + esc(track.title) + '</h2><p>' + esc(track.sub) + '</p></div><div class="sheet">' + content + '</div></section>' : '';
     }).join('');
-    document.getElementById('tracks').innerHTML = html || '<p class="empty">Нет вех под условия отбора. Измените поиск или фильтр.</p>';
+    const warning = archiveStatusUnknown ? '<p class="milestone-note">Статус архивов не проверен. Для проверки готовности обновите ссылку origin/master.</p>' : '';
+    document.getElementById('tracks').innerHTML = warning + (html || '<p class="empty">Нет вех под условия отбора. Измените поиск или фильтр.</p>');
   }
   function setFilter(filter) {
     ui.filter = filter;

@@ -130,6 +130,19 @@ const assert = require('node:assert/strict');
  assert.equal(await page.locator('[data-milestone="unf-09-local-create#2"]').count(), 1);
  assert.equal(await page.locator('[data-milestone="unf-11-schedule#1"]').count(), 0);
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'UNF roadmap overflows mobile');
+ await page.locator('#q').fill('');
+ const unknown = structuredClone(unfData);
+ unknown.archiveStatusUnknown = true;
+ const completed = unknown.changes['unf-05-snapshots'];
+ completed.archived = false;
+ for (const section of completed.sections) for (const task of section.items) task.done = true;
+ for (const part of completed.milestones) part.state = 'done';
+ const unknownPage = readFileSync('openspec/roadmap/dist/roadmap-unf.html','utf8').replace(
+   /(<script type="application\/json" id="data">)[\s\S]*?(<\/script>)/,
+   (_, start, end) => start + JSON.stringify(unknown).replace(/</g,'\\u003c') + end);
+ await page.setContent(unknownPage);
+ await page.getByText('Статус архивов не проверен.', {exact: false}).waitFor();
+ assert.equal(await page.getByText('Осталось архивировать change', {exact: false}).count(), 0);
  assert.deepEqual(errors,[]);
  await browser.close();
  console.log('PASS: PR milestones match OpenSpec; original dates preserved; readiness filters, dependency navigation, disclosure persistence, dark theme and mobile width');
