@@ -281,9 +281,8 @@ public class DataSetBindingService(
                 // Материализация ссылкой на существующий документ (issue #725) — до маппинга, его в
                 // этом режиме нет. Показываем НАИМЕНОВАНИЯ документов: идентификатор в таблице не
                 // говорит человеку ничего, а именно сюда он идёт проверять, те ли документы уедут.
-                if (binding.Source.MaterializeTypeId is not null
-                    && DataSetMappingValue.IsEmptyMapping(binding.Mapping)
-                    && MaterializeByIdMode.IsOn(binding.Source.MaterializeByIdColumn))
+                var byMaterialization = DataSetMappingValue.UsesSourceMapping(binding.Mapping, binding.Source.MaterializeTypeId);
+                if (byMaterialization && MaterializeByIdMode.IsOn(binding.Source.MaterializeByIdColumn))
                 {
                     results.Add(await PreviewDocumentRefsAsync(binding, rows, ownerSetId, ct));
                     continue;
@@ -301,8 +300,7 @@ public class DataSetBindingService(
                 // документ уедет ровно один ключ на строку, а строки без варианта не уедут вовсе.
                 // Экран этот открывают, чтобы понять, почему поле выглядит не так, — и он обязан
                 // показывать то же, что получится.
-                var selector = binding.Source.MaterializeTypeId is not null
-                    && DataSetMappingValue.IsEmptyMapping(binding.Mapping)
+                var selector = byMaterialization
                     ? await BuildVariantSelectorAsync(binding.Source.MaterializeDiscriminator, rows, typesById, ct)
                     : null;
 
@@ -448,9 +446,8 @@ public class DataSetBindingService(
     private static Guid? RowTypeId(
         DataSetBinding binding, Guid? ownerTypeId, IReadOnlyDictionary<Guid, DocumentType> typesById)
     {
-        if (binding.Source.MaterializeTypeId is { } materialized
-            && DataSetMappingValue.IsEmptyMapping(binding.Mapping))
-            return materialized;
+        if (DataSetMappingValue.UsesSourceMapping(binding.Mapping, binding.Source.MaterializeTypeId))
+            return binding.Source.MaterializeTypeId;
 
         if (ownerTypeId is not { } typeId || binding.TargetFieldKey is null) return null;
 
@@ -473,7 +470,7 @@ public class DataSetBindingService(
         IReadOnlyDictionary<Guid, DocumentType> typesById,
         CancellationToken ct)
     {
-        var config = MaterializeVariantSelector.ParseConfig(discriminatorJson);
+        var config = MaterializeDiscriminatorConfig.Parse(discriminatorJson);
         if (config is null) return null;
         Dictionary<Guid, Guid>? typeByDocument = null;
         var documentIds = MaterializeVariantSelector.DocumentIdsIn(config, rows).ToList();

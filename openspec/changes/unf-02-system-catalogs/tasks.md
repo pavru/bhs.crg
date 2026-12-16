@@ -101,8 +101,10 @@ SchemaDependencies, CatalogMaterialKeys и CatalogTransition. До 2U прове
 
 После PR 1 и плана разбиения. Оценка 250–440 строк, 13–20 файлов. Общий разбор колонок и его потребителей переносить вместе, чтобы просмотр и генерация читали одинаковые значения.
 
-- [ ] 2.5 [ID-8] Перенести DataSetMappingValue, MaterializeDiscriminatorConfig, DataSetColumnCoercion и порядок сортировки из DataSetBindingOrder с их потребителями. Вызовы SetScalarBinding и SetTabularBinding относятся к 2D. EffectiveDataSetBindingReader, его интерфейс и регистрацию DI перенести вместе в 2K. Проверить DataSetMappingValueTests, DataSetMappingApplierTests, MaterializeVariantSelectorTests и одинаковый порядок источников в просмотре и генерации.
-- [ ] 2.6 [ID-8] До ревью 2A сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+- [x] 2.5 [ID-8] Перенести DataSetMappingValue, MaterializeDiscriminatorConfig, DataSetColumnCoercion и порядок сортировки из DataSetBindingOrder с их потребителями. Вызовы SetScalarBinding и SetTabularBinding относятся к 2D. EffectiveDataSetBindingReader, его интерфейс и регистрацию DI перенести вместе в 2K. Проверить DataSetMappingValueTests, DataSetMappingApplierTests, MaterializeVariantSelectorTests и одинаковый порядок источников в просмотре и генерации.
+- [x] 2.6 [ID-8] До ревью 2A сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+
+Фактически 132 изменённые строки в 14 файлах. Оба показателя в нижнем диапазоне.
 
 ### PR 2B. Вычисляемые поля
 
