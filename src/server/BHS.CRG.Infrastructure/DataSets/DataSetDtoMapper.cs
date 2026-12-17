@@ -122,7 +122,7 @@ public static class DataSetDtoMapper
         s.MaterializeTypeId,
         s.MaterializeMapping is null ? null : JsonSerializer.Deserialize<Dictionary<string, string>>(s.MaterializeMapping),
         bindingCount, live?.Warning,
-        MaterializeVariantSelector.ParseConfig(s.MaterializeDiscriminator),
+        MaterializeDiscriminatorConfig.Parse(s.MaterializeDiscriminator),
         s.MaterializeByIdColumn, s.Origin, s.StaleReason, SourceProcessingVersion.Of(s),
         SourceProcessingVersion.OfMaterialization(s));
 
