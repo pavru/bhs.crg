@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\BHS.CRG.Domain\BHS.CRG.Domain.csproj" />
     <ProjectReference Include="..\BHS.CRG.Plugins\BHS.CRG.Plugins.csproj" />
+    <InternalsVisibleTo Include="BHS.CRG.Tests" />
   </ItemGroup>
 
   <ItemGroup>
