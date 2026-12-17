@@ -42,7 +42,7 @@ public static partial class ComputedFieldResolver
 
     // Проверка кандидата выполняется на живых объектах. Ни результат, ни запись
     // не выходят из пробы. Зависимость с собственной записью ждёт своей очереди.
-    private static bool? Probe(string root, string? blocked, IReadOnlyDictionary<string, FieldRun>? available,
+    private static bool? Probe(string root, string? blocked, ReadTrialField? available,
         Func<PendingField, FieldEvaluation> evaluate, Func<PendingField, FieldRun, bool> inspect,
         Func<string, string, bool>? isWaiting = null, Action<string>? waitingForWriter = null)
     {
@@ -91,11 +91,11 @@ public static partial class ComputedFieldResolver
     }
 
     private static string? FindInterveningWriter(string root, IEnumerable<string> candidates,
-        Func<PendingField, FieldEvaluation> evaluate, Func<IReadOnlyDictionary<string, FieldRun>, bool> inputsStillEquivalent) =>
+        Func<PendingField, FieldEvaluation> evaluate, Func<ReadTrialField, bool> inputsStillEquivalent) =>
         new InterveningWriterTrial(root, candidates, evaluate, inputsStillEquivalent).Run();
 
     private static bool WriterInputsEquivalent(string root, FieldRun run, ComputedFieldAttempt.Effects effects,
-        IReadOnlyDictionary<string, FieldRun> available, Func<PendingField, FieldEvaluation> evaluate)
+        ReadTrialField available, Func<PendingField, FieldEvaluation> evaluate)
     {
         var verifyWriter = false;
         foreach (var (key, input) in run.Inputs)
@@ -127,6 +127,7 @@ public static partial class ComputedFieldResolver
         var journal = new ComputedFieldAttempt();
         var runs = new List<(string Key, FieldRun Run)>();
         var available = new Dictionary<string, FieldRun> { [key] = input };
+        FieldRun? ReadAvailable(string name) => available.GetValueOrDefault(name);
         var priorities = TrialPriorities(candidates);
         var ready = TrialQueue(priorities);
         var waiting = new Dictionary<string, string>();
@@ -136,7 +137,7 @@ public static partial class ComputedFieldResolver
         {
             while (ready.TryDequeue(out var next, out _))
             {
-                var field = new PendingField(next, isolated: true, available);
+                var field = new PendingField(next, isolated: true, ReadAvailable);
                 field.Inputs.Add(key, input);
                 var (run, dependency) = evaluate(field, journal);
                 var changed = field.Attempt.HasChanges;
@@ -174,7 +175,7 @@ public static partial class ComputedFieldResolver
         string? WaitOutside(string reader, string dependency)
         {
             string? pendingWriter = null;
-            var pure = Probe(reader, writer, available, probeField,
+            var pure = Probe(reader, writer, ReadAvailable, probeField,
                 (candidate, actual) => !candidate.WroteBeforeRead
                     && !candidate.Attempt.HasChanges && actual.Error is null,
                 waitingForWriter: name => pendingWriter = name);

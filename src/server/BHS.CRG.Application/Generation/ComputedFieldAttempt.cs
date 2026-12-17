@@ -66,8 +66,11 @@ internal sealed class ComputedFieldAttempt
         return changes.ToArray();
     }
 
-    public sealed class Replay(Func<bool> matches, Action<ComputedFieldAttempt?> apply, Action rollback)
+    public sealed class Replay(IReadOnlyList<object> collections, Func<bool> matches,
+        Action<ComputedFieldAttempt?> apply, Action rollback)
     {
+        public IReadOnlyList<object> Collections { get; } = collections;
+
         public bool TryApply(ComputedFieldAttempt? attempt = null)
         {
             if (!matches()) return false;
@@ -85,17 +88,47 @@ internal sealed class ComputedFieldAttempt
         var reads = _snapshots.ToArray();
         var writes = reads.Where(snapshot => snapshot.Changed())
             .Select(snapshot => (Before: snapshot, Apply: snapshot.Capture())).ToArray();
-        return new Replay(() => reads.All(snapshot => !snapshot.Changed()), attempt =>
+        return new Replay(writes.Select(write => write.Before.Collection).ToArray(),
+            () => reads.All(snapshot => !snapshot.Changed()),
+            attempt =>
+            {
+                foreach (var (snapshot, _) in writes) attempt?.Read(snapshot.Collection);
+                foreach (var (_, apply) in writes) apply();
+            },
+            () =>
+            {
+                foreach (var (snapshot, _) in writes) snapshot.Restore();
+            });
+    }
+
+    // Сохраняет содержимое затронутых коллекций с исходными ссылками на элементы.
+    public sealed class CollectionState
+    {
+        private readonly Snapshot[] _snapshots;
+
+        private CollectionState(Snapshot[] snapshots) => _snapshots = snapshots;
+
+        public IEnumerable<object> Collections => _snapshots.Select(snapshot => snapshot.Collection);
+
+        public static CollectionState Capture(IEnumerable<object> collections)
         {
-            foreach (var (snapshot, _) in writes) attempt?.Read(snapshot.Collection);
-            foreach (var (_, apply) in writes) apply();
-        }, () =>
+            var attempt = new ComputedFieldAttempt();
+            foreach (var collection in collections) attempt.Read(collection, includeChildren: false);
+            return new(attempt._snapshots.ToArray());
+        }
+
+        public CollectionState KeepDifferences() => new(_snapshots.Where(snapshot => snapshot.Changed()).ToArray());
+
+        public void Restore()
         {
-            foreach (var (snapshot, _) in writes) snapshot.Restore();
-        });
+            foreach (var snapshot in _snapshots) snapshot.Restore();
+        }
     }
 
     public bool HasChanges => _snapshots.Any(snapshot => snapshot.Changed());
+
+    public IEnumerable<object> ChangedCollections =>
+        _snapshots.Where(snapshot => snapshot.Changed()).Select(snapshot => snapshot.Collection);
 
     public Func<bool> CaptureReadChanges()
     {
@@ -111,7 +144,9 @@ internal sealed class ComputedFieldAttempt
 
     public bool Contains(object? value) => value is not null && _seen.Contains(value);
 
-    public object? Read(object? value)
+    public object? Read(object? value) => Read(value, includeChildren: true);
+
+    private object? Read(object? value, bool includeChildren)
     {
         switch (value)
         {
@@ -131,7 +166,8 @@ internal sealed class ComputedFieldAttempt
                     properties.Clear();
                     foreach (var (key, item) in values) properties.Add(key, item);
                 }
-                foreach (var (_, item) in previous) Read(item);
+                if (includeChildren)
+                    foreach (var (_, item) in previous) Read(item);
                 break;
             }
             case IDictionary dictionary when _seen.Add(dictionary):
@@ -150,7 +186,8 @@ internal sealed class ComputedFieldAttempt
                     if (!dictionary.IsFixedSize) dictionary.Clear();
                     foreach (var entry in values) dictionary[entry.Key] = entry.Value;
                 }
-                foreach (var entry in previous) Read(entry.Value);
+                if (includeChildren)
+                    foreach (var entry in previous) Read(entry.Value);
                 break;
             }
             case IList list when _seen.Add(list):
@@ -176,7 +213,8 @@ internal sealed class ComputedFieldAttempt
                         foreach (var item in values) list.Add(item);
                     }
                 }
-                foreach (var item in previous) Read(item);
+                if (includeChildren)
+                    foreach (var item in previous) Read(item);
                 break;
             }
         }

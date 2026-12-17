@@ -50,12 +50,13 @@ public static partial class ComputedFieldResolver
 
     private readonly record struct FieldEvaluation(FieldRun Run, string? Dependency);
 
-    private sealed class PendingField(string key, bool isolated,
-        IReadOnlyDictionary<string, FieldRun>? available = null)
+    private delegate FieldRun? ReadTrialField(string key);
+
+    private sealed class PendingField(string key, bool isolated, ReadTrialField? available = null)
     {
         public string Key { get; } = key;
         public bool Isolated { get; } = isolated;
-        public IReadOnlyDictionary<string, FieldRun>? Available { get; } = available;
+        public ReadTrialField? Available { get; } = available;
         public Dictionary<string, FieldRun> Inputs { get; } = [];
         public bool WroteBeforeRead { get; set; }
         public ComputedFieldAttempt Attempt { get; set; } = new();
@@ -461,7 +462,7 @@ public static partial class ComputedFieldResolver
                 if (deferredField is not null) throw new DeferredReadException();
                 if (ResolveKey(requested, keys) is not { } field) return null;
                 if (!byKey.ContainsKey(field) || evaluated.ContainsKey(field)) return ReadValue(scope[field]);
-                if (current.Available?.TryGetValue(field, out var prior) == true) return ReadValue(prior.Value);
+                if (current.Available?.Invoke(field) is { } prior) return ReadValue(prior.Value);
                 if (!inputs.TryGetValue(field, out var input)
                     && !current.Inputs.TryGetValue(field, out input)
                     && !current.Isolated && !attempt.HasChanges)
