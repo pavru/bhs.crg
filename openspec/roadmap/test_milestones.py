@@ -453,6 +453,48 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(changes['unf-01-odata-contract']['milestones'][0]['state'], 'ready')
         self.assertEqual(changes[packages]['milestones'][0]['startable'], ['1.2', '1.4'])
 
+    def test_unf_after_uses_local_selector_for_new_published_task(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        for prerequisite in (False, True):
+            for widened in (False, True):
+                for updated_checklist in (False, True):
+                    with self.subTest(prerequisite=prerequisite, widened=widened, updated=updated_checklist):
+                        changes, local = unf_without_progress()
+                        narrow = ['1.1', '1.2', '1.3', '1.4']
+                        local[desk]['parts']['1']['tasks'] = narrow if widened else ['1.']
+                        ancestor = copy.deepcopy(local)
+                        published = copy.deepcopy(local)
+                        local[desk]['parts']['1']['tasks'] = ['1.'] if widened else narrow
+                        if prerequisite:
+                            local[packages]['after'].append({'ref': f'{desk}#1', 'for': ['1.1']})
+                            published[desk]['after'].append({'ref': packages, 'tasks': ['1.1'], 'for': ['1.5']})
+                        else:
+                            local[desk]['parts']['1']['after'].append({'ref': packages, 'tasks': ['1.1']})
+                            published[packages]['after'].append({'ref': desk, 'tasks': ['1.5'], 'for': ['1.1']})
+
+                        old_sections = changes[desk]['sections']
+                        path = HERE.parents[1] / changes[desk]['path'] / 'tasks.md'
+                        checklist = path.read_text(encoding='utf-8')
+                        item = '- [ ] 1.5 Проверить совместимость.\n'
+                        _, new_sections = parse_tasks(checklist.replace('- [ ] 1.4 ', item + '- [ ] 1.4 ', 1), desk)
+                        master = published_archives('unf-10-apply-refresh')
+                        for name, before, after in ((desk, old_sections, new_sections),
+                                                    (packages, changes[packages]['sections'], changes[packages]['sections'])):
+                            master[name] = {'sections': after, 'ancestorSections': before,
+                                            'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+                        if updated_checklist:
+                            changes[desk]['sections'] = copy.deepcopy(new_sections)
+
+                        attach_milestones(changes, local, master)
+                        independent = changes['unf-01-odata-contract']['milestones'][0]
+                        if widened:
+                            self.assertEqual(independent['startable'], [])
+                            self.assertIn(f'{packages}:1.1', independent['versionWait'])
+                            self.assertIn(f'{desk}:1.5', independent['versionWait'])
+                        else:
+                            self.assertEqual(independent['state'], 'ready')
+                            self.assertNotIn('versionWait', independent)
+
     def test_unf_published_after_uses_published_scope_of_existing_milestone(self):
         packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
         for narrowing in (True, False):

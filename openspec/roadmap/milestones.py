@@ -259,13 +259,15 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     internal, vertices, pr_graph = pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges)
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
 
-    def part_memberships(sections_key, config_key):
+    def part_memberships(sections_key, config_key=None):
         by_part, by_task = {}, {}
         for name, source in evidence.items():
             if name not in changes or sections_key not in source:
                 continue
             sections = source[sections_key]
-            config = source.get(config_key, configs.get(name, {}))
+            config = configs.get(name, {})
+            if config_key:
+                config = source.get(config_key, config)
             numbers = {t['n'] for section in sections for t in section['items']}
             by_part[name], by_task[name] = {}, dict.fromkeys(numbers)
             for part, inferred in infer_parts({**changes[name], 'sections': sections}, config).items():
@@ -278,10 +280,31 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
 
     published_parts, published_task_parts = part_memberships('sections', 'publishedConfig')
     ancestor_memberships, ancestor_task_parts = part_memberships('ancestorSections', 'ancestorConfig')
+    _, ancestor_on_published = part_memberships('sections', 'ancestorConfig')
+    _, local_on_published = part_memberships('sections')
+    # Сравниваем селекторы на одном списке задач, включая появившиеся в master.
+    projected_task_parts = {}
+    for name, placements in published_task_parts.items():
+        before = ancestor_on_published[name]
+        working = local_on_published[name]
+        projected_task_parts[name] = {
+            n: working[n] if working[n] != before[n] else part for n, part in placements.items()
+        }
+    unseen_tasks = {
+        name: {n for _, n in pending} - {t['n'] for t in tasks_by_change[name] if not t['obsolete']}
+        for name, pending in master_pending.items()
+    }
 
     def effective_placement(name, task, local_part):
         # Перенос из master действует, если рабочая ветка оставила задачу на месте.
-        before = ancestor_task_parts.get(name, {}).get(task, local_part)
+        ancestors = ancestor_task_parts.get(name, {})
+        if task not in ancestors:
+            # После обновления только чеклиста задача уже может появиться в локальной копии.
+            placed = local_on_published.get(name, {}).get(task, local_part)
+            if placed == local_part:
+                return projected_task_parts.get(name, {}).get(task, local_part)
+            return local_part
+        before = ancestors[task]
         current = published_task_parts.get(name, {}).get(task, local_part)
         return current if before == local_part else local_part
 
@@ -608,9 +631,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         if not target_id:
             return False
         target, _, part = target_id.partition('#')
-        if target not in published_parts or target not in ancestor_memberships:
-            return False
-        return published_parts[target].get(part, set()) != ancestor_memberships[target].get(part, set())
+        if target in published_parts and target in ancestor_memberships:
+            if published_parts[target].get(part, set()) != ancestor_memberships[target].get(part, set()):
+                return True
+        published = published_task_parts.get(target, {})
+        projected = projected_task_parts.get(target, {})
+        return any((published.get(n) == part) != (projected.get(n) == part)
+                   for n in unseen_tasks.get(target, ()))
 
     def waiting_milestone_refs(target_id, own):
         if not target_id:
@@ -618,7 +645,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         target, _, part = target_id.partition('#')
         if target not in published_task_parts:
             return None
-        placements = dict(published_task_parts[target])
+        placements = dict(projected_task_parts[target])
         local_parts = {n: str(m['number']) for m in changes[target].get('milestones', ()) for n in m['tasks']}
         local = {t['n']: t for t in tasks_by_change[target] if not t['obsolete']}
         for n in local:
@@ -684,12 +711,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 if refs := published_waiting_refs(new_rules, name):
                     waiting_graph.setdefault((name, n), set()).update(refs)
                     added_after = True
-        # Для новых и перенесённых в master задач используем опубликованную веху
-        # и объединяем изменения after в этой вехе по тем же правилам.
-        local_numbers = {task['n'] for task in tasks_by_change[name] if not task['obsolete']}
-        unseen = {n for _, n in master_pending.get(name, ())} - local_numbers
-        for part, members in published_parts.get(name, {}).items():
-            for n in unseen & members:
+        # Для ещё не видимых задач берём after в полученной после сравнения вехе.
+        placements = projected_task_parts.get(name, {})
+        for n in unseen_tasks.get(name, ()):
+            if (part := placements.get(n)) is not None:
                 rules = effective_after_keys(config, source, part, n)
                 if refs := published_waiting_refs(rules, name):
                     waiting_graph.setdefault((name, n), set()).update(refs)
