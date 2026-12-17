@@ -495,6 +495,103 @@ class RoadmapTests(unittest.TestCase):
                             self.assertEqual(independent['state'], 'ready')
                             self.assertNotIn('versionWait', independent)
 
+    def test_unf_after_uses_published_selector_for_new_local_task(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        for prerequisite in (False, True):
+            for widened in (False, True):
+                with self.subTest(prerequisite=prerequisite, widened=widened):
+                    changes, local = unf_without_progress()
+                    # Приёмка 1.3 сама ждёт PR 1. Здесь проверяем прямое условие вехи.
+                    narrow = ['1.1', '1.2', '1.4']
+                    local[desk]['parts']['1']['tasks'] = narrow if widened else ['1.']
+                    ancestor = copy.deepcopy(local)
+                    published = copy.deepcopy(local)
+                    published[desk]['parts']['1']['tasks'] = ['1.'] if widened else narrow
+                    if prerequisite:
+                        published[packages]['after'].append({'ref': f'{desk}#1', 'for': ['1.1']})
+                        local[desk]['after'].append({'ref': packages, 'tasks': ['1.1'], 'for': ['1.5']})
+                    else:
+                        published[desk]['parts']['1']['after'].append({'ref': packages, 'tasks': ['1.1']})
+                        local[packages]['after'].append({'ref': desk, 'tasks': ['1.5'], 'for': ['1.1']})
+
+                    master = published_archives('unf-10-apply-refresh')
+                    for name in (desk, packages):
+                        sections = changes[name]['sections']
+                        master[name] = {'sections': sections, 'ancestorSections': sections,
+                                        'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+                    path = HERE.parents[1] / changes[desk]['path'] / 'tasks.md'
+                    checklist = path.read_text(encoding='utf-8')
+                    item = '- [ ] 1.5 Проверить совместимость.\n'
+                    _, changes[desk]['sections'] = parse_tasks(
+                        checklist.replace('- [ ] 1.4 ', item + '- [ ] 1.4 ', 1), desk)
+
+                    attach_milestones(changes, local, master)
+                    independent = changes['unf-01-odata-contract']['milestones'][0]
+                    if widened:
+                        self.assertEqual(independent['startable'], [])
+                        self.assertIn(f'{packages}:1.1', independent['versionWait'])
+                        self.assertIn(f'{desk}:1.5', independent['versionWait'])
+                    else:
+                        self.assertEqual(independent['state'], 'ready')
+                        self.assertNotIn('versionWait', independent)
+
+    def test_unf_moved_task_keeps_local_selector_after_checklist_update(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        ancestor = copy.deepcopy(local)
+        published = copy.deepcopy(local)
+        local[packages]['parts']['2']['tasks'] = ['2.']
+        local[packages]['parts']['3']['tasks'] = ['3.']
+        local[packages]['parts']['2']['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['2.1']})
+        published[desk]['after'].append({'ref': packages, 'tasks': ['2.1'], 'for': ['1.1']})
+        path = HERE.parents[1] / changes[packages]['path'] / 'tasks.md'
+        checklist = path.read_text(encoding='utf-8')
+        line = next(row for row in checklist.splitlines(keepends=True) if row.startswith('- [ ] 2.1 '))
+        moved = checklist.replace(line, '', 1).replace('- [ ] 3.11 ', line + '- [ ] 3.11 ', 1)
+        _, new_sections = parse_tasks(moved, packages)
+        master = published_archives('unf-10-apply-refresh')
+        for name in (packages, desk):
+            before = changes[name]['sections']
+            master[name] = {'sections': new_sections if name == packages else before, 'ancestorSections': before,
+                            'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+        master[packages]['obsoleteTasks'] = {(f'{packages}#accept-2', '2.1')}
+        for updated_checklist in (False, True):
+            with self.subTest(updated_checklist=updated_checklist):
+                if updated_checklist:
+                    changes[packages]['sections'] = copy.deepcopy(new_sections)
+                attach_milestones(changes, local, master)
+                independent = changes['unf-01-odata-contract']['milestones'][0]
+                self.assertEqual(independent['startable'], [])
+                self.assertIn(f'{packages}:2.1', independent['versionWait'])
+                self.assertIn(f'{desk}:1.1', independent['versionWait'])
+
+    def test_unf_local_checklist_move_applies_published_selector_removal(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        local[packages]['parts']['2']['tasks'] = ['2.']
+        local[packages]['parts']['3']['tasks'] = ['3.']
+        ancestor = copy.deepcopy(local)
+        published = copy.deepcopy(local)
+        del published[packages]['parts']['2']['tasks']
+        del published[packages]['parts']['3']['tasks']
+        published[packages]['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['2.1']})
+        local[desk]['after'].append({'ref': f'{packages}#2', 'for': ['1.1']})
+        master = published_archives('unf-10-apply-refresh')
+        for name in (packages, desk):
+            before = changes[name]['sections']
+            master[name] = {'sections': before, 'ancestorSections': before,
+                            'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+        path = HERE.parents[1] / changes[packages]['path'] / 'tasks.md'
+        checklist = path.read_text(encoding='utf-8')
+        line = next(row for row in checklist.splitlines(keepends=True) if row.startswith('- [ ] 2.1 '))
+        moved = checklist.replace(line, '', 1).replace('- [ ] 3.11 ', line + '- [ ] 3.11 ', 1)
+        _, changes[packages]['sections'] = parse_tasks(moved, packages)
+
+        attach_milestones(changes, local, master)
+        independent = changes['unf-01-odata-contract']['milestones'][0]
+        self.assertEqual(independent['state'], 'ready')
+        self.assertNotIn('versionWait', independent)
+
     def test_unf_published_after_uses_published_scope_of_existing_milestone(self):
         packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
         for narrowing in (True, False):
