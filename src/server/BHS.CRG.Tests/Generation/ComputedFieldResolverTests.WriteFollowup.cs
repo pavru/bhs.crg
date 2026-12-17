@@ -1,4 +1,5 @@
 using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Infrastructure.Generation;
 
 namespace BHS.CRG.Tests.Generation;
@@ -262,6 +263,88 @@ public partial class ComputedFieldResolverTests
         Assert.Equal(2, row.GetProperty("amount").GetInt32());
         Assert.Equal(2, row.GetProperty("writer").GetInt32());
         Assert.Equal(2, row.GetProperty("data").GetProperty("paid").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Issue2358_FollowingEditCanDependOnTheEarlyWrite(bool nested, bool indirect)
+    {
+        var fields = new List<SchemaFieldInfo>
+        {
+            Computed("data", "({v:0,c:0,k:0,enabled:0,paid:0})", "complex"),
+            Computed("writer", "get('data').paid=get ('amount')??2"),
+            Computed("early", "get('data').c=get ('coefficient')")
+        };
+        if (indirect)
+            fields.Add(Computed("enable", "get('data').enabled=get('data').c"));
+        var condition = indirect ? "enabled" : "c";
+        fields.AddRange([
+            Computed("up", $"get('data').v=get('data').{condition}===0?0:1"),
+            Computed("sink", "get('data').k=get('data').v"),
+            Computed("down", "get('data').v=0"),
+            Computed("coefficient", "get('data').v+1"),
+            Computed("amount", "get('data').k?2:1"),
+            Computed("reader", "get('data').paid")
+        ]);
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields(fields, new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        foreach (var name in new[] { "writer", "amount", "reader" })
+            Assert.Equal(2, row.GetProperty(name).GetInt32());
+        Assert.Equal(1, row.GetProperty("coefficient").GetInt32());
+        var data = row.GetProperty("data");
+        Assert.Equal(2, data.GetProperty("paid").GetInt32());
+        Assert.Equal(1, data.GetProperty("c").GetInt32());
+        Assert.Equal(1, data.GetProperty("k").GetInt32());
+        Assert.Equal(0, data.GetProperty("v").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void Issue2358_IndependentWaitsDoNotReevaluateTheWholeQueue(int length)
+    {
+        var properties = Enumerable.Range(0, length).Select(i => $"v{i}:0,c{i}:0");
+        var fields = new List<SchemaFieldInfo>
+        {
+            Computed("data", "({paid:0," + string.Join(",", properties) + "})", "complex"),
+            Computed("writer", "get('data').paid=get ('amount')")
+        };
+        for (var i = 0; i < length; i++)
+        {
+            fields.Add(Computed($"w{i}", $"get('data').c{i}=get ('coef{i}')"));
+            fields.Add(Computed($"up{i}", $"get('data').v{i}=1"));
+            fields.Add(Computed($"down{i}", $"get('data').v{i}=0"));
+            fields.Add(Computed($"coef{i}", $"get('data').v{i}+1"));
+        }
+        fields.Add(Computed("amount", "(get('data'),1)"));
+        fields.Add(Computed("reader", "get('data').paid"));
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var evaluator = new CountingEvaluator();
+        var row = ResolveFields(fields, evaluator, diagnostics, nested: false);
+        var firstEditCalls = evaluator.Expressions.Count(expression => expression == "get('data').v0=1");
+        output.WriteLine($"Jint calls for {length} independent waits: {evaluator.Expressions.Count} (first edit: {firstEditCalls})");
+
+        Assert.Empty(diagnostics);
+        var data = row.GetProperty("data");
+        Assert.Equal(1, data.GetProperty("paid").GetInt32());
+        foreach (var name in new[] { "writer", "amount", "reader" })
+            Assert.Equal(1, row.GetProperty(name).GetInt32());
+        for (var i = 0; i < length; i++)
+        {
+            Assert.Equal(1, row.GetProperty($"w{i}").GetInt32());
+            Assert.Equal(1, row.GetProperty($"coef{i}").GetInt32());
+            Assert.Equal(1, data.GetProperty($"c{i}").GetInt32());
+            Assert.Equal(0, data.GetProperty($"v{i}").GetInt32());
+        }
+        Assert.InRange(evaluator.Expressions.Count, fields.Count, 56 * length + 20);
+        Assert.InRange(firstEditCalls, 1, 12);
     }
 
     [Theory]

@@ -66,27 +66,32 @@ internal sealed class ComputedFieldAttempt
         return changes.ToArray();
     }
 
-    public sealed class Replay(Func<bool> matches, Action<ComputedFieldAttempt> apply)
+    public sealed class Replay(Func<bool> matches, Action<ComputedFieldAttempt?> apply, Action rollback)
     {
-        public bool TryApply(ComputedFieldAttempt attempt)
+        public bool TryApply(ComputedFieldAttempt? attempt = null)
         {
             if (!matches()) return false;
             apply(attempt);
             return true;
         }
+
+        public void Rollback() => rollback();
     }
 
-    // Сохраняем эффекты завершённой пробы, чтобы применить их после отката
-    // в том же исходном состоянии и включить в журнал следующей попытки.
+    // Повторяем запись только в исходном состоянии. После отката поздних записей
+    // сохранённое состояние также позволяет отменить этот шаг пробной очереди.
     public Replay CaptureReplay()
     {
         var reads = _snapshots.ToArray();
         var writes = reads.Where(snapshot => snapshot.Changed())
-            .Select(snapshot => (snapshot.Collection, Apply: snapshot.Capture())).ToArray();
+            .Select(snapshot => (Before: snapshot, Apply: snapshot.Capture())).ToArray();
         return new Replay(() => reads.All(snapshot => !snapshot.Changed()), attempt =>
         {
-            foreach (var (collection, _) in writes) attempt.Read(collection);
+            foreach (var (snapshot, _) in writes) attempt?.Read(snapshot.Collection);
             foreach (var (_, apply) in writes) apply();
+        }, () =>
+        {
+            foreach (var (snapshot, _) in writes) snapshot.Restore();
         });
     }
 
