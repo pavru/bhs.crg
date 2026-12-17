@@ -437,6 +437,52 @@ class RoadmapTests(unittest.TestCase):
                 self.assertIn(f'{desk}:1.5', independent['versionWait'])
                 self.assertIn(f'{packages}:1.1', independent['versionWait'])
 
+    def test_unf_published_transfer_to_existing_pr_can_close_cycle(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        path = HERE.parents[1] / changes[desk]['path'] / 'tasks.md'
+        checklist = path.read_text(encoding='utf-8')
+        task = '- [ ] 1.5 Проверить совместимость.\n'
+        _, before = parse_tasks(checklist.replace('- [ ] 1.4 ', task + '- [ ] 1.4 ', 1), desk)
+        _, after = parse_tasks(checklist.replace('- [ ] 2.11 ', task + '- [ ] 2.11 ', 1), desk)
+        for sections in (before, after):
+            deps = next(deps for section in sections for node, deps in section.get('vertices', ())
+                        if node == f'{desk}#2A')
+            deps.append(f'{packages}#1')
+        changes[desk]['sections'] = before
+        local[packages]['after'].append({'ref': desk, 'tasks': ['1.5'], 'for': ['1.1']})
+        master = published_archives('unf-10-apply-refresh')
+        master[desk] = {'ancestorSections': before, 'sections': before}
+        attach_milestones(changes, local, master)
+        self.assertEqual(changes['unf-01-odata-contract']['milestones'][0]['state'], 'ready')
+
+        master[desk].update(sections=after, obsoleteTasks={(f'{desk}#1', '1.5')})
+        attach_milestones(changes, local, master)
+        independent = changes['unf-01-odata-contract']['milestones'][0]
+        self.assertEqual(independent['startable'], [])
+        self.assertIn(f'{desk}:1.5', independent['versionWait'])
+        self.assertIn(f'{packages}:1.1', independent['versionWait'])
+
+    def test_unf_task_moved_to_common_checklist_stops_applying_after(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        ancestor = copy.deepcopy(local)
+        published = copy.deepcopy(local)
+        published[desk]['parts']['1']['tasks'] = ['1.1', '1.2', '1.4']
+        published[packages]['after'].append({'ref': desk, 'tasks': ['1.3'], 'for': ['1.1']})
+        local[desk]['after'].append({'ref': packages, 'tasks': ['1.1'], 'for': ['1.3']})
+        master = published_archives('unf-10-apply-refresh')
+        for name in (desk, packages):
+            sections = changes[name]['sections']
+            master[name] = {'sections': sections, 'ancestorSections': sections,
+                            'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+
+        attach_milestones(changes, local, master)
+        independent = changes['unf-01-odata-contract']['milestones'][0]
+        self.assertEqual(independent['state'], 'ready')
+        self.assertNotIn('versionWait', independent)
+        self.assertEqual(changes[packages]['milestones'][0]['startable'], ['1.2', '1.4'])
+
     def test_unf_new_task_respects_locally_removed_milestone_after(self):
         packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
         changes, local = unf_without_progress()

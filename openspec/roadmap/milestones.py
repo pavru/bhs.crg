@@ -164,6 +164,8 @@ def required_after(config, part, task):
 
 
 def effective_after_keys(local, source, part, task):
+    if part is None:
+        return set()
     placed = required_after(local, part, task)
     if 'publishedConfig' in source:
         before = required_after(source['ancestorConfig'], part, task)
@@ -225,6 +227,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     master_parts = {}
     ancestor_parts = {}
     master_pending = {}
+    ancestor_task_keys = {}
     master_vertices = {}
     ancestor_vertices = {}
     sequential = set()
@@ -244,6 +247,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             sections = source['ancestorSections']
             ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, snapshot_config)
             ancestor_vertices.update(declared_vertices(name, sections, snapshot_config))
+            ancestor_task_keys[name] = {task_key(t) for s in sections for t in s['items']}
             previously_closed = {task_key(t) for s in sections for t in s['items'] if t['done']}
         reopened = previously_closed & master_pending.get(name, set())
         local_numbers = {t['n'] for t in tasks}
@@ -725,12 +729,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     check_cycles(graph)
 
     added = {node: pending_published_prerequisites(node) for node in vertices.keys() | master_vertices.keys()}
-    if added_after or any(added.values()):
+    published_owners = {
+        vertex for name, pending in master_pending.items() for vertex, n in pending - ancestor_task_keys.get(name, set())
+        if n in unseen_tasks[name] and vertex in master_vertices
+    }
+    if added_after or any(added.values()) or published_owners:
         combined = {node: set(refs) for node, refs in waiting_graph.items()}
         step_edges = {node: set(refs) | set(added[node]) for node, refs in vertices.items()}
         # Вершины, которых ещё нет в рабочей копии, тоже могут замыкать цикл.
-        remote_steps = (master_vertices.keys() - ancestor_vertices.keys() - vertices.keys()) | {
-            ref for refs in added.values() for ref in refs if ref in master_vertices and ref not in vertices}
+        remote_steps = master_vertices.keys() - ancestor_vertices.keys()
+        remote_steps.update(published_owners)
+        remote_steps.update(ref for refs in added.values() for ref in refs if ref in master_vertices)
+        remote_steps.difference_update(vertices)
         while remote_steps:
             node = remote_steps.pop()
             if node in step_edges:
