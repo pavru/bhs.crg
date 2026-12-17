@@ -216,6 +216,57 @@ public partial class ComputedFieldResolverTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Issue2358_TemporaryInputChangeInvalidatesEarlyWrite(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({v:0,c:0,k:0,paid:0})", "complex"),
+            Computed("writer", "get('data').paid=get ('amount') ?? 2"),
+            Computed("early", "get('data').c=get ('coefficient')"),
+            Computed("up", "get('data').v=1"),
+            Computed("sink", "get('data').k=(get('data').c===0?1:0)"),
+            Computed("down", "get('data').v=0"),
+            Computed("coefficient", "get('data').v+1"),
+            Computed("amount", "get('data').k?2:1"),
+            Computed("reader", "get('data').paid")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, row.GetProperty("coefficient").GetInt32());
+        Assert.Equal(1, row.GetProperty("sink").GetInt32());
+        foreach (var name in new[] { "writer", "amount", "reader" })
+            Assert.Equal(2, row.GetProperty(name).GetInt32());
+        Assert.Equal(2, row.GetProperty("data").GetProperty("paid").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Issue2358_RetriedWriterCanStopReadingTheChangedInput(bool nested)
+    {
+        var diagnostics = new List<ResolutionDiagnostic>();
+        var row = ResolveFields([
+            Computed("data", "({c:0,v:0,k:0,paid:0})", "complex"),
+            Computed("writer", "get('data').paid=get ('amount') ?? 2"),
+            Computed("reader", "get('data').paid"),
+            Computed("early", "get('data').c=(get('data').v ? 2 : get ('coefficient'))"),
+            Computed("edit", "get('data').v=1"),
+            Computed("sink", "get('data').k=(get('data').c===2 ? 1 : 0)"),
+            Computed("coefficient", "get('data').v+1"),
+            Computed("amount", "get('data').k?2:1")
+        ], new JintExpressionEvaluator(), diagnostics, nested);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(2, row.GetProperty("early").GetInt32());
+        Assert.Equal(1, row.GetProperty("sink").GetInt32());
+        Assert.Equal(2, row.GetProperty("amount").GetInt32());
+        Assert.Equal(2, row.GetProperty("writer").GetInt32());
+        Assert.Equal(2, row.GetProperty("data").GetProperty("paid").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Issue2358_RecreatedProvisionalSourceKeepsReaderAfterWriter(bool nested)
     {
         var diagnostics = new List<ResolutionDiagnostic>();
@@ -296,17 +347,21 @@ public partial class ComputedFieldResolverTests
     }
 
     [Theory]
-    [InlineData(32, false)]
-    [InlineData(80, false)]
-    [InlineData(32, true)]
-    [InlineData(80, true)]
-    public void Issue2358_MiddleReaderCanWaitBeyondTheGroup(int length, bool writes)
+    [InlineData(32, false, false)]
+    [InlineData(80, false, false)]
+    [InlineData(32, true, false)]
+    [InlineData(80, true, false)]
+    [InlineData(32, true, true)]
+    [InlineData(80, true, true)]
+    public void Issue2358_MiddleReaderCanWaitBeyondTheGroup(int length, bool writes, bool readsLastWriter)
     {
+        var increment = readsLastWriter ? $"get ('w{length - 1}')" : "1";
+        var marker = writes ? $"get('data').marker += {increment}" : "(get('data'),10)";
         var fields = Enumerable.Range(0, length)
             .Select(i => Computed($"w{i}", $"get('data').p{i}=get ('amount')"))
             .Prepend(Computed("data", "({value:0,marker:0})", "complex"))
             .Append(Computed("amount", "get('data').value+1"))
-            .Append(Computed("marker", writes ? "get('data').marker += 1" : "(get('data'),10)"))
+            .Append(Computed("marker", marker))
             .ToList();
         fields.Insert(length / 2 + 1, Computed("reader", "(get('data'),get ('marker'))"));
         var diagnostics = new List<ResolutionDiagnostic>();
@@ -319,7 +374,8 @@ public partial class ComputedFieldResolverTests
         Assert.Equal(writes ? 1 : 0, data.GetProperty("marker").GetInt32());
         for (var i = 0; i < length; i++)
             Assert.Equal(1, data.GetProperty($"p{i}").GetInt32());
-        output.WriteLine($"Jint calls for {length} writers with an external dependency (writes: {writes}): {evaluator.Expressions.Count}");
+        output.WriteLine($"Jint calls for {length} writers with an external dependency "
+            + $"(writes: {writes}, reads last writer: {readsLastWriter}): {evaluator.Expressions.Count}");
         Assert.InRange(evaluator.Expressions.Count, fields.Count, 5 * length + 8);
     }
 

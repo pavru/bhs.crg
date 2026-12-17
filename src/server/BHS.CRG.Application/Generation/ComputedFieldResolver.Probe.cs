@@ -34,7 +34,7 @@ public static partial class ComputedFieldResolver
         while (remaining.TryPop(out var input))
         {
             if (!seen.Add(input)) continue;
-            if (input.Reads.HasChanges) return true;
+            if (input.ReadsChanged) return true;
             foreach (var next in input.Inputs.Values) remaining.Push(next);
         }
         return false;
@@ -44,7 +44,7 @@ public static partial class ComputedFieldResolver
     // не выходят из пробы. Зависимость с собственной записью ждёт своей очереди.
     private static bool? Probe(string root, string? blocked, IReadOnlyDictionary<string, FieldRun>? available,
         Func<PendingField, FieldEvaluation> evaluate, Func<PendingField, FieldRun, bool> inspect,
-        Func<string, bool>? isWaiting = null, Action<string>? waitingForWriter = null)
+        Func<string, string, bool>? isWaiting = null, Action<string>? waitingForWriter = null)
     {
         var pending = new HashSet<string> { root };
         if (blocked is not null) pending.Add(blocked);
@@ -60,7 +60,7 @@ public static partial class ComputedFieldResolver
 
                 if (dependency is not null)
                 {
-                    if (!pending.Add(dependency) || isWaiting?.Invoke(dependency) == true) return null;
+                    if (!pending.Add(dependency) || isWaiting?.Invoke(field.Key, dependency) == true) return null;
                     var changed = field.Attempt.HasChanges;
                     field.WroteBeforeRead |= changed;
                     chain.Push(new PendingField(dependency, field.Isolated || changed, available));
@@ -94,7 +94,7 @@ public static partial class ComputedFieldResolver
         Func<PendingField, FieldEvaluation> evaluate, Func<IReadOnlyDictionary<string, FieldRun>, bool> inputsStillEquivalent)
     {
         var priorities = TrialPriorities(candidates);
-        var required = new Dictionary<string, HashSet<string>>();
+        var required = new Dictionary<(string Writer, string Input), HashSet<string>>();
         while (true)
         {
             var (retry, intervening) = RunTrial();
@@ -113,13 +113,7 @@ public static partial class ComputedFieldResolver
             {
                 while (ready.TryDequeue(out var key, out _))
                 {
-                    var dependency = required.GetValueOrDefault(key)?.FirstOrDefault(name => !available.ContainsKey(name));
-                    if (dependency is not null)
-                    {
-                        waiting.Add(key, dependency);
-                        continue;
-                    }
-
+                    string? dependency = null;
                     FieldRun? result = null;
                     ComputedFieldAttempt.Replay? writes = null;
                     Probe(key, root, available, evaluate, (candidate, actual) =>
@@ -127,11 +121,13 @@ public static partial class ComputedFieldResolver
                         result = actual;
                         if (candidate.Attempt.HasChanges) writes = candidate.Attempt.CaptureReplay();
                         return true;
-                    }, name =>
+                    }, (reader, name) =>
                     {
-                        if (!waiting.ContainsKey(name)) return false;
-                        dependency = name;
-                        return true;
+                        // Проверяем условие ожидания только на фактически выполненном get.
+                        var prerequisite = required.GetValueOrDefault((reader, name))
+                            ?.FirstOrDefault(before => !available.ContainsKey(before));
+                        dependency = prerequisite ?? (waiting.ContainsKey(name) ? name : null);
+                        return dependency is not null;
                     });
 
                     if (writes is null)
@@ -149,8 +145,7 @@ public static partial class ComputedFieldResolver
                         foreach (var (writer, expected) in predicted)
                         {
                             if (EquivalentOutput(expected, result, preserveReference: false)) continue;
-                            RequireInput(writer, key);
-                            return (true, null);
+                            return RequireInput(writer, key, key) ? (true, null) : (false, key);
                         }
                     }
 
@@ -158,8 +153,19 @@ public static partial class ComputedFieldResolver
                     WakeTrial(key, writes is not null, waiting, priorities, ready);
                     if (writes is not null)
                     {
-                        // Стабильный пробный вход допускает раннюю запись. Если к моменту
-                        // публикации вход изменится, повторяем пробу с явным ожиданием.
+                        // Проверяем промежуточное состояние, даже если следующая запись
+                        // вернёт входу исходное значение до его публикации.
+                        foreach (var (name, watchers) in predictions)
+                        foreach (var (writer, expected) in watchers)
+                        {
+                            if (!InputReadsChanged(expected)) continue;
+                            if (Probe(name, writer, available, evaluate, (field, actual) =>
+                                !field.WroteBeforeRead && !field.Attempt.HasChanges
+                                    && EquivalentOutput(expected, actual, preserveReference: false)) == true)
+                                continue;
+                            return RequireInput(writer, name, key) ? (true, null) : (false, key);
+                        }
+
                         foreach (var (name, input) in result.Inputs)
                         {
                             if (!priorities.ContainsKey(name)) continue;
@@ -173,9 +179,10 @@ public static partial class ComputedFieldResolver
                 }
 
                 if (predictions.Count == 0) return (false, intervening);
+                var retry = false;
                 foreach (var (name, watchers) in predictions)
-                    foreach (var (writer, _) in watchers) RequireInput(writer, name);
-                return (true, null);
+                    foreach (var (writer, _) in watchers) retry |= RequireInput(writer, name, name);
+                return (retry, retry ? null : intervening);
             }
             finally
             {
@@ -198,10 +205,11 @@ public static partial class ComputedFieldResolver
             return expected;
         }
 
-        void RequireInput(string writer, string input)
+        bool RequireInput(string writer, string input, string prerequisite)
         {
-            if (!required.TryGetValue(writer, out var inputs)) required.Add(writer, inputs = []);
-            inputs.Add(input);
+            var key = (writer, input);
+            if (!required.TryGetValue(key, out var prerequisites)) required.Add(key, prerequisites = []);
+            return prerequisites.Add(prerequisite);
         }
     }
 
@@ -254,7 +262,11 @@ public static partial class ComputedFieldResolver
                 if (dependency is not null)
                 {
                     if (changed || next == dependency) return null;
-                    if (!priorities.ContainsKey(dependency) && !CanWaitOutside(next)) return null;
+                    if (!priorities.ContainsKey(dependency))
+                    {
+                        dependency = WaitOutside(next, dependency);
+                        if (dependency is null) return null;
+                    }
                     waiting.Add(next, dependency);
                     deferred.Add(next);
                     continue;
@@ -278,16 +290,17 @@ public static partial class ComputedFieldResolver
             if (!accepted) journal.Rollback();
         }
 
-        bool CanWaitOutside(string reader)
+        string? WaitOutside(string reader, string dependency)
         {
-            var waitsForWriter = false;
+            string? pendingWriter = null;
             var pure = Probe(reader, writer, available, probeField,
                 (candidate, actual) => !candidate.WroteBeforeRead
                     && !candidate.Attempt.HasChanges && actual.Error is null,
-                waitingForWriter: name => waitsForWriter = !priorities.ContainsKey(name));
+                waitingForWriter: name => pendingWriter = name);
 
-            // Обычная очередь сама завершит читателя после внешней записи.
-            return pure == true || waitsForWriter;
+            // Если внешнее поле само ждёт запись внутри группы, возобновляем
+            // читателя после неё. Внешняя запись остаётся в обычной очереди.
+            return pure == true ? dependency : pendingWriter;
         }
     }
 

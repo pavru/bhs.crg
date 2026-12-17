@@ -92,6 +92,12 @@ internal sealed class ComputedFieldAttempt
 
     public bool HasChanges => _snapshots.Any(snapshot => snapshot.Changed());
 
+    public Func<bool> CaptureReadChanges()
+    {
+        var reads = _snapshots.ToArray();
+        return () => reads.Any(snapshot => snapshot.Changed());
+    }
+
     public void PublishWrites(ComputedObjectOrigins origins)
     {
         foreach (var snapshot in _snapshots)

@@ -31,9 +31,13 @@ public static partial class ComputedFieldResolver
         public ComputedFieldAttempt? Snapshot { get; private set; }
         public ComputedValueSnapshot? OriginalValue { get; private set; }
         public ComputedValueSnapshot? OriginalObject { get; private set; }
+        private Func<bool>? readChanges;
+        public bool ReadsChanged => readChanges?.Invoke() ?? Reads.HasChanges;
 
         public void TrackOutput()
         {
+            // Снимок чтений остаётся пригоден после отката пробного журнала.
+            readChanges = Reads.CaptureReadChanges();
             OriginalValue = ComputedValueSnapshot.Capture(Value, Reads.Contains, Origins);
             OriginalObject = ComputedValueSnapshot.Capture(Value, Reads.Contains, Origins, compareSharedContents: false);
             if (HasSharedObject(Value))
