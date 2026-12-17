@@ -403,6 +403,56 @@ class RoadmapTests(unittest.TestCase):
         self.assertIn('Циклическое условие старта', part['versionWait'])
         self.assertIn(f'{packages}:4.5', part['versionWait'])
 
+    def test_unf_unseen_or_relocated_task_keeps_local_after(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                changes, local = unf_without_progress()
+                base = copy.deepcopy(local)
+                published = copy.deepcopy(local)
+                path = HERE.parents[1] / changes[desk]['path'] / 'tasks.md'
+                checklist = path.read_text(encoding='utf-8')
+                task = '- [ ] 1.5 Проверить совместимость.\n'
+                destination = '- [ ] 2.11 ' if moved else '- [ ] 1.4 '
+                upstream = checklist.replace(destination, task + destination, 1)
+                rule = {'ref': packages, 'tasks': ['1.1']}
+                if moved:
+                    checklist = checklist.replace('- [ ] 1.4 ', task + '- [ ] 1.4 ', 1)
+                    changes[desk]['sections'] = parse_tasks(checklist, desk)[1]
+                    rule['for'] = ['1.5']
+                local[desk]['after'].append(rule)
+                published[packages]['after'].append({'ref': desk, 'tasks': ['1.5'], 'for': ['1.1']})
+                master = published_archives('unf-10-apply-refresh')
+                for name in (desk, packages):
+                    sections = changes[name]['sections']
+                    master[name] = {'sections': parse_tasks(upstream, desk)[1] if name == desk else sections,
+                                    'ancestorSections': sections, 'ancestorConfig': base[name],
+                                    'publishedConfig': published[name]}
+                if moved:
+                    master[desk]['obsoleteTasks'] = {(f'{desk}#1', '1.5')}
+
+                attach_milestones(changes, local, master)
+                independent = changes['unf-01-odata-contract']['milestones'][0]
+                self.assertEqual(independent['startable'], [])
+                self.assertIn(f'{desk}:1.5', independent['versionWait'])
+                self.assertIn(f'{packages}:1.1', independent['versionWait'])
+
+    def test_unf_new_task_respects_locally_removed_milestone_after(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        base = copy.deepcopy(local)
+        base[desk]['parts']['1']['after'].append({'ref': packages, 'tasks': ['1.1']})
+        local[packages]['after'].append({'ref': f'{desk}#1', 'for': ['1.1']})
+        sections = copy.deepcopy(changes[desk]['sections'])
+        first = next(s for s in sections if any(t['n'] == '1.1' for t in s['items']))
+        first['items'].append({'n': '1.5', 'vertex': f'{desk}#1', 'done': False})
+        master = published_archives('unf-10-apply-refresh')
+        master[desk] = {'sections': sections, 'ancestorSections': changes[desk]['sections'],
+                        'ancestorConfig': base[desk], 'publishedConfig': base[desk]}
+        attach_milestones(changes, local, master)
+        self.assertEqual(changes['unf-01-odata-contract']['milestones'][0]['state'], 'ready')
+        self.assertEqual(changes[packages]['milestones'][0]['startable'], ['1.2', '1.4'])
+
     def test_unf_published_after_uses_published_scope_of_existing_milestone(self):
         packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
         for narrowing in (True, False):
@@ -813,6 +863,21 @@ class RoadmapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Циклическое'):
             attach_milestones(changes, definitions)
 
+    def test_unf_task_after_itself_is_rejected_in_local_config(self):
+        desk = 'unf-14-operator-desk'
+        for rule in ({'tasks': ['1.1'], 'for': ['1.1']}, {'tasks': ['1.1']},
+                     {'ref': f'{desk}#1', 'for': ['1.1']}):
+            with self.subTest(rule=rule):
+                changes, local = unf_without_progress()
+                master = published_archives('unf-10-apply-refresh')
+                gate = {**rule, 'optional': True}
+                local[desk]['after'].append(gate)
+                attach_milestones(changes, local, master)
+                self.assertIn('1.1', changes[desk]['milestones'][0]['startable'])
+                gate['optional'] = False
+                with self.assertRaisesRegex(ValueError, f'{desk}:1.1 → {desk}:1.1|Веха зависит от самой себя'):
+                    attach_milestones(changes, local, master)
+
     def test_unf_change_after_keeps_task_scope(self):
         changes, definitions = unf_without_progress()
         history, schedule = 'unf-12-history', 'unf-11-schedule'
@@ -924,6 +989,30 @@ class RoadmapTests(unittest.TestCase):
         attach_milestones(changes, definitions, master)
         self.assertEqual(changes[history]['milestones'][0]['startable'], ['1.1', '1.2', '1.4'])
 
+    def test_unf_narrowing_milestone_locally_cannot_release_cross_change_after(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        local[packages]['parts']['1']['tasks'] = ['1.']
+        local[packages]['parts']['2']['tasks'] = ['2.']
+        published = copy.deepcopy(local[packages])
+        local[desk]['after'].append({'ref': f'{packages}#1', 'for': ['1.1']})
+        master = published_archives('unf-10-apply-refresh')
+        confirm_steps(changes, master, packages, '1')
+        sections = copy.deepcopy(changes[packages]['sections'])
+        master[packages].update(sections=sections, ancestorSections=sections,
+                                ancestorConfig=published, publishedConfig=published)
+        local[packages]['parts']['1']['tasks'] = ['1.1', '1.2', '1.4']
+        local[packages]['parts']['2']['tasks'] = ['1.3', '2.']
+
+        attach_milestones(changes, local, master)
+        part = changes[desk]['milestones'][0]
+        gate = next(c for c in part['conditions'] if c['target'] == f'{packages}#1')
+        self.assertEqual(gate['unseenTasks'], ['1.3'])
+        self.assertEqual(part['startable'], ['1.2', '1.4'])
+        master[packages]['publishedConfig'] = copy.deepcopy(local[packages])
+        attach_milestones(changes, local, master)
+        self.assertEqual(changes[desk]['milestones'][0]['startable'], ['1.1', '1.2', '1.4'])
+
     def test_unf_published_sequential_mode_prevents_parallel_start_until_update(self):
         changes, definitions = unf_without_progress()
         name = 'unf-02-system-catalogs'
@@ -1020,8 +1109,10 @@ class RoadmapTests(unittest.TestCase):
                 publish(version, '<Version>3.7.0</Version>', 'bump [skip bump]')
                 self.assertIsNone(master_evidence({})[1])
                 name = 'unf-02-system-catalogs'
+                unconfigured = 'unf-03-construction-profile'
                 path = f'openspec/changes/{name}/tasks.md'
                 publish(path, '## 2. Веха\n### PR 2K. Шаг\n- [ ] 2.79 Перенос\n- [ ] 2.80 Удаление\n', 'plan')
+                publish(f'openspec/changes/{unconfigured}/tasks.md', '## 1. PR 1\n- [ ] 1.1 Новый шаг\n', 'plan')
                 cfg = 'milestones-unf.json'
                 publish(f'openspec/roadmap/{cfg}', '{"changes":{"unf-02":{"after":[]}}}', 'plan')
                 git('branch', 'working-plan')
@@ -1035,9 +1126,12 @@ class RoadmapTests(unittest.TestCase):
                 self.assertEqual(master[name]['ancestorConfig']['after'], [])
                 self.assertEqual(master[name]['publishedConfig']['after'], ['unf-04'])
                 git('checkout', '--detach', 'refs/remotes/origin/master')
-                synced, wait = master_evidence({name}, conditions=cfg)
+                synced, wait = master_evidence({name, unconfigured}, conditions=cfg)
                 self.assertIsNone(wait)
                 self.assertEqual(synced[name]['ancestorSections'], synced[name]['sections'])
+                self.assertEqual(synced[name]['ancestorConfig'], master[name]['publishedConfig'])
+                self.assertEqual(synced[name]['publishedConfig'], master[name]['publishedConfig'])
+                self.assertNotIn('publishedConfig', synced[unconfigured])
 
     def test_unf_catalog_pr_steps_belong_to_their_parent_milestones(self):
         changes = load(UNF_CHANGE)

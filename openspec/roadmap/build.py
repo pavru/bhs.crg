@@ -217,15 +217,19 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None):
     wait = version_wait(sha, confirmed_manual_patch)
     if not base and not wait:
         wait = "Не найден общий предок с origin/master. Обновите историю Git и рабочую ветку."
-    if conditions and base and base != sha:
+    if conditions and base:
         path = f"openspec/roadmap/{conditions}"
-        old = git("show", f"{base}:{path}")
         new = git("show", f"{sha}:{path}")
         if new.returncode:
+            if base == sha:
+                return evidence, wait
             return evidence, wait or "Не удалось проверить условия дорожной карты в origin/master."
-        old_config = config_by_change(json.loads(old.stdout)["changes"], changes) if old.returncode == 0 else {}
         new_config = config_by_change(json.loads(new.stdout)["changes"], changes)
-        for name in changes:
+        old_config = new_config
+        if base != sha:
+            old = git("show", f"{base}:{path}")
+            old_config = config_by_change(json.loads(old.stdout)["changes"], changes) if old.returncode == 0 else {}
+        for name in old_config.keys() | new_config.keys():
             evidence.setdefault(name, {}).update(ancestorConfig=old_config.get(name, {}),
                                                  publishedConfig=new_config.get(name, {}))
     return evidence, wait

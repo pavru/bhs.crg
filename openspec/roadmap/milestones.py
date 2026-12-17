@@ -163,14 +163,18 @@ def required_after(config, part, task):
                 not c.get('for') or any(matches_selector(task, selector) for selector in c['for']))}
 
 
+def effective_after_keys(local, source, part, task):
+    placed = required_after(local, part, task)
+    if 'publishedConfig' in source:
+        before = required_after(source['ancestorConfig'], part, task)
+        current = required_after(source['publishedConfig'], part, task)
+        # Одинаковое условие может одновременно действовать на уровне change и вехи.
+        placed = (placed - (before - current)) | (current - before)
+    return {key for _, key in placed}
+
+
 def published_after_changes(local, source, local_part, part, task):
-    if 'publishedConfig' not in source:
-        return set(), set()
-    before, current, placed = (required_after(c, part, task)
-                               for c in (source['ancestorConfig'], source['publishedConfig'], local))
-    # Изменения списков after объединяются в той вехе, к которой относится задача.
-    # Одинаковое условие может одновременно действовать на уровне change и вехи.
-    effective = {key for _, key in (placed - (before - current)) | (current - before)}
+    effective = effective_after_keys(local, source, part, task)
     working = {key for _, key in required_after(local, local_part, task)}
     return effective - working, working - effective
 
@@ -346,14 +350,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         source = evidence.get(name, {})
         return source.get('archived', False) and source.get('epicDone', False)
 
-    def extra_pending(name, part, picked):
+    def extra_pending(name, part, picked, external=False):
+        remote = master_pending.get(name, ())
         settings = configs.get(name, {}).get('parts', {}).get(part, {})
         if 'tasks' in settings:
-            pending = {number for _, number in master_pending.get(name, ())
+            pending = {number for _, number in remote
                        if any(matches_selector(number, selector) for selector in settings['tasks'])}
         else:
             items = master_parts.get(name, {}).get(part, {}).get('items', [])
             pending = {t['n'] for t in items if not t['done']}
+        if external and 'publishedConfig' in evidence.get(name, {}):
+            published_scope = published_parts.get(name, {}).get(part, ())
+            pending.update(number for _, number in remote if number in published_scope)
         return pending - {t['n'] for t in picked}
 
     def published_checklist_done(node):
@@ -466,7 +474,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if part is None:
                 raise ValueError(f'Неизвестная веха {target_id}')
             picked = [t for t in select(target_tasks, part['tasks']) if not t['obsolete']]
-            pending_remote = sorted(extra_pending(target_name, number, picked))
+            pending_remote = sorted(extra_pending(target_name, number, picked, external=target_name != own))
             phase = (target_name, number)
             done = (bool(picked) and not pending_remote and phase not in selection_waits and phase not in sequence_waits
                     and not config_waits[phase]
@@ -522,7 +530,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             all_part_tasks = select(tasks, part['tasks'])
             part_tasks = [t for t in all_part_tasks if not t['obsolete']]
             for c, _ in gates:
-                if c['target'] == part['id']:
+                if not c['optional'] and c['target'] == part['id']:
                     raise ValueError(f'Веха зависит от самой себя: {part["id"]}')
                 applies = select(all_part_tasks, c['for']) if c['for'] else part_tasks
                 c['applies'] = [t['n'] for t in applies if not t['obsolete']]
@@ -644,7 +652,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     waiting_graph = {}
     added_after = False
     for name, change in changes.items():
-        published = evidence.get(name, {}).get('publishedConfig', configs.get(name, {}))
+        config = configs.get(name, {})
+        source = evidence.get(name, {})
+        unassigned = {t['n'] for t in tasks_by_change[name] if not t.get('vertex')}
         for part in change.get('milestones', []):
             part_number = str(part['number'])
             deltas = after_deltas[(name, part_number)]
@@ -653,9 +663,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     continue
                 needs = c['tasks'] if c['explicitTasks'] else [t['n'] for t in tasks_by_change[c['change']]]
                 for n in c['applies']:
-                    graph.setdefault((name, n), set()).update(
-                        (c['change'], other) for other in needs
-                        if (name, n) != (c['change'], other))
+                    # В старых чеклистах ручная отметка без вершины открывает всю веху.
+                    key_task = (name, n)
+                    manual_gate = not c['for'] and n in unassigned
+                    refs = {(c['change'], other) for other in needs}
+                    if manual_gate:
+                        refs.discard(key_task)
+                    graph.setdefault(key_task, set()).update(refs)
                     if key is not None and key not in deltas[n][1] and published_scope_changed(c['target']):
                         # То же правило может получить новые рёбра после изменения состава его цели.
                         deltas[n][0].add(key)
@@ -663,18 +677,21 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                         refs = waiting_milestone_refs(c['target'], name)
                         if refs is None:
                             refs = waiting_refs(c)
-                        waiting_graph.setdefault((name, n), set()).update(refs - {(name, n)})
+                        if manual_gate:
+                            refs.discard(key_task)
+                        waiting_graph.setdefault(key_task, set()).update(refs)
             for n, (new_rules, _) in deltas.items():
                 if refs := published_waiting_refs(new_rules, name):
                     waiting_graph.setdefault((name, n), set()).update(refs)
                     added_after = True
-        # У добавленной в master задачи ещё нет локальной вехи и локальных условий.
-        # Берём её принадлежность и действующие after из опубликованного плана.
-        local = {task['n'] for task in tasks_by_change[name] if not task['obsolete']}
-        unseen = {n for _, n in master_pending.get(name, ())} - local
+        # Для новых и перенесённых в master задач используем опубликованную веху
+        # и объединяем изменения after в этой вехе по тем же правилам.
+        local_numbers = {task['n'] for task in tasks_by_change[name] if not task['obsolete']}
+        unseen = {n for _, n in master_pending.get(name, ())} - local_numbers
         for part, members in published_parts.get(name, {}).items():
             for n in unseen & members:
-                if refs := published_waiting_refs({key for _, key in required_after(published, part, n)}, name):
+                rules = effective_after_keys(config, source, part, n)
+                if refs := published_waiting_refs(rules, name):
                     waiting_graph.setdefault((name, n), set()).update(refs)
                     added_after = True
     check_cycles(graph)
