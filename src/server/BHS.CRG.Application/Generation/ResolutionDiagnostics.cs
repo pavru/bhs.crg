@@ -71,10 +71,16 @@ public static class ResolutionScanner
             case JsonValueKind.Object:
                 if (el.TryGetProperty("$ref", out var refProp))
                 {
-                    var kind = refProp.GetString();
-                    var target = el.TryGetProperty("entryId", out var eid) ? eid.GetString()
-                        : el.TryGetProperty("instanceId", out var iid) ? iid.GetString()
-                        : null;
+                    var kind = refProp.ValueKind == JsonValueKind.String ? refProp.GetString() : null;
+                    var idKey = kind is "document" or "instance" ? "instanceId" : "entryId";
+                    var target = el.TryGetProperty(idKey, out var targetProp) && targetProp.ValueKind == JsonValueKind.String
+                        ? targetProp.GetString() : null;
+                    if (kind is "document" or "instance" && !Guid.TryParse(target, out _))
+                    {
+                        diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Error, path,
+                            "Ссылка на документ содержит некорректный идентификатор.", "leftover-ref"));
+                        return;
+                    }
                     var kindHuman = kind switch
                     {
                         "document" or "instance" => "документ",
@@ -84,7 +90,8 @@ public static class ResolutionScanner
                     var id = target is null ? "" : $" (id {target})";
                     // Резолвер помечает СВОЙ отказ (issue #723, #733). Без пометки причина одна — цели
                     // нет; с пометкой цель, скорее всего, на месте, и звать человека её искать — враньё.
-                    var reason = el.TryGetProperty(RefUnresolved.Key, out var why) ? why.GetString() : null;
+                    var reason = el.TryGetProperty(RefUnresolved.Key, out var why) && why.ValueKind == JsonValueKind.String
+                        ? why.GetString() : null;
                     diagnostics.Add(reason switch
                     {
                         RefUnresolved.DepthLimit => new ResolutionDiagnostic(DiagnosticSeverity.Error, path,

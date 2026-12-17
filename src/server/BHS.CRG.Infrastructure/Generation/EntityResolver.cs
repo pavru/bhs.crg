@@ -318,7 +318,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
             // повторный проход (двойной ResolveContextRefsAsync) не разворачивает её лишний раз, а шаблон
             // может показать имя. Не-найденная instance-ссылка (target удалён) сюда НЕ попадает — она в
             // ветке выше уходит в node.Clone() (остаётся $ref → корректно флагается).
-            case "instance":
+            case "instance" when !allowInstanceRefs && RefReader.TryDocumentInstance(node, out _):
                 return StripRef(node);
 
             // Неизвестный $ref (напр. не найденная catalog/document-ссылка) — оставляем как есть (клон).

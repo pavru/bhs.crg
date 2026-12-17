@@ -9,7 +9,7 @@ namespace BHS.CRG.Infrastructure.Generation;
 public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
 {
     public Task InjectAsync(GenerationContext ctx, DocumentView instance, CancellationToken ct = default) =>
-        InjectAsync(ctx, instance, exact: false, ct);
+        InjectAsync(ctx, instance, certificateRefs: null, ct);
 
     /// <summary>Точный подбор после применения привязок к контексту из <c>ResolveForQualityLinksAsync</c>.</summary>
     internal async Task ResolveAndInjectExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
@@ -17,13 +17,14 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
     {
         // Привязки могут добавить целые карточки как $ref. Раскрываем их с UUID до подбора.
         await entity.ResolveContextRefsAsync(ctx, instance.DocumentSetId, ct);
-        await InjectAsync(ctx, instance, exact: true, ct);
-        RefProvenance.RemoveQualityReferenceMarkers(ctx);
-        // Раскрываем ссылки из подставленных сертификатов перед передачей контекста шаблону.
+        // Повторный проход может дойти до поля, оставшегося за пределом первой цепочки.
         await entity.ResolveContextRefsAsync(ctx, instance.DocumentSetId, ct);
+        await InjectAsync(ctx, instance, entity, ct);
+        RefProvenance.RemoveQualityReferenceMarkers(ctx);
     }
 
-    private async Task InjectAsync(GenerationContext ctx, DocumentView instance, bool exact, CancellationToken ct)
+    private async Task InjectAsync(GenerationContext ctx, DocumentView instance, IEntityResolver? certificateRefs,
+        CancellationToken ct)
     {
         // Поля идентичности материала и целевое поле ссылки берём по функциональным тэгам
         // (material.identity / material.qualityDocLink) из составных типов, а не по именам.
@@ -52,9 +53,6 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         //    в первую очередь на «.Скан», а печать сертификата приложением к акту идёт именно
         //    через связь материала.
         //
-        //    Вложенные ссылки в реквизитах здесь НЕ разворачиваем, как и раньше: их разберёт финальный
-        //    проход резолвера (ResolveContextRefsAsync). Общая функция от этого не зависит — она
-        //    только собирает форму.
         var docIds = winners.Values.Select(link => link.QualityDocumentId).Distinct().ToList();
         var docs = await db.QualityDocuments.AsNoTracking()
             .Where(d => docIds.Contains(d.Id))
@@ -64,11 +62,20 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
             d.ScanBlobPath, d.ScanFileName, d.ScanMimeType));
 
         // 4) проход по контексту: каждому объекту с совпавшей идентичностью проставляем
-        //    TargetField = реквизиты документа (вложенные $ref разрешит финальный проход).
+        //    TargetField = реквизиты документа.
         //    Сам обход — в MaterialQualityInjector: он рекурсивный, потому что материалы бывают
         //    не только массивом верхнего уровня (union-обёртка АОСР, issue #648).
-        if (exact)
+        if (certificateRefs is not null)
         {
+            // Раскрываем реквизиты сертификатов вне контекста материалов. Новый проход по материалам
+            // после подбора мог бы изменить ключ, по которому только что выбрали сертификат.
+            var certificates = new GenerationContext();
+            foreach (var (id, data) in reqByDoc)
+                certificates.Set(id.ToString(), data);
+            await certificateRefs.ResolveContextRefsAsync(certificates, instance.DocumentSetId, ct);
+            foreach (var id in reqByDoc.Keys.ToArray())
+                reqByDoc[id] = (JsonElement)certificates.Data[id.ToString()]!;
+
             var schema = new MaterialKeySchema(allTypes);
             var scoped = winners.ToDictionary(pair => pair.Key,
                 pair => new MaterialCertificateMatch(pair.Value.QualityDocumentId, pair.Value.Scope));

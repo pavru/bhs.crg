@@ -4,6 +4,7 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -84,6 +85,97 @@ public partial class QualityDocContextShapeTests
         Assert.True(row.TryGetProperty("Качество", out _), "Сертификат для раскрытой карточки отсутствует");
         Assert.Equal("QA-EXACT", CertificateName(row));
         Assert.DoesNotContain("$quality-entry-", row.GetRawText());
+    }
+
+    [Theory]
+    [InlineData(RefReader.MaxReferenceDepth, true)]
+    [InlineData(2 * RefReader.MaxReferenceDepth, false)]
+    public async Task CsvDocumentByIdResolvesMaterialBeforeSelectingCertificate(int hops, bool unitResolves)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(units.Id, true)));
+        var unitRef = $$"""{"$ref":"catalog","entryId":"{{unit.Id}}"}""";
+        var certType = await m.Send(new CreateDocumentTypeCommand("Сертификат со ссылкой", "ReferenceQualityDoc",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'ЕдиницаСертификата','type':'complex','typeId':'{{units.Id}}'}]}
+                """)));
+        var exact = await m.Send(new CreateQualityDocumentCommand(certType.Id, "QA-EXACT",
+            JsonDocument.Parse($$"""{"ЕдиницаСертификата":{{unitRef}}}"""), CatalogScope.System, null,
+            QualityDocSource.Manual, null, null, null));
+        var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"муфта | {unit.Id}")], exact.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта | ")], legacy.Id));
+
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник единицы", "CsvUnitReferenceSource",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Единица','type':'complex','typeId':'{{units.Id}}'}]}
+                """)));
+        for (var i = 0; i < hops; i++)
+        {
+            var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+            await m.Send(new UpdateRequisitesCommand(source.Id, JsonDocument.Parse($$"""{"Единица":{{unitRef}}}""")));
+            unitRef = $$"""{"$ref":"document","instanceId":"{{source.Id}}","fieldKey":"Единица"}""";
+        }
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id, JsonDocument.Parse($$"""
+            {"Материалы":[{"Артикул":"Муфта","Единица":{{unitRef}} }]}
+            """)));
+        var registryType = await m.Send(new CreateDocumentTypeCommand("Реестр актов", "QualityRegistry",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Акты','type':'doc-array','typeId':'{{seed.ActTypeId}}'}]}
+                """)));
+        var registry = await m.Send(new AddDocumentToSetCommand(seed.SetId, registryType.Id));
+        await BindAsync(scope, registry.Id, "Акты", $"Ид\n{act.Id}\n", new(), seed.ActTypeId, byIdColumn: "Ид");
+
+        var ctx = await BuildPreparedAsync(scope, registry.Id);
+        var resolvedAct = Assert.Single(((JsonElement)ctx.Data["Акты"]!).EnumerateArray());
+        var row = Assert.Single(resolvedAct.GetProperty("Материалы").EnumerateArray());
+        var diagnostics = new List<ResolutionDiagnostic>();
+        ResolutionScanner.ScanLeftoverRefs(ctx, diagnostics);
+        if (unitResolves)
+        {
+            Assert.Empty(diagnostics);
+            Assert.Equal("Штука", row.GetProperty("Единица").GetProperty("Наименование").GetString());
+            Assert.Equal("QA-EXACT", CertificateName(row));
+            Assert.Equal("Штука", row.GetProperty("Качество").GetProperty("ЕдиницаСертификата")
+                .GetProperty("Наименование").GetString());
+        }
+        else
+        {
+            var error = Assert.Single(diagnostics);
+            Assert.Equal(DiagnosticSeverity.Error, error.Severity);
+            Assert.Equal("ref-depth-limit", error.Code);
+            Assert.Equal("Акты[0].Материалы[0].Единица", error.Path);
+        }
+        Assert.DoesNotContain("$quality-entry-", resolvedAct.GetRawText());
+    }
+
+    [Fact]
+    public async Task BuildAsyncReportsMalformedRequiredDocumentReference()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var type = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой", "RequiredDocumentReferenceAct",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Документ','type':'doc-ref','typeId':'{{seed.ActTypeId}}','required':true}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, type.Id));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J("{'Документ':{'$ref':'instance','instanceId':123}}")));
+        var instance = (await m.Send(new GetDocumentInstanceQuery(act.Id)))!;
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        var built = await builder.BuildAsync(DocumentView.From(instance), TestAccess.All,
+            await builder.LoadSchemasAsync(default), default);
+
+        var error = Assert.Single(built.Resolution);
+        Assert.Equal(DiagnosticSeverity.Error, error.Severity);
+        Assert.Equal("leftover-ref", error.Code);
+        Assert.Equal("Документ", error.Path);
+        Assert.Contains("некорректный идентификатор", error.Message);
     }
 
     [Fact]
@@ -190,7 +282,7 @@ public partial class QualityDocContextShapeTests
         row.GetProperty("Качество").GetProperty(QualityDocShape.DisplayNameKey).GetString();
 
     private static async Task BindAsync(IServiceScope scope, Guid owner, string? target, string csv,
-        Dictionary<string, string> mapping, Guid? materializedType = null)
+        Dictionary<string, string> mapping, Guid? materializedType = null, string? byIdColumn = null)
     {
         var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
         var title = target ?? "Скалярные поля";
@@ -199,7 +291,7 @@ public partial class QualityDocContextShapeTests
         var detected = Assert.Single(await data.DetectSourceCandidatesAsync(upload.Id, TestAccess.All, default));
         var source = await data.CreateSourceAsync(upload.Id, new CreateSourceInput(title, detected.SheetOrPath, null), TestAccess.All, default);
         if (materializedType is { } type)
-            await data.SetMaterializationAsync(source.Id, type, mapping, null, null, default);
+            await data.SetMaterializationAsync(source.Id, type, mapping, null, byIdColumn, default);
         await data.CreateBindingAsync(new CreateBindingInput(owner, source.Id, target, materializedType is null ? mapping : null), default);
     }
 }
