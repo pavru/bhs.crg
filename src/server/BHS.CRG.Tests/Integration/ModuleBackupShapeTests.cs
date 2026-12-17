@@ -258,7 +258,7 @@ public class ModuleBackupShapeTests(IntegrationTestFixture fixture) : IAsyncLife
     {
         await SeedNodeAsync("строка");
 
-        await using var source = NpgsqlDataSource.Create(Connection);
+        await using var source = BackendConnectionTrace.CreateDataSource(Connection);
         await using var provider = new ServiceCollection()
             .AddDbContext<ShapesContext>(o => o.UseNpgsql(source))
             .BuildServiceProvider();

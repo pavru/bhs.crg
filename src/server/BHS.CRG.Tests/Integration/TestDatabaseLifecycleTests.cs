@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 
 namespace BHS.CRG.Tests.Integration;
@@ -50,6 +51,51 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Пул_освобождается_после_остановки_последнего_хоста_базы()
+    {
+        var shared = new NpgsqlConnectionStringBuilder(Connection(await CreateAsync())) { Pooling = true };
+        var other = new NpgsqlConnectionStringBuilder(Connection(await CreateAsync())) { Pooling = true };
+        await using var claim = await TestRunDatabase.LockAsync(shared.ConnectionString, TimeSpan.Zero);
+        await using var fixture = new IntegrationTestFixture();
+        await using var first = Host(shared.ConnectionString);
+        await using var second = Host(shared.ConnectionString);
+        await using var neighbor = Host(other.ConnectionString);
+        _ = first.Services;
+        _ = second.Services;
+        _ = neighbor.Services;
+
+        var sharedPid = await BackendPidAsync(shared.ConnectionString);
+        var neighborPid = await BackendPidAsync(other.ConnectionString);
+        await first.DisposeAsync();
+        Assert.Equal(sharedPid, await BackendPidAsync(shared.ConnectionString));
+        await second.DisposeAsync();
+        await using var sharedProbe = new NpgsqlConnection(Connection(shared.Database!));
+        await sharedProbe.OpenAsync();
+        await using var probe = new NpgsqlCommand("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid = @pid)", sharedProbe);
+        probe.Parameters.AddWithValue("pid", sharedPid);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (await probe.ExecuteScalarAsync(deadline.Token) is true)
+            await Task.Delay(25, deadline.Token);
+        Assert.Equal(neighborPid, await BackendPidAsync(other.ConnectionString));
+        await using var ping = new NpgsqlCommand("SELECT 1", claim);
+        Assert.Equal(1, await ping.ExecuteScalarAsync());
+
+        Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> Host(string connectionString) =>
+            fixture.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, config) =>
+                config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:Postgres"] = connectionString,
+                })));
+    }
+
+    private static async Task<int> BackendPidAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        return connection.ProcessID;
+    }
+
+    [Fact]
     public async Task Удаляет_только_зарегистрированные_базы_своего_прогона()
     {
         var owned = await CreateAsync();
@@ -93,7 +139,7 @@ public sealed class TestDatabaseLifecycleTests : IAsyncLifetime
         var tag = $"BHS.CRG tests, pid {Environment.ProcessId} {Guid.NewGuid():N}";
         var current = Registry(tag: tag);
         current.Track(Connection(name));
-        await using var pool = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(Connection(name))
+        await using var pool = BackendConnectionTrace.CreateDataSource(new NpgsqlConnectionStringBuilder(Connection(name))
         { Pooling = true, ApplicationName = tag }.ConnectionString);
         await using (var client = await pool.OpenConnectionAsync()) { }
         await current.CleanupAsync();
