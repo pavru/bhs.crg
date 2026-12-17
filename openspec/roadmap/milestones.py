@@ -559,8 +559,14 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return {(gate['change'], number) for number in [*gate['tasks'], *gate['unseenTasks']]}
         return {gate['change']}
 
+    published_parts = {
+        name: infer_parts({**changes[name], 'sections': source['sections']},
+                          source.get('publishedConfig', configs.get(name, {})))
+        for name, source in evidence.items() if name in changes and 'sections' in source
+    }
+
     def published_part_tasks(name, part):
-        inferred = master_parts.get(name, {}).get(part)
+        inferred = published_parts.get(name, {}).get(part)
         if inferred is None:
             return set()
         published = evidence.get(name, {}).get('publishedConfig', configs.get(name, {}))
@@ -575,20 +581,21 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     def published_waiting_refs(rules, name):
         refs = set()
         for ref, step, tasks in rules:
-            raw = {key: value for key, value in (('ref', ref), ('step', step), ('tasks', tasks))
-                   if value is not None}
             try:
-                refs.update(waiting_refs(condition(raw, name)))
-            except ValueError:
-                # Веха-предшественник может существовать только в опубликованном плане.
                 target, _, part = (ref or name).partition('#')
                 if part:
-                    try:
-                        target = resolve(target)
-                    except ValueError:
+                    target = resolve(target)
+                    if target in published_parts:
+                        # Опубликованная ссылка относится к составу вехи в том же снимке.
+                        pending = {n for _, n in master_pending.get(target, ())}
+                        refs.update((target, n) for n in pending & published_part_tasks(target, part))
                         continue
-                    pending = {n for _, n in master_pending.get(target, ())}
-                    refs.update((target, n) for n in pending & published_part_tasks(target, part))
+                raw = {key: value for key, value in (('ref', ref), ('step', step), ('tasks', tasks))
+                       if value is not None}
+                refs.update(waiting_refs(condition(raw, name)))
+            except ValueError:
+                # Ссылка, которую ещё нельзя раскрыть, ждёт обновления плана.
+                continue
         return refs
 
     waiting_graph = {}
@@ -616,7 +623,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         local = {task['n'] for task in tasks_by_change[name] if not task['obsolete']}
         unseen = {n for _, n in master_pending.get(name, ())} - local
         published = evidence.get(name, {}).get('publishedConfig', configs.get(name, {}))
-        for part in master_parts.get(name, {}):
+        for part in published_parts.get(name, {}):
             for n in unseen & published_part_tasks(name, part):
                 if refs := published_waiting_refs(required_after(published, part, n), name):
                     waiting_graph.setdefault((name, n), set()).update(refs)

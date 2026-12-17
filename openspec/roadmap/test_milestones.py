@@ -403,6 +403,39 @@ class RoadmapTests(unittest.TestCase):
         self.assertIn('Циклическое условие старта', part['versionWait'])
         self.assertIn(f'{packages}:4.5', part['versionWait'])
 
+    def test_unf_published_after_uses_published_scope_of_existing_milestone(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        for narrowing in (True, False):
+            with self.subTest(narrowing=narrowing):
+                changes, definitions = unf_without_progress()
+
+                def assign(config, reduced):
+                    config['parts']['1']['tasks'] = ['1.1', '1.2', '1.4'] if reduced else ['1.']
+                    config['parts']['2']['tasks'] = ['1.3', '2.'] if reduced else ['2.']
+
+                assign(definitions[packages], not narrowing)
+                ancestor = copy.deepcopy(definitions)
+                published = copy.deepcopy(ancestor)
+                assign(published[packages], narrowing)
+                published[desk]['after'].append({'ref': f'{packages}#1', 'for': ['1.1']})
+                definitions[packages]['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['1.3']})
+
+                master = published_archives('unf-10-apply-refresh')
+                for name in (packages, desk):
+                    master[name] = {'sections': copy.deepcopy(changes[name]['sections']),
+                                    'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+                attach_milestones(changes, definitions, master)
+                independent = changes['unf-01-odata-contract']['milestones'][0]
+                if narrowing:
+                    self.assertEqual(independent['state'], 'ready')
+                    self.assertNotIn('versionWait', independent)
+                    self.assertEqual(changes[desk]['milestones'][0]['startable'], ['1.2', '1.4'])
+                else:
+                    self.assertEqual(independent['state'], 'waiting')
+                    self.assertIn('Циклическое условие старта', independent['versionWait'])
+                    self.assertIn(f'{packages}:1.3', independent['versionWait'])
+                    self.assertIn(f'{desk}:1.1', independent['versionWait'])
+
     def test_unf_cycle_check_keeps_local_placement_of_replanned_task(self):
         changes, definitions = unf_without_progress()
         profile, desk, schedule = 'unf-03-construction-profile', 'unf-14-operator-desk', 'unf-11-schedule'
