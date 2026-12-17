@@ -46,55 +46,70 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         var winners = await MaterialQualityChain.WinnersForSetAsync(db, instance.DocumentSetId, ct);
         if (winners.Count == 0) return;
 
+        if (certificateRefs is not null)
+        {
+            var schema = new MaterialKeySchema(allTypes);
+            var scoped = winners.ToDictionary(pair => pair.Key,
+                pair => new MaterialCertificateMatch(pair.Value.QualityDocumentId, pair.Value.Scope));
+            var selected = new HashSet<Guid>();
+            ApplyExact(id =>
+            {
+                selected.Add(id);
+                return null;
+            });
+            if (selected.Count == 0) return;
+
+            // Раскрываем только выбранные сертификаты отдельно, чтобы сохранить ключи материалов.
+            var certificates = new GenerationContext();
+            foreach (var (id, data) in await LoadCertificatesAsync(selected.ToList(), ct))
+                certificates.Set(id.ToString(), data);
+            await certificateRefs.ResolveContextRefsAsync(certificates, instance.DocumentSetId, ct);
+            ApplyExact(id => (JsonElement?)certificates.Data.GetValueOrDefault(id.ToString()));
+            return;
+
+            void ApplyExact(Func<Guid, JsonElement?> certificate)
+            {
+                foreach (var key in ctx.Data.Keys.ToArray())
+                    if (ctx.Data[key] is JsonElement row && MaterialQualityInjector.TryInjectExact(row, identityFields,
+                        targetField, scoped, certificate, schema, schema.ContextFieldType(ctx, instance.DocumentTypeId, key),
+                        ctx.QualityReferenceKey, out var injected))
+                        ctx.Set(key, injected);
+            }
+        }
+
+        var byKey = winners.ToDictionary(pair => pair.Key, pair => pair.Value.QualityDocumentId);
+        var reqByDoc = await LoadCertificatesAsync(byKey.Values.Distinct().ToList(), ct);
+        InjectLegacy(ctx, identityFields, targetField, byKey, reqByDoc);
+    }
+
+    private async Task<Dictionary<Guid, JsonElement>> LoadCertificatesAsync(List<Guid> docIds, CancellationToken ct)
+    {
         // 3) нужные документы — в ТОЙ ЖЕ форме, что даёт развёрнутая instance-ссылка (issue #736):
         //    реквизиты плюс наименование, штамп типа и скан. Раньше здесь клались голые реквизиты,
         //    и один и тот же сертификат выглядел в контексте по-разному в зависимости от того, каким
         //    путём пришёл. Шаблон, написанный на «ссылочную» форму, молча давал пустоту на этой —
         //    в первую очередь на «.Скан», а печать сертификата приложением к акту идёт именно
         //    через связь материала.
-        //
-        var docIds = winners.Values.Select(link => link.QualityDocumentId).Distinct().ToList();
         var docs = await db.QualityDocuments.AsNoTracking()
             .Where(d => docIds.Contains(d.Id))
             .ToListAsync(ct);
-        var reqByDoc = docs.ToDictionary(d => d.Id, d => QualityDocShape.Build(
+        return docs.ToDictionary(d => d.Id, d => QualityDocShape.Build(
             d.Requisites.RootElement, d.DisplayName, d.DocumentTypeId,
             d.ScanBlobPath, d.ScanFileName, d.ScanMimeType));
+    }
 
+    private static void InjectLegacy(GenerationContext ctx, string[] identityFields, string targetField,
+        Dictionary<string, Guid> byKey, Dictionary<Guid, JsonElement> reqByDoc)
+    {
         // 4) проход по контексту: каждому объекту с совпавшей идентичностью проставляем
-        //    TargetField = реквизиты документа.
+        //    TargetField = реквизиты документа (вложенные $ref разрешит второй проход).
         //    Сам обход — в MaterialQualityInjector: он рекурсивный, потому что материалы бывают
         //    не только массивом верхнего уровня (union-обёртка АОСР, issue #648).
-        if (certificateRefs is not null)
+        foreach (var key in ctx.Data.Keys.ToList())
         {
-            // Раскрываем реквизиты сертификатов вне контекста материалов. Новый проход по материалам
-            // после подбора мог бы изменить ключ, по которому только что выбрали сертификат.
-            var certificates = new GenerationContext();
-            foreach (var (id, data) in reqByDoc)
-                certificates.Set(id.ToString(), data);
-            await certificateRefs.ResolveContextRefsAsync(certificates, instance.DocumentSetId, ct);
-            foreach (var id in reqByDoc.Keys.ToArray())
-                reqByDoc[id] = (JsonElement)certificates.Data[id.ToString()]!;
-
-            var schema = new MaterialKeySchema(allTypes);
-            var scoped = winners.ToDictionary(pair => pair.Key,
-                pair => new MaterialCertificateMatch(pair.Value.QualityDocumentId, pair.Value.Scope));
-            InjectRows((key, row) => MaterialQualityInjector.TryInjectExact(row, identityFields, targetField, scoped,
-                reqByDoc, schema, schema.ContextFieldType(ctx, instance.DocumentTypeId, key), ctx.QualityReferenceKey,
-                out var injected) ? injected : null);
-        }
-        else
-        {
-            var byKey = winners.ToDictionary(pair => pair.Key, pair => pair.Value.QualityDocumentId);
-            InjectRows((_, row) => MaterialQualityInjector.TryInject(row, identityFields, targetField, byKey,
-                reqByDoc, out var injected) ? injected : null);
-        }
-
-        void InjectRows(Func<string, JsonElement, JsonElement?> inject)
-        {
-            foreach (var key in ctx.Data.Keys.ToArray())
-                if (ctx.Data[key] is JsonElement row && inject(key, row) is { } injected)
-                    ctx.Set(key, injected);
+            if (ctx.Data[key] is not JsonElement el) continue;
+            if (MaterialQualityInjector.TryInject(el, identityFields, targetField, byKey, reqByDoc, out var injected))
+                ctx.Set(key, injected);
         }
     }
 }

@@ -42,37 +42,38 @@ public static class MaterialQualityInjector
         IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
         out JsonElement injected)
     {
-        injected = Walk(value, targetField, reqByDoc, Match, null, null, 0, out var changed);
+        injected = Walk(value, targetField, Match, null, null, 0, out var changed);
         return changed;
 
-        Guid? Match(JsonElement row, Guid? type)
+        JsonElement? Match(JsonElement row, Guid? type)
         {
             var key = MaterialIdentity.KeyOf(row, identityFields);
-            return !IdentityKey.IsEmpty(key) && byKey.TryGetValue(key, out var id) ? id : null;
+            return !IdentityKey.IsEmpty(key) && byKey.TryGetValue(key, out var id)
+                && reqByDoc.TryGetValue(id, out var data) ? data : null;
         }
     }
 
     public static bool TryInjectExact(JsonElement value, string[] identityFields, string targetField,
-        IReadOnlyDictionary<string, MaterialCertificateMatch> byKey, IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
+        IReadOnlyDictionary<string, MaterialCertificateMatch> byKey, Func<Guid, JsonElement?> certificate,
         MaterialKeySchema schema, Guid? declaredType, string? referenceMarker, out JsonElement injected)
     {
-        injected = Walk(value, targetField, reqByDoc, Match, schema, declaredType, 0, out var changed);
+        injected = Walk(value, targetField, Match, schema, declaredType, 0, out var changed);
         return changed;
 
-        Guid? Match(JsonElement row, Guid? type)
+        JsonElement? Match(JsonElement row, Guid? type)
         {
             var keys = MaterialIdentity.MatchKeysOf(row, identityFields, schema.ReferenceFields(type), referenceMarker);
             MaterialCertificateMatch? winner = null;
             foreach (var key in keys.InPriorityOrder())
                 if (byKey.TryGetValue(key, out var match) && (winner is null || match.Scope < winner.Value.Scope))
                     winner = match;
-            return winner?.DocumentId;
+            return winner is { } selected ? certificate(selected.DocumentId) : null;
         }
     }
 
     private static JsonElement Walk(
-        JsonElement value, string targetField, IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
-        Func<JsonElement, Guid?, Guid?> match, MaterialKeySchema? schema, Guid? declaredType,
+        JsonElement value, string targetField, Func<JsonElement, Guid?, JsonElement?> match,
+        MaterialKeySchema? schema, Guid? declaredType,
         int depth, out bool changed)
     {
         changed = false;
@@ -85,7 +86,7 @@ public static class MaterialQualityInjector
                 var items = new List<JsonElement>();
                 foreach (var item in value.EnumerateArray())
                 {
-                    items.Add(Walk(item, targetField, reqByDoc, match, schema, declaredType, depth + 1, out var itemChanged));
+                    items.Add(Walk(item, targetField, match, schema, declaredType, depth + 1, out var itemChanged));
                     changed |= itemChanged;
                 }
                 return changed ? JsonSerializer.SerializeToElement(items) : value;
@@ -102,14 +103,12 @@ public static class MaterialQualityInjector
                     // Внутрь уже стоящего документа качества не идём: его реквизиты — не данные
                     // материала, и искать в них материалы значит подмешивать сертификат в сертификат.
                     if (p.Name == targetField) { props[p.Name] = p.Value.Clone(); continue; }
-                    props[p.Name] = Walk(p.Value, targetField, reqByDoc, match, schema, schema?.FieldType(type, p.Name),
+                    props[p.Name] = Walk(p.Value, targetField, match, schema, schema?.FieldType(type, p.Name),
                         depth + 1, out var propChanged);
                     changed |= propChanged;
                 }
 
-                if (match(value, type) is { } docId
-                    && reqByDoc.TryGetValue(docId, out var reqs)
-                    && !MaterialIdentity.HasQualityDoc(value, targetField)) // не перетираем заданное вручную
+                if (!MaterialIdentity.HasQualityDoc(value, targetField) && match(value, type) is { } reqs)
                 {
                     props[targetField] = reqs;
                     changed = true;

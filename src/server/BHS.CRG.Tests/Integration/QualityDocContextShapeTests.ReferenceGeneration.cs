@@ -87,6 +87,32 @@ public partial class QualityDocContextShapeTests
         Assert.DoesNotContain("$quality-entry-", row.GetRawText());
     }
 
+    [Fact]
+    public async Task ExactMatchIgnoresReferencesInUnusedAndManuallyOverriddenCertificates()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        // Старая карточка с массивом вместо объекта ломает раскрытие ссылки на неё.
+        var card = await m.Send(new CreateCommonDataEntryCommand("Старая запись", units.Id,
+            J("[]"), CatalogScope.System, null, CreateAnyway: true));
+        var unused = await m.Send(new CreateQualityDocumentCommand(seed.CertTypeId, "QA-UNUSED",
+            J($$"""{'Единица':{'$ref':'catalog','entryId':'{{card.Id}}'} }"""),
+            CatalogScope.System, null, QualityDocSource.Manual, null, null, null));
+        var selected = await AddCertAsync(scope, seed.CertTypeId, "QA-SELECTED");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("кабель"), new("коробка")], unused.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("муфта")], selected.Id));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J("""
+            {'Материалы':[{'Артикул':'Муфта'},{'Артикул':'Коробка','Качество':{'displayName':'QA-MANUAL'}}]}
+            """)));
+
+        var ctx = await BuildPreparedAsync(scope, act.Id);
+        var rows = (JsonElement)ctx.Data["Материалы"]!;
+        Assert.Equal(new[] { "QA-SELECTED", "QA-MANUAL" }, rows.EnumerateArray().Select(CertificateName));
+    }
+
     [Theory]
     [InlineData(RefReader.MaxReferenceDepth, true)]
     [InlineData(2 * RefReader.MaxReferenceDepth, false)]
