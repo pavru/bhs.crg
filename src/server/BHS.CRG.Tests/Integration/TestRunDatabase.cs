@@ -75,7 +75,10 @@ internal static class TestRunDatabase
         if (Claims.ContainsKey(key)) return;
 
         var connection = await LockAsync(connectionString, patience);
-        if (!Claims.TryAdd(key, connection)) await connection.DisposeAsync();
+        if (Claims.TryAdd(key, connection))
+            BackendConnectionTrace.Claim("claim-held", connection);
+        else
+            await connection.DisposeAsync();
     }
 
     /// <summary>Освободить замок частной базы после остановки всех хостов сценария.</summary>
@@ -83,13 +86,19 @@ internal static class TestRunDatabase
     {
         EnsureTestName(connectionString);
         if (Claims.TryRemove(KeyOf(connectionString), out var connection))
-            await connection.DisposeAsync();
+            await ReleaseAsync(connection);
     }
 
     internal static async Task ReleaseAllClaimsAsync()
     {
         foreach (var key in Claims.Keys)
-            if (Claims.TryRemove(key, out var connection)) await connection.DisposeAsync();
+            if (Claims.TryRemove(key, out var connection)) await ReleaseAsync(connection);
+    }
+
+    private static async ValueTask ReleaseAsync(NpgsqlConnection connection)
+    {
+        BackendConnectionTrace.Claim("claim-release", connection);
+        await connection.DisposeAsync();
     }
 
     /// <summary>
