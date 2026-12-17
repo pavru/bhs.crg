@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from build import CHANGE, MOBILE_CHANGE, UNF_CHANGE, change_dirs, master_evidence, read_tasks
+from build import CHANGE, MOBILE_CHANGE, UNF_CHANGE, change_dirs, master_evidence, parse_tasks, read_tasks
 from milestones import attach_milestones, select
 
 HERE = Path(__file__).resolve().parent
@@ -466,6 +466,96 @@ class RoadmapTests(unittest.TestCase):
         part = changes[desk]['milestones'][0]
         self.assertEqual(part['startable'], ['1.2', '1.4'])
         self.assertNotIn('versionWait', part)
+
+    def test_unf_after_uses_replanned_scope_of_predecessor(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        reduced = {'1': ['1.1', '1.2', '1.4'], '2': ['1.3', '2.']}
+        full = {'1': ['1.'], '2': ['2.']}
+        for published_move in (True, False):
+            for narrowing in (True, False):
+                with self.subTest(published_move=published_move, narrowing=narrowing):
+                    changes, local = unf_without_progress()
+                    for part, members in (full if narrowing else reduced).items():
+                        local[packages]['parts'][part]['tasks'] = members
+                    ancestor = copy.deepcopy(local)
+                    published = copy.deepcopy(local)
+                    moved, other = (published, local) if published_move else (local, published)
+                    for part, members in (reduced if narrowing else full).items():
+                        moved[packages]['parts'][part]['tasks'] = members
+                    moved[packages]['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['1.3']})
+                    other[desk]['after'].append({'ref': f'{packages}#1', 'for': ['1.1']})
+
+                    master = published_archives('unf-10-apply-refresh')
+                    for name in (packages, desk):
+                        sections = copy.deepcopy(changes[name]['sections'])
+                        master[name] = {'sections': sections, 'ancestorSections': sections,
+                                        'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+                    attach_milestones(changes, local, master)
+                    independent = changes['unf-01-odata-contract']['milestones'][0]
+                    if narrowing:
+                        self.assertEqual(independent['state'], 'ready')
+                        self.assertNotIn('versionWait', independent)
+                    else:
+                        self.assertEqual(independent['state'], 'waiting')
+                        self.assertIn(f'{packages}:1.3', independent['versionWait'])
+                        self.assertIn(f'{desk}:1.1', independent['versionWait'])
+
+    def test_unf_after_does_not_restore_task_moved_in_local_checklist(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        ancestor = copy.deepcopy(local)
+        published = copy.deepcopy(local)
+        work = (HERE.parents[1] / changes[packages]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        item = '- [ ] 1.5 Проверить сведения о совместимости.\n'
+        _, before = parse_tasks(work.replace('- [ ] 1.4 ', item + '- [ ] 1.4 ', 1), packages)
+        _, changes[packages]['sections'] = parse_tasks(work.replace('- [ ] 2.11 ', item + '- [ ] 2.11 ', 1), packages)
+        old_task = next(t for section in before for t in section['items'] if t['n'] == '1.5')
+        moved_task = next(t for t in tasks(changes, packages) if t['n'] == '1.5')
+        self.assertEqual(old_task['vertex'], f'{packages}#1')
+        self.assertEqual(moved_task['vertex'], f'{packages}#2A')
+        local[desk]['after'].append({'ref': f'{packages}#1', 'for': ['1.1']})
+        published[packages]['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['1.5']})
+        master = published_archives('unf-10-apply-refresh')
+        for name, sections in ((packages, before), (desk, changes[desk]['sections'])):
+            master[name] = {'sections': sections, 'ancestorSections': sections,
+                            'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+        attach_milestones(changes, local, master)
+        independent = changes['unf-01-odata-contract']['milestones'][0]
+        self.assertEqual(independent['state'], 'ready')
+        self.assertNotIn('versionWait', independent)
+
+    def test_unf_after_follows_task_moved_between_milestones(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        for moved_in_master in (True, False):
+            for rule_in_destination in (True, False):
+                with self.subTest(published_move=moved_in_master, destination=rule_in_destination):
+                    changes, local = unf_without_progress()
+                    ancestor = copy.deepcopy(local)
+                    published = copy.deepcopy(local)
+                    moved = published if moved_in_master else local
+                    moved[desk]['parts']['1']['tasks'] = ['1.2', '1.3', '1.4']
+                    moved[desk]['parts']['2']['tasks'] = ['1.1', '2.']
+                    local[packages]['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['1.1']})
+                    part = '2' if rule_in_destination else '1'
+                    rule = {'ref': packages, 'tasks': ['1.1']}
+                    if rule_in_destination:
+                        rule['for'] = ['1.1']
+                    published[desk]['parts'][part]['after'].append(rule)
+
+                    master = published_archives('unf-10-apply-refresh')
+                    for name in (packages, desk):
+                        sections = copy.deepcopy(changes[name]['sections'])
+                        master[name] = {'sections': sections, 'ancestorSections': sections,
+                                        'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+                    attach_milestones(changes, local, master)
+                    independent = changes['unf-01-odata-contract']['milestones'][0]
+                    if rule_in_destination:
+                        self.assertEqual(independent['state'], 'waiting')
+                        self.assertIn(f'{packages}:1.1', independent['versionWait'])
+                        self.assertIn(f'{desk}:1.1', independent['versionWait'])
+                    else:
+                        self.assertEqual(independent['state'], 'ready')
+                        self.assertNotIn('versionWait', independent)
 
     def test_unf_cycle_check_keeps_local_placement_of_replanned_task(self):
         changes, definitions = unf_without_progress()
