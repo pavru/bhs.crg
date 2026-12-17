@@ -436,6 +436,37 @@ class RoadmapTests(unittest.TestCase):
                     self.assertIn(f'{packages}:1.3', independent['versionWait'])
                     self.assertIn(f'{desk}:1.1', independent['versionWait'])
 
+    def test_unf_unchanged_published_after_detects_cycle_when_milestone_expands(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        definitions[packages]['parts']['1']['tasks'] = ['1.1', '1.2', '1.4']
+        definitions[packages]['parts']['2']['tasks'] = ['1.3', '2.']
+        definitions[desk]['after'].append({'ref': f'{packages}#1', 'for': ['1.1']})
+        ancestor = copy.deepcopy(definitions)
+        published = copy.deepcopy(ancestor)
+        published[packages]['parts']['1']['tasks'] = ['1.']
+        published[packages]['parts']['2']['tasks'] = ['2.']
+        definitions[packages]['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['1.3']})
+        master = published_archives('unf-10-apply-refresh')
+        for name in (packages, desk):
+            sections = copy.deepcopy(changes[name]['sections'])
+            master[name] = {'sections': sections, 'ancestorSections': sections,
+                            'ancestorConfig': ancestor[name], 'publishedConfig': published[name]}
+
+        attach_milestones(changes, definitions, master)
+        part = changes[desk]['milestones'][0]
+        self.assertEqual(part['startable'], [])
+        self.assertIn('Циклическое условие старта', part['versionWait'])
+        self.assertIn(f'{packages}:1.3', part['versionWait'])
+        self.assertIn(f'{desk}:1.1', part['versionWait'])
+
+        # Та же ссылка при неизменном составе предшественника цикла не создаёт.
+        master[packages]['publishedConfig'] = ancestor[packages]
+        attach_milestones(changes, definitions, master)
+        part = changes[desk]['milestones'][0]
+        self.assertEqual(part['startable'], ['1.2', '1.4'])
+        self.assertNotIn('versionWait', part)
+
     def test_unf_cycle_check_keeps_local_placement_of_replanned_task(self):
         changes, definitions = unf_without_progress()
         profile, desk, schedule = 'unf-03-construction-profile', 'unf-14-operator-desk', 'unf-11-schedule'

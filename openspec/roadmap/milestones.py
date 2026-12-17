@@ -559,24 +559,33 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return {(gate['change'], number) for number in [*gate['tasks'], *gate['unseenTasks']]}
         return {gate['change']}
 
-    published_parts = {
-        name: infer_parts({**changes[name], 'sections': source['sections']},
-                          source.get('publishedConfig', configs.get(name, {})))
-        for name, source in evidence.items() if name in changes and 'sections' in source
-    }
+    def part_memberships(sections_key, config_key):
+        memberships = {}
+        for name, source in evidence.items():
+            if name not in changes or sections_key not in source:
+                continue
+            sections = source[sections_key]
+            config = source.get(config_key, configs.get(name, {}))
+            numbers = {t['n'] for section in sections for t in section['items']}
+            memberships[name] = {}
+            for part, inferred in infer_parts({**changes[name], 'sections': sections}, config).items():
+                settings = config.get('parts', {}).get(part, {})
+                memberships[name][part] = (
+                    {n for n in numbers if any(matches_selector(n, selector) for selector in settings['tasks'])}
+                    if 'tasks' in settings else {t['n'] for t in inferred['items']}
+                )
+        return memberships
 
-    def published_part_tasks(name, part):
-        inferred = published_parts.get(name, {}).get(part)
-        if inferred is None:
-            return set()
-        published = evidence.get(name, {}).get('publishedConfig', configs.get(name, {}))
-        settings = published.get('parts', {}).get(part, {})
-        if 'tasks' in settings:
-            pending = master_pending.get(name, set())
-            confirmed = set(evidence.get(name, {}).get('tasks', ()))
-            return {n for _, n in pending | confirmed
-                    if any(matches_selector(n, selector) for selector in settings['tasks'])}
-        return {t['n'] for t in inferred['items']}
+    published_parts = part_memberships('sections', 'publishedConfig')
+    ancestor_memberships = part_memberships('ancestorSections', 'ancestorConfig')
+
+    def published_scope_changed(target_id):
+        if not target_id:
+            return False
+        target, _, part = target_id.partition('#')
+        if target not in published_parts or target not in ancestor_memberships:
+            return False
+        return published_parts[target].get(part, set()) != ancestor_memberships[target].get(part, set())
 
     def published_waiting_refs(rules, name):
         refs = set()
@@ -588,7 +597,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     if target in published_parts:
                         # Опубликованная ссылка относится к составу вехи в том же снимке.
                         pending = {n for _, n in master_pending.get(target, ())}
-                        refs.update((target, n) for n in pending & published_part_tasks(target, part))
+                        refs.update((target, n) for n in pending & published_parts[target].get(part, set()))
                         continue
                 raw = {key: value for key, value in (('ref', ref), ('step', step), ('tasks', tasks))
                        if value is not None}
@@ -601,9 +610,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     waiting_graph = {}
     added_after = False
     for name, change in changes.items():
+        published = evidence.get(name, {}).get('publishedConfig', configs.get(name, {}))
         for part in change.get('milestones', []):
+            part_number = str(part['number'])
             deltas = {n: published_after_changes(configs.get(name, {}), evidence.get(name, {}),
-                                                 str(part['number']), n) for n in part['tasks']}
+                                                 part_number, n) for n in part['tasks']}
             for c, key in zip(part['conditions'], local_after_keys[(name, part['number'])]):
                 if c['optional']:
                     continue
@@ -612,7 +623,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     graph.setdefault((name, n), set()).update(
                         (c['change'], other) for other in needs
                         if (name, n) != (c['change'], other))
-                    if not c['done'] and key not in deltas[n][1]:
+                    if key is not None and published_scope_changed(c['target']) and key in required_after(published, part_number, n):
+                        # То же правило может получить новые рёбра после изменения состава его цели.
+                        deltas[n][0].add(key)
+                    elif not c['done'] and key not in deltas[n][1]:
                         waiting_graph.setdefault((name, n), set()).update(waiting_refs(c) - {(name, n)})
             for n, (new_rules, _) in deltas.items():
                 if refs := published_waiting_refs(new_rules, name):
@@ -622,9 +636,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         # Берём её принадлежность и действующие after из опубликованного плана.
         local = {task['n'] for task in tasks_by_change[name] if not task['obsolete']}
         unseen = {n for _, n in master_pending.get(name, ())} - local
-        published = evidence.get(name, {}).get('publishedConfig', configs.get(name, {}))
-        for part in published_parts.get(name, {}):
-            for n in unseen & published_part_tasks(name, part):
+        for part, members in published_parts.get(name, {}).items():
+            for n in unseen & members:
                 if refs := published_waiting_refs(required_after(published, part, n), name):
                     waiting_graph.setdefault((name, n), set()).update(refs)
                     added_after = True
