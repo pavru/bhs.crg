@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace BHS.CRG.Application.Generation;
 
 /// <summary>
@@ -8,8 +10,8 @@ namespace BHS.CRG.Application.Generation;
 /// организация, упомянутая трижды. Для генерации PDF это безразлично — шаблону нужны значения, —
 /// а внешнему читателю нет: без идентификатора ни свернуть повторы, ни проверить тождество.
 ///
-/// Ключи проставляются ТОЛЬКО по явной просьбе (<c>keepRefProvenance</c>), поэтому в data.json
-/// шаблона и в сохранённых данных их по-прежнему нет.
+/// Внешние ключи добавляются по запросу <c>keepRefProvenance</c>. Подбор сертификатов сохраняет ID
+/// под временным ключом, который снимается перед передачей данных шаблону.
 /// </summary>
 public static class RefProvenance
 {
@@ -18,6 +20,38 @@ public static class RefProvenance
 
     /// <summary>Идентификатор документа, развёрнутого на этом месте.</summary>
     public const string InstanceIdKey = "_instanceId";
+
+    public static string NewQualityReferenceKey() => $"$quality-entry-{Guid.NewGuid():N}";
+
+    internal static void RemoveQualityReferenceMarkers(GenerationContext context)
+    {
+        if (context.QualityReferenceKey is not { } marker) return;
+        foreach (var (key, value) in context.Data.ToArray())
+            if (value is JsonElement element && WithoutMarker(element, marker) is { } clean)
+                context.Set(key, clean);
+        context.QualityReferenceKey = null;
+    }
+
+    private static JsonElement? WithoutMarker(JsonElement value, string marker)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var properties = new Dictionary<string, JsonElement>();
+            var changed = false;
+            foreach (var property in value.EnumerateObject())
+            {
+                if (property.Name == marker) { changed = true; continue; }
+                var clean = WithoutMarker(property.Value, marker);
+                changed |= clean.HasValue;
+                properties[property.Name] = clean ?? property.Value;
+            }
+            return changed ? JsonSerializer.SerializeToElement(properties) : null;
+        }
+        if (value.ValueKind != JsonValueKind.Array) return null;
+        var items = value.EnumerateArray().Select(item => (Value: item, Clean: WithoutMarker(item, marker))).ToArray();
+        return items.Any(item => item.Clean.HasValue)
+            ? JsonSerializer.SerializeToElement(items.Select(item => item.Clean ?? item.Value)) : null;
+    }
 }
 
 /// <summary>

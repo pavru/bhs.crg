@@ -9,15 +9,38 @@ namespace BHS.CRG.Application.Generation;
 public class GenerationContext
 {
     private readonly Dictionary<string, object?> _data;
+    private readonly Dictionary<string, Guid?> _tabularBindingTypes;
 
     public GenerationContext(IEnumerable<string>? schemaKeys = null)
         : this(schemaKeys is null ? StringComparer.Ordinal : new SchemaKeyComparer(schemaKeys)) { }
 
-    private GenerationContext(IEqualityComparer<string> comparer) => _data = new(comparer);
+    private GenerationContext(IEqualityComparer<string> comparer)
+    {
+        _data = new(comparer);
+        _tabularBindingTypes = new(comparer);
+    }
 
     public void Set(string key, object? value) => _data[key] = value;
 
     public IReadOnlyDictionary<string, object?> Data => _data;
+
+    /// <summary>Типы строк привязанных наборов. Эти сведения не входят в данные шаблона.</summary>
+    public IReadOnlyDictionary<string, Guid?> TabularBindingTypes => _tabularBindingTypes;
+
+    public void SetScalarBinding(string key, object? value)
+    {
+        Set(key, value);
+        _tabularBindingTypes.Remove(key);
+    }
+
+    public void SetTabularBinding(string key, JsonElement value, Guid? rowTypeId)
+    {
+        Set(key, value);
+        _tabularBindingTypes[key] = rowTypeId;
+    }
+
+    /// <summary>Временный маркер ID ссылок в процессе сборки контекста.</summary>
+    public string? QualityReferenceKey { get; set; }
 
     /// <summary>
     /// Копия контекста с одним заменённым ключом. Значения не копируются — их никто не меняет; копия
@@ -26,9 +49,10 @@ public class GenerationContext
     /// </summary>
     public GenerationContext With(string key, object? value)
     {
-        var copy = new GenerationContext(_data.Comparer);
+        var copy = new GenerationContext(_data.Comparer) { QualityReferenceKey = QualityReferenceKey };
         foreach (var (k, v) in _data) copy._data[k] = v;
-        copy._data[key] = value;
+        foreach (var (k, v) in _tabularBindingTypes) copy._tabularBindingTypes[k] = v;
+        copy.SetScalarBinding(key, value);
         return copy;
     }
 

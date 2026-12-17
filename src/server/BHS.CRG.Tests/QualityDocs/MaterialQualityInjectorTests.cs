@@ -1,5 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Tests.QualityDocs;
 
@@ -85,6 +87,72 @@ public class MaterialQualityInjectorTests
         Assert.False(Inject("""[ { "Наименование": "проверка", "Артикул": "9999" } ]""", out var r));
         Assert.Null(CertNumberAt(r, "0"));
     }
+
+    [Theory]
+    [InlineData(CatalogScope.System, "старый")]
+    [InlineData(CatalogScope.Set, "ЕАЭС-1")]
+    public void ReferenceIdentityUsesScopeBeforeKeySpecificity(CatalogScope exactScope, string expected)
+    {
+        var type = MaterialType("ReferenceMaterial", """
+            {"fields":[{"key":"Наименование","type":"string","tags":["identity:1"]},
+              {"key":"Артикул","type":"complex","tags":["identity:2"]},
+              {"key":"ДокументПодтверждающийКачество","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        var referenceId = Guid.NewGuid();
+        var oldCertificate = Guid.NewGuid();
+        var byKey = new Dictionary<string, MaterialCertificateMatch>
+        {
+            [$"проверка | {referenceId}"] = new(DocId, exactScope),
+            ["проверка | "] = new(oldCertificate, CatalogScope.Set),
+        };
+        var requisites = new Dictionary<Guid, JsonElement>(Reqs)
+            { [oldCertificate] = JsonSerializer.SerializeToElement(new { Номер = "старый" }) };
+        var row = JsonSerializer.Deserialize<JsonElement>($$"""
+            {"Наименование":"проверка","Артикул":{"$ref":"catalog","entryId":"{{referenceId}}"} }
+            """);
+        var schema = new MaterialKeySchema([type]);
+
+        Assert.True(MaterialQualityInjector.TryInjectExact(row, IdentityFields, Target, byKey, requisites,
+            schema, type.Id, null, out var result));
+        Assert.Equal(expected, CertNumberAt(result));
+
+        var manual = JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement>
+        {
+            ["Наименование"] = row.GetProperty("Наименование"),
+            ["Артикул"] = row.GetProperty("Артикул"),
+            [Target] = JsonSerializer.SerializeToElement(new { Номер = "своё" }),
+        });
+        Assert.False(MaterialQualityInjector.TryInjectExact(manual, IdentityFields, Target, byKey, requisites,
+            schema, type.Id, null, out var kept));
+        Assert.Equal("своё", CertNumberAt(kept));
+    }
+
+    [Fact]
+    public void UntaggedReferenceWithSameKeyAsAnotherTypesIdentityKeepsPreviousLink()
+    {
+        var first = MaterialType("First", """
+            {"fields":[{"key":"Артикул","type":"string","tags":["identity:2"]},
+              {"key":"ДокументПодтверждающийКачество","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        var second = MaterialType("Second", """
+            {"fields":[{"key":"Наименование","type":"string","tags":["identity:1"]},
+              {"key":"Артикул","type":"complex"},
+              {"key":"ДокументПодтверждающийКачество","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        DocumentType[] types = [first, second];
+        var row = JsonSerializer.Deserialize<JsonElement>("""
+            {"Наименование":"проверка","Артикул":{"$ref":"catalog","entryId":"078e2c6e-7df6-43d2-8e35-87f5221c7020"}}
+            """);
+        var links = new Dictionary<string, MaterialCertificateMatch> { ["проверка | "] = new(DocId, CatalogScope.System) };
+
+        Assert.True(MaterialQualityInjector.TryInjectExact(row, MaterialIdentity.KeysOf(types), Target, links, Reqs,
+            new MaterialKeySchema(types), null, null, out var result));
+        Assert.Equal("ЕАЭС-1", CertNumberAt(result));
+    }
+
+    private static DocumentType MaterialType(string code, string schema) =>
+        DocumentType.Create(code, code, DocumentTypeKind.Composite, null, JsonDocument.Parse(schema),
+            TypeOwner.Core, TypeVisibility.Shared);
 
     [Fact]
     public void DoesNotDescend_IntoInjectedRequisites()

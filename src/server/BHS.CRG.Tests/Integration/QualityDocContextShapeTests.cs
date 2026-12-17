@@ -25,7 +25,7 @@ namespace BHS.CRG.Tests.Integration;
 /// то есть недостающим оказывался самый нужный ключ.</para>
 /// </summary>
 [Collection("Integration")]
-public class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyncLifetime
+public partial class QualityDocContextShapeTests(IntegrationTestFixture fixture) : IAsyncLifetime
 {
     public async Task InitializeAsync() => await fixture.ResetDatabaseAsync();
     public Task DisposeAsync() => Task.CompletedTask;

@@ -69,6 +69,30 @@ public static class BaseRefReader
 /// </summary>
 public static class RefReader
 {
+    /// <summary>Предел последовательных переходов по ссылкам, независимо от вложенности JSON.</summary>
+    public const int MaxReferenceDepth = 8;
+
+    public static bool TryDocumentField(JsonElement value, out Guid instanceId, out string fieldKey)
+    {
+        fieldKey = "";
+        if (!TryInstanceId(value, "document", out instanceId) || !value.TryGetProperty("fieldKey", out var field)
+            || field.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)) return false;
+        fieldKey = field.GetString() ?? "";
+        return true;
+    }
+
+    public static bool TryDocumentInstance(JsonElement value, out Guid instanceId) =>
+        TryInstanceId(value, "instance", out instanceId);
+
+    private static bool TryInstanceId(JsonElement value, string referenceType, out Guid instanceId)
+    {
+        instanceId = default;
+        return value.ValueKind == JsonValueKind.Object && value.TryGetProperty("$ref", out var kind)
+            && kind.ValueKind == JsonValueKind.String && kind.GetString() == referenceType
+            && value.TryGetProperty("instanceId", out var id) && id.ValueKind == JsonValueKind.String
+            && Guid.TryParse(id.GetString(), out instanceId);
+    }
+
     /// <summary>
     /// id всех объектов, на которые ссылается data через «$ref», рекурсивно.
     /// </summary>
