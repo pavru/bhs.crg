@@ -55,6 +55,38 @@ public partial class QualityDocContextShapeTests
     }
 
     [Fact]
+    public async Task ScalarCsvCatalogReferenceUsesExactCertificateForWholeMaterial()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(units.Id, true)));
+        var card = await AddCatalogRowAsync(scope, seed.MaterialTypeId, "Муфта", JsonDocument.Parse(MaterialRow(unit.Id)));
+        var exact = await AddCertAsync(scope, seed.CertTypeId, "QA-EXACT");
+        var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"муфта | {unit.Id}")], exact.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта | ")], legacy.Id));
+
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой на материал", "CsvCatalogMaterialAct",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        var mapping = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{seed.MaterialTypeId}}"}""";
+        await BindAsync(scope, act.Id, null, $"M\n{card.DisplayName}\n", new() { ["Материал"] = mapping });
+
+        var ctx = await BuildPreparedAsync(scope, act.Id);
+        var row = (JsonElement)ctx.Data["Материал"]!;
+        Assert.Equal("Муфта", row.GetProperty("Артикул").GetString());
+        Assert.Equal("Штука", row.GetProperty("Единица").GetProperty("Наименование").GetString());
+        Assert.True(row.TryGetProperty("Качество", out _), "Сертификат для раскрытой карточки отсутствует");
+        Assert.Equal("QA-EXACT", CertificateName(row));
+        Assert.DoesNotContain("$quality-entry-", row.GetRawText());
+    }
+
+    [Fact]
     public async Task PreparedReferenceKeysKeepBothCertificatesInPdf()
     {
         TypstRequired.Ensure();
@@ -127,9 +159,7 @@ public partial class QualityDocContextShapeTests
         await entity.ApplyDefaultsAsync(ctx, view);
         await entity.ResolveEnumLabelsAsync(ctx, view);
         var quality = Assert.IsType<QualityLinkResolver>(scope.ServiceProvider.GetRequiredService<IQualityLinkResolver>());
-        await quality.InjectExactAsync(ctx, view);
-        RefProvenance.RemoveQualityReferenceMarkers(ctx);
-        await entity.ResolveContextRefsAsync(ctx, view.DocumentSetId);
+        await quality.ResolveAndInjectExactAsync(ctx, view, entity);
         return ctx;
     }
 

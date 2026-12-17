@@ -11,8 +11,17 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
     public Task InjectAsync(GenerationContext ctx, DocumentView instance, CancellationToken ct = default) =>
         InjectAsync(ctx, instance, exact: false, ct);
 
-    internal Task InjectExactAsync(GenerationContext ctx, DocumentView instance, CancellationToken ct = default) =>
-        InjectAsync(ctx, instance, exact: true, ct);
+    /// <summary>Точный подбор после применения привязок к контексту из <c>ResolveForQualityLinksAsync</c>.</summary>
+    internal async Task ResolveAndInjectExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
+        CancellationToken ct = default)
+    {
+        // Привязки могут добавить целые карточки как $ref. Раскрываем их с UUID до подбора.
+        await entity.ResolveContextRefsAsync(ctx, instance.DocumentSetId, ct);
+        await InjectAsync(ctx, instance, exact: true, ct);
+        RefProvenance.RemoveQualityReferenceMarkers(ctx);
+        // Раскрываем ссылки из подставленных сертификатов перед передачей контекста шаблону.
+        await entity.ResolveContextRefsAsync(ctx, instance.DocumentSetId, ct);
+    }
 
     private async Task InjectAsync(GenerationContext ctx, DocumentView instance, bool exact, CancellationToken ct)
     {
@@ -43,7 +52,7 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         //    в первую очередь на «.Скан», а печать сертификата приложением к акту идёт именно
         //    через связь материала.
         //
-        //    Вложенные ссылки в реквизитах здесь НЕ разворачиваем, как и раньше: их разберёт второй
+        //    Вложенные ссылки в реквизитах здесь НЕ разворачиваем, как и раньше: их разберёт финальный
         //    проход резолвера (ResolveContextRefsAsync). Общая функция от этого не зависит — она
         //    только собирает форму.
         var docIds = winners.Values.Select(link => link.QualityDocumentId).Distinct().ToList();
@@ -55,7 +64,7 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
             d.ScanBlobPath, d.ScanFileName, d.ScanMimeType));
 
         // 4) проход по контексту: каждому объекту с совпавшей идентичностью проставляем
-        //    TargetField = реквизиты документа (вложенные $ref разрешит второй проход).
+        //    TargetField = реквизиты документа (вложенные $ref разрешит финальный проход).
         //    Сам обход — в MaterialQualityInjector: он рекурсивный, потому что материалы бывают
         //    не только массивом верхнего уровня (union-обёртка АОСР, issue #648).
         if (exact)

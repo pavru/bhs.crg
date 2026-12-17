@@ -23,7 +23,7 @@ public static class RefProvenance
 
     public static string NewQualityReferenceKey() => $"$quality-entry-{Guid.NewGuid():N}";
 
-    internal static void RemoveQualityReferenceMarkers(GenerationContext context)
+    public static void RemoveQualityReferenceMarkers(GenerationContext context)
     {
         if (context.QualityReferenceKey is not { } marker) return;
         foreach (var (key, value) in context.Data.ToArray())
