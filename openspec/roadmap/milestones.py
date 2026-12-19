@@ -159,10 +159,10 @@ def pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges, p
         if not vertex_tasks.get(node):
             raise ValueError(f'У вершины {node} нет чеклиста')
         for ref in deps:
-            if ref in published_targets:
-                # Состояние такого предшественника читаем из master отдельно.
-                continue
             if ref not in graph:
+                if ref in published_targets:
+                    # Предшественника нет в локальном чеклисте. Состояние читаем из master.
+                    continue
                 raise ValueError(f'Неизвестный предшественник {node}: {ref}')
             if ref == f'{name}#start':
                 continue
@@ -273,7 +273,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     removed_edges = {node: set(ancestor_vertices.get(node, [])) - set(deps)
                      for node, deps in master_vertices.items()}
     published_targets = published_only.keys() | {f'{name}#start' for name in published_only}
-    published_targets.update(node for node in master_vertices if node.partition('#')[0] in published_only)
+    published_targets.update(master_vertices)
     internal, vertices, pr_graph = pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges,
                                                  published_targets)
     graph = attach_completions(changes, {name: configs[name] for name in changes if name in configs},
@@ -501,6 +501,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     sequence_waits = set()
     sequence_steps = {node for node in master_vertices if node.partition('#')[0] in published_only
                       and node.partition('#')[0] in sequential}
+    for name in sequential:
+        for part in master_parts.get(name, {}).values():
+            sequence_steps.update(f'{name}#{step}' for step in step_ids(part.get('prSteps', ())))
     for name, change in changes.items():
         if name.endswith('-00-epic'):
             continue
@@ -615,12 +618,20 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 remaining.append(ref)
         return True
 
-    def published_step_done(node):
-        return published_checklist_done(node) and sequential_prefix_done(node)
+    def published_step_done(node, acceptance_chain=()):
+        if node in acceptance_chain or not published_checklist_done(node) or not sequential_prefix_done(node):
+            return False
+        if node.partition('#')[2].startswith('accept-') and (acceptance_chain or node not in vertices):
+            # Для приёмки из master одна отметка недостаточна. При синхронизации
+            # локальный чеклист также потребовал бы завершить её предшественников.
+            return all(published_step_done(ref, (*acceptance_chain, node))
+                       for ref in master_vertices.get(node, ()))
+        return True
 
     def pending_published_prerequisites(node):
         refs = dict.fromkeys(new_published_prerequisites(node))
-        refs.update(dict.fromkeys(ref for ref in vertices.get(node, ()) if ref in published_targets))
+        refs.update(dict.fromkeys(ref for ref in vertices.get(node, ())
+                                  if ref in published_targets and ref not in vertices))
         return [ref for ref in refs if not published_step_done(ref)]
 
     def step_done(node, own):
@@ -629,7 +640,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return archive_done(name)
         if step == 'start':
             return True
-        if name in published_only:
+        if node not in vertices and node in master_vertices:
             return published_step_done(node)
         picked = [t for t in tasks_by_change[name] if t.get('vertex') == node and not t['obsolete']]
         if not picked:
@@ -686,8 +697,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         published_target = target_name in published_only
         target_tasks = tasks_by_change.get(target_name, ())
         target_id = target_name + '#' + number if number else None
+        part = (next((m for m in changes.get(target_name, {}).get('milestones', ()) if m['id'] == target_id), None)
+                if number else None)
+        published_phase = bool(number and part is None)
         pending_remote = []
-        if number and published_target:
+        if published_phase:
             layout = merged_layouts.get(target_name, master_parts.get(target_name, {}))
             if number not in layout:
                 raise ValueError(f'Неизвестная веха {target_id}')
@@ -699,15 +713,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             pending_remote = sorted({n for _, n in master_pending.get(target_name, ())
                                      if n in numbers or n in published_numbers})
             picked = []
-            done = bool(numbers) and not pending_remote and numbers <= {
-                n for _, n in evidence[target_name].get('tasks', ())
-            }
+            confirmed = {n: node for node, n in evidence[target_name].get('tasks', ())}
+            done = bool(numbers) and not pending_remote and numbers <= confirmed.keys()
+            if done and target_name == own:
+                done = all(published_step_done(confirmed[n]) for n in numbers
+                           if (confirmed[n] or '').partition('#')[2].startswith('accept-'))
             label = f'{target_name} / веха {number}: задачи выполнены'
         elif number:
-            target = changes[target_name]
-            part = next((m for m in target['milestones'] if m['id'] == target_id), None)
-            if part is None:
-                raise ValueError(f'Неизвестная веха {target_id}')
             picked = [t for t in select(target_tasks, part['tasks']) if not t['obsolete']]
             pending_remote = sorted(extra_pending(target_name, number, picked, external=target_name != own))
             phase = (target_name, number)
@@ -717,7 +729,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             step = raw.get('step')
-            if step and not published_target:
+            if step and step in vertices:
                 picked = select(target_tasks, raw['tasks'])
                 done = step_done(step, own)
                 labels = [t['n'] for t in picked if not t['obsolete']]
@@ -732,10 +744,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             label = (f'{target_name}: архив и отметка зонтика в master'
                      if master is not None else f'{target_name}: change архивирован')
         visible = sorted((t for t in picked if not t['obsolete']), key=lambda t: t['merged'])
-        source = (evidence[target_name]['publishedPath'] if published_target
-                  else changes[target_name]['path'] + '/tasks.md')
+        source = evidence.get(target_name, {}).get('publishedPath') if published_target or published_phase else None
+        source = source or changes[target_name]['path'] + '/tasks.md'
         return {
-            'change': target_name, 'target': None if published_target else target_id, 'tasks': [t['n'] for t in visible],
+            'change': target_name, 'target': None if published_phase else target_id, 'tasks': [t['n'] for t in visible],
             'explicitTasks': bool(number) or 'tasks' in raw,
             'unseenTasks': pending_remote,
             'label': raw.get('label', label), 'done': done, 'optional': raw.get('optional', False),
@@ -888,6 +900,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 if n not in local_numbers.get(name, ()) and vertex in master_vertices:
                     remote_steps.add(vertex)
         remote_steps.update(ref for refs in added.values() for ref in refs if ref in master_vertices)
+        remote_steps.update(ref for refs in vertices.values() for ref in refs if ref in master_vertices)
         remote_steps.difference_update(vertices)
         while remote_steps:
             node = remote_steps.pop()
