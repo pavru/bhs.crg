@@ -88,18 +88,15 @@ export function invalidSourceDiagnosticsByField(
   if (!sourceErrors?.length) return byField;
 
   const fieldKey = diagnosticFieldKeys(sources?.schemaFields);
-  const externalFields = new Set([
-    ...Object.keys(sources?.pluginData ?? {}),
-    ...(sources?.boundFields ?? []),
-  ].map(fieldKey));
+  const pluginFields = new Set(Object.keys(sources?.pluginData ?? {}).map(fieldKey));
   const savedRefs = indexReferences(saved).byPath;
   const editedPaths = indexReferences(edited).byReference;
   const seenPaths = new Set<string>();
   for (const item of sourceErrors) {
     const field = fieldKey(topField(item.path));
     let path = item.path;
-    // Данные плагина и наборов подставляются при генерации. Их индексы не зависят от правки реквизитов.
-    if (!externalFields.has(field)) {
+    // Плагин допускает псевдоним регистра. Привязка набора должна указывать на точный ключ поля.
+    if (!pluginFields.has(field) && !sources?.boundFields.has(field)) {
       const originalPath = savedReferencePath(path, savedRefs);
       const original = savedRefs.get(originalPath);
       if (!original) continue;

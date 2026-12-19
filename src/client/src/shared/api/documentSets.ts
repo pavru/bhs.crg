@@ -27,11 +27,12 @@ export function useGetAvailableInstances(setId: string | undefined) {
   });
 }
 
-export function useGetDocumentSet(id: string | undefined) {
+export function useGetDocumentSet(id: string | undefined, { subscribed = true }: { subscribed?: boolean } = {}) {
   return useQuery({
     queryKey: ['document-sets', id],
     queryFn: () => apiClient.get<DocumentSet>(`/document-sets/${id}`).then((r) => r.data),
     enabled: !!id,
+    subscribed,
   });
 }
 

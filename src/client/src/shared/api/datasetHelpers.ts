@@ -228,6 +228,7 @@ interface FieldKeyBinding {
     origin?: DataOrigin;
     recognitionStale?: boolean;
     staleReason?: DataSetStaleReason | null;
+    materializeTypeId?: string | null;
     materializeMapping?: Record<string, string> | null;
   };
 }
@@ -246,12 +247,11 @@ interface FieldKeyBinding {
  * колонки строк, а не реквизиты документа. Смешай эти два случая — и поле получило бы признак от
  * источника, который его не заполняет.
  */
-function bindingFieldKeys(b: FieldKeyBinding): string[] {
+export function bindingFieldKeys(b: FieldKeyBinding): string[] {
   if (b.targetFieldKey) return [b.targetFieldKey];
-  // Эффективный маппинг — собственный, а при пустом берётся с материализации источника: ровно так
-  // же считаются поля, которые форма делает read-only. Разойдись эти два правила — часть полей
-  // стала бы нередактируемой без объяснения, откуда взялось значение.
-  return Object.keys(Object.keys(b.mapping).length > 0 ? b.mapping : (b.source?.materializeMapping ?? {}));
+  // Сервер считает маппинг из одних пустых значений пустым (DataSetMappingValue.IsEmptyMapping).
+  const useSource = b.source?.materializeTypeId != null && Object.values(b.mapping).every(value => !value);
+  return Object.keys(useSource ? (b.source?.materializeMapping ?? {}) : b.mapping);
 }
 
 function computeFieldKeysWhere(

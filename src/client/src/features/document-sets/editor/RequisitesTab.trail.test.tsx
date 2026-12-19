@@ -33,8 +33,8 @@ const fields: SchemaField[] = [
   { key: 'Номер', title: 'Номер', type: 'string', required: false },
 ] as SchemaField[];
 
-const binding = { id: 'b1', ownerId: 'doc', sourceId: 's1', targetFieldKey: null,
-  mapping: { Количество: 'Количество', Примечание: 'Наименование' },
+const binding = { id: 'b1', ownerId: 'doc', sourceId: 's1', targetFieldKey: null as string | null,
+  mapping: { Количество: 'Количество', Примечание: 'Наименование' } as Record<string, string>,
   source: { id: 's1', name: 'Шапка счёта', origin: 'Recognized', recognitionStale: false, staleReason: null } };
 
 const damagedSource = { $ref: 'document', instanceId: 'old', fieldKey: 'Источник', displayName: 'Повреждённый источник' };
@@ -52,13 +52,13 @@ const savedDocument: DocumentInstance = { ...originalDocument, requisites: { И�
   updatedAt: '2026-05-12T10:01:00Z' };
 
 function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typeof damagedSource[],
-  loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] }), pluginData = {}) {
+  loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] }), pluginData = {}, bindings = [binding]) {
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/account/access') {
       return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
     }
     if (url === '/generate/validate/doc') return loadDiagnostics();
-    return { data: url === '/datasets/bindings' ? [binding] : [] };
+    return { data: url === '/datasets/bindings' ? bindings : [] };
   });
   vi.mocked(apiClient.post).mockImplementation(() => Promise.resolve({ data: [] }));
   const requisites = diagnostic ? { Источник: rows ?? damagedSource } : { Дата: '2026-05-12' };
@@ -114,9 +114,13 @@ it('убирает ошибку удалённой строки массива �
   expect(screen.queryByText(note)).toBeNull();
 });
 
-it('сохраняет ошибку повреждённой ссылки под её текущим индексом после удаления соседней строки', async () => {
+it.each([
+  { scenario: 'без привязки массива', bindings: [binding] },
+  { scenario: 'с устаревшей привязкой к ключу другого регистра', bindings: [{ ...binding, targetFieldKey: 'источник' }] },
+])('сдвигает ошибку повреждённой ссылки после удаления соседней строки ($scenario)', async ({ bindings }) => {
   const path = 'Источник[1]';
-  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError }, [healthySource, damagedSource]);
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError },
+    [healthySource, damagedSource], undefined, undefined, bindings);
 
   expect(await screen.findByText(`${path} — ${sourceError}`)).toBeDefined();
   fireEvent.click(screen.getByRole('button', { name: /Источник.*2 стр/u }));
@@ -125,6 +129,18 @@ it('сохраняет ошибку повреждённой ссылки под
   expect(screen.getByText(damagedSource.displayName)).toBeDefined();
   expect(screen.getByText(`Источник[0] — ${sourceError}`)).toBeDefined();
   expect(screen.queryByText(`${path} — ${sourceError}`)).toBeNull();
+});
+
+it('оставляет ошибку CSV у поля, которое заполняет материализация при пустом собственном маппинге', async () => {
+  const path = 'Источник.Ссылка';
+  const materialized = { ...binding, mapping: { Номер: '' },
+    source: { ...binding.source, materializeTypeId: 'material', materializeMapping: { Источник: '@@ref:Карточка' } } };
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError },
+    undefined, undefined, undefined, [materialized]);
+
+  fireEvent.click(await screen.findByRole('button', { name: /Заполняются автоматически/u }));
+  expect(await screen.findByText(`${path} — ${sourceError}`)).toBeDefined();
+  expect(screen.queryByRole('button', { name: damagedSource.displayName })).toBeNull();
 });
 
 it('сохраняет вложенный путь раскрытия при сдвиге и не дублирует ошибку одинаковых ссылок', () => {
@@ -215,8 +231,14 @@ it.each(['успех', 'ошибка'])('при переходе в «Генер
     </SnackbarProvider></MemoryRouter>
   </QueryClientProvider>);
 
+  let showedOldError = false;
+  const watcher = new MutationObserver(() => {
+    const panel = screen.queryByRole('tabpanel', { name: 'Генерация' });
+    showedOldError ||= panel?.textContent?.includes(sourceError) ?? false;
+  });
   try {
     await screen.findByText(sourceError);
+    watcher.observe(document.body, { subtree: true, childList: true, characterData: true });
     fireEvent.click(screen.getByRole('button', { name: damagedSource.displayName }));
     fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
     fireEvent.click(screen.getByRole('tab', { name: 'Генерация' }));
@@ -228,10 +250,12 @@ it.each(['успех', 'ошибка'])('при переходе в «Генер
     expect(within(generation).queryByText(sourceError)).toBeNull();
   } finally {
     await act(async () => { finishRefresh(); });
+    watcher.disconnect();
   }
   await waitFor(() => expect(client.isFetching({ queryKey: ['document-sets', 'set'] })).toBe(0));
   expect(validate).toHaveBeenCalledTimes(2);
   expect(screen.queryByText(sourceError)).toBeNull();
+  expect(showedOldError).toBe(false);
 });
 
 describe('RequisitesTab: хвост поля из источника и под замком', () => {

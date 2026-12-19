@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { Icon } from '@/shared/ui/Icon';
 import { ArrowBack, Edit, RightPanelClose, RightPanelOpen } from '@/shared/ui/icons';
 import { DocumentObservationsChip } from './DocumentObservations';
-import { useRenameDocumentInstance, useResolutionDiagnostics, brokenRefPaths } from '@/shared/api/documentSets';
+import { useGetDocumentSet, useRenameDocumentInstance, useResolutionDiagnostics, brokenRefPaths } from '@/shared/api/documentSets';
 import { useListDataSetBindings } from '@/shared/api/datasets';
 import { FUNCTIONAL_TAG } from '@/shared/api/tags';
 import type { DocumentInstance, DocumentType } from '@/shared/api/types';
@@ -76,13 +76,17 @@ type InstanceTab = 'requisites' | 'quality' | 'generation' | 'sources';
 /** Основа идентификаторов вкладок и панелей: редактор открыт на экране один. */
 const TABS_ID = 'instance-editor';
 
-export function InstanceEditor({ instance, setId, docType, allDocTypes, otherInstances, onClose, onDirtyChange }: {
+export function InstanceEditor({ instance: fallbackInstance, setId, docType, allDocTypes, otherInstances, onClose, onDirtyChange }: {
   instance: DocumentInstance; setId: string; docType: DocumentType | undefined;
   allDocTypes: DocumentType[]; otherInstances: DocumentInstance[];
   /** Уйти из документа (к комплекту). Без вопроса о правках: его задаёт сам редактор. */
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
+  // Страница подписана на комплект. При смене вкладки читаем уже записанный ответ PUT из кэша:
+  // уведомление страницы о записи может прийти после первого рендера новой вкладки.
+  const { data: currentSet } = useGetDocumentSet(setId, { subscribed: false });
+  const instance = currentSet?.instances.find(i => i.id === fallbackInstance.id) ?? fallbackInstance;
   const schemaFields = docType ? resolveEffectiveFields(docType, allDocTypes) : [];
   const [tab, setTab] = useState<InstanceTab>('requisites');
   // Свод битых ссылок для бейджа на вкладке «Реквизиты» (issue #334). Общий кэш с индикаторами полей

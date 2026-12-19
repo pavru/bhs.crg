@@ -22,7 +22,7 @@ import { validateConstraint, isMissing, PrimitiveInput, FileField, ImageField, c
 import { evalComputed, referencedKeys } from '@/shared/utils/computedExpression';
 import { DocumentPreviewPanel } from './DocumentPreviewPanel';
 import { useListDataSetBindings, usePreviewDataSetBindings } from '@/shared/api/datasets';
-import { computeRecognizedFieldKeys, computeStaleFieldKeys, computeStaleReasonByField, staleReasonText } from '@/shared/api/datasetHelpers';
+import { bindingFieldKeys, computeRecognizedFieldKeys, computeStaleFieldKeys, computeStaleReasonByField, staleReasonText } from '@/shared/api/datasetHelpers';
 import { SourceOriginIcon } from '@/shared/ui/SourceOriginIcon';
 import { mergeBindingPreviewsIntoValues } from '@/shared/api/datasetHelpers';
 import { Button } from '@/shared/ui/Button';
@@ -116,15 +116,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   // привязки эффективный маппинг — собственный (binding.mapping), а если он пуст — с материализации
   // источника (binding.source.materializeMapping, issue #19), см. DataSetMappingValue.EffectiveMappingJson.
   const { data: dsBindings = [] } = useListDataSetBindings({ ownerId: instance.id });
-  const sourceBoundFields = useMemo(() => {
-    const s = new Set<string>();
-    for (const b of dsBindings) {
-      if (b.targetFieldKey) { s.add(b.targetFieldKey); continue; }
-      const effectiveMapping = Object.keys(b.mapping).length > 0 ? b.mapping : (b.source?.materializeMapping ?? {});
-      for (const key of Object.keys(effectiveMapping)) s.add(key);
-    }
-    return s;
-  }, [dsBindings]);
+  const sourceBoundFields = useMemo(() => new Set(dsBindings.flatMap(bindingFieldKeys)), [dsBindings]);
   // Поля, чей источник — распознанный скан (то же правило разбора привязки, что выше; признак
   // происхождения считает сервер). Человеку у read-only поля иначе неоткуда узнать, что значение
   // прочитала модель, — а к прочитанному моделью и доверие другое.
