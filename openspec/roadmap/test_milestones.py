@@ -1265,6 +1265,65 @@ class RoadmapTests(unittest.TestCase):
         self.assertIn(f'{desk}:8.5', notice)
         self.assertIn('вехи 1 и 2', notice)
 
+    def test_unf_clean_checklist_merge_rejects_selector_for_removed_task(self):
+        desk = 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        removed = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        old = removed.replace('- [ ] 1.4 ', '- [ ] 8.5 Дополнительная проверка.\n- [ ] 1.4 ', 1)
+        base = copy.deepcopy(definitions)
+        base[desk]['parts']['1']['tasks'] = ['1.1', '1.2', '1.3', '1.4']
+        selected = copy.deepcopy(base)
+        selected[desk]['parts']['1']['tasks'].append('8.5')
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for working, current, local, published in ((old, removed, selected, base), (removed, old, base, selected)):
+            with self.subTest(local_removal=working == removed):
+                changes[desk]['sections'] = parse_tasks(working, desk)[1]
+                evidence, wait = config_evidence(changes, text(local), text(base), text(published),
+                                                 (desk, working, old, current))
+                self.assertIsNone(wait)
+                attach_milestones(changes, local, evidence)
+                self.assertIn(f"{desk}, веха 1: не найдены задачи по условию '8.5'", changes[desk]['completionWait'])
+                self.assertFalse(any(part['startable'] for change in changes.values()
+                                     for part in change.get('milestones', [])))
+
+    def test_unf_clean_checklist_merge_checks_cycles_in_the_resulting_pr_step(self):
+        desk, packages = 'unf-14-operator-desk', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        original = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        original = original.replace('- [ ] 2.11 ', '- [ ] 2.10 Дополнительная проверка.\n- [ ] 2.11 ', 1)
+        heading = '### PR 2B. Выбор на нескольких страницах и продолжение\n\n'
+        moved = original.replace(heading, '', 1).replace('- [ ] 2.11 ', heading + '- [ ] 2.11 ', 1)
+        local, published = copy.deepcopy(definitions), copy.deepcopy(definitions)
+        local[packages]['after'].append({'ref': desk, 'tasks': ['2.13'], 'for': ['1.1']})
+        published[desk]['after'].append({'ref': packages, 'tasks': ['1.1'], 'for': ['2.19']})
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for old, working, step in ((original, moved, '2B'), (moved, original, '2A')):
+            with self.subTest(merged_step=step):
+                current = old.replace('- [ ] 2.12 ', '- [ ] 2.19 Проверить вход.\n- [ ] 2.12 ', 1)
+                changes[desk]['sections'] = parse_tasks(working, desk)[1]
+                evidence, wait = config_evidence(changes, text(local), text(definitions), text(published),
+                                                 (desk, working, old, current))
+                self.assertIsNone(wait)
+                evidence.update(published_archives('unf-10-apply-refresh'))
+                merged = evidence[desk]['mergedSections']
+                task = next(t for s in merged for t in s['items'] if t['n'] == '2.19')
+                self.assertEqual(task['vertex'], f'{desk}#{step}')
+                attach_milestones(changes, local, evidence)
+                first = changes[desk]['milestones'][0]
+                if step == '2A':
+                    self.assertEqual(first['startable'], [])
+                    self.assertIn(f'{desk}:2.19', first['versionWait'])
+                    self.assertIn(f'{packages}:1.1', first['versionWait'])
+                else:
+                    self.assertIn('1.1', first['startable'])
+                    self.assertNotIn('versionWait', first)
+
     def test_unf_invalid_json_after_clean_merge_pauses_recommendations(self):
         changes, definitions = unf_without_progress()
         base = '{"changes":{"unf-14":{"after":[\n\n\n\n]}}}\n'

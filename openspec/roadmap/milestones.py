@@ -81,16 +81,23 @@ def task_key(task):
     return task.get('vertex'), task['n']
 
 
-def merged_assignments(name, numbers, inferred, config, *, check_unique):
+def merged_assignments(name, numbers, inferred, config, *, validate):
     """Применяем селекторы к физическим разделам задач."""
     assigned = dict.fromkeys(numbers)
     for part in sorted(inferred, key=int):
         selectors = config.get('parts', {}).get(part, {}).get('tasks')
-        members = (inferred[part] if selectors is None else
-                   [n for n in numbers if any(matches_selector(n, selector) for selector in selectors)])
+        members = inferred[part]
+        if selectors is not None:
+            members = {}
+            for selector in selectors:
+                matches = [n for n in numbers if matches_selector(n, selector)]
+                if validate and not matches:
+                    raise ValueError(f'{name}, веха {part}: не найдены задачи по условию {selector!r} '
+                                     'в итоговом чеклисте. Согласуйте состав вех.')
+                members.update(dict.fromkeys(matches))
         for number in members:
             previous = assigned[number]
-            if check_unique and previous is not None:
+            if validate and previous is not None:
                 raise ValueError(f'{name}:{number} назначена нескольким PR после слияния условий '
                                  f'(вехи {previous} и {part}). Согласуйте состав вех.')
             assigned[number] = part
@@ -332,13 +339,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 for n, part in placements.items():
                     if part is not None:
                         inferred.setdefault(part, []).append(n)
-                effective_parts[name] = merged_assignments(name, placements, inferred, config, check_unique=False)
+                effective_parts[name] = merged_assignments(name, placements, inferred, config, validate=False)
                 continue
             numbers = dict.fromkeys(t['n'] for section in sections for t in section['items'])
             inferred = {part: dict.fromkeys(t['n'] for t in phase['items'])
                         for part, phase in infer_parts({**changes[name], 'sections': sections}, config).items()}
             try:
-                assigned = merged_assignments(name, numbers, inferred, config, check_unique=True)
+                assigned = merged_assignments(name, numbers, inferred, config, validate=True)
             except ValueError as error:
                 assignment_error = assignment_error or str(error)
                 version_wait = assignment_error
@@ -789,11 +796,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             combined.setdefault(node, set()).update(refs)
             combined.setdefault(node.partition('#')[0], set()).add(node)
         for name, tasks in tasks_by_change.items():
-            # Номер задачи задаёт её вершину в графе. Если в рабочей ветке
-            # задачу перенесли, прежний шаг из master не должен стать её вторым владельцем.
+            # При чистом слиянии раздел итогового чеклиста задаёт единственную вершину
+            # задачи. Для отсутствующих строк оставляем известные локальные и опубликованные связи.
             membership = {t['n']: t.get('vertex') for t in tasks if not t['obsolete']}
             for vertex, number in master_task_keys.get(name, ()):
                 membership.setdefault(number, vertex)
+            for section in evidence.get(name, {}).get('mergedSections', ()):
+                membership.update((t['n'], t.get('vertex')) for t in section['items'])
             for number, vertex in membership.items():
                 key = (name, number)
                 combined.setdefault(name, set()).add(key)
