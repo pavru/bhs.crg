@@ -21,11 +21,32 @@ export function brokenRefCountsByField(paths: Set<string>): Map<string, number> 
   return counts;
 }
 
-export function invalidSourceDiagnosticsByField(diagnostics: ResolutionDiagnostic[] | undefined) {
+function referenceAtPath(value: unknown, parts: string[]) {
+  for (const key of parts) {
+    if (isFieldRef(value)) return value;
+    if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) return undefined;
+    value = (value as Record<string, unknown>)[key];
+  }
+  return isFieldRef(value) ? value : undefined;
+}
+
+export function invalidSourceDiagnosticsByField(
+  diagnostics: ResolutionDiagnostic[] | undefined,
+  saved: unknown,
+  edited: unknown,
+) {
   const byField = new Map<string, ResolutionDiagnostic[]>();
   for (const item of diagnostics ?? []) {
     if (item.code !== 'invalid-source-data') continue;
-    const key = item.path.split(/[.[]/)[0];
+    // Диагностика относится к сохранённой ссылке по этому пути. Редактирование
+    // может заменить её или сдвинуть индексы, сохранив другие ссылки в поле.
+    const parts = item.path.replace(/\[(\d+)\]/gu, '.$1').split('.');
+    const previous = referenceAtPath(saved, parts);
+    const current = referenceAtPath(edited, parts);
+    if (!previous || !current || previous.$ref !== current.$ref
+      || previous.entryId !== current.entryId || previous.instanceId !== current.instanceId
+      || previous.fieldKey !== current.fieldKey) continue;
+    const key = parts[0];
     const errors = byField.get(key);
     if (errors) errors.push(item);
     else byField.set(key, [item]);

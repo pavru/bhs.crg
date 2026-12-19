@@ -162,9 +162,10 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   // читает панель «Проверить ссылки»), только если в реквизитах есть ссылки. Instance-промахи фронт
   // ловит сам в DocRefField; catalog/глубокие пути приходят из этой диагностики (code=leftover-ref).
   const hasRefValues = useMemo(() => containsRef(values), [values]);
-  const { data: resolutionDiagnostics } = useResolutionDiagnostics(instance.id, hasRefValues);
+  const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance.id, hasRefValues);
   const brokenPaths = useMemo(() => brokenRefPaths(resolutionDiagnostics), [resolutionDiagnostics]);
-  const invalidSources = useMemo(() => invalidSourceDiagnosticsByField(resolutionDiagnostics), [resolutionDiagnostics]);
+  const invalidSources = useMemo(() => invalidSourceDiagnosticsByField(checkedRefs && !checkingRefs ? resolutionDiagnostics : undefined,
+    instance.requisites, values), [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values]);
   // Число битых ссылок под полем (по верхнему сегменту пути) — для свод-бейджей раздела и агрегата
   // на контейнерном поле (issue #334). Прямая ссылка (path == field.key) рисуется danger-плиткой
   // инлайн; «глубокие» пути (внутри complex/массива) видимы только через агрегат-бейдж.
@@ -436,7 +437,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
             );
           }
           const raw = values[field.key];
-          const sourceNotes = invalidSources.size > 0 && containsRef(raw) && invalidSources.get(field.key)?.map(({ path, message }) =>
+          const sourceNotes = invalidSources.get(field.key)?.map(({ path, message }) =>
             <BrokenRefNote key={path} message={path === field.key ? message : `${path} — ${message}`} />);
           const missing = showValidation && isFieldMissing(field, raw);
           const bound = sourceBoundFields.has(field.key);

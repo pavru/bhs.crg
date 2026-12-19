@@ -6,7 +6,8 @@ import { MemoryRouter } from 'react-router';
 import { apiClient } from '@/shared/api/client';
 import type { ResolutionDiagnostic } from '@/shared/api/documentSets';
 import type { SchemaField } from '@/shared/api/schema';
-import type { DocumentInstance } from '@/shared/api/types';
+import type { DocumentInstance, DocumentType } from '@/shared/api/types';
+import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
 import { RequisitesTab } from './RequisitesTab';
 
 /**
@@ -34,7 +35,11 @@ const binding = { id: 'b1', ownerId: 'doc', sourceId: 's1', targetFieldKey: null
   mapping: { Количество: 'Количество', Примечание: 'Наименование' },
   source: { id: 's1', name: 'Шапка счёта', origin: 'Recognized', recognitionStale: false, staleReason: null } };
 
-function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic) {
+const damagedSource = { $ref: 'document', instanceId: 'old', fieldKey: 'Источник', displayName: 'Повреждённый источник' };
+const healthySource = { ...damagedSource, instanceId: 'healthy', displayName: 'Исправный источник' };
+const sourceError = 'В документе-источнике (id old) некорректный формат реквизитов.';
+
+function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, isArray = false) {
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/account/access') {
       return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
@@ -43,21 +48,22 @@ function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic) {
     return { data: url === '/datasets/bindings' ? [binding] : [] };
   });
   vi.mocked(apiClient.post).mockImplementation(() => Promise.resolve({ data: [] }));
-  const requisites = diagnostic
-    ? { Источник: { $ref: 'document', instanceId: 'source', fieldKey: 'Поле', displayName: 'Ссылка на поле источника' } }
-    : { Дата: '2026-05-12' };
-  const schemaFields = diagnostic
-    ? [{ key: 'Источник', title: 'Источник', type: 'complex', required: false } as SchemaField]
-    : fields;
+  const sourceField = { key: 'Источник', title: 'Источник', type: 'complex', typeId: 'material' } as SchemaField;
+  const sourceType = { id: 'source-type', name: 'Акт', kind: 'Document', schema: { fields: [sourceField] } } as unknown as DocumentType;
+  const materialType = { id: 'material', name: 'Материал', kind: 'Composite', schema: { fields: [] } } as unknown as DocumentType;
+  const replacement = { id: healthySource.instanceId, documentTypeId: sourceType.id, name: healthySource.displayName,
+    requisites: { Источник: { Наименование: 'Муфта' } } } as unknown as DocumentInstance;
+  const requisites = diagnostic ? { Источник: isArray ? [damagedSource, healthySource] : damagedSource } : { Дата: '2026-05-12' };
+  const schemaFields = diagnostic ? [{ ...sourceField, type: isArray ? 'array' : 'complex' } as SchemaField] : fields;
   const instance = { id: 'doc', documentSetId: 'set', documentTypeId: 'type', name: 'АОСР',
     requisites, updatedAt: '' } as unknown as DocumentInstance;
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter>
-        <RequisitesTab instance={instance} setId="set" schemaFields={schemaFields} allDocTypes={[]} docType={undefined}
-          otherInstances={[]} onClose={() => {}} onDirty={() => {}} saveRef={{ current: null } as never}
-          onBaseState={() => {}} baseControlRef={{ current: null }} />
-      </MemoryRouter>
+      <MemoryRouter><SnackbarProvider>
+        <RequisitesTab instance={instance} setId="set" schemaFields={schemaFields} allDocTypes={[sourceType, materialType]}
+          docType={undefined} otherInstances={[replacement]} onClose={() => {}} onDirty={() => {}}
+          saveRef={{ current: null }} onBaseState={() => {}} baseControlRef={{ current: null }} />
+      </SnackbarProvider></MemoryRouter>
     </QueryClientProvider>);
 }
 
@@ -65,13 +71,36 @@ function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic) {
 const cellOf = (name: string) => screen.getByLabelText(name).closest('.col-span-1') as HTMLElement;
 
 it('показывает ошибку реквизитов существующего источника и убирает её при снятии ссылки', async () => {
-  const message = 'В документе-источнике (id source) некорректный формат реквизитов.';
-  renderTab(true, { severity: 'error', code: 'invalid-source-data', path: 'Источник', message });
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path: 'Источник', message: sourceError });
 
-  expect(await screen.findByText(message)).toBeDefined();
+  expect(await screen.findByText(sourceError)).toBeDefined();
   expect(screen.queryByText(/целевой объект не найден или удалён/u)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Снять ссылку' }));
-  expect(screen.queryByText(message)).toBeNull();
+  expect(screen.queryByText(sourceError)).toBeNull();
+});
+
+it('убирает ошибку прежнего источника сразу после замены ссылки', async () => {
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path: 'Источник', message: sourceError });
+
+  expect(await screen.findByText(sourceError)).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: damagedSource.displayName }));
+  fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
+
+  expect(screen.getByRole('button', { name: /Исправный источник/u })).toBeDefined();
+  expect(screen.queryByText(sourceError)).toBeNull();
+});
+
+it('убирает ошибку удалённой строки массива при оставшейся исправной ссылке', async () => {
+  const path = 'Источник[0]';
+  const note = `${path} — ${sourceError}`;
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError }, true);
+
+  expect(await screen.findByText(note)).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: /Источник.*2 стр/u }));
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить строку 1' }));
+
+  expect(screen.getByText(healthySource.displayName)).toBeDefined();
+  expect(screen.queryByText(note)).toBeNull();
 });
 
 describe('RequisitesTab: хвост поля из источника и под замком', () => {
