@@ -79,6 +79,8 @@ export function invalidSourceDiagnosticsByField(
     if (!field) continue;
     let path = item.path;
     if (!item.field?.isExternal) {
+      if (item.field?.requisitePath === null) continue;
+      path = item.field?.requisitePath ?? path;
       const originalPath = savedReferencePath(path, savedRefs);
       const original = savedRefs.get(originalPath);
       if (!original) continue;

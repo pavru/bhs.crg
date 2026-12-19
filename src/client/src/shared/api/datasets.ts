@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { filenameFromContentDisposition, saveBlob } from './attachments';
-import { resolutionDiagnosticsKey } from './documentSets';
+import { resolutionDiagnosticsKey, resolutionDiagnosticsPrefix } from './documentSets';
 import type {
   CatalogScope, ColumnExprDef, DataSetBinding, DataSetBindingOwner, DataSetBindingPreviewResult, DataSetFile,
   DataSetPreview, DataSetSource, GostGrouping, GostGroupingGroup, MaterializeDiscriminator,
@@ -103,7 +103,12 @@ export function useDeleteDataSetFile() {
   const qc = useQueryClient();
   return useMutation<void, Error, { id: string; scope: CatalogScope; scopeId?: string }>({
     mutationFn: ({ id }) => apiClient.delete(`/datasets/files/${id}`).then(() => undefined),
-    onSuccess: () => invalidateFiles(qc),
+    onSuccess: () => {
+      // Удаление файла каскадно снимает привязки, а DELETE не возвращает их владельцев.
+      void qc.resetQueries({ queryKey: resolutionDiagnosticsPrefix });
+      void qc.invalidateQueries({ queryKey: ['datasets', 'bindings'] });
+      invalidateFiles(qc);
+    },
   });
 }
 

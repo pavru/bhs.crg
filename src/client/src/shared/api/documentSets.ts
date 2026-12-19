@@ -310,10 +310,11 @@ export interface ResolutionDiagnostic {
    * ссылка цела, но резолвер до неё не дошёл (issue #723), "missing-required" — пустое обязательное.
    */
   code?: string;
-  field?: { key: string | null; isExternal: boolean } | null;
+  field?: { key: string | null; isExternal: boolean; requisitePath?: string | null } | null;
 }
 
-export const resolutionDiagnosticsKey = (instanceId: string) => ['resolution-diagnostics', instanceId] as const;
+export const resolutionDiagnosticsPrefix = ['resolution-diagnostics'] as const;
+export const resolutionDiagnosticsKey = (instanceId: string) => [...resolutionDiagnosticsPrefix, instanceId] as const;
 
 /**
  * Панель «Проверить ссылки» и индикаторы полей читают общий кэш диагностики (issue #332).

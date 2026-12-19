@@ -29,8 +29,12 @@ public record ResolutionDiagnostic(DiagnosticSeverity Severity, string Path, str
     public ResolutionDiagnosticField? Field { get; init; }
 }
 
-/// <summary>Ключ поля схемы и признак подстановки значения плагином или привязкой набора.</summary>
-public sealed record ResolutionDiagnosticField(string? Key, bool IsExternal);
+/// <summary>Ключ поля схемы, признак внешнего значения и путь к исходному значению реквизита.</summary>
+public sealed record ResolutionDiagnosticField(string? Key, bool IsExternal, string? RequisitePath = null)
+{
+    internal ResolutionDiagnosticField ForResolvedPath(string path, int contextKeyLength)
+        => RequisitePath is { } root ? this with { RequisitePath = root + path[contextKeyLength..] } : this;
+}
 
 /// <summary>
 /// Исключение, прерывающее генерацию при наличии ошибок разрешения ссылок.
@@ -52,7 +56,7 @@ public static class ResolutionScanner
     {
         foreach (var (key, value) in ctx.Data)
             if (value is JsonElement el)
-                Walk(key, el, diagnostics, describeField?.Invoke(key));
+                Walk(key, el, diagnostics, describeField?.Invoke(key), key.Length);
     }
 
     /// <summary>
@@ -71,7 +75,8 @@ public static class ResolutionScanner
                 $"Обязательное поле «{f.Title ?? f.Key}» не заполнено.", "missing-required"));
     }
 
-    private static void Walk(string path, JsonElement el, List<ResolutionDiagnostic> diagnostics, ResolutionDiagnosticField? field)
+    private static void Walk(string path, JsonElement el, List<ResolutionDiagnostic> diagnostics,
+        ResolutionDiagnosticField? field, int contextKeyLength)
     {
         switch (el.ValueKind)
         {
@@ -107,7 +112,7 @@ public static class ResolutionScanner
                             "ref-depth-limit"),
                         RefUnresolved.InvalidSourceData => new ResolutionDiagnostic(DiagnosticSeverity.Error, path,
                             $"В документе-источнике{id} некорректный формат реквизитов.", RefUnresolved.InvalidSourceData)
-                            { Field = field },
+                            { Field = field?.ForResolvedPath(path, contextKeyLength) },
                         // Не ошибка, а незаконченная работа: документ-источник на месте, поле в нём
                         // ещё не заполнили. Связать «как в АОСР» и заполнить АОСР потом — нормальный
                         // порядок, и выпуск документа он блокировать не должен (issue #762).
@@ -128,13 +133,13 @@ public static class ResolutionScanner
                     return; // глубже не идём — внутренность ссылки не данные
                 }
                 foreach (var p in el.EnumerateObject())
-                    Walk($"{path}.{p.Name}", p.Value, diagnostics, field);
+                    Walk($"{path}.{p.Name}", p.Value, diagnostics, field, contextKeyLength);
                 break;
 
             case JsonValueKind.Array:
                 var i = 0;
                 foreach (var item in el.EnumerateArray())
-                    Walk($"{path}[{i++}]", item, diagnostics, field);
+                    Walk($"{path}[{i++}]", item, diagnostics, field, contextKeyLength);
                 break;
         }
     }

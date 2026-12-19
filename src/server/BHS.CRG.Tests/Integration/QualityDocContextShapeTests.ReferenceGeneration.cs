@@ -249,11 +249,54 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
         Assert.Equal("invalid-source-data", diagnostic.Code);
         Assert.Equal($"{key}[0]", diagnostic.Path);
-        Assert.Equal(new ResolutionDiagnosticField(key, fromPlugin), diagnostic.Field);
+        Assert.Equal(new ResolutionDiagnosticField(key, fromPlugin, fromPlugin ? null : $"{key}[0]"), diagnostic.Field);
     }
 
-    [Fact]
-    public async Task InvalidSourceDiagnosticDisappearsWhenTheCsvBindingIsRemoved()
+    [Theory]
+    [InlineData(true, "k[0]", "K[0]")]
+    [InlineData(false, "K[0]", "k[0]")]
+    public async Task InvalidSourceDiagnosticNamesTheRequisiteThatSuppliesTheValue(
+        bool inherited, string contextPath, string requisitePath)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var receiverType = await m.Send(new CreateDocumentTypeCommand("Реестр источников", "AliasedReferenceRegistry",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'K','type':'doc-array','typeId':'{{seed.ActTypeId}}'}]}
+                """)));
+        var broken = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var healthy = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(broken.Id, J("[]")));
+        await m.Send(new UpdateRequisitesCommand(healthy.Id, J("{'Материалы':[]}")));
+        var brokenRef = $"{{'$ref':'document','instanceId':'{broken.Id}','fieldKey':'Материалы'}}";
+        var healthyRef = $"{{'$ref':'document','instanceId':'{healthy.Id}','fieldKey':'Материалы'}}";
+        var registry = await m.Send(new AddDocumentToSetCommand(seed.SetId, receiverType.Id));
+        if (inherited)
+        {
+            var parent = await m.Send(new AddDocumentToSetCommand(seed.SetId, receiverType.Id));
+            await m.Send(new UpdateRequisitesCommand(parent.Id, J($"{{'k':[{healthyRef}]}}")));
+            await m.Send(new UpdateRequisitesCommand(registry.Id, J($"{{'_baseRef':{{'kind':'instance','id':'{parent.Id}'}},'K':[{brokenRef}]}}")));
+        }
+        else
+        {
+            await m.Send(new UpdateRequisitesCommand(registry.Id, J($"{{'K':[{healthyRef}],'k':[{brokenRef}]}}")));
+        }
+
+        var instance = (await m.Send(new GetDocumentInstanceQuery(registry.Id)))!;
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        var built = await builder.BuildAsync(DocumentView.From(instance), TestAccess.All,
+            await builder.LoadSchemasAsync(default), default);
+
+        var diagnostic = Assert.Single(built.Resolution, item => item.Code == "invalid-source-data");
+        Assert.Equal(contextPath, diagnostic.Path);
+        Assert.Equal(new ResolutionDiagnosticField("K", false, requisitePath), diagnostic.Field);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidSourceDiagnosticDisappearsWhenTheCsvBindingIsRemoved(bool deleteFile)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -282,7 +325,10 @@ public partial class QualityDocContextShapeTests
 
         var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
         var binding = Assert.Single(await data.ListBindingsAsync(registry.Id, default));
-        Assert.True(await data.DeleteBindingAsync(binding.Id, default));
+        var removed = deleteFile
+            ? await data.DeleteFileAsync(Assert.IsType<BindingFileDto>(binding.Source?.File).Id, default)
+            : await data.DeleteBindingAsync(binding.Id, default);
+        Assert.True(removed);
         var detached = await builder.BuildAsync(view, TestAccess.All, schemas, default);
         Assert.DoesNotContain(detached.All, item => item.Code == "invalid-source-data");
     }

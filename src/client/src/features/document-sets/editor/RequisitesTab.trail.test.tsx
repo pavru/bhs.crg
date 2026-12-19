@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { PropsWithChildren } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { apiClient } from '@/shared/api/client';
-import type { ResolutionDiagnostic } from '@/shared/api/documentSets';
+import { resolutionDiagnosticsKey, useResolutionDiagnostics, type ResolutionDiagnostic } from '@/shared/api/documentSets';
+import { useDeleteDataSetFile } from '@/shared/api/datasets';
 import type { SchemaField } from '@/shared/api/schema';
 import type { DocumentInstance, DocumentSet, DocumentType } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
@@ -53,7 +55,7 @@ const savedDocument: DocumentInstance = { ...originalDocument, requisites: { И�
 
 function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typeof damagedSource[],
   loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] }), pluginData = {}, bindings = [binding],
-  fieldKey = sourceField.key) {
+  fieldKey = sourceField.key, storedRequisites?: DocumentInstance['requisites']) {
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/account/access') {
       return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
@@ -62,7 +64,7 @@ function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typ
     return { data: url === '/datasets/bindings' ? bindings : [] };
   });
   vi.mocked(apiClient.post).mockImplementation(() => Promise.resolve({ data: [] }));
-  const requisites = diagnostic ? { [fieldKey]: rows ?? damagedSource } : { Дата: '2026-05-12' };
+  const requisites = storedRequisites ?? (diagnostic ? { [fieldKey]: rows ?? damagedSource } : { Дата: '2026-05-12' });
   const schemaFields = diagnostic ? [{ ...sourceField, key: fieldKey, type: rows ? 'array' : 'complex' } as SchemaField] : fields;
   const instance = { ...originalDocument, requisites, pluginData };
   const saveRef: SaveRef = { current: null };
@@ -111,6 +113,29 @@ it('убирает ошибку ручного K при отдельном кл�
   fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
   expect(screen.getByRole('button', { name: /Исправный источник/u })).toBeDefined();
   expect(screen.queryByText(sourceError)).toBeNull();
+});
+
+it('показывает ошибку собственного K при диагностике по пути k, полученному из базы', async () => {
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path: 'k', message: sourceError,
+    field: { key: 'K', isExternal: false, requisitePath: 'K' } }, undefined, undefined, undefined, undefined, 'K');
+
+  expect(await screen.findByText(sourceError)).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: damagedSource.displayName }));
+  fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
+  expect(screen.queryByText(sourceError)).toBeNull();
+});
+
+it('оставляет ошибку действующего k при замене исправной ссылки в другом написании K', async () => {
+  const previousHealthy = { ...healthySource, instanceId: 'previous-healthy', displayName: 'Прежняя исправная ссылка' };
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path: 'K', message: sourceError,
+    field: { key: 'K', isExternal: false, requisitePath: 'k' } }, undefined, undefined, undefined, undefined, 'K',
+    { K: previousHealthy, k: damagedSource });
+
+  expect(await screen.findByText(`k — ${sourceError}`)).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: previousHealthy.displayName }));
+  fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
+  expect(screen.getByRole('button', { name: /Исправный источник/u })).toBeDefined();
+  expect(screen.getByText(`k — ${sourceError}`)).toBeDefined();
 });
 
 it('убирает ошибку удалённой строки массива при оставшейся исправной ссылке', async () => {
@@ -209,6 +234,28 @@ it.each([false, true])('заново проверяет ручную ссылк�
   await waitFor(() => expect(validate).toHaveBeenCalledTimes(2));
   await act(async () => { finishPrevious(previousResult); });
   expect(screen.queryByText(note)).toBeNull();
+});
+
+it('при возврате в документ после удаления CSV-файла не переиспользует результат проверки старой привязки', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  const bindingKey = ['datasets', 'bindings', originalDocument.id];
+  client.setQueryData(bindingKey, [{ ...binding, targetFieldKey: 'Источник' }]);
+  client.setQueryData([...resolutionDiagnosticsKey(originalDocument.id), originalDocument.updatedAt], [
+    { severity: 'error', code: 'invalid-source-data', path: 'Источник[0]', message: sourceError,
+      field: { key: 'Источник', isExternal: true } },
+  ]);
+  vi.mocked(apiClient.delete).mockResolvedValue({ data: undefined });
+  vi.mocked(apiClient.get).mockResolvedValue({ data: [] });
+
+  const { result: file } = renderHook(() => useDeleteDataSetFile(), { wrapper });
+  await act(async () => { await file.current.mutateAsync({ id: 'csv', scope: 'System' }); });
+  expect(apiClient.delete).toHaveBeenCalledWith('/datasets/files/csv');
+
+  const { result: diagnostics } = renderHook(() => useResolutionDiagnostics(originalDocument, true), { wrapper });
+  await waitFor(() => expect(diagnostics.current.data).toEqual([]));
+  expect(apiClient.get).toHaveBeenCalledWith('/generate/validate/doc', expect.anything());
+  expect(client.getQueryState(bindingKey)?.isInvalidated).toBe(true);
 });
 
 it('сопоставляет по одному пути на каждую оставшуюся строку с повторяющейся ссылкой', () => {

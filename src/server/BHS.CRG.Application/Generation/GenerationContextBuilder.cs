@@ -78,7 +78,8 @@ public class GenerationContextBuilder(
             if (!schemaKeys.TryAdd(field.Key, field.Key)) schemaKeys[field.Key] = null;
         // Оставшиеся $ref — ошибки: ссылка на удалённую запись не разрешилась.
         ResolutionScanner.ScanLeftoverRefs(context, resolution,
-            key => new ResolutionDiagnosticField(schemaKeys.GetValueOrDefault(key), context.IsExternalField(key)));
+            key => new ResolutionDiagnosticField(schemaKeys.GetValueOrDefault(key), context.IsExternalField(key),
+                context.RequisiteKey(key)));
 
         var checks = new List<ResolutionDiagnostic>();
         // Полнота обязательных (issue #296, фаза 0b) — ПОСЛЕ полного резолва: обязательность —
