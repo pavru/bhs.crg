@@ -195,12 +195,13 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
         switch (node.ValueKind)
         {
             case JsonValueKind.Object when node.TryGetProperty("$ref", out var refTypeProp):
+            {
                 // Бюджет цепочки исчерпан — ссылку оставляем сырой, но помечаем ПОЧЕМУ: иначе сканер
                 // прочтёт её как ссылку на удалённую запись и пошлёт искать то, чего не терялось.
-                return refDepth >= RefReader.MaxReferenceDepth
-                    ? MarkDepthLimited(node)
-                    : await ResolveRefObject(node, refTypeProp.ValueKind == JsonValueKind.String ? refTypeProp.GetString() : null,
-                        references, refDepth, nodeDepth, allowInstanceRefs, ct);
+                if (refDepth >= RefReader.MaxReferenceDepth) return MarkDepthLimited(node);
+                var refType = refTypeProp.ValueKind == JsonValueKind.String ? refTypeProp.GetString() : null;
+                return await ResolveRefObject(node, refType, references, refDepth, nodeDepth, allowInstanceRefs, ct);
+            }
 
             case JsonValueKind.Object:
             {

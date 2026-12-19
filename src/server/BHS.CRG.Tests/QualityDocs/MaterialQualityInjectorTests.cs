@@ -113,7 +113,7 @@ public class MaterialQualityInjectorTests
         var schema = new MaterialKeySchema([type]);
 
         Assert.True(MaterialQualityInjector.TryInjectExact(row, IdentityFields, Target, byKey, id => requisites[id],
-            schema, type.Id, null, out var result));
+            new MaterialReferenceContext(schema, type.Id, null), out var result));
         Assert.Equal(expected, CertNumberAt(result));
 
         var manual = JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement>
@@ -123,7 +123,7 @@ public class MaterialQualityInjectorTests
             [Target] = JsonSerializer.SerializeToElement(new { Номер = "своё" }),
         });
         Assert.False(MaterialQualityInjector.TryInjectExact(manual, IdentityFields, Target, byKey, id => requisites[id],
-            schema, type.Id, null, out var kept));
+            new MaterialReferenceContext(schema, type.Id, null), out var kept));
         Assert.Equal("своё", CertNumberAt(kept));
     }
 
@@ -146,7 +146,7 @@ public class MaterialQualityInjectorTests
         var links = new Dictionary<string, MaterialCertificateMatch> { ["проверка | "] = new(DocId, CatalogScope.System) };
 
         Assert.True(MaterialQualityInjector.TryInjectExact(row, MaterialIdentity.KeysOf(types), Target, links, id => Reqs[id],
-            new MaterialKeySchema(types), null, null, out var result));
+            new MaterialReferenceContext(new MaterialKeySchema(types), null, null), out var result));
         Assert.Equal("ЕАЭС-1", CertNumberAt(result));
     }
 

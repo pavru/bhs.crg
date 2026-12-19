@@ -86,7 +86,7 @@ public static class RefReader
 
     private static bool TryInstanceId(JsonElement value, string referenceType, out Guid instanceId)
     {
-        instanceId = default;
+        instanceId = Guid.Empty;
         return value.ValueKind == JsonValueKind.Object && value.TryGetProperty("$ref", out var kind)
             && kind.ValueKind == JsonValueKind.String && kind.GetString() == referenceType
             && value.TryGetProperty("instanceId", out var id) && id.ValueKind == JsonValueKind.String

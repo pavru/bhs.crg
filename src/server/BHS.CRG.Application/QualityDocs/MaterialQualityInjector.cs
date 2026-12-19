@@ -5,6 +5,9 @@ namespace BHS.CRG.Application.QualityDocs;
 
 public readonly record struct MaterialCertificateMatch(Guid DocumentId, CatalogScope Scope);
 
+public readonly record struct MaterialReferenceContext(
+    MaterialKeySchema Schema, Guid? DeclaredType, string? ReferenceMarker);
+
 /// <summary>
 /// Подмешивание документа качества в строки материалов контекста генерации — чистое ядро
 /// <c>QualityLinkResolver</c>: связки и реквизиты сертификатов ищет он, а по данным ходит эта часть.
@@ -55,14 +58,15 @@ public static class MaterialQualityInjector
 
     public static bool TryInjectExact(JsonElement value, string[] identityFields, string targetField,
         IReadOnlyDictionary<string, MaterialCertificateMatch> byKey, Func<Guid, JsonElement?> certificate,
-        MaterialKeySchema schema, Guid? declaredType, string? referenceMarker, out JsonElement injected)
+        MaterialReferenceContext references, out JsonElement injected)
     {
-        injected = Walk(value, targetField, Match, schema, declaredType, 0, out var changed);
+        injected = Walk(value, targetField, Match, references.Schema, references.DeclaredType, 0, out var changed);
         return changed;
 
         JsonElement? Match(JsonElement row, Guid? type)
         {
-            var keys = MaterialIdentity.MatchKeysOf(row, identityFields, schema.ReferenceFields(type), referenceMarker);
+            var keys = MaterialIdentity.MatchKeysOf(row, identityFields, references.Schema.ReferenceFields(type),
+                references.ReferenceMarker);
             MaterialCertificateMatch? winner = null;
             foreach (var key in keys.InPriorityOrder())
                 if (byKey.TryGetValue(key, out var match) && (winner is null || match.Scope < winner.Value.Scope))

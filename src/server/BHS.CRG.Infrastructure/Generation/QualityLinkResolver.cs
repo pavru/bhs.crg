@@ -57,11 +57,11 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
                 selected.Add(id);
                 return null;
             });
-            if (selected.Count == 0) return;
-
             // Раскрываем только выбранные сертификаты отдельно, чтобы сохранить ключи материалов.
+            var selectedCertificates = await LoadCertificatesAsync(selected.ToList(), ct);
+            if (selectedCertificates.Count == 0) return;
             var certificates = new GenerationContext();
-            foreach (var (id, data) in await LoadCertificatesAsync(selected.ToList(), ct))
+            foreach (var (id, data) in selectedCertificates)
                 certificates.Set(id.ToString(), data);
             await certificateRefs.ResolveContextRefsAsync(certificates, instance.DocumentSetId, ct);
             ApplyExact(id => (JsonElement?)certificates.Data.GetValueOrDefault(id.ToString()));
@@ -71,8 +71,9 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
             {
                 foreach (var key in ctx.Data.Keys.ToArray())
                     if (ctx.Data[key] is JsonElement row && MaterialQualityInjector.TryInjectExact(row, identityFields,
-                        targetField, scoped, certificate, schema, schema.ContextFieldType(ctx, instance.DocumentTypeId, key),
-                        ctx.QualityReferenceKey, out var injected))
+                        targetField, scoped, certificate, new MaterialReferenceContext(
+                            schema, schema.ContextFieldType(ctx, instance.DocumentTypeId, key), ctx.QualityReferenceKey),
+                        out var injected))
                         ctx.Set(key, injected);
             }
         }
@@ -84,6 +85,8 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
 
     private async Task<Dictionary<Guid, JsonElement>> LoadCertificatesAsync(List<Guid> docIds, CancellationToken ct)
     {
+        if (docIds.Count == 0) return [];
+
         // 3) нужные документы — в ТОЙ ЖЕ форме, что даёт развёрнутая instance-ссылка (issue #736):
         //    реквизиты плюс наименование, штамп типа и скан. Раньше здесь клались голые реквизиты,
         //    и один и тот же сертификат выглядел в контексте по-разному в зависимости от того, каким
