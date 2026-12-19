@@ -1433,6 +1433,60 @@ class RoadmapTests(unittest.TestCase):
                         self.assertIn('1.1', first['startable'])
                         self.assertNotIn('versionWait', first)
 
+    def test_unf_clean_checklist_merge_validates_after_ref_to_milestone(self):
+        desk, packages = 'unf-14-operator-desk', 'unf-13-packages'
+        changes, base = unf_without_progress()
+        root = HERE.parents[1]
+        desk_tasks = (root / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        old = (root / changes[packages]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        joined = old.replace('## 3. Подтверждение и применение пакета',
+                             'Подтверждение и применение пакета', 1)
+        self.assertNotEqual(old, joined)
+        linked_desk = desk_tasks.replace(f'| `{desk}#1` | `{desk}#start` |',
+                                         f'| `{desk}#1` | `{desk}#start`, `{packages}#accept-3` |', 1)
+        self.assertNotEqual(desk_tasks, linked_desk)
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for scope in ('change', 'milestone'):
+            linked = copy.deepcopy(base)
+            owner = linked[desk] if scope == 'change' else linked[desk]['parts']['1']
+            owner['after'].append({'ref': f'{packages}#3', 'for': ['1.1']})
+            for target in ('removed', 'empty', 'conflict'):
+                edited = copy.deepcopy(base)
+                if target == 'empty':
+                    edited[packages]['parts']['3']['tasks'] = []
+                    revised = old
+                else:
+                    del edited[packages]['parts']['3']
+                    revised = joined
+                retained = (old.replace('## 3. Подтверждение и применение пакета',
+                                        '## 3. Применение пакета', 1)
+                            if target == 'conflict' else old)
+                for local_edit in (False, True):
+                    with self.subTest(scope=scope, target=target, local_edit=local_edit):
+                        local, published = (edited, linked) if local_edit else (linked, edited)
+                        working, current = (revised, retained) if local_edit else (retained, revised)
+                        own_desk, master_desk = (desk_tasks, linked_desk) if local_edit else (linked_desk, desk_tasks)
+                        changes[desk]['sections'] = parse_tasks(own_desk, desk)[1]
+                        changes[packages]['sections'] = parse_tasks(working, packages)[1]
+                        evidence, wait = config_evidence(changes, text(local), text(base), text(published),
+                            (packages, working, old, current), (desk, own_desk, desk_tasks, master_desk))
+                        self.assertIsNone(wait)
+                        self.assertEqual('mergedSections' in evidence[packages], target != 'conflict')
+                        evidence.update(published_archives('unf-10-apply-refresh'))
+                        attach_milestones(changes, local, evidence)
+                        notice = changes[desk]['completionWait'] or ''
+                        if target == 'removed':
+                            self.assertIn(f'Неизвестная веха {packages}#3', notice)
+                            self.assertIn(desk, notice)
+                            self.assertFalse(any(part['startable'] for change in changes.values()
+                                                 for part in change.get('milestones', [])))
+                        else:
+                            self.assertNotIn('Неизвестная веха', notice)
+                            self.assertTrue(changes['unf-01-odata-contract']['milestones'][0]['startable'])
+
     def test_unf_invalid_json_after_clean_merge_pauses_recommendations(self):
         changes, definitions = unf_without_progress()
         base = '{"changes":{"unf-14":{"after":[\n\n\n\n]}}}\n'

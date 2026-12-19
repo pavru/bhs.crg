@@ -318,6 +318,17 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     effective_parts = project_parts(ancestor_on_published, local_on_published, published_task_parts, published_headings)
     projected_local = project_parts(ancestor_on_local, working_task_parts, published_on_local, local_headings)
     local_numbers = {name: {t['n'] for t in tasks if not t['obsolete']} for name, tasks in tasks_by_change.items()}
+    merged_layouts = {}
+    for name, change in changes.items():
+        source = evidence.get(name, {})
+        sections = source.get('mergedSections')
+        if name.endswith('-00-epic') or sections is None:
+            continue
+        if 'publishedConfig' in source and name not in assignment_configs:
+            continue
+        config = assignment_configs.get(name, configs.get(name, {}))
+        merged_layouts[name] = infer_parts({**change, 'sections': sections}, config)
+
     assignment_error = None
     merged_task_parts = {}
     for name, numbers in local_numbers.items():
@@ -343,7 +354,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 continue
             numbers = dict.fromkeys(t['n'] for section in sections for t in section['items'])
             inferred = {part: dict.fromkeys(t['n'] for t in phase['items'])
-                        for part, phase in infer_parts({**changes[name], 'sections': sections}, config).items()}
+                        for part, phase in merged_layouts[name].items()}
             try:
                 assigned = merged_assignments(name, numbers, inferred, config, validate=True)
             except ValueError as error:
@@ -366,10 +377,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
 
         for name, owners in merged_task_parts.items():
             config = assignment_configs[name]
-            sections = evidence[name]['mergedSections']
-            phases = infer_parts({**changes[name], 'sections': sections}, config)
             scopes = [(None, config.get('after', ()))]
-            scopes.extend((part, config.get('parts', {}).get(part, {}).get('after', ())) for part in phases)
+            scopes.extend((part, config.get('parts', {}).get(part, {}).get('after', ()))
+                          for part in merged_layouts[name])
             for part, rules in scopes:
                 numbers = [n for n, owner in owners.items() if part is None or owner == part]
                 location = name if part is None else f'{name}, веха {part}'
@@ -380,7 +390,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                         return f'{location}: after.for {selector!r} не соответствует задачам итогового чеклиста.'
                     short, _, phase = rule.get('ref', name).partition('#')
                     target = snapshot_name(short)
-                    if phase or target not in merged_task_parts or 'tasks' not in rule:
+                    if phase:
+                        if target in merged_layouts and phase not in merged_layouts[target]:
+                            return f'Неизвестная веха {target}#{phase} в условии after ({location}).'
+                        continue
+                    if target not in merged_task_parts or 'tasks' not in rule:
                         continue
                     target_numbers = set(merged_task_parts[target])
                     if not rule.get('step'):
