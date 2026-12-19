@@ -81,18 +81,16 @@ def task_key(task):
     return task.get('vertex'), task['n']
 
 
-def merged_assignments(name, headings, config):
-    """Назначаем задачи вехам после выбора итоговых разделов обоих чеклистов."""
-    assigned = dict.fromkeys(headings)
-    for part in sorted(set(headings.values()) - {None}, key=int):
+def merged_assignments(name, numbers, inferred, config, *, check_unique):
+    """Применяем селекторы к физическим разделам задач."""
+    assigned = dict.fromkeys(numbers)
+    for part in sorted(inferred, key=int):
         selectors = config.get('parts', {}).get(part, {}).get('tasks')
-        for number, heading in headings.items():
-            matches = (heading == part if selectors is None
-                       else any(matches_selector(number, selector) for selector in selectors))
-            if not matches:
-                continue
+        members = (inferred[part] if selectors is None else
+                   [n for n in numbers if any(matches_selector(n, selector) for selector in selectors)])
+        for number in members:
             previous = assigned[number]
-            if previous is not None:
+            if check_unique and previous is not None:
                 raise ValueError(f'{name}:{number} назначена нескольким PR после слияния условий '
                                  f'(вехи {previous} и {part}). Согласуйте состав вех.')
             assigned[number] = part
@@ -314,6 +312,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     projected_local = project_parts(ancestor_on_local, working_task_parts, published_on_local, local_headings)
     local_numbers = {name: {t['n'] for t in tasks if not t['obsolete']} for name, tasks in tasks_by_change.items()}
     assignment_error = None
+    merged_task_parts = {}
     for name, numbers in local_numbers.items():
         placements = effective_parts.setdefault(name, {})
         ancestors = ancestor_headings.get(name, {})
@@ -324,16 +323,29 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if n not in placements or (heading != published[n] and (n not in ancestors or heading != ancestors[n])):
                 placements[n] = projected_local[name][n]
         if name in assignment_configs and not name.endswith('-00-epic'):
-            # Локально удалённая строка не участвует в проверке двойного назначения.
-            # В графе до публикации удаления сохраняем её связь с вехой из master.
-            unchanged = ancestor_task_keys.get(name, set()) & master_task_keys.get(name, set())
-            removed = {n: published_task_parts[name][n] for _, n in unchanged if n not in numbers}
-            headings = {n: part for n, part in placements.items() if n not in removed}
+            config = assignment_configs[name]
+            published = published_task_parts.get(name, {})
+            sections = evidence[name].get('mergedSections')
+            if sections is None:
+                # Без чистого слияния сохраняем приближение для проверки графа.
+                inferred = {}
+                for n, part in placements.items():
+                    if part is not None:
+                        inferred.setdefault(part, []).append(n)
+                effective_parts[name] = merged_assignments(name, placements, inferred, config, check_unique=False)
+                continue
+            numbers = dict.fromkeys(t['n'] for section in sections for t in section['items'])
+            inferred = {part: dict.fromkeys(t['n'] for t in phase['items'])
+                        for part, phase in infer_parts({**changes[name], 'sections': sections}, config).items()}
             try:
-                effective_parts[name] = merged_assignments(name, headings, assignment_configs[name]) | removed
+                assigned = merged_assignments(name, numbers, inferred, config, check_unique=True)
             except ValueError as error:
                 assignment_error = assignment_error or str(error)
                 version_wait = assignment_error
+            else:
+                # Для графа сохраняем связи опубликованных задач до слияния их удаления.
+                merged_task_parts[name] = assigned
+                effective_parts[name] = published | assigned
 
     def snapshot_name(short):
         try:
@@ -409,7 +421,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     continue
                 n = task['n']
                 working = {edge for _, edge in required_after(name, config, number, n)}
-                if working != effective_after_keys(name, effective_parts[name][n], n):
+                if working != effective_after_keys(name, effective_parts[name].get(n), n):
                     config_waits[(name, number)].append(n)
             published_part = master_parts.get(name, {}).get(number, {})
             if published_partition_changed(config, source, number, inferred, published_part):
@@ -458,6 +470,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         else:
             items = master_parts.get(name, {}).get(part, {}).get('items', [])
             pending = {t['n'] for t in items if not t['done']}
+        if name in merged_task_parts:
+            assignments = merged_task_parts[name]
+            pending.difference_update(assignments)
+            pending.update(number for _, number in remote if assignments.get(number) == part)
         if external and 'publishedConfig' in evidence.get(name, {}):
             published_scope = published_parts.get(name, {}).get(part, ())
             pending.update(number for _, number in remote if number in published_scope)

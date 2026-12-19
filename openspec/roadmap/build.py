@@ -161,11 +161,11 @@ def task_paths(sha, changes):
     return paths
 
 
-def task_sections(sha, name, path):
+def published_text(sha, path):
     source = git("show", f"{sha}:{path}")
     if source.returncode:
         raise ValueError(f"Не прочитан {path} на коммите {sha}")
-    return parse_tasks(source.stdout, name)[1]
+    return source.stdout.lstrip("\ufeff")
 
 
 def config_by_change(raw, changes):
@@ -179,14 +179,16 @@ def config_by_change(raw, changes):
     return result
 
 
-def preview_config_merge(local, ancestor, published):
-    """Проверяем именно строки JSON, которые Git объединит при обновлении ветки."""
-    if local in (ancestor, published):
-        return None
+def preview_text_merge(local, ancestor, published):
+    """Возвращает итоговый текст или None, если Git обнаружил конфликт."""
+    if local == ancestor:
+        return published
+    if published == ancestor or local == published:
+        return local
     with TemporaryDirectory() as folder:
         paths = []
         for name, content in (("local", local), ("ancestor", ancestor), ("published", published)):
-            path = Path(folder) / f"{name}.json"
+            path = Path(folder) / name
             path.write_text(content, encoding="utf-8", newline="\n")
             paths.append(str(path))
         result = git("merge-file", "--stdout", *paths)
@@ -195,7 +197,14 @@ def preview_config_merge(local, ancestor, published):
         return None
     if result.returncode:
         raise OSError(result.stderr.strip())
-    return merged_changes(result.stdout)
+    return result.stdout
+
+
+def preview_config_merge(local, ancestor, published):
+    if local in (ancestor, published):
+        return None
+    merged = preview_text_merge(local, ancestor, published)
+    return merged_changes(merged) if merged is not None else None
 
 
 def merged_changes(text):
@@ -212,7 +221,7 @@ def merged_changes(text):
     return changes
 
 
-def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local_text=None):
+def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local_text=None, local_tasks=None):
     revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
     if revision.returncode:
         return None, "Для проверки готовности нужна ссылка origin/master."
@@ -222,23 +231,45 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local
     base = ancestor.stdout.strip() if ancestor.returncode == 0 else None
     old_paths = task_paths(base, changes) if base and base != sha else {}
     evidence = {}
+    task_merge_wait = None
+    local_tasks = local_tasks or {}
     for name in paths.keys() | old_paths.keys():
         path, archived = paths.get(name, (None, False))
-        sections = task_sections(sha, name, path) if path else []
+        text = published_text(sha, path) if path else None
+        sections = parse_tasks(text, name)[1] if text is not None else []
         evidence[name] = {'archived': archived, 'sections': sections, 'tasks': {
             (task.get('vertex'), task['n']) for section in sections
             for task in section['items'] if task['done']
         }}
         # Только разница с общим предком отличает снятую в master задачу от новой местной.
-        if base == sha:
+        old_path, old_text = None, None
+        if base == sha and path:
             evidence[name]['ancestorSections'] = sections
+            old_path, old_text = path, text
         elif name in old_paths:
             old_path = old_paths[name][0]
-            old = sections if path and git("diff", "--quiet", base, sha, "--", old_path, path).returncode == 0 else (
-                task_sections(base, name, old_path))
+            old_text = (text if old_path == path and git("diff", "--quiet", base, sha, "--", path).returncode == 0
+                        else published_text(base, old_path))
+            old = sections if old_text == text else parse_tasks(old_text, name)[1]
             evidence[name]['ancestorSections'] = old
             current = {(t.get('vertex'), t['n']) for s in sections for t in s['items']}
             evidence[name]['obsoleteTasks'] = {(t.get('vertex'), t['n']) for s in old for t in s['items']} - current
+        if name in local_tasks and base:
+            local_path, working = local_tasks[name]
+            if (old_path == path and old_text == text) or (local_path == path and working == text):
+                # В master чеклист не менялся либо обе стороны уже совпадают.
+                evidence[name]['mergedSections'] = changes[name]['sections']
+            elif path and old_path and (local_path == path or old_path in (local_path, path)):
+                try:
+                    merged = preview_text_merge(working, old_text, text)
+                except OSError:
+                    task_merge_wait = task_merge_wait or f"Не удалось проверить слияние чеклиста {name}."
+                else:
+                    if merged is not None:
+                        evidence[name]['mergedSections'] = parse_tasks(merged, name)[1]
+    if base:
+        for name in local_tasks.keys() - evidence.keys():
+            evidence[name] = {'mergedSections': changes[name]['sections']}
     epic = evidence.get('unf-00-epic', {})
     marked = set()
     for section in epic.get('sections', []):
@@ -247,7 +278,7 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local
                 marked.add(match[1])
     for name, change in evidence.items():
         change['epicDone'] = name in marked
-    wait = version_wait(sha, confirmed_manual_patch)
+    wait = version_wait(sha, confirmed_manual_patch) or task_merge_wait
     if not base and not wait:
         wait = "Не найден общий предок с origin/master. Обновите историю Git и рабочую ветку."
     if conditions and base:
@@ -274,7 +305,8 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local
                     return evidence, wait or f"Некорректный JSON после слияния условий карты. {error}"
                 if merged is not None:
                     merged_config = config_by_change(merged, changes)
-        for name in old_config.keys() | new_config.keys():
+        local_config = config_by_change(json.loads(local_text)["changes"], changes) if local_text is not None else {}
+        for name in old_config.keys() | new_config.keys() | local_config.keys() | (merged_config or {}).keys():
             evidence.setdefault(name, {}).update(ancestorConfig=old_config.get(name, {}),
                                                  publishedConfig=new_config.get(name, {}))
             if merged_config is not None:
@@ -312,14 +344,21 @@ def theme_roles():
 
 def build_page(stage, pattern, epics, conditions, title, lead, example, history):
     changes = {}
+    local_tasks = {}
     for change_id, (path, archived) in sorted(change_dirs(pattern).items()):
-        change_title, sections = read_tasks(path / "tasks.md", change_id)
+        relative_path = path.relative_to(HERE.parents[1]).as_posix()
+        if stage == "unf":
+            text = (path / "tasks.md").read_text(encoding="utf-8-sig")
+            local_tasks[change_id] = (relative_path + "/tasks.md", text)
+            change_title, sections = parse_tasks(text, change_id)
+        else:
+            change_title, sections = read_tasks(path / "tasks.md", change_id)
         changes[change_id] = {
             "title": change_title,
             "sections": sections,
             "why": read_why(path / "proposal.md"),
             "archived": archived,
-            "path": path.relative_to(HERE.parents[1]).as_posix(),
+            "path": relative_path,
         }
         if stage == "unf":
             proposal = (path / "proposal.md").read_text(encoding="utf-8-sig")
@@ -330,7 +369,7 @@ def build_page(stage, pattern, epics, conditions, title, lead, example, history)
     config_text = (HERE / conditions).read_text(encoding="utf-8")
     config = json.loads(config_text)
     definitions = config["changes"]
-    master, wait = (master_evidence(changes, config.get("confirmedManualPatch"), conditions, config_text)
+    master, wait = (master_evidence(changes, config.get("confirmedManualPatch"), conditions, config_text, local_tasks)
                     if stage == "unf" else (None, None))
     if stage == "unf":
         for name, change in changes.items():
