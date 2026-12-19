@@ -323,14 +323,17 @@ class RoadmapTests(unittest.TestCase):
                 current = copy.deepcopy(before)
                 current['after'].append(rule)
                 master[desk] = {'ancestorConfig': before, 'publishedConfig': current}
-                attach_milestones(changes, definitions, master)
-                for name in (packages, desk):
-                    part = changes[name]['milestones'][0]
-                    self.assertEqual(part['state'], 'waiting')
-                    self.assertEqual(part['startable'], [])
-                    self.assertIn('Циклическое условие старта', part['versionWait'])
-                    self.assertIn(packages, part['versionWait'])
-                    self.assertIn(desk, part['versionWait'])
+                for archived in (False, True):
+                    with self.subTest(archived=archived):
+                        master[packages] = {'archived': archived, 'epicDone': archived}
+                        attach_milestones(changes, definitions, master)
+                        for name in (packages, desk):
+                            part = changes[name]['milestones'][0]
+                            self.assertEqual(part['state'], 'waiting')
+                            self.assertEqual(part['startable'], [])
+                            self.assertIn('Циклическое условие старта', part['versionWait'])
+                            self.assertIn(packages, part['versionWait'])
+                            self.assertIn(desk, part['versionWait'])
 
         current['after'][-1]['for'] = ['2.11']
         attach_milestones(changes, definitions, master)
@@ -499,6 +502,60 @@ class RoadmapTests(unittest.TestCase):
         local[schedule]['after'].pop()
         attach_milestones(changes, local, master)
         self.assertEqual(changes['unf-01-odata-contract']['milestones'][0]['state'], 'ready')
+
+    def test_unf_completed_common_task_keeps_cycle_for_equivalent_after_selectors(self):
+        schedule, history = 'unf-11-schedule', 'unf-12-history'
+        changes, definitions = unf_without_progress()
+        definitions[history]['parts']['2']['tasks'] = ['2.']
+        path = HERE.parents[1] / changes[history]['path'] / 'tasks.md'
+        checklist = path.read_text(encoding='utf-8')
+        item = '- [x] 1.5 Проверить совместимость.\n'
+        _, published = parse_tasks(checklist.replace('- [ ] 2.17 ', item + '- [ ] 2.17 ', 1), history)
+        master = published_archives('unf-10-apply-refresh')
+        for name in (schedule, history):
+            sections = published if name == history else copy.deepcopy(changes[name]['sections'])
+            completed = {f'{name}#{step}' for step in ('1', 'accept-1', '2A', '2B', '2C', '2D')}
+            for section in sections:
+                for task in section['items']:
+                    task['done'] = task.get('vertex') in completed
+            master[name] = {'ancestorSections': sections, 'ancestorConfig': definitions[name],
+                            'publishedConfig': definitions[name]}
+
+        numbers = ['1.1', '1.2', '1.3', '1.4', '1.5']
+        for reopen_history in (False, True):
+            reopened = {(schedule, '2.17')}
+            if reopen_history:
+                reopened.add((history, '1.1'))
+            for name in (schedule, history):
+                master[name]['sections'] = copy.deepcopy(master[name]['ancestorSections'])
+                confirmed = set()
+                for section in master[name]['sections']:
+                    for task in section['items']:
+                        if (name, task['n']) in reopened:
+                            task['done'] = False
+                        if task['done']:
+                            confirmed.add((task.get('vertex'), task['n']))
+                master[name]['tasks'] = confirmed
+            for selectors in ([['1.']], [numbers], [[n] for n in numbers], [['1.1', '1.2']], [['1.1'], ['1.2']]):
+                local = copy.deepcopy(definitions)
+                for tasks in selectors:
+                    local[schedule]['after'].append({'ref': history, 'tasks': tasks, 'for': ['2.17']})
+                for synced in (False, True):
+                    with self.subTest(reopen_history=reopen_history, selectors=selectors, synced=synced):
+                        plan = copy.deepcopy(changes)
+                        plan[schedule]['sections'] = copy.deepcopy(master[schedule]['sections'])
+                        if synced:
+                            plan[history]['sections'] = copy.deepcopy(master[history]['sections'])
+                        attach_milestones(plan, local, master)
+                        phase = plan[schedule]['milestones'][1]
+                        if any('1.' in group or '1.5' in group for group in selectors):
+                            self.assertEqual(phase['startable'], [])
+                            self.assertIn(f'{schedule}:2.17', phase['versionWait'])
+                            self.assertIn(f'{history}:1.5', phase['versionWait'])
+                        else:
+                            # При отсутствии обратного пути готовность зависит от выполнения 1.1.
+                            self.assertNotIn('versionWait', phase)
+                            self.assertEqual(phase['startable'], [] if reopen_history else ['2.17'])
 
     def test_unf_task_moved_to_common_checklist_stops_applying_after(self):
         packages, desk = 'unf-13-packages', 'unf-14-operator-desk'

@@ -175,12 +175,6 @@ def effective_after_keys(local, source, part, task):
     return {key for _, key in placed}
 
 
-def published_after_changes(local, source, local_part, part, task):
-    effective = effective_after_keys(local, source, part, task)
-    working = {key for _, key in required_after(local, local_part, task)}
-    return effective - working, working - effective
-
-
 def published_partition_changed(local, source, part, inferred, published_part):
     if 'publishedConfig' not in source:
         return False
@@ -227,6 +221,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     master_parts = {}
     ancestor_parts = {}
     master_pending = {}
+    master_task_keys = {}
     ancestor_task_keys = {}
     master_vertices = {}
     ancestor_vertices = {}
@@ -241,6 +236,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         if 'sections' in source:
             sections = source['sections']
             master_parts[name] = infer_parts({**changes[name], 'sections': sections}, snapshot_config)
+            master_task_keys[name] = {task_key(t) for s in sections for t in s['items']}
             master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
             master_vertices.update(declared_vertices(name, sections, snapshot_config))
         if 'ancestorSections' in source:
@@ -284,7 +280,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return by_part, by_task
 
     published_parts, published_task_parts = part_memberships('sections', 'publishedConfig')
-    ancestor_memberships, _ = part_memberships('ancestorSections', 'ancestorConfig')
     _, working_task_parts = part_memberships()
     _, ancestor_on_published = part_memberships('sections', 'ancestorConfig')
     _, local_on_published = part_memberships('sections')
@@ -303,10 +298,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     effective_parts = project_parts(ancestor_on_published, local_on_published, published_task_parts)
     projected_local = project_parts(ancestor_on_local, working_task_parts, published_on_local)
     local_numbers = {name: {t['n'] for t in tasks if not t['obsolete']} for name, tasks in tasks_by_change.items()}
-    unseen_tasks = {
-        name: {n for _, n in pending} - local_numbers[name]
-        for name, pending in master_pending.items()
-    }
     for name, numbers in local_numbers.items():
         placements = effective_parts.setdefault(name, {})
         ancestors = ancestor_headings.get(name, {})
@@ -318,7 +309,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if n not in placements or (heading != published[n] and (n not in ancestors or heading != ancestors[n])):
                 placements[n] = projected_local[name][n]
 
-    after_deltas = {}
     config_waits = {}
     selection_waits = set()
     sequence_waits = set()
@@ -336,15 +326,14 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             explicit = config.get('parts', {}).get(number, {})
             selected = select(tasks, explicit['tasks']) if 'tasks' in explicit else inferred['items']
             ids = [t['n'] for t in selected]
-            deltas = {}
+            config_waits[(name, number)] = []
             for task in selected:
                 if task['obsolete']:
                     continue
                 n = task['n']
-                part = effective_parts[name][n]
-                deltas[n] = published_after_changes(config, source, number, part, n)
-            after_deltas[(name, number)] = deltas
-            config_waits[(name, number)] = [n for n, delta in deltas.items() if any(delta)]
+                working = {key for _, key in required_after(config, number, n)}
+                if working != effective_after_keys(config, source, effective_parts[name][n], n):
+                    config_waits[(name, number)].append(n)
             published_part = master_parts.get(name, {}).get(number, {})
             if published_partition_changed(config, source, number, inferred, published_part):
                 selection_waits.add((name, number))
@@ -535,7 +524,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             'for': raw.get('for'), 'source': target['path'] + '/tasks.md',
         }
 
-    local_after_keys = {}
     for name, change in changes.items():
         if 'milestones' not in change:
             continue
@@ -550,26 +538,22 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         for part in change['milestones']:
             settings = config.get('parts', {}).get(str(part['number']), {})
             step_dependencies = []
-            for rules, configured in ((shared, True), (internal[name], False)):
-                for raw in rules:
-                    applies = [n for n in raw.get('for', []) if n in part['tasks']]
-                    key = after_key(raw) if configured else None
-                    if applies:
-                        step_dependencies.append(({**raw, 'for': applies}, key))
-                    elif not raw.get('for'):
-                        step_dependencies.append((raw, key))
-            step_dependencies.extend((raw, after_key(condition_spec(raw))) for raw in settings.get('after', []))
-            gates = [(condition(raw, name), key) for raw, key in step_dependencies]
+            for raw in [*shared, *internal[name]]:
+                applies = [n for n in raw.get('for', []) if n in part['tasks']]
+                if applies:
+                    step_dependencies.append({**raw, 'for': applies})
+                elif not raw.get('for'):
+                    step_dependencies.append(raw)
+            step_dependencies.extend(settings.get('after', []))
+            gates = [condition(raw, name) for raw in step_dependencies]
             all_part_tasks = select(tasks, part['tasks'])
             part_tasks = [t for t in all_part_tasks if not t['obsolete']]
-            for c, _ in gates:
+            for c in gates:
                 if not c['optional'] and c['target'] == part['id']:
                     raise ValueError(f'Веха зависит от самой себя: {part["id"]}')
                 applies = select(all_part_tasks, c['for']) if c['for'] else part_tasks
                 c['applies'] = [t['n'] for t in applies if not t['obsolete']]
-            gates = [(c, key) for c, key in gates if c['applies']]
-            local_after_keys[(name, part['number'])] = [key for _, key in gates]
-            conditions = [c for c, _ in gates]
+            conditions = [c for c in gates if c['applies']]
             part['conditions'] = conditions
             pending = [t['n'] for t in part_tasks if not task_done(t)]
             reopened_tasks = [t['n'] for t in part_tasks if t['reopened']]
@@ -630,69 +614,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             change['completionWait'] = 'Итоговая проверка или её предшественники ещё не подтверждены.'
 
     # Проверка графа именно задач: зависимость на часть PR не блокирует весь PR.
-    def waiting_refs(gate):
-        if gate['done']:
-            return set()
-        if gate['explicitTasks']:
-            return {(gate['change'], number) for number in [*gate['tasks'], *gate['unseenTasks']]}
-        return {gate['change']}
-
-    def published_scope_changed(target_id):
-        if not target_id:
-            return False
-        target, _, part = target_id.partition('#')
-        if target in published_parts and target in ancestor_memberships:
-            if published_parts[target].get(part, set()) != ancestor_memberships[target].get(part, set()):
-                return True
-        published = published_task_parts.get(target, {})
-        working = working_task_parts[target]
-        effective = effective_parts[target]
-        return (any((published[n] == part) != (effective[n] == part) for n in unseen_tasks.get(target, ()))
-                or any((working[n] == part) != (effective[n] == part) for n in local_numbers[target]))
-
-    def waiting_milestone_refs(target_id, own):
-        if not target_id:
-            return None
-        target, _, part = target_id.partition('#')
-        if target not in published_task_parts:
-            return None
-        local = {t['n']: t for t in tasks_by_change[target] if not t['obsolete']}
-        # Локально перенесённую задачу проверяем в её новой вехе, даже если
-        # старый шаг всё ещё числится незакрытым в master.
-        remote = master_pending.get(target, set()) - {task_key(t) for t in local.values()}
-        pending = {n for _, n in remote}
-        pending.update(n for n, t in local.items() if not selector_done([t], target, own))
-        return {(target, n) for n in pending if effective_parts[target].get(n) == part}
-
-    def published_waiting_refs(rules, name):
-        refs = set()
-        for ref, step, tasks in rules:
-            try:
-                target, _, part = (ref or name).partition('#')
-                if part:
-                    target = resolve(target)
-                    milestone_refs = waiting_milestone_refs(f'{target}#{part}', name)
-                    if milestone_refs is not None:
-                        refs.update(milestone_refs)
-                        continue
-                raw = {key: value for key, value in (('ref', ref), ('step', step), ('tasks', tasks))
-                       if value is not None}
-                refs.update(waiting_refs(condition(raw, name)))
-            except ValueError:
-                # Ссылка, которую ещё нельзя раскрыть, ждёт обновления плана.
-                continue
-        return refs
-
-    waiting_graph = {}
-    added_after = False
     for name, change in changes.items():
-        config = configs.get(name, {})
-        source = evidence.get(name, {})
         unassigned = {t['n'] for t in tasks_by_change[name] if not t.get('vertex')}
         for part in change.get('milestones', []):
-            part_number = str(part['number'])
-            deltas = after_deltas[(name, part_number)]
-            for c, key in zip(part['conditions'], local_after_keys[(name, part['number'])]):
+            for c in part['conditions']:
                 if c['optional']:
                     continue
                 needs = c['tasks'] if c['explicitTasks'] else [t['n'] for t in tasks_by_change[c['change']]]
@@ -704,50 +629,54 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     if manual_gate:
                         refs.discard(key_task)
                     graph.setdefault(key_task, set()).update(refs)
-                    if key is not None and key not in deltas[n][1] and published_scope_changed(c['target']):
-                        # То же правило может получить новые рёбра после изменения состава его цели.
-                        deltas[n][0].add(key)
-                    elif not c['done'] and key not in deltas[n][1]:
-                        refs = waiting_milestone_refs(c['target'], name)
-                        if refs is None:
-                            refs = waiting_refs(c)
-                        if manual_gate:
-                            refs.discard(key_task)
-                        waiting_graph.setdefault(key_task, set()).update(refs)
-            for n, (new_rules, _) in deltas.items():
-                if refs := published_waiting_refs(new_rules, name):
-                    waiting_graph.setdefault((name, n), set()).update(refs)
-                    added_after = True
-        # Добавляем рёбра задач, у которых в рабочем графе ещё нет вехи.
-        outside = {n for n in local_numbers[name] if working_task_parts[name][n] is None}
-        for n in outside | unseen_tasks.get(name, set()):
-            if (part := effective_parts[name][n]) is not None:
-                rules = effective_after_keys(config, source, part, n)
-                if refs := published_waiting_refs(rules, name):
-                    waiting_graph.setdefault((name, n), set()).update(refs)
-                    added_after = True
     check_cycles(graph)
 
-    added = {node: pending_published_prerequisites(node) for node in vertices.keys() | master_vertices.keys()}
-    published_owners = {
-        vertex for name, pending in master_pending.items() for vertex, n in pending - ancestor_task_keys.get(name, set())
-        if n in unseen_tasks[name] and vertex in master_vertices
-    }
-    # Задача вне вехи остаётся частью своего PR. Проверяем связи графа PR
-    # и после обновления чеклиста, когда разница с master уже исчезла.
-    if vertices or master_vertices or added_after:
-        combined = {node: set(refs) for node, refs in waiting_graph.items()}
+    # Для проверки структуры берём все обязательные связи, включая выполненные.
+    # Раскрываем селекторы по итоговому составу обеих редакций чеклиста.
+    def structural_refs(name, rules):
+        for ref, _, selectors in rules:
+            short, _, part = (ref or name).partition('#')
+            try:
+                target = resolve(short)
+            except ValueError:
+                # Ссылка на change, которого ещё нет в рабочей копии.
+                continue
+            if part:
+                for n, owner in effective_parts[target].items():
+                    if owner == part:
+                        yield target, n
+            elif selectors is not None:
+                for n in effective_parts[target]:
+                    if any(matches_selector(n, selector) for selector in selectors):
+                        yield target, n
+            else:
+                yield target
+
+    if vertices or master_vertices or evidence:
+        combined = {}
+        for name, placements in effective_parts.items():
+            config = configs.get(name, {})
+            source = evidence.get(name, {})
+            for n, part in placements.items():
+                rules = effective_after_keys(config, source, part, n)
+                if rules:
+                    combined[(name, n)] = set(structural_refs(name, rules))
+
+        added = {node: new_published_prerequisites(node) for node in vertices.keys() | master_vertices.keys()}
         step_edges = {node: set(refs) | set(added[node]) for node, refs in vertices.items()}
         # Вершины, которых ещё нет в рабочей копии, тоже могут замыкать цикл.
         remote_steps = master_vertices.keys() - ancestor_vertices.keys()
-        remote_steps.update(published_owners)
+        for name, keys in master_task_keys.items():
+            for vertex, n in keys - ancestor_task_keys.get(name, set()):
+                if n not in local_numbers[name] and vertex in master_vertices:
+                    remote_steps.add(vertex)
         remote_steps.update(ref for refs in added.values() for ref in refs if ref in master_vertices)
         remote_steps.difference_update(vertices)
         while remote_steps:
             node = remote_steps.pop()
             if node in step_edges:
                 continue
-            refs = {ref for ref in master_vertices[node] if not published_step_done(ref)}
+            refs = set(master_vertices[node])
             step_edges[node] = refs
             remote_steps.update(ref for ref in refs if ref in master_vertices and ref not in step_edges)
         for node, refs in pr_graph.items():
@@ -772,7 +701,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             # Номер задачи задаёт её вершину в графе. Если в рабочей ветке
             # задачу перенесли, прежний шаг из master не должен стать её вторым владельцем.
             membership = {t['n']: t.get('vertex') for t in tasks if not t['obsolete']}
-            for vertex, number in master_pending.get(name, ()):
+            for vertex, number in master_task_keys.get(name, ()):
                 membership.setdefault(number, vertex)
             for number, vertex in membership.items():
                 key = (name, number)
@@ -780,8 +709,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 if vertex in step_edges:
                     combined[vertex].add(key)
                     combined.setdefault(key, set()).update(step_edges[vertex])
-            if archive_done(name):
-                combined[name] = set()
         try:
             check_cycles(combined)
         except ValueError as error:
