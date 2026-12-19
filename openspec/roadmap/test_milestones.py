@@ -68,14 +68,30 @@ def published_archives(*names):
     return {name: {'archived': True, 'epicDone': True} for name in names}
 
 
-def config_evidence(changes, local, ancestor, published, checklist=None):
+def combine_desk_steps(checklist):
+    """Объединяем 2D с 2C, сохраняя обязательные архивы расписания и журнала."""
+    desk = 'unf-14-operator-desk'
+    lines = []
+    for line in checklist.splitlines(keepends=True):
+        if line.startswith((f'| `{desk}#2D` | ', '### PR 2D.')):
+            continue
+        if line.startswith(f'| `{desk}#2C` | '):
+            line = line.replace('`unf-11-schedule` |', '`unf-11-schedule`, `unf-12-history` |', 1)
+        if line.startswith(f'| `{desk}#accept-2` | '):
+            line = line.replace(f', `{desk}#2D` |', ' |', 1)
+        lines.append(line.replace(f'`{desk}#2D`', f'`{desk}#2C`'))
+    return ''.join(lines)
+
+
+def config_evidence(changes, local, ancestor, published, *checklists):
     """Подставляем исходные редакции файла. Слияние выполняет настоящий Git."""
     local_tasks, task_files = {}, {}
-    if checklist:
-        name, working, old, current = checklist
+    paths = {}
+    for name, working, old, current in checklists:
         path = changes[name]['path'] + '/tasks.md'
+        paths[name] = (path, False)
         local_tasks[name] = (path, working)
-        task_files = {f'base:{path}': old, f'published:{path}': current}
+        task_files.update({f'base:{path}': old, f'published:{path}': current})
 
     def git(*args):
         if args[0] == 'merge-file':
@@ -83,12 +99,13 @@ def config_evidence(changes, local, ancestor, published, checklist=None):
         if args[0] == 'show':
             text = task_files.get(args[1], ancestor if args[1].startswith('base:') else published)
         elif args[0] == 'diff':
-            return subprocess.CompletedProcess(args, int(old != current), '', '')
+            path = args[-1]
+            changed = task_files[f'base:{path}'] != task_files[f'published:{path}']
+            return subprocess.CompletedProcess(args, int(changed), '', '')
         else:
             text = {'rev-parse': 'published', 'merge-base': 'base'}[args[0]]
         return subprocess.CompletedProcess(args, 0, text, '')
 
-    paths = {name: (path, False)} if checklist else {}
     with patch('build.git', side_effect=git), patch('build.task_paths', return_value=paths), \
             patch('build.version_wait', return_value=None):
         return master_evidence(changes, conditions='milestones-unf.json', local_text=local, local_tasks=local_tasks)
@@ -1357,6 +1374,64 @@ class RoadmapTests(unittest.TestCase):
                         self.assertIn(f"after.{field} '8.5'", notice)
                         self.assertFalse(any(part['startable'] for change in changes.values()
                                              for part in change.get('milestones', [])))
+
+    def test_unf_clean_checklist_merge_drops_removed_pr_step_from_cycle_check(self):
+        desk, packages = 'unf-14-operator-desk', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        raw = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        old = raw.replace(f'| `{desk}#2D` | `{desk}#2B`, `unf-12-history` |',
+                          f'| `{desk}#2D` | `{desk}#2B`, `unf-12-history`, `{packages}` |', 1)
+        joined = combine_desk_steps(old)
+        noted, narrowed = copy.deepcopy(definitions), copy.deepcopy(definitions)
+        noted[desk]['parts']['1']['note'] += ' Уточнить на ревью.'
+        narrowed[packages]['after'].append({'ref': desk, 'for': ['2.1']})
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for working, current, local, published in ((old, joined, noted, narrowed),
+                                                   (joined, old, narrowed, noted)):
+            with self.subTest(local_removed_step=working == joined):
+                changes[desk]['sections'] = parse_tasks(working, desk)[1]
+                evidence, wait = config_evidence(changes, text(local), text(definitions), text(published),
+                                                 (desk, working, old, current))
+                self.assertIsNone(wait)
+                evidence.update(published_archives('unf-10-apply-refresh'))
+                attach_milestones(changes, local, evidence)
+                first = changes[desk]['milestones'][0]
+                self.assertIn('1.1', first['startable'])
+                self.assertNotIn('versionWait', first)
+
+    def test_unf_clean_checklist_merge_validates_links_to_pr_steps(self):
+        desk, packages = 'unf-14-operator-desk', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        old = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        foreign = (HERE.parents[1] / changes[packages]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        joined = combine_desk_steps(old)
+        config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        for step in ('2D', '2C'):
+            linked = foreign.replace(f'| `{packages}#1` | `{packages}#start` |',
+                                     f'| `{packages}#1` | `{packages}#start`, `{desk}#{step}` |', 1)
+            for local_removed in (False, True):
+                with self.subTest(step=step, local_removed=local_removed):
+                    working, current = (joined, old) if local_removed else (old, joined)
+                    own_foreign, master_foreign = (foreign, linked) if local_removed else (linked, foreign)
+                    changes[desk]['sections'] = parse_tasks(working, desk)[1]
+                    changes[packages]['sections'] = parse_tasks(own_foreign, packages)[1]
+                    evidence, wait = config_evidence(changes, config, config, config,
+                        (desk, working, old, current), (packages, own_foreign, foreign, master_foreign))
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh'))
+                    attach_milestones(changes, definitions, evidence)
+                    if step == '2D':
+                        self.assertIn(f'Неизвестный предшественник {packages}#1: {desk}#2D',
+                                      changes[desk]['completionWait'])
+                        self.assertFalse(any(part['startable'] for change in changes.values()
+                                             for part in change.get('milestones', [])))
+                    else:
+                        first = changes[desk]['milestones'][0]
+                        self.assertIn('1.1', first['startable'])
+                        self.assertNotIn('versionWait', first)
 
     def test_unf_invalid_json_after_clean_merge_pauses_recommendations(self):
         changes, definitions = unf_without_progress()

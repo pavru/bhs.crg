@@ -811,22 +811,53 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             step_edges[node] = refs
             remote_steps.update(ref for ref in refs if ref in master_vertices and ref not in step_edges)
 
+        # Для чистого слияния берём весь граф change из итогового чеклиста.
+        # Объединение рёбер отдельных версий могло вернуть удалённую вершину.
+        merged_graphs = {name for name in changes if not name.endswith('-00-epic')
+                         and 'mergedSections' in evidence.get(name, {})}
+        step_edges = {node: refs for node, refs in step_edges.items()
+                      if node.partition('#')[0] not in merged_graphs}
+        graph_error = None
+        for name in sorted(merged_graphs):
+            source = evidence[name]
+            sections = source['mergedSections']
+            config = snapshot_graph_config(configs.get(name, {}), source)
+            task_steps = {t.get('vertex') for section in sections for t in section['items']}
+            for node, refs in declared_vertices(name, sections, config):
+                if node in step_edges or node.partition('#')[0] != name:
+                    graph_error = f'Неверный или повторный идентификатор {node}'
+                    break
+                if node not in task_steps:
+                    graph_error = f'У вершины {node} нет чеклиста'
+                    break
+                step_edges[node] = set(refs)
+            if graph_error:
+                break
+
         def archive_targets(config, name):
             return {snapshot_name(ref) for ref in start_archives(config, name)}
 
-        for node, refs in pr_graph.items():
-            if node not in vertices:
-                name, _, marker = node.partition('#')
+        if pr_graph or step_edges:
+            for name in changes:
+                node = f'{name}#start'
+                local = archive_targets(configs.get(name, {}), name)
                 source = evidence.get(name, {})
-                if marker == 'start' and 'mergedConfig' in source:
-                    refs = archive_targets(source['mergedConfig'], name) & changes.keys()
-                elif marker == 'start' and 'publishedConfig' in source:
+                if 'mergedConfig' in source:
+                    refs = archive_targets(source['mergedConfig'], name)
+                elif 'publishedConfig' in source:
                     before = archive_targets(source['ancestorConfig'], name)
                     current = archive_targets(source['publishedConfig'], name)
-                    local = archive_targets(configs.get(name, {}), name)
-                    refs = ((local - (before - current)) | (current - before)) & changes.keys()
-                combined.setdefault(node, set()).update(refs)
+                    refs = (local - (before - current)) | (current - before)
+                else:
+                    refs = local
+                combined.setdefault(node, set()).update(refs & changes.keys())
+                combined.setdefault(name, set()).add(node)
+        known_vertices = step_edges.keys() | changes.keys() | {f'{name}#start' for name in changes}
         for node, refs in step_edges.items():
+            for ref in sorted(refs - known_vertices):
+                target = ref.partition('#')[0]
+                if target in merged_graphs or (target not in changes and node.partition('#')[0] in merged_graphs):
+                    graph_error = graph_error or f'Неизвестный предшественник {node}: {ref}'
             combined.setdefault(node, set()).update(refs)
             combined.setdefault(node.partition('#')[0], set()).add(node)
         for name, tasks in tasks_by_change.items():
@@ -844,6 +875,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     combined[vertex].add(key)
                     combined.setdefault(key, set()).update(step_edges[vertex])
         try:
+            if graph_error:
+                raise ValueError(graph_error)
             check_cycles(combined)
         except ValueError as error:
             notice = f'{error}. Согласуйте граф рабочей ветки и origin/master.'
