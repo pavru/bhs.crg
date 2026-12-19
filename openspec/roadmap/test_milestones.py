@@ -463,6 +463,43 @@ class RoadmapTests(unittest.TestCase):
         self.assertIn(f'{desk}:1.5', independent['versionWait'])
         self.assertIn(f'{packages}:1.1', independent['versionWait'])
 
+    def test_unf_common_task_keeps_pr_dependencies_after_checklist_update(self):
+        schedule, history = 'unf-11-schedule', 'unf-12-history'
+        changes, local = unf_without_progress()
+        local[history]['parts']['2']['tasks'] = ['2.']
+        ancestor = copy.deepcopy(local)
+        path = HERE.parents[1] / changes[history]['path'] / 'tasks.md'
+        checklist = path.read_text(encoding='utf-8')
+        item = '- [ ] 1.5 Проверить совместимость.\n'
+        _, published = parse_tasks(checklist.replace('- [ ] 2.17 ', item + '- [ ] 2.17 ', 1), history)
+        owner = next(t['vertex'] for s in published for t in s['items'] if t['n'] == '1.5')
+        self.assertEqual(owner, f'{history}#2D')
+        master = published_archives('unf-10-apply-refresh')
+        for name in (schedule, history):
+            master[name] = {'sections': published if name == history else changes[name]['sections'],
+                            'ancestorSections': changes[name]['sections'],
+                            'ancestorConfig': ancestor[name], 'publishedConfig': ancestor[name]}
+        local[schedule]['after'].append({'ref': history, 'tasks': ['1.'], 'for': ['2.17']})
+        for stage in ('stale', 'checklist', 'synced'):
+            with self.subTest(stage=stage):
+                if stage == 'checklist':
+                    changes[history]['sections'] = copy.deepcopy(published)
+                if stage == 'synced':
+                    master[history]['ancestorSections'] = published
+                    synced = copy.deepcopy(local[schedule])
+                    master[schedule].update(ancestorConfig=synced, publishedConfig=synced)
+                attach_milestones(changes, local, master)
+                if stage != 'stale':
+                    self.assertIn('1.5', changes[history]['commonTasks'])
+                independent = changes['unf-01-odata-contract']['milestones'][0]
+                self.assertEqual(independent['startable'], [])
+                self.assertIn(f'{history}:1.5', independent['versionWait'])
+                self.assertIn(f'{schedule}:2.17', independent['versionWait'])
+
+        local[schedule]['after'].pop()
+        attach_milestones(changes, local, master)
+        self.assertEqual(changes['unf-01-odata-contract']['milestones'][0]['state'], 'ready')
+
     def test_unf_task_moved_to_common_checklist_stops_applying_after(self):
         packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
         changes, local = unf_without_progress()

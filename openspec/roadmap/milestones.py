@@ -733,7 +733,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         vertex for name, pending in master_pending.items() for vertex, n in pending - ancestor_task_keys.get(name, set())
         if n in unseen_tasks[name] and vertex in master_vertices
     }
-    if added_after or any(added.values()) or published_owners:
+    # Задача вне вехи остаётся частью своего PR. Проверяем связи графа PR
+    # и после обновления чеклиста, когда разница с master уже исчезла.
+    if vertices or master_vertices or added_after:
         combined = {node: set(refs) for node, refs in waiting_graph.items()}
         step_edges = {node: set(refs) | set(added[node]) for node, refs in vertices.items()}
         # Вершины, которых ещё нет в рабочей копии, тоже могут замыкать цикл.
