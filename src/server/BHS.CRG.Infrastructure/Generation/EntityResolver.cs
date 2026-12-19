@@ -283,9 +283,11 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
                     .FirstOrDefaultAsync(o => o.Id == instId && o.ScopeLevel == CatalogScope.Set && o.ScopeId == scope.SetId, ct);
                 // Документа нет — это и есть «цель не найдена», сырая ссылка без пометки.
                 if (refObj is null) return node.Clone();
+                var sourceData = refObj.Data.RootElement;
+                if (sourceData.ValueKind != JsonValueKind.Object)
+                    return WithMeta(node, RefUnresolved.Key, RefUnresolved.InvalidSourceData);
                 // Документ есть, а поля в нём нет: «источник не заполнен», не «запись удалена».
-                if (refObj.Data.RootElement.ValueKind != JsonValueKind.Object
-                    || !refObj.Data.RootElement.TryGetProperty(fieldKey, out var fieldVal))
+                if (!sourceData.TryGetProperty(fieldKey, out var fieldVal))
                     return WithMeta(node, RefUnresolved.Key, RefUnresolved.SourceFieldEmpty);
                 return await ResolveNode(fieldVal, references, refDepth + 1, nodeDepth + 1,
                     allowInstanceRefs, ct);

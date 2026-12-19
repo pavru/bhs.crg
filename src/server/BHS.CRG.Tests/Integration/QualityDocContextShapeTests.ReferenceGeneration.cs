@@ -180,8 +180,12 @@ public partial class QualityDocContextShapeTests
         Assert.DoesNotContain("$quality-entry-", resolvedAct.GetRawText());
     }
 
-    [Fact]
-    public async Task BuildAsyncReportsMalformedRequiredDocumentReference()
+    [Theory]
+    [InlineData(null, DiagnosticSeverity.Error, "leftover-ref", "некорректный идентификатор")]
+    [InlineData("[]", DiagnosticSeverity.Error, "leftover-ref", "некорректный формат реквизитов")]
+    [InlineData("{}", DiagnosticSeverity.Warning, "source-field-empty", "пока не заполнено")]
+    public async Task BuildAsyncDistinguishesInvalidDocumentReferenceFromEmptySourceField(
+        string? sourceData, DiagnosticSeverity severity, string code, string message)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -191,17 +195,26 @@ public partial class QualityDocContextShapeTests
                 {'fields':[{'key':'Документ','type':'doc-ref','typeId':'{{seed.ActTypeId}}','required':true}]}
                 """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, type.Id));
-        await m.Send(new UpdateRequisitesCommand(act.Id, J("{'Документ':{'$ref':'instance','instanceId':123}}")));
+        var requisites = J("{'Документ':{'$ref':'instance','instanceId':123}}");
+        if (sourceData is not null)
+        {
+            var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, type.Id));
+            await m.Send(new UpdateRequisitesCommand(source.Id, J(sourceData)));
+            requisites = J($$"""
+                {'Документ':{'$ref':'document','instanceId':'{{source.Id}}','fieldKey':'Документ'} }
+                """);
+        }
+        await m.Send(new UpdateRequisitesCommand(act.Id, requisites));
         var instance = (await m.Send(new GetDocumentInstanceQuery(act.Id)))!;
         var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
         var built = await builder.BuildAsync(DocumentView.From(instance), TestAccess.All,
             await builder.LoadSchemasAsync(default), default);
 
-        var error = Assert.Single(built.Resolution);
-        Assert.Equal(DiagnosticSeverity.Error, error.Severity);
-        Assert.Equal("leftover-ref", error.Code);
-        Assert.Equal("Документ", error.Path);
-        Assert.Contains("некорректный идентификатор", error.Message);
+        var diagnostic = Assert.Single(built.All);
+        Assert.Equal(severity, diagnostic.Severity);
+        Assert.Equal(code, diagnostic.Code);
+        Assert.Equal("Документ", diagnostic.Path);
+        Assert.Contains(message, diagnostic.Message);
     }
 
     [Fact]

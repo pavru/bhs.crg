@@ -85,4 +85,7 @@ public static class RefUnresolved
     /// порядок работы, а не поломка.
     /// </summary>
     public const string SourceFieldEmpty = "source-field-empty";
+
+    /// <summary>Реквизиты документа-источника сохранены в форме, из которой нельзя прочитать поле.</summary>
+    public const string InvalidSourceData = "invalid-source-data";
 }
