@@ -1,14 +1,17 @@
-"""Вехи PR: состав и зависимости заданы явно, состояние — только из OpenSpec."""
+"""Вехи PR и зависимости из задач OpenSpec с отметками поставки."""
 import re
 
 PR = re.compile(r'\bPR\s+(\d+)\b', re.I)
 
 
+def matches_selector(number, selector):
+    return number == selector or (not selector or selector.endswith('.')) and number.startswith(selector)
+
+
 def select(tasks, selectors):
     selected = []
     for selector in selectors:
-        found = [t for t in tasks if t['n'] == selector or
-                 (not selector or selector.endswith('.')) and t['n'].startswith(selector)]
+        found = [t for t in tasks if matches_selector(t['n'], selector)]
         if not found:
             raise ValueError(f'Не найдены задачи по условию {selector!r}')
         selected.extend(t for t in found if t not in selected)
@@ -37,16 +40,172 @@ def attach_completions(changes, configs, tasks_by_change, resolve):
             task['completedBy'] = {
                 'change': source_name, 'label': completion['label'],
                 'tasks': numbers,
-                'done': source['archived'] and all(t['done'] for t in source_tasks),
+                'done': source['archived'] and all(task_checked(t) for t in source_tasks),
             }
     return graph
 
 
+def task_checked(task):
+    return task.get('merged', False) or (task['done'] and not task.get('reopened', False))
+
+
 def task_done(task):
-    return task['done'] or task.get('completedBy', {}).get('done', False)
+    return task_checked(task) or task.get('completedBy', {}).get('done', False)
 
 
-def attach_milestones(changes, definitions):
+def condition_spec(raw):
+    return {'ref': raw} if isinstance(raw, str) else dict(raw)
+
+
+def infer_parts(change, config):
+    parts = {}
+    for section in change['sections']:
+        match = PR.search(section['title'])
+        if not match and section.get('prSteps'):
+            match = re.match(r'^(\d+)\.\s', section['title'])
+        if not match or not section['items'] or re.search('Верификация|в каждом PR', section['title'], re.I):
+            continue
+        part = parts.setdefault(match[1], {'title': section['title'], 'items': [], 'prSteps': []})
+        part['items'].extend(section['items'])
+        part['prSteps'].extend(section.get('prSteps', []))
+    if not parts:
+        sections = change['sections']
+        body = [item for s in sections if not re.search(r'Верификация|^0\.', s['title'], re.I)
+                for item in s['items']]
+        number = str(config.get('fallbackPart', 1))
+        parts[number] = {'title': change['title'], 'items': body or [t for s in sections for t in s['items']]}
+    return parts
+
+
+def task_key(task):
+    return task.get('vertex'), task['n']
+
+
+def merged_assignments(name, numbers, inferred, config, *, validate):
+    """Применяем селекторы к физическим разделам задач."""
+    assigned = dict.fromkeys(numbers)
+    for part in sorted(inferred, key=int):
+        selectors = config.get('parts', {}).get(part, {}).get('tasks')
+        members = inferred[part]
+        if selectors is not None:
+            members = {}
+            for selector in selectors:
+                matches = [n for n in numbers if matches_selector(n, selector)]
+                if validate and not matches:
+                    raise ValueError(f'{name}, веха {part}: не найдены задачи по условию {selector!r} '
+                                     'в итоговом чеклисте. Согласуйте состав вех.')
+                members.update(dict.fromkeys(matches))
+        for number in members:
+            previous = assigned[number]
+            if validate and previous is not None:
+                raise ValueError(f'{name}:{number} назначена нескольким PR после слияния условий '
+                                 f'(вехи {previous} и {part}). Согласуйте состав вех.')
+            assigned[number] = part
+    return assigned
+
+
+def declared_vertices(name, sections, config):
+    for section in sections:
+        if config.get('sequentialSteps') and section.get('prSteps'):
+            steps = [f'{name}#{step}' for step in step_ids(section['prSteps'])]
+            acceptance = f'{name}#accept-{section["title"].split(".", 1)[0]}'
+            yield steps[0], []
+            yield from ((current, [previous]) for previous, current in zip(steps, steps[1:]))
+            yield acceptance, steps
+        else:
+            yield from section.get('vertices', [])
+
+
+def step_ids(headings):
+    return [heading.split()[1].rstrip('.') for heading in headings]
+
+
+def sequence_conflicts(local, ancestor, published):
+    working, before, current = (step_ids(part.get('prSteps', [])) for part in (local, ancestor, published))
+    return current != working and current != before and working != before
+
+
+def start_archives(config, name):
+    rules = (condition_spec(raw) for raw in config.get('after', []))
+    return [rule.get('ref', name) for rule in rules
+            if not (rule.get('optional') or rule.get('for') or 'tasks' in rule or '#' in rule.get('ref', name))]
+
+
+def pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges):
+    vertices = {}
+    vertex_tasks = {}
+    for name, change in changes.items():
+        if name.endswith('-00-epic'):
+            continue
+        for node, deps in declared_vertices(name, change['sections'], configs.get(name, {})):
+            if node in vertices or node.partition('#')[0] != name:
+                raise ValueError(f'Неверный или повторный идентификатор {node}')
+            vertices[node] = [ref for ref in deps if ref not in removed_edges.get(node, ())]
+        for task in tasks_by_change[name]:
+            if node := task.get('vertex'):
+                vertex_tasks.setdefault(node, []).append(task['n'])
+
+    conditions = {name: [] for name in changes}
+    if not vertices:
+        return conditions, vertices, {}
+    graph = dict(vertices)
+    for name in changes:
+        owned = [node for node in vertices if node.partition('#')[0] == name]
+        # Условия отдельных задач и вех проверяются ниже в графе задач.
+        graph[f'{name}#start'] = [resolve(ref) for ref in start_archives(configs.get(name, {}), name)]
+        graph[name] = [f'{name}#start', *owned]
+    for node, deps in vertices.items():
+        name = node.partition('#')[0]
+        if not vertex_tasks.get(node):
+            raise ValueError(f'У вершины {node} нет чеклиста')
+        for ref in deps:
+            if ref not in graph:
+                raise ValueError(f'Неизвестный предшественник {node}: {ref}')
+            if ref == f'{name}#start':
+                continue
+            target, _, step = ref.partition('#')
+            condition = {'ref': target, 'for': vertex_tasks[node]}
+            if step:
+                label = 'приёмка зафиксирована' if step.startswith('accept-') else 'подтверждено в master'
+                condition.update(step=ref, tasks=vertex_tasks[ref], label=f'{ref}: {label}')
+            conditions[name].append(condition)
+    check_cycles(graph)
+    return conditions, vertices, graph
+
+
+def published_partition_changed(local, source, part, inferred, published_part):
+    if 'publishedConfig' not in source:
+        return False
+
+    nested = inferred.get('prSteps') or published_part.get('prSteps')
+    fallback = 'prSteps' not in inferred
+
+    def partition(config):
+        value = config.get('parts', {}).get(part, {}).get('tasks')
+        return (None if value is None else frozenset(value),
+                bool(config.get('sequentialSteps')) if nested else None,
+                str(config.get('fallbackPart', 1)) if fallback else None)
+
+    published = partition(source['publishedConfig'])
+    return published != partition(source['ancestorConfig']) and published != partition(local)
+
+
+def snapshot_graph_config(local, source):
+    def options(config):
+        return {'sequentialSteps': bool(config.get('sequentialSteps')),
+                'fallbackPart': str(config.get('fallbackPart', 1))}
+
+    if 'mergedConfig' in source:
+        return options(source['mergedConfig'])
+    before = options(source.get('ancestorConfig', local))
+    published = options(source.get('publishedConfig', local))
+    # Сопоставляем оба снимка по одним правилам вывода вех и рёбер.
+    # Неизменившийся в master параметр не отменяет настройку рабочей ветки.
+    return {key: published[key] if published[key] != before[key] else value
+            for key, value in options(local).items()}
+
+
+def attach_milestones(changes, definitions, master=None, version_wait=None):
     def resolve(short):
         if short in changes:
             return short
@@ -58,32 +217,259 @@ def attach_milestones(changes, definitions):
     configs = {resolve(short): value for short, value in definitions.items()}
     tasks_by_change = {name: [t for s in change['sections'] for t in s['items']]
                        for name, change in changes.items()}
+    evidence = master if master is not None else {}
+    master_parts = {}
+    ancestor_parts = {}
+    master_pending = {}
+    master_task_keys = {}
+    ancestor_task_keys = {}
+    master_vertices = {}
+    ancestor_vertices = {}
+    sequential = set()
+    for name, tasks in tasks_by_change.items():
+        source = evidence.get(name, {})
+        snapshot_config = snapshot_graph_config(configs.get(name, {}), source)
+        if snapshot_config['sequentialSteps']:
+            sequential.add(name)
+        confirmed = source.get('tasks', ())
+        previously_closed = set()
+        if 'sections' in source:
+            sections = source['sections']
+            master_parts[name] = infer_parts({**changes[name], 'sections': sections}, snapshot_config)
+            master_task_keys[name] = {task_key(t) for s in sections for t in s['items']}
+            master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
+            master_vertices.update(declared_vertices(name, sections, snapshot_config))
+        if 'ancestorSections' in source:
+            sections = source['ancestorSections']
+            ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, snapshot_config)
+            ancestor_vertices.update(declared_vertices(name, sections, snapshot_config))
+            ancestor_task_keys[name] = {task_key(t) for s in sections for t in s['items']}
+            previously_closed = {task_key(t) for s in sections for t in s['items'] if t['done']}
+        reopened = previously_closed & master_pending.get(name, set())
+        local_numbers = {t['n'] for t in tasks}
+        changes[name]['hasUnseenMasterTasks'] = any(
+            number not in local_numbers for _, number in master_pending.get(name, ()))
+        for task in tasks:
+            task['merged'] = task_key(task) in confirmed
+            task['obsolete'] = task_key(task) in source.get('obsoleteTasks', ())
+            task['reopened'] = task['done'] and task_key(task) in reopened
+        changes[name]['hasObsoleteTasks'] = any(t['obsolete'] for t in tasks)
+    removed_edges = {node: set(ancestor_vertices.get(node, [])) - set(deps)
+                     for node, deps in master_vertices.items()}
+    internal, vertices, pr_graph = pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges)
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
+
+    # При односторонней правке JSON итоговые условия известны и без git merge-file.
+    assignment_configs = {}
+    for name, source in evidence.items():
+        if 'mergedConfig' in source:
+            assignment_configs[name] = source['mergedConfig']
+        elif 'publishedConfig' in source:
+            local = configs.get(name, {})
+            if source['publishedConfig'] == source['ancestorConfig']:
+                assignment_configs[name] = local
+            elif local == source['ancestorConfig'] or local == source['publishedConfig']:
+                assignment_configs[name] = source['publishedConfig']
+
+    def part_memberships(sections_key=None, config_key=None, *, headings_only=False):
+        by_part, by_task = {}, {}
+        for name, change in changes.items():
+            source = evidence.get(name, {})
+            if sections_key and sections_key not in source:
+                continue
+            sections = source[sections_key] if sections_key else change['sections']
+            config = configs.get(name, {})
+            if headings_only:
+                config = snapshot_graph_config(config, source)
+            if config_key:
+                config = source.get(config_key, config)
+            numbers = {t['n'] for section in sections for t in section['items']}
+            by_part[name], by_task[name] = {}, dict.fromkeys(numbers)
+            for part, inferred in infer_parts({**change, 'sections': sections}, config).items():
+                settings = config.get('parts', {}).get(part, {})
+                members = ({n for n in numbers if any(matches_selector(n, selector) for selector in settings['tasks'])}
+                           if 'tasks' in settings else {t['n'] for t in inferred['items']})
+                by_part[name][part] = members
+                by_task[name].update(dict.fromkeys(members, part))
+        return by_part, by_task
+
+    published_parts, published_task_parts = part_memberships('sections', 'publishedConfig')
+    _, working_task_parts = part_memberships()
+    _, ancestor_on_published = part_memberships('sections', 'ancestorConfig')
+    _, local_on_published = part_memberships('sections')
+    _, ancestor_on_local = part_memberships(config_key='ancestorConfig')
+    _, published_on_local = part_memberships(config_key='publishedConfig')
+    _, ancestor_headings = part_memberships('ancestorSections', headings_only=True)
+    _, published_headings = part_memberships('sections', headings_only=True)
+    _, local_headings = part_memberships(headings_only=True)
+
+    # На каждом чеклисте сравниваем три настройки состава по одним номерам задач.
+    def project_parts(before, working, published, headings):
+        result = {}
+        for name, placements in published.items():
+            if name in assignment_configs:
+                # Применим селекторы один раз после выбора физического раздела задачи.
+                result[name] = headings[name].copy()
+            else:
+                result[name] = {n: working[name][n] if working[name][n] != before[name][n] else part
+                                for n, part in placements.items()}
+        return result
+
+    effective_parts = project_parts(ancestor_on_published, local_on_published, published_task_parts, published_headings)
+    projected_local = project_parts(ancestor_on_local, working_task_parts, published_on_local, local_headings)
+    local_numbers = {name: {t['n'] for t in tasks if not t['obsolete']} for name, tasks in tasks_by_change.items()}
+    assignment_error = None
+    merged_task_parts = {}
+    for name, numbers in local_numbers.items():
+        placements = effective_parts.setdefault(name, {})
+        ancestors = ancestor_headings.get(name, {})
+        published = published_headings.get(name, {})
+        for n in numbers:
+            heading = local_headings[name][n]
+            # Выбираем чеклист по переносу строки между разделами, независимо от селекторов.
+            if n not in placements or (heading != published[n] and (n not in ancestors or heading != ancestors[n])):
+                placements[n] = projected_local[name][n]
+        if name in assignment_configs and not name.endswith('-00-epic'):
+            config = assignment_configs[name]
+            published = published_task_parts.get(name, {})
+            sections = evidence[name].get('mergedSections')
+            if sections is None:
+                # Без чистого слияния сохраняем приближение для проверки графа.
+                inferred = {}
+                for n, part in placements.items():
+                    if part is not None:
+                        inferred.setdefault(part, []).append(n)
+                effective_parts[name] = merged_assignments(name, placements, inferred, config, validate=False)
+                continue
+            numbers = dict.fromkeys(t['n'] for section in sections for t in section['items'])
+            inferred = {part: dict.fromkeys(t['n'] for t in phase['items'])
+                        for part, phase in infer_parts({**changes[name], 'sections': sections}, config).items()}
+            try:
+                assigned = merged_assignments(name, numbers, inferred, config, validate=True)
+            except ValueError as error:
+                assignment_error = assignment_error or str(error)
+            else:
+                # Для графа сохраняем связи опубликованных задач до слияния их удаления.
+                merged_task_parts[name] = assigned
+                effective_parts[name] = published | assigned
+
+    def snapshot_name(short):
+        try:
+            return resolve(short)
+        except ValueError:
+            # В рабочем плане ещё может отсутствовать цель опубликованного условия.
+            return short
+
+    def merged_after_error():
+        def missing(selectors, numbers):
+            return next((s for s in selectors if not any(matches_selector(n, s) for n in numbers)), None)
+
+        for name, owners in merged_task_parts.items():
+            config = assignment_configs[name]
+            sections = evidence[name]['mergedSections']
+            phases = infer_parts({**changes[name], 'sections': sections}, config)
+            scopes = [(None, config.get('after', ()))]
+            scopes.extend((part, config.get('parts', {}).get(part, {}).get('after', ())) for part in phases)
+            for part, rules in scopes:
+                numbers = [n for n, owner in owners.items() if part is None or owner == part]
+                location = name if part is None else f'{name}, веха {part}'
+                for raw in rules:
+                    rule = condition_spec(raw)
+                    selector = missing(rule.get('for') or (), numbers)
+                    if selector is not None:
+                        return f'{location}: after.for {selector!r} не соответствует задачам итогового чеклиста.'
+                    short, _, phase = rule.get('ref', name).partition('#')
+                    target = snapshot_name(short)
+                    if phase or target not in merged_task_parts or 'tasks' not in rule:
+                        continue
+                    target_numbers = set(merged_task_parts[target])
+                    if not rule.get('step'):
+                        # Для прямой ссылки на задачу актуальный master тоже является источником.
+                        target_numbers.update(n for _, n in master_task_keys.get(target, ()))
+                    selector = missing(rule['tasks'], target_numbers)
+                    if selector is not None:
+                        return f'{location}: after.tasks {selector!r} не соответствует задачам {target}.'
+        return None
+
+    assignment_error = assignment_error or merged_after_error()
+    if assignment_error:
+        version_wait = assignment_error
+
+    def after_targets(name, rule):
+        short, _, part = rule.get('ref', name).partition('#')
+        target = snapshot_name(short)
+        step = rule.get('step')
+        if part or 'tasks' not in rule:
+            yield (f'{target}#{part}' if part else target, step, None)
+            return
+        # Для всех трёх редакций раскрываем селекторы на общем наборе номеров.
+        # Разбиение списка на несколько правил сохраняет те же рёбра.
+        numbers = effective_parts.get(target, {})
+        for selector in rule['tasks']:
+            matches = [n for n in numbers if matches_selector(n, selector)]
+            for n in matches or [selector]:
+                yield target, step, n
+
+    def required_after(name, config, part, task):
+        scopes = {'change': config.get('after', ()),
+                  'milestone': config.get('parts', {}).get(part, {}).get('after', ())}
+        result = set()
+        for scope, rules in scopes.items():
+            for raw in rules:
+                rule = condition_spec(raw)
+                if rule.get('optional'):
+                    continue
+                if rule.get('for') and not any(matches_selector(task, s) for s in rule['for']):
+                    continue
+                result.update((scope, edge) for edge in after_targets(name, rule))
+        return result
+
+    def effective_after_keys(name, part, task):
+        if part is None:
+            return set()
+        source = evidence.get(name, {})
+        if 'mergedConfig' in source:
+            return {edge for _, edge in required_after(name, source['mergedConfig'], part, task)}
+        # Если Git не дал однозначного результата, сравниваем связи по номерам задач.
+        placed = required_after(name, configs.get(name, {}), part, task)
+        if 'publishedConfig' in source:
+            before = required_after(name, source['ancestorConfig'], part, task)
+            current = required_after(name, source['publishedConfig'], part, task)
+            # Одинаковое условие может одновременно действовать на уровне change и вехи.
+            placed = (placed - (before - current)) | (current - before)
+        return {edge for _, edge in placed}
+
+    config_waits = {}
+    selection_waits = set()
+    sequence_waits = set()
+    sequence_steps = set()
     for name, change in changes.items():
         if name.endswith('-00-epic'):
             continue
         tasks = tasks_by_change[name]
         config = configs.get(name, {})
-        parts = {}
-        for section in change['sections']:
-            match = PR.search(section['title'])
-            if not match or not section['items'] or re.search('Верификация|в каждом PR', section['title'], re.I):
-                continue
-            number = match[1]
-            part = parts.setdefault(number, {'title': section['title'], 'tasks': []})
-            part['tasks'].extend(item['n'] for item in section['items'])
-        if not parts:
-            body = [item['n'] for section in change['sections']
-                    if not re.search(r'Верификация|^0\.', section['title'], re.I)
-                    for item in section['items']]
-            number = str(config.get('fallbackPart', 1))
-            parts[number] = {'title': change['title'], 'tasks': body or [t['n'] for t in tasks]}
+        source = evidence.get(name, {})
+        parts = infer_parts(change, config)
         assigned = set()
         change['milestones'] = []
         for number, inferred in sorted(parts.items(), key=lambda p: int(p[0])):
             explicit = config.get('parts', {}).get(number, {})
-            selected = select(tasks, explicit.get('tasks', inferred['tasks']))
+            selected = select(tasks, explicit['tasks']) if 'tasks' in explicit else inferred['items']
             ids = [t['n'] for t in selected]
+            config_waits[(name, number)] = []
+            for task in selected:
+                if task['obsolete']:
+                    continue
+                n = task['n']
+                working = {edge for _, edge in required_after(name, config, number, n)}
+                if working != effective_after_keys(name, effective_parts[name].get(n), n):
+                    config_waits[(name, number)].append(n)
+            published_part = master_parts.get(name, {}).get(number, {})
+            if published_partition_changed(config, source, number, inferred, published_part):
+                selection_waits.add((name, number))
+            ancestor_part = ancestor_parts.get(name, {}).get(number)
+            if name in sequential and ancestor_part and published_part and sequence_conflicts(inferred, ancestor_part, published_part):
+                sequence_waits.add((name, number))
             if assigned.intersection(ids):
                 raise ValueError(f'{name}: задача назначена нескольким PR')
             assigned.update(ids)
@@ -91,37 +477,183 @@ def attach_milestones(changes, definitions):
             title = re.sub(r'^\d+\.\s*', '', title)
             title = re.sub(r'^PR\s+\d+\s*:\s*', '', title, flags=re.I)
             title = re.sub(r'\s*\(PR\s+\d+\)', '', title, flags=re.I)
+            steps = inferred.get('prSteps', [])
+            if name in sequential:
+                sequence_steps.update(f'{name}#{step}' for step in step_ids(steps))
             change['milestones'].append({
                 'id': f'{name}#{number}', 'number': int(number), 'title': title,
+                'label': f'Веха {number}' if steps else f'PR {number}', 'prSteps': steps,
                 'tasks': ids, 'conditions': [], 'documented': name in configs,
                 'note': explicit.get('note', ''),
             })
+            published_steps = published_part.get('prSteps', [])
+            if name in sequential:
+                sequence_steps.update(f'{name}#{step}' for step in step_ids(published_steps))
+            old_steps = ancestor_parts.get(name, {}).get(number, {}).get('prSteps', [])
+            if published_steps and published_steps != steps and published_steps != old_steps:
+                change['milestones'][-1]['publishedSteps'] = published_steps
+            if pull_request := explicit.get('pullRequest'):
+                change['milestones'][-1]['pullRequest'] = pull_request
         change['commonTasks'] = [t['n'] for t in tasks if t['n'] not in assigned]
 
+    def archive_done(name):
+        if master is None:
+            return changes[name]['archived']
+        source = evidence.get(name, {})
+        return source.get('archived', False) and source.get('epicDone', False)
+
+    def extra_pending(name, part, picked, external=False):
+        remote = master_pending.get(name, ())
+        settings = configs.get(name, {}).get('parts', {}).get(part, {})
+        if 'tasks' in settings:
+            pending = {number for _, number in remote
+                       if any(matches_selector(number, selector) for selector in settings['tasks'])}
+        else:
+            items = master_parts.get(name, {}).get(part, {}).get('items', [])
+            pending = {t['n'] for t in items if not t['done']}
+        if name in merged_task_parts:
+            assignments = merged_task_parts[name]
+            pending.difference_update(assignments)
+            pending.update(number for _, number in remote if assignments.get(number) == part)
+        if external and 'publishedConfig' in evidence.get(name, {}):
+            published_scope = published_parts.get(name, {}).get(part, ())
+            pending.update(number for _, number in remote if number in published_scope)
+        return pending - {t['n'] for t in picked}
+
+    def published_checklist_done(node):
+        name, _, step = node.partition('#')
+        if not step:
+            return name in changes and archive_done(name)
+        if step == 'start':
+            return True
+        confirmed = evidence.get(name, {}).get('tasks', ())
+        return any(key[0] == node for key in confirmed) and not any(
+            key[0] == node for key in master_pending.get(name, ()))
+
+    def new_published_prerequisites(node):
+        local = vertices.get(node, ())
+        before = ancestor_vertices.get(node, ())
+        return [ref for ref in master_vertices.get(node, ())
+                if ref not in before and ref not in local]
+
+    def sequential_prefix_done(node):
+        if node not in sequence_steps:
+            return True
+        visited = {node}
+        remaining = [node]
+        while remaining:
+            current = remaining.pop()
+            refs = ([*vertices[current], *new_published_prerequisites(current)]
+                    if current in vertices else master_vertices.get(current, ()))
+            for ref in refs:
+                if ref not in sequence_steps or ref in visited:
+                    continue
+                if not published_checklist_done(ref) or any(
+                    not task['merged'] for task in tasks_by_change[ref.partition('#')[0]]
+                    if task.get('vertex') == ref and not task['obsolete']
+                ):
+                    return False
+                visited.add(ref)
+                remaining.append(ref)
+        return True
+
+    def published_step_done(node):
+        return published_checklist_done(node) and sequential_prefix_done(node)
+
+    def pending_published_prerequisites(node):
+        return [ref for ref in new_published_prerequisites(node) if not published_step_done(ref)]
+
+    def step_done(node, own):
+        name, _, step = node.partition('#')
+        if not step:
+            return archive_done(name)
+        if step == 'start':
+            return True
+        picked = [t for t in tasks_by_change[name] if t.get('vertex') == node and not t['obsolete']]
+        if not picked:
+            return False
+        local = {task_key(t) for t in picked}
+        if any(key[0] == node and key not in local for key in master_pending.get(name, ())):
+            return False
+        if pending_published_prerequisites(node):
+            return False
+        # Приёмку после слияния записывают в рабочей копии следующего PR.
+        if name == own and step.startswith('accept-'):
+            phase = (name, step.removeprefix('accept-'))
+            if phase in selection_waits or phase in sequence_waits or config_waits.get(phase):
+                return False
+            return (all(task_done(t) for t in picked)
+                    and all(step_done(ref, own) for ref in vertices.get(node, ())))
+        return all(t['merged'] for t in picked) and sequential_prefix_done(node)
+
+    def selector_done(picked, target, own):
+        if master is None:
+            return all(task_done(t) for t in picked)
+        for task in picked:
+            node = task.get('vertex')
+            if target == own and node in vertices and node.partition('#')[2].startswith('accept-'):
+                if not step_done(node, own):
+                    return False
+            elif not task['merged']:
+                return False
+        return True
+
+    def selected_condition(target, selectors, own):
+        local = tasks_by_change[target]
+        confirmed = set(evidence.get(target, {}).get('tasks', ()))
+        published = confirmed | master_pending.get(target, set())
+        picked, remote = [], set()
+        for selector in selectors:
+            in_worktree = [t for t in local if matches_selector(t['n'], selector)]
+            in_master = {key for key in published if matches_selector(key[1], selector)}
+            if not in_worktree and not in_master:
+                raise ValueError(f'Не найдены задачи по условию {selector!r}')
+            picked.extend(t for t in in_worktree if not t['obsolete'] and t not in picked)
+            remote.update(in_master)
+        # Дополнительные задачи из master проверяем даже при отстающем tasks.md.
+        remote_only = remote - {task_key(t) for t in picked}
+        labels = list(dict.fromkeys([t['n'] for t in picked] + sorted({n for _, n in remote_only})))
+        pending_remote = remote_only - confirmed
+        done = bool(picked or remote) and not pending_remote and selector_done(picked, target, own)
+        return picked, labels, sorted({n for _, n in pending_remote}), done
+
     def condition(raw, own):
-        raw = {'ref': raw} if isinstance(raw, str) else dict(raw)
+        raw = condition_spec(raw)
         ref, _, number = raw.get('ref', own).partition('#')
         target_name = resolve(ref)
         target = changes[target_name]
         target_tasks = tasks_by_change[target_name]
         target_id = target_name + '#' + number if number else None
+        pending_remote = []
         if number:
             part = next((m for m in target['milestones'] if m['id'] == target_id), None)
             if part is None:
                 raise ValueError(f'Неизвестная веха {target_id}')
-            picked = select(target_tasks, part['tasks'])
-            done = all(task_done(t) for t in picked)
-            label = f'{target_name} / PR {number}: задачи выполнены'
+            picked = [t for t in select(target_tasks, part['tasks']) if not t['obsolete']]
+            pending_remote = sorted(extra_pending(target_name, number, picked, external=target_name != own))
+            phase = (target_name, number)
+            done = (bool(picked) and not pending_remote and phase not in selection_waits and phase not in sequence_waits
+                    and not config_waits[phase]
+                    and selector_done(picked, target_name, own))
+            label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
-            picked = select(target_tasks, raw['tasks'])
-            done = all(task_done(t) for t in picked)
-            label = f'{target_name}: задачи ' + ', '.join(t['n'] for t in picked)
+            if step := raw.get('step'):
+                picked = select(target_tasks, raw['tasks'])
+                done = step_done(step, own)
+                labels = [t['n'] for t in picked if not t['obsolete']]
+            else:
+                picked, labels, pending_remote, done = selected_condition(target_name, raw['tasks'], own)
+            label = f'{target_name}: задачи ' + (', '.join(labels) or 'сверьте состав в origin/master')
         else:
             picked = []
-            done = target['archived']
-            label = f'{target_name}: change архивирован'
+            done = archive_done(target_name)
+            label = (f'{target_name}: архив и отметка зонтика в master'
+                     if master is not None else f'{target_name}: change архивирован')
+        visible = sorted((t for t in picked if not t['obsolete']), key=lambda t: t['merged'])
         return {
-            'change': target_name, 'target': target_id, 'tasks': [t['n'] for t in picked],
+            'change': target_name, 'target': target_id, 'tasks': [t['n'] for t in visible],
+            'explicitTasks': bool(number) or 'tasks' in raw,
+            'unseenTasks': pending_remote,
             'label': raw.get('label', label), 'done': done, 'optional': raw.get('optional', False),
             'for': raw.get('for'), 'source': target['path'] + '/tasks.md',
         }
@@ -131,54 +663,216 @@ def attach_milestones(changes, definitions):
             continue
         config = configs.get(name, {})
         tasks = tasks_by_change[name]
+        shared = []
+        for raw in config.get('after', []):
+            spec = condition_spec(raw)
+            if spec.get('for'):
+                spec['for'] = [t['n'] for t in select(tasks, spec['for'])]
+            shared.append(spec)
         for part in change['milestones']:
             settings = config.get('parts', {}).get(str(part['number']), {})
-            conditions = [condition(raw, name) for raw in config.get('after', []) + settings.get('after', [])]
-            part_tasks = select(tasks, part['tasks'])
-            for c in conditions:
-                if c['target'] == part['id']:
+            step_dependencies = []
+            for raw in [*shared, *internal[name]]:
+                applies = [n for n in raw.get('for', []) if n in part['tasks']]
+                if applies:
+                    step_dependencies.append({**raw, 'for': applies})
+                elif not raw.get('for'):
+                    step_dependencies.append(raw)
+            step_dependencies.extend(settings.get('after', []))
+            gates = [condition(raw, name) for raw in step_dependencies]
+            all_part_tasks = select(tasks, part['tasks'])
+            part_tasks = [t for t in all_part_tasks if not t['obsolete']]
+            for c in gates:
+                if not c['optional'] and c['target'] == part['id']:
                     raise ValueError(f'Веха зависит от самой себя: {part["id"]}')
-                c['applies'] = [t['n'] for t in select(part_tasks, c['for'])] if c['for'] else part['tasks']
+                applies = select(all_part_tasks, c['for']) if c['for'] else part_tasks
+                c['applies'] = [t['n'] for t in applies if not t['obsolete']]
+            conditions = [c for c in gates if c['applies']]
             part['conditions'] = conditions
             pending = [t['n'] for t in part_tasks if not task_done(t)]
+            reopened_tasks = [t['n'] for t in part_tasks if t['reopened']]
+            if reopened_tasks:
+                part['reopenedTasks'] = reopened_tasks
+            config_wait = config_waits[(name, str(part['number']))]
+            task_wait = extra_pending(name, str(part['number']), part_tasks)
+            selection_wait = (name, str(part['number'])) in selection_waits
+            sequence_wait = (name, str(part['number'])) in sequence_waits
+            if config_wait:
+                part['configWait'] = config_wait
+            if assignment_error:
+                part['versionWait'] = assignment_error
+            elif sequence_wait:
+                part['versionWait'] = 'Порядок PR изменён и в рабочей ветке, и в origin/master. Согласуйте последовательность.'
+            elif selection_wait:
+                part['versionWait'] = 'В origin/master изменился состав или порядок задач вехи. Обновите рабочую ветку.'
+            elif task_wait:
+                part['versionWait'] = 'В origin/master есть незакрытые задачи этой вехи. Обновите рабочую ветку и пересоберите карту.'
+            elif version_wait and pending:
+                part['versionWait'] = version_wait
             blocked = {n for c in conditions if not c['done'] and not c['optional'] for n in c['applies']}
-            blocked.update(t['n'] for t in part_tasks if 'completedBy' in t)
+            blocked.update(t['n'] for t in part_tasks if 'completedBy' in t or t['reopened'])
+            blocked.update(config_wait)
+            for task in part_tasks:
+                if refs := pending_published_prerequisites(task.get('vertex')):
+                    blocked.add(task['n'])
+                    part.setdefault('publishedWait', {})[task['n']] = refs
             part['startable'] = [n for n in pending if n not in blocked]
+            active = settings.get('inProgress')
+            active_step = isinstance(active, str) and any(
+                t.get('vertex') == f'{name}#{active}' and t['n'] in part['startable']
+                for t in part_tasks)
             if not part_tasks:
                 part['state'] = 'unknown'
-            elif not pending:
+            elif not pending and not (config_wait or task_wait or selection_wait or sequence_wait) and (not internal[name] or not blocked):
                 part['state'] = 'done'
+            elif version_wait or task_wait or selection_wait or sequence_wait:
+                part['state'] = 'waiting'
+                part['startable'] = []
+            elif pull_request := part.get('pullRequest'):
+                part['state'] = pull_request['state']
+                part['startable'] = []
             elif not part['documented']:
                 part['state'] = 'unknown'
                 part['startable'] = []
             elif not part['startable']:
                 part['state'] = 'waiting'
+            elif active is True or active_step:
+                part['state'] = 'active'
+                part['startable'] = []
             elif blocked.intersection(pending):
                 part['state'] = 'partial'
             else:
                 part['state'] = 'ready'
 
+        final = f'{name}#accept-final'
+        change['completionWait'] = version_wait
+        if not version_wait and (final in vertices or final in master_vertices) and not step_done(final, name):
+            change['completionWait'] = 'Итоговая проверка или её предшественники ещё не подтверждены.'
+
     # Проверка графа именно задач: зависимость на часть PR не блокирует весь PR.
     for name, change in changes.items():
+        unassigned = {t['n'] for t in tasks_by_change[name] if not t.get('vertex')}
         for part in change.get('milestones', []):
             for c in part['conditions']:
                 if c['optional']:
                     continue
-                needs = c['tasks'] or [t['n'] for t in tasks_by_change[c['change']]]
+                needs = c['tasks'] if c['explicitTasks'] else [t['n'] for t in tasks_by_change[c['change']]]
                 for n in c['applies']:
-                    graph.setdefault((name, n), set()).update(
-                        (c['change'], other) for other in needs
-                        if (name, n) != (c['change'], other))
-    visiting, visited = set(), set()
+                    # В старых чеклистах ручная отметка без вершины открывает всю веху.
+                    key_task = (name, n)
+                    manual_gate = not c['for'] and n in unassigned
+                    refs = {(c['change'], other) for other in needs}
+                    if manual_gate:
+                        refs.discard(key_task)
+                    graph.setdefault(key_task, set()).update(refs)
+    check_cycles(graph)
+    if assignment_error:
+        return
+
+    # Для проверки структуры берём все обязательные связи, включая выполненные.
+    def structural_refs(rules):
+        for ref, _, number in rules:
+            target, _, part = ref.partition('#')
+            if target not in effective_parts:
+                continue
+            if part:
+                for n, owner in effective_parts[target].items():
+                    if owner == part:
+                        yield target, n
+            elif number is not None:
+                if number in effective_parts[target]:
+                    yield target, number
+            else:
+                yield target
+
+    if vertices or master_vertices or evidence:
+        combined = {}
+        for name, placements in effective_parts.items():
+            for n, part in placements.items():
+                rules = effective_after_keys(name, part, n)
+                if rules:
+                    combined[(name, n)] = set(structural_refs(rules))
+
+        added = {node: new_published_prerequisites(node) for node in vertices.keys() | master_vertices.keys()}
+        step_edges = {node: set(refs) | set(added[node]) for node, refs in vertices.items()}
+        # Вершины, которых ещё нет в рабочей копии, тоже могут замыкать цикл.
+        remote_steps = master_vertices.keys() - ancestor_vertices.keys()
+        for name, keys in master_task_keys.items():
+            for vertex, n in keys - ancestor_task_keys.get(name, set()):
+                if n not in local_numbers[name] and vertex in master_vertices:
+                    remote_steps.add(vertex)
+        remote_steps.update(ref for refs in added.values() for ref in refs if ref in master_vertices)
+        remote_steps.difference_update(vertices)
+        while remote_steps:
+            node = remote_steps.pop()
+            if node in step_edges:
+                continue
+            refs = set(master_vertices[node])
+            step_edges[node] = refs
+            remote_steps.update(ref for ref in refs if ref in master_vertices and ref not in step_edges)
+
+        def archive_targets(config, name):
+            return {snapshot_name(ref) for ref in start_archives(config, name)}
+
+        for node, refs in pr_graph.items():
+            if node not in vertices:
+                name, _, marker = node.partition('#')
+                source = evidence.get(name, {})
+                if marker == 'start' and 'mergedConfig' in source:
+                    refs = archive_targets(source['mergedConfig'], name) & changes.keys()
+                elif marker == 'start' and 'publishedConfig' in source:
+                    before = archive_targets(source['ancestorConfig'], name)
+                    current = archive_targets(source['publishedConfig'], name)
+                    local = archive_targets(configs.get(name, {}), name)
+                    refs = ((local - (before - current)) | (current - before)) & changes.keys()
+                combined.setdefault(node, set()).update(refs)
+        for node, refs in step_edges.items():
+            combined.setdefault(node, set()).update(refs)
+            combined.setdefault(node.partition('#')[0], set()).add(node)
+        for name, tasks in tasks_by_change.items():
+            # При чистом слиянии раздел итогового чеклиста задаёт единственную вершину
+            # задачи. Для отсутствующих строк оставляем известные локальные и опубликованные связи.
+            membership = {t['n']: t.get('vertex') for t in tasks if not t['obsolete']}
+            for vertex, number in master_task_keys.get(name, ()):
+                membership.setdefault(number, vertex)
+            for section in evidence.get(name, {}).get('mergedSections', ()):
+                membership.update((t['n'], t.get('vertex')) for t in section['items'])
+            for number, vertex in membership.items():
+                key = (name, number)
+                combined.setdefault(name, set()).add(key)
+                if vertex in step_edges:
+                    combined[vertex].add(key)
+                    combined.setdefault(key, set()).update(step_edges[vertex])
+        try:
+            check_cycles(combined)
+        except ValueError as error:
+            notice = f'{error}. Согласуйте граф рабочей ветки и origin/master.'
+            for change in changes.values():
+                if 'completionWait' not in change:
+                    continue
+                change['completionWait'] = notice
+                for part in change['milestones']:
+                    if part['state'] != 'done':
+                        part['versionWait'] = notice
+                        part['state'] = 'waiting'
+                        part['startable'] = []
+
+
+def check_cycles(graph):
+    trail, visiting, visited = [], set(), set()
 
     def walk(node):
         if node in visiting:
-            raise ValueError(f'Циклическое условие старта: {node}')
+            cycle = trail[trail.index(node):] + [node]
+            chain = ' → '.join(':'.join(ref) if isinstance(ref, tuple) else ref for ref in cycle)
+            raise ValueError(f'Циклическое условие старта: {chain}')
         if node in visited:
             return
         visiting.add(node)
+        trail.append(node)
         for dependency in graph.get(node, []):
             walk(dependency)
+        trail.pop()
         visiting.remove(node)
         visited.add(node)
 

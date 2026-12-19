@@ -24,6 +24,10 @@ ConstructionHandlers создаёт стройку без профиля, а Lev
 - `core` — правила ядра в части «Единственный обязательный профиль стройки».
 - `types-and-tags` — системные типы и функциональные тэги.
 
+## Поставка
+
+Размеры PR, проверки и предшественники описаны в [графе этой работы](tasks.md#граф-pr-и-приёмки). Зависимости от других changes определяет [карта УНФ](../../roadmap/unf.md#зависимости).
+
 ## Impact
 
 ConstructionHandlers, LevelProfileService, CommonDataHandlers, ScopeCascade, ModuleConstructionsPort, BackupService и мастер перехода.
