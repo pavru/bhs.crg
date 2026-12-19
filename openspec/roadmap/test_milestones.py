@@ -1583,6 +1583,38 @@ class RoadmapTests(unittest.TestCase):
                 attach_milestones(changes, local, evidence)
                 self.assertIn('1.1', changes[desk]['milestones'][0]['startable'])
 
+    def test_unf_published_only_milestone_keeps_published_selectors_on_config_conflict(self):
+        desk, added = 'unf-14-operator-desk', 'unf-15-example'
+        changes, base = unf_without_progress()
+        old = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        published_tasks = example_change(added, done=True) + '\n## Общий чеклист\n- [ ] 1.2 Открытая задача.\n'
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for scope, note_only in (('change', False), ('change', True), ('milestone', False), ('milestone', True)):
+            with self.subTest(scope=scope, note_only=note_only):
+                local = copy.deepcopy(base)
+                owner = local[desk] if scope == 'change' else local[desk]['parts']['1']
+                owner['after'].append({'ref': f'{added}#1', 'for': ['1.1']})
+                settings = {'tasks': ['1.'], 'note': 'Уточнить примечание.'} if note_only else {'tasks': ['1.1']}
+                local[added] = {'parts': {'1': settings}}
+                published = copy.deepcopy(local)
+                published[added]['parts']['1'] = {'tasks': ['1.']}
+                evidence, wait = config_evidence(changes, text(local), text(base), text(published),
+                    (desk, old, old, old), (added, None, None, published_tasks))
+                self.assertIsNone(wait)
+                self.assertNotIn('mergedConfig', evidence[added])
+                self.assertIn('mergedSections', evidence[added])
+                evidence.update(published_archives('unf-10-apply-refresh'))
+                attach_milestones(changes, local, evidence)
+                first = changes[desk]['milestones'][0]
+                condition = next(item for item in first['conditions'] if item['change'] == added)
+                self.assertEqual(condition['unseenTasks'], ['1.2'])
+                self.assertFalse(condition['done'])
+                self.assertNotIn('1.1', first['startable'])
+                self.assertIn('1.4', first['startable'])
+
     def test_unf_clean_removal_of_change_checks_after_ref_but_archive_preserves_target(self):
         desk, retired = 'unf-14-operator-desk', 'unf-15-example'
         changes, definitions = unf_without_progress()

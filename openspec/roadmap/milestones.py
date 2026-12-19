@@ -690,11 +690,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             layout = merged_layouts.get(target_name, master_parts.get(target_name, {}))
             if number not in layout:
                 raise ValueError(f'Неизвестная веха {target_id}')
+            published_part = evidence[target_name].get('publishedConfig', {}).get('parts', {}).get(number, {})
+            if 'tasks' in published_part:
+                published_numbers = {n for _, n in master_task_keys.get(target_name, ())
+                                     if any(matches_selector(n, selector) for selector in published_part['tasks'])}
+            else:
+                published_numbers = {t['n'] for t in master_parts.get(target_name, {}).get(number, {}).get('items', ())}
             if target_name in merged_task_parts:
                 numbers = {n for n, part in merged_task_parts[target_name].items() if part == number}
             else:
-                numbers = {t['n'] for t in layout[number]['items']}
-            pending_remote = sorted(n for _, n in master_pending.get(target_name, ()) if n in numbers)
+                numbers = published_numbers
+            pending_remote = sorted({n for _, n in master_pending.get(target_name, ())
+                                     if n in numbers or n in published_numbers})
             picked = []
             done = bool(numbers) and not pending_remote and numbers <= {
                 n for _, n in evidence[target_name].get('tasks', ())
