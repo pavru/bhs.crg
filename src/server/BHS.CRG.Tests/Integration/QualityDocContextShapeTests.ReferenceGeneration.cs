@@ -182,7 +182,7 @@ public partial class QualityDocContextShapeTests
 
     [Theory]
     [InlineData(null, DiagnosticSeverity.Error, "leftover-ref", "некорректный идентификатор")]
-    [InlineData("[]", DiagnosticSeverity.Error, "leftover-ref", "некорректный формат реквизитов")]
+    [InlineData("[]", DiagnosticSeverity.Error, "invalid-source-data", "некорректный формат реквизитов")]
     [InlineData("{}", DiagnosticSeverity.Warning, "source-field-empty", "пока не заполнено")]
     public async Task BuildAsyncDistinguishesInvalidDocumentReferenceFromEmptySourceField(
         string? sourceData, DiagnosticSeverity severity, string code, string message)

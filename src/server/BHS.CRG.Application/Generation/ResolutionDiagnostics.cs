@@ -99,7 +99,7 @@ public static class ResolutionScanner
                             "Целевая запись при этом может существовать: укоротите цепочку либо поднимите предел.",
                             "ref-depth-limit"),
                         RefUnresolved.InvalidSourceData => new ResolutionDiagnostic(DiagnosticSeverity.Error, path,
-                            $"В документе-источнике{id} некорректный формат реквизитов.", "leftover-ref"),
+                            $"В документе-источнике{id} некорректный формат реквизитов.", RefUnresolved.InvalidSourceData),
                         // Не ошибка, а незаконченная работа: документ-источник на месте, поле в нём
                         // ещё не заполнили. Связать «как в АОСР» и заполнить АОСР потом — нормальный
                         // порядок, и выпуск документа он блокировать не должен (issue #762).

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { apiClient } from '@/shared/api/client';
+import type { ResolutionDiagnostic } from '@/shared/api/documentSets';
 import type { SchemaField } from '@/shared/api/schema';
 import type { DocumentInstance } from '@/shared/api/types';
 import { RequisitesTab } from './RequisitesTab';
@@ -33,20 +34,27 @@ const binding = { id: 'b1', ownerId: 'doc', sourceId: 's1', targetFieldKey: null
   mapping: { Количество: 'Количество', Примечание: 'Наименование' },
   source: { id: 's1', name: 'Шапка счёта', origin: 'Recognized', recognitionStale: false, staleReason: null } };
 
-function renderTab(canEdit = true) {
+function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic) {
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/account/access') {
       return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
     }
+    if (url === '/generate/validate/doc') return { data: diagnostic ? [diagnostic] : [] };
     return { data: url === '/datasets/bindings' ? [binding] : [] };
   });
   vi.mocked(apiClient.post).mockImplementation(() => Promise.resolve({ data: [] }));
+  const requisites = diagnostic
+    ? { Источник: { $ref: 'document', instanceId: 'source', fieldKey: 'Поле', displayName: 'Ссылка на поле источника' } }
+    : { Дата: '2026-05-12' };
+  const schemaFields = diagnostic
+    ? [{ key: 'Источник', title: 'Источник', type: 'complex', required: false } as SchemaField]
+    : fields;
   const instance = { id: 'doc', documentSetId: 'set', documentTypeId: 'type', name: 'АОСР',
-    requisites: { Дата: '2026-05-12' }, updatedAt: '' } as unknown as DocumentInstance;
+    requisites, updatedAt: '' } as unknown as DocumentInstance;
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <RequisitesTab instance={instance} setId="set" schemaFields={fields} allDocTypes={[]} docType={undefined}
+        <RequisitesTab instance={instance} setId="set" schemaFields={schemaFields} allDocTypes={[]} docType={undefined}
           otherInstances={[]} onClose={() => {}} onDirty={() => {}} saveRef={{ current: null } as never}
           onBaseState={() => {}} baseControlRef={{ current: null }} />
       </MemoryRouter>
@@ -55,6 +63,16 @@ function renderTab(canEdit = true) {
 
 /** Ячейка поля по его подписи в вырезе. */
 const cellOf = (name: string) => screen.getByLabelText(name).closest('.col-span-1') as HTMLElement;
+
+it('показывает ошибку реквизитов существующего источника и убирает её при снятии ссылки', async () => {
+  const message = 'В документе-источнике (id source) некорректный формат реквизитов.';
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path: 'Источник', message });
+
+  expect(await screen.findByText(message)).toBeDefined();
+  expect(screen.queryByText(/целевой объект не найден или удалён/u)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Снять ссылку' }));
+  expect(screen.queryByText(message)).toBeNull();
+});
 
 describe('RequisitesTab: хвост поля из источника и под замком', () => {
   it('у привязанного — одна кнопка в хвосте, у запертого с привязкой — замок и кнопка, у запертого — замок', async () => {
