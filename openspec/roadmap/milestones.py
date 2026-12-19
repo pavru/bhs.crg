@@ -218,6 +218,12 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     tasks_by_change = {name: [t for s in change['sections'] for t in s['items']]
                        for name, change in changes.items()}
     evidence = master if master is not None else {}
+    removed_changes = {name for name, source in evidence.items() if source.get('removedInMerge')}
+    # Опубликованные цели нужны для проверки связей, но их нет на карте рабочей ветки.
+    published_only = {name: {'title': name} for name, source in evidence.items()
+                      if name not in changes and source.get('publishedPath')}
+    catalog_changes = changes | published_only
+    planned_changes = catalog_changes.keys() - removed_changes
     master_parts = {}
     ancestor_parts = {}
     master_pending = {}
@@ -226,7 +232,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     master_vertices = {}
     ancestor_vertices = {}
     sequential = set()
-    for name, tasks in tasks_by_change.items():
+    for name, change in catalog_changes.items():
         source = evidence.get(name, {})
         snapshot_config = snapshot_graph_config(configs.get(name, {}), source)
         if snapshot_config['sequentialSteps']:
@@ -235,16 +241,19 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         previously_closed = set()
         if 'sections' in source:
             sections = source['sections']
-            master_parts[name] = infer_parts({**changes[name], 'sections': sections}, snapshot_config)
+            master_parts[name] = infer_parts({**change, 'sections': sections}, snapshot_config)
             master_task_keys[name] = {task_key(t) for s in sections for t in s['items']}
             master_pending[name] = {task_key(t) for s in sections for t in s['items'] if not t['done']}
             master_vertices.update(declared_vertices(name, sections, snapshot_config))
         if 'ancestorSections' in source:
             sections = source['ancestorSections']
-            ancestor_parts[name] = infer_parts({**changes[name], 'sections': sections}, snapshot_config)
+            ancestor_parts[name] = infer_parts({**change, 'sections': sections}, snapshot_config)
             ancestor_vertices.update(declared_vertices(name, sections, snapshot_config))
             ancestor_task_keys[name] = {task_key(t) for s in sections for t in s['items']}
             previously_closed = {task_key(t) for s in sections for t in s['items'] if t['done']}
+        if name not in tasks_by_change:
+            continue
+        tasks = tasks_by_change[name]
         reopened = previously_closed & master_pending.get(name, set())
         local_numbers = {t['n'] for t in tasks}
         changes[name]['hasUnseenMasterTasks'] = any(
@@ -319,10 +328,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     projected_local = project_parts(ancestor_on_local, working_task_parts, published_on_local, local_headings)
     local_numbers = {name: {t['n'] for t in tasks if not t['obsolete']} for name, tasks in tasks_by_change.items()}
     merged_layouts = {}
-    for name, change in changes.items():
+    for name, change in catalog_changes.items():
         source = evidence.get(name, {})
         sections = source.get('mergedSections')
-        if name.endswith('-00-epic') or sections is None:
+        if name not in planned_changes or name.endswith('-00-epic') or sections is None:
             continue
         if 'publishedConfig' in source and name not in assignment_configs:
             continue
@@ -331,7 +340,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
 
     assignment_error = None
     merged_task_parts = {}
+
+    def assign_merged(name, config):
+        sections = evidence[name]['mergedSections']
+        numbers = dict.fromkeys(t['n'] for section in sections for t in section['items'])
+        inferred = {part: dict.fromkeys(t['n'] for t in phase['items'])
+                    for part, phase in merged_layouts[name].items()}
+        return merged_assignments(name, numbers, inferred, config, validate=True)
+
     for name, numbers in local_numbers.items():
+        if name in removed_changes:
+            effective_parts.pop(name, None)
+            continue
         placements = effective_parts.setdefault(name, {})
         ancestors = ancestor_headings.get(name, {})
         published = published_headings.get(name, {})
@@ -342,7 +362,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 placements[n] = projected_local[name][n]
         if name in assignment_configs and not name.endswith('-00-epic'):
             config = assignment_configs[name]
-            published = published_task_parts.get(name, {})
             sections = evidence[name].get('mergedSections')
             if sections is None:
                 # Без чистого слияния сохраняем приближение для проверки графа.
@@ -352,31 +371,41 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                         inferred.setdefault(part, []).append(n)
                 effective_parts[name] = merged_assignments(name, placements, inferred, config, validate=False)
                 continue
-            numbers = dict.fromkeys(t['n'] for section in sections for t in section['items'])
-            inferred = {part: dict.fromkeys(t['n'] for t in phase['items'])
-                        for part, phase in merged_layouts[name].items()}
             try:
-                assigned = merged_assignments(name, numbers, inferred, config, validate=True)
+                assigned = assign_merged(name, config)
             except ValueError as error:
                 assignment_error = assignment_error or str(error)
             else:
                 # Для графа сохраняем связи опубликованных задач до слияния их удаления.
                 merged_task_parts[name] = assigned
-                effective_parts[name] = published | assigned
+                effective_parts[name] = published_task_parts.get(name, {}) | assigned
+
+    for name in sorted(published_only.keys() & planned_changes):
+        effective_parts[name] = {}
+        if name in merged_layouts:
+            try:
+                assigned = assign_merged(name, assignment_configs.get(name, {}))
+            except ValueError as error:
+                assignment_error = assignment_error or str(error)
+            else:
+                merged_task_parts[name] = assigned
+                effective_parts[name] = assigned
 
     def snapshot_name(short):
-        try:
-            return resolve(short)
-        except ValueError:
-            # В рабочем плане ещё может отсутствовать цель опубликованного условия.
+        if short in planned_changes or short in removed_changes:
             return short
+        for names in (planned_changes, removed_changes):
+            matches = [name for name in names if name.startswith(short + '-')]
+            if matches:
+                return matches[0] if len(matches) == 1 else short
+        return short
 
     def merged_after_error():
         def missing(selectors, numbers):
             return next((s for s in selectors if not any(matches_selector(n, s) for n in numbers)), None)
 
         for name, owners in merged_task_parts.items():
-            config = assignment_configs[name]
+            config = assignment_configs.get(name, {})
             scopes = [(None, config.get('after', ()))]
             scopes.extend((part, config.get('parts', {}).get(part, {}).get('after', ()))
                           for part in merged_layouts[name])
@@ -390,6 +419,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                         return f'{location}: after.for {selector!r} не соответствует задачам итогового чеклиста.'
                     short, _, phase = rule.get('ref', name).partition('#')
                     target = snapshot_name(short)
+                    if target in removed_changes:
+                        return f'Change {target} снят, но остался в условии after ({location}).'
                     if phase:
                         if target in merged_layouts and phase not in merged_layouts[target]:
                             return f'Неизвестная веха {target}#{phase} в условии after ({location}).'
@@ -456,7 +487,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     config_waits = {}
     selection_waits = set()
     sequence_waits = set()
-    sequence_steps = set()
+    sequence_steps = {node for node in master_vertices if node.partition('#')[0] in published_only
+                      and node.partition('#')[0] in sequential}
     for name, change in changes.items():
         if name.endswith('-00-epic'):
             continue
@@ -476,7 +508,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     continue
                 n = task['n']
                 working = {edge for _, edge in required_after(name, config, number, n)}
-                if working != effective_after_keys(name, effective_parts[name].get(n), n):
+                if working != effective_after_keys(name, effective_parts.get(name, {}).get(n), n):
                     config_waits[(name, number)].append(n)
             published_part = master_parts.get(name, {}).get(number, {})
             if published_partition_changed(config, source, number, inferred, published_part):
@@ -537,7 +569,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     def published_checklist_done(node):
         name, _, step = node.partition('#')
         if not step:
-            return name in changes and archive_done(name)
+            return name in planned_changes and archive_done(name)
         if step == 'start':
             return True
         confirmed = evidence.get(name, {}).get('tasks', ())
@@ -563,7 +595,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 if ref not in sequence_steps or ref in visited:
                     continue
                 if not published_checklist_done(ref) or any(
-                    not task['merged'] for task in tasks_by_change[ref.partition('#')[0]]
+                    not task['merged'] for task in tasks_by_change.get(ref.partition('#')[0], ())
                     if task.get('vertex') == ref and not task['obsolete']
                 ):
                     return False
@@ -760,7 +792,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
 
         final = f'{name}#accept-final'
         change['completionWait'] = version_wait
-        if not version_wait and (final in vertices or final in master_vertices) and not step_done(final, name):
+        if not version_wait and name in removed_changes:
+            change['completionWait'] = 'Change снят с итогового плана.'
+        elif not version_wait and (final in vertices or final in master_vertices) and not step_done(final, name):
             change['completionWait'] = 'Итоговая проверка или её предшественники ещё не подтверждены.'
 
     # Проверка графа именно задач: зависимость на часть PR не блокирует весь PR.
@@ -813,7 +847,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         remote_steps = master_vertices.keys() - ancestor_vertices.keys()
         for name, keys in master_task_keys.items():
             for vertex, n in keys - ancestor_task_keys.get(name, set()):
-                if n not in local_numbers[name] and vertex in master_vertices:
+                if n not in local_numbers.get(name, ()) and vertex in master_vertices:
                     remote_steps.add(vertex)
         remote_steps.update(ref for refs in added.values() for ref in refs if ref in master_vertices)
         remote_steps.difference_update(vertices)
@@ -827,10 +861,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
 
         # Для чистого слияния берём весь граф change из итогового чеклиста.
         # Объединение рёбер отдельных версий могло вернуть удалённую вершину.
-        merged_graphs = {name for name in changes if not name.endswith('-00-epic')
-                         and 'mergedSections' in evidence.get(name, {})}
+        merged_graphs = {name for name in planned_changes if not name.endswith('-00-epic')
+                         and evidence.get(name, {}).get('mergedSections') is not None}
         step_edges = {node: refs for node, refs in step_edges.items()
-                      if node.partition('#')[0] not in merged_graphs}
+                      if node.partition('#')[0] in planned_changes and node.partition('#')[0] not in merged_graphs}
         graph_error = None
         for name in sorted(merged_graphs):
             source = evidence[name]
@@ -852,7 +886,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return {snapshot_name(ref) for ref in start_archives(config, name)}
 
         if pr_graph or step_edges:
-            for name in changes:
+            for name in sorted(planned_changes):
                 node = f'{name}#start'
                 local = archive_targets(configs.get(name, {}), name)
                 source = evidence.get(name, {})
@@ -864,20 +898,22 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     refs = (local - (before - current)) | (current - before)
                 else:
                     refs = local
-                combined.setdefault(node, set()).update(refs & changes.keys())
+                combined.setdefault(node, set()).update(refs & planned_changes)
                 combined.setdefault(name, set()).add(node)
-        known_vertices = step_edges.keys() | changes.keys() | {f'{name}#start' for name in changes}
+        known_vertices = step_edges.keys() | planned_changes | {f'{name}#start' for name in planned_changes}
         for node, refs in step_edges.items():
             for ref in sorted(refs - known_vertices):
                 target = ref.partition('#')[0]
-                if target in merged_graphs or (target not in changes and node.partition('#')[0] in merged_graphs):
+                if target in removed_changes or target in merged_graphs or (
+                    target not in planned_changes and node.partition('#')[0] in merged_graphs
+                ):
                     graph_error = graph_error or f'Неизвестный предшественник {node}: {ref}'
             combined.setdefault(node, set()).update(refs)
             combined.setdefault(node.partition('#')[0], set()).add(node)
-        for name, tasks in tasks_by_change.items():
+        for name in sorted(planned_changes):
             # При чистом слиянии раздел итогового чеклиста задаёт единственную вершину
             # задачи. Для отсутствующих строк оставляем известные локальные и опубликованные связи.
-            membership = {t['n']: t.get('vertex') for t in tasks if not t['obsolete']}
+            membership = {t['n']: t.get('vertex') for t in tasks_by_change.get(name, ()) if not t['obsolete']}
             for vertex, number in master_task_keys.get(name, ()):
                 membership.setdefault(number, vertex)
             for section in evidence.get(name, {}).get('mergedSections', ()):

@@ -143,19 +143,24 @@ def task_paths(sha, changes):
     tree = git("ls-tree", "-r", "--name-only", sha, "--", "openspec/changes")
     if tree.returncode:
         raise ValueError(f"Не прочитано дерево origin/master {sha}")
+    changes_dir = Path("openspec/changes")
+    archive_dir = changes_dir / "archive"
     paths = {}
     for path in tree.stdout.splitlines():
         if not path.endswith("/tasks.md"):
             continue
-        folder = Path(path).parent.parent.name
-        name = Path(path).parent.name
-        archived = folder == "archive"
+        directory = Path(path).parent
+        folder = directory.parent
+        if folder not in (changes_dir, archive_dir):
+            continue
+        name = directory.name
+        archived = folder == archive_dir
         if archived:
             match = ARCHIVE.fullmatch(name)
             if not match:
                 continue
             name = match[1]
-        if name in changes and (name not in paths or not archived or paths[name][1]):
+        if (name in changes or UNF_CHANGE.fullmatch(name)) and (name not in paths or not archived or paths[name][1]):
             paths[name] = (path, archived)
 
     return paths
@@ -232,12 +237,13 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local
     old_paths = task_paths(base, changes) if base and base != sha else {}
     evidence = {}
     task_merge_wait = None
+    working_tree_known = local_tasks is not None
     local_tasks = local_tasks or {}
     for name in paths.keys() | old_paths.keys():
         path, archived = paths.get(name, (None, False))
         text = published_text(sha, path) if path else None
         sections = parse_tasks(text, name)[1] if text is not None else []
-        evidence[name] = {'archived': archived, 'sections': sections, 'tasks': {
+        evidence[name] = {'publishedPath': path, 'archived': archived, 'sections': sections, 'tasks': {
             (task.get('vertex'), task['n']) for section in sections
             for task in section['items'] if task['done']
         }}
@@ -256,7 +262,9 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local
             evidence[name]['obsoleteTasks'] = {(t.get('vertex'), t['n']) for s in old for t in s['items']} - current
         if name in local_tasks and base:
             local_path, working = local_tasks[name]
-            if (old_path == path and old_text == text) or (local_path == path and working == text):
+            if not path and old_path and (local_path, working) == (old_path, old_text):
+                evidence[name]['removedInMerge'] = True
+            elif (old_path == path and old_text == text) or (local_path == path and working == text):
                 # В master чеклист не менялся либо обе стороны уже совпадают.
                 evidence[name]['mergedSections'] = changes[name]['sections']
             elif path and old_path and (local_path == path or old_path in (local_path, path)):
@@ -267,6 +275,11 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local
                 else:
                     if merged is not None:
                         evidence[name]['mergedSections'] = parse_tasks(merged, name)[1]
+        elif working_tree_known and base and name not in changes:
+            if not old_path:
+                evidence[name]['mergedSections'] = sections
+            elif not path or (path == old_path and text == old_text):
+                evidence[name]['removedInMerge'] = True
     if base:
         for name in local_tasks.keys() - evidence.keys():
             evidence[name] = {'mergedSections': changes[name]['sections']}
@@ -288,12 +301,13 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local
             if base == sha:
                 return evidence, wait
             return evidence, wait or "Не удалось проверить условия дорожной карты в origin/master."
-        new_config = config_by_change(json.loads(new.stdout)["changes"], changes)
+        known_changes = set(changes) | evidence.keys()
+        new_config = config_by_change(json.loads(new.stdout)["changes"], known_changes)
         old_config = new_config
         merged_config = None
         if base != sha:
             old = git("show", f"{base}:{path}")
-            old_config = config_by_change(json.loads(old.stdout)["changes"], changes) if old.returncode == 0 else {}
+            old_config = config_by_change(json.loads(old.stdout)["changes"], known_changes) if old.returncode == 0 else {}
             if old.returncode == 0 and old.stdout != new.stdout:
                 try:
                     if local_text is None:
@@ -304,8 +318,8 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local
                 except ValueError as error:
                     return evidence, wait or f"Некорректный JSON после слияния условий карты. {error}"
                 if merged is not None:
-                    merged_config = config_by_change(merged, changes)
-        local_config = config_by_change(json.loads(local_text)["changes"], changes) if local_text is not None else {}
+                    merged_config = config_by_change(merged, known_changes)
+        local_config = config_by_change(json.loads(local_text)["changes"], known_changes) if local_text is not None else {}
         for name in old_config.keys() | new_config.keys() | local_config.keys() | (merged_config or {}).keys():
             evidence.setdefault(name, {}).update(ancestorConfig=old_config.get(name, {}),
                                                  publishedConfig=new_config.get(name, {}))

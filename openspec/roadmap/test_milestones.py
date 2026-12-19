@@ -68,6 +68,12 @@ def published_archives(*names):
     return {name: {'archived': True, 'epicDone': True} for name in names}
 
 
+def example_change(name, *, done=False):
+    check = 'x' if done else ' '
+    return (f'# Новый change\n\n## 1. PR 1. Первый шаг\n\n'
+            f'| `{name}#1` | `{name}#start` | Выполнить шаг |\n\n- [{check}] 1.1 Первый шаг.\n')
+
+
 def combine_desk_steps(checklist):
     """Объединяем 2D с 2C, сохраняя обязательные архивы расписания и журнала."""
     desk = 'unf-14-operator-desk'
@@ -83,21 +89,27 @@ def combine_desk_steps(checklist):
     return ''.join(lines)
 
 
-def config_evidence(changes, local, ancestor, published, *checklists):
+def config_evidence(changes, local, ancestor, published, *checklists, archived=()):
     """Подставляем исходные редакции файла. Слияние выполняет настоящий Git."""
     local_tasks, task_files = {}, {}
-    paths = {}
+    paths = {'base': [], 'published': []}
     for name, working, old, current in checklists:
-        path = changes[name]['path'] + '/tasks.md'
-        paths[name] = (path, False)
-        local_tasks[name] = (path, working)
-        task_files.update({f'base:{path}': old, f'published:{path}': current})
+        path = changes.get(name, {}).get('path', f'openspec/changes/{name}') + '/tasks.md'
+        current_path = f'openspec/changes/archive/2026-12-19-{name}/tasks.md' if name in archived else path
+        if working is not None:
+            local_tasks[name] = (path, working)
+        for revision, filename, content in (('base', path, old), ('published', current_path, current)):
+            if content is not None:
+                paths[revision].append(filename)
+                task_files[f'{revision}:{filename}'] = content
 
     def git(*args):
         if args[0] == 'merge-file':
             return roadmap_git(*args)
         if args[0] == 'show':
             text = task_files.get(args[1], ancestor if args[1].startswith('base:') else published)
+        elif args[0] == 'ls-tree':
+            text = '\n'.join(paths[args[-3]])
         elif args[0] == 'diff':
             path = args[-1]
             changed = task_files[f'base:{path}'] != task_files[f'published:{path}']
@@ -106,8 +118,7 @@ def config_evidence(changes, local, ancestor, published, *checklists):
             text = {'rev-parse': 'published', 'merge-base': 'base'}[args[0]]
         return subprocess.CompletedProcess(args, 0, text, '')
 
-    with patch('build.git', side_effect=git), patch('build.task_paths', return_value=paths), \
-            patch('build.version_wait', return_value=None):
+    with patch('build.git', side_effect=git), patch('build.version_wait', return_value=None):
         return master_evidence(changes, conditions='milestones-unf.json', local_text=local, local_tasks=local_tasks)
 
 
@@ -1486,6 +1497,92 @@ class RoadmapTests(unittest.TestCase):
                         else:
                             self.assertNotIn('Неизвестная веха', notice)
                             self.assertTrue(changes['unf-01-odata-contract']['milestones'][0]['startable'])
+
+    def test_unf_published_change_missing_from_worktree_is_a_known_prerequisite(self):
+        desk, added = 'unf-14-operator-desk', 'unf-15-example'
+        changes, base = unf_without_progress()
+        old = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        published = base | {added: {'parts': {'1': {'title': 'Первый шаг'}}}}
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for target, archived, marked, complete, ready in (
+            (added, False, False, False, False),
+            (f'{added}#1', False, False, False, False),
+            (f'{added}#1', False, False, True, True),
+            (added, True, False, True, False),
+            (added, True, True, True, True),
+        ):
+            with self.subTest(target=target, archived=archived, marked=marked, complete=complete):
+                current = old.replace(f'| `{desk}#1` | `{desk}#start` |',
+                                      f'| `{desk}#1` | `{desk}#start`, `{target}` |', 1)
+                evidence, wait = config_evidence(changes, text(base), text(base), text(published),
+                    (desk, old, old, current), (added, None, None, example_change(added, done=complete)),
+                    archived=(added,) if archived else ())
+                self.assertIsNone(wait)
+                evidence.update(published_archives('unf-10-apply-refresh'))
+                evidence[added]['epicDone'] = marked
+                attach_milestones(changes, base, evidence)
+                self.assertNotIn(added, changes)
+                first = changes[desk]['milestones'][0]
+                self.assertEqual('1.1' in first['startable'], ready)
+                if not ready:
+                    self.assertIn(target, first['publishedWait']['1.1'])
+                self.assertNotIn('versionWait', first)
+                self.assertTrue(changes['unf-13-packages']['milestones'][0]['startable'])
+
+    def test_unf_clean_removal_of_change_checks_after_ref_but_archive_preserves_target(self):
+        desk, retired = 'unf-14-operator-desk', 'unf-15-example'
+        changes, definitions = unf_without_progress()
+        target = example_change(retired)
+        title, sections = parse_tasks(target, retired)
+        target_change = {'title': title, 'sections': sections, 'archived': False,
+                         'path': f'openspec/changes/{retired}'}
+        old = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        base = definitions | {retired: {'parts': {'1': {'title': 'Первый шаг'}}}}
+        for scope in ('change', 'milestone'):
+            linked = copy.deepcopy(base)
+            owner = linked[desk] if scope == 'change' else linked[desk]['parts']['1']
+            owner['after'].append({'ref': retired, 'for': ['1.1']})
+
+            def text(config):
+                return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+            for outcome in ('local_removal', 'published_removal', 'archive', 'conflict'):
+                with self.subTest(scope=scope, outcome=outcome):
+                    working_plan = copy.deepcopy(changes)
+                    if outcome != 'local_removal':
+                        working_plan[retired] = copy.deepcopy(target_change)
+                    if outcome == 'local_removal':
+                        local, published = definitions, linked
+                        working, current = None, target
+                    elif outcome == 'archive':
+                        local, published = linked, base
+                        working, current = target, example_change(retired, done=True)
+                    else:
+                        local, published = linked, definitions
+                        working, current = target, None
+                        if outcome == 'conflict':
+                            working = target.replace('Первый шаг.', 'Уточнённый шаг.')
+                            working_plan[retired]['sections'] = parse_tasks(working, retired)[1]
+                    evidence, wait = config_evidence(working_plan, text(local), text(base), text(published),
+                        (desk, old, old, old), (retired, working, target, current),
+                        archived=(retired,) if outcome == 'archive' else ())
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh'))
+                    evidence[retired]['epicDone'] = outcome == 'archive'
+                    attach_milestones(working_plan, local, evidence)
+                    first = working_plan[desk]['milestones'][0]
+                    warning = working_plan[desk]['completionWait'] or ''
+                    if outcome in ('local_removal', 'published_removal'):
+                        self.assertIn(f'Change {retired} снят, но остался в условии after', warning)
+                        self.assertFalse(first['startable'])
+                        self.assertFalse(working_plan['unf-13-packages']['milestones'][0]['startable'])
+                    else:
+                        self.assertNotIn(f'Change {retired} снят', warning)
+                        self.assertTrue(working_plan['unf-13-packages']['milestones'][0]['startable'])
+                        self.assertEqual('1.1' in first['startable'], outcome == 'archive')
 
     def test_unf_invalid_json_after_clean_merge_pauses_recommendations(self):
         changes, definitions = unf_without_progress()
