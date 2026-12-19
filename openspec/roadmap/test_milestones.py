@@ -1063,6 +1063,113 @@ class RoadmapTests(unittest.TestCase):
         attach_milestones(changes, definitions | local, master)
         self.assertNotIn('versionWait', changes[desk]['milestones'][0])
 
+    def test_unf_clean_merge_rejects_two_milestones_for_one_task(self):
+        desk = 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        base = copy.deepcopy(definitions[desk])
+        base['parts']['1']['tasks'] = ['1.2', '1.3', '1.4']
+        base['parts']['2']['tasks'] = ['2.']
+        local = copy.deepcopy(base)
+        local['parts']['1']['tasks'].append('1.1')
+
+        def text(config):
+            return json.dumps({'changes': {desk: config}}, ensure_ascii=False, indent=2)
+
+        for selector in ('1.1', '0.1'):
+            with self.subTest(selector=selector):
+                published = copy.deepcopy(base)
+                published['parts']['2']['tasks'].append(selector)
+                master, wait = config_evidence(changes, text(local), text(base), text(published))
+                self.assertIsNone(wait)
+                merged = master[desk]['mergedConfig']
+                self.assertIn('1.1', merged['parts']['1']['tasks'])
+                self.assertIn(selector, merged['parts']['2']['tasks'])
+                master.update(published_archives('unf-10-apply-refresh'))
+                sections = changes[desk]['sections']
+                master[desk].update(sections=sections, ancestorSections=sections)
+                attach_milestones(changes, definitions | {desk: local}, master)
+                first = changes[desk]['milestones'][0]
+                if selector == '1.1':
+                    self.assertFalse(any(part['startable'] for change in changes.values()
+                                         for part in change.get('milestones', [])))
+                    self.assertIn(f'{desk}:1.1', first['versionWait'])
+                    self.assertIn('1 и 2', first['versionWait'])
+                    self.assertEqual(first['versionWait'], changes[desk]['completionWait'])
+                    with self.assertRaisesRegex(ValueError, 'назначена нескольким PR'):
+                        attach_milestones(copy.deepcopy(changes), definitions | {desk: merged})
+                else:
+                    self.assertIn('1.1', first['startable'])
+                    attach_milestones(copy.deepcopy(changes), definitions | {desk: merged})
+
+    def test_unf_clean_merge_checks_implicit_assignment_after_checklist_move(self):
+        desk = 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        path = HERE.parents[1] / changes[desk]['path'] / 'tasks.md'
+        checklist = path.read_text(encoding='utf-8')
+        item = '- [ ] 1.5 Проверить совместимость.\n'
+        _, before = parse_tasks(checklist.replace('- [ ] 1.4 ', item + '- [ ] 1.4 ', 1), desk)
+        _, moved = parse_tasks(checklist.replace('- [ ] 2.11 ', item + '- [ ] 2.11 ', 1), desk)
+        changes[desk]['sections'] = before
+        base = copy.deepcopy(definitions[desk])
+        base['parts']['1']['tasks'] = ['1.1', '1.2', '1.3', '1.4']
+        base['parts']['2']['tasks'] = ['2.']
+        local = copy.deepcopy(base)
+        del local['parts']['1']['tasks']
+        published = copy.deepcopy(base)
+        published['parts']['2']['tasks'].append('1.5')
+
+        def text(config):
+            return json.dumps({'changes': {desk: config}}, ensure_ascii=False, indent=2)
+
+        master, wait = config_evidence(changes, text(local), text(base), text(published))
+        self.assertIsNone(wait)
+        self.assertIn('mergedConfig', master[desk])
+        master.update(published_archives('unf-10-apply-refresh'))
+        master[desk].update(sections=before, ancestorSections=before)
+        attach_milestones(changes, definitions | {desk: local}, master)
+        self.assertIn(f'{desk}:1.5', changes[desk]['completionWait'])
+
+        # В итоговом Markdown строка уже не входит в первый раздел.
+        master[desk].update(sections=moved, obsoleteTasks={(f'{desk}#1', '1.5')})
+        attach_milestones(changes, definitions | {desk: local}, master)
+        self.assertIn('1.1', changes[desk]['milestones'][0]['startable'])
+        self.assertNotIn('1.5', changes[desk]['milestones'][0]['startable'])
+        self.assertEqual(changes['unf-01-odata-contract']['milestones'][0]['state'], 'ready')
+
+    def test_unf_merged_assignment_distinguishes_local_removal_from_new_published_task(self):
+        desk = 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        path = HERE.parents[1] / changes[desk]['path'] / 'tasks.md'
+        checklist = path.read_text(encoding='utf-8')
+        item = '- [ ] 2.50 Проверить совместимость.\n'
+        _, published = parse_tasks(checklist.replace('- [ ] 1.4 ', item + '- [ ] 1.4 ', 1), desk)
+        base = copy.deepcopy(definitions[desk])
+        base['parts']['1']['tasks'] = ['1.']
+        local = copy.deepcopy(base)
+        del local['parts']['1']['tasks']
+        upstream = copy.deepcopy(base)
+        upstream['parts']['2']['tasks'] = ['2.']
+
+        def text(config):
+            return json.dumps({'changes': {desk: config}}, ensure_ascii=False, indent=2)
+
+        for config in (base, upstream):
+            master, wait = config_evidence(changes, text(local), text(base), text(config))
+            self.assertIsNone(wait)
+            master.update(published_archives('unf-10-apply-refresh'))
+            master[desk].update(sections=published, ancestorSections=published)
+            attach_milestones(changes, definitions | {desk: local}, master)
+            self.assertEqual(changes['unf-01-odata-contract']['milestones'][0]['state'], 'ready')
+
+            # Без этой строки у предка она является новой задачей в master.
+            master[desk]['ancestorSections'] = changes[desk]['sections']
+            attach_milestones(changes, definitions | {desk: local}, master)
+            notice = changes[desk]['completionWait']
+            if config == upstream:
+                self.assertIn(f'{desk}:2.50', notice)
+            else:
+                self.assertNotIn('нескольким PR', notice or '')
+
     def test_unf_invalid_json_after_clean_merge_pauses_recommendations(self):
         changes, definitions = unf_without_progress()
         base = '{"changes":{"unf-14":{"after":[\n\n\n\n]}}}\n'

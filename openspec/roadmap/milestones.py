@@ -81,6 +81,24 @@ def task_key(task):
     return task.get('vertex'), task['n']
 
 
+def merged_assignments(name, headings, config):
+    """Назначаем задачи вехам после выбора итоговых разделов обоих чеклистов."""
+    assigned = dict.fromkeys(headings)
+    for part in sorted(set(headings.values()) - {None}, key=int):
+        selectors = config.get('parts', {}).get(part, {}).get('tasks')
+        for number, heading in headings.items():
+            matches = (heading == part if selectors is None
+                       else any(matches_selector(number, selector) for selector in selectors))
+            if not matches:
+                continue
+            previous = assigned[number]
+            if previous is not None:
+                raise ValueError(f'{name}:{number} назначена нескольким PR после слияния условий '
+                                 f'(вехи {previous} и {part}). Согласуйте состав вех.')
+            assigned[number] = part
+    return assigned
+
+
 def declared_vertices(name, sections, config):
     for section in sections:
         if config.get('sequentialSteps') and section.get('prSteps'):
@@ -236,6 +254,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     internal, vertices, pr_graph = pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges)
     graph = attach_completions(changes, configs, tasks_by_change, resolve)
 
+    # При односторонней правке JSON итоговые условия известны и без git merge-file.
+    assignment_configs = {}
+    for name, source in evidence.items():
+        if 'mergedConfig' in source:
+            assignment_configs[name] = source['mergedConfig']
+        elif 'publishedConfig' in source:
+            local = configs.get(name, {})
+            if source['publishedConfig'] == source['ancestorConfig']:
+                assignment_configs[name] = local
+            elif local == source['ancestorConfig'] or local == source['publishedConfig']:
+                assignment_configs[name] = source['publishedConfig']
+
     def part_memberships(sections_key=None, config_key=None, *, headings_only=False):
         by_part, by_task = {}, {}
         for name, change in changes.items():
@@ -243,7 +273,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if sections_key and sections_key not in source:
                 continue
             sections = source[sections_key] if sections_key else change['sections']
-            config = {} if headings_only else configs.get(name, {})
+            config = configs.get(name, {})
+            if headings_only:
+                config = snapshot_graph_config(config, source)
             if config_key:
                 config = source.get(config_key, config)
             numbers = {t['n'] for section in sections for t in section['items']}
@@ -257,9 +289,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return by_part, by_task
 
     published_parts, published_task_parts = part_memberships('sections', 'publishedConfig')
-    _, working_task_parts = part_memberships(config_key='mergedConfig')
+    _, working_task_parts = part_memberships()
     _, ancestor_on_published = part_memberships('sections', 'ancestorConfig')
-    _, local_on_published = part_memberships('sections', 'mergedConfig')
+    _, local_on_published = part_memberships('sections')
     _, ancestor_on_local = part_memberships(config_key='ancestorConfig')
     _, published_on_local = part_memberships(config_key='publishedConfig')
     _, ancestor_headings = part_memberships('ancestorSections', headings_only=True)
@@ -267,29 +299,41 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     _, local_headings = part_memberships(headings_only=True)
 
     # На каждом чеклисте сравниваем три настройки состава по одним номерам задач.
-    def project_parts(before, working, published):
+    def project_parts(before, working, published, headings):
         result = {}
         for name, placements in published.items():
-            if 'mergedConfig' in evidence.get(name, {}):
-                result[name] = working[name]
+            if name in assignment_configs:
+                # Применим селекторы один раз после выбора физического раздела задачи.
+                result[name] = headings[name].copy()
             else:
                 result[name] = {n: working[name][n] if working[name][n] != before[name][n] else part
                                 for n, part in placements.items()}
         return result
 
-    effective_parts = project_parts(ancestor_on_published, local_on_published, published_task_parts)
-    projected_local = project_parts(ancestor_on_local, working_task_parts, published_on_local)
+    effective_parts = project_parts(ancestor_on_published, local_on_published, published_task_parts, published_headings)
+    projected_local = project_parts(ancestor_on_local, working_task_parts, published_on_local, local_headings)
     local_numbers = {name: {t['n'] for t in tasks if not t['obsolete']} for name, tasks in tasks_by_change.items()}
+    assignment_error = None
     for name, numbers in local_numbers.items():
         placements = effective_parts.setdefault(name, {})
         ancestors = ancestor_headings.get(name, {})
         published = published_headings.get(name, {})
         for n in numbers:
             heading = local_headings[name][n]
-            # Выбираем чеклист по переносу строки между разделами. Селекторы уже
-            # применены к обоим чеклистам и на выбор самого чеклиста не влияют.
+            # Выбираем чеклист по переносу строки между разделами, независимо от селекторов.
             if n not in placements or (heading != published[n] and (n not in ancestors or heading != ancestors[n])):
                 placements[n] = projected_local[name][n]
+        if name in assignment_configs and not name.endswith('-00-epic'):
+            # Локально удалённая строка не участвует в проверке двойного назначения.
+            # В графе до публикации удаления сохраняем её связь с вехой из master.
+            unchanged = ancestor_task_keys.get(name, set()) & master_task_keys.get(name, set())
+            removed = {n: published_task_parts[name][n] for _, n in unchanged if n not in numbers}
+            headings = {n: part for n, part in placements.items() if n not in removed}
+            try:
+                effective_parts[name] = merged_assignments(name, headings, assignment_configs[name]) | removed
+            except ValueError as error:
+                assignment_error = assignment_error or str(error)
+                version_wait = assignment_error
 
     def snapshot_name(short):
         try:
@@ -598,7 +642,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             sequence_wait = (name, str(part['number'])) in sequence_waits
             if config_wait:
                 part['configWait'] = config_wait
-            if sequence_wait:
+            if assignment_error:
+                part['versionWait'] = assignment_error
+            elif sequence_wait:
                 part['versionWait'] = 'Порядок PR изменён и в рабочей ветке, и в origin/master. Согласуйте последовательность.'
             elif selection_wait:
                 part['versionWait'] = 'В origin/master изменился состав или порядок задач вехи. Обновите рабочую ветку.'
@@ -663,6 +709,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                         refs.discard(key_task)
                     graph.setdefault(key_task, set()).update(refs)
     check_cycles(graph)
+    if assignment_error:
+        return
 
     # Для проверки структуры берём все обязательные связи, включая выполненные.
     def structural_refs(rules):
