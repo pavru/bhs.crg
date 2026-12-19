@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { apiClient } from '@/shared/api/client';
@@ -8,7 +8,8 @@ import type { ResolutionDiagnostic } from '@/shared/api/documentSets';
 import type { SchemaField } from '@/shared/api/schema';
 import type { DocumentInstance, DocumentType } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
-import { RequisitesTab } from './RequisitesTab';
+import { RequisitesTab, type SaveRef } from './RequisitesTab';
+import { invalidSourceDiagnosticsByField } from './brokenRefs';
 
 /**
  * Хвост поля реквизита из источника и под замком (D7 sharedui-md3-19, [UI-86]) — на самой вкладке, а не на
@@ -39,12 +40,13 @@ const damagedSource = { $ref: 'document', instanceId: 'old', fieldKey: 'Исто
 const healthySource = { ...damagedSource, instanceId: 'healthy', displayName: 'Исправный источник' };
 const sourceError = 'В документе-источнике (id old) некорректный формат реквизитов.';
 
-function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, isArray = false) {
+function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typeof damagedSource[],
+  loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] })) {
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/account/access') {
       return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
     }
-    if (url === '/generate/validate/doc') return { data: diagnostic ? [diagnostic] : [] };
+    if (url === '/generate/validate/doc') return loadDiagnostics();
     return { data: url === '/datasets/bindings' ? [binding] : [] };
   });
   vi.mocked(apiClient.post).mockImplementation(() => Promise.resolve({ data: [] }));
@@ -53,18 +55,24 @@ function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, isArray = 
   const materialType = { id: 'material', name: 'Материал', kind: 'Composite', schema: { fields: [] } } as unknown as DocumentType;
   const replacement = { id: healthySource.instanceId, documentTypeId: sourceType.id, name: healthySource.displayName,
     requisites: { Источник: { Наименование: 'Муфта' } } } as unknown as DocumentInstance;
-  const requisites = diagnostic ? { Источник: isArray ? [damagedSource, healthySource] : damagedSource } : { Дата: '2026-05-12' };
-  const schemaFields = diagnostic ? [{ ...sourceField, type: isArray ? 'array' : 'complex' } as SchemaField] : fields;
+  const requisites = diagnostic ? { Источник: rows ?? damagedSource } : { Дата: '2026-05-12' };
+  const schemaFields = diagnostic ? [{ ...sourceField, type: rows ? 'array' : 'complex' } as SchemaField] : fields;
   const instance = { id: 'doc', documentSetId: 'set', documentTypeId: 'type', name: 'АОСР',
-    requisites, updatedAt: '' } as unknown as DocumentInstance;
-  return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    requisites, updatedAt: '2026-05-12T10:00:00Z' } as unknown as DocumentInstance;
+  const saveRef: SaveRef = { current: null };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = (saved: DocumentInstance) =>
+    <QueryClientProvider client={client}>
       <MemoryRouter><SnackbarProvider>
-        <RequisitesTab instance={instance} setId="set" schemaFields={schemaFields} allDocTypes={[sourceType, materialType]}
+        <RequisitesTab instance={saved} setId="set" schemaFields={schemaFields} allDocTypes={[sourceType, materialType]}
           docType={undefined} otherInstances={[replacement]} onClose={() => {}} onDirty={() => {}}
-          saveRef={{ current: null }} onBaseState={() => {}} baseControlRef={{ current: null }} />
+          saveRef={saveRef} onBaseState={() => {}} baseControlRef={{ current: null }} />
       </SnackbarProvider></MemoryRouter>
-    </QueryClientProvider>);
+    </QueryClientProvider>;
+  const view = render(tree(instance));
+  return { saveRef, showSavedReplacement: () => view.rerender(tree({
+    ...instance, requisites: { Источник: healthySource }, updatedAt: '2026-05-12T10:01:00Z',
+  })) };
 }
 
 /** Ячейка поля по его подписи в вырезе. */
@@ -93,7 +101,7 @@ it('убирает ошибку прежнего источника сразу �
 it('убирает ошибку удалённой строки массива при оставшейся исправной ссылке', async () => {
   const path = 'Источник[0]';
   const note = `${path} — ${sourceError}`;
-  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError }, true);
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError }, [damagedSource, healthySource]);
 
   expect(await screen.findByText(note)).toBeDefined();
   fireEvent.click(screen.getByRole('button', { name: /Источник.*2 стр/u }));
@@ -101,6 +109,53 @@ it('убирает ошибку удалённой строки массива �
 
   expect(screen.getByText(healthySource.displayName)).toBeDefined();
   expect(screen.queryByText(note)).toBeNull();
+});
+
+it('сохраняет ошибку повреждённой ссылки под её текущим индексом после удаления соседней строки', async () => {
+  const path = 'Источник[1]';
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError }, [healthySource, damagedSource]);
+
+  expect(await screen.findByText(`${path} — ${sourceError}`)).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: /Источник.*2 стр/u }));
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить строку 1' }));
+
+  expect(screen.getByText(damagedSource.displayName)).toBeDefined();
+  expect(screen.getByText(`Источник[0] — ${sourceError}`)).toBeDefined();
+  expect(screen.queryByText(`${path} — ${sourceError}`)).toBeNull();
+});
+
+it('сохраняет вложенный путь раскрытия при сдвиге и не дублирует ошибку одинаковых ссылок', () => {
+  const row = { Карточка: damagedSource };
+  const saved = { Строки: [row, row] };
+  const edited = { Строки: [row, { ДругаяКарточка: damagedSource }] };
+  const errors: ResolutionDiagnostic[] = [0, 1].map(index => ({
+    path: `Строки[${index}].Карточка.Материалы[2].Ссылка`,
+    message: sourceError, code: 'invalid-source-data', severity: 'error',
+  }));
+
+  expect(invalidSourceDiagnosticsByField(errors, saved, edited).get('Строки')).toEqual([errors[0]]);
+});
+
+it('игнорирует запоздалую диагностику прежнего источника после сохранения замены', async () => {
+  const diagnostic = { severity: 'error', code: 'invalid-source-data', path: 'Источник', message: sourceError } as const;
+  let finishPrevious!: (response: { data: ResolutionDiagnostic[] }) => void;
+  const previous = new Promise<{ data: ResolutionDiagnostic[] }>(resolve => { finishPrevious = resolve; });
+  const validate = vi.fn().mockReturnValueOnce(previous).mockResolvedValue({ data: [] });
+  const { saveRef, showSavedReplacement } = renderTab(true, diagnostic, undefined, validate);
+  vi.mocked(apiClient.put).mockResolvedValue({ data: {} });
+
+  await waitFor(() => expect(validate).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: damagedSource.displayName }));
+  fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
+  await act(async () => { expect(await saveRef.current!()).toBe(true); });
+  expect(apiClient.put).toHaveBeenCalledWith('/document-sets/set/documents/doc/requisites',
+    { Источник: expect.objectContaining({ instanceId: healthySource.instanceId }) });
+  showSavedReplacement();
+
+  await waitFor(() => expect(validate).toHaveBeenCalledTimes(2));
+  await act(async () => { finishPrevious({ data: [diagnostic] }); });
+  expect(screen.getByRole('button', { name: /Исправный источник/u })).toBeDefined();
+  expect(screen.queryByText(sourceError)).toBeNull();
 });
 
 describe('RequisitesTab: хвост поля из источника и под замком', () => {

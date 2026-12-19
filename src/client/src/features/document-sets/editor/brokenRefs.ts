@@ -1,4 +1,4 @@
-import { isFieldRef } from '@/shared/api/types';
+import { isFieldRef, type FieldRef } from '@/shared/api/types';
 import type { ResolutionDiagnostic } from '@/shared/api/documentSets';
 
 // ── Обнаружение неразрешённых ссылок в значениях ────────────────────────────
@@ -21,13 +21,36 @@ export function brokenRefCountsByField(paths: Set<string>): Map<string, number> 
   return counts;
 }
 
-function referenceAtPath(value: unknown, parts: string[]) {
-  for (const key of parts) {
-    if (isFieldRef(value)) return value;
-    if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) return undefined;
-    value = (value as Record<string, unknown>)[key];
+function* referencePaths(value: unknown, path = ''): Generator<[string, FieldRef]> {
+  if (isFieldRef(value)) yield [path, value];
+  else if (Array.isArray(value)) {
+    for (const [index, child] of value.entries()) yield* referencePaths(child, `${path}[${index}]`);
+  } else if (value !== null && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value)) yield* referencePaths(child, path ? `${path}.${key}` : key);
   }
-  return isFieldRef(value) ? value : undefined;
+}
+
+// Индексы строк могут меняться при удалении и перестановке. Ключи полей и цель
+// ссылки должны совпадать, чтобы подсказка осталась у нужного источника.
+function referenceKey(path: string, ref: FieldRef) {
+  return JSON.stringify([path.replace(/\[\d+\]/gu, '[]'), ref.$ref, ref.entryId, ref.instanceId, ref.fieldKey]);
+}
+
+function pathsByReference(value: unknown) {
+  const index = new Map<string, string[]>();
+  for (const [path, ref] of referencePaths(value)) {
+    const key = referenceKey(path, ref);
+    const paths = index.get(key);
+    if (paths) paths.push(path);
+    else index.set(key, [path]);
+  }
+  return index;
+}
+
+function savedReferencePath(path: string, refs: Map<string, FieldRef>): string {
+  // Резолвер может сообщить об ошибке внутри данных, раскрытых из сохранённой ссылки.
+  while (path && !refs.has(path)) path = path.slice(0, Math.max(0, path.lastIndexOf('.'), path.lastIndexOf('[')));
+  return path;
 }
 
 export function invalidSourceDiagnosticsByField(
@@ -36,20 +59,26 @@ export function invalidSourceDiagnosticsByField(
   edited: unknown,
 ) {
   const byField = new Map<string, ResolutionDiagnostic[]>();
-  for (const item of diagnostics ?? []) {
-    if (item.code !== 'invalid-source-data') continue;
-    // Диагностика относится к сохранённой ссылке по этому пути. Редактирование
-    // может заменить её или сдвинуть индексы, сохранив другие ссылки в поле.
-    const parts = item.path.replace(/\[(\d+)\]/gu, '.$1').split('.');
-    const previous = referenceAtPath(saved, parts);
-    const current = referenceAtPath(edited, parts);
-    if (!previous || !current || previous.$ref !== current.$ref
-      || previous.entryId !== current.entryId || previous.instanceId !== current.instanceId
-      || previous.fieldKey !== current.fieldKey) continue;
-    const key = parts[0];
-    const errors = byField.get(key);
-    if (errors) errors.push(item);
-    else byField.set(key, [item]);
+  const sourceErrors = diagnostics?.filter(item => item.code === 'invalid-source-data');
+  if (!sourceErrors?.length) return byField;
+
+  const savedRefs = new Map(referencePaths(saved));
+  const editedPaths = pathsByReference(edited);
+  const seenPaths = new Set<string>();
+  for (const item of sourceErrors) {
+    const originalPath = savedReferencePath(item.path, savedRefs);
+    const original = savedRefs.get(originalPath);
+    if (!original) continue;
+    const suffix = item.path.slice(originalPath.length);
+    for (const basePath of editedPaths.get(referenceKey(originalPath, original)) ?? []) {
+      const path = basePath + suffix;
+      if (seenPaths.has(path)) continue;
+      seenPaths.add(path);
+      const key = path.split(/[.[]/)[0];
+      const errors = byField.get(key);
+      if (errors) errors.push({ ...item, path });
+      else byField.set(key, [{ ...item, path }]);
+    }
   }
   return byField;
 }

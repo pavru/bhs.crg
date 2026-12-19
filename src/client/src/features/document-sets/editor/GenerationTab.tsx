@@ -79,7 +79,7 @@ export function GenerationTab({ instance, setId, schemaFieldKeys }: { instance: 
   // Диагностика ссылок из общего кэша (issue #334): те же данные, что и индикаторы битых ссылок на
   // полях реквизитов — один запрос, без расхождений. Локальный override — результат генерации-гейта.
   const { data: sharedDiagnostics, refetch: refetchDiagnostics, isFetching: validating } =
-    useResolutionDiagnostics(instance.id, containsRef(instance.requisites));
+    useResolutionDiagnostics(instance, containsRef(instance.requisites));
   const [diagnostics, setDiagnostics] = useState<ResolutionDiagnostic[] | null>(null);
   const shownDiagnostics = diagnostics ?? sharedDiagnostics ?? null;
   const mutation = useGenerateDocument();

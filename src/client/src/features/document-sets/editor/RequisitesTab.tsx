@@ -162,7 +162,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   // читает панель «Проверить ссылки»), только если в реквизитах есть ссылки. Instance-промахи фронт
   // ловит сам в DocRefField; catalog/глубокие пути приходят из этой диагностики (code=leftover-ref).
   const hasRefValues = useMemo(() => containsRef(values), [values]);
-  const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance.id, hasRefValues);
+  const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance, hasRefValues);
   const brokenPaths = useMemo(() => brokenRefPaths(resolutionDiagnostics), [resolutionDiagnostics]);
   const invalidSources = useMemo(() => invalidSourceDiagnosticsByField(checkedRefs && !checkingRefs ? resolutionDiagnostics : undefined,
     instance.requisites, values), [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values]);

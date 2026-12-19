@@ -87,7 +87,7 @@ export function InstanceEditor({ instance, setId, docType, allDocTypes, otherIns
   const [tab, setTab] = useState<InstanceTab>('requisites');
   // Свод битых ссылок для бейджа на вкладке «Реквизиты» (issue #334). Общий кэш с индикаторами полей
   // (тот же queryKey) — без второго запроса; гейт по наличию ссылок в сохранённых реквизитах.
-  const { data: editorDiagnostics } = useResolutionDiagnostics(instance.id, containsRef(instance.requisites));
+  const { data: editorDiagnostics } = useResolutionDiagnostics(instance, containsRef(instance.requisites));
   const brokenTabCount = useMemo(() => brokenRefPaths(editorDiagnostics).size, [editorDiagnostics]);
   // Устаревшие источники документа (issue #815) — счёт по ИСТОЧНИКАМ, а не по полям: действие
   // («Перераспознать») применяется к источнику, и «устарели источники: 2» отвечает на вопрос
