@@ -1,6 +1,6 @@
 # Tasks
 
-Граф PR этого change: один PR `squash-migrations-v3#pr-1` (рукописая правка мала — 2 теста + документация; остальное сгенерированные удаления/добавления, правило размера считает их отдельно). Приёмка `squash-migrations-v3#accept-1` проверяет `#pr-1`. Зависимых change и архивов-предшественников нет.
+Граф PR этого change: один PR `squash-migrations-v3#pr-1` (рукописная правка — 5 тестовых файлов + документация; остальное сгенерированные удаления/добавления, правило размера считает их отдельно). Приёмка `squash-migrations-v3#accept-1` проверяет `#pr-1`. Зависимых change и архивов-предшественников нет.
 
 ## 1. Подготовка и аудит (до свёртки)
 
@@ -13,15 +13,18 @@
 - [ ] 2.1 Work: удалить миграции до `v3.0.0`, сгенерировать `Baseline` из модели тега (D2), воспроизвести посевы из аудита 1.2, прогнать тесты набора.
 - [ ] 2.2 Plan: то же.
 - [ ] 2.3 Costs: то же (после тега новых нет — сворачивается весь набор).
-- [ ] 2.4 Ядро (AppDbContext): то же;особое внимание миграции с передачей владельцев (`TypeModuleOwner`) и `field_reference_revisions`.
+- [ ] 2.4 Ядро (AppDbContext): то же; особое внимание миграции с передачей владельцев (`TypeModuleOwner`) и `field_reference_revisions`.
 - [ ] 2.5 Для каждого контекста: `dotnet ef migrations script` по свёрнутому набору сравнить с эталоном 1.3 (схема идентична).
 
 ## 3. Тесты-сироты и сторожа
 
 - [ ] 3.1 `CoreOwnedTypesMigrationTests`: переписать по его docstring (сверять реестр CoreOwnedTypes с baseline-миграцией, ставшей последней передачей владельцев) или удалить — решение с обоснованием в отчёте.
-- [ ] 3.2 `ModuleRawSqlTests`: очистить словарь `Deliberate` от устаревшей записи (файл `20261115231322_SubmissionWindow.cs` уходит в baseline); правило «модуль не трогает таблицы ядра сырым запросом» сохранить действующим.
-- [ ] 3.3 Проверить, что FreshInstall/`GetPendingMigrationsAsync`-тесты и `MigrationCensusTests` проходят на свёрнутых наборах без правок; если `MigrationCensus` на помеченном журнале молчит неверно — починить.
-- [ ] 3.4 Полные прогоны: `dotnet test BHS.CRG.Tests`, `bash scripts/backend-tests.sh`, `bash deploy/update.tests.sh` (синтетические имена миграций в update-rollback.tests.sh не должны сломаться), храповики (`lint:ratchet`, `ui:ratchet`, FileSizeRatchet — уровень должен опустить или остаться).
+- [ ] 3.2 `ModuleRawSqlTests`: словарь `Deliberate` привести в соответствие с результатом аудита 1.2 — если сырой SQL `SubmissionWindow` (`20261115231322_SubmissionWindow.cs`, уходит в baseline) переедет в Work-baseline как посев, нужное чистой установке, запись ПЕРЕНАПРАВИТЬ на новый baseline-файл с обновлённой причиной; удалить — только если аудит признаёт её no-op. Правило «модуль не трогает таблицы ядра сырым запросом» сохранить действующим.
+- [ ] 3.3 `PlanOfferAuditMaintenanceTests`: якорь `MigrateAsync("20261129013144_InstanceIdentity")` (строка 53) и сверка `20261130000000_PlanOfferAuditRollbackBarrier` (строка 57) — оба файла до тега, уедут в свёртку; переписать на имена baseline-миграций ядра соответствующих контекстов или на инвариант, не зависящий от имён.
+- [ ] 3.4 `WorkOnlyHostTests` (строки 122–125: `EndsWith` по `_Initial`, `_ReportVersions`, `_DeviceSessions`, `_UnlistedReports`) и `PlanOnlyHostTests` (строка 234: `EndsWith("_Initial")`): утверждения привязаны к сворачиваемым миграциям — переписать на имена baseline или на инвариант.
+- [ ] 3.5 `deploy/update-rollback.tests.sh`: синтетические имена миграций в фикстурах (`20261123202931_DataSetRecognitionRevision`, `20261125000000_WorkContentRollbackBarrier`, `20261130000000_PlanOfferAuditRollbackBarrier`, `20261212222337_NonProjectReports` и др.) не зависят от реальных файлов и не сломаются, но часть после свёртки будет ссылаться на отсутствующие в сборках ID — обновить на имена baseline или пометить как произвольные строки.
+- [ ] 3.6 Проверить, что FreshInstall/`GetPendingMigrationsAsync`-тесты и `MigrationCensusTests` проходят на свёрнутых наборах без правок; если `MigrationCensus` на помеченном журнале молчит неверно — починить.
+- [ ] 3.7 Полные прогоны: `dotnet test BHS.CRG.Tests`, `bash scripts/backend-tests.sh`, `bash deploy/update.tests.sh`, храповики (`lint:ratchet`, `ui:ratchet`, FileSizeRatchet — уровень должен опуститься или остаться).
 
 ## 4. Документация и процедура
 
