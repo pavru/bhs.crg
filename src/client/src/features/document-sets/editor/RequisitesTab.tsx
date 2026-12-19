@@ -27,7 +27,8 @@ import { SourceOriginIcon } from '@/shared/ui/SourceOriginIcon';
 import { mergeBindingPreviewsIntoValues } from '@/shared/api/datasetHelpers';
 import { Button } from '@/shared/ui/Button';
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
-import { containsRef } from './brokenRefs';
+import { brokenRefCountsByField, containsRef, invalidSourceDiagnosticsByField } from './brokenRefs';
+import { BrokenRefNote } from '../fields/BrokenRef';
 import { BrokenCount } from './BrokenCount';
 import { Tooltip } from '@/shared/ui/Tooltip';
 import { Banner } from '@/shared/ui/Banner';
@@ -161,19 +162,14 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   // читает панель «Проверить ссылки»), только если в реквизитах есть ссылки. Instance-промахи фронт
   // ловит сам в DocRefField; catalog/глубокие пути приходят из этой диагностики (code=leftover-ref).
   const hasRefValues = useMemo(() => containsRef(values), [values]);
-  const { data: resolutionDiagnostics } = useResolutionDiagnostics(instance.id, hasRefValues);
+  const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance.id, hasRefValues);
   const brokenPaths = useMemo(() => brokenRefPaths(resolutionDiagnostics), [resolutionDiagnostics]);
+  const invalidSources = useMemo(() => invalidSourceDiagnosticsByField(checkedRefs && !checkingRefs ? resolutionDiagnostics : undefined,
+    instance.requisites, values), [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values]);
   // Число битых ссылок под полем (по верхнему сегменту пути) — для свод-бейджей раздела и агрегата
   // на контейнерном поле (issue #334). Прямая ссылка (path == field.key) рисуется danger-плиткой
   // инлайн; «глубокие» пути (внутри complex/массива) видимы только через агрегат-бейдж.
-  const brokenUnderKey = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const p of brokenPaths) {
-      const top = p.split(/[.[]/)[0];
-      m.set(top, (m.get(top) ?? 0) + 1);
-    }
-    return m;
-  }, [brokenPaths]);
+  const brokenUnderKey = useMemo(() => brokenRefCountsByField(brokenPaths), [brokenPaths]);
   const brokenInFields = (fields: SchemaField[]) =>
     fields.reduce((n, f) => n + (brokenUnderKey.get(f.key) ?? 0), 0);
   // Значения не по объявленному типу (issue #644). Форма проверяет то, что печатают руками; всё
@@ -441,6 +437,8 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
             );
           }
           const raw = values[field.key];
+          const sourceNotes = invalidSources.get(field.key)?.map(({ path, message }) =>
+            <BrokenRefNote key={path} message={path === field.key ? message : `${path} — ${message}`} />);
           const missing = showValidation && isFieldMissing(field, raw);
           const bound = sourceBoundFields.has(field.key);
           // Замок модуля (ТЗ CORE-20.2): значение кладёт код модуля. Для формы это ТРЕТЬЕ основание
@@ -587,6 +585,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
                 {/* Расхождение с типом (issue #644) — после ошибок формы: те про текущий ввод, это
                     про сохранённое значение, чаще всего пришедшее не отсюда. */}
                 {!hasError && <ValueIssueHint messages={valueIssues.get(field.key)} />}
+                {sourceNotes}
               </div>
             );
           }
@@ -647,6 +646,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
                 {!missing && constraintError && <p className="text-label-small text-error mt-0.5">{constraintError}</p>}
               </>}
               {!hasError && <ValueIssueHint messages={valueIssues.get(field.key)} compact />}
+              {sourceNotes}
             </div>
           );
     }

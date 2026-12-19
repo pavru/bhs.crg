@@ -65,6 +65,9 @@ public sealed class MaterialKeySchema
         ?? (contextAliases.TryGetValue(documentType, out var aliases) && aliases.TryGetValue(key, out var id)
             ? id : null);
 
+    public Guid? ContextFieldType(GenerationContext context, Guid documentType, string key) =>
+        context.TabularBindingTypes.GetValueOrDefault(key) ?? ContextFieldType(documentType, key);
+
     public IEnumerable<KeyValuePair<string, Guid>> InlineFields(Guid type) =>
         inline.TryGetValue(type, out var fields) ? fields : [];
 

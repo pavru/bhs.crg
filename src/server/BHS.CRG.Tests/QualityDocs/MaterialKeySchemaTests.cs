@@ -104,6 +104,21 @@ public class MaterialKeySchemaTests
         Assert.Equal(new Guid?[] { first.Id, second.Id, null, null, null, second.Id },
             context.Data.Keys.Select(key => schema.ContextFieldType(parent.Id, key)));
         Assert.Null(schema.FieldType(parent.Id, "RECORDS"));
+
+        context.QualityReferenceKey = RefProvenance.NewQualityReferenceKey();
+        context.SetTabularBinding("Items", Json("[]"), second.Id);
+        context.SetTabularBinding("items", Json("[]"), first.Id);
+        context.SetTabularBinding("RECORDS", Json("[]"), first.Id);
+        var copy = context.With("Items", Json("{}"));
+
+        Assert.Equal(context.QualityReferenceKey, copy.QualityReferenceKey);
+        Assert.Equal(second.Id, schema.ContextFieldType(context, parent.Id, "Items"));
+        Assert.Equal(first.Id, schema.ContextFieldType(copy, parent.Id, "Items"));
+        Assert.Equal(first.Id, schema.ContextFieldType(copy, parent.Id, "items"));
+        Assert.Equal(first.Id, schema.ContextFieldType(copy, parent.Id, "Records"));
+        Assert.Null(schema.ContextFieldType(copy, parent.Id, "ITEMS"));
+        copy.SetScalarBinding("Records", Json("{}"));
+        Assert.Equal(second.Id, schema.ContextFieldType(copy, parent.Id, "RECORDS"));
     }
 
     private static DocumentType Type(string code, string schema, Guid? parent = null) =>
