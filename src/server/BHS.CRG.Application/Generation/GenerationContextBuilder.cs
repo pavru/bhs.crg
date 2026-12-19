@@ -71,13 +71,18 @@ public class GenerationContextBuilder(
         // Расчётные поля (issue #368): ПОСЛЕ финализации входов, ДО проверок полноты. Цикл — ошибка,
         // ошибка формулы — предупреждение.
         await entityResolver.ResolveComputedFieldsAsync(context, view, resolution, ct);
+        var fields = DocumentTypeSchemaReader.EffectiveFields(view.DocumentTypeId, schemas.DocumentTypes);
+        // Схема могла измениться между чтениями. У неоднозначного ключа нет поля редактора.
+        var schemaKeys = new Dictionary<string, string?>(context.FieldKeyComparer);
+        foreach (var field in fields)
+            if (!schemaKeys.TryAdd(field.Key, field.Key)) schemaKeys[field.Key] = null;
         // Оставшиеся $ref — ошибки: ссылка на удалённую запись не разрешилась.
-        ResolutionScanner.ScanLeftoverRefs(context, resolution);
+        ResolutionScanner.ScanLeftoverRefs(context, resolution,
+            key => new ResolutionDiagnosticField(schemaKeys.GetValueOrDefault(key), context.IsExternalField(key)));
 
         var checks = new List<ResolutionDiagnostic>();
         // Полнота обязательных (issue #296, фаза 0b) — ПОСЛЕ полного резолва: обязательность —
         // инвариант генерации, а не сохранения.
-        var fields = DocumentTypeSchemaReader.EffectiveFields(view.DocumentTypeId, schemas.DocumentTypes);
         ResolutionScanner.ScanMissingRequired(context, fields, checks);
         // Соответствие значений объявленному типу (issue #461) — предупреждениями: данные накоплены, и
         // половина документов перестала бы выпускаться в тот же день.

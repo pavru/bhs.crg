@@ -10,6 +10,7 @@ public class GenerationContext
 {
     private readonly Dictionary<string, object?> _data;
     private readonly Dictionary<string, Guid?> _tabularBindingTypes;
+    private readonly HashSet<string> _externalFields;
 
     public GenerationContext(IEnumerable<string>? schemaKeys = null)
         : this(schemaKeys is null ? StringComparer.Ordinal : new SchemaKeyComparer(schemaKeys)) { }
@@ -18,11 +19,16 @@ public class GenerationContext
     {
         _data = new(comparer);
         _tabularBindingTypes = new(comparer);
+        _externalFields = new(comparer);
     }
 
     public void Set(string key, object? value) => _data[key] = value;
 
     public IReadOnlyDictionary<string, object?> Data => _data;
+
+    internal IEqualityComparer<string> FieldKeyComparer => _data.Comparer;
+
+    internal bool IsExternalField(string key) => _externalFields.Contains(key);
 
     /// <summary>Типы строк привязанных наборов. Эти сведения не входят в данные шаблона.</summary>
     public IReadOnlyDictionary<string, Guid?> TabularBindingTypes => _tabularBindingTypes;
@@ -31,12 +37,14 @@ public class GenerationContext
     {
         Set(key, value);
         _tabularBindingTypes.Remove(key);
+        _externalFields.Add(key);
     }
 
     public void SetTabularBinding(string key, JsonElement value, Guid? rowTypeId)
     {
         Set(key, value);
         _tabularBindingTypes[key] = rowTypeId;
+        _externalFields.Add(key);
     }
 
     /// <summary>Временный маркер ID ссылок в процессе сборки контекста.</summary>
@@ -52,7 +60,10 @@ public class GenerationContext
         var copy = new GenerationContext(_data.Comparer) { QualityReferenceKey = QualityReferenceKey };
         foreach (var (k, v) in _data) copy._data[k] = v;
         foreach (var (k, v) in _tabularBindingTypes) copy._tabularBindingTypes[k] = v;
-        copy.SetScalarBinding(key, value);
+        copy._externalFields.UnionWith(_externalFields);
+        copy.Set(key, value);
+        copy._tabularBindingTypes.Remove(key);
+        copy._externalFields.Remove(key);
         return copy;
     }
 
@@ -65,7 +76,10 @@ public class GenerationContext
             ctx.Set(prop.Name, prop.Value.Clone());
 
         foreach (var prop in pluginData.RootElement.EnumerateObject())
+        {
             ctx.Set(prop.Name, prop.Value.Clone());
+            ctx._externalFields.Add(prop.Name);
+        }
 
         return ctx;
     }

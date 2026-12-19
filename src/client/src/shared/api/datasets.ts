@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { filenameFromContentDisposition, saveBlob } from './attachments';
+import { resolutionDiagnosticsKey } from './documentSets';
 import type {
   CatalogScope, ColumnExprDef, DataSetBinding, DataSetBindingOwner, DataSetBindingPreviewResult, DataSetFile,
   DataSetPreview, DataSetSource, GostGrouping, GostGroupingGroup, MaterializeDiscriminator,
@@ -567,6 +568,12 @@ function ownerKey(owner: DataSetBindingOwner) {
   return [owner.ownerId ?? null] as const;
 }
 
+function refreshDataSetBindings(qc: ReturnType<typeof useQueryClient>, owner: DataSetBindingOwner) {
+  // Реквизиты и updatedAt при правке привязки прежние. Сбрасываем и старый ответ, и незавершённый запрос.
+  if (owner.ownerId) void qc.resetQueries({ queryKey: resolutionDiagnosticsKey(owner.ownerId) });
+  void qc.invalidateQueries({ queryKey: ['datasets', 'bindings', ...ownerKey(owner)] });
+}
+
 export function useListDataSetBindings(owner: DataSetBindingOwner) {
   return useQuery<DataSetBinding[]>({
     queryKey: ['datasets', 'bindings', ...ownerKey(owner)],
@@ -585,9 +592,7 @@ export function useCreateDataSetBinding() {
   }>({
     mutationFn: (data) =>
       apiClient.post('/datasets/bindings', data).then(r => r.data),
-    onSuccess: (_, owner) => {
-      qc.invalidateQueries({ queryKey: ['datasets', 'bindings', ...ownerKey(owner)] });
-    },
+    onSuccess: (_, owner) => refreshDataSetBindings(qc, owner),
   });
 }
 
@@ -600,9 +605,7 @@ export function useUpdateDataSetBinding() {
   }>({
     mutationFn: ({ id, targetFieldKey, mapping }) =>
       apiClient.put(`/datasets/bindings/${id}`, { targetFieldKey, mapping }).then(r => r.data),
-    onSuccess: (_, owner) => {
-      qc.invalidateQueries({ queryKey: ['datasets', 'bindings', ...ownerKey(owner)] });
-    },
+    onSuccess: (_, owner) => refreshDataSetBindings(qc, owner),
   });
 }
 
@@ -619,8 +622,6 @@ export function useDeleteDataSetBinding() {
   const qc = useQueryClient();
   return useMutation<void, Error, DataSetBindingOwner & { id: string }>({
     mutationFn: ({ id }) => apiClient.delete(`/datasets/bindings/${id}`).then(() => undefined),
-    onSuccess: (_, owner) => {
-      qc.invalidateQueries({ queryKey: ['datasets', 'bindings', ...ownerKey(owner)] });
-    },
+    onSuccess: (_, owner) => refreshDataSetBindings(qc, owner),
   });
 }

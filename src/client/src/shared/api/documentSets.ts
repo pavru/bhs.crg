@@ -310,7 +310,10 @@ export interface ResolutionDiagnostic {
    * ссылка цела, но резолвер до неё не дошёл (issue #723), "missing-required" — пустое обязательное.
    */
   code?: string;
+  field?: { key: string | null; isExternal: boolean } | null;
 }
+
+export const resolutionDiagnosticsKey = (instanceId: string) => ['resolution-diagnostics', instanceId] as const;
 
 /**
  * Панель «Проверить ссылки» и индикаторы полей читают общий кэш диагностики (issue #332).
@@ -321,7 +324,7 @@ export function useResolutionDiagnostics({ id, updatedAt }: Pick<DocumentInstanc
   // PUT может вернуть 100-нс долю секунды. После чтения из PostgreSQL остаются микросекунды.
   const revision = updatedAt?.replace(/(\.\d{6})\d(?=[Z+-])/u, (_, micros: string) => micros.replace(/\.?0+$/u, ''));
   return useQuery({
-    queryKey: ['resolution-diagnostics', id, revision],
+    queryKey: [...resolutionDiagnosticsKey(id), revision],
     queryFn: ({ signal }) => validateResolution(id, signal),
     enabled,
     staleTime: 30_000,

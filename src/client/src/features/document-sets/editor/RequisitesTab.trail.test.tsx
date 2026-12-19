@@ -19,7 +19,7 @@ import { DocumentEditorPage } from '../DocumentEditorPage';
  * распознанным со скана, остальные чтения — пусто.
  */
 
-vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -52,7 +52,8 @@ const savedDocument: DocumentInstance = { ...originalDocument, requisites: { И�
   updatedAt: '2026-05-12T10:01:00Z' };
 
 function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typeof damagedSource[],
-  loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] }), pluginData = {}, bindings = [binding]) {
+  loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] }), pluginData = {}, bindings = [binding],
+  fieldKey = sourceField.key) {
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/account/access') {
       return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
@@ -61,8 +62,8 @@ function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typ
     return { data: url === '/datasets/bindings' ? bindings : [] };
   });
   vi.mocked(apiClient.post).mockImplementation(() => Promise.resolve({ data: [] }));
-  const requisites = diagnostic ? { Источник: rows ?? damagedSource } : { Дата: '2026-05-12' };
-  const schemaFields = diagnostic ? [{ ...sourceField, type: rows ? 'array' : 'complex' } as SchemaField] : fields;
+  const requisites = diagnostic ? { [fieldKey]: rows ?? damagedSource } : { Дата: '2026-05-12' };
+  const schemaFields = diagnostic ? [{ ...sourceField, key: fieldKey, type: rows ? 'array' : 'complex' } as SchemaField] : fields;
   const instance = { ...originalDocument, requisites, pluginData };
   const saveRef: SaveRef = { current: null };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -101,6 +102,17 @@ it('убирает ошибку прежнего источника сразу �
   expect(screen.queryByText(sourceError)).toBeNull();
 });
 
+it('убирает ошибку ручного K при отдельном ключе плагина K', async () => {
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path: 'K', message: sourceError,
+    field: { key: 'K', isExternal: false } }, undefined, undefined, { 'K': 'Данные плагина' }, undefined, 'K');
+
+  await screen.findByText(sourceError);
+  fireEvent.click(screen.getByRole('button', { name: damagedSource.displayName }));
+  fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
+  expect(screen.getByRole('button', { name: /Исправный источник/u })).toBeDefined();
+  expect(screen.queryByText(sourceError)).toBeNull();
+});
+
 it('убирает ошибку удалённой строки массива при оставшейся исправной ссылке', async () => {
   const path = 'Источник[0]';
   const note = `${path} — ${sourceError}`;
@@ -135,7 +147,8 @@ it('оставляет ошибку CSV у поля, которое заполн
   const path = 'Источник.Ссылка';
   const materialized = { ...binding, mapping: { Номер: '' },
     source: { ...binding.source, materializeTypeId: 'material', materializeMapping: { Источник: '@@ref:Карточка' } } };
-  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError },
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError,
+    field: { key: 'Источник', isExternal: true } },
     undefined, undefined, undefined, [materialized]);
 
   fireEvent.click(await screen.findByRole('button', { name: /Заполняются автоматически/u }));
@@ -157,7 +170,8 @@ it('сохраняет вложенный путь раскрытия при с�
 
 it('печатает только серверный путь ошибки массива из данных плагина', async () => {
   const path = 'Источник[0]';
-  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError },
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError,
+    field: { key: 'Источник', isExternal: true } },
     [damagedSource, damagedSource], undefined, { источник: [damagedSource, healthySource] });
 
   expect(await screen.findByText(`${path} — ${sourceError}`)).toBeDefined();
@@ -166,6 +180,35 @@ it('печатает только серверный путь ошибки ма�
   fireEvent.click(screen.getByRole('button', { name: 'Удалить строку 1' }));
   fireEvent.click(screen.getByRole('button', { name: 'Удалить строку 1' }));
   expect(screen.getByText(`${path} — ${sourceError}`)).toBeDefined();
+});
+
+it.each([false, true])('заново проверяет ручную ссылку после снятия CSV-привязки (прежний запрос в работе: %s)', async pending => {
+  const diagnostic = { severity: 'error', code: 'invalid-source-data', path: 'Источник[0]', message: sourceError,
+    field: { key: 'Источник', isExternal: true } } as const;
+  const previousResult = { data: [diagnostic] };
+  let finishPrevious!: (response: typeof previousResult) => void;
+  const previous = new Promise<typeof previousResult>(resolve => { finishPrevious = resolve; });
+  const validate = vi.fn().mockImplementationOnce(() => pending ? previous : Promise.resolve(previousResult)).mockResolvedValue({ data: [] });
+  renderTab(true, diagnostic, [healthySource], validate, undefined, [{ ...binding, targetFieldKey: 'Источник' }]);
+  let linked = true;
+  vi.mocked(apiClient.delete).mockImplementation(async () => { linked = false; return { data: undefined }; });
+  const get = vi.mocked(apiClient.get).getMockImplementation()!;
+  vi.mocked(apiClient.get).mockImplementation((url, config) =>
+    !linked && url === '/datasets/bindings' ? Promise.resolve({ data: [] }) : get(url, config));
+
+  fireEvent.click(await screen.findByRole('button', { name: /Заполняются автоматически/u }));
+  const note = `Источник[0] — ${sourceError}`;
+  await waitFor(() => expect(validate).toHaveBeenCalledTimes(1));
+  if (!pending) await screen.findByText(note);
+  fireEvent.click(screen.getByRole('button', { name: 'Привязка к источнику' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Отвязать' }));
+  await waitFor(() => expect(apiClient.delete).toHaveBeenCalledWith('/datasets/bindings/b1'));
+  fireEvent.click(await screen.findByRole('button', { name: /Источник.*1 стр/u }));
+  expect(screen.getByText(healthySource.displayName)).toBeDefined();
+  expect(screen.queryByText(note)).toBeNull();
+  await waitFor(() => expect(validate).toHaveBeenCalledTimes(2));
+  await act(async () => { finishPrevious(previousResult); });
+  expect(screen.queryByText(note)).toBeNull();
 });
 
 it('сопоставляет по одному пути на каждую оставшуюся строку с повторяющейся ссылкой', () => {

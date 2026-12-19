@@ -62,41 +62,23 @@ function savedReferencePath(path: string, refs: Map<string, ReferenceOccurrence>
   return path;
 }
 
-interface DiagnosticSources {
-  schemaFields: readonly { key: string }[];
-  boundFields: ReadonlySet<string>;
-  pluginData: Record<string, unknown>;
-}
-
-function diagnosticFieldKeys(fields: DiagnosticSources['schemaFields'] = []) {
-  const canonical = new Map<string, string | null>();
-  for (const { key } of fields) {
-    const folded = key.toLowerCase();
-    canonical.set(folded, canonical.has(folded) ? null : key);
-  }
-  return (key: string) => canonical.get(key.toLowerCase()) ?? key;
-}
-
 export function invalidSourceDiagnosticsByField(
   diagnostics: ResolutionDiagnostic[] | undefined,
   saved: unknown,
   edited: unknown,
-  sources?: DiagnosticSources,
 ) {
   const byField = new Map<string, ResolutionDiagnostic[]>();
   const sourceErrors = diagnostics?.filter(item => item.code === 'invalid-source-data');
   if (!sourceErrors?.length) return byField;
 
-  const fieldKey = diagnosticFieldKeys(sources?.schemaFields);
-  const pluginFields = new Set(Object.keys(sources?.pluginData ?? {}).map(fieldKey));
   const savedRefs = indexReferences(saved).byPath;
   const editedPaths = indexReferences(edited).byReference;
   const seenPaths = new Set<string>();
   for (const item of sourceErrors) {
-    const field = fieldKey(topField(item.path));
+    const field = item.field ? item.field.key : topField(item.path);
+    if (!field) continue;
     let path = item.path;
-    // Плагин допускает псевдоним регистра. Привязка набора должна указывать на точный ключ поля.
-    if (!pluginFields.has(field) && !sources?.boundFields.has(field)) {
+    if (!item.field?.isExternal) {
       const originalPath = savedReferencePath(path, savedRefs);
       const original = savedRefs.get(originalPath);
       if (!original) continue;

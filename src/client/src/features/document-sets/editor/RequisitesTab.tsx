@@ -157,8 +157,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance, hasRefValues);
   const brokenPaths = useMemo(() => brokenRefPaths(resolutionDiagnostics), [resolutionDiagnostics]);
   const invalidSources = useMemo(() => invalidSourceDiagnosticsByField(checkedRefs && !checkingRefs ? resolutionDiagnostics : undefined,
-    instance.requisites, values, { schemaFields, boundFields: sourceBoundFields, pluginData: instance.pluginData }),
-    [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values, schemaFields, sourceBoundFields, instance.pluginData]);
+    instance.requisites, values), [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values]);
   // Число битых ссылок под полем (по верхнему сегменту пути) — для свод-бейджей раздела и агрегата
   // на контейнерном поле (issue #334). Прямая ссылка (path == field.key) рисуется danger-плиткой
   // инлайн; «глубокие» пути (внутри complex/массива) видимы только через агрегат-бейдж.

@@ -24,7 +24,13 @@ public static class ArchivedRefCodes
 /// "ref-depth-limit" — ссылка цела, но резолвер до неё не дошёл (issue #723), "missing-required" —
 /// незаполненное обязательное. Фронт по нему рисует разные индикаторы.
 /// </summary>
-public record ResolutionDiagnostic(DiagnosticSeverity Severity, string Path, string Message, string Code = "");
+public record ResolutionDiagnostic(DiagnosticSeverity Severity, string Path, string Message, string Code = "")
+{
+    public ResolutionDiagnosticField? Field { get; init; }
+}
+
+/// <summary>Ключ поля схемы и признак подстановки значения плагином или привязкой набора.</summary>
+public sealed record ResolutionDiagnosticField(string? Key, bool IsExternal);
 
 /// <summary>
 /// Исключение, прерывающее генерацию при наличии ошибок разрешения ссылок.
@@ -41,11 +47,12 @@ public class ResolutionValidationException(IReadOnlyList<ResolutionDiagnostic> d
 /// </summary>
 public static class ResolutionScanner
 {
-    public static void ScanLeftoverRefs(GenerationContext ctx, List<ResolutionDiagnostic> diagnostics)
+    public static void ScanLeftoverRefs(GenerationContext ctx, List<ResolutionDiagnostic> diagnostics,
+        Func<string, ResolutionDiagnosticField>? describeField = null)
     {
         foreach (var (key, value) in ctx.Data)
             if (value is JsonElement el)
-                Walk(key, el, diagnostics);
+                Walk(key, el, diagnostics, describeField?.Invoke(key));
     }
 
     /// <summary>
@@ -64,7 +71,7 @@ public static class ResolutionScanner
                 $"Обязательное поле «{f.Title ?? f.Key}» не заполнено.", "missing-required"));
     }
 
-    private static void Walk(string path, JsonElement el, List<ResolutionDiagnostic> diagnostics)
+    private static void Walk(string path, JsonElement el, List<ResolutionDiagnostic> diagnostics, ResolutionDiagnosticField? field)
     {
         switch (el.ValueKind)
         {
@@ -99,7 +106,8 @@ public static class ResolutionScanner
                             "Целевая запись при этом может существовать: укоротите цепочку либо поднимите предел.",
                             "ref-depth-limit"),
                         RefUnresolved.InvalidSourceData => new ResolutionDiagnostic(DiagnosticSeverity.Error, path,
-                            $"В документе-источнике{id} некорректный формат реквизитов.", RefUnresolved.InvalidSourceData),
+                            $"В документе-источнике{id} некорректный формат реквизитов.", RefUnresolved.InvalidSourceData)
+                            { Field = field },
                         // Не ошибка, а незаконченная работа: документ-источник на месте, поле в нём
                         // ещё не заполнили. Связать «как в АОСР» и заполнить АОСР потом — нормальный
                         // порядок, и выпуск документа он блокировать не должен (issue #762).
@@ -120,13 +128,13 @@ public static class ResolutionScanner
                     return; // глубже не идём — внутренность ссылки не данные
                 }
                 foreach (var p in el.EnumerateObject())
-                    Walk($"{path}.{p.Name}", p.Value, diagnostics);
+                    Walk($"{path}.{p.Name}", p.Value, diagnostics, field);
                 break;
 
             case JsonValueKind.Array:
                 var i = 0;
                 foreach (var item in el.EnumerateArray())
-                    Walk($"{path}[{i++}]", item, diagnostics);
+                    Walk($"{path}[{i++}]", item, diagnostics, field);
                 break;
         }
     }

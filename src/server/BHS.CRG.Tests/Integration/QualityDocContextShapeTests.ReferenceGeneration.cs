@@ -217,15 +217,17 @@ public partial class QualityDocContextShapeTests
         Assert.Contains(message, diagnostic.Message);
     }
 
-    [Fact]
-    public async Task BuildAsyncReportsOnlyTheInvalidRowFromPluginData()
+    [Theory]
+    [InlineData("Источники", "источники", true)]
+    [InlineData("K", "K", false)]
+    public async Task BuildAsyncUsesServerFieldMatchingForInvalidSourceDiagnostics(string key, string pluginKey, bool fromPlugin)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
         var receiverType = await m.Send(new CreateDocumentTypeCommand("Реестр источников", "PluginReferenceRegistry",
             DocumentTypeKind.Document, null, J($$"""
-                {'fields':[{'key':'Источники','type':'doc-array','typeId':'{{seed.ActTypeId}}'}]}
+                {'fields':[{'key':'{{key}}','type':'doc-array','typeId':'{{seed.ActTypeId}}'}]}
                 """)));
         var broken = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
         var healthy = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
@@ -234,8 +236,9 @@ public partial class QualityDocContextShapeTests
         await m.Send(new UpdateRequisitesCommand(healthy.Id, J("{'Материалы':[]}")));
         var brokenRef = $"{{'$ref':'document','instanceId':'{broken.Id}','fieldKey':'Материалы'}}";
         var healthyRef = $"{{'$ref':'document','instanceId':'{healthy.Id}','fieldKey':'Материалы'}}";
-        await m.Send(new UpdateRequisitesCommand(registry.Id, J($"{{'Источники':[{brokenRef},{brokenRef}]}}")));
-        await m.Send(new UpdatePluginDataCommand(registry.Id, J($"{{'источники':[{brokenRef},{healthyRef}]}}")));
+        await m.Send(new UpdateRequisitesCommand(registry.Id, J($"{{'{key}':[{brokenRef},{(fromPlugin ? brokenRef : healthyRef)}]}}")));
+        var pluginValue = fromPlugin ? $"[{brokenRef},{healthyRef}]" : "null";
+        await m.Send(new UpdatePluginDataCommand(registry.Id, J($"{{'{pluginKey}':{pluginValue}}}")));
 
         var instance = (await m.Send(new GetDocumentInstanceQuery(registry.Id)))!;
         var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
@@ -245,7 +248,43 @@ public partial class QualityDocContextShapeTests
         var diagnostic = Assert.Single(built.All);
         Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
         Assert.Equal("invalid-source-data", diagnostic.Code);
-        Assert.Equal("Источники[0]", diagnostic.Path);
+        Assert.Equal($"{key}[0]", diagnostic.Path);
+        Assert.Equal(new ResolutionDiagnosticField(key, fromPlugin), diagnostic.Field);
+    }
+
+    [Fact]
+    public async Task InvalidSourceDiagnosticDisappearsWhenTheCsvBindingIsRemoved()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var broken = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(broken.Id, J("[]")));
+        var csvAct = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(csvAct.Id, J($$"""
+            {'Материалы':[{'Артикул':'Муфта','Качество':{'$ref':'document','instanceId':'{{broken.Id}}','fieldKey':'Материалы'} }]}
+            """)));
+        var registryType = await m.Send(new CreateDocumentTypeCommand("Реестр источников", "CsvDiagnosticRegistry",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Акты','type':'doc-array','typeId':'{{seed.ActTypeId}}'}]}
+                """)));
+        var registry = await m.Send(new AddDocumentToSetCommand(seed.SetId, registryType.Id));
+        await m.Send(new UpdateRequisitesCommand(registry.Id, J("{'Акты':[]}")));
+        await BindAsync(scope, registry.Id, "Акты", $"Ид\n{csvAct.Id}\n", new(), seed.ActTypeId, byIdColumn: "Ид");
+        var view = DocumentView.From((await m.Send(new GetDocumentInstanceQuery(registry.Id)))!);
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        var schemas = await builder.LoadSchemasAsync(default);
+
+        var bound = await builder.BuildAsync(view, TestAccess.All, schemas, default);
+        var diagnostic = Assert.Single(bound.Resolution, item => item.Code == "invalid-source-data");
+        Assert.Equal("Акты[0].Материалы[0].Качество", diagnostic.Path);
+        Assert.Equal(new ResolutionDiagnosticField("Акты", true), diagnostic.Field);
+
+        var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
+        var binding = Assert.Single(await data.ListBindingsAsync(registry.Id, default));
+        Assert.True(await data.DeleteBindingAsync(binding.Id, default));
+        var detached = await builder.BuildAsync(view, TestAccess.All, schemas, default);
+        Assert.DoesNotContain(detached.All, item => item.Code == "invalid-source-data");
     }
 
     [Fact]
