@@ -218,6 +218,37 @@ public partial class QualityDocContextShapeTests
     }
 
     [Fact]
+    public async Task BuildAsyncReportsOnlyTheInvalidRowFromPluginData()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var receiverType = await m.Send(new CreateDocumentTypeCommand("Реестр источников", "PluginReferenceRegistry",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Источники','type':'doc-array','typeId':'{{seed.ActTypeId}}'}]}
+                """)));
+        var broken = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var healthy = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var registry = await m.Send(new AddDocumentToSetCommand(seed.SetId, receiverType.Id));
+        await m.Send(new UpdateRequisitesCommand(broken.Id, J("[]")));
+        await m.Send(new UpdateRequisitesCommand(healthy.Id, J("{'Материалы':[]}")));
+        var brokenRef = $"{{'$ref':'document','instanceId':'{broken.Id}','fieldKey':'Материалы'}}";
+        var healthyRef = $"{{'$ref':'document','instanceId':'{healthy.Id}','fieldKey':'Материалы'}}";
+        await m.Send(new UpdateRequisitesCommand(registry.Id, J($"{{'Источники':[{brokenRef},{brokenRef}]}}")));
+        await m.Send(new UpdatePluginDataCommand(registry.Id, J($"{{'источники':[{brokenRef},{healthyRef}]}}")));
+
+        var instance = (await m.Send(new GetDocumentInstanceQuery(registry.Id)))!;
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        var built = await builder.BuildAsync(DocumentView.From(instance), TestAccess.All,
+            await builder.LoadSchemasAsync(default), default);
+
+        var diagnostic = Assert.Single(built.All);
+        Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Equal("invalid-source-data", diagnostic.Code);
+        Assert.Equal("Источники[0]", diagnostic.Path);
+    }
+
+    [Fact]
     public async Task PreparedReferenceKeysKeepBothCertificatesInPdf()
     {
         TypstRequired.Ensure();

@@ -2,14 +2,15 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { apiClient } from '@/shared/api/client';
 import type { ResolutionDiagnostic } from '@/shared/api/documentSets';
 import type { SchemaField } from '@/shared/api/schema';
-import type { DocumentInstance, DocumentType } from '@/shared/api/types';
+import type { DocumentInstance, DocumentSet, DocumentType } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
 import { RequisitesTab, type SaveRef } from './RequisitesTab';
 import { invalidSourceDiagnosticsByField } from './brokenRefs';
+import { DocumentEditorPage } from '../DocumentEditorPage';
 
 /**
  * Хвост поля реквизита из источника и под замком (D7 sharedui-md3-19, [UI-86]) — на самой вкладке, а не на
@@ -39,9 +40,19 @@ const binding = { id: 'b1', ownerId: 'doc', sourceId: 's1', targetFieldKey: null
 const damagedSource = { $ref: 'document', instanceId: 'old', fieldKey: 'Источник', displayName: 'Повреждённый источник' };
 const healthySource = { ...damagedSource, instanceId: 'healthy', displayName: 'Исправный источник' };
 const sourceError = 'В документе-источнике (id old) некорректный формат реквизитов.';
+const sourceField = { key: 'Источник', title: 'Источник', type: 'complex', typeId: 'material' } as SchemaField;
+const sourceType = { id: 'source-type', name: 'Акт', kind: 'Document', schema: { fields: [sourceField] } } as unknown as DocumentType;
+const materialType = { id: 'material', name: 'Материал', kind: 'Composite', schema: { fields: [] } } as unknown as DocumentType;
+const originalDocument: DocumentInstance = { id: 'doc', documentSetId: 'set', documentTypeId: sourceType.id, name: 'АОСР',
+  requisites: { Источник: damagedSource }, pluginData: {}, updatedAt: '2026-05-12T10:00:00Z', createdAt: '2026-05-12T10:00:00Z',
+  templateId: null, templateIds: null, templateParams: null, generatedFiles: [], sortOrder: 0, status: 'Draft' };
+const replacement: DocumentInstance = { ...originalDocument, id: healthySource.instanceId, name: healthySource.displayName,
+  requisites: { Источник: { Наименование: 'Муфта' } } };
+const savedDocument: DocumentInstance = { ...originalDocument, requisites: { Источник: healthySource },
+  updatedAt: '2026-05-12T10:01:00Z' };
 
 function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typeof damagedSource[],
-  loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] })) {
+  loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] }), pluginData = {}) {
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/account/access') {
       return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
@@ -50,15 +61,9 @@ function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typ
     return { data: url === '/datasets/bindings' ? [binding] : [] };
   });
   vi.mocked(apiClient.post).mockImplementation(() => Promise.resolve({ data: [] }));
-  const sourceField = { key: 'Источник', title: 'Источник', type: 'complex', typeId: 'material' } as SchemaField;
-  const sourceType = { id: 'source-type', name: 'Акт', kind: 'Document', schema: { fields: [sourceField] } } as unknown as DocumentType;
-  const materialType = { id: 'material', name: 'Материал', kind: 'Composite', schema: { fields: [] } } as unknown as DocumentType;
-  const replacement = { id: healthySource.instanceId, documentTypeId: sourceType.id, name: healthySource.displayName,
-    requisites: { Источник: { Наименование: 'Муфта' } } } as unknown as DocumentInstance;
   const requisites = diagnostic ? { Источник: rows ?? damagedSource } : { Дата: '2026-05-12' };
   const schemaFields = diagnostic ? [{ ...sourceField, type: rows ? 'array' : 'complex' } as SchemaField] : fields;
-  const instance = { id: 'doc', documentSetId: 'set', documentTypeId: 'type', name: 'АОСР',
-    requisites, updatedAt: '2026-05-12T10:00:00Z' } as unknown as DocumentInstance;
+  const instance = { ...originalDocument, requisites, pluginData };
   const saveRef: SaveRef = { current: null };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (saved: DocumentInstance) =>
@@ -70,9 +75,7 @@ function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typ
       </SnackbarProvider></MemoryRouter>
     </QueryClientProvider>;
   const view = render(tree(instance));
-  return { saveRef, showSavedReplacement: () => view.rerender(tree({
-    ...instance, requisites: { Источник: healthySource }, updatedAt: '2026-05-12T10:01:00Z',
-  })) };
+  return { saveRef, showSavedReplacement: () => view.rerender(tree(savedDocument)) };
 }
 
 /** Ячейка поля по его подписи в вырезе. */
@@ -136,13 +139,38 @@ it('сохраняет вложенный путь раскрытия при с�
   expect(invalidSourceDiagnosticsByField(errors, saved, edited).get('Строки')).toEqual([errors[0]]);
 });
 
+it('печатает только серверный путь ошибки массива из данных плагина', async () => {
+  const path = 'Источник[0]';
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError },
+    [damagedSource, damagedSource], undefined, { источник: [damagedSource, healthySource] });
+
+  expect(await screen.findByText(`${path} — ${sourceError}`)).toBeDefined();
+  expect(screen.queryByText(`Источник[1] — ${sourceError}`)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Источник.*2 стр/u }));
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить строку 1' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить строку 1' }));
+  expect(screen.getByText(`${path} — ${sourceError}`)).toBeDefined();
+});
+
+it('сопоставляет по одному пути на каждую оставшуюся строку с повторяющейся ссылкой', () => {
+  const rows = Array.from({ length: 5000 }, () => ({ Карточка: { ...damagedSource } }));
+  const diagnostics: ResolutionDiagnostic[] = rows.map((_, index) => ({
+    path: `Строки[${index}].Карточка.Материалы[2].Ссылка`,
+    message: sourceError, code: 'invalid-source-data', severity: 'error',
+  }));
+
+  const notes = invalidSourceDiagnosticsByField(diagnostics, { Строки: rows }, { Строки: rows.slice(1) }).get('Строки');
+
+  expect(notes).toEqual(diagnostics.slice(0, -1));
+});
+
 it('игнорирует запоздалую диагностику прежнего источника после сохранения замены', async () => {
   const diagnostic = { severity: 'error', code: 'invalid-source-data', path: 'Источник', message: sourceError } as const;
   let finishPrevious!: (response: { data: ResolutionDiagnostic[] }) => void;
   const previous = new Promise<{ data: ResolutionDiagnostic[] }>(resolve => { finishPrevious = resolve; });
   const validate = vi.fn().mockReturnValueOnce(previous).mockResolvedValue({ data: [] });
   const { saveRef, showSavedReplacement } = renderTab(true, diagnostic, undefined, validate);
-  vi.mocked(apiClient.put).mockResolvedValue({ data: {} });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: savedDocument });
 
   await waitFor(() => expect(validate).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole('button', { name: damagedSource.displayName }));
@@ -155,6 +183,54 @@ it('игнорирует запоздалую диагностику прежн�
   await waitFor(() => expect(validate).toHaveBeenCalledTimes(2));
   await act(async () => { finishPrevious({ data: [diagnostic] }); });
   expect(screen.getByRole('button', { name: /Исправный источник/u })).toBeDefined();
+  expect(screen.queryByText(sourceError)).toBeNull();
+});
+
+it.each(['успех', 'ошибка'])('при переходе в «Генерацию» использует сохранённую ссылку до перечитывания комплекта (%s)', async refresh => {
+  const diagnostic = { severity: 'error', code: 'invalid-source-data', path: 'Источник', message: sourceError };
+  const documentSet: DocumentSet = { id: 'set', name: 'Комплект', sectionId: 'section',
+    createdAt: originalDocument.createdAt, updatedAt: originalDocument.updatedAt, instances: [originalDocument] };
+  let finishRefresh!: () => void;
+  const pendingRefresh = new Promise((resolve, reject) => {
+    finishRefresh = () => {
+      if (refresh === 'ошибка') reject(new Error('Комплект временно недоступен'));
+      else resolve({ data: { ...documentSet, instances: [{ ...savedDocument, updatedAt: '2026-05-12T10:01:00.12345Z' }] } });
+    };
+  });
+  const readSet = vi.fn().mockResolvedValueOnce({ data: documentSet }).mockReturnValue(pendingRefresh);
+  const validate = vi.fn().mockResolvedValueOnce({ data: [diagnostic] }).mockResolvedValue({ data: [] });
+  vi.mocked(apiClient.get).mockImplementation(async url => {
+    if (url === '/document-sets/set') return readSet();
+    if (url === '/document-sets/set/available-instances') return { data: [replacement] };
+    if (url === '/document-types') return { data: [sourceType, materialType] };
+    if (url === '/generate/validate/doc') return validate();
+    if (url === '/account/access') return { data: { permissions: [], modules: [] } };
+    return { data: [] };
+  });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { ...savedDocument, updatedAt: '2026-05-12T10:01:00.1234507Z' } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={['/document-sets/site/sets/set/documents/doc']}><SnackbarProvider>
+      <Routes><Route path="/document-sets/:constructionId/sets/:setId/documents/:instanceId" element={<DocumentEditorPage />} /></Routes>
+    </SnackbarProvider></MemoryRouter>
+  </QueryClientProvider>);
+
+  try {
+    await screen.findByText(sourceError);
+    fireEvent.click(screen.getByRole('button', { name: damagedSource.displayName }));
+    fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Генерация' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Сохранить' }));
+
+    const generation = await screen.findByRole('tabpanel', { name: 'Генерация' });
+    expect(readSet).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(validate).toHaveBeenCalledTimes(2));
+    expect(within(generation).queryByText(sourceError)).toBeNull();
+  } finally {
+    await act(async () => { finishRefresh(); });
+  }
+  await waitFor(() => expect(client.isFetching({ queryKey: ['document-sets', 'set'] })).toBe(0));
+  expect(validate).toHaveBeenCalledTimes(2);
   expect(screen.queryByText(sourceError)).toBeNull();
 });
 

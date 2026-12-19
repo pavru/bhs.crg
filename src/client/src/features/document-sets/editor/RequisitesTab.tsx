@@ -161,11 +161,12 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   // Битые ссылки (issue #332): цель удалена. Диагностику резолва тянем ОДИН раз в общий кэш (её же
   // читает панель «Проверить ссылки»), только если в реквизитах есть ссылки. Instance-промахи фронт
   // ловит сам в DocRefField; catalog/глубокие пути приходят из этой диагностики (code=leftover-ref).
-  const hasRefValues = useMemo(() => containsRef(values), [values]);
+  const hasRefValues = useMemo(() => containsRef(values) || containsRef(instance.pluginData), [values, instance.pluginData]);
   const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance, hasRefValues);
   const brokenPaths = useMemo(() => brokenRefPaths(resolutionDiagnostics), [resolutionDiagnostics]);
   const invalidSources = useMemo(() => invalidSourceDiagnosticsByField(checkedRefs && !checkingRefs ? resolutionDiagnostics : undefined,
-    instance.requisites, values), [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values]);
+    instance.requisites, values, { schemaFields, boundFields: sourceBoundFields, pluginData: instance.pluginData }),
+    [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values, schemaFields, sourceBoundFields, instance.pluginData]);
   // Число битых ссылок под полем (по верхнему сегменту пути) — для свод-бейджей раздела и агрегата
   // на контейнерном поле (issue #334). Прямая ссылка (path == field.key) рисуется danger-плиткой
   // инлайн; «глубокие» пути (внутри complex/массива) видимы только через агрегат-бейдж.
@@ -180,11 +181,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   const valueIssues = useMemo(() => valueIssuesByPath(auditFindings), [auditFindings]);
   // «Глубокие» битые под полем (путь строго глубже самого поля) — прямую ссылку не считаем (она уже
   // danger-плитка). Для complex/массива это count вложенных/элементных битых ссылок.
-  const deepBrokenCount = (key: string) => {
-    let n = 0;
-    for (const p of brokenPaths) if (p !== key && p.split(/[.[]/)[0] === key) n++;
-    return n;
-  };
+  const deepBrokenCount = (key: string) => (brokenUnderKey.get(key) ?? 0) - Number(brokenPaths.has(key));
   // Базовый экземпляр (issue #71): документ дочернего типа наследуется от базы — документа комплекта
   // ЛИБО записи общих данных (по цепочке типов-предков и скоп-близости). При связке наследуются её
   // данные (мердж при генерации), вручную заполняются только собственные поля. Ссылка — `_baseRef` {kind,id}.

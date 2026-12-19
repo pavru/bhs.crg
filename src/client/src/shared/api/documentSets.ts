@@ -145,8 +145,13 @@ export function useUpdateRequisites() {
       apiClient
         .put<DocumentInstance>(`/document-sets/${setId}/documents/${instanceId}/requisites`, requisites)
         .then((r) => r.data),
-    onSuccess: (_d, { setId, instanceId }) => {
-      // Новый updatedAt экземпляра переключит диагностику на сохранённые реквизиты.
+    onSuccess: (saved, { setId, instanceId }) => {
+      // Вкладка генерации может открыться раньше повторного чтения комплекта.
+      qc.setQueryData<DocumentSet>(['document-sets', setId], set => set && {
+        ...set,
+        instances: set.instances.map(instance => instance.id === saved.id && instance.updatedAt <= saved.updatedAt
+          ? saved : instance),
+      });
       qc.invalidateQueries({ queryKey: ['document-sets', setId] });
       // И расхождения значений с типом (issue #644): их показывает форма прямо у полей, а считает
       // сервер по СОХРАНЁННЫМ данным — без сброса подсказка висела бы на уже исправленном поле.
@@ -312,8 +317,10 @@ export interface ResolutionDiagnostic {
  * к прежним реквизитам и не должен публиковаться для новых.
  */
 export function useResolutionDiagnostics({ id, updatedAt }: Pick<DocumentInstance, 'id' | 'updatedAt'>, enabled: boolean) {
+  // PUT может вернуть 100-нс долю секунды. После чтения из PostgreSQL остаются микросекунды.
+  const revision = updatedAt?.replace(/(\.\d{6})\d(?=[Z+-])/u, (_, micros: string) => micros.replace(/\.?0+$/u, ''));
   return useQuery({
-    queryKey: ['resolution-diagnostics', id, updatedAt],
+    queryKey: ['resolution-diagnostics', id, revision],
     queryFn: ({ signal }) => validateResolution(id, signal),
     enabled,
     staleTime: 30_000,
