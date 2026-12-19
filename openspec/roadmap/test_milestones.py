@@ -1324,6 +1324,40 @@ class RoadmapTests(unittest.TestCase):
                     self.assertIn('1.1', first['startable'])
                     self.assertNotIn('versionWait', first)
 
+    def test_unf_clean_checklist_merge_detects_removed_task_in_after(self):
+        desk = 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        removed = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        old = removed.replace('- [ ] 1.4 ', '- [ ] 8.5 Дополнительная проверка.\n- [ ] 1.4 ', 1)
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for field, part in (('for', None), ('for', '1'), ('tasks', None)):
+            for local_removal in (False, True):
+                with self.subTest(field=field, part=part, local_removal=local_removal):
+                    with_rule = copy.deepcopy(definitions)
+                    scope = with_rule[desk] if part is None else with_rule[desk]['parts'][part]
+                    rule = {'ref': 'unf-13-packages', 'tasks': ['1.1'], 'for': ['1.1']}
+                    if field == 'tasks':
+                        rule['ref'] = desk
+                    rule[field] = ['8.5']
+                    scope['after'].append(rule)
+                    working, current = (removed, old) if local_removal else (old, removed)
+                    local, published = (definitions, with_rule) if local_removal else (with_rule, definitions)
+                    changes[desk]['sections'] = parse_tasks(working, desk)[1]
+                    evidence, wait = config_evidence(changes, text(local), text(definitions), text(published),
+                                                     (desk, working, old, current))
+                    self.assertIsNone(wait)
+                    attach_milestones(changes, local, evidence)
+                    notice = changes[desk]['completionWait'] or ''
+                    if field == 'tasks' and local_removal:
+                        self.assertNotIn('after.tasks', notice)
+                    else:
+                        self.assertIn(f"after.{field} '8.5'", notice)
+                        self.assertFalse(any(part['startable'] for change in changes.values()
+                                             for part in change.get('milestones', [])))
+
     def test_unf_invalid_json_after_clean_merge_pauses_recommendations(self):
         changes, definitions = unf_without_progress()
         base = '{"changes":{"unf-14":{"after":[\n\n\n\n]}}}\n'

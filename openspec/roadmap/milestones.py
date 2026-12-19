@@ -348,7 +348,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 assigned = merged_assignments(name, numbers, inferred, config, validate=True)
             except ValueError as error:
                 assignment_error = assignment_error or str(error)
-                version_wait = assignment_error
             else:
                 # Для графа сохраняем связи опубликованных задач до слияния их удаления.
                 merged_task_parts[name] = assigned
@@ -360,6 +359,41 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         except ValueError:
             # В рабочем плане ещё может отсутствовать цель опубликованного условия.
             return short
+
+    def merged_after_error():
+        def missing(selectors, numbers):
+            return next((s for s in selectors if not any(matches_selector(n, s) for n in numbers)), None)
+
+        for name, owners in merged_task_parts.items():
+            config = assignment_configs[name]
+            sections = evidence[name]['mergedSections']
+            phases = infer_parts({**changes[name], 'sections': sections}, config)
+            scopes = [(None, config.get('after', ()))]
+            scopes.extend((part, config.get('parts', {}).get(part, {}).get('after', ())) for part in phases)
+            for part, rules in scopes:
+                numbers = [n for n, owner in owners.items() if part is None or owner == part]
+                location = name if part is None else f'{name}, веха {part}'
+                for raw in rules:
+                    rule = condition_spec(raw)
+                    selector = missing(rule.get('for') or (), numbers)
+                    if selector is not None:
+                        return f'{location}: after.for {selector!r} не соответствует задачам итогового чеклиста.'
+                    short, _, phase = rule.get('ref', name).partition('#')
+                    target = snapshot_name(short)
+                    if phase or target not in merged_task_parts or 'tasks' not in rule:
+                        continue
+                    target_numbers = set(merged_task_parts[target])
+                    if not rule.get('step'):
+                        # Для прямой ссылки на задачу актуальный master тоже является источником.
+                        target_numbers.update(n for _, n in master_task_keys.get(target, ()))
+                    selector = missing(rule['tasks'], target_numbers)
+                    if selector is not None:
+                        return f'{location}: after.tasks {selector!r} не соответствует задачам {target}.'
+        return None
+
+    assignment_error = assignment_error or merged_after_error()
+    if assignment_error:
+        version_wait = assignment_error
 
     def after_targets(name, rule):
         short, _, part = rule.get('ref', name).partition('#')
