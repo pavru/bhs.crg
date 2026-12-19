@@ -293,7 +293,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
 
     def part_memberships(sections_key=None, config_key=None, *, headings_only=False):
         by_part, by_task = {}, {}
-        for name, change in changes.items():
+        snapshot_changes = catalog_changes if sections_key else changes
+        for name, change in snapshot_changes.items():
             source = evidence.get(name, {})
             if sections_key and sections_key not in source:
                 continue
@@ -392,7 +393,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 effective_parts[name] = published_task_parts.get(name, {}) | assigned
 
     for name in sorted(published_only.keys() & planned_changes):
-        effective_parts[name] = {}
+        effective_parts[name] = published_task_parts.get(name, {})
         if name in merged_layouts:
             try:
                 assigned = assign_merged(name, assignment_configs.get(name, {}))
@@ -690,12 +691,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             layout = merged_layouts.get(target_name, master_parts.get(target_name, {}))
             if number not in layout:
                 raise ValueError(f'Неизвестная веха {target_id}')
-            published_part = evidence[target_name].get('publishedConfig', {}).get('parts', {}).get(number, {})
-            if 'tasks' in published_part:
-                published_numbers = {n for _, n in master_task_keys.get(target_name, ())
-                                     if any(matches_selector(n, selector) for selector in published_part['tasks'])}
-            else:
-                published_numbers = {t['n'] for t in master_parts.get(target_name, {}).get(number, {}).get('items', ())}
+            published_numbers = published_parts.get(target_name, {}).get(number, set())
             if target_name in merged_task_parts:
                 numbers = {n for n, part in merged_task_parts[target_name].items() if part == number}
             else:

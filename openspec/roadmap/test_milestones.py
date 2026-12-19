@@ -1615,6 +1615,35 @@ class RoadmapTests(unittest.TestCase):
                 self.assertNotIn('1.1', first['startable'])
                 self.assertIn('1.4', first['startable'])
 
+    def test_unf_published_only_milestone_keeps_cycle_on_config_conflict(self):
+        desk, added = 'unf-14-operator-desk', 'unf-15-example'
+        changes, base = unf_without_progress()
+        old = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        published_tasks = example_change(added).replace(f'| `{added}#start` |',
+                            f'| `{added}#start`, `{desk}#1` |', 1)
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for scope in ('change', 'milestone'):
+            with self.subTest(scope=scope):
+                local = copy.deepcopy(base)
+                owner = local[desk] if scope == 'change' else local[desk]['parts']['1']
+                owner['after'].append({'ref': f'{added}#1', 'for': ['1.1']})
+                local[added] = {'parts': {'1': {'tasks': ['1.'], 'note': 'Уточнённое примечание.'}}}
+                published = base | {added: {'parts': {'1': {'tasks': ['1.']}}}}
+                evidence, wait = config_evidence(changes, text(local), text(base), text(published),
+                    (desk, old, old, old), (added, None, None, published_tasks))
+                self.assertIsNone(wait)
+                self.assertNotIn('mergedConfig', evidence[added])
+                evidence.update(published_archives('unf-10-apply-refresh'))
+                attach_milestones(changes, local, evidence)
+                first = changes[desk]['milestones'][0]
+                self.assertFalse(first['startable'])
+                self.assertIn('Циклическое условие старта', first['versionWait'])
+                self.assertIn(f'{desk}:1.1', first['versionWait'])
+                self.assertIn(f'{added}:1.1', first['versionWait'])
+
     def test_unf_clean_removal_of_change_checks_after_ref_but_archive_preserves_target(self):
         desk, retired = 'unf-14-operator-desk', 'unf-15-example'
         changes, definitions = unf_without_progress()
