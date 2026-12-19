@@ -1646,11 +1646,13 @@ class RoadmapTests(unittest.TestCase):
             published = published.replace('## 3. Верификация',
                 '## 5. Дополнительная проверка\n\n### Приёмка вехи 5\n\n'
                 '- [x] 5.1 Зафиксировать совместимость.\n\n## 3. Верификация', 1)
-            for archived in (False, True):
-                with self.subTest(successor=successor, archived=archived):
+            partial = published.replace(f'| `{desk}#{successor}` | `{desk}#accept-5` |',
+                                        f'| `{desk}#{successor}` | `{desk}#{earlier}` |', 1)
+            for working, archived in ((old, False), (old, True), (partial, False), (partial, True)):
+                with self.subTest(successor=successor, archived=archived, copied_acceptance=working == partial):
                     plan = copy.deepcopy(changes)
-                    plan[desk]['sections'] = parse_tasks(old, desk)[1]
-                    evidence, wait = config_evidence(plan, config, config, config, (desk, old, old, published))
+                    plan[desk]['sections'] = parse_tasks(working, desk)[1]
+                    evidence, wait = config_evidence(plan, config, config, config, (desk, working, old, published))
                     self.assertIsNone(wait)
                     evidence.update(published_archives('unf-10-apply-refresh', 'unf-11-schedule', 'unf-12-history'))
                     if archived:
@@ -1663,6 +1665,52 @@ class RoadmapTests(unittest.TestCase):
                         self.assertEqual('2.11' in second['startable'], archived)
                         if not archived:
                             self.assertIn(f'{desk}#accept-5', second['publishedWait']['2.11'])
+
+    def test_unf_external_acceptance_checks_archive_and_published_confirmation(self):
+        desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
+        changes, base = unf_without_progress()
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        old = example_change(target, done=True)
+        accepted = old.replace(f'| `{target}#1` | `{target}#start` | Выполнить шаг |',
+            f'| `{target}#1` | `{target}#start` | Выполнить шаг |\n'
+            f'| `{target}#accept-1` | `{target}#1`, `{packages}` | Принять результат |', 1)
+        accepted += '\n### Приёмка вехи 1\n\n- [x] 1.2 Зафиксировать приёмку.\n'
+        base[target] = {'parts': {'1': {'title': 'Первый шаг'}}}
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for kind in ('step', 'milestone', 'tasks'):
+            current = desk_text
+            config = copy.deepcopy(base)
+            if kind == 'step':
+                current = desk_text.replace(f'| `{desk}#1` | `{desk}#start` |',
+                                            f'| `{desk}#1` | `{desk}#start`, `{target}#accept-1` |', 1)
+            elif kind == 'milestone':
+                config[desk]['parts']['1']['after'].append({'ref': f'{target}#1', 'for': ['1.1']})
+            else:
+                config[desk]['parts']['1']['after'].append({'ref': target, 'tasks': ['1.2'], 'for': ['1.1']})
+            for synced in (False, True):
+                for archived, marked, confirmed in ((False, False, True), (True, False, True),
+                                                    (True, True, True), (True, True, False)):
+                    with self.subTest(kind=kind, synced=synced, archived=archived, marked=marked, confirmed=confirmed):
+                        plan = copy.deepcopy(changes)
+                        working = accepted if synced else old
+                        title, sections = parse_tasks(working, target)
+                        plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                        'path': f'openspec/changes/{target}'}
+                        plan[desk]['sections'] = parse_tasks(current, desk)[1]
+                        published = accepted if confirmed else accepted.replace('- [x] 1.2 ', '- [ ] 1.2 ')
+                        evidence, wait = config_evidence(plan, text(config), text(base), text(config),
+                            (target, working, old, published), (desk, current, desk_text, current))
+                        self.assertIsNone(wait)
+                        evidence.update(published_archives('unf-10-apply-refresh'))
+                        if archived:
+                            evidence[packages] = {'archived': True, 'epicDone': marked}
+                        attach_milestones(plan, config, evidence)
+                        first = plan[desk]['milestones'][0]
+                        self.assertEqual('1.1' in first['startable'], archived and marked and confirmed)
+                        self.assertTrue(plan['unf-11-schedule']['milestones'][0]['startable'])
 
     def test_unf_published_only_milestone_keeps_published_selectors_on_config_conflict(self):
         desk, added = 'unf-14-operator-desk', 'unf-15-example'
@@ -2108,8 +2156,11 @@ class RoadmapTests(unittest.TestCase):
             return phase['startable'], gate['unseenTasks']
 
         self.assertEqual(available(), (['1.2', '1.4'], ['1.5']))
-        settings['tasks'] = [t['n'] for t in tasks(changes, schedule) if t['n'].startswith('1.')]
+        settings['tasks'] = [t['n'] for t in tasks(changes, schedule) if t.get('vertex') == f'{schedule}#1']
         self.assertEqual(available(), (['1.1', '1.2', '1.4'], []))
+        settings['tasks'].append('1.3')
+        # Селектор включает приёмку. Её обязательный PR ждёт также 1.5 из master.
+        self.assertEqual(available(), (['1.2', '1.4'], []))
         settings['tasks'] = ['1.']
         confirm_steps(published, master, schedule, '1')
         self.assertEqual(available(), (['1.1', '1.2', '1.4'], []))
