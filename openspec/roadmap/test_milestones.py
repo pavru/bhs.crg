@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from build import CHANGE, MOBILE_CHANGE, UNF_CHANGE, change_dirs, master_evidence, parse_tasks, read_tasks
+from build import (CHANGE, MOBILE_CHANGE, UNF_CHANGE, change_dirs, git as roadmap_git,
+                   master_evidence, parse_tasks, read_tasks)
 from milestones import attach_milestones, select
 
 HERE = Path(__file__).resolve().parent
@@ -65,6 +66,22 @@ def unf_without_progress():
 
 def published_archives(*names):
     return {name: {'archived': True, 'epicDone': True} for name in names}
+
+
+def config_evidence(changes, local, ancestor, published):
+    """Подставляем исходные редакции файла. Слияние выполняет настоящий Git."""
+    def git(*args):
+        if args[0] == 'merge-file':
+            return roadmap_git(*args)
+        if args[0] == 'show':
+            text = ancestor if args[1].startswith('base:') else published
+        else:
+            text = {'rev-parse': 'published', 'merge-base': 'base'}[args[0]]
+        return subprocess.CompletedProcess(args, 0, text, '')
+
+    with patch('build.git', side_effect=git), patch('build.task_paths', return_value={}), \
+            patch('build.version_wait', return_value=None):
+        return master_evidence(changes, conditions='milestones-unf.json', local_text=local)
 
 
 class RoadmapTests(unittest.TestCase):
@@ -991,6 +1008,71 @@ class RoadmapTests(unittest.TestCase):
         independent = changes['unf-01-odata-contract']['milestones'][0]
         self.assertEqual(independent['state'], 'ready')
         self.assertNotIn('versionWait', independent)
+
+    def test_unf_clean_json_merge_keeps_dependency_added_in_another_rule(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        base = {name: definitions[name] for name in (packages, desk)}
+        base[desk]['after'].extend([
+            {'ref': packages, 'tasks': ['1.1', '1.2'], 'for': ['1.1']},
+            {'ref': 'unf-11-schedule', 'tasks': ['1.1'], 'for': ['1.2']},
+            {'ref': packages, 'tasks': ['1.4'], 'for': ['1.1']},
+        ])
+        local = copy.deepcopy(base)
+        local[desk]['after'][-3]['tasks'] = ['1.1']
+        local[packages]['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['1.2']})
+
+        def config_text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2) + '\n'
+
+        for regroup in (False, True):
+            with self.subTest(regroup=regroup):
+                published = copy.deepcopy(base)
+                if regroup:
+                    published[desk]['after'][-3]['tasks'] = ['1.1']
+                published[desk]['after'][-1]['tasks'] = ['1.2', '1.4']
+                master, wait = config_evidence(changes, config_text(local), config_text(base), config_text(published))
+                self.assertIsNone(wait)
+                self.assertEqual(master[packages]['mergedConfig'], local[packages])
+                self.assertEqual(master[desk]['mergedConfig']['after'][-3]['tasks'], ['1.1'])
+                self.assertEqual(master[desk]['mergedConfig']['after'][-1]['tasks'], ['1.2', '1.4'])
+                master.update(published_archives('unf-10-apply-refresh'))
+                master[packages]['tasks'] = {(f'{packages}#1', '1.1'), (f'{packages}#1', '1.4')}
+                attach_milestones(changes, definitions | local, master)
+                part = changes[desk]['milestones'][0]
+                self.assertEqual(part['startable'], [])
+                self.assertIn(f'{desk}:1.1', part['versionWait'])
+                self.assertIn(f'{packages}:1.2', part['versionWait'])
+
+                # Без обратного ребра ждать должна только задача с новым условием.
+                master[packages]['mergedConfig'] = base[packages]
+                attach_milestones(changes, definitions | {desk: local[desk]}, master)
+                part = changes[desk]['milestones'][0]
+                self.assertNotIn('versionWait', part)
+                self.assertEqual(part['configWait'], ['1.1'])
+                self.assertEqual(part['startable'], ['1.4'])
+
+        # Тот же JSON в одну строку даёт текстовый конфликт. Сохраняем сравнение по рёбрам.
+        published = copy.deepcopy(base)
+        published[desk]['after'][-3]['tasks'] = ['1.1']
+        published[desk]['after'][-1]['tasks'] = ['1.2', '1.4']
+        master, wait = config_evidence(changes, json.dumps({'changes': local}), config_text(base), config_text(published))
+        self.assertIsNone(wait)
+        self.assertNotIn('mergedConfig', master[desk])
+        master.update(published_archives('unf-10-apply-refresh'))
+        attach_milestones(changes, definitions | local, master)
+        self.assertNotIn('versionWait', changes[desk]['milestones'][0])
+
+    def test_unf_invalid_json_after_clean_merge_pauses_recommendations(self):
+        changes, definitions = unf_without_progress()
+        base = '{"changes":{"unf-14":{"after":[\n\n\n\n]}}}\n'
+        local = base.replace('[\n', '[\n"unf-11"\n')
+        published = base.replace('\n]', '\n"unf-13"\n]')
+        master, wait = config_evidence(changes, local, base, published)
+        self.assertIn('Некорректный JSON', wait)
+        attach_milestones(changes, definitions, master, wait)
+        self.assertFalse(any(part['startable'] for change in changes.values()
+                             for part in change.get('milestones', [])))
 
     def test_unf_archive_alias_in_master_does_not_restore_local_dependency(self):
         packages, desk = 'unf-13-packages', 'unf-14-operator-desk'

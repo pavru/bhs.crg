@@ -172,6 +172,8 @@ def snapshot_graph_config(local, source):
         return {'sequentialSteps': bool(config.get('sequentialSteps')),
                 'fallbackPart': str(config.get('fallbackPart', 1))}
 
+    if 'mergedConfig' in source:
+        return options(source['mergedConfig'])
     before = options(source.get('ancestorConfig', local))
     published = options(source.get('publishedConfig', local))
     # Сопоставляем оба снимка по одним правилам вывода вех и рёбер.
@@ -255,9 +257,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return by_part, by_task
 
     published_parts, published_task_parts = part_memberships('sections', 'publishedConfig')
-    _, working_task_parts = part_memberships()
+    _, working_task_parts = part_memberships(config_key='mergedConfig')
     _, ancestor_on_published = part_memberships('sections', 'ancestorConfig')
-    _, local_on_published = part_memberships('sections')
+    _, local_on_published = part_memberships('sections', 'mergedConfig')
     _, ancestor_on_local = part_memberships(config_key='ancestorConfig')
     _, published_on_local = part_memberships(config_key='publishedConfig')
     _, ancestor_headings = part_memberships('ancestorSections', headings_only=True)
@@ -266,9 +268,14 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
 
     # На каждом чеклисте сравниваем три настройки состава по одним номерам задач.
     def project_parts(before, working, published):
-        return {name: {n: working[name][n] if working[name][n] != before[name][n] else part
-                       for n, part in placements.items()}
-                for name, placements in published.items()}
+        result = {}
+        for name, placements in published.items():
+            if 'mergedConfig' in evidence.get(name, {}):
+                result[name] = working[name]
+            else:
+                result[name] = {n: working[name][n] if working[name][n] != before[name][n] else part
+                                for n, part in placements.items()}
+        return result
 
     effective_parts = project_parts(ancestor_on_published, local_on_published, published_task_parts)
     projected_local = project_parts(ancestor_on_local, working_task_parts, published_on_local)
@@ -324,6 +331,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         if part is None:
             return set()
         source = evidence.get(name, {})
+        if 'mergedConfig' in source:
+            return {edge for _, edge in required_after(name, source['mergedConfig'], part, task)}
+        # Если Git не дал однозначного результата, сравниваем связи по номерам задач.
         placed = required_after(name, configs.get(name, {}), part, task)
         if 'publishedConfig' in source:
             before = required_after(name, source['ancestorConfig'], part, task)
@@ -695,6 +705,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             refs = set(master_vertices[node])
             step_edges[node] = refs
             remote_steps.update(ref for ref in refs if ref in master_vertices and ref not in step_edges)
+
         def archive_targets(config, name):
             return {snapshot_name(ref) for ref in start_archives(config, name)}
 
@@ -702,7 +713,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if node not in vertices:
                 name, _, marker = node.partition('#')
                 source = evidence.get(name, {})
-                if marker == 'start' and 'publishedConfig' in source:
+                if marker == 'start' and 'mergedConfig' in source:
+                    refs = archive_targets(source['mergedConfig'], name) & changes.keys()
+                elif marker == 'start' and 'publishedConfig' in source:
                     before = archive_targets(source['ancestorConfig'], name)
                     current = archive_targets(source['publishedConfig'], name)
                     local = archive_targets(configs.get(name, {}), name)

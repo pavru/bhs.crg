@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import sys
 
 
@@ -179,7 +179,40 @@ def config_by_change(raw, changes):
     return result
 
 
-def master_evidence(changes, confirmed_manual_patch=None, conditions=None):
+def preview_config_merge(local, ancestor, published):
+    """Проверяем именно строки JSON, которые Git объединит при обновлении ветки."""
+    if local in (ancestor, published):
+        return None
+    with TemporaryDirectory() as folder:
+        paths = []
+        for name, content in (("local", local), ("ancestor", ancestor), ("published", published)):
+            path = Path(folder) / f"{name}.json"
+            path.write_text(content, encoding="utf-8", newline="\n")
+            paths.append(str(path))
+        result = git("merge-file", "--stdout", *paths)
+    if 1 <= result.returncode <= 127:
+        # При конфликте единой редакции ещё нет. Сопоставим зависимости по задачам.
+        return None
+    if result.returncode:
+        raise OSError(result.stderr.strip())
+    return merged_changes(result.stdout)
+
+
+def merged_changes(text):
+    def unique_keys(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("Повторяющийся ключ JSON после слияния.")
+        return values
+
+    config = json.loads(text, object_pairs_hook=unique_keys)
+    changes = config.get("changes") if isinstance(config, dict) else None
+    if not isinstance(changes, dict) or not all(isinstance(value, dict) for value in changes.values()):
+        raise ValueError("Ожидается объект changes с условиями дорожной карты.")
+    return changes
+
+
+def master_evidence(changes, confirmed_manual_patch=None, conditions=None, local_text=None):
     revision = git("rev-parse", "--verify", "refs/remotes/origin/master")
     if revision.returncode:
         return None, "Для проверки готовности нужна ссылка origin/master."
@@ -226,12 +259,26 @@ def master_evidence(changes, confirmed_manual_patch=None, conditions=None):
             return evidence, wait or "Не удалось проверить условия дорожной карты в origin/master."
         new_config = config_by_change(json.loads(new.stdout)["changes"], changes)
         old_config = new_config
+        merged_config = None
         if base != sha:
             old = git("show", f"{base}:{path}")
             old_config = config_by_change(json.loads(old.stdout)["changes"], changes) if old.returncode == 0 else {}
+            if old.returncode == 0 and old.stdout != new.stdout:
+                try:
+                    if local_text is None:
+                        local_text = (HERE / conditions).read_text(encoding="utf-8")
+                    merged = preview_config_merge(local_text, old.stdout, new.stdout)
+                except OSError as error:
+                    return evidence, wait or f"Не удалось проверить слияние условий карты. {error}"
+                except ValueError as error:
+                    return evidence, wait or f"Некорректный JSON после слияния условий карты. {error}"
+                if merged is not None:
+                    merged_config = config_by_change(merged, changes)
         for name in old_config.keys() | new_config.keys():
             evidence.setdefault(name, {}).update(ancestorConfig=old_config.get(name, {}),
                                                  publishedConfig=new_config.get(name, {}))
+            if merged_config is not None:
+                evidence[name]['mergedConfig'] = merged_config.get(name, {})
     return evidence, wait
 
 
@@ -280,9 +327,11 @@ def build_page(stage, pattern, epics, conditions, title, lead, example, history)
     if missing := epics - changes.keys():
         raise SystemExit(f"Для карты {stage} нужны tasks.md зонтиков: {', '.join(sorted(missing))}")
 
-    config = json.loads((HERE / conditions).read_text(encoding="utf-8"))
+    config_text = (HERE / conditions).read_text(encoding="utf-8")
+    config = json.loads(config_text)
     definitions = config["changes"]
-    master, wait = master_evidence(changes, config.get("confirmedManualPatch"), conditions) if stage == "unf" else (None, None)
+    master, wait = (master_evidence(changes, config.get("confirmedManualPatch"), conditions, config_text)
+                    if stage == "unf" else (None, None))
     if stage == "unf":
         for name, change in changes.items():
             if master is not None:
