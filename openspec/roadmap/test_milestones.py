@@ -1532,6 +1532,57 @@ class RoadmapTests(unittest.TestCase):
                 self.assertNotIn('versionWait', first)
                 self.assertTrue(changes['unf-13-packages']['milestones'][0]['startable'])
 
+    def test_unf_partially_updated_worktree_resolves_published_only_target(self):
+        desk, added = 'unf-14-operator-desk', 'unf-15-example'
+        changes, base = unf_without_progress()
+        old = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        new_config = {'parts': {'1': {'title': 'Первый шаг'}}}
+
+        def text(config):
+            return json.dumps({'changes': config}, ensure_ascii=False, indent=2)
+
+        for kind in ('pr-step', 'pr-archive', 'after', 'after-phase', 'after-tasks'):
+            with self.subTest(kind=kind):
+                local = copy.deepcopy(base)
+                current = old
+                if kind.startswith('pr'):
+                    ref = f'{added}#1' if kind == 'pr-step' else added
+                    current = old.replace(f'| `{desk}#1` | `{desk}#start` |',
+                                          f'| `{desk}#1` | `{desk}#start`, `{ref}` |', 1)
+                else:
+                    local[added] = new_config
+                    rule = {'ref': f'{added}#1' if kind == 'after-phase' else added, 'for': ['1.1']}
+                    if kind == 'after-tasks':
+                        rule['tasks'] = ['1.1']
+                    local[desk]['parts']['1']['after'].append(rule)
+                published = local | {added: new_config}
+                changes[desk]['sections'] = parse_tasks(current, desk)[1]
+                evidence, wait = config_evidence(changes, text(local), text(base), text(published),
+                    (desk, current, old, current), (added, None, None, example_change(added)))
+                self.assertIsNone(wait)
+                evidence.update(published_archives('unf-10-apply-refresh'))
+                attach_milestones(changes, local, evidence)
+                first = changes[desk]['milestones'][0]
+                self.assertNotIn('1.1', first['startable'])
+                self.assertNotIn('versionWait', first)
+                self.assertNotIn(added, changes)
+                self.assertTrue(changes['unf-13-packages']['milestones'][0]['startable'])
+                if kind.startswith('pr'):
+                    self.assertIn(ref, first['publishedWait']['1.1'])
+                else:
+                    condition = next(item for item in first['conditions'] if item['change'] == added)
+                    self.assertEqual(condition['source'], f'openspec/changes/{added}/tasks.md')
+                    self.assertIsNone(condition['target'])
+                    self.assertFalse(condition['done'])
+                evidence[added]['tasks'] = {(f'{added}#1', '1.1')}
+                for section in evidence[added]['sections']:
+                    for task in section['items']:
+                        task['done'] = True
+                if kind in ('pr-archive', 'after'):
+                    evidence[added].update(published_archives(added)[added])
+                attach_milestones(changes, local, evidence)
+                self.assertIn('1.1', changes[desk]['milestones'][0]['startable'])
+
     def test_unf_clean_removal_of_change_checks_after_ref_but_archive_preserves_target(self):
         desk, retired = 'unf-14-operator-desk', 'unf-15-example'
         changes, definitions = unf_without_progress()

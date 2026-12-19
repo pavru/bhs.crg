@@ -131,7 +131,7 @@ def start_archives(config, name):
             if not (rule.get('optional') or rule.get('for') or 'tasks' in rule or '#' in rule.get('ref', name))]
 
 
-def pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges):
+def pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges, published_targets):
     vertices = {}
     vertex_tasks = {}
     for name, change in changes.items():
@@ -159,6 +159,9 @@ def pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges):
         if not vertex_tasks.get(node):
             raise ValueError(f'У вершины {node} нет чеклиста')
         for ref in deps:
+            if ref in published_targets:
+                # Состояние такого предшественника читаем из master отдельно.
+                continue
             if ref not in graph:
                 raise ValueError(f'Неизвестный предшественник {node}: {ref}')
             if ref == f'{name}#start':
@@ -206,15 +209,6 @@ def snapshot_graph_config(local, source):
 
 
 def attach_milestones(changes, definitions, master=None, version_wait=None):
-    def resolve(short):
-        if short in changes:
-            return short
-        matches = [name for name in changes if name.startswith(short + '-')]
-        if len(matches) != 1:
-            raise ValueError(f'Неоднозначный или неизвестный change: {short}')
-        return matches[0]
-
-    configs = {resolve(short): value for short, value in definitions.items()}
     tasks_by_change = {name: [t for s in change['sections'] for t in s['items']]
                        for name, change in changes.items()}
     evidence = master if master is not None else {}
@@ -224,6 +218,19 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                       if name not in changes and source.get('publishedPath')}
     catalog_changes = changes | published_only
     planned_changes = catalog_changes.keys() - removed_changes
+
+    def resolve_name(short, names):
+        if short in names:
+            return short
+        matches = [name for name in names if name.startswith(short + '-')]
+        if len(matches) != 1:
+            raise ValueError(f'Неоднозначный или неизвестный change: {short}')
+        return matches[0]
+
+    def resolve(short):
+        return resolve_name(short, catalog_changes)
+
+    configs = {resolve(short): value for short, value in definitions.items()}
     master_parts = {}
     ancestor_parts = {}
     master_pending = {}
@@ -265,8 +272,12 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         changes[name]['hasObsoleteTasks'] = any(t['obsolete'] for t in tasks)
     removed_edges = {node: set(ancestor_vertices.get(node, [])) - set(deps)
                      for node, deps in master_vertices.items()}
-    internal, vertices, pr_graph = pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges)
-    graph = attach_completions(changes, configs, tasks_by_change, resolve)
+    published_targets = published_only.keys() | {f'{name}#start' for name in published_only}
+    published_targets.update(node for node in master_vertices if node.partition('#')[0] in published_only)
+    internal, vertices, pr_graph = pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges,
+                                                 published_targets)
+    graph = attach_completions(changes, {name: configs[name] for name in changes if name in configs},
+                               tasks_by_change, lambda short: resolve_name(short, changes))
 
     # При односторонней правке JSON итоговые условия известны и без git merge-file.
     assignment_configs = {}
@@ -607,7 +618,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return published_checklist_done(node) and sequential_prefix_done(node)
 
     def pending_published_prerequisites(node):
-        return [ref for ref in new_published_prerequisites(node) if not published_step_done(ref)]
+        refs = dict.fromkeys(new_published_prerequisites(node))
+        refs.update(dict.fromkeys(ref for ref in vertices.get(node, ()) if ref in published_targets))
+        return [ref for ref in refs if not published_step_done(ref)]
 
     def step_done(node, own):
         name, _, step = node.partition('#')
@@ -615,6 +628,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return archive_done(name)
         if step == 'start':
             return True
+        if name in published_only:
+            return published_step_done(node)
         picked = [t for t in tasks_by_change[name] if t.get('vertex') == node and not t['obsolete']]
         if not picked:
             return False
@@ -645,7 +660,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return True
 
     def selected_condition(target, selectors, own):
-        local = tasks_by_change[target]
+        local = tasks_by_change.get(target, ())
         confirmed = set(evidence.get(target, {}).get('tasks', ()))
         published = confirmed | master_pending.get(target, set())
         picked, remote = [], set()
@@ -667,11 +682,26 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         raw = condition_spec(raw)
         ref, _, number = raw.get('ref', own).partition('#')
         target_name = resolve(ref)
-        target = changes[target_name]
-        target_tasks = tasks_by_change[target_name]
+        published_target = target_name in published_only
+        target_tasks = tasks_by_change.get(target_name, ())
         target_id = target_name + '#' + number if number else None
         pending_remote = []
-        if number:
+        if number and published_target:
+            layout = merged_layouts.get(target_name, master_parts.get(target_name, {}))
+            if number not in layout:
+                raise ValueError(f'Неизвестная веха {target_id}')
+            if target_name in merged_task_parts:
+                numbers = {n for n, part in merged_task_parts[target_name].items() if part == number}
+            else:
+                numbers = {t['n'] for t in layout[number]['items']}
+            pending_remote = sorted(n for _, n in master_pending.get(target_name, ()) if n in numbers)
+            picked = []
+            done = bool(numbers) and not pending_remote and numbers <= {
+                n for _, n in evidence[target_name].get('tasks', ())
+            }
+            label = f'{target_name} / веха {number}: задачи выполнены'
+        elif number:
+            target = changes[target_name]
             part = next((m for m in target['milestones'] if m['id'] == target_id), None)
             if part is None:
                 raise ValueError(f'Неизвестная веха {target_id}')
@@ -683,12 +713,15 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     and selector_done(picked, target_name, own))
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
-            if step := raw.get('step'):
+            step = raw.get('step')
+            if step and not published_target:
                 picked = select(target_tasks, raw['tasks'])
                 done = step_done(step, own)
                 labels = [t['n'] for t in picked if not t['obsolete']]
             else:
                 picked, labels, pending_remote, done = selected_condition(target_name, raw['tasks'], own)
+                if step:
+                    done = done and published_step_done(step)
             label = f'{target_name}: задачи ' + (', '.join(labels) or 'сверьте состав в origin/master')
         else:
             picked = []
@@ -696,12 +729,14 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             label = (f'{target_name}: архив и отметка зонтика в master'
                      if master is not None else f'{target_name}: change архивирован')
         visible = sorted((t for t in picked if not t['obsolete']), key=lambda t: t['merged'])
+        source = (evidence[target_name]['publishedPath'] if published_target
+                  else changes[target_name]['path'] + '/tasks.md')
         return {
-            'change': target_name, 'target': target_id, 'tasks': [t['n'] for t in visible],
+            'change': target_name, 'target': None if published_target else target_id, 'tasks': [t['n'] for t in visible],
             'explicitTasks': bool(number) or 'tasks' in raw,
             'unseenTasks': pending_remote,
             'label': raw.get('label', label), 'done': done, 'optional': raw.get('optional', False),
-            'for': raw.get('for'), 'source': target['path'] + '/tasks.md',
+            'for': raw.get('for'), 'source': source,
         }
 
     for name, change in changes.items():
@@ -804,7 +839,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             for c in part['conditions']:
                 if c['optional']:
                     continue
-                needs = c['tasks'] if c['explicitTasks'] else [t['n'] for t in tasks_by_change[c['change']]]
+                needs = c['tasks'] if c['explicitTasks'] else [t['n'] for t in tasks_by_change.get(c['change'], ())]
                 for n in c['applies']:
                     # В старых чеклистах ручная отметка без вершины открывает всю веху.
                     key_task = (name, n)
