@@ -150,31 +150,6 @@ def pr_dependencies(changes, configs, tasks_by_change, resolve, removed_edges):
     return conditions, vertices, graph
 
 
-def after_key(condition):
-    return (condition.get('ref'), condition.get('step'),
-            tuple(sorted(condition['tasks'])) if 'tasks' in condition else None)
-
-
-def required_after(config, part, task):
-    scopes = {'change': config.get('after', ()),
-              'milestone': config.get('parts', {}).get(part, {}).get('after', ())}
-    conditions = ((scope, condition_spec(raw)) for scope, rules in scopes.items() for raw in rules)
-    return {(scope, after_key(c)) for scope, c in conditions if not c.get('optional') and (
-                not c.get('for') or any(matches_selector(task, selector) for selector in c['for']))}
-
-
-def effective_after_keys(local, source, part, task):
-    if part is None:
-        return set()
-    placed = required_after(local, part, task)
-    if 'publishedConfig' in source:
-        before = required_after(source['ancestorConfig'], part, task)
-        current = required_after(source['publishedConfig'], part, task)
-        # Одинаковое условие может одновременно действовать на уровне change и вехи.
-        placed = (placed - (before - current)) | (current - before)
-    return {key for _, key in placed}
-
-
 def published_partition_changed(local, source, part, inferred, published_part):
     if 'publishedConfig' not in source:
         return False
@@ -309,6 +284,54 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if n not in placements or (heading != published[n] and (n not in ancestors or heading != ancestors[n])):
                 placements[n] = projected_local[name][n]
 
+    def snapshot_name(short):
+        try:
+            return resolve(short)
+        except ValueError:
+            # В рабочем плане ещё может отсутствовать цель опубликованного условия.
+            return short
+
+    def after_targets(name, rule):
+        short, _, part = rule.get('ref', name).partition('#')
+        target = snapshot_name(short)
+        step = rule.get('step')
+        if part or 'tasks' not in rule:
+            yield (f'{target}#{part}' if part else target, step, None)
+            return
+        # Для всех трёх редакций раскрываем селекторы на общем наборе номеров.
+        # Разбиение списка на несколько правил сохраняет те же рёбра.
+        numbers = effective_parts.get(target, {})
+        for selector in rule['tasks']:
+            matches = [n for n in numbers if matches_selector(n, selector)]
+            for n in matches or [selector]:
+                yield target, step, n
+
+    def required_after(name, config, part, task):
+        scopes = {'change': config.get('after', ()),
+                  'milestone': config.get('parts', {}).get(part, {}).get('after', ())}
+        result = set()
+        for scope, rules in scopes.items():
+            for raw in rules:
+                rule = condition_spec(raw)
+                if rule.get('optional'):
+                    continue
+                if rule.get('for') and not any(matches_selector(task, s) for s in rule['for']):
+                    continue
+                result.update((scope, edge) for edge in after_targets(name, rule))
+        return result
+
+    def effective_after_keys(name, part, task):
+        if part is None:
+            return set()
+        source = evidence.get(name, {})
+        placed = required_after(name, configs.get(name, {}), part, task)
+        if 'publishedConfig' in source:
+            before = required_after(name, source['ancestorConfig'], part, task)
+            current = required_after(name, source['publishedConfig'], part, task)
+            # Одинаковое условие может одновременно действовать на уровне change и вехи.
+            placed = (placed - (before - current)) | (current - before)
+        return {edge for _, edge in placed}
+
     config_waits = {}
     selection_waits = set()
     sequence_waits = set()
@@ -331,8 +354,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 if task['obsolete']:
                     continue
                 n = task['n']
-                working = {key for _, key in required_after(config, number, n)}
-                if working != effective_after_keys(config, source, effective_parts[name][n], n):
+                working = {edge for _, edge in required_after(name, config, number, n)}
+                if working != effective_after_keys(name, effective_parts[name][n], n):
                     config_waits[(name, number)].append(n)
             published_part = master_parts.get(name, {}).get(number, {})
             if published_partition_changed(config, source, number, inferred, published_part):
@@ -632,35 +655,28 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     check_cycles(graph)
 
     # Для проверки структуры берём все обязательные связи, включая выполненные.
-    # Раскрываем селекторы по итоговому составу обеих редакций чеклиста.
-    def structural_refs(name, rules):
-        for ref, _, selectors in rules:
-            short, _, part = (ref or name).partition('#')
-            try:
-                target = resolve(short)
-            except ValueError:
-                # Ссылка на change, которого ещё нет в рабочей копии.
+    def structural_refs(rules):
+        for ref, _, number in rules:
+            target, _, part = ref.partition('#')
+            if target not in effective_parts:
                 continue
             if part:
                 for n, owner in effective_parts[target].items():
                     if owner == part:
                         yield target, n
-            elif selectors is not None:
-                for n in effective_parts[target]:
-                    if any(matches_selector(n, selector) for selector in selectors):
-                        yield target, n
+            elif number is not None:
+                if number in effective_parts[target]:
+                    yield target, number
             else:
                 yield target
 
     if vertices or master_vertices or evidence:
         combined = {}
         for name, placements in effective_parts.items():
-            config = configs.get(name, {})
-            source = evidence.get(name, {})
             for n, part in placements.items():
-                rules = effective_after_keys(config, source, part, n)
+                rules = effective_after_keys(name, part, n)
                 if rules:
-                    combined[(name, n)] = set(structural_refs(name, rules))
+                    combined[(name, n)] = set(structural_refs(rules))
 
         added = {node: new_published_prerequisites(node) for node in vertices.keys() | master_vertices.keys()}
         step_edges = {node: set(refs) | set(added[node]) for node, refs in vertices.items()}
@@ -679,20 +695,18 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             refs = set(master_vertices[node])
             step_edges[node] = refs
             remote_steps.update(ref for ref in refs if ref in master_vertices and ref not in step_edges)
+        def archive_targets(config, name):
+            return {snapshot_name(ref) for ref in start_archives(config, name)}
+
         for node, refs in pr_graph.items():
             if node not in vertices:
                 name, _, marker = node.partition('#')
                 source = evidence.get(name, {})
                 if marker == 'start' and 'publishedConfig' in source:
-                    before = set(start_archives(source['ancestorConfig'], name))
-                    current = set(start_archives(source['publishedConfig'], name))
-                    local = set(start_archives(configs.get(name, {}), name))
-                    refs = []
-                    for ref in (local - (before - current)) | (current - before):
-                        try:
-                            refs.append(resolve(ref))
-                        except ValueError:
-                            continue
+                    before = archive_targets(source['ancestorConfig'], name)
+                    current = archive_targets(source['publishedConfig'], name)
+                    local = archive_targets(configs.get(name, {}), name)
+                    refs = ((local - (before - current)) | (current - before)) & changes.keys()
                 combined.setdefault(node, set()).update(refs)
         for node, refs in step_edges.items():
             combined.setdefault(node, set()).update(refs)

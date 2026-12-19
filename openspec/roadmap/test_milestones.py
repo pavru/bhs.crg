@@ -929,6 +929,83 @@ class RoadmapTests(unittest.TestCase):
         master.update(published_archives('unf-11-schedule'))
         self.assertEqual(ready(), ['2.11', '2.12'])
 
+    def test_unf_regrouped_after_does_not_block_confirmed_dependencies(self):
+        schedule, history = 'unf-11-schedule', 'unf-12-history'
+        numbers = ['1.1', '1.2', '1.3', '1.4']
+        forms = ([['1.']], [numbers], [[n] for n in numbers], [['1.1', '1.2'], ['1.2', '1.3', '1.4']])
+
+        def rules(groups):
+            return [{'ref': history, 'tasks': group, 'for': ['2.17']} for group in groups]
+
+        changes, local = unf_without_progress()
+        master = published_archives('unf-10-apply-refresh')
+        confirm_steps(changes, master, schedule, '1', 'accept-1', '2A', '2B', '2C')
+        confirm_steps(changes, master, history, '1', 'accept-1')
+        for name in (schedule, history):
+            sections = copy.deepcopy(changes[name]['sections'])
+            master[name].update(sections=sections, ancestorSections=changes[name]['sections'])
+        base = copy.deepcopy(local[schedule])
+        for previous in forms:
+            for current in forms:
+                with self.subTest(previous=previous, current=current):
+                    local[schedule] = copy.deepcopy(base)
+                    local[schedule]['after'].extend(rules(previous))
+                    published = copy.deepcopy(base)
+                    published['after'].extend(rules(current))
+                    master[schedule].update(ancestorConfig=local[schedule], publishedConfig=published)
+                    attach_milestones(changes, local, master)
+                    phase = changes[schedule]['milestones'][1]
+                    self.assertIsNone(phase.get('configWait'))
+                    self.assertEqual(phase['startable'], ['2.17', '2.18'])
+
+        # Новый номер в master расширяет префикс, но не фиксированный список.
+        local[schedule] = copy.deepcopy(base)
+        local[schedule]['after'].extend(rules([numbers]))
+        published = copy.deepcopy(base)
+        published['after'].append({'ref': 'unf-12', 'tasks': ['1.', '1.'], 'for': ['2.17']})
+        master[schedule].update(ancestorConfig=local[schedule], publishedConfig=published)
+        attach_milestones(changes, local, master)
+        self.assertEqual(changes[schedule]['milestones'][1]['startable'], ['2.17', '2.18'])
+        first = next(s for s in master[history]['sections'] if any(t['n'] == '1.1' for t in s['items']))
+        first['items'].append({'n': '1.5', 'vertex': f'{history}#1', 'done': False})
+        attach_milestones(changes, local, master)
+        phase = changes[schedule]['milestones'][1]
+        self.assertEqual(phase['configWait'], ['2.17'])
+        self.assertEqual(phase['startable'], ['2.18'])
+
+    def test_unf_regrouping_in_master_preserves_locally_removed_dependencies(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        ancestor = copy.deepcopy(local[desk])
+        published = copy.deepcopy(ancestor)
+        numbers = ['1.1', '1.2', '1.3', '1.4']
+        ancestor['after'].append({'ref': packages, 'tasks': numbers, 'for': ['1.1']})
+        for number in numbers:
+            published['after'].append({'ref': packages, 'tasks': [number], 'for': ['1.1']})
+        local[desk]['after'].append({'ref': packages, 'tasks': ['1.1'], 'for': ['1.1']})
+        local[packages]['after'].append({'ref': desk, 'tasks': ['1.1'], 'for': ['1.2']})
+        master = published_archives('unf-10-apply-refresh')
+        master[desk] = {'ancestorConfig': ancestor, 'publishedConfig': published}
+        attach_milestones(changes, local, master)
+        self.assertIsNone(changes[desk]['milestones'][0].get('configWait'))
+        independent = changes['unf-01-odata-contract']['milestones'][0]
+        self.assertEqual(independent['state'], 'ready')
+        self.assertNotIn('versionWait', independent)
+
+    def test_unf_archive_alias_in_master_does_not_restore_local_dependency(self):
+        packages, desk = 'unf-13-packages', 'unf-14-operator-desk'
+        changes, local = unf_without_progress()
+        ancestor = copy.deepcopy(local[desk])
+        published = copy.deepcopy(local[desk])
+        ancestor['after'].append('unf-13')
+        published['after'].append(packages)
+        local[packages]['after'].append(desk)
+        master = published_archives('unf-10-apply-refresh')
+        master[desk] = {'ancestorConfig': ancestor, 'publishedConfig': published}
+        attach_milestones(changes, local, master)
+        self.assertEqual(changes[desk]['milestones'][0]['startable'], ['1.1', '1.2', '1.4'])
+        self.assertEqual(changes[packages]['milestones'][0]['state'], 'waiting')
+
     def test_unf_published_after_changes_only_guard_affected_tasks(self):
         changes, definitions = unf_without_progress()
         desk = 'unf-14-operator-desk'
