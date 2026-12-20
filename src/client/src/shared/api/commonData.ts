@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tansta
 import { apiClient } from './client';
 import { EMPLOYEES_KEY } from './employees';
 import { invalidateUngroupedNomenclature } from './nomenclatureGroups';
+import { invalidateQualityMaterials } from './qualityDocs';
 import type { CatalogScope, CommonDataEntry, CommonDataEntryWithScope, DocumentType, RecordsPurpose } from './types';
 
 const QK = 'common-data';
@@ -226,6 +227,7 @@ export function useCreateCommonDataEntry() {
     onSuccess: (_, { doorCode, scope }) => Promise.all([
       invalidateRecords(qc, doorCode),
       scope === 'System' ? invalidateUngroupedNomenclature(qc) : undefined,
+      invalidateQualityMaterials(qc),
     ]),
   });
 }
@@ -312,6 +314,7 @@ export function useUpdateCommonDataEntry(entry: CommonDataEntry | null | undefin
       // Расхождения значений с типом считает сервер по СОХРАНЁННЫМ данным (issue #644) — без сброса
       // подсказка висела бы у поля, которое только что исправили.
       qc.invalidateQueries({ queryKey: ['common-data-audit', id] });
+      void invalidateQualityMaterials(qc);
     },
   });
 }
@@ -443,6 +446,9 @@ export function useDeleteCommonDataEntry() {
     mutationFn: ({ id, doorCode, version }: { id: string; doorCode?: string; version?: string }) =>
       apiClient.delete(`${recordWriteBase(doorCode)}/${id}`,
         recordWriteBase(doorCode) !== COMMON.base && version ? { headers: { 'If-Match': version } } : undefined),
-    onSuccess: (_, { doorCode }) => invalidateRecords(qc, doorCode),
+    onSuccess: (_, { doorCode }) => Promise.all([
+      invalidateRecords(qc, doorCode),
+      invalidateQualityMaterials(qc),
+    ]),
   });
 }
