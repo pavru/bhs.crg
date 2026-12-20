@@ -315,55 +315,65 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void HistorySuggestion_NameMatchSkipsConflictingTextUuidsInBothDirections(bool mixed, bool distinguishByReferenceType)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void HistorySuggestion_NameMatchSkipsConflictingTextUuidsInBothDirections(bool mixed, bool distinguishByReferenceType,
+        bool referenceIsUnit)
     {
         const int batchSize = 400;
         var documentId = Guid.NewGuid();
         var maker = Guid.NewGuid();
         var makerType = Type("Производители", "{'fields':[]}");
         var articleType = Type("Номера", "{'fields':[]}");
-        var cableColors = Type("Цвета кабелей", "{'fields':[]}");
-        var accessoryColors = Type("Цвета фурнитуры", "{'fields':[]}");
-        var colorId = Guid.NewGuid();
-        var cableColorField = distinguishByReferenceType
-            ? ColorReference(cableColors.Id) : ",{'key':'Цвет','type':'string','tags':['identity:4']}";
-        var accessoryColorField = distinguishByReferenceType ? ColorReference(accessoryColors.Id) : "";
+        var cableDirectory = Type(referenceIsUnit ? "Справочник единиц кабеля" : "Цвета кабелей", "{'fields':[]}");
+        var accessoryDirectory = Type(referenceIsUnit ? "Справочник единиц фурнитуры" : "Цвета фурнитуры", "{'fields':[]}");
+        var savedValue = Guid.NewGuid();
+        var requestedValue = referenceIsUnit ? Guid.NewGuid() : savedValue;
+        var cableField = distinguishByReferenceType
+            ? DistinguishingReference(cableDirectory.Id) : ",{'key':'Цвет','type':'string','tags':['identity:4']}";
+        var accessoryField = distinguishByReferenceType ? DistinguishingReference(accessoryDirectory.Id) : "";
         var cable = Type("Кабель", $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']},
-              {'key':'Номер','type':'string','tags':['identity:3']}{{cableColorField}},
+              {'key':'Номер','type':'string','tags':['identity:3']}{{cableField}},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """);
         var accessory = Type("Фурнитура", $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']},
-              {'key':'Номер','type':'complex','typeId':'{{articleType.Id}}','tags':['identity:3']}{{accessoryColorField}},
+              {'key':'Номер','type':'complex','typeId':'{{articleType.Id}}','tags':['identity:3']}{{accessoryField}},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """);
-        DocumentType[] types = mixed ? [makerType, articleType, cableColors, accessoryColors, cable, accessory] : [makerType, cable];
-        var unitTypes = new HashSet<Guid>();
-        var cards = new Dictionary<Guid, Guid> { [maker] = makerType.Id, [colorId] = cableColors.Id };
+        DocumentType[] types = mixed ? [makerType, articleType, cableDirectory, accessoryDirectory, cable, accessory] : [makerType, cable];
+        var unitTypes = CoreDirectories.KnownUnitTypes(types);
+        if (referenceIsUnit) Assert.True(unitTypes.SetEquals([cableDirectory.Id, accessoryDirectory.Id]));
+        var cards = new Dictionary<Guid, Guid> { [maker] = makerType.Id, [savedValue] = cableDirectory.Id };
+        cards[requestedValue] = cableDirectory.Id;
         var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, unitTypes),
             types.ToDictionary(type => type.Id), unitTypes, cards);
         Assert.Equal(mixed, schema.Slots.Mixed.Contains(2));
-        var colorKey = distinguishByReferenceType ? colorId.ToString() : "красный";
         var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>> { [(1, maker)] = new HashSet<string> { "север" } };
         var legacy = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: true)).ToArray();
         var current = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: false)).ToArray();
         Assert.All(legacy.Concat(current), row =>
         {
             Assert.Equal(row.Evidence.SourceParts[2], row.Evidence.Literals[2]);
-            if (distinguishByReferenceType) Assert.Equal(colorId, row.Evidence.References[3]);
+            if (referenceIsUnit)
+            {
+                Assert.Empty(row.Evidence.Parts[3]);
+                Assert.Null(row.Evidence.NameAt(3));
+                Assert.False(row.Evidence.References.ContainsKey(3));
+            }
+            else if (distinguishByReferenceType) Assert.Equal(savedValue, row.Evidence.References[3]);
         });
-        // Неизвестный тип цвета при тех же заполненных позициях не должен попасть в кэш определённой схемы.
-        var unknownColor = Guid.NewGuid().ToString();
-        var nameIndex = new HistoryCandidateIndex(distinguishByReferenceType
-            ? [Row(Guid.NewGuid().ToString(), oldName: true, unknownColor), .. legacy] : legacy, names, schema);
-        var referenceIndex = new HistoryCandidateIndex(distinguishByReferenceType
-            ? [Row(Guid.NewGuid().ToString(), oldName: false, unknownColor), .. current] : current, names, schema);
+        // Неизвестный тип обычной ссылки проверяет кэш при тех же заполненных позициях.
+        var unknown = Guid.NewGuid().ToString();
+        var nameIndex = new HistoryCandidateIndex(distinguishByReferenceType && !referenceIsUnit
+            ? [Row(Guid.NewGuid().ToString(), oldName: true, unknown), .. legacy] : legacy, names, schema);
+        var referenceIndex = new HistoryCandidateIndex(distinguishByReferenceType && !referenceIsUnit
+            ? [Row(Guid.NewGuid().ToString(), oldName: false, unknown), .. current] : current, names, schema);
         Assert.Equal(0, current.Sum(row => nameIndex.Find(row.Evidence).Length));
         Assert.Equal(0, legacy.Sum(row => referenceIndex.Find(row.Evidence).Length));
 
@@ -379,19 +389,23 @@ public partial class QualityDocContextShapeTests
 
         if (mixed)
         {
-            // Без цвета допустимы обе схемы. Определённость на одной стороне недостаточна для раннего отказа.
-            var unresolvedReference = Row(Guid.NewGuid().ToString(), oldName: false, color: "");
+            // Без различающего поля допустимы обе схемы.
+            var unresolvedReference = Row(Guid.NewGuid().ToString(), oldName: false, distinguishingValue: "");
             var resolvedName = new HistoryCandidateIndex([sameName], names, schema);
             var unresolved = new HistoryCandidateIndex([unresolvedReference], names, schema);
             Assert.Same(sameName, Assert.Single(resolvedName.Find(unresolvedReference.Evidence)));
             Assert.Same(unresolvedReference, Assert.Single(unresolved.Find(sameName.Evidence)));
         }
 
-        HistoryRow Row(string value, bool oldName, string? color = null) => new(documentId,
-            ReadEvidence(IdentityKey.From(["кабель", oldName ? "север" : maker.ToString(), value, color ?? colorKey]), schema));
+        HistoryRow Row(string value, bool oldName, string? distinguishingValue = null)
+        {
+            var defaultValue = distinguishByReferenceType ? (oldName ? savedValue : requestedValue).ToString() : "красный";
+            return new(documentId, ReadEvidence(IdentityKey.From(["кабель", oldName ? "север" : maker.ToString(), value,
+                distinguishingValue ?? defaultValue]), schema));
+        }
 
-        static string ColorReference(Guid typeId) =>
-            $$""",{'key':'Цвет','type':'complex','typeId':'{{typeId}}','tags':['identity:4']}""";
+        string DistinguishingReference(Guid typeId) =>
+            $$""",{'key':'{{(referenceIsUnit ? "Единица" : "Цвет")}}','type':'complex','typeId':'{{typeId}}','tags':['identity:4']}""";
 
         static DocumentType Type(string name, string fields) => DocumentType.Create(name, name, DocumentTypeKind.Composite,
             null, J(fields), TypeOwner.Core, TypeVisibility.Shared);

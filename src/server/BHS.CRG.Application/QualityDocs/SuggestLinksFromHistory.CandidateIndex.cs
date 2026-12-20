@@ -56,8 +56,9 @@ public sealed partial class SuggestLinksFromHistoryHandler
         {
             if (schema is null) return NoStableTextSlots;
             var populated = schema.Slots.PopulatedPositions(evidence.SourceParts);
-            var confirmedTypes = evidence.References.Where(pair => pair.Key < schema.Slots.Count && schema.ReferenceTypes.ContainsKey(pair.Value))
-                .OrderBy(pair => pair.Key).ToDictionary(pair => pair.Key, pair => schema.ReferenceTypes[pair.Value]);
+            // UUID единицы участвует в выборе схемы. Подстановка имени не меняет UUID без допустимого имени.
+            var confirmedTypes = schema.ObservedTypes(ReadUuids(evidence.SourceParts))
+                .Where(pair => evidence.NameAt(pair.Key) is null).OrderBy(pair => pair.Key).ToDictionary();
             var shape = (string.Join(",", populated), string.Join(",", confirmedTypes.Select(pair => $"{pair.Key}:{pair.Value:D}")));
             if (!stableTextByShape.TryGetValue(shape, out var slots))
                 stableTextByShape[shape] = slots = schema.Slots.StableTextSlots(populated, confirmedTypes, schema.Types);

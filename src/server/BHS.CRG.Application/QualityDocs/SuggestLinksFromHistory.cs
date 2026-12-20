@@ -201,14 +201,20 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     {
         if (!inferNames && schema.Slots.SharedText.Count == 0 && !uuids.Keys.Any(schema.Slots.Mixed.Contains)) return [];
         var populated = schema.Slots.PopulatedPositions(parts);
-        var observedTypes = uuids.Where(pair => pair.Key < schema.Slots.Count && !schema.Slots.Text.Contains(pair.Key)
-                && schema.ReferenceTypes.ContainsKey(pair.Value))
-            .ToDictionary(pair => pair.Key, pair => schema.ReferenceTypes[pair.Value]);
+        var observedTypes = schema.ObservedTypes(uuids).ToDictionary();
         return schema.Slots.CompatibleShapes(populated, observedTypes, schema.Types);
     }
 
     internal sealed record ReferenceEvidence(MaterialIdentity.HistorySlots Slots, IReadOnlyDictionary<Guid, DocumentType> Types,
-        IReadOnlySet<Guid> UnitTypes, IReadOnlyDictionary<Guid, Guid> ReferenceTypes);
+        IReadOnlySet<Guid> UnitTypes, IReadOnlyDictionary<Guid, Guid> ReferenceTypes)
+    {
+        public IEnumerable<KeyValuePair<int, Guid>> ObservedTypes(IEnumerable<KeyValuePair<int, Guid>> uuids)
+        {
+            foreach (var (slot, id) in uuids)
+                if (slot < Slots.Count && !Slots.Text.Contains(slot) && ReferenceTypes.TryGetValue(id, out var type))
+                    yield return new(slot, type);
+        }
+    }
 
     private sealed record DocumentCoverage(Guid DocumentId, HashSet<string> Tokens);
 
