@@ -110,6 +110,18 @@ const assert = require('node:assert/strict');
  const unfData = await page.locator('#data').textContent().then(JSON.parse);
  const unfParts = Object.values(unfData.changes).flatMap(change => change.milestones || []);
  assert.equal(await page.locator('[data-milestone]').count(), unfParts.length);
+ for (const part of unfParts.filter(part => part.pullRequest)) {
+  const row = page.locator(`[data-milestone="${part.id}"]`);
+  const number = part.pullRequest.number;
+  assert.equal(await row.getByRole('link', {name: `GitHub #${number}`, exact: true}).getAttribute('href'),
+    `https://github.com/pavru/bhs.crg/pull/${number}`);
+ }
+ for (const part of unfParts.filter(part => (part.publishedSteps || part.prSteps).length)) {
+  const row = page.locator(`[data-milestone="${part.id}"]`);
+  const steps = row.locator('details').filter({hasText: 'Последовательность PR'});
+  await steps.locator('summary').click();
+  assert.deepEqual(await steps.locator('ol > li').allTextContents(), part.publishedSteps || part.prSteps);
+ }
  await page.locator('#f-ready').click();
  assert.equal(await page.locator('[data-milestone]').count(),
    unfParts.filter(part => ['ready','partial'].includes(part.state)).length);
@@ -118,6 +130,66 @@ const assert = require('node:assert/strict');
  assert.equal(await page.locator('[data-milestone="unf-09-local-create#2"]').count(), 1);
  assert.equal(await page.locator('[data-milestone="unf-11-schedule#1"]').count(), 0);
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'UNF roadmap overflows mobile');
+ await page.locator('#q').fill('');
+ const unknown = structuredClone(unfData);
+ unknown.archiveStatusUnknown = true;
+ const completed = unknown.changes['unf-05-snapshots'];
+ completed.archived = false;
+ for (const section of completed.sections) for (const task of section.items) task.done = true;
+ for (const part of completed.milestones) part.state = 'done';
+ const unfHtml = readFileSync('openspec/roadmap/dist/roadmap-unf.html','utf8');
+ const renderFixture = data => page.setContent(unfHtml.replace(
+   /(<script type="application\/json" id="data">)[\s\S]*?(<\/script>)/,
+   (_, start, end) => start + JSON.stringify(data).replace(/</g,'\\u003c') + end));
+ await renderFixture(unknown);
+ await page.getByText('Статус архивов не проверен.', {exact: false}).waitFor();
+ assert.equal(await page.getByText('Осталось архивировать change', {exact: false}).count(), 0);
+ unknown.archiveStatusUnknown = false;
+ completed.hasUnseenMasterTasks = true;
+ await renderFixture(unknown);
+ await page.locator('#s-unf-00-epic_2_2')
+   .getByText('В origin/master есть незакрытые задачи, которых нет в рабочей копии.', {exact: false}).waitFor();
+ assert.equal(await page.getByText('Осталось архивировать change', {exact: false}).count(), 0);
+ const stale = structuredClone(unfData);
+ const history = stale.changes['unf-12-history'].milestones[1];
+ history.publishedWait = {'2.19': ['unf-11-schedule#2E']};
+ history.configWait = ['2.20'];
+ const catalogs = stale.changes['unf-02-system-catalogs'];
+ catalogs.hasObsoleteTasks = true;
+ catalogs.sections.flatMap(section => section.items).find(task => task.n === '2.79').obsolete = true;
+ const currentCatalogs = catalogs.milestones[1];
+ currentCatalogs.state = 'partial';
+ await renderFixture(stale);
+ await page.locator('[data-milestone="unf-12-history#2"]')
+   .getByText('Задача 2.19 ждёт слияния', {exact: false}).waitFor();
+ await page.locator('[data-milestone="unf-12-history#2"]')
+   .getByText('В origin/master изменились обязательные условия для задач 2.20.', {exact: false}).waitFor();
+ const oldTask = page.locator('#s-unf-02-system-catalogs_2_79');
+ assert.equal(await oldTask.getByText('В origin/master задача снята или перенесена в другой шаг.').count(), 1);
+ await page.locator('#f-ready').click();
+ assert.equal(await oldTask.count(), 0);
+ await page.locator('#f-all').click();
+ const reopened = stale.changes['unf-13-packages'];
+ const approval = reopened.sections.flatMap(section => section.items).find(task => task.n === '2.4');
+ Object.assign(approval, {done: true, merged: false, reopened: true});
+ reopened.milestones[1].reopenedTasks = ['2.4'];
+ history.conditions.push({
+   change: 'unf-11-schedule', tasks: ['1.3'], unseenTasks: ['1.5'], label: 'Приёмка расписания',
+   done: false, source: 'tasks.md', for: ['2.19'], applies: ['2.19'],
+ });
+ await renderFixture(stale);
+ await page.locator('[data-milestone="unf-13-packages#2"]')
+   .getByText('В origin/master снова открыты задачи 2.4.', {exact: false}).waitFor();
+ assert.equal(await page.locator('#s-unf-13-packages_2_4 input').isChecked(), false);
+ await page.locator('[data-milestone="unf-12-history#2"]')
+   .getByText('В origin/master открыты задачи 1.5.', {exact: false}).waitFor();
+ completed.hasUnseenMasterTasks = false;
+ completed.completionWait = 'Итоговая проверка или её предшественники ещё не подтверждены.';
+ await renderFixture(unknown);
+ await page.locator('#s-unf-00-epic_2_2')
+   .getByText(completed.completionWait).waitFor();
+ assert.equal(await page.locator('#s-unf-00-epic_2_2')
+   .getByText('Осталось архивировать change', {exact: false}).count(), 0);
  assert.deepEqual(errors,[]);
  await browser.close();
  console.log('PASS: PR milestones match OpenSpec; original dates preserved; readiness filters, dependency navigation, disclosure persistence, dark theme and mobile width');

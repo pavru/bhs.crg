@@ -23,6 +23,10 @@ OnecRefreshService принимает ручную попытку от поль�
 
 - `core` — правила ядра в части «Расписание, объединение запусков и восстановление повторов».
 
+## Поставка
+
+Размеры PR, проверки и предшественники описаны в [графе этой работы](tasks.md#граф-pr-и-приёмки). Зависимости от других changes определяет [карта УНФ](../../roadmap/unf.md#зависимости).
+
 ## Impact
 
 Настройки 1С, OnecRefreshService, OnecRefreshLease, OnecRefreshRecovery, JobQueue, TimeProvider.

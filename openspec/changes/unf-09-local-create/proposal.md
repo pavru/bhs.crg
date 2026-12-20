@@ -25,6 +25,10 @@
 - `plan` — виды работ в смете и расчёты.
 - `costs` — создание номенклатуры из строки счёта.
 
+## Поставка
+
+Размеры PR, проверки и предшественники описаны в [графе этой работы](tasks.md#граф-pr-и-приёмки). Зависимости от других changes определяет [карта УНФ](../../roadmap/unf.md#зависимости).
+
 ## Impact
 
 ConstructionsList, CatalogResource, NewWorkTypeStep, NewNomenclatureStep, NomenclatureIntakeService и API создания.
