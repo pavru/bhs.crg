@@ -9,15 +9,51 @@ namespace BHS.CRG.Application.Generation;
 public class GenerationContext
 {
     private readonly Dictionary<string, object?> _data;
+    private readonly Dictionary<string, Guid?> _tabularBindingTypes;
+    // Исходное написание ключа реквизита. Null означает значение из внешнего источника.
+    private readonly Dictionary<string, string?> _requisiteKeys;
 
     public GenerationContext(IEnumerable<string>? schemaKeys = null)
         : this(schemaKeys is null ? StringComparer.Ordinal : new SchemaKeyComparer(schemaKeys)) { }
 
-    private GenerationContext(IEqualityComparer<string> comparer) => _data = new(comparer);
+    private GenerationContext(IEqualityComparer<string> comparer)
+    {
+        _data = new(comparer);
+        _tabularBindingTypes = new(comparer);
+        _requisiteKeys = new(comparer);
+    }
 
     public void Set(string key, object? value) => _data[key] = value;
 
     public IReadOnlyDictionary<string, object?> Data => _data;
+
+    internal IEqualityComparer<string> FieldKeyComparer => _data.Comparer;
+
+    internal bool IsExternalField(string key) => _requisiteKeys.TryGetValue(key, out var requisiteKey) && requisiteKey is null;
+
+    internal string? RequisiteKey(string key) => _requisiteKeys.GetValueOrDefault(key);
+
+    /// <summary>Типы строк привязанных наборов. Эти сведения не входят в данные шаблона.</summary>
+    public IReadOnlyDictionary<string, Guid?> TabularBindingTypes => _tabularBindingTypes;
+
+    public void SetScalarBinding(string key, object? value) => SetExternalValue(key, value);
+
+    public void SetExternalValue(string key, object? value)
+    {
+        Set(key, value);
+        _tabularBindingTypes.Remove(key);
+        _requisiteKeys[key] = null;
+    }
+
+    public void SetTabularBinding(string key, JsonElement value, Guid? rowTypeId)
+    {
+        Set(key, value);
+        _tabularBindingTypes[key] = rowTypeId;
+        _requisiteKeys[key] = null;
+    }
+
+    /// <summary>Временный маркер ID ссылок в процессе сборки контекста.</summary>
+    public string? QualityReferenceKey { get; set; }
 
     /// <summary>
     /// Копия контекста с одним заменённым ключом. Значения не копируются — их никто не меняет; копия
@@ -26,9 +62,13 @@ public class GenerationContext
     /// </summary>
     public GenerationContext With(string key, object? value)
     {
-        var copy = new GenerationContext(_data.Comparer);
+        var copy = new GenerationContext(_data.Comparer) { QualityReferenceKey = QualityReferenceKey };
         foreach (var (k, v) in _data) copy._data[k] = v;
-        copy._data[key] = value;
+        foreach (var (k, v) in _tabularBindingTypes) copy._tabularBindingTypes[k] = v;
+        foreach (var (k, v) in _requisiteKeys) copy._requisiteKeys[k] = v;
+        copy.Set(key, value);
+        copy._tabularBindingTypes.Remove(key);
+        copy._requisiteKeys.Remove(key);
         return copy;
     }
 
@@ -38,10 +78,14 @@ public class GenerationContext
         var ctx = new GenerationContext(schemaKeys);
 
         foreach (var prop in requisites.RootElement.EnumerateObject())
+        {
             ctx.Set(prop.Name, prop.Value.Clone());
+            // Словарь контекста сохраняет первое написание ключа, а значение берёт из последнего.
+            ctx._requisiteKeys[prop.Name] = prop.Name;
+        }
 
         foreach (var prop in pluginData.RootElement.EnumerateObject())
-            ctx.Set(prop.Name, prop.Value.Clone());
+            ctx.SetExternalValue(prop.Name, prop.Value.Clone());
 
         return ctx;
     }

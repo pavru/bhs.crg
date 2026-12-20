@@ -79,6 +79,43 @@ public class LevelProfileTests(IntegrationTestFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ProfileDiagnosticSurvivesEditingTheManualRequisite()
+    {
+        var (constructionId, _, setId) = await SetupAsync();
+        using var scope = fixture.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник", "Источник", DocumentTypeKind.Document,
+            null, J("{'fields':[{'key':'Метка','type':'string'}]}")));
+        var docType = await m.Send(new CreateDocumentTypeCommand("Акт", "Акт", DocumentTypeKind.Document, null,
+            J($$""" {'fields':[{'key':'Уровень','type':'doc-ref','typeId':'{{sourceType.Id}}'}]} """)));
+        var profileType = await CompositeTypeAsync("Профиль стройки",
+            $$""" {'tags':['profile.construction'],'fields':[{'key':'Ссылка','type':'doc-ref','typeId':'{{sourceType.Id}}'}]} """);
+
+        var damaged = await m.Send(new AddDocumentToSetCommand(setId, sourceType.Id));
+        await m.Send(new UpdateRequisitesCommand(damaged.Id, J("[]")));
+        var healthy = await m.Send(new AddDocumentToSetCommand(setId, sourceType.Id));
+        await m.Send(new UpdateRequisitesCommand(healthy.Id, J("{'Метка':'Исправно'}")));
+        await CommonDataAsync(profileType,
+            $$""" {'Ссылка':{'$ref':'document','instanceId':'{{damaged.Id}}','fieldKey':'Метка'} } """,
+            CatalogScope.Construction, constructionId);
+        var act = await m.Send(new AddDocumentToSetCommand(setId, docType.Id));
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        var schemas = await builder.LoadSchemasAsync(default);
+
+        foreach (var requisites in new[] { "{'Уровень':null}",
+            $$""" {'Уровень':{'$ref':'document','instanceId':'{{healthy.Id}}','fieldKey':'Метка'} } """ })
+        {
+            await m.Send(new UpdateRequisitesCommand(act.Id, J(requisites)));
+            var view = DocumentView.From((await m.Send(new GetDocumentInstanceQuery(act.Id)))!);
+            var result = await builder.BuildAsync(view, TestAccess.All, schemas, default);
+
+            var diagnostic = Assert.Single(result.Resolution, d => d.Code == "invalid-source-data");
+            Assert.Equal("Уровень.стройка.Ссылка", diagnostic.Path);
+            Assert.Equal(new ResolutionDiagnosticField("Уровень", true), diagnostic.Field);
+        }
+    }
+
+    [Fact]
     public async Task OpeningLevelCatalog_LazilyCreatesProfileObject()
     {
         var (cId, _, _) = await SetupAsync();

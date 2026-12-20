@@ -22,12 +22,13 @@ import { validateConstraint, isMissing, PrimitiveInput, FileField, ImageField, c
 import { evalComputed, referencedKeys } from '@/shared/utils/computedExpression';
 import { DocumentPreviewPanel } from './DocumentPreviewPanel';
 import { useListDataSetBindings, usePreviewDataSetBindings } from '@/shared/api/datasets';
-import { computeRecognizedFieldKeys, computeStaleFieldKeys, computeStaleReasonByField, staleReasonText } from '@/shared/api/datasetHelpers';
+import { bindingFieldKeys, computeRecognizedFieldKeys, computeStaleFieldKeys, computeStaleReasonByField, staleReasonText } from '@/shared/api/datasetHelpers';
 import { SourceOriginIcon } from '@/shared/ui/SourceOriginIcon';
 import { mergeBindingPreviewsIntoValues } from '@/shared/api/datasetHelpers';
 import { Button } from '@/shared/ui/Button';
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
-import { containsRef } from './brokenRefs';
+import { brokenRefCountsByField, hasLevelProfileType, invalidSourceDiagnosticsByField, shouldCheckResolution } from './brokenRefs';
+import { BrokenRefNote } from '../fields/BrokenRef';
 import { BrokenCount } from './BrokenCount';
 import { Tooltip } from '@/shared/ui/Tooltip';
 import { Banner } from '@/shared/ui/Banner';
@@ -114,16 +115,9 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   // табличные (targetFieldKey, issue #17) + скалярные (ключи мэппинга, issue #55). Для скалярной
   // привязки эффективный маппинг — собственный (binding.mapping), а если он пуст — с материализации
   // источника (binding.source.materializeMapping, issue #19), см. DataSetMappingValue.EffectiveMappingJson.
-  const { data: dsBindings = [] } = useListDataSetBindings({ ownerId: instance.id });
-  const sourceBoundFields = useMemo(() => {
-    const s = new Set<string>();
-    for (const b of dsBindings) {
-      if (b.targetFieldKey) { s.add(b.targetFieldKey); continue; }
-      const effectiveMapping = Object.keys(b.mapping).length > 0 ? b.mapping : (b.source?.materializeMapping ?? {});
-      for (const key of Object.keys(effectiveMapping)) s.add(key);
-    }
-    return s;
-  }, [dsBindings]);
+  const { data: bindings, isError: bindingsFailed } = useListDataSetBindings({ ownerId: instance.id });
+  const dsBindings = bindings ?? [];
+  const sourceBoundFields = useMemo(() => new Set(dsBindings.flatMap(bindingFieldKeys)), [dsBindings]);
   // Поля, чей источник — распознанный скан (то же правило разбора привязки, что выше; признак
   // происхождения считает сервер). Человеку у read-only поля иначе неоткуда узнать, что значение
   // прочитала модель, — а к прочитанному моделью и доверие другое.
@@ -157,23 +151,19 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
     () => bindableFields(schemaFields).filter(f => isScalarField(f) && f.type !== 'file'),
     [schemaFields]);
 
-  // Битые ссылки (issue #332): цель удалена. Диагностику резолва тянем ОДИН раз в общий кэш (её же
-  // читает панель «Проверить ссылки»), только если в реквизитах есть ссылки. Instance-промахи фронт
-  // ловит сам в DocRefField; catalog/глубокие пути приходят из этой диагностики (code=leftover-ref).
-  const hasRefValues = useMemo(() => containsRef(values), [values]);
-  const { data: resolutionDiagnostics } = useResolutionDiagnostics(instance.id, hasRefValues);
+  // «Проверить ссылки» читает тот же кэш. Привязки и профили могут добавить ссылки на сервере.
+  const hasLevelProfile = hasLevelProfileType(allDocTypes);
+  const checkResolution = useMemo(() => shouldCheckResolution(
+    { requisites: values, pluginData: instance.pluginData }, hasLevelProfile, { data: bindings, isError: bindingsFailed }),
+    [values, instance.pluginData, hasLevelProfile, bindings, bindingsFailed]);
+  const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance, checkResolution);
   const brokenPaths = useMemo(() => brokenRefPaths(resolutionDiagnostics), [resolutionDiagnostics]);
+  const invalidSources = useMemo(() => invalidSourceDiagnosticsByField(checkedRefs && !checkingRefs ? resolutionDiagnostics : undefined,
+    instance.requisites, values), [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values]);
   // Число битых ссылок под полем (по верхнему сегменту пути) — для свод-бейджей раздела и агрегата
   // на контейнерном поле (issue #334). Прямая ссылка (path == field.key) рисуется danger-плиткой
   // инлайн; «глубокие» пути (внутри complex/массива) видимы только через агрегат-бейдж.
-  const brokenUnderKey = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const p of brokenPaths) {
-      const top = p.split(/[.[]/)[0];
-      m.set(top, (m.get(top) ?? 0) + 1);
-    }
-    return m;
-  }, [brokenPaths]);
+  const brokenUnderKey = useMemo(() => brokenRefCountsByField(brokenPaths), [brokenPaths]);
   const brokenInFields = (fields: SchemaField[]) =>
     fields.reduce((n, f) => n + (brokenUnderKey.get(f.key) ?? 0), 0);
   // Значения не по объявленному типу (issue #644). Форма проверяет то, что печатают руками; всё
@@ -184,11 +174,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   const valueIssues = useMemo(() => valueIssuesByPath(auditFindings), [auditFindings]);
   // «Глубокие» битые под полем (путь строго глубже самого поля) — прямую ссылку не считаем (она уже
   // danger-плитка). Для complex/массива это count вложенных/элементных битых ссылок.
-  const deepBrokenCount = (key: string) => {
-    let n = 0;
-    for (const p of brokenPaths) if (p !== key && p.split(/[.[]/)[0] === key) n++;
-    return n;
-  };
+  const deepBrokenCount = (key: string) => (brokenUnderKey.get(key) ?? 0) - Number(brokenPaths.has(key));
   // Базовый экземпляр (issue #71): документ дочернего типа наследуется от базы — документа комплекта
   // ЛИБО записи общих данных (по цепочке типов-предков и скоп-близости). При связке наследуются её
   // данные (мердж при генерации), вручную заполняются только собственные поля. Ссылка — `_baseRef` {kind,id}.
@@ -441,6 +427,8 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
             );
           }
           const raw = values[field.key];
+          const sourceNotes = invalidSources.get(field.key)?.map(({ path, message }) =>
+            <BrokenRefNote key={path} message={path === field.key ? message : `${path} — ${message}`} />);
           const missing = showValidation && isFieldMissing(field, raw);
           const bound = sourceBoundFields.has(field.key);
           // Замок модуля (ТЗ CORE-20.2): значение кладёт код модуля. Для формы это ТРЕТЬЕ основание
@@ -587,6 +575,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
                 {/* Расхождение с типом (issue #644) — после ошибок формы: те про текущий ввод, это
                     про сохранённое значение, чаще всего пришедшее не отсюда. */}
                 {!hasError && <ValueIssueHint messages={valueIssues.get(field.key)} />}
+                {sourceNotes}
               </div>
             );
           }
@@ -647,6 +636,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
                 {!missing && constraintError && <p className="text-label-small text-error mt-0.5">{constraintError}</p>}
               </>}
               {!hasError && <ValueIssueHint messages={valueIssues.get(field.key)} compact />}
+              {sourceNotes}
             </div>
           );
     }
@@ -709,10 +699,6 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   }
 
   const helpText = (docType?.schema as { help?: string } | undefined)?.help?.trim();
-  const hasLevelProfile = allDocTypes.some(t => {
-    const tags = (t.schema as { tags?: string[] }).tags ?? [];
-    return hasTag(tags, 'profile.construction') || hasTag(tags, 'profile.section') || hasTag(tags, 'profile.set');
-  });
 
   return (
     <div className="flex flex-col min-h-0 flex-1">

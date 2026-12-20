@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { hasPermission, NO_ACCESS, useAccess } from './access';
 import { invalidatePlans } from './plans';
 import type { DocumentSet, DocumentInstance, DocumentSearchResult } from './types';
 import { filenameFromContentDisposition, saveBlob } from './attachments';
@@ -27,11 +28,12 @@ export function useGetAvailableInstances(setId: string | undefined) {
   });
 }
 
-export function useGetDocumentSet(id: string | undefined) {
+export function useGetDocumentSet(id: string | undefined, { subscribed = true }: { subscribed?: boolean } = {}) {
   return useQuery({
     queryKey: ['document-sets', id],
     queryFn: () => apiClient.get<DocumentSet>(`/document-sets/${id}`).then((r) => r.data),
     enabled: !!id,
+    subscribed,
   });
 }
 
@@ -145,10 +147,14 @@ export function useUpdateRequisites() {
       apiClient
         .put<DocumentInstance>(`/document-sets/${setId}/documents/${instanceId}/requisites`, requisites)
         .then((r) => r.data),
-    onSuccess: (_d, { setId, instanceId }) => {
+    onSuccess: (saved, { setId, instanceId }) => {
+      // Вкладка генерации может открыться раньше повторного чтения комплекта.
+      qc.setQueryData<DocumentSet>(['document-sets', setId], set => set && {
+        ...set,
+        instances: set.instances.map(instance => instance.id === saved.id && instance.updatedAt <= saved.updatedAt
+          ? saved : instance),
+      });
       qc.invalidateQueries({ queryKey: ['document-sets', setId] });
-      // Реквизиты изменились → диагностика битых ссылок могла устареть (issue #332/#334): перепроверить.
-      qc.invalidateQueries({ queryKey: ['resolution-diagnostics', instanceId] });
       // И расхождения значений с типом (issue #644): их показывает форма прямо у полей, а считает
       // сервер по СОХРАНЁННЫМ данным — без сброса подсказка висела бы на уже исправленном поле.
       qc.invalidateQueries({ queryKey: ['instance-audit', instanceId] });
@@ -305,18 +311,25 @@ export interface ResolutionDiagnostic {
    * ссылка цела, но резолвер до неё не дошёл (issue #723), "missing-required" — пустое обязательное.
    */
   code?: string;
+  field?: { key: string | null; isExternal: boolean; requisitePath?: string | null } | null;
 }
 
+export const resolutionDiagnosticsPrefix = ['resolution-diagnostics'] as const;
+export const resolutionDiagnosticsKey = (instanceId: string) => [...resolutionDiagnosticsPrefix, instanceId] as const;
+
 /**
- * Общий кэш диагностики разрешения ссылок экземпляра (issue #332). Один фетч на instanceId —
- * его читают И панель «Проверить ссылки», И индикаторы битых ссылок на полях (без второго запроса
- * и расхождений). Автозапуск фоном при `enabled` (напр. когда в реквизитах есть ref-поля).
+ * Панель «Проверить ссылки» и индикаторы полей читают общий кэш диагностики (issue #332).
+ * Ключ включает время изменения экземпляра: ответ на запрос до сохранения относится
+ * к прежним реквизитам и не должен публиковаться для новых. Фоновый запрос допустим с правом генерации.
  */
-export function useResolutionDiagnostics(instanceId: string | undefined, enabled = true) {
+export function useResolutionDiagnostics({ id, updatedAt }: Pick<DocumentInstance, 'id' | 'updatedAt'>, enabled: boolean) {
+  const { data: access = NO_ACCESS } = useAccess(enabled);
+  // PUT может вернуть 100-нс долю секунды. После чтения из PostgreSQL остаются микросекунды.
+  const revision = updatedAt?.replace(/(\.\d{6})\d(?=[Z+-])/u, (_, micros: string) => micros.replace(/\.?0+$/u, ''));
   return useQuery({
-    queryKey: ['resolution-diagnostics', instanceId],
-    queryFn: () => validateResolution(instanceId!),
-    enabled: !!instanceId && enabled,
+    queryKey: [...resolutionDiagnosticsKey(id), revision],
+    queryFn: ({ signal }) => validateResolution(id, signal),
+    enabled: enabled && hasPermission(access, 'id.document.generate'),
     staleTime: 30_000,
   });
 }
@@ -409,8 +422,8 @@ export function useApplyInstanceAuditFixes(setId: string, instanceId: string) {
 }
 
 /** Проверяет разрешение ссылок экземпляра «по требованию» (warning/error). */
-export async function validateResolution(instanceId: string): Promise<ResolutionDiagnostic[]> {
-  const r = await apiClient.get<ResolutionDiagnostic[]>(`/generate/validate/${instanceId}`);
+export async function validateResolution(instanceId: string, signal?: AbortSignal): Promise<ResolutionDiagnostic[]> {
+  const r = await apiClient.get<ResolutionDiagnostic[]>(`/generate/validate/${instanceId}`, { signal });
   return r.data;
 }
 

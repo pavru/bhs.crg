@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { Icon } from '@/shared/ui/Icon';
 import { ArrowBack, Edit, RightPanelClose, RightPanelOpen } from '@/shared/ui/icons';
 import { DocumentObservationsChip } from './DocumentObservations';
-import { useRenameDocumentInstance, useResolutionDiagnostics, brokenRefPaths } from '@/shared/api/documentSets';
+import { useGetDocumentSet, useRenameDocumentInstance, useResolutionDiagnostics, brokenRefPaths } from '@/shared/api/documentSets';
 import { useListDataSetBindings } from '@/shared/api/datasets';
 import { FUNCTIONAL_TAG } from '@/shared/api/tags';
 import type { DocumentInstance, DocumentType } from '@/shared/api/types';
@@ -14,7 +14,7 @@ import { QualityLinksTab } from './QualityLinksTab';
 import { Modal, ModalAction, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { Button, IconButton } from '@/shared/ui/Button';
 import { TabPanel, Tabs } from '@/shared/ui/Tabs';
-import { containsRef } from './brokenRefs';
+import { hasLevelProfileType, shouldCheckResolution } from './brokenRefs';
 import { BrokenCount } from './BrokenCount';
 import { RequisitesTab } from './RequisitesTab';
 import { GenerationTab } from './GenerationTab';
@@ -76,24 +76,29 @@ type InstanceTab = 'requisites' | 'quality' | 'generation' | 'sources';
 /** Основа идентификаторов вкладок и панелей: редактор открыт на экране один. */
 const TABS_ID = 'instance-editor';
 
-export function InstanceEditor({ instance, setId, docType, allDocTypes, otherInstances, onClose, onDirtyChange }: {
+export function InstanceEditor({ instance: fallbackInstance, setId, docType, allDocTypes, otherInstances, onClose, onDirtyChange }: {
   instance: DocumentInstance; setId: string; docType: DocumentType | undefined;
   allDocTypes: DocumentType[]; otherInstances: DocumentInstance[];
   /** Уйти из документа (к комплекту). Без вопроса о правках: его задаёт сам редактор. */
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
+  // Страница подписана на комплект. При смене вкладки читаем уже записанный ответ PUT из кэша:
+  // уведомление страницы о записи может прийти после первого рендера новой вкладки.
+  const { data: currentSet } = useGetDocumentSet(setId, { subscribed: false });
+  const instance = currentSet?.instances.find(i => i.id === fallbackInstance.id) ?? fallbackInstance;
   const schemaFields = docType ? resolveEffectiveFields(docType, allDocTypes) : [];
   const [tab, setTab] = useState<InstanceTab>('requisites');
-  // Свод битых ссылок для бейджа на вкладке «Реквизиты» (issue #334). Общий кэш с индикаторами полей
-  // (тот же queryKey) — без второго запроса; гейт по наличию ссылок в сохранённых реквизитах.
-  const { data: editorDiagnostics } = useResolutionDiagnostics(instance.id, containsRef(instance.requisites));
+  const bindingQuery = useListDataSetBindings({ ownerId: instance.id });
+  const checkResolution = shouldCheckResolution(instance, hasLevelProfileType(allDocTypes), bindingQuery);
+  // Свод битых ссылок для бейджа на вкладке «Реквизиты» из общего кэша (issue #334).
+  const { data: editorDiagnostics } = useResolutionDiagnostics(instance, checkResolution);
   const brokenTabCount = useMemo(() => brokenRefPaths(editorDiagnostics).size, [editorDiagnostics]);
   // Устаревшие источники документа (issue #815) — счёт по ИСТОЧНИКАМ, а не по полям: действие
   // («Перераспознать») применяется к источнику, и «устарели источники: 2» отвечает на вопрос
   // «сколько раз мне это делать». Признак висит на вкладке «Источники данных» потому, что ряд вкладок
   // виден всегда: секция связанных полей свёрнута по умолчанию, а из разделов формы виден только открытый.
-  const { data: docBindings = [] } = useListDataSetBindings({ ownerId: instance.id });
+  const { data: docBindings = [] } = bindingQuery;
   const staleSourceCount = useMemo(
     () => new Set(docBindings.filter(b => b.source?.recognitionStale).map(b => b.sourceId)).size,
     [docBindings]);
@@ -270,7 +275,8 @@ export function InstanceEditor({ instance, setId, docType, allDocTypes, otherIns
       )}
       {tab === 'generation' && (
         <TabPanel id={TABS_ID} value="generation" className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
-          <GenerationTab instance={instance} setId={setId} schemaFieldKeys={schemaFields.map(f => f.key)} />
+          <GenerationTab instance={instance} setId={setId} schemaFieldKeys={schemaFields.map(f => f.key)}
+            checkResolution={checkResolution} />
         </TabPanel>
       )}
       {/* Источники данных (issue #296, фаза 3) — пакетные операции уровня документа: обзор привязок,

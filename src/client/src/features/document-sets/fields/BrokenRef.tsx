@@ -35,11 +35,11 @@ export function BrokenRefChip({ name, onReplace, onClear, children }: {
 }
 
 /** Нота под битой плиткой. compact — для элементов массива/вложенных строк. */
-export function BrokenRefNote({ compact = false }: { compact?: boolean }) {
+export function BrokenRefNote({ compact = false, message = BROKEN_REF_MESSAGE }: { compact?: boolean; message?: string }) {
   return (
     <div className={`flex items-center gap-1.5 text-error ${compact ? 'text-label-small px-3 pb-1.5' : 'text-body-small mt-1'}`}>
       <Icon icon={ErrorIcon} size={18} className="shrink-0" />
-      <span>{BROKEN_REF_MESSAGE}</span>
+      <span>{message}</span>
     </div>
   );
 }

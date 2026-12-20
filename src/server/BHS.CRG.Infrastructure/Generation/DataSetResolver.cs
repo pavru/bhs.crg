@@ -299,7 +299,7 @@ public class DataSetResolver(
                                 // и ResolveContextRefsAsync, и ScanLeftoverRefs пропускают всё, что
                                 // не JsonElement, — то есть сырой маркер уехал бы в data.json и в
                                 // сохранённые данные записи неразрешённым и никем не замеченным.
-                                ctx.Set(fieldKey, value is Dictionary<string, object?> composite
+                                ctx.SetScalarBinding(fieldKey, value is Dictionary<string, object?> composite
                                     ? JsonSerializer.SerializeToElement(composite)
                                     : value);
                         }
@@ -368,11 +368,11 @@ public class DataSetResolver(
                     if (field is not null && DocumentTypeSchemaReader.IsSingleComposite(field.Type))
                     {
                         if (mapped.Count > 0)
-                            ctx.Set(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped[0]));
+                            ctx.SetTabularBinding(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped[0]), rowTypeId);
                     }
                     else
                     {
-                        ctx.Set(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped));
+                        ctx.SetTabularBinding(binding.TargetFieldKey, JsonSerializer.SerializeToElement(mapped), rowTypeId);
                     }
                 }
 
@@ -451,11 +451,11 @@ public class DataSetResolver(
         if (field is not null && DocumentTypeSchemaReader.IsSingleComposite(field.Type))
         {
             if (refs.Count > 0)
-                ctx.Set(binding.TargetFieldKey, JsonSerializer.SerializeToElement(refs[0]));
+                ctx.SetTabularBinding(binding.TargetFieldKey, JsonSerializer.SerializeToElement(refs[0]), binding.Source.MaterializeTypeId);
         }
         else
         {
-            ctx.Set(binding.TargetFieldKey, JsonSerializer.SerializeToElement(refs));
+            ctx.SetTabularBinding(binding.TargetFieldKey, JsonSerializer.SerializeToElement(refs), binding.Source.MaterializeTypeId);
         }
 
         ReportSkipped(binding.TargetFieldKey, skipped, diagnostics);
