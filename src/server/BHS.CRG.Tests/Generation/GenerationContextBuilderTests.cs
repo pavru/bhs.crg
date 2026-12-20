@@ -51,6 +51,9 @@ public class GenerationContextBuilderTests
         public Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId, CancellationToken ct = default)
         { Steps.Add("context-refs"); return Task.CompletedTask; }
 
+        public Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
+            IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct) => throw new NotSupportedException();
+
         public Task ResolveComputedFieldsAsync(GenerationContext ctx, DocumentView instance,
             List<ResolutionDiagnostic> diagnostics, CancellationToken ct = default)
         {

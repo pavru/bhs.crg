@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Domain.Catalog;
 
 namespace BHS.CRG.Application.QualityDocs;
@@ -45,7 +46,7 @@ public static class MaterialQualityInjector
         IReadOnlyDictionary<Guid, JsonElement> reqByDoc,
         out JsonElement injected)
     {
-        injected = Walk(value, targetField, Match, null, null, 0, out var changed);
+        injected = Walk(value, targetField, Match, null, null, null, 0, out var changed);
         return changed;
 
         JsonElement? Match(JsonElement row, Guid? type)
@@ -60,7 +61,8 @@ public static class MaterialQualityInjector
         IReadOnlyDictionary<string, MaterialCertificateMatch> byKey, Func<Guid, JsonElement?> certificate,
         MaterialReferenceContext references, out JsonElement injected)
     {
-        injected = Walk(value, targetField, Match, references.Schema, references.DeclaredType, 0, out var changed);
+        var inlineTypeKey = references.ReferenceMarker is { } marker ? RefProvenance.InlineTypeKey(marker) : null;
+        injected = Walk(value, targetField, Match, references.Schema, references.DeclaredType, inlineTypeKey, 0, out var changed);
         return changed;
 
         JsonElement? Match(JsonElement row, Guid? type)
@@ -77,7 +79,7 @@ public static class MaterialQualityInjector
 
     private static JsonElement Walk(
         JsonElement value, string targetField, Func<JsonElement, Guid?, JsonElement?> match,
-        MaterialKeySchema? schema, Guid? declaredType,
+        MaterialKeySchema? schema, Guid? declaredType, string? inlineTypeKey,
         int depth, out bool changed)
     {
         changed = false;
@@ -90,7 +92,7 @@ public static class MaterialQualityInjector
                 var items = new List<JsonElement>();
                 foreach (var item in value.EnumerateArray())
                 {
-                    items.Add(Walk(item, targetField, match, schema, declaredType, depth + 1, out var itemChanged));
+                    items.Add(Walk(item, targetField, match, schema, declaredType, inlineTypeKey, depth + 1, out var itemChanged));
                     changed |= itemChanged;
                 }
                 return changed ? JsonSerializer.SerializeToElement(items) : value;
@@ -98,7 +100,7 @@ public static class MaterialQualityInjector
 
             case JsonValueKind.Object:
             {
-                var type = schema?.TypeOf(value, declaredType);
+                var type = schema?.TypeOf(value, declaredType) ?? schema?.MappedTypeOf(value, inlineTypeKey);
                 // Сначала вглубь, потом сопоставление: подмешанные реквизиты сертификата — уже
                 // результат, и обходить их как данные материала незачем.
                 var props = new Dictionary<string, JsonElement>();
@@ -108,7 +110,7 @@ public static class MaterialQualityInjector
                     // материала, и искать в них материалы значит подмешивать сертификат в сертификат.
                     if (p.Name == targetField) { props[p.Name] = p.Value.Clone(); continue; }
                     props[p.Name] = Walk(p.Value, targetField, match, schema, schema?.FieldType(type, p.Name),
-                        depth + 1, out var propChanged);
+                        inlineTypeKey, depth + 1, out var propChanged);
                     changed |= propChanged;
                 }
 

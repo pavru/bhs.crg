@@ -1,4 +1,8 @@
+using BHS.CRG.Domain.Documents;
+
 namespace BHS.CRG.Application.Generation;
+
+public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName, string? NameInData);
 
 /// <summary>
 /// Разворачивает ссылки ($ref) и наследование (_baseRef) в реквизитах документа.
@@ -10,7 +14,7 @@ public interface IEntityResolver
     /// <param name="keepRefProvenance">
     /// Пометить развёрнутые ссылки идентификатором того, ЧТО развернулось (issue #594, #595):
     /// <see cref="RefProvenance.EntryIdKey"/> у записи каталога, <see cref="RefProvenance.InstanceIdKey"/>
-    /// у документа. Резолв в остальном тот же.
+    /// у документа. Внешний снимок сохраняет доступные поля карточки при повреждённой основе.
     ///
     /// По умолчанию выключено, и это не осторожность ради осторожности: генерация PDF отдаёт
     /// результат резолва прямо в data.json шаблона, а sync-on-save общих данных — в БД. Служебный
@@ -20,9 +24,20 @@ public interface IEntityResolver
     Task<GenerationContext> ResolveAsync(DocumentView instance, bool keepRefProvenance = false,
         CancellationToken ct = default);
 
-    /// <summary>Сохраняет ID записей для подбора сертификатов под временным ключом контекста.</summary>
+    /// <summary>Включает временные метки записей и типов маппинга для подбора сертификатов.</summary>
     Task<GenerationContext> ResolveForQualityLinksAsync(DocumentView instance, CancellationToken ct = default)
         => ResolveAsync(instance, ct: ct);
+
+    /// <summary>Названия и фактические типы записей, видимых из комплекта.</summary>
+    Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
+        IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct);
+
+    /// <summary>Раскрывает ссылки, добавленные привязками, включая остаток цепочки после первого прохода.</summary>
+    async Task ResolveQualityInputRefsAsync(GenerationContext context, Guid setId, CancellationToken ct)
+    {
+        await ResolveContextRefsAsync(context, setId, ct);
+        await ResolveContextRefsAsync(context, setId, ct);
+    }
 
     /// <summary>
     /// Повторно разрешает $ref-ссылки в уже собранном контексте. Применяется после

@@ -15,10 +15,7 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
     internal async Task ResolveAndInjectExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
         CancellationToken ct = default)
     {
-        // Привязки могут добавить целые карточки как $ref. Раскрываем их с UUID до подбора.
-        await entity.ResolveContextRefsAsync(ctx, instance.DocumentSetId, ct);
-        // Повторный проход может дойти до поля, оставшегося за пределом первой цепочки.
-        await entity.ResolveContextRefsAsync(ctx, instance.DocumentSetId, ct);
+        await entity.ResolveQualityInputRefsAsync(ctx, instance.DocumentSetId, ct);
         await InjectAsync(ctx, instance, entity, ct);
         RefProvenance.RemoveQualityReferenceMarkers(ctx);
     }

@@ -60,6 +60,7 @@ public class DataSetResolver(
         List<ResolutionDiagnostic>? diagnostics, CancellationToken ct, IReadOnlySet<Guid>? standing = null)
     {
         var forPersist = standing is not null;
+        var inlineTypeKey = ctx.QualityReferenceKey is { } marker ? RefProvenance.InlineTypeKey(marker) : null;
         // Порядок привязок закреплён ключом (issue #1402, DataSetBindingOrder). Без него привязки шли в
         // порядке строк в куче, и после pg_restore у того же документа менялся порядок `_dataSets` и
         // нумерация вложений `fields/att_N`, а из двух привязок в одно поле побеждала то одна, то другая.
@@ -292,6 +293,8 @@ public class DataSetResolver(
                             }
                             var value = await ApplyMappedAsync(mapVal, row, ownerId, scopeLevel, scopeId, standing, diagnostics, fieldKey, ct);
                             value = DataSetValueCoercion.Coerce(value, field, primitives, await TypesAsync());
+                            if (inlineTypeKey is not null && value is Dictionary<string, object?> inline)
+                                DataSetMappingApplier.MarkInlineTypes(inline, mapVal, inlineTypeKey);
                             WarnUnbuiltDocRef(field, value, mapVal, fieldKey);
                             if (value is not null)
                                 // Собранный объект (ссылка на документ, @@ref, @@inline) кладём
@@ -349,6 +352,8 @@ public class DataSetResolver(
                             var value = await ApplyMappedAsync(mapVal, row, ownerId, scopeLevel, scopeId, standing, diagnostics, path, ct);
                             // Число в числовом поле, а не текст ячейки (#466).
                             value = DataSetValueCoercion.Coerce(value, rowField, rowPrimitives, rowTypes);
+                            if (inlineTypeKey is not null && value is Dictionary<string, object?> inline)
+                                DataSetMappingApplier.MarkInlineTypes(inline, mapVal, inlineTypeKey);
                             WarnUnbuiltDocRef(rowField, value, mapVal, path);
                             if (value is not null)
                                 obj[fieldKey] = value;

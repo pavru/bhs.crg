@@ -146,7 +146,9 @@ public sealed class ObjectResolver(AppDbContext db) : IObjectResolver
 
     private static string? ReadField(JsonDocument data, string field)
     {
-        return data.RootElement.TryGetProperty(field, out var el) ? ObjectMatchRequest.MatchText(el) : null;
+        var root = data.RootElement;
+        return root.ValueKind == JsonValueKind.Object && root.TryGetProperty(field, out var el)
+            ? ObjectMatchRequest.MatchText(el) : null;
     }
 
     /// <summary>Индекс кандидатов одного (тип, scope): упорядоченный список + lookup по имени/составному ключу.</summary>

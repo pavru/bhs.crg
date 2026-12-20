@@ -11,7 +11,7 @@ namespace BHS.CRG.Application.Generation;
 /// а внешнему читателю нет: без идентификатора ни свернуть повторы, ни проверить тождество.
 ///
 /// Внешние ключи добавляются по запросу <c>keepRefProvenance</c>. Подбор сертификатов сохраняет ID
-/// под временным ключом, который снимается перед передачей данных шаблону.
+/// записей и типы встроенных объектов под временными ключами, которые снимаются перед передачей данных шаблону.
 /// </summary>
 public static class RefProvenance
 {
@@ -23,16 +23,19 @@ public static class RefProvenance
 
     public static string NewQualityReferenceKey() => $"$quality-entry-{Guid.NewGuid():N}";
 
+    public static string InlineTypeKey(string referenceKey) => $"{referenceKey}-inline-type";
+
     public static void RemoveQualityReferenceMarkers(GenerationContext context)
     {
         if (context.QualityReferenceKey is not { } marker) return;
+        var inlineTypeKey = InlineTypeKey(marker);
         foreach (var (key, value) in context.Data.ToArray())
-            if (value is JsonElement element && WithoutMarker(element, marker) is { } clean)
+            if (value is JsonElement element && WithoutMarkers(element, marker, inlineTypeKey) is { } clean)
                 context.Set(key, clean);
         context.QualityReferenceKey = null;
     }
 
-    private static JsonElement? WithoutMarker(JsonElement value, string marker)
+    private static JsonElement? WithoutMarkers(JsonElement value, string marker, string inlineTypeKey)
     {
         if (value.ValueKind == JsonValueKind.Object)
         {
@@ -40,15 +43,15 @@ public static class RefProvenance
             var changed = false;
             foreach (var property in value.EnumerateObject())
             {
-                if (property.Name == marker) { changed = true; continue; }
-                var clean = WithoutMarker(property.Value, marker);
+                if (property.Name == marker || property.Name == inlineTypeKey) { changed = true; continue; }
+                var clean = WithoutMarkers(property.Value, marker, inlineTypeKey);
                 changed |= clean.HasValue;
                 properties[property.Name] = clean ?? property.Value;
             }
             return changed ? JsonSerializer.SerializeToElement(properties) : null;
         }
         if (value.ValueKind != JsonValueKind.Array) return null;
-        var items = value.EnumerateArray().Select(item => (Value: item, Clean: WithoutMarker(item, marker))).ToArray();
+        var items = value.EnumerateArray().Select(item => (Value: item, Clean: WithoutMarkers(item, marker, inlineTypeKey))).ToArray();
         return items.Any(item => item.Clean.HasValue)
             ? JsonSerializer.SerializeToElement(items.Select(item => item.Clean ?? item.Value)) : null;
     }
@@ -86,6 +89,8 @@ public static class RefUnresolved
     /// </summary>
     public const string SourceFieldEmpty = "source-field-empty";
 
-    /// <summary>Реквизиты документа-источника сохранены в форме, из которой нельзя прочитать поле.</summary>
+    /// <summary>Реквизиты источника ссылки сохранены в форме, из которой нельзя прочитать поля.</summary>
     public const string InvalidSourceData = "invalid-source-data";
+
+    public const string InvalidCatalogSourceKey = "_invalidCatalogSource";
 }

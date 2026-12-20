@@ -13,6 +13,7 @@ public sealed class MaterialKeySchema
     private readonly IReadOnlyDictionary<Guid, IReadOnlySet<string>> references;
     private readonly HashSet<Guid> materials;
     private readonly Dictionary<Guid, Dictionary<string, Guid>> inline;
+    private readonly Dictionary<Guid, string[]> untypedComplex;
     private readonly Dictionary<Guid, Dictionary<string, Guid>> contextAliases;
     private readonly Dictionary<Guid, Guid> parents;
     private readonly IReadOnlySet<string> untyped;
@@ -28,6 +29,8 @@ public sealed class MaterialKeySchema
         inline = fields.ToDictionary(pair => pair.Key, pair => pair.Value
             .Where(field => field.Type is "complex" or "array" && field.TypeId is { } target && byId.ContainsKey(target))
             .ToDictionary(field => field.Key, field => field.TypeId!.Value));
+        untypedComplex = fields.ToDictionary(pair => pair.Key, pair => pair.Value
+            .Where(field => field is { Type: "complex", TypeId: null }).Select(field => field.Key).ToArray());
         contextAliases = fields.ToDictionary(pair => pair.Key, pair => pair.Value
             .GroupBy(field => field.Key, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1 && inline[pair.Key].ContainsKey(group.Key))
@@ -39,11 +42,19 @@ public sealed class MaterialKeySchema
             .Select(group => group.Key).ToHashSet();
     }
 
-    public Guid? TypeOf(JsonElement row, Guid? declared) =>
-        row.ValueKind == JsonValueKind.Object && row.TryGetProperty(TypeStamper.TypeIdKey, out var stamp)
-        && stamp.ValueKind == JsonValueKind.String && Guid.TryParse(stamp.GetString(), out var id) ? id : declared;
+    public Guid? TypeOf(JsonElement row, Guid? declared) => ReadType(row, TypeStamper.TypeIdKey) ?? declared;
+
+    // Сохранённое назначение @@inline дополняет отсутствующий тип, пока это назначение существует.
+    internal Guid? MappedTypeOf(JsonElement row, string? inlineTypeKey) => inlineTypeKey is not null
+        && ReadType(row, inlineTypeKey) is { } mapped && inline.ContainsKey(mapped) ? mapped : null;
+
+    private static Guid? ReadType(JsonElement row, string key) => row.ValueKind == JsonValueKind.Object
+        && row.TryGetProperty(key, out var stamp) && stamp.ValueKind == JsonValueKind.String
+        && Guid.TryParse(stamp.GetString(), out var id) ? id : null;
 
     public bool IsMaterial(Guid typeId) => materials.Contains(typeId);
+
+    internal bool HasReferenceFields => references.Values.Any(fields => fields.Count > 0);
 
     public IReadOnlySet<string>? ReferenceFields(Guid? type) =>
         type is { } id ? references.GetValueOrDefault(id) : untyped;
@@ -70,6 +81,18 @@ public sealed class MaterialKeySchema
 
     public IEnumerable<KeyValuePair<string, Guid>> InlineFields(Guid type) =>
         inline.TryGetValue(type, out var fields) ? fields : [];
+
+    internal IEnumerable<(string Key, Guid? TypeId)> MaterialRowFields(Guid ownerType)
+    {
+        foreach (var (key, type) in InlineFields(ownerType)) yield return (key, type);
+        // @@ref может заполнить составное поле без typeId на любой глубине. Тип поставит резолвер.
+        if (untypedComplex.TryGetValue(ownerType, out var keys))
+            foreach (var key in keys) yield return (key, null);
+    }
+
+    internal bool IsMaterialRowField(Guid ownerType, string key) =>
+        (inline.TryGetValue(ownerType, out var fields) && fields.ContainsKey(key))
+        || (untypedComplex.TryGetValue(ownerType, out var keys) && keys.Contains(key, StringComparer.Ordinal));
 
     internal HashSet<Guid> MaterialContainers(bool requireReferenceFields = false)
     {
