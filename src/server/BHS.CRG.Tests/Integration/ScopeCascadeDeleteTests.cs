@@ -6,7 +6,9 @@ using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Maintenance;
+using BHS.CRG.Infrastructure.Persistence;
 using Mediator;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -279,20 +281,38 @@ public class ScopeCascadeDeleteTests(IntegrationTestFixture fixture) : IAsyncLif
     /// объекты, и внешнего ключа у них тоже нет. Не унеси их каскад — они остались бы сиротами: на
     /// рабочей базе таких документов 14, а связок 54, так что это не теоретическая полнота.
     /// </summary>
-    [Fact]
-    public async Task DeletingSet_RemovesQualityDocsAndLinksOfThatScope()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeletingSet_RemovesQualityDocsAndLinksOfThatScope(bool orphanCleanup)
     {
         var seed = await SeedAsync();
+        Guid[] linkIds;
         using (var scope = fixture.Services.CreateScope())
         {
             var cert = await M(scope).Send(new CreateQualityDocumentCommand(
                 seed.DocTypeId, "Сертификат комплекта", J("{}"),
                 CatalogScope.Set, seed.SetId, QualityDocSource.Manual, null, null, null));
             await M(scope).Send(new SetMaterialLinksCommand(
-                CatalogScope.Set, seed.SetId, [new MaterialLinkInput("ВВГнг|3х2,5", "Кабель")], cert.Id));
+                CatalogScope.Set, seed.SetId, [new MaterialLinkInput("ВВГнг|3х2,5", "Кабель", seed.DocTypeId)], cert.Id));
+            await M(scope).Send(new SetMaterialLinksCommand(
+                CatalogScope.System, null, [new MaterialLinkInput("ВВГнг|3х2,5", "Кабель", seed.DocTypeId)], cert.Id));
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            linkIds = await db.MaterialQualityLinks.Select(link => link.Id).ToArrayAsync();
+            var history = scope.ServiceProvider.GetRequiredService<MaterialLinkHistory>();
+            Assert.Equal(2, (await history.ReadAsync(linkIds, default)).Count);
         }
 
-        await SendAsync(new DeleteDocumentSetCommand(seed.SetId));
+        if (orphanCleanup)
+        {
+            using var scope = fixture.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.DocumentSets.Where(set => set.Id == seed.SetId).ExecuteDeleteAsync();
+            var cleanup = scope.ServiceProvider.GetRequiredService<OrphanObjectCleanup>();
+            await cleanup.RunAsync(dryRun: false);
+        }
+        else
+            await SendAsync(new DeleteDocumentSetCommand(seed.SetId));
 
         using var check = fixture.Services.CreateScope();
         var quality = await check.ServiceProvider.GetRequiredService<IRepository<QualityDocument>>()
@@ -301,6 +321,7 @@ public class ScopeCascadeDeleteTests(IntegrationTestFixture fixture) : IAsyncLif
             .FindAsync(_ => true);
         Assert.Empty(quality);
         Assert.Empty(links);
+        Assert.Empty(await check.ServiceProvider.GetRequiredService<MaterialLinkHistory>().ReadAsync(linkIds, default));
     }
 
     /// <summary>

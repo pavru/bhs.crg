@@ -29,6 +29,7 @@ public static class ModuleTypeProjector
 {
     public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default)
     {
+        await services.GetRequiredService<MaterialLinkHistory>().CaptureLegacyAsync(ct);
         var registry = services.GetRequiredService<ModuleRegistry>();
         var mediator = services.GetRequiredService<IMediator>();
         var fieldTypes = services.GetService<FieldTypeDeclarations>() ?? ModuleFieldTypeDeclarations.Create(registry);

@@ -10,6 +10,7 @@ namespace BHS.CRG.Application.QualityDocs;
 public class QualityDocHandlers(
     IRepository<QualityDocument> repo,
     IRepository<MaterialQualityLink> linkRepo,
+    IMaterialLinkHistory history,
     IRepository<DocumentType> typeRepo,
     IRepository<PrimitiveType> primitiveRepo,
     IRepository<DomainObject> objRepo,
@@ -152,9 +153,12 @@ public class QualityDocHandlers(
     {
         var existing = await linkRepo.FindAsync(l => l.Scope == cmd.Scope && l.ScopeId == cmd.ScopeId, ct);
         var byKey = existing.ToDictionary(l => l.MaterialKey);
+        var sameCertificate = existing.Where(link => link.QualityDocumentId == cmd.QualityDocumentId)
+            .Select(link => link.Id).ToHashSet();
         // Ключи, созданные ЭТИМ пакетом: их нельзя отдавать в Update — сущность ещё в состоянии Added,
         // и EF выпустил бы UPDATE по несуществующей строке («expected to affect 1 row, actually 0»).
         var created = new HashSet<string>();
+        var captures = new Dictionary<Guid, (string Key, Guid? TypeId)>();
         var count = 0;
         foreach (var material in cmd.Materials)
         {
@@ -172,17 +176,33 @@ public class QualityDocHandlers(
             }
             else
             {
-                var link2 = MaterialQualityLink.Create(
+                link = MaterialQualityLink.Create(
                     cmd.Scope, cmd.ScopeId, key, cmd.QualityDocumentId, material.Label);
-                await linkRepo.AddAsync(link2, ct);
+                await linkRepo.AddAsync(link, ct);
                 // Кладём созданное в карту: два материала ОДНОГО пакета могут нормализоваться в один
                 // ключ («шт.» и «шт»), и без этого оба ушли бы в Add — с уникальным индексом (#554)
                 // SaveChanges бросил бы и откатил ВЕСЬ пакет. Достижимо из-за клиентской копии
                 // нормализатора, которая может разойтись с серверной.
-                byKey[key] = link2;
+                byKey[key] = link;
                 created.Add(key);
             }
+            if (material.MaterialTypeId.HasValue)
+                captures[link.Id] = (key, material.MaterialTypeId);
+            else if (created.Contains(key) && MaterialLinkSnapshotBuilder.ContainsUuid(key))
+                captures.TryAdd(link.Id, (key, null));
             count++;
+        }
+        if (captures.Count > 0)
+        {
+            // Повтор записи той же связи может принести тип уже после редактирования схемы.
+            var preserved = await history.ReadAsync(captures.Keys.Where(sameCertificate.Contains), ct);
+            var toCapture = captures.Where(entry => !preserved.ContainsKey(entry.Key)).ToArray();
+            if (toCapture.Length > 0)
+            {
+                var builder = new MaterialLinkSnapshotBuilder(await typeRepo.GetAllAsync(ct));
+                await history.StageAsync(toCapture.ToDictionary(entry => entry.Key,
+                    entry => (MaterialLinkSnapshot?)builder.Capture(entry.Value.Key, entry.Value.TypeId)), ct);
+            }
         }
         await linkRepo.SaveChangesAsync(ct);
         return count;
