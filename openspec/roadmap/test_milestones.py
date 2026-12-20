@@ -2027,6 +2027,34 @@ class RoadmapTests(unittest.TestCase):
                     self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], epic_done)
                     self.assertEqual(plan[target]['milestones'][0]['state'], 'done' if epic_done and synced else 'waiting')
 
+    def test_unf_sequential_prs_wait_for_start_archive(self):
+        desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        provider = ('# Новый change\n\n## 2. Веха\n\n### PR 2A. Первый шаг\n\n- [x] 2.1 Выполнить шаг.\n'
+                    '\n### PR 2B. Второй шаг\n\n- [x] 2.2 Выполнить шаг.\n'
+                    '\n### Приёмка вехи 2\n\n- [x] 2.3 Проверить результат.\n')
+        title, sections = parse_tasks(provider, target)
+        changes[target] = {'title': title, 'sections': sections, 'archived': False,
+                           'path': f'openspec/changes/{target}'}
+        definitions[target] = {'sequentialSteps': True, 'after': [packages], 'parts': {'2': {'title': 'Веха'}}}
+        config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        for step in ('2A', '2B'):
+            consumer = desk_text.replace(f'| `{desk}#1` | `{desk}#start` |',
+                f'| `{desk}#1` | `{desk}#start`, `{target}#{step}` |', 1)
+            for archived, epic_done in ((False, False), (True, False), (True, True)):
+                with self.subTest(step=step, archived=archived, epic_done=epic_done):
+                    plan = copy.deepcopy(changes)
+                    plan[desk]['sections'] = parse_tasks(consumer, desk)[1]
+                    evidence, wait = config_evidence(plan, config, config, config,
+                        (desk, consumer, consumer, consumer), (target, provider, provider, provider))
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh'))
+                    evidence[packages] = {'archived': archived, 'epicDone': epic_done}
+                    attach_milestones(plan, definitions, evidence)
+                    self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], epic_done)
+                    self.assertEqual(plan[target]['milestones'][0]['state'], 'done' if epic_done else 'waiting')
+
     def test_unf_archiving_waits_for_unseen_closed_pr_with_archive_dependency(self):
         desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
         changes, definitions = unf_without_progress()
@@ -2058,6 +2086,36 @@ class RoadmapTests(unittest.TestCase):
                     may_archive = not state['completionWait'] and all(m['state'] == 'done' for m in state['milestones'])
                     self.assertEqual(may_archive, epic_done)
                     self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], epic_done)
+
+    def test_unf_archiving_checks_after_on_unseen_milestone(self):
+        target, packages = 'unf-15-example', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        definitions[target] = {'parts': {'1': {'title': 'Первый шаг'}, '2': {'title': 'Дополнительный шаг'}}}
+        old_config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        published_defs = copy.deepcopy(definitions)
+        published_defs[target]['parts']['2']['after'] = [{'ref': packages, 'for': ['2.1']}]
+        published_config = json.dumps({'changes': published_defs}, ensure_ascii=False, indent=2)
+        old = example_change(target, done=True)
+        published = old + (f'\n## 2. PR 2. Дополнительный шаг\n\n'
+                           f'| `{target}#2` | `{target}#start` | Сверить архив |\n'
+                           '\n- [x] 2.1 Зафиксировать результат.\n')
+        for working, local_defs, local_config in ((old, definitions, old_config),
+                                                  (old, published_defs, published_config),
+                                                  (published, published_defs, published_config)):
+            for archived, epic_done in ((False, False), (True, False), (True, True)):
+                with self.subTest(synced=working == published, archive=archived, epic_done=epic_done):
+                    plan = copy.deepcopy(changes)
+                    title, sections = parse_tasks(working, target)
+                    plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                    'path': f'openspec/changes/{target}'}
+                    evidence, wait = config_evidence(plan, local_config, old_config, published_config,
+                        (target, working, old, published))
+                    self.assertIsNone(wait)
+                    evidence[packages] = {'archived': archived, 'epicDone': epic_done}
+                    attach_milestones(plan, local_defs, evidence)
+                    state = plan[target]
+                    may_archive = not state['completionWait'] and all(m['state'] == 'done' for m in state['milestones'])
+                    self.assertEqual(may_archive, epic_done)
 
     def test_unf_final_acceptance_waits_for_archive_required_by_published_pr(self):
         desk, packages = 'unf-14-operator-desk', 'unf-13-packages'

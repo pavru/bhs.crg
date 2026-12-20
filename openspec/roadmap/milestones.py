@@ -109,8 +109,9 @@ def declared_vertices(name, sections, config):
         if config.get('sequentialSteps') and section.get('prSteps'):
             steps = [f'{name}#{step}' for step in step_ids(section['prSteps'])]
             acceptance = f'{name}#accept-{section["title"].split(".", 1)[0]}'
-            yield steps[0], []
-            yield from ((current, [previous]) for previous, current in zip(steps, steps[1:]))
+            start = f'{name}#start'
+            yield steps[0], [start]
+            yield from ((current, [previous, start]) for previous, current in zip(steps, steps[1:]))
             yield acceptance, steps
         else:
             yield from section.get('vertices', [])
@@ -738,7 +739,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         if is_acceptance(node):
             return acceptance_prerequisites_done(node, own)
         # Селектор задач не требует весь последовательный префикс PR.
-        if node not in master_vertices or node in sequence_steps:
+        if node in sequence_steps:
+            return published_step_done(f"{node.partition('#')[0]}#start", own)
+        if node not in master_vertices:
             return True
         return step_prerequisites_done(node, own, (), require_published=False, use_master=False)
 
@@ -855,6 +858,28 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             'for': raw.get('for'), 'source': source,
         }
 
+    def unseen_published_work_waits(name, visible_tasks):
+        confirmed = evidence.get(name, {}).get('tasks', ())
+        unseen_steps = {node for node, _ in confirmed if node in master_vertices and node not in vertices}
+        if any(not published_step_done(node, name) for node in unseen_steps):
+            return True
+        placements = effective_parts.get(name, {})
+        unseen_tasks = {number for _, number in confirmed} - visible_tasks
+        for number in unseen_tasks:
+            for ref, step, task in effective_after_keys(name, placements.get(number), number):
+                rule = {'ref': ref}
+                if task is not None:
+                    rule['tasks'] = [task]
+                if step:
+                    rule['step'] = step
+                try:
+                    if not condition(rule, name)['done']:
+                        return True
+                except ValueError:
+                    # Неизвестная цель скрытого условия также не подтверждает завершение.
+                    return True
+        return False
+
     dependency_changes = {node.partition('#')[0] for node in vertices.keys() | master_vertices.keys()}
     for name, change in changes.items():
         if 'milestones' not in change:
@@ -862,6 +887,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         start_ready = name not in dependency_changes or published_step_done(f'{name}#start', name)
         config = configs.get(name, {})
         tasks = tasks_by_change[name]
+        visible_tasks = set()
         shared = []
         for raw in config.get('after', []):
             spec = condition_spec(raw)
@@ -881,6 +907,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             gates = [condition(raw, name) for raw in step_dependencies]
             all_part_tasks = select(tasks, part['tasks'])
             part_tasks = [t for t in all_part_tasks if not t['obsolete']]
+            visible_tasks.update(t['n'] for t in part_tasks)
             for c in gates:
                 if not c['optional'] and c['target'] == part['id']:
                     raise ValueError(f'Веха зависит от самой себя: {part["id"]}')
@@ -923,7 +950,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if not part_tasks:
                 part['state'] = 'unknown'
             elif (start_ready and not pending and not (config_wait or task_wait or selection_wait or sequence_wait)
-                  and not part.get('publishedWait') and (not internal[name] or not blocked)):
+                  and not part.get('publishedWait') and (name not in dependency_changes or not blocked)):
                 part['state'] = 'done'
             elif version_wait or task_wait or selection_wait or sequence_wait:
                 part['state'] = 'waiting'
@@ -950,10 +977,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             change['completionWait'] = 'Change снят с итогового плана.'
         elif not version_wait and (final in vertices or final in master_vertices) and not step_done(final, name):
             change['completionWait'] = 'Итоговая проверка или её предшественники ещё не подтверждены.'
-        elif not version_wait and any(
-            node and node not in vertices and node in master_vertices and not published_step_done(node, name)
-            for node in {node for node, _ in evidence.get(name, {}).get('tasks', ())}
-        ):
+        elif not version_wait and unseen_published_work_waits(name, visible_tasks):
             change['completionWait'] = 'Предшественники опубликованных шагов ещё не подтверждены.'
 
     # Проверка графа именно задач: зависимость на часть PR не блокирует весь PR.
