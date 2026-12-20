@@ -116,8 +116,10 @@ public partial class QualityDocContextShapeTests
         Assert.Empty(consumerAudit.Checks);
     }
 
-    [Fact]
-    public async Task QualityAudit_ChecksSavedInlineAfterReplacingAndDeletingWrapperType()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QualityAudit_ChecksSavedInlineAfterReplacingAndDeletingWrapperType(bool replacementIsMaterial)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -126,8 +128,9 @@ public partial class QualityDocContextShapeTests
             DocumentTypeKind.Composite, null, J($$"""
                 {'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}
                 """)));
-        var replacement = await m.Send(new CreateDocumentTypeCommand("Новая обёртка", "AuditCurrentInlineWrapper",
-            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var replacementType = replacementIsMaterial ? seed.MaterialTypeId
+            : (await m.Send(new CreateDocumentTypeCommand("Новая обёртка", "AuditCurrentInlineWrapper",
+                DocumentTypeKind.Composite, null, J("{'fields':[]}")))).Id;
         var docType = await m.Send(new CreateDocumentTypeCommand("Акт с сохранённой привязкой", "AuditSavedInline",
             DocumentTypeKind.Document, null, WrapperSchema(oldType.Id)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
@@ -139,7 +142,7 @@ public partial class QualityDocContextShapeTests
         });
         Assert.Equal("Обёртка.Материал.Качество", Assert.Single((await BuildQualityAuditAsync(act.Id)).Checks).Path);
 
-        await m.Send(new UpdateDocumentTypeSchemaCommand(docType.Id, WrapperSchema(replacement.Id)));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(docType.Id, WrapperSchema(replacementType)));
         await m.Send(new DeleteDocumentTypeCommand(oldType.Id));
 
         var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
@@ -147,6 +150,13 @@ public partial class QualityDocContextShapeTests
         var missing = Assert.Single((await BuildQualityAuditAsync(act.Id)).Checks);
         Assert.Equal(QualityLinkScanner.Code, missing.Code);
         Assert.Equal("Обёртка.Материал.Качество", missing.Path);
+
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "M45");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(row.Key, row.Label)], certificate.Id));
+        var matched = await BuildQualityAuditAsync(act.Id);
+        var nestedMaterial = Assert.IsType<JsonElement>(matched.Context.Data["Обёртка"]).GetProperty("Материал");
+        Assert.Equal(certificate.DisplayName, CertificateName(nestedMaterial));
+        Assert.Empty(matched.Checks);
 
         static JsonDocument WrapperSchema(Guid typeId) => J($$"""
             {'fields':[{'key':'Обёртка','type':'complex','typeId':'{{typeId}}'}]}

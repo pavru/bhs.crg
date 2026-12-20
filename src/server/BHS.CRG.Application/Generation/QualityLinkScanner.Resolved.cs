@@ -53,11 +53,9 @@ public static partial class QualityLinkScanner
             var schemaType = schema.TypeOf(value, declared);
             var mapped = schema.MappedTypeOf(marked, inlineMarker);
             var type = schemaType ?? mapped;
+            // Обёртка может сама быть материалом и содержать вложенные строки.
             if (type is { } materialType && schema.IsMaterial(materialType))
-            {
                 CheckMaterial(value, marked, path, materialType);
-                return;
-            }
 
             if (schemaType is { } known)
             {
