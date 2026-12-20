@@ -15,8 +15,10 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
-    [Fact]
-    public async Task QualityAudit_ChecksInlineCsvMaterialsWithoutAuditingReferencedCatalogRows()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QualityAudit_ChecksInlineCsvMaterialsWithoutAuditingReferencedCatalogRows(bool typedRow)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -43,10 +45,12 @@ public partial class QualityDocContextShapeTests
         await BindAsync(scope, act.Id, "Встроенные", "A\nM43\n", new()
         {
             ["Материал"] = $$"""@@inline:{"typeId":"{{seed.MaterialTypeId}}","fields":{"Артикул":"A"} }""",
-        }, wrapper.Id);
+        }, typedRow ? wrapper.Id : null);
 
-        Assert.Contains(await ReadQualityMaterialsAsync(act.Id), row => row.Key == "m43");
+        var selectable = Assert.Single(await ReadQualityMaterialsAsync(act.Id), row => row.Key == "m43");
+        Assert.Equal(seed.MaterialTypeId, selectable.MaterialTypeId);
         var audit = await BuildQualityAuditAsync(act.Id);
+        Assert.Equal(typedRow ? wrapper.Id : (Guid?)null, audit.Context.TabularBindingTypes["Встроенные"]);
         var referenced = Assert.IsType<JsonElement>(audit.Context.Data["ПоСсылке"])[0].GetProperty("Материал");
         Assert.Equal("M42", referenced.GetProperty("Артикул").GetString());
         var requisite = Assert.IsType<JsonElement>(audit.Context.Data["ИзРеквизитов"]).GetProperty("Материал");
@@ -54,6 +58,54 @@ public partial class QualityDocContextShapeTests
         var missing = Assert.Single(audit.Checks);
         Assert.Equal(QualityLinkScanner.Code, missing.Code);
         Assert.Equal("Встроенные[0].Материал.Качество", missing.Path);
+    }
+
+    [Theory]
+    [InlineData("complex")]
+    [InlineData("array")]
+    public async Task QualityAudit_OnlyReportsMissingCertificateInSourceDocument(string fieldType)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var wrapper = await m.Send(new CreateDocumentTypeCommand("Обёртка материала", "AuditLinkedWrapper",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'fields':[{'key':'Материал','type':'{{fieldType}}','typeId':'{{seed.MaterialTypeId}}'}]}
+                """)));
+        var docType = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой на материал", "AuditLinkedMaterial",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Источник','type':'{{fieldType}}','typeId':'{{seed.MaterialTypeId}}'},
+                           {'key':'Обёртка','type':'complex','typeId':'{{wrapper.Id}}'},
+                           {'key':'СвойМатериал','type':'complex','typeId':'{{seed.MaterialTypeId}}'},
+                           {'key':'ПустойСертификат','type':'complex'}]}
+                """)));
+        var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
+        var consumer = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
+        const string material = "{'Артикул':'M42'}";
+        var isArray = fieldType == "array";
+        var sourceValue = isArray ? $"[{material}]" : material;
+        await m.Send(new UpdateRequisitesCommand(source.Id, J($$"""
+            {'Источник':{{sourceValue}},'ПустойСертификат':{} }
+            """)));
+        await m.Send(new UpdateRequisitesCommand(consumer.Id, J($$"""
+            {'Обёртка':{'Материал':{'$ref':'document','instanceId':'{{source.Id}}','fieldKey':'Источник'} },
+             'СвойМатериал':{'Артикул':'M43',
+               'Качество':{'$ref':'document','instanceId':'{{source.Id}}','fieldKey':'ПустойСертификат'} } }
+            """)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "M43");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("m43", null)], certificate.Id));
+
+        var sourceAudit = await BuildQualityAuditAsync(source.Id);
+        var missing = Assert.Single(sourceAudit.Checks);
+        Assert.Equal(QualityLinkScanner.Code, missing.Code);
+        Assert.Equal(isArray ? "Источник[0].Качество" : "Источник.Качество", missing.Path);
+
+        var consumerAudit = await BuildQualityAuditAsync(consumer.Id);
+        var value = Assert.IsType<JsonElement>(consumerAudit.Context.Data["Обёртка"]).GetProperty("Материал");
+        Assert.Equal("M42", (isArray ? value[0] : value).GetProperty("Артикул").GetString());
+        Assert.DoesNotContain("$quality-entry-", value.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(certificate.DisplayName, CertificateName(Assert.IsType<JsonElement>(consumerAudit.Context.Data["СвойМатериал"])));
+        Assert.Empty(consumerAudit.Checks);
     }
 
     [Fact]

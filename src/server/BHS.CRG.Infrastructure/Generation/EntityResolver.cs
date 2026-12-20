@@ -118,6 +118,8 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         string? EntryProvenanceKey)
     {
         public Dictionary<Guid, (ResolvedEntryData Entry, Guid TypeId)> CatalogEntries { get; } = [];
+        public string? DocumentSourceKey { get; } = EntryProvenanceKey is { } key && key != RefProvenance.EntryIdKey
+            ? RefProvenance.DocumentSourceKey(key) : null;
     }
 
     private async Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId,
@@ -304,8 +306,11 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
                 // Документ есть, а поля в нём нет: «источник не заполнен», не «запись удалена».
                 if (!sourceData.TryGetProperty(fieldKey, out var fieldVal))
                     return WithMeta(node, RefUnresolved.Key, RefUnresolved.SourceFieldEmpty);
-                return await ResolveNode(fieldVal, references, refDepth + 1, nodeDepth + 1,
+                var resolved = await ResolveNode(fieldVal, references, refDepth + 1, nodeDepth + 1,
                     allowInstanceRefs, ct);
+                return references.DocumentSourceKey is { } sourceKey
+                    ? MarkDocumentSource(resolved, sourceKey, instId.ToString())
+                    : resolved;
             }
 
             // Разворачивание другого документа — один раз (allowInstanceRefs → false внутри).
@@ -324,9 +329,10 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
                 // развёрнутый объект стабом «сходи за ним отдельным вызовом», а сходить за
                 // документом качества внешнему чтению пока некуда. Пометь мы его — MCP отдавал бы
                 // вместо реквизитов сертификата мёртвый указатель, потеряв только что найденные данные.
-                return references.EntryProvenanceKey == RefProvenance.EntryIdKey && kind == InstanceRefTarget.SetDocument
-                    ? WithMeta(resolved, RefProvenance.InstanceIdKey, docInstId.ToString())
-                    : resolved;
+                if (kind != InstanceRefTarget.SetDocument) return resolved;
+                var sourceKey = references.EntryProvenanceKey == RefProvenance.EntryIdKey
+                    ? RefProvenance.InstanceIdKey : references.DocumentSourceKey;
+                return sourceKey is null ? resolved : WithMeta(resolved, sourceKey, docInstId.ToString());
             }
 
             // Обрыв цикла (issue #330): instance-ссылка при allowInstanceRefs=false — один документ уже
@@ -343,6 +349,15 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
                 return node.Clone();
         }
     }
+
+    // У массива нет свойств. Помечаем его объекты, сохраняя пустые объекты для подбора сертификата.
+    private static JsonElement MarkDocumentSource(JsonElement value, string key, string documentId) => value.ValueKind switch
+    {
+        JsonValueKind.Array => JsonSerializer.SerializeToElement(
+            value.EnumerateArray().Select(item => MarkDocumentSource(item, key, documentId))),
+        JsonValueKind.Object when value.EnumerateObject().Any() => WithMeta(value, key, documentId),
+        _ => value,
+    };
 
     /// <summary>Копия объекта без ключа «$ref» — стаб оборванной-по-циклу ссылки (issue #330):
     /// перестаёт быть ссылкой (не резолвится/не флагается), но сохраняет displayName/instanceId.</summary>

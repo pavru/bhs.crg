@@ -24,6 +24,7 @@ public static partial class QualityLinkScanner
         var schema = new MaterialKeySchema(schemas.AllTypes);
         var evidence = new QualityMaterialEvidence(schema, schemas.AllTypes, references);
         var inlineMarker = sources.ReferenceMarker is { } marker ? RefProvenance.InlineTypeKey(marker) : null;
+        var documentSource = sources.ReferenceMarker is { } referenceMarker ? RefProvenance.DocumentSourceKey(referenceMarker) : null;
         var inlineFields = DocumentTypeSchemaReader.EffectiveFields(documentTypeId, schemas.DocumentTypes)
             .Where(field => field.Type is "complex" or "array")
             .Select(field => field.Key).ToHashSet(context.FieldKeyComparer);
@@ -47,27 +48,31 @@ public static partial class QualityLinkScanner
             }
 
             if (value.ValueKind != JsonValueKind.Object || IsReference(value)
+                || HasProperty(marked, documentSource)
                 || MaterialIdentity.ReferenceOf(marked, sources.ReferenceMarker) is not null) return;
             var schemaType = schema.TypeOf(value, declared);
             var mapped = schema.MappedTypeOf(marked, inlineMarker);
-            if ((schemaType ?? mapped) is not { } type) return;
-            if (schema.IsMaterial(type))
+            var type = schemaType ?? mapped;
+            if (type is { } materialType && schema.IsMaterial(materialType))
             {
-                CheckMaterial(value, marked, path, type);
+                CheckMaterial(value, marked, path, materialType);
                 return;
             }
 
-            foreach (var (key, childType) in schema.MaterialRowFields(type))
-                if (key != targetField && value.TryGetProperty(key, out var child))
-                    Walk(child, ReadProperty(unresolved, key), ReadProperty(marked, key),
-                        $"{path}.{key}", childType, depth + 1);
+            if (schemaType is { } known)
+            {
+                foreach (var (key, childType) in schema.MaterialRowFields(known))
+                    if (key != targetField && value.TryGetProperty(key, out var child))
+                        Walk(child, ReadProperty(unresolved, key), ReadProperty(marked, key),
+                            $"{path}.{key}", childType, depth + 1);
+                if (mapped is null) return;
+            }
 
-            // Сохранённый @@inline всё ещё заполняет поля, исключённые из текущей схемы обёртки.
-            if (mapped is null) return;
+            // В нетипизированной строке CSV и полях прежней схемы тип может задать дочерний @@inline.
             foreach (var property in value.EnumerateObject())
-                if (property.Name != targetField && !schema.IsMaterialRowField(type, property.Name))
+                if (property.Name != targetField && (schemaType is null || !schema.IsMaterialRowField(schemaType.Value, property.Name)))
                     Walk(property.Value, ReadProperty(unresolved, property.Name), ReadProperty(marked, property.Name),
-                        $"{path}.{property.Name}", null, depth + 1);
+                        $"{path}.{property.Name}", schema.FieldType(type, property.Name), depth + 1);
         }
 
         void CheckMaterial(JsonElement item, JsonElement marked, string path, Guid type)
@@ -91,8 +96,10 @@ public static partial class QualityLinkScanner
         }
     }
 
-    private static bool IsReference(JsonElement node) => node.ValueKind == JsonValueKind.Object
-        && node.TryGetProperty("$ref", out _);
+    private static bool IsReference(JsonElement node) => HasProperty(node, "$ref");
+
+    private static bool HasProperty(JsonElement node, string? key) => key is not null
+        && node.ValueKind == JsonValueKind.Object && node.TryGetProperty(key, out _);
 
     private static JsonElement ReadRoot(IReadOnlyDictionary<string, object?> values, string key) =>
         values.GetValueOrDefault(key) is JsonElement value ? value : default;
