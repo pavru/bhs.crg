@@ -1,17 +1,23 @@
 (function () {
-  const { stage, changes: CH, claudeMarks } = JSON.parse(document.getElementById('data').textContent);
+  const { stage, changes: CH, claudeMarks, archiveStatusUnknown } = JSON.parse(document.getElementById('data').textContent);
   const storageKey = stage === '3-4' ? 'roadmap-ui' : 'roadmap-ui-' + stage;
   const CHANGE_IDS = Object.keys(CH);
   const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
   const titleOf = id => cap(CH[id].title);
   const tasksOf = id => CH[id].sections.flatMap(s => s.items);
   const partTasks = (id, part) => tasksOf(id).filter(t => part.tasks.includes(t.n));
-  const stats = tasks => ({ done: tasks.filter(t => t.done).length, total: tasks.length });
-  const taskDone = task => task.done || task.completedBy?.done;
+  const checked = task => task.merged || (task.done && !task.reopened);
+  const stats = tasks => {
+    const active = tasks.filter(t => !t.obsolete);
+    return { done: active.filter(checked).length, total: active.length };
+  };
+  const taskDone = task => checked(task) || task.completedBy?.done;
   const available = part => ['ready', 'partial'].includes(part.state);
   const STATE = {
     done: ['ok', '✓ Задачи выполнены'], ready: ['ready', 'Можно начать'],
     partial: ['ready', 'Доступна часть'], waiting: ['warn', '△ Ожидает условий'],
+    active: ['ready', 'В работе'],
+    review: ['warn', 'PR открыт'], merged: ['ok', 'PR слит · ждёт отметки'],
     unknown: ['off', 'Условия не описаны'],
   };
   const esc = value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -41,7 +47,7 @@
         const m = item.text.match(/^`((?:plan|work|mob|unf)-\d\d-[a-z0-9-]+)`(?:\s*\(\d+\)(?:\s*—\s*|,\s*)?|\s*—\s*)/);
         const change = m && CH[m[1]] ? m[1] : null;
         const text = change ? item.text.slice(m[0].length) : item.text;
-        return { key: epic + ':' + item.n, num: prefix + item.n, text, done: item.done,
+        return { key: epic + ':' + item.n, num: prefix + item.n, text, done: checked(item),
           change, source: epic, refs: refsOf(text, change), withdrawn: /\*\*снят\*\*/.test(item.text) };
       }),
     }));
@@ -99,9 +105,10 @@
   };
   const matches = text => !ui.q || String(text).toLowerCase().includes(ui.q);
   const filterPart = p => ui.filter === 'all' || ui.filter === 'open' && p.state !== 'done'
-    || ui.filter === 'ready' && available(p) || ui.filter === 'waiting' && ['waiting', 'unknown', 'partial'].includes(p.state);
+    || ui.filter === 'ready' && available(p) || ui.filter === 'waiting' && ['waiting', 'unknown', 'partial', 'review', 'merged'].includes(p.state);
   const partMatches = (id, p) => matches(p.title) || matches(id) || p.conditions.some(c => matches(c.label))
-    || partTasks(id, p).some(t => matches(t.text) || matches(t.n));
+    || (p.publishedSteps || p.prSteps).some(matches) || partTasks(id, p).some(t =>
+      (ui.filter !== 'ready' || !t.obsolete) && (matches(t.text) || matches(t.n)));
   function visibleParts(step) {
     const parentHit = matches(step.text) || matches(step.num) || matches(step.change) || matches(titleOf(step.change))
       || CH[step.change].requirements?.some(tag => tag.toLowerCase() === ui.q);
@@ -126,6 +133,7 @@
     + (done ? ' checked' : '') + ' disabled aria-label="' + esc(label) + '" title="Статус из OpenSpec">';
   const goto = (key, label) => '<button type="button" class="linkbtn" data-goto="' + esc(key) + '">' + esc(label) + '</button>';
   function renderCompletion(task) {
+    if (task.reopened) return '<p class="sub">Задача снова открыта в origin/master. Обновите рабочую ветку.</p>';
     const source = task.completedBy;
     if (task.done || !source) return '';
     return '<span class="sub">' + (source.done ? 'Выполнено в отдельном change ' : 'Выполняется в отдельном change ')
@@ -137,43 +145,71 @@
     const open = ui.open.has(key) || ui.open.has(STEP_BY_CHANGE.get(id)?.key)
       || !!ui.q && !matches(id) && tasks.some(t => matches(t.text));
     return '<details class="task-list" data-open-key="' + esc(key) + '"' + (open ? ' open' : '') + '><summary>'
-      + esc(label) + ' (' + st.done + '/' + st.total + ')</summary>' + tasks.filter(t => ui.filter !== 'open' || !taskDone(t)).map(t => {
+      + esc(label) + ' (' + st.done + '/' + st.total + ')</summary>' + tasks.filter(t =>
+        ui.filter === 'open' ? !t.obsolete && !taskDone(t) : ui.filter !== 'ready' || !t.obsolete).map(t => {
         const taskKey = id + ':' + t.n;
-        return '<div class="task' + (t.done ? ' is-done' : '') + '" id="' + domId(taskKey) + '">'
-          + checkbox(taskKey, t.done, id + ' ' + t.n) + '<span class="tn">' + esc(t.n) + '</span><div class="tt">'
-          + inline(t.text, id) + stamp(taskKey) + renderCompletion(t) + '</div></div>';
+        return '<div class="task' + (checked(t) ? ' is-done' : '') + '" id="' + domId(taskKey) + '">'
+          + checkbox(taskKey, checked(t), id + ' ' + t.n) + '<span class="tn">' + esc(t.n) + '</span><div class="tt">'
+          + inline(t.text, id) + stamp(taskKey)
+          + (t.obsolete ? '<p class="sub">В origin/master задача снята или перенесена в другой шаг.</p>' : renderCompletion(t))
+          + '</div></div>';
       }).join('') + '</details>';
   }
   function renderConditions(id, part) {
     let html = '<div class="conditions"><h4>Условия старта</h4>';
+    if (part.versionWait) html += '<p class="milestone-note">' + esc(part.versionWait) + '</p>';
+    if (part.configWait) html += '<p class="milestone-note">В origin/master изменились обязательные условия для задач '
+      + esc(part.configWait.join(', ')) + '. Обновите рабочую ветку.</p>';
+    if (part.reopenedTasks) html += '<p class="milestone-note">В origin/master снова открыты задачи '
+      + esc(part.reopenedTasks.join(', ')) + '. Обновите рабочую ветку.</p>';
     if (!part.documented && part.state !== 'done') html += '<p class="sub">Условия этой вехи ещё не описаны. Готовность к старту не подтверждена.</p>';
-    else if (!part.conditions.length) html += '<p class="sub">' + (part.state === 'done' ? 'Задачи вехи выполнены.' : 'В описанном объёме можно начать.') + '</p>';
+    else if (!part.conditions.length && (part.state === 'done' || available(part))) {
+      html += '<p class="sub">' + (part.state === 'done' ? 'Задачи вехи выполнены.' : 'В описанном объёме можно начать.') + '</p>';
+    }
     const renderCondition = c => {
-      const target = c.target || (c.tasks.length ? c.change + ':' + c.tasks[0] : STEP_BY_CHANGE.get(c.change)?.key);
+      const unseen = c.unseenTasks?.length;
+      const target = c.target || (c.tasks.length && !unseen ? c.change + ':' + c.tasks[0] : STEP_BY_CHANGE.get(c.change)?.key);
       const applies = c.for ? ' · Для задач ' + c.applies.join(', ') : '';
       return '<li><div class="condition-head"><span class="condition-state ' + (c.done ? 'is-ok' : c.optional ? '' : 'is-waiting') + '">'
         + (c.done ? '✓ Выполнено' : c.optional ? 'Дополнение' : '△ Ожидает') + '</span><span>' + inline(c.label) + '</span></div>'
         + '<div class="condition-source">' + esc(c.source) + (c.tasks.length ? ' · ' + esc(c.tasks.join(', ')) : '') + esc(applies) + '</div>'
+        + (unseen ? '<p class="sub">В origin/master открыты задачи ' + esc(c.unseenTasks.join(', ')) + '. Обновите рабочую ветку.</p>' : '')
         + (target ? '<button type="button" class="linkbtn" data-goto="' + esc(target) + '">Открыть условие</button>' : '') + '</li>';
     };
     html += '<ul>' + part.conditions.filter(c => !c.done).map(renderCondition).join('') + '</ul>';
     const complete = part.conditions.filter(c => c.done);
     if (complete.length) html += '<details class="completed-conditions"><summary>Выполненные условия (' + complete.length + ')</summary><ul>'
       + complete.map(renderCondition).join('') + '</ul></details>';
+    for (const [task, refs] of Object.entries(part.publishedWait || {})) {
+      html += '<p class="milestone-note">Задача ' + esc(task) + ' ждёт слияния предшественников по плану origin/master ('
+        + esc(refs.join(', ')) + ').</p>';
+    }
     if (part.state === 'partial') html += '<p class="milestone-note">Сейчас доступны задачи: ' + esc(part.startable.join(', ')) + '. Остальные ждут условий выше.</p>';
-    if (part.note) html += '<p class="milestone-note">' + inline(part.note) + '</p>';
+    if (part.note) html += '<p class="milestone-note">' + inline(part.note, id) + '</p>';
     return html + '</div>';
   }
   function renderMilestone(id, part) {
     const tasks = partTasks(id, part);
     const st = stats(tasks);
+    const publishedTasks = part.publishedTasks?.length;
+    const taskStatus = publishedTasks ? 'Задачи в origin/master: ' + esc(part.publishedTasks.join(', '))
+      : st.done + '/' + st.total + ' задач';
     const transferred = tasks.some(t => !t.done && t.completedBy);
+    const prNumber = part.pullRequest?.number;
+    const prLink = prNumber ? '<a class="linkbtn" href="https://github.com/pavru/bhs.crg/pull/' + esc(prNumber)
+      + '">GitHub #' + esc(prNumber) + '</a>' : '';
+    const order = part.publishedSteps || part.prSteps;
+    const steps = order.length ? '<details class="task-list"><summary>Последовательность PR'
+      + (part.publishedSteps ? ' в origin/master' : '') + ' (' + order.length
+      + ')</summary><ol>' + order.map(step => '<li>' + esc(step) + '</li>').join('') + '</ol></details>' : '';
     return '<article class="milestone" data-milestone="' + esc(part.id) + '" data-state="' + part.state + '" id="' + domId(part.id) + '">'
-      + '<div class="milestone-head"><div><span class="pr-number">PR ' + part.number + '</span><h3>' + inline(cap(part.title)) + '</h3></div>'
-      + badge(part) + '</div><div class="meta"><span>' + st.done + '/' + st.total + ' задач'
+      + '<div class="milestone-head"><div><span class="pr-number">' + esc(part.label) + '</span><h3>' + inline(cap(part.title)) + '</h3></div>'
+      + badge(part) + '</div><div class="meta"><span>' + taskStatus
       + (transferred ? ' по исходным галочкам' : '') + '</span><span class="muted">'
-      + (CH[id].archived ? 'Change архивирован' : 'Change открыт') + '</span></div>'
-      + renderConditions(id, part) + renderTasks(id, part.tasks, part.id, 'Задачи PR') + '</article>';
+      + (archiveStatusUnknown ? 'Статус в master не проверен'
+        : CH[id].archived ? 'Change архивирован' : 'Change открыт') + '</span>' + prLink + '</div>'
+      + renderConditions(id, part) + steps
+      + (publishedTasks ? '' : renderTasks(id, part.tasks, part.id, steps ? 'Задачи вехи' : 'Задачи PR')) + '</article>';
   }
   function nextOf(track) {
     for (const step of ALL_STEPS.filter(s => s.track === track && s.change && !s.withdrawn)) {
@@ -190,7 +226,7 @@
       const pending = parts.filter(p => p.state !== 'done').length;
       const distributionGate = stage === '5' && ALL_STEPS.find(step => step.key === 'mob-00-epic:0.1' && !step.done);
       const hint = distributionGate ? '<div class="next"><span class="lbl">До начала реализации</span><p>Подтвердить канал установки APK на устройства заказчиков.</p>'
-        + goto(distributionGate.key, 'Открыть условие старта') + '</div>' : next ? '<div class="next"><span class="lbl">' + STATE[next.state][1] + ' · PR ' + next.number + '</span><p><code>'
+        + goto(distributionGate.key, 'Открыть условие старта') + '</div>' : next ? '<div class="next"><span class="lbl">' + STATE[next.state][1] + ' · ' + esc(next.label) + '</span><p><code>'
         + esc(next.change) + '</code></p><p>' + inline(cap(next.title)) + '</p><button type="button" class="linkbtn" data-goto="'
         + esc(next.id) + '">Перейти к вехе</button></div>' : '<p class="sub">' + (pending ? 'Доступных вех пока нет. У ' + pending + ' вех проверьте условия старта.' : 'Задачи всех вех выполнены. Архивы change и зонтика — отдельные шаги.') + '</p>';
       return '<div class="track-card"><div class="head"><h3>' + esc(track.short) + '</h3><span class="count">' + done + '/' + parts.length + ' вех</span></div>'
@@ -219,7 +255,14 @@
       if (change.why) html += '<details class="why"><summary>Зачем change</summary><p>' + inline(change.why, step.change) + '</p></details>';
       html += '<div class="milestones">' + visibleParts(step).map(p => renderMilestone(step.change, p)).join('') + '</div>';
       if (['all', 'open'].includes(ui.filter) && common.length) html += renderTasks(step.change, common, step.change + ':common', 'Общие условия и проверка change');
-      if (!change.archived && tasksOf(step.change).every(t => t.done)) html += '<p class="sub">Все задачи change выполнены. Осталось архивировать change и отметить зонтик.</p>';
+      if (change.archiveNeedsEpicMark) html += '<p class="sub">Архив в master. Ожидается отметка зонтика.</p>';
+      if (change.hasUnseenMasterTasks && !change.archived) html += '<p class="sub">В origin/master есть незакрытые задачи, которых нет в рабочей копии. Обновите ветку перед завершением change.</p>';
+      if (change.hasObsoleteTasks && !change.archived) html += '<p class="sub">Состав задач в origin/master изменился. Обновите ветку перед завершением change.</p>';
+      if (!archiveStatusUnknown && !change.hasUnseenMasterTasks && !change.hasObsoleteTasks && !change.archived
+          && tasks.every(checked) && change.milestones.every(p => p.state === 'done')) {
+        html += '<p class="sub">' + esc(change.completionWait
+          || 'Все задачи change выполнены. Осталось архивировать change и отметить зонтик.') + '</p>';
+      }
     }
     return html + '</div></div>';
   }
@@ -237,7 +280,8 @@
       }).join('');
       return content ? '<section class="track"><div class="th"><h2>' + esc(track.title) + '</h2><p>' + esc(track.sub) + '</p></div><div class="sheet">' + content + '</div></section>' : '';
     }).join('');
-    document.getElementById('tracks').innerHTML = html || '<p class="empty">Нет вех под условия отбора. Измените поиск или фильтр.</p>';
+    const warning = archiveStatusUnknown ? '<p class="milestone-note">Статус архивов не проверен. Для проверки готовности обновите ссылку origin/master.</p>' : '';
+    document.getElementById('tracks').innerHTML = warning + (html || '<p class="empty">Нет вех под условия отбора. Измените поиск или фильтр.</p>');
   }
   function setFilter(filter) {
     ui.filter = filter;
