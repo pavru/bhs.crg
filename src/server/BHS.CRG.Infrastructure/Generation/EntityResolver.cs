@@ -16,7 +16,7 @@ namespace BHS.CRG.Infrastructure.Generation;
 /// Разрешает $ref-объекты в реквизитах,
 /// подмешивает данные сущностей каталога в контекст генерации.
 /// </summary>
-public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEvaluator) : IEntityResolver
+public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEvaluator) : IEntityResolver
 {
     // Предел вложенности САМОГО JSON — защита от патологически глубоких структур (рекурсия обхода).
     // Отдельный и с большим запасом: обычные реквизиты в него не упираются, и расходовать на него
@@ -487,7 +487,13 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
         var obj = await db.DomainObjects.AsNoTracking().FirstOrDefaultAsync(o => o.Id == id, ct);
         if (obj is null) return default;
 
-        var ownData = obj.Data.RootElement;
+        return await ResolveEntryDataAsync(obj.Data.RootElement, scope, visited, ct);
+    }
+
+    private async Task<JsonElement> ResolveEntryDataAsync(JsonElement ownData, ScopeChain scope,
+        HashSet<Guid> visited, CancellationToken ct)
+    {
+        if (ownData.ValueKind != JsonValueKind.Object) return ownData;
         if (!ownData.TryGetProperty("_baseRef", out var baseRefEl) || ParseBaseRef(baseRefEl) is not { } baseId)
             return ownData;
 

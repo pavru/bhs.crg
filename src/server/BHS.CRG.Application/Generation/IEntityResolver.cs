@@ -1,4 +1,8 @@
+using BHS.CRG.Domain.Documents;
+
 namespace BHS.CRG.Application.Generation;
+
+public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName, string? NameInData);
 
 /// <summary>
 /// Разворачивает ссылки ($ref) и наследование (_baseRef) в реквизитах документа.
@@ -23,6 +27,17 @@ public interface IEntityResolver
     /// <summary>Сохраняет ID записей для подбора сертификатов под временным ключом контекста.</summary>
     Task<GenerationContext> ResolveForQualityLinksAsync(DocumentView instance, CancellationToken ct = default)
         => ResolveAsync(instance, ct: ct);
+
+    /// <summary>Названия и фактические типы записей, видимых из комплекта.</summary>
+    Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
+        IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct);
+
+    /// <summary>Раскрывает ссылки, добавленные привязками, включая остаток цепочки после первого прохода.</summary>
+    async Task ResolveQualityInputRefsAsync(GenerationContext context, Guid setId, CancellationToken ct)
+    {
+        await ResolveContextRefsAsync(context, setId, ct);
+        await ResolveContextRefsAsync(context, setId, ct);
+    }
 
     /// <summary>
     /// Повторно разрешает $ref-ссылки в уже собранном контексте. Применяется после

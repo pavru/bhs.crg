@@ -1,0 +1,212 @@
+using System.Text.Json;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+public partial class QualityDocContextShapeTests
+{
+    [Theory]
+    [InlineData("tabular", false, false)]
+    [InlineData("scalar", false, false)]
+    [InlineData("scalar-with-stored-case", false, false)]
+    [InlineData("requisites", false, false)]
+    [InlineData("tabular", true, false)]
+    [InlineData("requisites", true, false)]
+    [InlineData("requisites", true, true)]
+    public async Task QualityMaterials_ShowsReferenceNameFromRequisitesAndCsv(string source, bool legacyUnit, bool okei)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var unitField = okei ? "Мера" : "Единица";
+        var units = await m.Send(new CreateDocumentTypeCommand(
+            okei ? "ОКЕИ — общероссийский классификатор единиц измерения" : "Справочник единиц",
+            okei ? "ОКЕИ" : legacyUnit ? "SupplierUom" : CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Сокращение','type':'string','tags':['identity']}]}")));
+        var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+        var unitLabel = okei ? "Комплект" : "Штука";
+        var unit = DomainObject.Create(units.Id, unitLabel, J(okei ? "{'Сокращение':'компл'}" : "{'Сокращение':'шт'}"),
+            CatalogScope.System, null);
+        var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители единиц оборудования", "MakerForQuality",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var maker = DomainObject.Create(manufacturers.Id, "Север", J("{}"), CatalogScope.System, null);
+        await records.AddAsync(unit);
+        await records.AddAsync(maker);
+        await records.SaveChangesAsync();
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'{{unitField}}','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+              {'key':'Производитель','title':'Производитель единицы оборудования','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:3']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с материалом", "UnitLabelAct",
+            DocumentTypeKind.Document, null, J($$"""{"fields":[{"key":"Материал","type":"complex","typeId":"{{seed.MaterialTypeId}}"}]}""")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        var columns = new Dictionary<string, string>
+        {
+            ["Артикул"] = "A",
+            [unitField] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
+            ["Производитель"] = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{manufacturers.Id}}"}""",
+        };
+        const string csv = "A,U,M\nМуфта,Штука,Север\n";
+        if (source is "scalar" or "scalar-with-stored-case")
+        {
+            // Скалярная привязка замещает значение, сохраняя исходное написание имени в контексте.
+            if (source == "scalar-with-stored-case")
+            {
+                await m.Send(new UpdateRequisitesCommand(act.Id, J("{'материал':{}}")));
+                await m.Send(new CreateDocumentTypeCommand("Материал с текстовой единицей", "TextUnitMaterial",
+                    DocumentTypeKind.Composite, null, J("""
+                        {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                          {'key':'Единица','type':'string','tags':['identity:2']},
+                          {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                        """)));
+            }
+            var token = "@@inline:" + JsonSerializer.Serialize(new { typeId = seed.MaterialTypeId, fields = columns });
+            await BindAsync(scope, act.Id, null, csv, new() { ["Материал"] = token });
+        }
+        else if (source == "tabular")
+            await BindAsync(scope, act.Id, "Материал", csv, columns, seed.MaterialTypeId);
+        else
+            await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+                {'Материал':{'Артикул':'Муфта',
+                  '{{unitField}}':{'$ref':'catalog','entryId':'{{unit.Id}}','displayName':'{{unitLabel}}'},
+                  'Производитель':{'$ref':'catalog','entryId':'{{maker.Id}}','displayName':'Север'} } }
+                """)));
+
+        var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
+        Assert.Equal($"муфта | {unit.Id} | {maker.Id}", row.Key);
+        Assert.Equal($"Муфта · {unitLabel} · Север", row.Label);
+        Assert.Equal(["Муфта", "Север"], row.IdValues);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task QualityMaterials_UsesTheActualNomenclatureRoleForAReferenceDeclaredOnItsParent(
+        bool useParent, bool computedName)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var parent = await m.Send(new CreateDocumentTypeCommand("Единицы номенклатуры", "AuditParentDirectory",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var products = await m.Send(new CreateDocumentTypeCommand("Изделия", "AuditProductDirectory",
+            DocumentTypeKind.Composite, parent.Id, JsonDocument.Parse("""
+                {"tags":["role.nomenclature"],"fields":[
+                  {"key":"Изделие","type":"string"},
+                  {"key":"Наименование","type":"string","computed":true,"expression":"get('Изделие') + ' кабельная'"}]}
+                """)));
+        var source = await AddCatalogRowAsync(scope, products.Id, "Основа", J("{'Изделие':'Муфта'}"));
+        var product = await AddCatalogRowAsync(scope, products.Id, computedName ? null : "Муфта кабельная",
+            J($$"""{'_baseRef':'{{source.Id}}'}"""));
+        var declared = useParent ? parent.Id : products.Id;
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Изделие','type':'complex','typeId':'{{declared}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+            {'Материалы':[{'Артикул':'A17','Изделие':{'$ref':'catalog','entryId':'{{product.Id}}'} }]}
+            """)));
+        var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id, includeDataSets: false));
+        Assert.Equal($"a17 | {product.Id}", row.Key);
+        Assert.Equal(["A17", "Муфта кабельная"], row.IdValues);
+    }
+
+    [Fact]
+    public async Task CertificateRows_IncludeUntypedCsvAndMatchReferenceInMaterializedSubtype()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
+        var plain = await m.Send(new CreateDocumentTypeCommand("Основа строки", "CSVBase", DocumentTypeKind.Composite,
+            null, J("{'fields':[]}")));
+        var subtype = await m.Send(new CreateDocumentTypeCommand("Подтип материала", "CSVMaterial", DocumentTypeKind.Composite,
+            plain.Id, J($$"""
+                {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                  {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
+                  {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                """)));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с CSV", "CSVAct", DocumentTypeKind.Document,
+            null, J($$"""
+                {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+                  {'key':'ПростойCSV','type':'array'},{'key':'ТипизированныйCSV','type':'array','typeId':'{{plain.Id}}'}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        await BindAsync(scope, act.Id, "ПростойCSV", "A\ncoupling\n", new() { ["Артикул"] = "A" });
+        await BindAsync(scope, act.Id, "ТипизированныйCSV", "A,U\nflange,Штука\n", new()
+        {
+            ["Артикул"] = "A",
+            ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
+        }, subtype.Id);
+        var exactKey = $"flange | {unit.Id}";
+        await m.Send(new SetRecordArchiveCommand(unit.Id, true));
+
+        var rows = await ReadQualityMaterialsAsync(act.Id);
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, row => row.Key == "coupling | " && row.MaterialTypeId is null);
+        var exact = Assert.Single(rows, row => row.Key == exactKey);
+        Assert.Equal(subtype.Id, exact.MaterialTypeId);
+        Assert.Equal("flange | ", exact.LegacyKey);
+        Assert.Equal("flange · Штука", exact.Label);
+        Assert.Equal(["flange"], exact.IdValues);
+        Assert.Empty(await ReadQualityMaterialsAsync(act.Id, includeDataSets: false));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BaseCsvReferenceKey_SeparatesRowsWithTheSameName(bool sourceMapping)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await m.Send(new CreateDocumentTypeCommand("Единица измерения", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Наименование','type':'string','tags':['identity']}]}")));
+        var entries = new List<Guid>();
+        foreach (var name in new[] { "шт", "м" })
+            entries.Add((await m.Send(new CreateCommonDataEntryCommand(name, units.Id,
+                J($$"""{'Наименование':'{{name}}'}"""), CatalogScope.System, null))).Id);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']}]}
+            """)));
+        await m.Send(new CreateDocumentTypeCommand("Кабель", "Cable", DocumentTypeKind.Composite, seed.MaterialTypeId,
+            J("{'fields':[{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await BindAsync(scope, act.Id, "Материалы", "N,U\nКабель,шт\nКабель,м\n", new()
+        {
+            ["Наименование"] = "N",
+            ["Единица"] = $$"""@@ref:{"strategy":"Identity","identityColumns":{"Наименование":"U"},"typeId":"{{units.Id}}"}""",
+        }, sourceMapping ? seed.MaterialTypeId : null);
+        var rows = await ReadQualityMaterialsAsync(act.Id);
+        Assert.Equal(2, rows.Count);
+        foreach (var id in entries)
+        {
+            var row = Assert.Single(rows, row => row.Key == $"кабель | {id}");
+            Assert.Equal(seed.MaterialTypeId, row.MaterialTypeId);
+            Assert.Equal("кабель | ", row.LegacyKey);
+        }
+    }
+
+    private async Task<IReadOnlyList<QualityMaterialRow>> ReadQualityMaterialsAsync(Guid documentId, bool includeDataSets = true)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var document = await M(scope).Send(new GetDocumentInstanceQuery(documentId));
+        var service = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        return await service.ListQualityMaterialsAsync(DocumentView.From(document!), TestAccess.All, includeDataSets, default);
+    }
+}

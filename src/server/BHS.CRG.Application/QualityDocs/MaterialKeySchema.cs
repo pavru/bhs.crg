@@ -45,6 +45,8 @@ public sealed class MaterialKeySchema
 
     public bool IsMaterial(Guid typeId) => materials.Contains(typeId);
 
+    internal bool HasReferenceFields => references.Values.Any(fields => fields.Count > 0);
+
     public IReadOnlySet<string>? ReferenceFields(Guid? type) =>
         type is { } id ? references.GetValueOrDefault(id) : untyped;
 

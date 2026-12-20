@@ -1,5 +1,7 @@
+using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -38,6 +40,9 @@ public interface IGenerationContextBuilder
 
     Task<BuiltGenerationContext> BuildAsync(
         DocumentView view, DataAccess access, SchemaCatalog schemas, CancellationToken ct);
+
+    Task<IReadOnlyList<QualityMaterialRow>> ListQualityMaterialsAsync(
+        DocumentView view, DataAccess access, bool includeDataSets, CancellationToken ct);
 }
 
 public class GenerationContextBuilder(
@@ -93,5 +98,26 @@ public class GenerationContextBuilder(
         QualityLinkScanner.Scan(context, view.DocumentTypeId, schemas.AllTypes, checks);
 
         return new BuiltGenerationContext(context, resolution, checks);
+    }
+
+    public async Task<IReadOnlyList<QualityMaterialRow>> ListQualityMaterialsAsync(
+        DocumentView view, DataAccess access, bool includeDataSets, CancellationToken ct)
+    {
+        var schemas = await LoadSchemasAsync(ct);
+        var schema = new MaterialKeySchema(schemas.AllTypes);
+        var context = schema.HasReferenceFields
+            ? await entityResolver.ResolveForQualityLinksAsync(view, ct)
+            : await entityResolver.ResolveAsync(view, ct: ct);
+        if (includeDataSets) await dataSetResolver.InjectAsync(context, view, access, null, ct);
+        await entityResolver.ApplyDefaultsAsync(context, view, ct);
+        await entityResolver.ResolveEnumLabelsAsync(context, view, ct);
+        await entityResolver.ResolveQualityInputRefsAsync(context, view.DocumentSetId, ct);
+
+        var refs = context.Data.Values.OfType<JsonElement>()
+            .SelectMany(value => MaterialIdentity.ReferenceIdsIn(value, context.QualityReferenceKey))
+            .Distinct().ToArray();
+        var references = refs.Length == 0 ? null
+            : await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, refs, schemas.DocumentTypes, ct);
+        return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, schema, references);
     }
 }

@@ -78,6 +78,10 @@ public partial class QualityDocContextShapeTests
         var mapping = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{seed.MaterialTypeId}}"}""";
         await BindAsync(scope, act.Id, null, $"M\n{card.DisplayName}\n", new() { ["Материал"] = mapping });
 
+        var material = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
+        Assert.Equal($"муфта | {unit.Id}", material.Key);
+        Assert.Equal("Муфта · Штука", material.Label);
+
         var ctx = await BuildPreparedAsync(scope, act.Id);
         var row = (JsonElement)ctx.Data["Материал"]!;
         Assert.Equal("Муфта", row.GetProperty("Артикул").GetString());
@@ -422,7 +426,7 @@ public partial class QualityDocContextShapeTests
         "Единицы для проверки сертификатов", "QualityFixtureUnits", DocumentTypeKind.Composite, null,
         J("{'fields':[{'key':'Наименование','type':'string','tags':['identity']}]}"))).AsTask();
 
-    private static async Task<DomainObject> AddCatalogRowAsync(IServiceScope scope, Guid type, string name, JsonDocument data)
+    private static async Task<DomainObject> AddCatalogRowAsync(IServiceScope scope, Guid type, string? name, JsonDocument data)
     {
         var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
         var record = DomainObject.Create(type, name, data, CatalogScope.System, null);
