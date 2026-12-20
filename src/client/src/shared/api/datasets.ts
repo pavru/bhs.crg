@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { filenameFromContentDisposition, saveBlob } from './attachments';
-import { resolutionDiagnosticsKey, resolutionDiagnosticsPrefix } from './documentSets';
+import { resolutionDiagnosticsPrefix } from './documentSets';
 import type {
   CatalogScope, ColumnExprDef, DataSetBinding, DataSetBindingOwner, DataSetBindingPreviewResult, DataSetFile,
   DataSetPreview, DataSetSource, GostGrouping, GostGroupingGroup, MaterializeDiscriminator,
@@ -22,6 +22,12 @@ import {
 function invalidateFiles(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ['datasets', 'files'] });
   qc.invalidateQueries({ queryKey: ['datasets', 'available'] });
+}
+
+function refreshChangedDataSetFile(qc: ReturnType<typeof useQueryClient>) {
+  // Ни замена содержимого, ни каскадное удаление привязок не возвращают затронутых владельцев.
+  refreshDataSetBindings(qc);
+  invalidateFiles(qc);
 }
 
 /**
@@ -95,7 +101,7 @@ export function useUpdateDataSetFile() {
       if (name) form.append('name', name);
       return apiClient.put(`/datasets/files/${id}`, form).then(r => r.data);
     },
-    onSuccess: () => invalidateFiles(qc),
+    onSuccess: () => refreshChangedDataSetFile(qc),
   });
 }
 
@@ -103,12 +109,7 @@ export function useDeleteDataSetFile() {
   const qc = useQueryClient();
   return useMutation<void, Error, { id: string; scope: CatalogScope; scopeId?: string }>({
     mutationFn: ({ id }) => apiClient.delete(`/datasets/files/${id}`).then(() => undefined),
-    onSuccess: () => {
-      // Удаление файла каскадно снимает привязки, а DELETE не возвращает их владельцев.
-      void qc.resetQueries({ queryKey: resolutionDiagnosticsPrefix });
-      void qc.invalidateQueries({ queryKey: ['datasets', 'bindings'] });
-      invalidateFiles(qc);
-    },
+    onSuccess: () => refreshChangedDataSetFile(qc),
   });
 }
 
@@ -573,17 +574,19 @@ function ownerKey(owner: DataSetBindingOwner) {
   return [owner.ownerId ?? null] as const;
 }
 
-function refreshDataSetBindings(qc: ReturnType<typeof useQueryClient>, owner: DataSetBindingOwner) {
-  // Реквизиты и updatedAt при правке привязки прежние. Сбрасываем и старый ответ, и незавершённый запрос.
-  if (owner.ownerId) void qc.resetQueries({ queryKey: resolutionDiagnosticsKey(owner.ownerId) });
-  void qc.invalidateQueries({ queryKey: ['datasets', 'bindings', ...ownerKey(owner)] });
+function refreshDataSetBindings(qc: ReturnType<typeof useQueryClient>, owner?: DataSetBindingOwner) {
+  const scope = owner ? ownerKey(owner) : [];
+  // Реквизиты и updatedAt прежние. Привязки сохраняют блокировку полей до прихода нового списка.
+  void qc.resetQueries({ queryKey: [...resolutionDiagnosticsPrefix, ...scope] });
+  const bindings = { queryKey: ['datasets', 'bindings', ...scope] };
+  void qc.cancelQueries(bindings).then(() => qc.invalidateQueries(bindings));
 }
 
 export function useListDataSetBindings(owner: DataSetBindingOwner) {
   return useQuery<DataSetBinding[]>({
     queryKey: ['datasets', 'bindings', ...ownerKey(owner)],
-    queryFn: () =>
-      apiClient.get('/datasets/bindings', { params: owner }).then(r => r.data),
+    queryFn: ({ signal }) =>
+      apiClient.get('/datasets/bindings', { params: owner, signal }).then(r => r.data),
     enabled: !!owner.ownerId,
   });
 }

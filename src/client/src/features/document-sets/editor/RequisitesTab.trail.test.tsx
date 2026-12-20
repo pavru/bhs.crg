@@ -6,7 +6,7 @@ import type { PropsWithChildren } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { apiClient } from '@/shared/api/client';
 import { resolutionDiagnosticsKey, useResolutionDiagnostics, type ResolutionDiagnostic } from '@/shared/api/documentSets';
-import { useDeleteDataSetFile } from '@/shared/api/datasets';
+import { useDeleteDataSetFile, useListDataSetBindings, useUpdateDataSetFile } from '@/shared/api/datasets';
 import type { SchemaField } from '@/shared/api/schema';
 import type { DocumentInstance, DocumentSet, DocumentType } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
@@ -138,6 +138,22 @@ it('оставляет ошибку действующего k при замен
   expect(screen.getByText(`k — ${sourceError}`)).toBeDefined();
 });
 
+it('оставляет ошибку профиля уровня при правке одноимённого ручного реквизита', async () => {
+  const path = 'Уровень.стройка.Ссылка';
+  const manualSource = { ...healthySource, instanceId: 'manual', displayName: 'Ручная ссылка' };
+  renderTab(true, { severity: 'error', code: 'invalid-source-data', path, message: sourceError,
+    field: { key: 'Уровень', isExternal: true } }, undefined, undefined, undefined, undefined, 'Уровень',
+    { Уровень: manualSource });
+
+  const note = `${path} — ${sourceError}`;
+  await screen.findByText(note);
+  fireEvent.click(screen.getByRole('button', { name: manualSource.displayName }));
+  fireEvent.click(await screen.findByRole('option', { name: /Исправный источник/u }));
+
+  expect(screen.getByRole('button', { name: /Исправный источник/u })).toBeDefined();
+  expect(screen.getByText(note)).toBeDefined();
+});
+
 it('убирает ошибку удалённой строки массива при оставшейся исправной ссылке', async () => {
   const path = 'Источник[0]';
   const note = `${path} — ${sourceError}`;
@@ -236,26 +252,59 @@ it.each([false, true])('заново проверяет ручную ссылк�
   expect(screen.queryByText(note)).toBeNull();
 });
 
-it('при возврате в документ после удаления CSV-файла не переиспользует результат проверки старой привязки', async () => {
+it.each(['удаление', 'замена'])('при возврате в документ перечитывает диагностику CSV (%s)', async change => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
   const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
   const bindingKey = ['datasets', 'bindings', originalDocument.id];
-  client.setQueryData(bindingKey, [{ ...binding, targetFieldKey: 'Источник' }]);
+  const originalBindings = [{ ...binding, targetFieldKey: 'Источник' }];
+  const currentBindings = change === 'замена' ? originalBindings : [];
+  client.setQueryData(bindingKey, originalBindings);
   client.setQueryData([...resolutionDiagnosticsKey(originalDocument.id), originalDocument.updatedAt], [
     { severity: 'error', code: 'invalid-source-data', path: 'Источник[0]', message: sourceError,
       field: { key: 'Источник', isExternal: true } },
   ]);
   vi.mocked(apiClient.delete).mockResolvedValue({ data: undefined });
-  vi.mocked(apiClient.get).mockResolvedValue({ data: [] });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { id: 'csv' } });
+  vi.mocked(apiClient.get).mockImplementation(async url => ({ data: url === '/datasets/bindings' ? currentBindings : [] }));
 
-  const { result: file } = renderHook(() => useDeleteDataSetFile(), { wrapper });
-  await act(async () => { await file.current.mutateAsync({ id: 'csv', scope: 'System' }); });
-  expect(apiClient.delete).toHaveBeenCalledWith('/datasets/files/csv');
+  const { result: file } = renderHook(() => ({ remove: useDeleteDataSetFile(), replace: useUpdateDataSetFile() }), { wrapper });
+  await act(async () => {
+    if (change === 'удаление') await file.current.remove.mutateAsync({ id: 'csv', scope: 'System' });
+    else await file.current.replace.mutateAsync({ id: 'csv', scope: 'System', file: new File(['Метка\nИсправно'], 'data.csv') });
+  });
 
   const { result: diagnostics } = renderHook(() => useResolutionDiagnostics(originalDocument, true), { wrapper });
   await waitFor(() => expect(diagnostics.current.data).toEqual([]));
   expect(apiClient.get).toHaveBeenCalledWith('/generate/validate/doc', expect.anything());
-  expect(client.getQueryState(bindingKey)?.isInvalidated).toBe(true);
+  expect(client.getQueryData(bindingKey)).toEqual(originalBindings);
+  const { result: bindings } = renderHook(() => useListDataSetBindings({ ownerId: originalDocument.id }), { wrapper });
+  await waitFor(() => expect(bindings.current.isFetching).toBe(false));
+  expect(bindings.current.data).toEqual(currentBindings);
+  expect(apiClient.get).toHaveBeenCalledWith('/datasets/bindings', expect.anything());
+});
+
+it.each([false, true])('игнорирует запоздалый GET привязок после удаления файла (редактор открыт: %s)', async keepOpen => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  const owner = { ownerId: originalDocument.id };
+  let finishOld!: (response: { data: (typeof binding)[] }) => void;
+  const old = new Promise<{ data: (typeof binding)[] }>(resolve => { finishOld = resolve; });
+  vi.mocked(apiClient.get).mockReturnValueOnce(old).mockResolvedValue({ data: [] });
+  vi.mocked(apiClient.delete).mockResolvedValue({ data: undefined });
+
+  const before = renderHook(() => useListDataSetBindings(owner), { wrapper });
+  await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+  const oldSignal = vi.mocked(apiClient.get).mock.calls[0][1]?.signal;
+  if (!keepOpen) before.unmount();
+  const { result: file } = renderHook(() => useDeleteDataSetFile(), { wrapper });
+  await act(async () => { await file.current.mutateAsync({ id: 'csv', scope: 'System' }); });
+  expect(apiClient.delete).toHaveBeenCalledWith('/datasets/files/csv');
+  expect(oldSignal?.aborted).toBe(true);
+  await act(async () => { finishOld({ data: [binding] }); });
+
+  const { result } = keepOpen ? before : renderHook(() => useListDataSetBindings(owner), { wrapper });
+  await waitFor(() => expect(result.current.data).toEqual([]));
+  expect(apiClient.get).toHaveBeenCalledTimes(2);
 });
 
 it('сопоставляет по одному пути на каждую оставшуюся строку с повторяющейся ссылкой', () => {

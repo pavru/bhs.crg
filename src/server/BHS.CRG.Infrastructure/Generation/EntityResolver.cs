@@ -100,7 +100,7 @@ public class EntityResolver(AppDbContext db, IExpressionEvaluator expressionEval
             }
             profiles[key] = value;
         }
-        ctx.Set("уровень", JsonSerializer.SerializeToElement(profiles));
+        ctx.SetExternalValue("уровень", JsonSerializer.SerializeToElement(profiles));
     }
 
     public Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId, CancellationToken ct = default)

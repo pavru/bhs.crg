@@ -10,7 +10,7 @@ public class GenerationContext
 {
     private readonly Dictionary<string, object?> _data;
     private readonly Dictionary<string, Guid?> _tabularBindingTypes;
-    // Исходное написание ключа реквизита. Null означает подстановку плагином или привязкой.
+    // Исходное написание ключа реквизита. Null означает значение из внешнего источника.
     private readonly Dictionary<string, string?> _requisiteKeys;
 
     public GenerationContext(IEnumerable<string>? schemaKeys = null)
@@ -36,7 +36,9 @@ public class GenerationContext
     /// <summary>Типы строк привязанных наборов. Эти сведения не входят в данные шаблона.</summary>
     public IReadOnlyDictionary<string, Guid?> TabularBindingTypes => _tabularBindingTypes;
 
-    public void SetScalarBinding(string key, object? value)
+    public void SetScalarBinding(string key, object? value) => SetExternalValue(key, value);
+
+    public void SetExternalValue(string key, object? value)
     {
         Set(key, value);
         _tabularBindingTypes.Remove(key);
@@ -83,10 +85,7 @@ public class GenerationContext
         }
 
         foreach (var prop in pluginData.RootElement.EnumerateObject())
-        {
-            ctx.Set(prop.Name, prop.Value.Clone());
-            ctx._requisiteKeys[prop.Name] = null;
-        }
+            ctx.SetExternalValue(prop.Name, prop.Value.Clone());
 
         return ctx;
     }
