@@ -53,6 +53,14 @@ const replacement: DocumentInstance = { ...originalDocument, id: healthySource.i
 const savedDocument: DocumentInstance = { ...originalDocument, requisites: { Источник: healthySource },
   updatedAt: '2026-05-12T10:01:00Z' };
 
+function renderDocumentEditor(client: QueryClient) {
+  return render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={['/document-sets/site/sets/set/documents/doc']}><SnackbarProvider>
+      <Routes><Route path="/document-sets/:constructionId/sets/:setId/documents/:instanceId" element={<DocumentEditorPage />} /></Routes>
+    </SnackbarProvider></MemoryRouter>
+  </QueryClientProvider>);
+}
+
 function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typeof damagedSource[],
   loadDiagnostics = async () => ({ data: diagnostic ? [diagnostic] : [] }), pluginData = {}, bindings = [binding],
   fieldKey = sourceField.key, storedRequisites?: DocumentInstance['requisites']) {
@@ -252,26 +260,21 @@ it.each([false, true])('заново проверяет ручную ссылк�
   expect(screen.queryByText(note)).toBeNull();
 });
 
-it.each(['удаление', 'замена'])('при возврате в документ перечитывает диагностику CSV (%s)', async change => {
+it('при возврате в документ перечитывает диагностику после удаления CSV', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
   const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
   const bindingKey = ['datasets', 'bindings', originalDocument.id];
   const originalBindings = [{ ...binding, targetFieldKey: 'Источник' }];
-  const currentBindings = change === 'замена' ? originalBindings : [];
   client.setQueryData(bindingKey, originalBindings);
   client.setQueryData([...resolutionDiagnosticsKey(originalDocument.id), originalDocument.updatedAt], [
     { severity: 'error', code: 'invalid-source-data', path: 'Источник[0]', message: sourceError,
       field: { key: 'Источник', isExternal: true } },
   ]);
   vi.mocked(apiClient.delete).mockResolvedValue({ data: undefined });
-  vi.mocked(apiClient.put).mockResolvedValue({ data: { id: 'csv' } });
-  vi.mocked(apiClient.get).mockImplementation(async url => ({ data: url === '/datasets/bindings' ? currentBindings : [] }));
+  vi.mocked(apiClient.get).mockResolvedValue({ data: [] });
 
-  const { result: file } = renderHook(() => ({ remove: useDeleteDataSetFile(), replace: useUpdateDataSetFile() }), { wrapper });
-  await act(async () => {
-    if (change === 'удаление') await file.current.remove.mutateAsync({ id: 'csv', scope: 'System' });
-    else await file.current.replace.mutateAsync({ id: 'csv', scope: 'System', file: new File(['Метка\nИсправно'], 'data.csv') });
-  });
+  const { result: file } = renderHook(() => useDeleteDataSetFile(), { wrapper });
+  await act(async () => { await file.current.mutateAsync({ id: 'csv', scope: 'System' }); });
 
   const { result: diagnostics } = renderHook(() => useResolutionDiagnostics(originalDocument, true), { wrapper });
   await waitFor(() => expect(diagnostics.current.data).toEqual([]));
@@ -279,8 +282,46 @@ it.each(['удаление', 'замена'])('при возврате в док
   expect(client.getQueryData(bindingKey)).toEqual(originalBindings);
   const { result: bindings } = renderHook(() => useListDataSetBindings({ ownerId: originalDocument.id }), { wrapper });
   await waitFor(() => expect(bindings.current.isFetching).toBe(false));
-  expect(bindings.current.data).toEqual(currentBindings);
+  expect(bindings.current.data).toEqual([]);
   expect(apiClient.get).toHaveBeenCalledWith('/datasets/bindings', expect.anything());
+});
+
+it('после замены CSV проверяет новую ссылку из привязки при пустых реквизитах и данных плагина', async () => {
+  const instance = { ...originalDocument, requisites: { Источник: [] } };
+  const type = { ...sourceType, schema: { fields: [{ ...sourceField, type: 'doc-array' }] } };
+  const set: DocumentSet = { id: 'set', name: 'Комплект', sectionId: 'section',
+    createdAt: instance.createdAt, updatedAt: instance.updatedAt, instances: [instance] };
+  const external = { severity: 'error', code: 'invalid-source-data', path: 'Источник[0].Карточка',
+    field: { key: 'Источник', isExternal: true } } as const;
+  const oldMessage = 'Ошибка в ссылке из прежнего CSV.';
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  client.setQueryData([...resolutionDiagnosticsKey(instance.id), instance.updatedAt], [{ ...external, message: oldMessage }]);
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { id: 'csv' } });
+  const { result: file } = renderHook(() => useUpdateDataSetFile(), { wrapper });
+  await act(async () => {
+    await file.current.mutateAsync({ id: 'csv', scope: 'System', file: new File(['Ид\nДокумент'], 'data.csv') });
+  });
+  expect(apiClient.put).toHaveBeenCalledWith('/datasets/files/csv', expect.any(FormData));
+
+  const validate = vi.fn().mockResolvedValue({ data: [{ ...external, message: sourceError }] });
+  vi.mocked(apiClient.get).mockImplementation(async url => {
+    if (url === '/document-sets/set') return { data: set };
+    if (url === '/document-types') return { data: [type, materialType] };
+    if (url === '/datasets/bindings') return { data: [{ ...binding, targetFieldKey: 'Источник' }] };
+    if (url === '/generate/validate/doc') return validate();
+    if (url === '/account/access') return { data: { permissions: [], modules: [] } };
+    return { data: [] };
+  });
+  renderDocumentEditor(client);
+  fireEvent.click(await screen.findByRole('button', { name: /Заполняются автоматически/u }));
+  await screen.findByText(`${external.path} — ${sourceError}`);
+  expect(screen.queryByText(`${external.path} — ${oldMessage}`)).toBeNull();
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Генерация' }));
+  const generation = await screen.findByRole('tabpanel', { name: 'Генерация' });
+  expect(within(generation).getByText(sourceError)).toBeDefined();
+  expect(validate).toHaveBeenCalledTimes(1);
 });
 
 it.each([false, true])('игнорирует запоздалый GET привязок после удаления файла (редактор открыт: %s)', async keepOpen => {
@@ -341,6 +382,49 @@ it('игнорирует запоздалую диагностику прежн�
   expect(screen.queryByText(sourceError)).toBeNull();
 });
 
+it('после снятия и сохранения последней ручной ссылки проверяет действующий профиль уровня', async () => {
+  const path = 'Уровень.стройка.Ссылка';
+  const diagnostic = { severity: 'error', code: 'invalid-source-data', path, message: sourceError,
+    field: { key: 'Уровень', isExternal: true } } as const;
+  const instance = { ...originalDocument, requisites: { Уровень: {
+    $ref: 'instance', instanceId: healthySource.instanceId, displayName: healthySource.displayName,
+  } } };
+  const saved = { ...instance, requisites: { Уровень: null }, updatedAt: savedDocument.updatedAt };
+  const type = { ...sourceType, schema: { fields: [{ ...sourceField, key: 'Уровень', type: 'doc-ref', typeId: sourceType.id }] } };
+  const profile = { ...materialType, id: 'construction-profile', schema: { tags: ['profile.construction'], fields: [] } };
+  const set: DocumentSet = { id: 'set', name: 'Комплект', sectionId: 'section',
+    createdAt: instance.createdAt, updatedAt: instance.updatedAt, instances: [instance] };
+  const validate = vi.fn().mockResolvedValue({ data: [diagnostic] });
+  const readSet = vi.fn().mockResolvedValueOnce({ data: set }).mockResolvedValue({ data: { ...set, instances: [saved] } });
+  vi.mocked(apiClient.get).mockImplementation(async url => {
+    if (url === '/document-sets/set') return readSet();
+    if (url === '/document-sets/set/available-instances') return { data: [replacement] };
+    if (url === '/document-types') return { data: [type, materialType, profile] };
+    if (url === '/generate/validate/doc') return validate();
+    if (url === '/account/access') return { data: { permissions: [], modules: [] } };
+    return { data: [] };
+  });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: saved });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderDocumentEditor(client);
+
+  const note = `${path} — ${sourceError}`;
+  await screen.findByText(note);
+  fireEvent.click(screen.getByRole('button', { name: 'Снять ссылку' }));
+  expect(screen.getByText(note)).toBeDefined();
+  fireEvent.click(screen.getByRole('tab', { name: 'Генерация' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Сохранить' }));
+  const generation = await screen.findByRole('tabpanel', { name: 'Генерация' });
+  expect(apiClient.put).toHaveBeenCalledWith('/document-sets/set/documents/doc/requisites', { Уровень: null });
+  await within(generation).findByText(sourceError);
+  expect(validate).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Реквизиты' }));
+  expect(await screen.findByText(note)).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Снять ссылку' })).toBeNull();
+  expect(validate).toHaveBeenCalledTimes(2);
+});
+
 it.each(['успех', 'ошибка'])('при переходе в «Генерацию» использует сохранённую ссылку до перечитывания комплекта (%s)', async refresh => {
   const diagnostic = { severity: 'error', code: 'invalid-source-data', path: 'Источник', message: sourceError };
   const documentSet: DocumentSet = { id: 'set', name: 'Комплект', sectionId: 'section',
@@ -364,11 +448,7 @@ it.each(['успех', 'ошибка'])('при переходе в «Генер
   });
   vi.mocked(apiClient.put).mockResolvedValue({ data: { ...savedDocument, updatedAt: '2026-05-12T10:01:00.1234507Z' } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}>
-    <MemoryRouter initialEntries={['/document-sets/site/sets/set/documents/doc']}><SnackbarProvider>
-      <Routes><Route path="/document-sets/:constructionId/sets/:setId/documents/:instanceId" element={<DocumentEditorPage />} /></Routes>
-    </SnackbarProvider></MemoryRouter>
-  </QueryClientProvider>);
+  renderDocumentEditor(client);
 
   let showedOldError = false;
   const watcher = new MutationObserver(() => {

@@ -1,17 +1,32 @@
-import { isFieldRef, type FieldRef } from '@/shared/api/types';
+import { isFieldRef, type DataSetBinding, type DocumentInstance, type DocumentType, type FieldRef } from '@/shared/api/types';
 import type { ResolutionDiagnostic } from '@/shared/api/documentSets';
+import { FUNCTIONAL_TAG, hasTag } from '@/shared/api/tags';
 
 const topField = (path: string) => path.split(/[.[]/)[0];
 
-// ── Обнаружение неразрешённых ссылок в значениях ────────────────────────────
-// Выделено из editor/index.tsx (#490). Отдельно от бейджа: чистая функция и компонент в одном
-// модуле — это ровно то, на что справедливо ругается react-refresh.
-
-export function containsRef(v: unknown): boolean {
+function containsRef(v: unknown): boolean {
   if (isFieldRef(v)) return true;
   if (Array.isArray(v)) return v.some(containsRef);
   if (v != null && typeof v === 'object') return Object.values(v).some(containsRef);
   return false;
+}
+
+export function hasLevelProfileType(types: readonly DocumentType[]): boolean {
+  return types.some(type => {
+    const tags = (type.schema as { tags?: string[] }).tags;
+    return hasTag(tags, FUNCTIONAL_TAG.profileConstruction)
+      || hasTag(tags, FUNCTIONAL_TAG.profileSection) || hasTag(tags, FUNCTIONAL_TAG.profileSet);
+  });
+}
+
+export function shouldCheckResolution(
+  { requisites, pluginData }: Pick<DocumentInstance, 'requisites' | 'pluginData'>,
+  hasLevelProfile: boolean,
+  bindings: { data?: readonly DataSetBinding[]; isError: boolean },
+): boolean {
+  // Проверка выпуска доступна и без права читать список привязок.
+  return hasLevelProfile || bindings.isError || !!bindings.data?.length
+    || containsRef(requisites) || containsRef(pluginData);
 }
 
 export function brokenRefCountsByField(paths: Set<string>): Map<string, number> {

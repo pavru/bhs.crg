@@ -14,7 +14,7 @@ import { QualityLinksTab } from './QualityLinksTab';
 import { Modal, ModalAction, ModalExit, ModalPrimary } from '@/shared/ui/Modal';
 import { Button, IconButton } from '@/shared/ui/Button';
 import { TabPanel, Tabs } from '@/shared/ui/Tabs';
-import { containsRef } from './brokenRefs';
+import { hasLevelProfileType, shouldCheckResolution } from './brokenRefs';
 import { BrokenCount } from './BrokenCount';
 import { RequisitesTab } from './RequisitesTab';
 import { GenerationTab } from './GenerationTab';
@@ -89,15 +89,16 @@ export function InstanceEditor({ instance: fallbackInstance, setId, docType, all
   const instance = currentSet?.instances.find(i => i.id === fallbackInstance.id) ?? fallbackInstance;
   const schemaFields = docType ? resolveEffectiveFields(docType, allDocTypes) : [];
   const [tab, setTab] = useState<InstanceTab>('requisites');
-  // Свод битых ссылок для бейджа на вкладке «Реквизиты» (issue #334). Общий кэш с индикаторами полей
-  // (тот же queryKey) — без второго запроса; учитываем ссылки в реквизитах и данных плагина.
-  const { data: editorDiagnostics } = useResolutionDiagnostics(instance, containsRef(instance.requisites) || containsRef(instance.pluginData));
+  const bindingQuery = useListDataSetBindings({ ownerId: instance.id });
+  const checkResolution = shouldCheckResolution(instance, hasLevelProfileType(allDocTypes), bindingQuery);
+  // Свод битых ссылок для бейджа на вкладке «Реквизиты» из общего кэша (issue #334).
+  const { data: editorDiagnostics } = useResolutionDiagnostics(instance, checkResolution);
   const brokenTabCount = useMemo(() => brokenRefPaths(editorDiagnostics).size, [editorDiagnostics]);
   // Устаревшие источники документа (issue #815) — счёт по ИСТОЧНИКАМ, а не по полям: действие
   // («Перераспознать») применяется к источнику, и «устарели источники: 2» отвечает на вопрос
   // «сколько раз мне это делать». Признак висит на вкладке «Источники данных» потому, что ряд вкладок
   // виден всегда: секция связанных полей свёрнута по умолчанию, а из разделов формы виден только открытый.
-  const { data: docBindings = [] } = useListDataSetBindings({ ownerId: instance.id });
+  const { data: docBindings = [] } = bindingQuery;
   const staleSourceCount = useMemo(
     () => new Set(docBindings.filter(b => b.source?.recognitionStale).map(b => b.sourceId)).size,
     [docBindings]);
@@ -274,7 +275,8 @@ export function InstanceEditor({ instance: fallbackInstance, setId, docType, all
       )}
       {tab === 'generation' && (
         <TabPanel id={TABS_ID} value="generation" className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
-          <GenerationTab instance={instance} setId={setId} schemaFieldKeys={schemaFields.map(f => f.key)} />
+          <GenerationTab instance={instance} setId={setId} schemaFieldKeys={schemaFields.map(f => f.key)}
+            checkResolution={checkResolution} />
         </TabPanel>
       )}
       {/* Источники данных (issue #296, фаза 3) — пакетные операции уровня документа: обзор привязок,

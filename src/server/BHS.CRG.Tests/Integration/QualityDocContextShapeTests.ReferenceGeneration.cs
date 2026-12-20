@@ -296,7 +296,7 @@ public partial class QualityDocContextShapeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task InvalidSourceDiagnosticDisappearsWhenTheCsvBindingIsRemoved(bool deleteFile)
+    public async Task InvalidSourceDiagnosticFollowsCsvReplacementAndRemoval(bool deleteFile)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -313,20 +313,28 @@ public partial class QualityDocContextShapeTests
                 """)));
         var registry = await m.Send(new AddDocumentToSetCommand(seed.SetId, registryType.Id));
         await m.Send(new UpdateRequisitesCommand(registry.Id, J("{'Акты':[]}")));
-        await BindAsync(scope, registry.Id, "Акты", $"Ид\n{csvAct.Id}\n", new(), seed.ActTypeId, byIdColumn: "Ид");
+        var healthyAct = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await BindAsync(scope, registry.Id, "Акты", $"Ид\n{healthyAct.Id}\n", new(), seed.ActTypeId, byIdColumn: "Ид");
         var view = DocumentView.From((await m.Send(new GetDocumentInstanceQuery(registry.Id)))!);
         var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
         var schemas = await builder.LoadSchemasAsync(default);
+        var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
+        var binding = Assert.Single(await data.ListBindingsAsync(registry.Id, default));
+        var fileId = Assert.IsType<BindingFileDto>(binding.Source?.File).Id;
+
+        var initial = await builder.BuildAsync(view, TestAccess.All, schemas, default);
+        Assert.DoesNotContain(initial.All, item => item.Code == "invalid-source-data");
+        var newCsv = Encoding.UTF8.GetBytes($"Ид\n{csvAct.Id}\n");
+        Assert.NotNull(await data.ReplaceFileAsync(fileId, new(newCsv, "replacement.csv", "text/csv", null), default));
+        Assert.Equal(binding.Id, Assert.Single(await data.ListBindingsAsync(registry.Id, default)).Id);
 
         var bound = await builder.BuildAsync(view, TestAccess.All, schemas, default);
         var diagnostic = Assert.Single(bound.Resolution, item => item.Code == "invalid-source-data");
         Assert.Equal("Акты[0].Материалы[0].Качество", diagnostic.Path);
         Assert.Equal(new ResolutionDiagnosticField("Акты", true), diagnostic.Field);
 
-        var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
-        var binding = Assert.Single(await data.ListBindingsAsync(registry.Id, default));
         var removed = deleteFile
-            ? await data.DeleteFileAsync(Assert.IsType<BindingFileDto>(binding.Source?.File).Id, default)
+            ? await data.DeleteFileAsync(fileId, default)
             : await data.DeleteBindingAsync(binding.Id, default);
         Assert.True(removed);
         var detached = await builder.BuildAsync(view, TestAccess.All, schemas, default);

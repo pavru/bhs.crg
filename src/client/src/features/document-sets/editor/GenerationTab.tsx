@@ -13,7 +13,6 @@ import { InstanceAuditModal } from './InstanceAuditModal';
 import { DocumentTemplateParams } from './DocumentTemplateParams';
 import { effectiveTemplateOf, paramTemplateIds, unknownTemplateRefs } from './templateRefs';
 import { Button } from '@/shared/ui/Button';
-import { containsRef } from './brokenRefs';
 import { Tooltip } from '@/shared/ui/Tooltip';
 import { GenerationTemplateRows } from './GenerationTemplateRows';
 
@@ -65,7 +64,9 @@ function extractDiagnostics(err: unknown): ResolutionDiagnostic[] | null {
   return Array.isArray(data?.diagnostics) ? data!.diagnostics! : null;
 }
 
-export function GenerationTab({ instance, setId, schemaFieldKeys }: { instance: DocumentInstance; setId: string; schemaFieldKeys: string[] }) {
+export function GenerationTab({ instance, setId, schemaFieldKeys, checkResolution }: {
+  instance: DocumentInstance; setId: string; schemaFieldKeys: string[]; checkResolution: boolean;
+}) {
   const [auditOpen, setAuditOpen] = useState(false);
   // Кнопка отправки — по ПРАВУ, а не по имени роли (ТЗ ID-4.1, issue #989). Состав роли меняют в
   // редакторе, а имя остаётся прежним: проверка по имени означала, что носитель заведённой
@@ -79,7 +80,7 @@ export function GenerationTab({ instance, setId, schemaFieldKeys }: { instance: 
   // Диагностика ссылок из общего кэша (issue #334): те же данные, что и индикаторы битых ссылок на
   // полях реквизитов — один запрос, без расхождений. Локальный override — результат генерации-гейта.
   const { data: sharedDiagnostics, refetch: refetchDiagnostics, isFetching: validating } =
-    useResolutionDiagnostics(instance, containsRef(instance.requisites) || containsRef(instance.pluginData));
+    useResolutionDiagnostics(instance, checkResolution);
   const [diagnostics, setDiagnostics] = useState<ResolutionDiagnostic[] | null>(null);
   const shownDiagnostics = diagnostics ?? sharedDiagnostics ?? null;
   const mutation = useGenerateDocument();

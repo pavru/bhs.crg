@@ -27,7 +27,7 @@ import { SourceOriginIcon } from '@/shared/ui/SourceOriginIcon';
 import { mergeBindingPreviewsIntoValues } from '@/shared/api/datasetHelpers';
 import { Button } from '@/shared/ui/Button';
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog';
-import { brokenRefCountsByField, containsRef, invalidSourceDiagnosticsByField } from './brokenRefs';
+import { brokenRefCountsByField, hasLevelProfileType, invalidSourceDiagnosticsByField, shouldCheckResolution } from './brokenRefs';
 import { BrokenRefNote } from '../fields/BrokenRef';
 import { BrokenCount } from './BrokenCount';
 import { Tooltip } from '@/shared/ui/Tooltip';
@@ -115,7 +115,8 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   // табличные (targetFieldKey, issue #17) + скалярные (ключи мэппинга, issue #55). Для скалярной
   // привязки эффективный маппинг — собственный (binding.mapping), а если он пуст — с материализации
   // источника (binding.source.materializeMapping, issue #19), см. DataSetMappingValue.EffectiveMappingJson.
-  const { data: dsBindings = [] } = useListDataSetBindings({ ownerId: instance.id });
+  const { data: bindings, isError: bindingsFailed } = useListDataSetBindings({ ownerId: instance.id });
+  const dsBindings = bindings ?? [];
   const sourceBoundFields = useMemo(() => new Set(dsBindings.flatMap(bindingFieldKeys)), [dsBindings]);
   // Поля, чей источник — распознанный скан (то же правило разбора привязки, что выше; признак
   // происхождения считает сервер). Человеку у read-only поля иначе неоткуда узнать, что значение
@@ -150,11 +151,12 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
     () => bindableFields(schemaFields).filter(f => isScalarField(f) && f.type !== 'file'),
     [schemaFields]);
 
-  // Битые ссылки (issue #332): цель удалена. Диагностику резолва тянем ОДИН раз в общий кэш (её же
-  // читает панель «Проверить ссылки»), только если в реквизитах есть ссылки. Instance-промахи фронт
-  // ловит сам в DocRefField; catalog/глубокие пути приходят из этой диагностики (code=leftover-ref).
-  const hasRefValues = useMemo(() => containsRef(values) || containsRef(instance.pluginData), [values, instance.pluginData]);
-  const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance, hasRefValues);
+  // «Проверить ссылки» читает тот же кэш. Привязки и профили могут добавить ссылки на сервере.
+  const hasLevelProfile = hasLevelProfileType(allDocTypes);
+  const checkResolution = useMemo(() => shouldCheckResolution(
+    { requisites: values, pluginData: instance.pluginData }, hasLevelProfile, { data: bindings, isError: bindingsFailed }),
+    [values, instance.pluginData, hasLevelProfile, bindings, bindingsFailed]);
+  const { data: resolutionDiagnostics, isFetching: checkingRefs, isSuccess: checkedRefs } = useResolutionDiagnostics(instance, checkResolution);
   const brokenPaths = useMemo(() => brokenRefPaths(resolutionDiagnostics), [resolutionDiagnostics]);
   const invalidSources = useMemo(() => invalidSourceDiagnosticsByField(checkedRefs && !checkingRefs ? resolutionDiagnostics : undefined,
     instance.requisites, values), [checkedRefs, checkingRefs, resolutionDiagnostics, instance.requisites, values]);
@@ -697,10 +699,6 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
   }
 
   const helpText = (docType?.schema as { help?: string } | undefined)?.help?.trim();
-  const hasLevelProfile = allDocTypes.some(t => {
-    const tags = (t.schema as { tags?: string[] }).tags ?? [];
-    return hasTag(tags, 'profile.construction') || hasTag(tags, 'profile.section') || hasTag(tags, 'profile.set');
-  });
 
   return (
     <div className="flex flex-col min-h-0 flex-1">
