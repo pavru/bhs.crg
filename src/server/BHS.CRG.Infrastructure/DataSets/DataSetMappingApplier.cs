@@ -16,6 +16,16 @@ public static class DataSetMappingApplier
     public delegate Task<object?> RefResolver(
         DataSetRefMapping refMap, IReadOnlyDictionary<string, string?> row, string path, CancellationToken ct);
 
+    // Помечаем только объекты, оставшиеся после приведения значений. Пустой @@inline остаётся пустым.
+    public static void MarkInlineTypes(Dictionary<string, object?> value, string token, string marker)
+    {
+        if (DataSetMappingValue.ParseInline(token) is not { } inline) return;
+        value[marker] = inline.TypeId;
+        foreach (var (key, childToken) in inline.Fields)
+            if (value.GetValueOrDefault(key) is Dictionary<string, object?> child)
+                MarkInlineTypes(child, childToken, marker);
+    }
+
     public static async Task<object?> ApplyAsync(
         string mapVal, IReadOnlyDictionary<string, string?>? row,
         RefResolver resolveRef, string path, CancellationToken ct)

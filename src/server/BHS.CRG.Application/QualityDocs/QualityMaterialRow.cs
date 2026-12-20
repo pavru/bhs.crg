@@ -17,6 +17,7 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         var materialTypes = schema.MaterialTypesWithBases();
         var evidence = new QualityMaterialEvidence(schema, allTypes, references);
         var target = MaterialIdentity.QualityDocFieldOf(allTypes);
+        var inlineTypeKey = context.QualityReferenceKey is { } marker ? RefProvenance.InlineTypeKey(marker) : null;
         var unique = new Dictionary<string, QualityMaterialRow>(StringComparer.Ordinal);
         foreach (var (key, type) in schema.MaterialRowFields(documentTypeId))
             if (!context.TabularBindingTypes.ContainsKey(key)) CollectField(key, type, tabular: false);
@@ -39,7 +40,8 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                 return;
             }
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
-            var type = schema.TypeOf(value, declared);
+            var schemaType = schema.TypeOf(value, declared);
+            var type = schemaType ?? schema.MappedTypeOf(value, inlineTypeKey);
             if ((tabular || type is { } id && materialTypes.Contains(id)) && fields.Length != 0)
             {
                 var referenceFields = schema.ReferenceFields(type);
@@ -65,16 +67,17 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                         ? null : keys.Legacy, string.Join(" · ", label), idValues) { MaterialTypeId = type });
                 }
             }
-            if (type is { } known)
+            if (schemaType is { } known)
             {
                 foreach (var (key, child) in schema.MaterialRowFields(known))
                     if (key != target && value.TryGetProperty(key, out var nested)) Walk(nested, child, tabular: false, depth + 1);
                 return;
             }
 
-            // У сохранённого @@inline может исчезнуть typeId поля-обёртки. У раскрытой карточки остаётся её фактический тип.
+            // Сохранённый маппинг может содержать материал на пути, которого уже нет в схеме обёртки.
             foreach (var property in value.EnumerateObject())
-                if (property.Name != target) Walk(property.Value, null, tabular: false, depth + 1);
+                if (property.Name != target)
+                    Walk(property.Value, schema.FieldType(type, property.Name), tabular: false, depth + 1);
         }
     }
 }

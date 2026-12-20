@@ -14,7 +14,7 @@ public interface IEntityResolver
     /// <param name="keepRefProvenance">
     /// Пометить развёрнутые ссылки идентификатором того, ЧТО развернулось (issue #594, #595):
     /// <see cref="RefProvenance.EntryIdKey"/> у записи каталога, <see cref="RefProvenance.InstanceIdKey"/>
-    /// у документа. Резолв в остальном тот же.
+    /// у документа. Внешний снимок сохраняет доступные поля карточки при повреждённой основе.
     ///
     /// По умолчанию выключено, и это не осторожность ради осторожности: генерация PDF отдаёт
     /// результат резолва прямо в data.json шаблона, а sync-on-save общих данных — в БД. Служебный
@@ -24,7 +24,7 @@ public interface IEntityResolver
     Task<GenerationContext> ResolveAsync(DocumentView instance, bool keepRefProvenance = false,
         CancellationToken ct = default);
 
-    /// <summary>Сохраняет ID записей для подбора сертификатов под временным ключом контекста.</summary>
+    /// <summary>Включает временные метки записей и типов маппинга для подбора сертификатов.</summary>
     Task<GenerationContext> ResolveForQualityLinksAsync(DocumentView instance, CancellationToken ct = default)
         => ResolveAsync(instance, ct: ct);
 

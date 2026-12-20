@@ -266,7 +266,9 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
             case "catalog" when CatalogRefs.EntryId(node) is { } entryId:
             {
                 var (resolved, typeId) = await ReadCatalogEntryAsync(entryId, references, ct);
-                if (resolved.InvalidCatalogId is { } sourceId)
+                // Внешний снимок показывает сохранившиеся поля карточки. При выпуске ссылка остаётся ошибкой.
+                if (resolved.InvalidCatalogId is { } sourceId
+                    && (references.EntryProvenanceKey != RefProvenance.EntryIdKey || resolved.Data.ValueKind != JsonValueKind.Object))
                     return WithMeta(WithMeta(node, RefUnresolved.Key, RefUnresolved.InvalidSourceData),
                         RefUnresolved.InvalidCatalogSourceKey, sourceId.ToString());
                 if (resolved.Data.ValueKind == JsonValueKind.Undefined) return node.Clone();

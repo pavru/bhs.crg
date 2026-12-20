@@ -42,9 +42,15 @@ public sealed class MaterialKeySchema
             .Select(group => group.Key).ToHashSet();
     }
 
-    public Guid? TypeOf(JsonElement row, Guid? declared) =>
-        row.ValueKind == JsonValueKind.Object && row.TryGetProperty(TypeStamper.TypeIdKey, out var stamp)
-        && stamp.ValueKind == JsonValueKind.String && Guid.TryParse(stamp.GetString(), out var id) ? id : declared;
+    public Guid? TypeOf(JsonElement row, Guid? declared) => ReadType(row, TypeStamper.TypeIdKey) ?? declared;
+
+    // Сохранённое назначение @@inline дополняет отсутствующий тип, пока это назначение существует.
+    internal Guid? MappedTypeOf(JsonElement row, string? inlineTypeKey) => inlineTypeKey is not null
+        && ReadType(row, inlineTypeKey) is { } mapped && inline.ContainsKey(mapped) ? mapped : null;
+
+    private static Guid? ReadType(JsonElement row, string key) => row.ValueKind == JsonValueKind.Object
+        && row.TryGetProperty(key, out var stamp) && stamp.ValueKind == JsonValueKind.String
+        && Guid.TryParse(stamp.GetString(), out var id) ? id : null;
 
     public bool IsMaterial(Guid typeId) => materials.Contains(typeId);
 
