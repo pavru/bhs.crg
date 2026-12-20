@@ -182,12 +182,29 @@ public static class MaterialIdentity
         Dictionary<int, HashSet<Guid>> CatalogTypes, HashSet<int> SharedText, HashSet<int> LegacyTextUnits,
         Dictionary<int, HistoryField>[] Shapes)
     {
+        public int[] PopulatedPositions(string[] parts) => Enumerable.Range(0, Math.Min(Count, parts.Length))
+            .Where(slot => parts[slot].Length > 0).ToArray();
+
+        public HashSet<int> StableTextSlots(IReadOnlyList<int> populated)
+        {
+            var stable = Text.Where(slot => !Units.Contains(slot)).ToHashSet();
+            // Подтверждение имени может уточнить ссылки, но не меняет набор заполненных позиций.
+            var possible = CoveringShapes(populated).ToArray();
+            if (possible.Length > 0)
+                stable.UnionWith(Mixed.Union(SharedText).Where(slot => possible.All(shape =>
+                    shape.GetValueOrDefault(slot) is { Text: true, Unit: false, Reference: false })));
+            return stable;
+        }
+
+        private IEnumerable<Dictionary<int, HistoryField>> CoveringShapes(IReadOnlyList<int> populated) =>
+            Shapes.Where(shape => populated.All(shape.ContainsKey));
+
         public Dictionary<int, HistoryField>[] CompatibleShapes(IReadOnlyList<int> populated,
             IReadOnlyDictionary<int, Guid> observedTypes, IReadOnlyDictionary<Guid, DocumentType> types)
         {
             // Сначала проверяем форму ключа и цели ссылок. Среди допустимых схем предпочтительны те,
             // которые объясняют больше UUID видимыми карточками.
-            var compatible = Shapes.Where(shape => populated.All(shape.ContainsKey))
+            var compatible = CoveringShapes(populated)
                 .Select(shape => (Shape: shape, Matches: MatchingReferences(shape, observedTypes, types)))
                 .Where(shape => shape.Matches >= 0).ToArray();
             if (compatible.Length == 0) return [];

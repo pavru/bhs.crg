@@ -314,18 +314,37 @@ public partial class QualityDocContextShapeTests
             new() { [0] = ["кабель"] }, [], "");
     }
 
-    [Fact]
-    public void HistorySuggestion_NameMatchSkipsConflictingTextUuidsInBothDirections()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HistorySuggestion_NameMatchSkipsConflictingTextUuidsInBothDirections(bool mixed)
     {
         const int batchSize = 400;
         var documentId = Guid.NewGuid();
         var maker = Guid.NewGuid();
-        var stableSlots = new HashSet<int> { 2 };
+        var makerType = Type("Производители", "{'fields':[]}");
+        var articleType = Type("Номера", "{'fields':[]}");
+        var cable = Type("Кабель", $$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']},
+              {'key':'Номер','type':'string','tags':['identity:3']},
+              {'key':'Цвет','type':'string','tags':['identity:4']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var accessory = Type("Фурнитура", $$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']},
+              {'key':'Номер','type':'complex','typeId':'{{articleType.Id}}','tags':['identity:3']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var schema = MaterialIdentity.HistorySlotsOf(mixed ? [makerType, articleType, cable, accessory] : [makerType, cable],
+            new HashSet<Guid>());
+        Assert.Equal(mixed, schema.Mixed.Contains(2));
         var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>> { [(1, maker)] = new HashSet<string> { "север" } };
         var legacy = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: true)).ToArray();
         var current = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: false)).ToArray();
-        var nameIndex = new HistoryCandidateIndex(legacy, names, stableSlots);
-        var referenceIndex = new HistoryCandidateIndex(current, names, stableSlots);
+        var nameIndex = new HistoryCandidateIndex(legacy, names, schema);
+        var referenceIndex = new HistoryCandidateIndex(current, names, schema);
         Assert.Equal(0, current.Sum(row => nameIndex.Find(row.Evidence).Length));
         Assert.Equal(0, legacy.Sum(row => referenceIndex.Find(row.Evidence).Length));
 
@@ -334,17 +353,26 @@ public partial class QualityDocContextShapeTests
         var sameReference = Row(article, oldName: false);
         var emptyName = Row("", oldName: true);
         var emptyReference = Row("", oldName: false);
-        var nameWithMatch = new HistoryCandidateIndex([.. legacy, sameName, emptyName], names, stableSlots);
-        var referenceWithMatch = new HistoryCandidateIndex([.. current, sameReference, emptyReference], names, stableSlots);
+        var nameWithMatch = new HistoryCandidateIndex([.. legacy, sameName, emptyName], names, schema);
+        var referenceWithMatch = new HistoryCandidateIndex([.. current, sameReference, emptyReference], names, schema);
         Assert.Equal([sameName, emptyName], nameWithMatch.Find(sameReference.Evidence));
         Assert.Equal([sameReference, emptyReference], referenceWithMatch.Find(sameName.Evidence));
 
-        // Если роль позиции может измениться после сопоставления имени, раннего отказа нет.
-        var withUnresolvedRole = new HistoryCandidateIndex([sameName], names);
-        Assert.Same(sameName, Assert.Single(withUnresolvedRole.Find(current[0].Evidence)));
+        if (mixed)
+        {
+            // Без цвета допустимы обе схемы. Определённость на одной стороне недостаточна для раннего отказа.
+            var unresolvedReference = Row(Guid.NewGuid().ToString(), oldName: false, color: "");
+            var resolvedName = new HistoryCandidateIndex([sameName], names, schema);
+            var unresolved = new HistoryCandidateIndex([unresolvedReference], names, schema);
+            Assert.Same(sameName, Assert.Single(resolvedName.Find(unresolvedReference.Evidence)));
+            Assert.Same(unresolvedReference, Assert.Single(unresolved.Find(sameName.Evidence)));
+        }
 
-        HistoryRow Row(string value, bool oldName) => new(documentId,
-            new(["кабель", oldName ? "север" : maker.ToString(), value], oldName ? [] : new() { [1] = maker },
-                new() { [0] = ["кабель"] }, value.Length == 0 ? [] : new() { [2] = value }, ""));
+        HistoryRow Row(string value, bool oldName, string color = "красный") => new(documentId,
+            new(["кабель", oldName ? "север" : maker.ToString(), value, color], oldName ? [] : new() { [1] = maker },
+                new() { [0] = ["кабель"], [3] = [color] }, value.Length == 0 ? [] : new() { [2] = value }, ""));
+
+        static DocumentType Type(string name, string fields) => DocumentType.Create(name, name, DocumentTypeKind.Composite,
+            null, J(fields), TypeOwner.Core, TypeVisibility.Shared);
     }
 }

@@ -80,12 +80,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var names = nameCandidates.Count == 0 ? new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>()
             : await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates, references.Slots.CatalogTypes, types, ct);
         var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
-        var candidateIndex = new Lazy<HistoryCandidateIndex>(() =>
-        {
-            var stableTextSlots = previousKeys.Concat(currentKeys).SelectMany(evidence => evidence.Literals.Keys)
-                .Where(slot => references.Slots.Text.Contains(slot) && !references.Slots.Units.Contains(slot)).ToHashSet();
-            return new(history, names, stableTextSlots);
-        });
+        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names, references.Slots));
         var result = new List<LinkSuggestion>();
         foreach (var (material, evidence, best) in probes)
         {
@@ -205,8 +200,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         IReadOnlyDictionary<int, Guid> uuids, ReferenceEvidence schema, bool inferNames = false)
     {
         if (!inferNames && schema.Slots.SharedText.Count == 0 && !uuids.Keys.Any(schema.Slots.Mixed.Contains)) return [];
-        var populated = Enumerable.Range(0, Math.Min(schema.Slots.Count, parts.Length))
-            .Where(index => parts[index].Length > 0).ToArray();
+        var populated = schema.Slots.PopulatedPositions(parts);
         var observedTypes = uuids.Where(pair => pair.Key < schema.Slots.Count && !schema.Slots.Text.Contains(pair.Key)
                 && schema.ReferenceTypes.ContainsKey(pair.Value))
             .ToDictionary(pair => pair.Key, pair => schema.ReferenceTypes[pair.Value]);
