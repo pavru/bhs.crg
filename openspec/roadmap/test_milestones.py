@@ -166,6 +166,7 @@ class RoadmapTests(unittest.TestCase):
         history, schedule = 'unf-12-history', 'unf-11-schedule'
         master = published_archives('unf-10-apply-refresh')
         confirm_steps(changes, master, history, '1', 'accept-1', '2A', '2B')
+        confirm_steps(changes, master, schedule, '1', 'accept-1', '2A', '2B', '2C')
         confirm_steps(changes, {}, schedule, '2D')
         attach_milestones(changes, definitions, master)
         self.assertEqual(changes[history]['milestones'][1]['startable'], [])
@@ -1967,6 +1968,32 @@ class RoadmapTests(unittest.TestCase):
                     attach_milestones(plan, definitions, evidence)
                     self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], archived)
 
+    def test_unf_after_selectors_wait_for_archive_required_by_published_pr(self):
+        desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        provider = example_change(target, done=True).replace(f'`{target}#start` |',
+                                                             f'`{target}#start`, `{packages}` |', 1)
+        title, sections = parse_tasks(provider, target)
+        changes[target] = {'title': title, 'sections': sections, 'archived': False,
+                           'path': f'openspec/changes/{target}'}
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        definitions[target] = {'parts': {'1': {'title': 'Первый шаг'}}}
+        for after in ({'ref': f'{target}#1'}, {'ref': target, 'tasks': ['1.1']}):
+            plan_config = copy.deepcopy(definitions)
+            plan_config[desk]['parts']['1']['after'].append({**after, 'for': ['1.1']})
+            config = json.dumps({'changes': plan_config}, ensure_ascii=False, indent=2)
+            for archived in (False, True):
+                with self.subTest(after=after, archived=archived):
+                    plan = copy.deepcopy(changes)
+                    evidence, wait = config_evidence(plan, config, config, config,
+                        (desk, desk_text, desk_text, desk_text), (target, provider, provider, provider))
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh'))
+                    if archived:
+                        evidence.update(published_archives(packages))
+                    attach_milestones(plan, plan_config, evidence)
+                    self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], archived)
+
     def test_unf_final_acceptance_waits_for_archive_required_by_published_pr(self):
         desk, packages = 'unf-14-operator-desk', 'unf-13-packages'
         changes, definitions = unf_without_progress()
@@ -1992,8 +2019,8 @@ class RoadmapTests(unittest.TestCase):
                     attach_milestones(plan, definitions, evidence)
                     self.assertEqual(plan[desk]['completionWait'] is None, archived)
 
-    def test_unf_local_acceptance_respects_own_pr_reordering(self):
-        desk = 'unf-14-operator-desk'
+    def test_unf_pr_reordering_keeps_own_acceptance_and_external_dependencies_ready(self):
+        desk, packages = 'unf-14-operator-desk', 'unf-13-packages'
         changes, definitions = unf_without_progress()
         original = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
         published = (original.replace('- [ ] 1.', '- [x] 1.')
@@ -2004,11 +2031,22 @@ class RoadmapTests(unittest.TestCase):
                                       f'| `{desk}#{node}` | `{desk}#{after}` |', 1)
         changes[desk]['sections'] = parse_tasks(working, desk)[1]
         config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
-        evidence, wait = config_evidence(changes, config, config, config, (desk, working, published, published))
-        self.assertIsNone(wait)
-        evidence.update(published_archives('unf-10-apply-refresh'))
-        attach_milestones(changes, definitions, evidence)
-        self.assertEqual(changes[desk]['milestones'][1]['startable'], ['2.13', '2.14'])
+        packages_text = (HERE.parents[1] / changes[packages]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        for step in ('2A', 'accept-1'):
+            for current in (published, working):
+                with self.subTest(step=step, synced=current == working):
+                    plan = copy.deepcopy(changes)
+                    consumer = packages_text.replace(f'| `{packages}#1` | `{packages}#start` |',
+                        f'| `{packages}#1` | `{packages}#start`, `{desk}#{step}` |', 1)
+                    self.assertNotEqual(consumer, packages_text)
+                    plan[packages]['sections'] = parse_tasks(consumer, packages)[1]
+                    evidence, wait = config_evidence(plan, config, config, config,
+                        (desk, working, published, current), (packages, consumer, consumer, consumer))
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh'))
+                    attach_milestones(plan, definitions, evidence)
+                    self.assertEqual(plan[desk]['milestones'][1]['startable'], ['2.13', '2.14'])
+                    self.assertEqual(plan[packages]['milestones'][0]['startable'], ['1.1', '1.2', '1.4'])
 
     def test_unf_external_acceptance_keeps_required_archive_until_master_removes_edge(self):
         desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
