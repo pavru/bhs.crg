@@ -148,17 +148,19 @@ public static class MaterialIdentity
         var slots = positions.Select(slot =>
         {
             var fields = bySlot[slot];
-            return (TextUnit: fields.Any(field => field.Text && field.Unit) || fields.Any() && fields.All(field => field.Unit),
-                TextProduct: fields.Any(field => field.Text && !field.Unit),
+            return (Unit: fields.Any(field => field.Unit),
+                Product: fields.Any(field => !field.Unit && (field.Text || field.Reference)),
+                LegacyTextUnit: fields.Any(field => field.Text && field.Unit) && !fields.Any(field => field.Text && !field.Unit),
                 Text: fields.Any(field => field.Text), Reference: fields.Any(field => field.Reference),
                 Targets: fields.Where(field => field.Reference).Select(field => field.Target).OfType<Guid>().ToHashSet());
         }).ToArray();
         return new(keys.Length,
-            positions.Where(slot => slots[slot].TextUnit).ToHashSet(),
+            positions.Where(slot => slots[slot].Unit).ToHashSet(),
             positions.Where(slot => slots[slot] is { Text: true, Reference: false }).ToHashSet(),
             positions.Where(slot => slots[slot] is { Text: true, Reference: true }).ToHashSet(),
             positions.Where(slot => slots[slot].Targets.Count > 0).ToDictionary(slot => slot, slot => slots[slot].Targets),
-            positions.Where(slot => slots[slot] is { TextUnit: true, TextProduct: true }).ToHashSet(), shapes);
+            positions.Where(slot => slots[slot] is { Unit: true, Product: true }).ToHashSet(),
+            positions.Where(slot => slots[slot].LegacyTextUnit).ToHashSet(), shapes);
     }
 
     private static bool IsHistoryUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged, IReadOnlySet<Guid> unitTypes,
@@ -176,8 +178,9 @@ public static class MaterialIdentity
     internal enum HistoryUuidKind { Reference, Text, Ambiguous }
     internal readonly record struct HistoryField(bool Unit, bool Text, bool Reference, Guid? Target);
 
-    internal sealed record HistorySlots(int Count, HashSet<int> TextUnits, HashSet<int> Text, HashSet<int> Mixed,
-        Dictionary<int, HashSet<Guid>> CatalogTypes, HashSet<int> SharedText, Dictionary<int, HistoryField>[] Shapes)
+    internal sealed record HistorySlots(int Count, HashSet<int> Units, HashSet<int> Text, HashSet<int> Mixed,
+        Dictionary<int, HashSet<Guid>> CatalogTypes, HashSet<int> SharedText, HashSet<int> LegacyTextUnits,
+        Dictionary<int, HistoryField>[] Shapes)
     {
         public Dictionary<int, HistoryField>[] CompatibleShapes(IReadOnlyList<int> populated,
             IReadOnlyDictionary<int, Guid> observedTypes, IReadOnlyDictionary<Guid, DocumentType> types)
@@ -209,12 +212,13 @@ public static class MaterialIdentity
         public HistoryTextKind TextKind(int slot, HistoryUuidKind uuidKind, Dictionary<int, HistoryField>[] shapes)
         {
             if (uuidKind == HistoryUuidKind.Ambiguous) return HistoryTextKind.Ambiguous;
-            if (!TextUnits.Contains(slot)) return HistoryTextKind.Product;
+            if (!Units.Contains(slot)) return HistoryTextKind.Product;
             if (!SharedText.Contains(slot)) return HistoryTextKind.Unit;
-            var roles = shapes.Select(shape => shape.GetValueOrDefault(slot)).Where(field => field.Text)
+            var roles = shapes.Select(shape => shape.GetValueOrDefault(slot)).Where(field => field.Text || field.Reference)
                 .Select(field => field.Unit).Distinct().ToArray();
-            if (roles.Length != 1) return HistoryTextKind.Ambiguous;
-            return roles[0] ? HistoryTextKind.Unit : HistoryTextKind.Product;
+            if (roles.Length == 1) return roles[0] ? HistoryTextKind.Unit : HistoryTextKind.Product;
+            // До подтверждения ссылки одна текстовая декларация единицы сохраняет прежний смысл.
+            return LegacyTextUnits.Contains(slot) ? HistoryTextKind.Unit : HistoryTextKind.Ambiguous;
         }
 
         public HistoryUuidKind UuidKind(int slot, Guid? typeId, Dictionary<int, HistoryField>[] shapes,
