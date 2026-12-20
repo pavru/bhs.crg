@@ -65,9 +65,15 @@ public sealed class SuggestLinksFromHistoryHandler(
             .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.Key.DocumentId,
                 group.SelectMany(row => row.Evidence.Tokens).ToHashSet()));
         var docNames = docs.ToDictionary(doc => doc.Id, doc => doc.DisplayName);
-        var probes = materials.Select(material => (Material: material, Evidence: ReadEvidence(material.Key, references))).ToArray();
+        var probes = materials.Select(material =>
+        {
+            var evidence = ReadEvidence(material.Key, references);
+            var best = new BestMatch(docNames);
+            best.ScoreExact(evidence.Tokens, exactCoverage[evidence.Signature]);
+            return (Material: material, Evidence: evidence, Best: best);
+        }).ToArray();
         var previousKeys = history.Select(row => row.Evidence);
-        var currentKeys = probes.Select(probe => probe.Evidence);
+        var currentKeys = probes.Where(probe => probe.Best.Value < 1).Select(probe => probe.Evidence);
         var nameCandidates = ReferencesOppositeNames(previousKeys, currentKeys).Concat(ReferencesOppositeNames(currentKeys, previousKeys))
             .Where(pair => references.Records.ContainsKey(pair.Id)).Distinct()
             .ToDictionary(pair => pair, pair => references.Records[pair.Id]);
@@ -76,10 +82,8 @@ public sealed class SuggestLinksFromHistoryHandler(
         var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
         var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names));
         var result = new List<LinkSuggestion>();
-        foreach (var (material, evidence) in probes)
+        foreach (var (material, evidence, best) in probes)
         {
-            var best = new BestMatch(docNames);
-            best.ScoreExact(evidence.Tokens, exactCoverage[evidence.Signature]);
             if (best.Value < 1 && (canBridgeFromHistory || evidence.Literals.Count > 0))
             {
                 var candidates = candidateIndex.Value.Find(evidence);
@@ -161,7 +165,7 @@ public sealed class SuggestLinksFromHistoryHandler(
                     break;
             }
         }
-        return new(parts, references, text, literals, LiteralSignature(requiredLiterals))
+        return new(parts, references, text, literals, KeyEvidence.LiteralSignature(requiredLiterals))
             { SourceParts = sourceParts, PossibleText = possibleText };
     }
 
@@ -175,6 +179,8 @@ public sealed class SuggestLinksFromHistoryHandler(
     {
         var isUuid = uuids.TryGetValue(slot, out var id);
         var typeId = schema.Records.GetValueOrDefault(id)?.TypeId;
+        if (schema.Slots.IsUnitSlot(slot, shapes)
+            && (typeId is null || schema.Slots.MatchesReferenceTarget(slot, typeId.Value, schema.Types))) return HistoryPart.Unit;
         var uuidKind = isUuid ? schema.Slots.UuidKind(slot, typeId, shapes, schema.Types) : MaterialIdentity.HistoryUuidKind.Text;
         if (uuidKind == MaterialIdentity.HistoryUuidKind.Reference)
             return typeId is { } known && schema.UnitTypes.Contains(known) ? HistoryPart.Unit : HistoryPart.Reference;
@@ -237,6 +243,7 @@ public sealed class SuggestLinksFromHistoryHandler(
         public Dictionary<int, string[]> PossibleText { get; init; } = [];
         public (string Required, string References, string Literals) Signature { get; } =
             (RequiredLiteralSignature, ReferenceSignature(References), LiteralSignature(Literals));
+        public string ReferenceSlots { get; } = string.Join(",", References.Keys.Order());
         public HashSet<string> Tokens { get; } = Text.Values.SelectMany(tokens => tokens).ToHashSet();
 
         public string? NameAt(int slot)
@@ -252,14 +259,20 @@ public sealed class SuggestLinksFromHistoryHandler(
 
         public IEnumerable<string> TokensOutsideName(int slot) => Text.Concat(PossibleText)
             .Where(pair => pair.Key != slot).SelectMany(pair => pair.Value).Distinct();
+
+        internal static string LiteralSignature(IEnumerable<KeyValuePair<int, string>> literals) =>
+            string.Join("|", literals.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Length}:{pair.Value}"));
+
+        private static string ReferenceSignature(IReadOnlyDictionary<int, Guid> references) =>
+            string.Join("|", references.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value:D}"));
     }
 
     internal sealed class HistoryCandidateIndex
     {
         private readonly IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names;
         private readonly ILookup<(string Token, string Required, string References), CandidateGroup> byToken;
-        private readonly ILookup<(int Slot, string Name, string Token), HistoryRow> byOldName;
-        private readonly ILookup<(int Slot, Guid Id, string Token), HistoryRow> byReference;
+        private readonly Dictionary<(int Slot, string Name, string Token), AliasBucket> byOldName;
+        private readonly Dictionary<(int Slot, Guid Id, string Token), AliasBucket> byReference;
         private readonly ILookup<(int Slot, string Name), Guid> referencesByName;
 
         public HistoryCandidateIndex(HistoryRow[] history, IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names)
@@ -275,11 +288,13 @@ public sealed class SuggestLinksFromHistoryHandler(
                 .ToLookup(pair => pair.Name, pair => pair.Id);
             byOldName = history.SelectMany(row => row.Evidence.Names().Where(referencesByName.Contains)
                     .SelectMany(name => row.Evidence.TokensOutsideName(name.Slot).Select(token => (name.Slot, name.Name, token, row))))
-                .ToLookup(pair => (pair.Slot, pair.Name, pair.token), pair => pair.row);
+                .GroupBy(pair => (pair.Slot, pair.Name, pair.token), pair => pair.row)
+                .ToDictionary(group => group.Key, group => new AliasBucket(group));
             byReference = history.SelectMany(row => row.Evidence.References.Where(pair => names.ContainsKey((pair.Key, pair.Value)))
                     .SelectMany(reference => row.Evidence.TokensOutsideName(reference.Key)
                         .Select(token => (reference.Key, reference.Value, token, row))))
-                .ToLookup(pair => (pair.Key, pair.Value, pair.token), pair => pair.row);
+                .GroupBy(pair => (pair.Key, pair.Value, pair.token), pair => pair.row)
+                .ToDictionary(group => group.Key, group => new AliasBucket(group));
         }
 
         public HistoryRow[] Find(KeyEvidence material)
@@ -290,14 +305,45 @@ public sealed class SuggestLinksFromHistoryHandler(
             var oldNames = material.References.Where(pair => names.ContainsKey((pair.Key, pair.Value)))
                 .SelectMany(pair => names[(pair.Key, pair.Value)].SelectMany(name => material.TokensOutsideName(pair.Key)
                     .Select(token => (pair.Key, name, token))))
-                .SelectMany(name => byOldName[name]);
+                .SelectMany(name => byOldName.GetValueOrDefault(name)?.Find(material.References) ?? []);
             var namedReferences = material.Names().SelectMany(name => referencesByName[name]
                     .SelectMany(id => material.TokensOutsideName(name.Slot).Select(token => (name.Slot, id, token))))
-                .SelectMany(reference => byReference[reference]);
+                .SelectMany(reference => byReference.GetValueOrDefault(reference)?.Find(material.References) ?? []);
             return exactReferences.Concat(oldNames).Concat(namedReferences).Distinct().ToArray();
         }
 
         private sealed record CandidateGroup((string Required, string References, string Literals) Signature, HistoryRow[] Rows);
+
+        private sealed class AliasBucket(IEnumerable<HistoryRow> rows)
+        {
+            private readonly ReferenceGroup[] groups = rows.Select((row, index) => (Row: row, Index: index))
+                .GroupBy(entry => entry.Row.Evidence.ReferenceSlots).Select(group => new ReferenceGroup(group.ToArray())).ToArray();
+
+            public IEnumerable<HistoryRow> Find(Dictionary<int, Guid> references) =>
+                groups.SelectMany(group => group.Find(references)).OrderBy(entry => entry.Index).Select(entry => entry.Row);
+        }
+
+        private sealed class ReferenceGroup((HistoryRow Row, int Index)[] rows)
+        {
+            private readonly HashSet<int> slots = rows[0].Row.Evidence.References.Keys.ToHashSet();
+            private readonly Dictionary<(int Slot, Guid Id), (HistoryRow Row, int Index)[]> byReference = rows
+                .SelectMany(entry => entry.Row.Evidence.References.Select(pair => (Reference: (pair.Key, pair.Value), Entry: entry)))
+                .GroupBy(pair => pair.Reference, pair => pair.Entry).ToDictionary(group => group.Key, group => group.ToArray());
+
+            public IEnumerable<(HistoryRow Row, int Index)> Find(Dictionary<int, Guid> references)
+            {
+                // Внутри группы позиции ссылок одинаковы. Начинаем с наименьшей выборки по общему UUID.
+                var candidates = rows;
+                foreach (var (slot, id) in references)
+                {
+                    if (!slots.Contains(slot)) continue;
+                    if (!byReference.TryGetValue((slot, id), out var matching)) return [];
+                    if (matching.Length < candidates.Length) candidates = matching;
+                }
+                return candidates.Where(entry => references.All(pair =>
+                    !entry.Row.Evidence.References.TryGetValue(pair.Key, out var id) || id == pair.Value));
+            }
+        }
     }
 
     private static IEnumerable<(Guid DocumentId, HashSet<string> Material, HashSet<string> Covered)>
@@ -336,11 +382,8 @@ public sealed class SuggestLinksFromHistoryHandler(
     {
         if (qualifiers.Count == evidence.References.Count) return evidence;
         var inferred = qualifiers.Where(pair => !evidence.References.ContainsKey(pair.Key)).ToArray();
-        var uuids = ReadUuids(evidence.SourceParts);
-        foreach (var (slot, id) in inferred) uuids[slot] = id;
-
-        if (inferred.Any(pair => schema.Slots.Units.Contains(pair.Key)
-            && CouldBeUnitWithoutName(evidence.SourceParts, uuids, pair.Key, schema))) return null;
+        var uuids = ResolveIndependentNames(evidence.SourceParts, inferred, schema);
+        if (uuids is null) return null;
 
         var shapes = ShapesFor(evidence.SourceParts, uuids, schema, inferNames: true);
         var declared = inferred.Select(pair => pair.Key).Where(slot => schema.Slots.CatalogTypes.ContainsKey(slot)
@@ -354,14 +397,27 @@ public sealed class SuggestLinksFromHistoryHandler(
         return qualifiers.All(pair => resolved.References.TryGetValue(pair.Key, out var id) && id == pair.Value) ? resolved : null;
     }
 
-    private static bool CouldBeUnitWithoutName(string[] parts, Dictionary<int, Guid> uuids, int slot, ReferenceEvidence schema)
+    private static Dictionary<int, Guid>? ResolveIndependentNames(string[] parts, KeyValuePair<int, Guid>[] inferred,
+        ReferenceEvidence schema)
     {
-        // Само совпадение с именем карточки не доказывает, что значение в этой позиции было ссылкой.
-        var withoutName = new Dictionary<int, Guid>(uuids);
-        withoutName.Remove(slot);
-        return ShapesFor(parts, withoutName, schema, inferNames: true)
-            .Any(shape => shape.GetValueOrDefault(slot).Unit);
+        var uuids = ReadUuids(parts);
+        var possibleUnits = inferred.Where(pair => schema.Slots.Units.Contains(pair.Key)).ToArray();
+        if (possibleUnits.Length > 0)
+        {
+            // Имена, которые могут быть единицами, не служат доказательством друг для друга.
+            var originalShapes = ShapesFor(parts, uuids, schema, inferNames: true);
+            var ambiguous = possibleUnits.Where(pair => UnitIsPossible(pair.Key, originalShapes)).ToArray();
+            var ambiguousSlots = ambiguous.Select(pair => pair.Key).ToHashSet();
+            foreach (var (slot, id) in inferred.Where(pair => !ambiguousSlots.Contains(pair.Key))) uuids[slot] = id;
+            var independentShapes = ShapesFor(parts, uuids, schema, inferNames: true);
+            if (ambiguous.Any(pair => UnitIsPossible(pair.Key, independentShapes))) return null;
+        }
+        foreach (var (slot, id) in inferred) uuids[slot] = id;
+        return uuids;
     }
+
+    private static bool UnitIsPossible(int slot, Dictionary<int, MaterialIdentity.HistoryField>[] shapes) =>
+        shapes.Length == 0 || shapes.Any(shape => shape.GetValueOrDefault(slot).Unit);
 
     private static bool AllowLiteralSlots(KeyEvidence owner, KeyEvidence other, IReadOnlyDictionary<int, Guid> qualifiers)
     {
@@ -391,9 +447,4 @@ public sealed class SuggestLinksFromHistoryHandler(
         return true;
     }
 
-    private static string ReferenceSignature(IReadOnlyDictionary<int, Guid> references) =>
-        string.Join("|", references.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value:D}"));
-
-    private static string LiteralSignature(IEnumerable<KeyValuePair<int, string>> literals) =>
-        string.Join("|", literals.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Length}:{pair.Value}"));
 }

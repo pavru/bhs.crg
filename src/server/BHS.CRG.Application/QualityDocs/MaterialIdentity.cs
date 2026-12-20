@@ -221,14 +221,21 @@ public static class MaterialIdentity
             return LegacyTextUnits.Contains(slot) ? HistoryTextKind.Unit : HistoryTextKind.Ambiguous;
         }
 
+        public bool IsUnitSlot(int slot, Dictionary<int, HistoryField>[] shapes) =>
+            Units.Contains(slot) && (!SharedText.Contains(slot)
+                || shapes.Length > 0 && shapes.All(shape => shape.GetValueOrDefault(slot).Unit));
+
+        public bool MatchesReferenceTarget(int slot, Guid typeId, IReadOnlyDictionary<Guid, DocumentType> types) =>
+            !CatalogTypes.TryGetValue(slot, out var targets)
+                || targets.Any(target => DocumentTypeSchemaReader.IsSameOrDescendant(typeId, target, types));
+
         public HistoryUuidKind UuidKind(int slot, Guid? typeId, Dictionary<int, HistoryField>[] shapes,
             IReadOnlyDictionary<Guid, DocumentType> types)
         {
             if (Text.Contains(slot)) return HistoryUuidKind.Text;
             if (!Mixed.Contains(slot)) return HistoryUuidKind.Reference;
             if (shapes.Length == 0)
-                return typeId is { } known && (!CatalogTypes.TryGetValue(slot, out var targets)
-                    || targets.Any(target => DocumentTypeSchemaReader.IsSameOrDescendant(known, target, types)))
+                return typeId is { } known && MatchesReferenceTarget(slot, known, types)
                     ? HistoryUuidKind.Reference : HistoryUuidKind.Ambiguous;
             var fields = shapes.Select(shape => shape.GetValueOrDefault(slot)).ToArray();
             if (fields.All(field => field.Reference)) return HistoryUuidKind.Reference;

@@ -3,7 +3,10 @@ using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Persistence;
 using Mediator;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using static BHS.CRG.Application.QualityDocs.SuggestLinksFromHistoryHandler;
 
@@ -138,6 +141,99 @@ public partial class QualityDocContextShapeTests
     }
 
     [Fact]
+    public async Task HistorySuggestion_IgnoresDeclaredUnitUuidsEvenAfterTheOldCardIsRemoved()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var units = await m.Send(new CreateDocumentTypeCommand("Классификатор упаковок", "PackageCodes",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var first = await m.Send(new CreateCommonDataEntryCommand("Штука", units.Id, J("{}"), CatalogScope.System, null));
+        var current = await m.Send(new CreateCommonDataEntryCommand("Упаковка", units.Id, J("{}"), CatalogScope.System, null));
+        var seed = await SeedAsync(scope, $$"""
+            {'tags':['role.nomenclature'],'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Мера','type':'complex','typeId':'{{units.Id}}','tags':['identity:2','nomenclature.unit']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-КАБЕЛЬ");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"a17 изделие | {first.Id}"), new("b25 изделие | штука")], certificate.Id));
+
+        var currentKeys = new[] { $"a17 | {current.Id}", $"b25 | {current.Id}", $"x99 | {current.Id}" };
+        var before = await ReadHistoryAsync(scope, seed.SetId, currentKeys);
+        Assert.Equal(currentKeys.Take(2), before.Select(match => match.MaterialKey));
+        Assert.All(before, match => Assert.Equal(certificate.Id, match.QualityDocumentId));
+        await m.Send(new DeleteCommonDataEntryCommand(first.Id));
+        Assert.Equal(before, await ReadHistoryAsync(scope, seed.SetId, currentKeys));
+    }
+
+    [Fact]
+    public async Task HistorySuggestion_DoesNotLetTwoPossibleUnitNamesConfirmEachOtherAsReferences()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var packages = await m.Send(new CreateDocumentTypeCommand("Упаковки", "HistoryPackageKind",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var sets = await m.Send(new CreateDocumentTypeCommand("Комплектность", "HistoryPackageContents",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var package = await m.Send(new CreateCommonDataEntryCommand("Штука", packages.Id, J("{}"), CatalogScope.System, null));
+        var contents = await m.Send(new CreateCommonDataEntryCommand("Комплект", sets.Id, J("{}"), CatalogScope.System, null));
+        var seed = await SeedAsync(scope, """
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Упаковка','title':'Единица измерения','type':'string','tags':['identity:2']},
+              {'key':'Комплектность','title':'Единица измерения','type':'string','tags':['identity:3']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        await m.Send(new CreateDocumentTypeCommand("Материал со ссылками", "HistoryPackageMaterial",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                  {'key':'Упаковка','type':'complex','typeId':'{{packages.Id}}','tags':['identity:2']},
+                  {'key':'Комплектность','type':'complex','typeId':'{{sets.Id}}','tags':['identity:3']},
+                  {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                """)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-УПАКОВКА");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new("a17 изделие | штука | комплект"), new($"b25 изделие | {package.Id} | {contents.Id}")], certificate.Id));
+        var matched = $"b25 | {package.Id} | {contents.Id}";
+        var result = Assert.Single(await ReadHistoryAsync(scope, seed.SetId, $"a17 | {package.Id} | {contents.Id}", matched));
+        Assert.Equal(matched, result.MaterialKey);
+        Assert.Equal(certificate.Id, result.QualityDocumentId);
+    }
+
+    [Fact]
+    public async Task HistorySuggestion_ReadsNamesOnceOnlyForProbesWithoutExactCoverage()
+    {
+        var probe = new MaterialReadQueryProbe();
+        await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddDbContext<AppDbContext>(options => options.AddInterceptors(probe))));
+        using var scope = host.Services.CreateScope();
+        var m = M(scope);
+        var makers = await m.Send(new CreateDocumentTypeCommand("Производители", "HistoryNameReadMakers",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var maker = await m.Send(new CreateCommonDataEntryCommand("Север", makers.Id, J("{}"), CatalogScope.System, null));
+        var seed = await SeedAsync(scope, $$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{makers.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-СЕВЕР");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"a17 изделие | {maker.Id}"), new("b25 изделие | север"), new("b26 изделие | север")], certificate.Id));
+
+        Assert.Equal(1, await ReadAsync("a17"));
+        Assert.Equal(2, await ReadAsync("a17", "b25", "b26"));
+
+        async Task<int> ReadAsync(params string[] articles)
+        {
+            using var reader = host.Services.CreateScope();
+            probe.Reset(reader.ServiceProvider.GetRequiredService<AppDbContext>());
+            var result = await ReadHistoryAsync(reader, seed.SetId, articles.Select(article => $"{article} | {maker.Id}").ToArray());
+            Assert.Equal(articles.Length, result.Count);
+            Assert.All(result, match => Assert.Equal(certificate.Id, match.QualityDocumentId));
+            return probe.CatalogReads;
+        }
+    }
+
+    [Fact]
     public void HistorySuggestion_BatchChecksOnlyCandidatesWithCompatibleReferencesAndRequiredLiterals()
     {
         const int batchSize = 400;
@@ -158,5 +254,30 @@ public partial class QualityDocContextShapeTests
 
         static KeyEvidence Evidence(string required, Guid id, string? literal = null) => new([], new() { [2] = id },
             new() { [0] = ["кабель"] }, literal is null ? [] : new() { [1] = literal }, required);
+    }
+
+    [Fact]
+    public void HistorySuggestion_NameMatchDoesNotScanConflictingReferencesInAnotherSlot()
+    {
+        const int batchSize = 400;
+        var documentId = Guid.NewGuid();
+        var model = Guid.NewGuid();
+        var maker = Guid.NewGuid();
+        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>> { [(1, model)] = new HashSet<string> { "муфта" } };
+        var legacy = Enumerable.Range(0, batchSize).Select(_ => new HistoryRow(documentId, OldName(Guid.NewGuid()))).ToArray();
+        var references = Enumerable.Range(0, batchSize).Select(_ => new HistoryRow(documentId, Reference(Guid.NewGuid()))).ToArray();
+        var matchingName = new HistoryRow(documentId, OldName(maker));
+        var matchingRef = new HistoryRow(documentId, Reference(maker));
+        var nameIndex = new HistoryCandidateIndex([.. legacy, matchingName], names);
+        var referenceIndex = new HistoryCandidateIndex([.. references, matchingRef], names);
+        Assert.Equal(0, Enumerable.Range(0, batchSize).Sum(_ => nameIndex.Find(Reference(Guid.NewGuid())).Length));
+        Assert.Equal(0, Enumerable.Range(0, batchSize).Sum(_ => referenceIndex.Find(OldName(Guid.NewGuid())).Length));
+        Assert.Same(matchingName, Assert.Single(nameIndex.Find(Reference(maker))));
+        Assert.Same(matchingRef, Assert.Single(referenceIndex.Find(OldName(maker))));
+
+        KeyEvidence Reference(Guid manufacturer) => new(["кабель", "", ""], new() { [1] = model, [2] = manufacturer },
+            new() { [0] = ["кабель"] }, [], "");
+        static KeyEvidence OldName(Guid manufacturer) => new(["кабель", "муфта", ""], new() { [2] = manufacturer },
+            new() { [0] = ["кабель"] }, [], "");
     }
 }
