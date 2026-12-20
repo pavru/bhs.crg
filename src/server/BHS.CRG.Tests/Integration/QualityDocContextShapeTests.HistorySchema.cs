@@ -199,8 +199,10 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(certificate.Id, result.QualityDocumentId);
     }
 
-    [Fact]
-    public async Task HistorySuggestion_ReadsNamesOnceOnlyForProbesWithoutExactCoverage()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_ReadsNamesOnlyForProbesWithoutExactCoverage(bool inherited)
     {
         var probe = new MaterialReadQueryProbe();
         await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
@@ -208,8 +210,15 @@ public partial class QualityDocContextShapeTests
         using var scope = host.Services.CreateScope();
         var m = M(scope);
         var makers = await m.Send(new CreateDocumentTypeCommand("Производители", "HistoryNameReadMakers",
-            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
-        var maker = await m.Send(new CreateCommonDataEntryCommand("Север", makers.Id, J("{}"), CatalogScope.System, null));
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Наименование','type':'string'}]}")));
+        var makerData = J("{}");
+        if (inherited)
+        {
+            var owner = await m.Send(new CreateCommonDataEntryCommand("Базовая карточка", makers.Id,
+                J("{'Наименование':'Север'}"), CatalogScope.System, null));
+            makerData = J($$"""{'_baseRef':'{{owner.Id}}'}""");
+        }
+        var maker = await m.Send(new CreateCommonDataEntryCommand(inherited ? " " : "Север", makers.Id, makerData, CatalogScope.System, null));
         var seed = await SeedAsync(scope, $$"""
             {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{makers.Id}}','tags':['identity:2']},
@@ -220,7 +229,7 @@ public partial class QualityDocContextShapeTests
             [new($"a17 изделие | {maker.Id}"), new("b25 изделие | север"), new("b26 изделие | север")], certificate.Id));
 
         Assert.Equal(1, await ReadAsync("a17"));
-        Assert.Equal(2, await ReadAsync("a17", "b25", "b26"));
+        Assert.Equal(inherited ? 4 : 2, await ReadAsync("a17", "b25", "b26"));
 
         async Task<int> ReadAsync(params string[] articles)
         {
@@ -254,6 +263,30 @@ public partial class QualityDocContextShapeTests
 
         static KeyEvidence Evidence(string required, Guid id, string? literal = null) => new([], new() { [2] = id },
             new() { [0] = ["кабель"] }, literal is null ? [] : new() { [1] = literal }, required);
+    }
+
+    [Fact]
+    public void HistorySuggestion_BatchSkipsDifferentTextUuidsButKeepsEmptyComponents()
+    {
+        const int batchSize = 400;
+        var makerId = Guid.NewGuid();
+        var documentId = Guid.NewGuid();
+        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        var unrelated = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString())).ToArray();
+        var ordinaryText = Row("артикул без UUID");
+        var uuid = Guid.NewGuid().ToString();
+        var exact = Row(uuid);
+        var empty = Row("");
+        var index = new HistoryCandidateIndex([.. unrelated, ordinaryText, exact], names);
+        Assert.Equal(0, Enumerable.Range(0, batchSize).Sum(_ => index.Find(Row(Guid.NewGuid().ToString()).Evidence).Length));
+
+        var withEmpty = new HistoryCandidateIndex([.. unrelated, ordinaryText, exact, empty], names);
+        Assert.Same(empty, Assert.Single(withEmpty.Find(exact.Evidence)));
+        var withUuid = new HistoryCandidateIndex([ordinaryText, exact, empty], names);
+        Assert.Same(exact, Assert.Single(withUuid.Find(empty.Evidence)));
+
+        HistoryRow Row(string article) => new(documentId, new([article, "кабель", makerId.ToString()], new() { [2] = makerId },
+            new() { [1] = ["кабель"] }, Guid.TryParse(article, out _) ? new() { [0] = article } : [], ""));
     }
 
     [Fact]

@@ -35,9 +35,12 @@ public interface IEntityResolver
     Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
         IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct);
 
+    /// <summary>Фактические типы видимых карточек для сравнения ссылок по UUID.</summary>
+    Task<IReadOnlyDictionary<Guid, Guid>> ReadQualityReferenceTypesAsync(Guid setId, Guid[] ids, CancellationToken ct);
+
     /// <summary>Имена и псевдонимы без тёзок среди карточек, допустимых в позиции ключа.</summary>
     Task<IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
-        IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
+        IReadOnlyDictionary<(int Slot, Guid Id), Guid> referenceTypes,
         IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct);
 
     /// <summary>Раскрывает ссылки, добавленные привязками, включая остаток цепочки после первого прохода.</summary>
