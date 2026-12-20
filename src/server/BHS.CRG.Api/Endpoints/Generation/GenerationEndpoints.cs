@@ -193,6 +193,7 @@ public static class GenerationEndpoints
     {
         severity = d.Severity.ToString().ToLowerInvariant(),
         path = d.Path,
+        field = d.Field,
         message = d.Message,
         code = d.Code,
     };

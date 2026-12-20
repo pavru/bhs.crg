@@ -1,10 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
-using BHS.CRG.Application.Schema;
-using BHS.CRG.Domain.Catalog;
-using BHS.CRG.Domain.Documents;
-using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,7 +8,23 @@ namespace BHS.CRG.Infrastructure.Generation;
 
 public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
 {
-    public async Task InjectAsync(GenerationContext ctx, DocumentView instance, CancellationToken ct = default)
+    public Task InjectAsync(GenerationContext ctx, DocumentView instance, CancellationToken ct = default) =>
+        InjectAsync(ctx, instance, certificateRefs: null, ct);
+
+    /// <summary>Точный подбор после применения привязок к контексту из <c>ResolveForQualityLinksAsync</c>.</summary>
+    internal async Task ResolveAndInjectExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
+        CancellationToken ct = default)
+    {
+        // Привязки могут добавить целые карточки как $ref. Раскрываем их с UUID до подбора.
+        await entity.ResolveContextRefsAsync(ctx, instance.DocumentSetId, ct);
+        // Повторный проход может дойти до поля, оставшегося за пределом первой цепочки.
+        await entity.ResolveContextRefsAsync(ctx, instance.DocumentSetId, ct);
+        await InjectAsync(ctx, instance, entity, ct);
+        RefProvenance.RemoveQualityReferenceMarkers(ctx);
+    }
+
+    private async Task InjectAsync(GenerationContext ctx, DocumentView instance, IEntityResolver? certificateRefs,
+        CancellationToken ct)
     {
         // Поля идентичности материала и целевое поле ссылки берём по функциональным тэгам
         // (material.identity / material.qualityDocLink) из составных типов, а не по именам.
@@ -31,9 +43,49 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         // 1-2) связи по всей цепочке комплекта, где узкий уровень побеждает широкий. Алгоритм общий
         //      (issue #624): тот же ответ обязан показывать срез для внешнего агента и системный
         //      набор «Материалы и документы качества».
-        var byKey = (await MaterialQualityChain.WinnersForSetAsync(db, instance.DocumentSetId, ct))
-            .ToDictionary(kv => kv.Key, kv => kv.Value.QualityDocumentId);
-        if (byKey.Count == 0) return;
+        var winners = await MaterialQualityChain.WinnersForSetAsync(db, instance.DocumentSetId, ct);
+        if (winners.Count == 0) return;
+
+        if (certificateRefs is not null)
+        {
+            var schema = new MaterialKeySchema(allTypes);
+            var scoped = winners.ToDictionary(pair => pair.Key,
+                pair => new MaterialCertificateMatch(pair.Value.QualityDocumentId, pair.Value.Scope));
+            var selected = new HashSet<Guid>();
+            ApplyExact(id =>
+            {
+                selected.Add(id);
+                return null;
+            });
+            // Раскрываем только выбранные сертификаты отдельно, чтобы сохранить ключи материалов.
+            var selectedCertificates = await LoadCertificatesAsync(selected.ToList(), ct);
+            if (selectedCertificates.Count == 0) return;
+            var certificates = new GenerationContext();
+            foreach (var (id, data) in selectedCertificates)
+                certificates.Set(id.ToString(), data);
+            await certificateRefs.ResolveContextRefsAsync(certificates, instance.DocumentSetId, ct);
+            ApplyExact(id => (JsonElement?)certificates.Data.GetValueOrDefault(id.ToString()));
+            return;
+
+            void ApplyExact(Func<Guid, JsonElement?> certificate)
+            {
+                foreach (var key in ctx.Data.Keys.ToArray())
+                    if (ctx.Data[key] is JsonElement row && MaterialQualityInjector.TryInjectExact(row, identityFields,
+                        targetField, scoped, certificate, new MaterialReferenceContext(
+                            schema, schema.ContextFieldType(ctx, instance.DocumentTypeId, key), ctx.QualityReferenceKey),
+                        out var injected))
+                        ctx.Set(key, injected);
+            }
+        }
+
+        var byKey = winners.ToDictionary(pair => pair.Key, pair => pair.Value.QualityDocumentId);
+        var reqByDoc = await LoadCertificatesAsync(byKey.Values.Distinct().ToList(), ct);
+        InjectLegacy(ctx, identityFields, targetField, byKey, reqByDoc);
+    }
+
+    private async Task<Dictionary<Guid, JsonElement>> LoadCertificatesAsync(List<Guid> docIds, CancellationToken ct)
+    {
+        if (docIds.Count == 0) return [];
 
         // 3) нужные документы — в ТОЙ ЖЕ форме, что даёт развёрнутая instance-ссылка (issue #736):
         //    реквизиты плюс наименование, штамп типа и скан. Раньше здесь клались голые реквизиты,
@@ -41,18 +93,17 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         //    путём пришёл. Шаблон, написанный на «ссылочную» форму, молча давал пустоту на этой —
         //    в первую очередь на «.Скан», а печать сертификата приложением к акту идёт именно
         //    через связь материала.
-        //
-        //    Вложенные ссылки в реквизитах здесь НЕ разворачиваем, как и раньше: их разберёт второй
-        //    проход резолвера (ResolveContextRefsAsync). Общая функция от этого не зависит — она
-        //    только собирает форму.
-        var docIds = byKey.Values.Distinct().ToList();
         var docs = await db.QualityDocuments.AsNoTracking()
             .Where(d => docIds.Contains(d.Id))
             .ToListAsync(ct);
-        var reqByDoc = docs.ToDictionary(d => d.Id, d => QualityDocShape.Build(
+        return docs.ToDictionary(d => d.Id, d => QualityDocShape.Build(
             d.Requisites.RootElement, d.DisplayName, d.DocumentTypeId,
             d.ScanBlobPath, d.ScanFileName, d.ScanMimeType));
+    }
 
+    private static void InjectLegacy(GenerationContext ctx, string[] identityFields, string targetField,
+        Dictionary<string, Guid> byKey, Dictionary<Guid, JsonElement> reqByDoc)
+    {
         // 4) проход по контексту: каждому объекту с совпавшей идентичностью проставляем
         //    TargetField = реквизиты документа (вложенные $ref разрешит второй проход).
         //    Сам обход — в MaterialQualityInjector: он рекурсивный, потому что материалы бывают

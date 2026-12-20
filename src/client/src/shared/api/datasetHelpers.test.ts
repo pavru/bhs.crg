@@ -261,9 +261,19 @@ describe('computeRecognizedFieldKeys', () => {
     // Тем же правилом форма решает, какие поля сделать read-only. Разойдись они — часть полей стала
     // бы нередактируемой без объяснения, откуда взялось значение.
     const keys = computeRecognizedFieldKeys([
-      { targetFieldKey: null, mapping: {}, source: { ...recognized, materializeMapping: { Шифр: 'A' } } },
+      { targetFieldKey: null, mapping: { Номер: '' }, source: { ...recognized, materializeTypeId: 'type', materializeMapping: { Шифр: 'A' } } },
     ]);
     expect(keys).toEqual(new Set(['Шифр']));
+  });
+
+  it('собственный непустой маппинг имеет приоритет, а источник без типа не участвует в подстановке', () => {
+    const keys = computeRecognizedFieldKeys([
+      { targetFieldKey: null, mapping: { Номер: '', Дата: 'B' },
+        source: { ...recognized, materializeTypeId: 'type', materializeMapping: { Шифр: 'A' } } },
+      { targetFieldKey: null, mapping: {},
+        source: { ...recognized, materializeTypeId: null, materializeMapping: { Титул: 'C' } } },
+    ]);
+    expect(keys).toEqual(new Set(['Номер', 'Дата']));
   });
 
   it('смесь: помечается только распознанная часть', () => {
@@ -292,7 +302,7 @@ describe('computeStaleFieldKeys', () => {
   it('разбирает привязку теми же правилами, что и происхождение', () => {
     const bindings: Parameters<typeof computeStaleFieldKeys>[0] = [
       { targetFieldKey: null, mapping: { Шифр: 'A' }, source: stale },
-      { targetFieldKey: null, mapping: {}, source: { ...stale, materializeMapping: { Титул: 'B' } } },
+      { targetFieldKey: null, mapping: {}, source: { ...stale, materializeTypeId: 'type', materializeMapping: { Титул: 'B' } } },
       { targetFieldKey: 'Схемы', mapping: {}, source: stale },
     ];
     expect(computeStaleFieldKeys(bindings)).toEqual(new Set(['Шифр', 'Титул', 'Схемы']));

@@ -217,26 +217,51 @@ fi
 
 echo "Доля $shard: потоки ${selected[*]} из $count"
 
-logs="$(mktemp -d)"
+evidence_dir="${BHS_BACKEND_EVIDENCE_DIR:-}"
+if [ -n "$evidence_dir" ]; then
+    mkdir -p "$evidence_dir" || exit 1
+    evidence_dir="$(cd "$evidence_dir" && pwd)" || exit 1
+    for n in "${selected[@]}"; do
+        if [ -e "$evidence_dir/stream-$n" ]; then
+            echo "backend-tests.sh: уже есть артефакты потока $n в $evidence_dir" >&2
+            exit 1
+        fi
+    done
+fi
+logs="$(mktemp -d)" || exit 1
 reported=0
 pids=()
+
+stream_log() {
+    local n="$1" saved="$evidence_dir/stream-$1/tests.log"
+    if [ -n "$evidence_dir" ] && [ -f "$saved" ]; then
+        printf '%s\n' "$saved"
+    else
+        printf '%s\n' "$logs/$n.log"
+    fi
+}
 
 # Прервали посреди прогона — отмена шага, таймаут работы, Ctrl-C: гасим потоки и печатаем то, что
 # они успели написать. Вывод копится в файлах, и без этого прерванный прогон не оставил бы в логе
 # НИЧЕГО — ни упавшего теста, ни места, на котором он встал. А прерывают как раз зависшие.
 finish() {
-    local n
+    local n output
     if [ "$reported" -eq 0 ]; then
         # Сначала обёртки потоков, потом сами прогоны: обёртка, пережившая свой прогон, дописала бы
         # время в уже снесённый каталог.
         kill ${pids[@]+"${pids[@]}"} 2>/dev/null
         for n in "${selected[@]}"; do
             [ -f "$logs/$n.pid" ] && kill "$(cat "$logs/$n.pid")" 2>/dev/null
+            if [ -n "$evidence_dir" ] && [ -d "$evidence_dir/stream-$n" ] &&
+                [ ! -f "$evidence_dir/stream-$n/dotnet-exit-code" ]; then
+                printf '%s\n' 'status=interrupted' > "$evidence_dir/stream-$n/status"
+            fi
         done
         for n in "${selected[@]}"; do
-            [ -s "$logs/$n.log" ] || continue
+            output="$(stream_log "$n")"
+            [ -s "$output" ] || continue
             echo "── Поток $n — вывод до остановки ──"
-            cat "$logs/$n.log"
+            cat "$output"
         done
     fi
     rm -rf "$logs"
@@ -246,6 +271,15 @@ trap finish EXIT
 
 stream() { # stream НОМЕР ФИЛЬТР — в фоне; вывод, время и pid складывает в $logs
     local n="$1" filter="$2" started=$SECONDS rc
+    local output="$logs/$n.log" stream_dir=''
+    local -a evidence_args=()
+    if [ -n "$evidence_dir" ]; then
+        stream_dir="$evidence_dir/stream-$n"
+        mkdir "$stream_dir" || { echo "Не создан каталог артефактов потока $n" > "$output"; return 1; }
+        printf '%s\n' 'status=running' > "$stream_dir/status" || return 1
+        output="$stream_dir/tests.log"
+        evidence_args=(--results-directory "$stream_dir" --logger "trx;LogFileName=stream-$n.trx")
+    fi
     # Язык вывода называем сами: итог потока читается из строки «Total: N», а на машине с русской
     # локалью её бы не нашлось.
     #
@@ -256,12 +290,24 @@ stream() { # stream НОМЕР ФИЛЬТР — в фоне; вывод, вре�
     #
     # Команда — прямо здесь, а не через pass: у функции в фоне $! — это оболочка вокруг неё, и
     # погасить по такому номеру сам `dotnet test` не вышло бы.
-    BHS_TEST_DB="${base}_s$n" DOTNET_CLI_UI_LANGUAGE=en \
+    BHS_TEST_DB="${base}_s$n" DOTNET_CLI_UI_LANGUAGE=en BHS_BACKEND_STREAM_DIR="$stream_dir" \
         dotnet test "$PROJECT" --no-build --filter "$filter" \
-        --logger 'console;verbosity=minimal' ${args[@]+"${args[@]}"} > "$logs/$n.log" 2>&1 &
+        --logger 'console;verbosity=minimal' ${evidence_args[@]+"${evidence_args[@]}"} ${args[@]+"${args[@]}"} > "$output" 2>&1 &
     echo $! > "$logs/$n.pid"
     wait $!
     rc=$?
+    if [ -n "$stream_dir" ]; then
+        printf '%s\n' "$rc" > "$stream_dir/dotnet-exit-code" || return 1
+        {
+            printf 'status=exited\n'
+            if [ -s "$stream_dir/stream-$n.trx" ]; then printf 'trx=present\n'; else printf 'trx=missing\n'; fi
+            if grep -qs '^ready$' "$stream_dir"/pool-timeout-events-*.txt; then
+                printf 'timeout_counter=started\n'
+            else
+                printf 'timeout_counter=missing\n'
+            fi
+        } > "$stream_dir/status" || return 1
+    fi
     echo $((SECONDS - started)) > "$logs/$n.time"
     return $rc
 }
@@ -278,14 +324,15 @@ clock() { printf '%d:%02d' $(($1 / 60)) $(($1 % 60)); }
 
 failed=0
 report() { # report НОМЕР КОД — вывод потока и его итог
-    local n="$1" rc="$2" total spent verdict
+    local n="$1" rc="$2" total spent verdict output
+    output="$(stream_log "$n")"
     # Число тестов — из итоговой строки `dotnet test`: «… Total:  3092, Duration: …».
-    total=$(sed -n 's/.*Total: *\([0-9][0-9]*\).*/\1/p' "$logs/$n.log" | tail -1)
+    total=$(sed -n 's/.*Total: *\([0-9][0-9]*\).*/\1/p' "$output" | tail -1)
     spent=$(cat "$logs/$n.time" 2>/dev/null || echo 0)
 
     if [ "$rc" -ne 0 ]; then
         verdict='УПАЛ'
-    elif [ "${total:-}" = 0 ] || grep -q 'No test matches the given testcase filter' "$logs/$n.log"; then
+    elif [ "${total:-}" = 0 ] || grep -q 'No test matches the given testcase filter' "$output"; then
         verdict='ПУСТ — ни одного теста, деление по префиксам устарело (STREAMS)'
     elif [ -z "$total" ]; then
         # Не «пуст»: тесты, судя по коду, прошли, но сколько их — не сказано. Причина не в делении,
@@ -299,11 +346,11 @@ report() { # report НОМЕР КОД — вывод потока и его ит
     # оставляем развёрнутым — в свёрнутой группе отказ не видно, пока её не откроешь.
     if [ "$verdict" = 'прошёл' ] && [ "${GITHUB_ACTIONS:-}" = 'true' ]; then
         echo "::group::Поток $n — вывод"
-        cat "$logs/$n.log"
+        cat "$output"
         echo '::endgroup::'
     else
         echo "── Поток $n — вывод ──"
-        cat "$logs/$n.log"
+        cat "$output"
     fi
 
     summary="${summary}"$'\n'"Поток $n: ${total:-0} тестов за $(clock "$spent") — $verdict"

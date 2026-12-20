@@ -163,7 +163,7 @@ public sealed class TestDatabaseLifecycleProbe
         var mode = Environment.GetEnvironmentVariable("BHS_DB_LIFECYCLE_PROBE");
         if (mode is null) return;
         await TestRunDatabase.ClaimAsync(IntegrationTestFixture.TestConnectionString, TimeSpan.Zero);
-        pooled = NpgsqlDataSource.Create(IntegrationTestFixture.TestConnectionString);
+        pooled = BackendConnectionTrace.CreateDataSource(IntegrationTestFixture.TestConnectionString);
         await using (var idle = await pooled.OpenConnectionAsync())
         {
             await using var ping = new NpgsqlCommand("SELECT 1", idle);
