@@ -6,8 +6,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
     {
         private static readonly HashSet<int> NoStableTextSlots = [];
         private readonly IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names;
-        private readonly MaterialIdentity.HistorySlots? schema;
-        private readonly Dictionary<string, HashSet<int>> stableTextByPositions = [];
+        private readonly ReferenceEvidence? schema;
+        private readonly Dictionary<(string Positions, string ReferenceTypes), HashSet<int>> stableTextByShape = [];
         private readonly bool hasHistoryLiterals;
         private readonly Lazy<Dictionary<(string Token, string Required, string References), LiteralBucket>> byToken;
         private readonly Dictionary<(int Slot, string Name, string Token), AliasBucket> byOldName;
@@ -15,7 +15,7 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private readonly ILookup<(int Slot, string Name), Guid> referencesByName;
 
         public HistoryCandidateIndex(HistoryRow[] history, IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names,
-            MaterialIdentity.HistorySlots? schema = null)
+            ReferenceEvidence? schema = null)
         {
             this.names = names;
             this.schema = schema;
@@ -55,10 +55,12 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private IReadOnlySet<int> StableTextSlots(KeyEvidence evidence)
         {
             if (schema is null) return NoStableTextSlots;
-            var populated = schema.PopulatedPositions(evidence.SourceParts);
-            var positions = string.Join(",", populated);
-            if (!stableTextByPositions.TryGetValue(positions, out var slots))
-                stableTextByPositions[positions] = slots = schema.StableTextSlots(populated);
+            var populated = schema.Slots.PopulatedPositions(evidence.SourceParts);
+            var confirmedTypes = evidence.References.Where(pair => pair.Key < schema.Slots.Count && schema.ReferenceTypes.ContainsKey(pair.Value))
+                .OrderBy(pair => pair.Key).ToDictionary(pair => pair.Key, pair => schema.ReferenceTypes[pair.Value]);
+            var shape = (string.Join(",", populated), string.Join(",", confirmedTypes.Select(pair => $"{pair.Key}:{pair.Value:D}")));
+            if (!stableTextByShape.TryGetValue(shape, out var slots))
+                stableTextByShape[shape] = slots = schema.Slots.StableTextSlots(populated, confirmedTypes, schema.Types);
             return slots;
         }
 

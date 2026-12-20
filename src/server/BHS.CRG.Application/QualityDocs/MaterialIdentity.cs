@@ -185,11 +185,13 @@ public static class MaterialIdentity
         public int[] PopulatedPositions(string[] parts) => Enumerable.Range(0, Math.Min(Count, parts.Length))
             .Where(slot => parts[slot].Length > 0).ToArray();
 
-        public HashSet<int> StableTextSlots(IReadOnlyList<int> populated)
+        public HashSet<int> StableTextSlots(IReadOnlyList<int> populated, IReadOnlyDictionary<int, Guid> confirmedTypes,
+            IReadOnlyDictionary<Guid, DocumentType> types)
         {
             var stable = Text.Where(slot => !Units.Contains(slot)).ToHashSet();
-            // Подтверждение имени может уточнить ссылки, но не меняет набор заполненных позиций.
-            var possible = CoveringShapes(populated).ToArray();
+            // Новое имя не меняет заполненные позиции и уже подтверждённые ссылки.
+            // Оно может изменить предпочтение между оставшимися схемами.
+            var possible = CoveringShapes(populated).Where(shape => MatchingReferences(shape, confirmedTypes, types) >= 0).ToArray();
             if (possible.Length > 0)
                 stable.UnionWith(Mixed.Union(SharedText).Where(slot => possible.All(shape =>
                     shape.GetValueOrDefault(slot) is { Text: true, Unit: false, Reference: false })));

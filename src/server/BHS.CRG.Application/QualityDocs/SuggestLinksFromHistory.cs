@@ -80,7 +80,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var names = nameCandidates.Count == 0 ? new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>()
             : await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates, references.Slots.CatalogTypes, types, ct);
         var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
-        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names, references.Slots));
+        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names, references));
         var result = new List<LinkSuggestion>();
         foreach (var (material, evidence, best) in probes)
         {
@@ -121,7 +121,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         return new(slots, typesById, unitTypes, referenceTypes);
     }
 
-    private static KeyEvidence ReadEvidence(string key, ReferenceEvidence schema)
+    internal static KeyEvidence ReadEvidence(string key, ReferenceEvidence schema)
     {
         var parts = key.Split(IdentityKey.Separator);
         var uuids = ReadUuids(parts);
@@ -207,7 +207,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         return schema.Slots.CompatibleShapes(populated, observedTypes, schema.Types);
     }
 
-    private sealed record ReferenceEvidence(MaterialIdentity.HistorySlots Slots, IReadOnlyDictionary<Guid, DocumentType> Types,
+    internal sealed record ReferenceEvidence(MaterialIdentity.HistorySlots Slots, IReadOnlyDictionary<Guid, DocumentType> Types,
         IReadOnlySet<Guid> UnitTypes, IReadOnlyDictionary<Guid, Guid> ReferenceTypes);
 
     private sealed record DocumentCoverage(Guid DocumentId, HashSet<string> Tokens);
