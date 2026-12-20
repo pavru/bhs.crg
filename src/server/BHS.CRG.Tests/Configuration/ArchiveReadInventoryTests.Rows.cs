@@ -297,6 +297,10 @@ public partial class ArchiveReadInventoryTests
             Shown("MCP: запись каталога по идентификатору — признак в ответе"),
         ["BHS.CRG.Infrastructure/Generation/DomainSnapshotService.cs|var found = await domainObjects.FindAsync(o => ids.Contains(o.Id), ct);"] =
             Documents("MCP: документы комплектов и их счётчики"),
+        ["BHS.CRG.Infrastructure/Generation/EntityResolver.QualityReferences.cs|var row = await db.DomainObjects.AsNoTracking().Where(o => o.Id == id)"] =
+            Seen("генерация раскрывает указанную ссылку: архивная карточка сохраняет значения в документе"),
+        ["BHS.CRG.Infrastructure/Generation/EntityResolver.QualityReferences.cs|var rows = await db.DomainObjects.AsNoTracking().Where(row => ids.Contains(row.Id) && row.Facet == null)"] =
+            Seen("привязка сертификатов читает подписи и типы уже указанных карточек, включая архивные"),
         ["BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var baseObj = await db.DomainObjects.AsNoTracking().FirstOrDefaultAsync(o => o.Id == baseId, ct);"] =
             Seen("генерация разрешает СОХРАНЁННЫЕ ссылки: документ с архивным поставщиком печатается как прежде, без пометки"),
         ["BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var baseObj = await db.DomainObjects.AsNoTracking().Include(o => o.Facet)"] =
@@ -308,8 +312,6 @@ public partial class ArchiveReadInventoryTests
         ["BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var profileObj = await db.DomainObjects.AsNoTracking().FirstOrDefaultAsync("] =
             Seen("генерация разрешает СОХРАНЁННЫЕ ссылки: документ с архивным поставщиком печатается как прежде, без пометки"),
         ["BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var refObj = await db.DomainObjects.AsNoTracking()"] =
-            Seen("генерация разрешает СОХРАНЁННЫЕ ссылки: документ с архивным поставщиком печатается как прежде, без пометки"),
-        ["BHS.CRG.Infrastructure/Generation/EntityResolver.cs|var typeId = await db.DomainObjects.Where(o => o.Id == entryId)"] =
             Seen("генерация разрешает СОХРАНЁННЫЕ ссылки: документ с архивным поставщиком печатается как прежде, без пометки"),
         ["BHS.CRG.Infrastructure/Generation/LevelProfileService.cs|if (currentFk is { } fk && await db.DomainObjects.AsNoTracking().AnyAsync(o => o.Id == fk, ct))"] =
             Seen("профиль уровня: жив ли уже назначенный"),
