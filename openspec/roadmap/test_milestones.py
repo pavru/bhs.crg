@@ -2152,7 +2152,8 @@ class RoadmapTests(unittest.TestCase):
                             attach_milestones(plan, updated, evidence)
                             state = plan[target]
                             if working == old:
-                                self.assertEqual([m['state'] for m in state['milestones']], ['done'])
+                                expected = 'waiting' if scope == 'milestone' and not (archived or optional) else 'done'
+                                self.assertEqual([m['state'] for m in state['milestones']], [expected])
                             may_archive = not state['completionWait'] and all(m['state'] == 'done'
                                                                             for m in state['milestones'])
                             self.assertEqual(may_archive, archived or optional)
@@ -2351,6 +2352,69 @@ class RoadmapTests(unittest.TestCase):
                     phase = plan[target]['milestones'][0]
                     self.assertEqual(phase['state'], 'waiting' if reopened else 'done')
                     self.assertEqual(plan[target]['completionWait'] is None, not reopened)
+
+    def test_unf_direct_task_dependency_checks_only_its_required_archive(self):
+        desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        definitions[target] = {'parts': {'1': {'title': 'Первый шаг', 'tasks': ['1.1']}}}
+        old = example_change(target, done=True)
+        published = old + '\n- [x] 1.2.1 Проверить результат.\n'
+        for selected, optional in (('1.2.1', False), ('1.2.', False), ('1.2.1', True), ('1.1', False)):
+            base = copy.deepcopy(definitions)
+            base[desk]['parts']['1']['after'].append({'ref': target, 'tasks': [selected], 'for': ['1.1']})
+            updated = copy.deepcopy(base)
+            updated[target]['parts']['1'].update(tasks=['1.2.1'],
+                after=[{'ref': packages, 'for': ['1.2.1'], 'optional': optional}])
+            old_config = json.dumps({'changes': base}, ensure_ascii=False, indent=2)
+            new_config = json.dumps({'changes': updated}, ensure_ascii=False, indent=2)
+            for working in (old, published):
+                for archived, epic_done in ((False, False), (True, False), (True, True)):
+                    with self.subTest(selected=selected, optional=optional, synced=working == published,
+                                      archived=archived, epic_done=epic_done):
+                        plan = copy.deepcopy(changes)
+                        title, sections = parse_tasks(working, target)
+                        plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                        'path': f'openspec/changes/{target}'}
+                        evidence, wait = config_evidence(plan, new_config, old_config, new_config,
+                            (desk, desk_text, desk_text, desk_text), (target, working, old, published))
+                        self.assertIsNone(wait)
+                        evidence.update(published_archives('unf-10-apply-refresh'))
+                        evidence[packages] = {'archived': archived, 'epicDone': epic_done}
+                        attach_milestones(plan, updated, evidence)
+                        self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'],
+                                         epic_done or optional or selected == '1.1')
+
+    def test_unf_mixed_milestone_waits_for_prefix_of_hidden_published_task(self):
+        target = 'unf-15-example'
+        changes, definitions = unf_without_progress()
+        definitions[target] = {'sequentialSteps': True, 'parts': {'1': {'title': 'Веха'}}}
+        updated = copy.deepcopy(definitions)
+        updated[target]['parts']['1']['tasks'] = ['1.1', '1.3']
+        old_config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        new_config = json.dumps({'changes': updated}, ensure_ascii=False, indent=2)
+        old = ('# Новый change\n\n## 1. Веха\n\n### PR 1A. Первый шаг\n\n- [x] 1.1 Выполнить шаг.\n'
+               '\n### PR 1B. Второй шаг\n\n- [x] 1.2 Выполнить шаг.\n'
+               '\n### Приёмка вехи 1\n\n- [x] 1.4 Принять результат.\n')
+        with_step = old.replace('### Приёмка вехи 1',
+                                '### PR 1C. Третий шаг\n\n- [x] 1.3 Сверить результат.\n\n### Приёмка вехи 1')
+        for reopened in (False, True):
+            published = with_step.replace('- [x] 1.2 ', '- [ ] 1.2 ') if reopened else with_step
+            for working in (old, published):
+                with self.subTest(reopened=reopened, synced=working == published):
+                    plan = copy.deepcopy(changes)
+                    title, sections = parse_tasks(working, target)
+                    plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                    'path': f'openspec/changes/{target}'}
+                    evidence, wait = config_evidence(plan, new_config, old_config, new_config,
+                        (target, working, old, published))
+                    self.assertIsNone(wait)
+                    attach_milestones(plan, updated, evidence)
+                    state = plan[target]
+                    phase = state['milestones'][0]
+                    self.assertEqual(phase['tasks'], ['1.1'] if working == old else ['1.1', '1.3'])
+                    self.assertEqual(phase['state'], 'waiting' if reopened else 'done')
+                    self.assertEqual(state['completionWait'] is None, not reopened)
 
     def test_unf_archiving_checks_pr_left_in_common_checklist(self):
         target, packages = 'unf-15-example', 'unf-13-packages'

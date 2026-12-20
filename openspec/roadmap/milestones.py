@@ -783,7 +783,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         labels = list(dict.fromkeys([t['n'] for t in picked] + sorted({n for _, n in remote_only})))
         pending_remote = remote_only - confirmed
         done = (bool(picked or remote) and not pending_remote and selector_done(picked, target, own)
-                and all(selected_prerequisites_ready(node, own) for node, _ in remote_only))
+                and all(selected_prerequisites_ready(node, own) for node, _ in remote_only)
+                and task_archives_ready(target, labels, own))
         return picked, labels, sorted({n for _, n in pending_remote}), done
 
     def published_milestone_prerequisites_ready(target, numbers, own):
@@ -792,7 +793,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                    if node in sequence_steps and not is_acceptance(node)
                    else selected_prerequisites_ready(node, own) for node in nodes)
 
-    def milestone_archives_ready(target, numbers, own):
+    def task_archives_ready(target, numbers, own):
         placements = effective_parts.get(target, {})
         source = evidence.get(target, {})
         published = source.get('publishedConfig', {})
@@ -821,7 +822,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         confirmed = {n for _, n in evidence.get(target, {}).get('tasks', ())}
         done = (bool(numbers) and not pending and numbers <= confirmed
                 and published_milestone_prerequisites_ready(target, scope, own)
-                and milestone_archives_ready(target, scope, own))
+                and task_archives_ready(target, scope, own))
         return done, pending
 
     def condition(raw, own):
@@ -859,7 +860,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 if target_name != own:
                     scope.update(published_parts.get(target_name, {}).get(number, ()))
                 done = (published_milestone_prerequisites_ready(target_name, scope, own)
-                        and milestone_archives_ready(target_name, scope, own))
+                        and task_archives_ready(target_name, scope, own))
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             step = raw.get('step')
@@ -935,6 +936,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         start_ready = name not in dependency_changes or published_step_done(f'{name}#start', name)
         config = configs.get(name, {})
         tasks = tasks_by_change[name]
+        placements = merged_task_parts.get(name, effective_parts.get(name, {}))
+        published_numbers = published_task_parts.get(name, {})
         visible_tasks = set()
         shared = [condition_spec(raw) for raw in config.get('after', ())]
         validate_for_selectors(name, shared, {t['n'] for t in tasks})
@@ -991,20 +994,28 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             active_step = isinstance(active, str) and any(
                 t.get('vertex') == f'{name}#{active}' and t['n'] in part['startable']
                 for t in part_tasks)
-            if published_tasks := part.get('publishedTasks'):
-                done, _ = published_milestone_status(name, number, name, published_tasks)
-                ready = (start_ready and done and not (assignment_error or config_wait or task_wait
-                                                      or selection_wait or sequence_wait)
-                         and published_after_ready(name, published_tasks))
+            published_tasks = part.get('publishedTasks')
+            hidden_tasks = set(published_tasks) if published_tasks else (
+                {n for n, owner in placements.items() if owner == number and n in published_numbers}
+                - {t['n'] for t in part_tasks})
+            hidden_ready = True
+            if hidden_tasks:
+                done, _ = published_milestone_status(name, number, name, hidden_tasks)
+                hidden_ready = done and published_after_ready(name, hidden_tasks)
+                if not hidden_ready and not pending:
+                    part.setdefault('versionWait', 'В origin/master ещё не подтверждены задачи вехи или их условия.')
+            if published_tasks:
+                ready = start_ready and hidden_ready and not (assignment_error or config_wait or task_wait
+                                                               or selection_wait or sequence_wait)
                 part['state'] = 'done' if ready else 'waiting'
                 if not ready:
                     part.setdefault('versionWait', 'В origin/master ещё не подтверждены задачи вехи или их условия.')
             elif not part_tasks:
                 part['state'] = 'unknown'
-            elif (start_ready and not pending and not (config_wait or task_wait or selection_wait or sequence_wait)
+            elif (start_ready and hidden_ready and not pending and not (config_wait or task_wait or selection_wait or sequence_wait)
                   and not part.get('publishedWait') and (name not in dependency_changes or not blocked)):
                 part['state'] = 'done'
-            elif version_wait or task_wait or selection_wait or sequence_wait:
+            elif version_wait or task_wait or selection_wait or sequence_wait or (not pending and not hidden_ready):
                 part['state'] = 'waiting'
                 part['startable'] = []
             elif pull_request := part.get('pullRequest'):
