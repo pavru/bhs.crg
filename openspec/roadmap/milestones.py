@@ -8,11 +8,11 @@ def matches_selector(number, selector):
     return number == selector or (not selector or selector.endswith('.')) and number.startswith(selector)
 
 
-def select(tasks, selectors):
+def select(tasks, selectors, *, known_numbers=()):
     selected = []
     for selector in selectors:
         found = [t for t in tasks if matches_selector(t['n'], selector)]
-        if not found:
+        if not found and not any(matches_selector(number, selector) for number in known_numbers):
             raise ValueError(f'Не найдены задачи по условию {selector!r}')
         selected.extend(t for t in found if t not in selected)
     return selected
@@ -529,11 +529,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         config = configs.get(name, {})
         source = evidence.get(name, {})
         parts = infer_parts(change, config)
+        known_numbers = effective_parts.get(name, {})
         assigned = set()
         change['milestones'] = []
         for number, inferred in sorted(parts.items(), key=lambda p: int(p[0])):
             explicit = config.get('parts', {}).get(number, {})
-            selected = select(tasks, explicit['tasks']) if 'tasks' in explicit else inferred['items']
+            selected = (select(tasks, explicit['tasks'], known_numbers=known_numbers)
+                        if 'tasks' in explicit else inferred['items'])
             ids = [t['n'] for t in selected]
             config_waits[(name, number)] = []
             for task in selected:

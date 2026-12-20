@@ -2157,6 +2157,40 @@ class RoadmapTests(unittest.TestCase):
                                                                             for m in state['milestones'])
                             self.assertEqual(may_archive, archived or optional)
 
+    def test_unf_partial_json_selects_published_milestone_task_and_its_after(self):
+        target, packages = 'unf-15-example', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        definitions[target] = {'parts': {'1': {'title': 'Первый шаг', 'tasks': ['1.1']}}}
+        old_config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        old = example_change(target, done=True)
+        for selector in ('1.2.1', '1.2.'):
+            updated = copy.deepcopy(definitions)
+            settings = updated[target]['parts']['1']
+            settings['tasks'].append(selector)
+            settings['after'] = [{'ref': packages, 'for': [selector]}]
+            new_config = json.dumps({'changes': updated}, ensure_ascii=False, indent=2)
+            for checked, archived in ((False, True), (True, False), (True, True)):
+                mark = 'x' if checked else ' '
+                published = old + f'\n- [{mark}] 1.2.1 Сверить архив.\n'
+                for working in (old, published):
+                    with self.subTest(selector=selector, synced=working == published, checked=checked, archived=archived):
+                        plan = copy.deepcopy(changes)
+                        title, sections = parse_tasks(working, target)
+                        plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                        'path': f'openspec/changes/{target}'}
+                        evidence, wait = config_evidence(plan, new_config, old_config, new_config,
+                            (target, working, old, published))
+                        self.assertIsNone(wait)
+                        if archived:
+                            evidence.update(published_archives(packages))
+                        attach_milestones(plan, updated, evidence)
+                        state = plan[target]
+                        phase = state['milestones'][0]
+                        self.assertEqual(phase['tasks'], ['1.1'] if working == old else ['1.1', '1.2.1'])
+                        may_archive = (not state['hasUnseenMasterTasks'] and not state['completionWait']
+                                       and phase['state'] == 'done')
+                        self.assertEqual(may_archive, checked and archived)
+
     def test_unf_archiving_checks_pr_left_in_common_checklist(self):
         target, packages = 'unf-15-example', 'unf-13-packages'
         changes, definitions = unf_without_progress()
