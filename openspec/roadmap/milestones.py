@@ -893,7 +893,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 for t in part_tasks)
             if not part_tasks:
                 part['state'] = 'unknown'
-            elif not pending and not (config_wait or task_wait or selection_wait or sequence_wait) and (not internal[name] or not blocked):
+            elif (not pending and not (config_wait or task_wait or selection_wait or sequence_wait)
+                  and not part.get('publishedWait') and (not internal[name] or not blocked)):
                 part['state'] = 'done'
             elif version_wait or task_wait or selection_wait or sequence_wait:
                 part['state'] = 'waiting'

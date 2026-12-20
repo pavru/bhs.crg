@@ -1971,9 +1971,9 @@ class RoadmapTests(unittest.TestCase):
     def test_unf_after_selectors_wait_for_archive_required_by_published_pr(self):
         desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
         changes, definitions = unf_without_progress()
-        provider = example_change(target, done=True).replace(f'`{target}#start` |',
-                                                             f'`{target}#start`, `{packages}` |', 1)
-        title, sections = parse_tasks(provider, target)
+        old = example_change(target, done=True)
+        provider = old.replace(f'`{target}#start` |', f'`{target}#start`, `{packages}` |', 1)
+        title, sections = parse_tasks(old, target)
         changes[target] = {'title': title, 'sections': sections, 'archived': False,
                            'path': f'openspec/changes/{target}'}
         desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
@@ -1982,17 +1982,20 @@ class RoadmapTests(unittest.TestCase):
             plan_config = copy.deepcopy(definitions)
             plan_config[desk]['parts']['1']['after'].append({**after, 'for': ['1.1']})
             config = json.dumps({'changes': plan_config}, ensure_ascii=False, indent=2)
-            for archived in (False, True):
-                with self.subTest(after=after, archived=archived):
-                    plan = copy.deepcopy(changes)
-                    evidence, wait = config_evidence(plan, config, config, config,
-                        (desk, desk_text, desk_text, desk_text), (target, provider, provider, provider))
-                    self.assertIsNone(wait)
-                    evidence.update(published_archives('unf-10-apply-refresh'))
-                    if archived:
-                        evidence.update(published_archives(packages))
-                    attach_milestones(plan, plan_config, evidence)
-                    self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], archived)
+            for working in (old, provider):
+                for archived in (False, True):
+                    with self.subTest(after=after, synced=working == provider, archived=archived):
+                        plan = copy.deepcopy(changes)
+                        plan[target]['sections'] = parse_tasks(working, target)[1]
+                        evidence, wait = config_evidence(plan, config, config, config,
+                            (desk, desk_text, desk_text, desk_text), (target, working, old, provider))
+                        self.assertIsNone(wait)
+                        evidence.update(published_archives('unf-10-apply-refresh'))
+                        if archived:
+                            evidence.update(published_archives(packages))
+                        attach_milestones(plan, plan_config, evidence)
+                        self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], archived)
+                        self.assertEqual(plan[target]['milestones'][0]['state'], 'done' if archived else 'waiting')
 
     def test_unf_final_acceptance_waits_for_archive_required_by_published_pr(self):
         desk, packages = 'unf-14-operator-desk', 'unf-13-packages'
