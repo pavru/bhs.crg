@@ -430,10 +430,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         current = archive_targets(source['publishedConfig'], name)
         return (local - (before - current)) | (current - before)
 
-    def merged_after_error():
-        def missing(selectors, numbers):
-            return next((s for s in selectors if not any(matches_selector(n, s) for n in numbers)), None)
+    def missing_selector(selectors, numbers):
+        return next((s for s in selectors if not any(matches_selector(n, s) for n in numbers)), None)
 
+    def merged_after_error():
         for name, owners in merged_task_parts.items():
             config = assignment_configs.get(name, {})
             scopes = [(None, config.get('after', ()))]
@@ -444,7 +444,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 location = name if part is None else f'{name}, веха {part}'
                 for raw in rules:
                     rule = condition_spec(raw)
-                    selector = missing(rule.get('for') or (), numbers)
+                    selector = missing_selector(rule.get('for') or (), numbers)
                     if selector is not None:
                         return f'{location}: after.for {selector!r} не соответствует задачам итогового чеклиста.'
                     short, _, phase = rule.get('ref', name).partition('#')
@@ -461,7 +461,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     if not rule.get('step'):
                         # Для прямой ссылки на задачу актуальный master тоже является источником.
                         target_numbers.update(n for _, n in master_task_keys.get(target, ()))
-                    selector = missing(rule['tasks'], target_numbers)
+                    selector = missing_selector(rule['tasks'], target_numbers)
                     if selector is not None:
                         return f'{location}: after.tasks {selector!r} не соответствует задачам {target}.'
         return None
@@ -858,13 +858,17 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             'for': raw.get('for'), 'source': source,
         }
 
-    def unseen_published_work_waits(name, visible_tasks):
-        confirmed = evidence.get(name, {}).get('tasks', ())
-        unseen_steps = {node for node, _ in confirmed if node in master_vertices and node not in vertices}
+    def work_outside_milestones_waits(name, visible_tasks):
+        confirmed = set(evidence.get(name, {}).get('tasks', ()))
+        checked = {task_key(t) for t in tasks_by_change[name] if not t['obsolete'] and task_checked(t)}
+        outside_milestones = (confirmed | checked) - visible_tasks
+        outside_milestones.update((node, n) for node, n in confirmed if node not in vertices)
+        unseen_steps = {node for node, _ in outside_milestones
+                        if node in vertices or node in master_vertices}
         if any(not published_step_done(node, name) for node in unseen_steps):
             return True
         placements = effective_parts.get(name, {})
-        unseen_tasks = {number for _, number in confirmed} - visible_tasks
+        unseen_tasks = {number for _, number in confirmed} - {number for _, number in visible_tasks}
         for number in unseen_tasks:
             for ref, step, task in effective_after_keys(name, placements.get(number), number):
                 rule = {'ref': ref}
@@ -880,6 +884,17 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     return True
         return False
 
+    def validate_for_selectors(name, rules, local_numbers, part=None):
+        # При чистом слиянии селекторы уже проверены на итоговом чеклисте.
+        if assignment_error or name in merged_task_parts:
+            return
+        known_numbers = local_numbers | {number for number, phase in effective_parts.get(name, {}).items()
+                                         if part is None or phase == part}
+        for rule in rules:
+            missing = missing_selector(rule.get('for') or (), known_numbers)
+            if missing is not None:
+                raise ValueError(f'Не найдены задачи по условию {missing!r}')
+
     dependency_changes = {node.partition('#')[0] for node in vertices.keys() | master_vertices.keys()}
     for name, change in changes.items():
         if 'milestones' not in change:
@@ -888,32 +903,28 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         config = configs.get(name, {})
         tasks = tasks_by_change[name]
         visible_tasks = set()
-        shared = []
-        for raw in config.get('after', []):
-            spec = condition_spec(raw)
-            if spec.get('for'):
-                spec['for'] = [t['n'] for t in select(tasks, spec['for'])]
-            shared.append(spec)
+        shared = [condition_spec(raw) for raw in config.get('after', ())]
+        validate_for_selectors(name, shared, {t['n'] for t in tasks})
         for part in change['milestones']:
-            settings = config.get('parts', {}).get(str(part['number']), {})
-            step_dependencies = []
-            for raw in [*shared, *internal[name]]:
-                applies = [n for n in raw.get('for', []) if n in part['tasks']]
-                if applies:
-                    step_dependencies.append({**raw, 'for': applies})
-                elif not raw.get('for'):
-                    step_dependencies.append(raw)
-            step_dependencies.extend(settings.get('after', []))
-            gates = [condition(raw, name) for raw in step_dependencies]
+            number = str(part['number'])
+            settings = config.get('parts', {}).get(number, {})
+            own_rules = [condition_spec(raw) for raw in settings.get('after', ())]
+            validate_for_selectors(name, own_rules, set(part['tasks']), number)
             all_part_tasks = select(tasks, part['tasks'])
             part_tasks = [t for t in all_part_tasks if not t['obsolete']]
-            visible_tasks.update(t['n'] for t in part_tasks)
-            for c in gates:
+            visible_tasks.update(task_key(t) for t in part_tasks)
+            conditions = []
+            for rule in (*shared, *internal[name], *own_rules):
+                selectors = rule.get('for')
+                applies = [t['n'] for t in part_tasks if not selectors
+                           or any(matches_selector(t['n'], selector) for selector in selectors)]
+                if not applies:
+                    continue
+                c = condition(rule, name)
                 if not c['optional'] and c['target'] == part['id']:
                     raise ValueError(f'Веха зависит от самой себя: {part["id"]}')
-                applies = select(all_part_tasks, c['for']) if c['for'] else part_tasks
-                c['applies'] = [t['n'] for t in applies if not t['obsolete']]
-            conditions = [c for c in gates if c['applies']]
+                c['applies'] = applies
+                conditions.append(c)
             part['conditions'] = conditions
             pending = [t['n'] for t in part_tasks if not task_done(t)]
             reopened_tasks = [t['n'] for t in part_tasks if t['reopened']]
@@ -977,8 +988,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             change['completionWait'] = 'Change снят с итогового плана.'
         elif not version_wait and (final in vertices or final in master_vertices) and not step_done(final, name):
             change['completionWait'] = 'Итоговая проверка или её предшественники ещё не подтверждены.'
-        elif not version_wait and unseen_published_work_waits(name, visible_tasks):
-            change['completionWait'] = 'Предшественники опубликованных шагов ещё не подтверждены.'
+        elif not version_wait and work_outside_milestones_waits(name, visible_tasks):
+            change['completionWait'] = 'Есть неподтверждённые шаги или условия вне видимых вех.'
 
     # Проверка графа именно задач: зависимость на часть PR не блокирует весь PR.
     for name, change in changes.items():
