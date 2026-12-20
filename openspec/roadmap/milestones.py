@@ -600,11 +600,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     def is_acceptance(node):
         return bool(node and node.partition('#')[2].startswith('accept-'))
 
-    def acceptance_prerequisites(node):
-        if node not in vertices:
-            return master_vertices.get(node, ())
-        return [*vertices[node], *new_published_prerequisites(node)]
-
     def acceptance_scope_ready(node):
         name, _, step = node.partition('#')
         phase = (name, step.removeprefix('accept-'))
@@ -632,19 +627,27 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return True
 
     def published_acceptance_prerequisites_done(node, acceptance_chain=()):
+        # Снятие ребра в рабочей ветке не отменяет обязательное условие опубликованной приёмки.
+        refs = dict.fromkeys((*vertices.get(node, ()), *master_vertices.get(node, ())))
         return acceptance_scope_ready(node) and all(
-            published_step_done(ref, (*acceptance_chain, node)) for ref in acceptance_prerequisites(node))
+            published_step_done(ref, (*acceptance_chain, node)) for ref in refs)
 
     def published_step_done(node, acceptance_chain=()):
         if node in acceptance_chain or not published_checklist_done(node) or not sequential_prefix_done(node):
             return False
         return not is_acceptance(node) or published_acceptance_prerequisites_done(node, acceptance_chain)
 
-    def pending_published_prerequisites(node):
+    def pending_published_prerequisites(node, own, acceptance_chain=()):
         refs = dict.fromkeys(new_published_prerequisites(node))
         refs.update(dict.fromkeys(ref for ref in vertices.get(node, ())
                                   if ref in published_targets and ref not in vertices))
-        return [ref for ref in refs if not published_step_done(ref)]
+
+        def ready(ref):
+            if ref in vertices and is_acceptance(ref):
+                return step_done(ref, own, acceptance_chain)
+            return published_step_done(ref, acceptance_chain)
+
+        return [ref for ref in refs if not ready(ref)]
 
     def step_done(node, own, acceptance_chain=()):
         if node in acceptance_chain:
@@ -662,7 +665,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         local = {task_key(t) for t in picked}
         if any(key[0] == node and key not in local for key in master_pending.get(name, ())):
             return False
-        if pending_published_prerequisites(node):
+        if pending_published_prerequisites(node, own, (*acceptance_chain, node)):
             return False
         if is_acceptance(node):
             # Внешняя приёмка требует отметок в master. Для своего change
@@ -836,7 +839,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             blocked.update(t['n'] for t in part_tasks if 'completedBy' in t or t['reopened'])
             blocked.update(config_wait)
             for task in part_tasks:
-                if refs := pending_published_prerequisites(task.get('vertex')):
+                if refs := pending_published_prerequisites(task.get('vertex'), name):
                     blocked.add(task['n'])
                     part.setdefault('publishedWait', {})[task['n']] = refs
             part['startable'] = [n for n in pending if n not in blocked]

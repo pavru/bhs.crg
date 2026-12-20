@@ -1712,6 +1712,103 @@ class RoadmapTests(unittest.TestCase):
                         self.assertEqual('1.1' in first['startable'], archived and marked and confirmed)
                         self.assertTrue(plan['unf-11-schedule']['milestones'][0]['startable'])
 
+    def test_unf_published_edge_to_own_acceptance_uses_local_checklist(self):
+        desk = 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        checklist = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        prior = checklist.replace('- [ ] 1.', '- [x] 1.').replace('- [ ] 2.11 ', '- [x] 2.11 ')
+        prior = prior.replace('- [ ] 2.12 ', '- [x] 2.12 ')
+        next_pr = prior.replace(f'| `{desk}#2B` | `{desk}#2A` |',
+                                f'| `{desk}#2B` | `{desk}#2A`, `{desk}#accept-1` |', 1)
+        initial = checklist.replace('- [ ] 1.', '- [x] 1.').replace('- [x] 1.3 ', '- [ ] 1.3 ', 1)
+        before_acceptance_edge = initial.replace(f'| `{desk}#2A` | `{desk}#accept-1` |',
+                                                 f'| `{desk}#2A` | `{desk}#1` |', 1)
+
+        for label, old, working, published, expected in (
+            ('open local row', prior, prior.replace('## 2. ', '- [ ] 1.5 Сверить сценарий.\n\n## 2. ', 1),
+             next_pr, []),
+            ('closed local row', prior, prior.replace('## 2. ', '- [x] 1.5 Сверить сценарий.\n\n## 2. ', 1),
+             next_pr, ['2.13', '2.14']),
+            ('local acceptance mark', before_acceptance_edge,
+             before_acceptance_edge.replace('- [ ] 1.3 ', '- [x] 1.3 ', 1), initial, ['2.11', '2.12']),
+        ):
+            with self.subTest(label=label):
+                plan = copy.deepcopy(changes)
+                plan[desk]['sections'] = parse_tasks(working, desk)[1]
+                evidence, wait = config_evidence(plan, config, config, config, (desk, working, old, published))
+                self.assertIsNone(wait)
+                evidence.update(published_archives('unf-10-apply-refresh'))
+                attach_milestones(plan, definitions, evidence)
+                self.assertEqual(plan[desk]['milestones'][1]['startable'], expected)
+                plan[desk]['sections'] = evidence[desk]['mergedSections']
+                attach_milestones(plan, definitions, evidence)
+                self.assertEqual(plan[desk]['milestones'][1]['startable'], expected)
+
+    def test_unf_published_edge_to_external_acceptance_requires_new_local_rows_in_master(self):
+        desk, target = 'unf-14-operator-desk', 'unf-15-example'
+        changes, definitions = unf_without_progress()
+        old = example_change(target, done=True)
+        old = old.replace(' | Выполнить шаг |',
+            f' | Выполнить шаг |\n| `{target}#accept-1` | `{target}#1` | Принять результат |', 1)
+        old += '\n### Приёмка вехи 1\n\n- [x] 1.2 Зафиксировать приёмку.\n'
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        new_desk = desk_text.replace(f'| `{desk}#1` | `{desk}#start` |',
+                                     f'| `{desk}#1` | `{desk}#start`, `{target}#accept-1` |', 1)
+        definitions[target] = {'parts': {'1': {'title': 'Первый шаг'}}}
+        config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        for check, published in ((' ', False), ('x', False), ('x', True)):
+            with self.subTest(check=check, published=published):
+                working = old + f'- [{check}] 1.5 Дополнительная проверка.\n'
+                plan = copy.deepcopy(changes)
+                title, sections = parse_tasks(working, target)
+                plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                'path': f'openspec/changes/{target}'}
+                evidence, wait = config_evidence(plan, config, config, config,
+                    (target, working, old, working if published else old), (desk, desk_text, desk_text, new_desk))
+                self.assertIsNone(wait)
+                evidence.update(published_archives('unf-10-apply-refresh'))
+                attach_milestones(plan, definitions, evidence)
+                self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], published)
+
+    def test_unf_external_acceptance_keeps_required_archive_until_master_removes_edge(self):
+        desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
+        changes, base = unf_without_progress()
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        old = example_change(target, done=True).replace(' | Выполнить шаг |',
+            f' | Выполнить шаг |\n| `{target}#accept-1` | `{target}#1`, `{packages}` | Принять результат |', 1)
+        old += '\n### Приёмка вехи 1\n\n- [x] 1.2 Зафиксировать приёмку.\n'
+        local = old.replace(f', `{packages}` |', ' |', 1)
+        self.assertNotEqual(local, old)
+        base[target] = {'parts': {'1': {'title': 'Первый шаг'}}}
+        for kind in ('step', 'milestone', 'tasks'):
+            configs = copy.deepcopy(base)
+            desk_working = desk_text
+            if kind == 'step':
+                desk_working = desk_text.replace(f'| `{desk}#1` | `{desk}#start` |',
+                    f'| `{desk}#1` | `{desk}#start`, `{target}#accept-1` |', 1)
+            elif kind == 'milestone':
+                configs[desk]['parts']['1']['after'].append({'ref': f'{target}#1', 'for': ['1.1']})
+            else:
+                configs[desk]['parts']['1']['after'].append({'ref': target, 'tasks': ['1.2'], 'for': ['1.1']})
+            config_text = json.dumps({'changes': configs}, ensure_ascii=False, indent=2)
+            for removed, status in ((False, 'missing'), (False, 'unmarked'), (False, 'marked'), (True, 'missing')):
+                with self.subTest(kind=kind, published_removal=removed, archive=status):
+                    plan = copy.deepcopy(changes)
+                    plan[desk]['sections'] = parse_tasks(desk_working, desk)[1]
+                    title, sections = parse_tasks(local, target)
+                    plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                    'path': f'openspec/changes/{target}'}
+                    evidence, wait = config_evidence(plan, config_text, config_text, config_text,
+                        (target, local, old, local if removed else old),
+                        (desk, desk_working, desk_working, desk_working))
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh'))
+                    if status != 'missing':
+                        evidence[packages] = {'archived': True, 'epicDone': status == 'marked'}
+                    attach_milestones(plan, configs, evidence)
+                    self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], removed or status == 'marked')
+
     def test_unf_published_only_milestone_keeps_published_selectors_on_config_conflict(self):
         desk, added = 'unf-14-operator-desk', 'unf-15-example'
         changes, base = unf_without_progress()
