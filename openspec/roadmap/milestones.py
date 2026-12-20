@@ -630,19 +630,22 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 remaining.append(ref)
         return True
 
-    def acceptance_prerequisites_done(node, own, chain=(), *, require_published=False):
-        if node in chain or not acceptance_scope_ready(node):
-            return False
-        require_published = require_published or node.partition('#')[0] != own
+    def step_prerequisites(node, require_published):
         local = vertices.get(node, ())
         # Сохраняем обязательные рёбра master по всей внешней цепочке.
         published = (master_vertices.get(node, ()) if require_published or node not in vertices
                      else new_published_prerequisites(node))
+        return dict.fromkeys((*local, *published))
+
+    def acceptance_prerequisites_done(node, own, chain=(), *, require_published=False):
+        if node in chain or not acceptance_scope_ready(node):
+            return False
+        require_published = require_published or node.partition('#')[0] != own
         next_chain = (*chain, node)
         return all(
             published_step_done(ref, own, next_chain, require_published=require_published)
             if require_published or ref not in vertices else step_done(ref, own, next_chain)
-            for ref in dict.fromkeys((*local, *published)))
+            for ref in step_prerequisites(node, require_published))
 
     def acceptance_done(node, own, chain, *, require_published=False):
         if node in chain:
@@ -665,10 +668,16 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return acceptance_done(node, own, chain, require_published=require_published)
         if node in chain:
             return False
-        step = node.partition('#')[2]
+        name, _, step = node.partition('#')
         if not step or step == 'start':
             return published_checklist_done(node)
-        return pr_checklist_done(node) and sequential_prefix_done(node)
+        if not pr_checklist_done(node) or not sequential_prefix_done(node):
+            return False
+        require_published = require_published or name != own
+        # Для последовательных PR порядок уже проверен с учётом локальной редакции.
+        return all(published_step_done(ref, own, (*chain, node), require_published=require_published)
+                   for ref in step_prerequisites(node, require_published)
+                   if node not in sequence_steps or ref not in sequence_steps)
 
     def pending_published_prerequisites(node, own, acceptance_chain=()):
         refs = dict.fromkeys(new_published_prerequisites(node))
@@ -728,6 +737,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                         if is_acceptance(node)))
         return picked, labels, sorted({n for _, n in pending_remote}), done
 
+    def published_acceptances_ready(target, numbers, own):
+        return all(acceptance_prerequisites_done(node, own)
+                   for node, n in evidence.get(target, {}).get('tasks', ())
+                   if n in numbers and is_acceptance(node))
+
     def published_milestone_status(target, number, own):
         published_numbers = published_parts.get(target, {}).get(number, set())
         if target in merged_task_parts:
@@ -735,11 +749,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         else:
             numbers = published_numbers
         pending = sorted({n for _, n in master_pending.get(target, ()) if n in numbers or n in published_numbers})
-        confirmed = {n: node for node, n in evidence.get(target, {}).get('tasks', ())}
-        done = bool(numbers) and not pending and numbers <= confirmed.keys()
-        if done:
-            done = all(acceptance_prerequisites_done(confirmed[n], own) for n in numbers
-                       if is_acceptance(confirmed[n]))
+        confirmed = {n for _, n in evidence.get(target, {}).get('tasks', ())}
+        done = (bool(numbers) and not pending and numbers <= confirmed
+                and published_acceptances_ready(target, numbers | published_numbers, own))
         return done, pending
 
     def condition(raw, own):
@@ -775,9 +787,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                     n for n, owner in merged_task_parts.get(target_name, {}).items() if owner == number
                 }
                 remote_numbers = scope - {t['n'] for t in picked}
-                done = all(acceptance_prerequisites_done(node, own)
-                           for node, n in evidence.get(target_name, {}).get('tasks', ())
-                           if n in remote_numbers and is_acceptance(node))
+                done = published_acceptances_ready(target_name, remote_numbers, own)
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             step = raw.get('step')
