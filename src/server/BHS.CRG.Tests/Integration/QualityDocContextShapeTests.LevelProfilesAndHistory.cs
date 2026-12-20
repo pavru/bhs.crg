@@ -71,8 +71,10 @@ public partial class QualityDocContextShapeTests
         Task<IReadOnlyList<LinkSuggestion>> SuggestAsync(string key) => ReadHistoryAsync(scope, seed.SetId, key);
     }
 
-    [Fact]
-    public async Task HistorySuggestion_MixedKeyRequiresAUniqueManufacturerNameAcrossTheVisibleFamily()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_MixedKeyRequiresAUniqueManufacturerNameAcrossTheVisibleFamily(bool alias)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -82,12 +84,16 @@ public partial class QualityDocContextShapeTests
         var branch = await m.Send(new CreateDocumentTypeCommand("Филиалы", "CsvQualityMakerBranches",
             DocumentTypeKind.Composite, makers.Id, J("{'fields':[]}")));
         var north = await m.Send(new CreateCommonDataEntryCommand("Завод Север", makers.Id,
-            J("{'ИНН':'001'}"), CatalogScope.System, null));
+            J("{'ИНН':'001'}"), CatalogScope.System, null, Aliases: ["Завод Север", "Северный завод"]));
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-СЕВЕР-001");
+        var system = await AddCertAsync(scope, seed.CertTypeId, "QA-СИСТЕМНЫЙ");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null,
+            [new("a17 автомат | завод север", null)], system.Id));
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
-            [new("a17 автомат | завод север", null)], certificate.Id));
+            [new("a17 автомат | завод север", null), new("a18 автомат | северный завод", null)], certificate.Id));
         var key = $"a17 | {north.Id}";
         Assert.Equal(certificate.Id, Assert.Single(await SuggestAsync(key)).QualityDocumentId);
+        Assert.Equal(certificate.Id, Assert.Single(await SuggestAsync($"a18 | {north.Id}")).QualityDocumentId);
 
         var otherConstruction = await m.Send(new CreateConstructionCommand("Другой объект", Guid.NewGuid()));
         var otherSection = await m.Send(new CreateSectionCommand(otherConstruction.Id, "ЭОМ"));
@@ -98,8 +104,8 @@ public partial class QualityDocContextShapeTests
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, other.Id, [new("a17 | завод север", null)], foreign.Id));
         Assert.Equal(certificate.Id, Assert.Single(await SuggestAsync(key)).QualityDocumentId);
 
-        var namesake = await m.Send(new CreateCommonDataEntryCommand("ЗАВОД  СЕВЕР.", branch.Id,
-            J("{'ИНН':'002'}"), CatalogScope.Set, seed.SetId));
+        var namesake = await m.Send(new CreateCommonDataEntryCommand(alias ? "Завод Восток" : "ЗАВОД  СЕВЕР.", branch.Id,
+            J("{'ИНН':'002'}"), CatalogScope.Set, seed.SetId, Aliases: alias ? ["ЗАВОД  СЕВЕР."] : []));
         // Тёзка ещё не фигурирует в истории и не назван в запросе.
         Assert.Empty(await SuggestAsync(key));
         await m.Send(new SetRecordArchiveCommand(namesake.Id, true));
@@ -187,14 +193,16 @@ public partial class QualityDocContextShapeTests
             [new(IdentityKey.From(["t99 трубка", null, "север"]), null)], vendorCert.Id));
         var makerMaterial = new SuggestMaterial(IdentityKey.From(["m20", maker.Id.ToString(), null]), "M20 · Север");
         var vendorMaterial = new SuggestMaterial(IdentityKey.From(["t99", null, vendor.Id.ToString()]), "T99 · Север");
-        Assert.Equal(makerCert.Id, Assert.Single(await SuggestAsync(makerMaterial)).QualityDocumentId);
-        Assert.Equal(vendorCert.Id, Assert.Single(await SuggestAsync(vendorMaterial)).QualityDocumentId);
+        var makerOnly = Assert.Single(await SuggestAsync(makerMaterial));
+        var vendorOnly = Assert.Single(await SuggestAsync(vendorMaterial));
+        Assert.Equal(makerCert.Id, makerOnly.QualityDocumentId);
+        Assert.Equal(vendorCert.Id, vendorOnly.QualityDocumentId);
         foreach (var batch in new[] { new[] { makerMaterial, vendorMaterial }, new[] { vendorMaterial, makerMaterial } })
         {
             var matches = (await SuggestAsync(batch)).ToDictionary(suggestion => suggestion.MaterialKey);
             Assert.Equal(2, matches.Count);
-            Assert.Equal(makerCert.Id, matches[makerMaterial.Key].QualityDocumentId);
-            Assert.Equal(vendorCert.Id, matches[vendorMaterial.Key].QualityDocumentId);
+            Assert.Equal(makerOnly, matches[makerMaterial.Key]);
+            Assert.Equal(vendorOnly, matches[vendorMaterial.Key]);
         }
 
         Task<IReadOnlyList<LinkSuggestion>> SuggestAsync(params SuggestMaterial[] materials) =>
@@ -318,6 +326,17 @@ public partial class QualityDocContextShapeTests
         var sameProduct = Assert.Single(await ReadHistoryAsync(scope, seed.SetId, "a17 | кабельная бухта"));
         Assert.Equal(certificate.Id, sameProduct.QualityDocumentId);
         Assert.Equal(1.0, sameProduct.Score);
+
+        var models = await m.Send(new CreateDocumentTypeCommand("Модели", "HistoryMixedSlotModels",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        await m.Send(new CreateDocumentTypeCommand("Материал со ссылочной моделью", "HistoryMixedSlotMaterial",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                  {'key':'{{field}}','title':'Модель','type':'complex','typeId':'{{models.Id}}','tags':['identity:2']},
+                  {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                """)));
+        Assert.Empty(await ReadHistoryAsync(scope, seed.SetId, "b25 | метр погонный"));
+        Assert.Equal(sameProduct, Assert.Single(await ReadHistoryAsync(scope, seed.SetId, "b25 | метр погонный", sameProduct.MaterialKey)));
     }
 
     [Fact]

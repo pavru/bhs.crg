@@ -54,7 +54,7 @@ public class GenerationContextBuilderTests
         public Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
             IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct) => throw new NotSupportedException();
 
-        public Task<IReadOnlyDictionary<(int Slot, Guid Id), string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
+        public Task<IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
             IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
             IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct) =>
             throw new NotSupportedException();

@@ -35,8 +35,8 @@ public interface IEntityResolver
     Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
         IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct);
 
-    /// <summary>Названия без тёзок среди карточек, допустимых в соответствующей позиции ключа.</summary>
-    Task<IReadOnlyDictionary<(int Slot, Guid Id), string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
+    /// <summary>Имена и псевдонимы без тёзок среди карточек, допустимых в позиции ключа.</summary>
+    Task<IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
         IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
         IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct);
 

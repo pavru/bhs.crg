@@ -124,7 +124,7 @@ public static class MaterialIdentity
             .Distinct()];
 
     /// <summary>Назначения позиций общего ключа по эффективным схемам материалов.</summary>
-    internal static (HashSet<int> Units, HashSet<int> Text, HashSet<int> Mixed, Dictionary<int, HashSet<Guid>> CatalogTypes)
+    internal static (HashSet<int> TextUnits, HashSet<int> Text, HashSet<int> Mixed, Dictionary<int, HashSet<Guid>> CatalogTypes)
         HistorySlotsOf(IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
     {
         var byId = types.ToDictionary(type => type.Id);
@@ -144,14 +144,18 @@ public static class MaterialIdentity
                     Target: references.Contains(field.Key) ? field.TypeId : null));
         }).ToLookup(field => field.Key);
 
-        var unitSlots = new HashSet<int>();
+        var textUnitSlots = new HashSet<int>();
         var textSlots = new HashSet<int>();
         var mixedSlots = new HashSet<int>();
         var catalogTypes = new Dictionary<int, HashSet<Guid>>();
         for (var slot = 0; slot < keys.Length; slot++)
         {
             var definitions = fields[keys[slot]];
-            if (definitions.Any() && definitions.All(field => field.IsUnit)) unitSlots.Add(slot);
+            // У плоского ключа текст в такой позиции может быть единицей.
+            // Ссылочную модель в той же позиции по-прежнему сравниваем по ID.
+            if (definitions.Any(field => field.IsText && field.IsUnit)
+                || definitions.Any() && definitions.All(field => field.IsUnit))
+                textUnitSlots.Add(slot);
             if (definitions.Any(field => field.IsText))
             {
                 if (definitions.Any(field => field.IsReference)) mixedSlots.Add(slot);
@@ -160,7 +164,7 @@ public static class MaterialIdentity
             var targets = definitions.Select(field => field.Target).OfType<Guid>().ToHashSet();
             if (targets.Count > 0) catalogTypes.Add(slot, targets);
         }
-        return (unitSlots, textSlots, mixedSlots, catalogTypes);
+        return (textUnitSlots, textSlots, mixedSlots, catalogTypes);
 
         bool IsUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged)
         {

@@ -45,21 +45,19 @@ public partial class EntityResolver
         return result;
     }
 
-    public async Task<IReadOnlyDictionary<(int Slot, Guid Id), string>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
+    public async Task<IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
         IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
         IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct)
     {
-        var names = references.Select(pair => (pair.Key, Name: MatchKeyNormalizer.Normalize(pair.Value.EffectiveName)))
-            .Where(pair => pair.Name.Length > 0).ToDictionary(pair => pair.Key, pair => pair.Name);
-        if (names.Count == 0) return names;
-        var requestedNames = names.Values.ToHashSet();
+        var result = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        if (references.Count == 0) return result;
         var byId = types.ToDictionary(type => type.Id);
         var rootByType = types.ToDictionary(type => type.Id, type => RootOf(type.Id));
-        var slots = names.Keys.Select(position => position.Slot).ToHashSet();
+        var slots = references.Keys.Select(position => position.Slot).ToHashSet();
         var allowedBySlot = catalogTypes.Where(pair => slots.Contains(pair.Key)).ToDictionary(pair => pair.Key,
             pair => types.Where(type => pair.Value.Any(target =>
                 DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, target, byId))).Select(type => type.Id).ToHashSet());
-        var fallbackRoots = names.Keys.Where(position => !allowedBySlot.ContainsKey(position.Slot))
+        var fallbackRoots = references.Keys.Where(position => !allowedBySlot.ContainsKey(position.Slot))
             .Select(position => rootByType.GetValueOrDefault(references[position].TypeId)).ToHashSet();
         var family = allowedBySlot.Values.SelectMany(allowed => allowed)
             .Concat(rootByType.Where(pair => fallbackRoots.Contains(pair.Value)).Select(pair => pair.Key)).Distinct().ToArray();
@@ -74,30 +72,35 @@ public partial class EntityResolver
                     || row.ScopeLevel == CatalogScope.Set && row.ScopeId == scope.SetId
                     || row.ScopeLevel == CatalogScope.Section && row.ScopeId == scope.SectionId
                     || row.ScopeLevel == CatalogScope.Construction && row.ScopeId == scope.ConstructionId))
-            .Select(row => new { row.Id, row.CompositeTypeId, row.DisplayName,
+            .Select(row => new { row.Id, row.CompositeTypeId, row.DisplayName, row.Aliases,
                 DataForName = string.IsNullOrWhiteSpace(row.DisplayName) ? row.Data : null }).ToListAsync(ct);
+        var requestedNames = knownNames.Values.Concat(visible.Where(row => knownNames.ContainsKey(row.Id))
+                .SelectMany(row => row.Aliases))
+            .Select(MatchKeyNormalizer.Normalize).Where(name => name.Length > 0).ToHashSet();
+        if (requestedNames.Count == 0) return result;
         var visibleNames = new List<(Guid Id, Guid CompositeTypeId, string Name)>();
         foreach (var row in visible)
         {
             var name = row.DisplayName;
             if (row.DataForName is { } data && !knownNames.TryGetValue(row.Id, out name))
                 name = await ReadMaterialNameInDataAsync(row.Id, row.CompositeTypeId, data, readContext, byId, ct);
-            var normalized = MatchKeyNormalizer.Normalize(name);
-            if (requestedNames.Contains(normalized)) visibleNames.Add((row.Id, row.CompositeTypeId, normalized));
+            foreach (var normalized in row.Aliases.Select(MatchKeyNormalizer.Normalize)
+                .Append(MatchKeyNormalizer.Normalize(name)).Where(requestedNames.Contains).Distinct())
+                visibleNames.Add((row.Id, row.CompositeTypeId, normalized));
         }
         var byName = visibleNames.ToLookup(row => row.Name);
-        return names.Where(pair =>
+        var byCard = visibleNames.ToLookup(row => row.Id);
+        foreach (var (position, reference) in references)
         {
-            var (slot, id) = pair.Key;
-            var actualType = references[pair.Key].TypeId;
-            var allowed = allowedBySlot.GetValueOrDefault(slot);
-            if (allowed is not null && !allowed.Contains(actualType)) return false;
-            var actualRoot = rootByType.GetValueOrDefault(actualType);
-            var matches = byName[pair.Value].Where(row => allowed?.Contains(row.CompositeTypeId)
-                    ?? rootByType[row.CompositeTypeId] == actualRoot)
-                .Take(2).Select(row => row.Id).ToArray();
-            return matches is [var match] && match == id;
-        }).ToDictionary();
+            var allowed = allowedBySlot.GetValueOrDefault(position.Slot);
+            if (allowed is not null && !allowed.Contains(reference.TypeId)) continue;
+            var root = rootByType.GetValueOrDefault(reference.TypeId);
+            var unique = byCard[position.Id].Select(row => row.Name).Where(name => !byName[name].Any(row =>
+                row.Id != position.Id && (allowed?.Contains(row.CompositeTypeId)
+                    ?? rootByType[row.CompositeTypeId] == root))).ToHashSet();
+            if (unique.Count > 0) result.Add(position, unique);
+        }
+        return result;
 
         Guid RootOf(Guid typeId)
         {
