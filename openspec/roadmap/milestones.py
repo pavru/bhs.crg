@@ -412,6 +412,23 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 return matches[0] if len(matches) == 1 else short
         return short
 
+    def archive_targets(config, name):
+        return {snapshot_name(ref) for ref in start_archives(config, name)}
+
+    def start_prerequisites(name, use_master):
+        config = configs.get(name, {})
+        source = evidence.get(name, {})
+        if use_master:
+            return archive_targets(source.get('publishedConfig', config), name)
+        if 'mergedConfig' in source:
+            return archive_targets(source['mergedConfig'], name)
+        local = archive_targets(config, name)
+        if 'publishedConfig' not in source:
+            return local
+        before = archive_targets(source['ancestorConfig'], name)
+        current = archive_targets(source['publishedConfig'], name)
+        return (local - (before - current)) | (current - before)
+
     def merged_after_error():
         def missing(selectors, numbers):
             return next((s for s in selectors if not any(matches_selector(n, s) for n in numbers)), None)
@@ -585,8 +602,6 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         name, _, step = node.partition('#')
         if not step:
             return name in planned_changes and archive_done(name)
-        if step == 'start':
-            return True
         confirmed = evidence.get(name, {}).get('tasks', ())
         return any(key[0] == node for key in confirmed) and not any(
             key[0] == node for key in master_pending.get(name, ()))
@@ -629,9 +644,14 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return True
 
     def step_prerequisites(node, use_master):
+        name, _, step = node.partition('#')
+        if step == 'start':
+            return start_prerequisites(name, use_master)
         if use_master or node not in vertices:
             return master_vertices.get(node, ())
         return dict.fromkeys((*vertices[node], *new_published_prerequisites(node)))
+
+    ready_snapshots = set()
 
     def step_prerequisites_done(node, own, chain, *, require_published, use_master):
         if node in chain:
@@ -639,13 +659,20 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         require_published = require_published or node.partition('#')[0] != own
 
         def snapshot_done(published, path):
+            key = (node, own, require_published, published)
+            if key in ready_snapshots:
+                return True
             if not sequential_prefix_done(node, published):
                 return False
             next_chain = (*path, node)
-            return all(published_step_done(ref, own, next_chain,
+            done = all(published_step_done(ref, own, next_chain,
                                            require_published=require_published, use_master=published)
                        for ref in step_prerequisites(node, published)
                        if node not in sequence_steps or ref not in sequence_steps)
+            # Не сохраняем отказы: результат может зависеть от активного пути обхода.
+            if done:
+                ready_snapshots.add(key)
+            return done
 
         # Порядок в рабочей ветке может отличаться от опубликованного. Общий обход
         # создал бы цикл из рёбер двух допустимых последовательностей.
@@ -679,9 +706,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         if node in chain:
             return False
         step = node.partition('#')[2]
-        if not step or step == 'start':
+        if not step:
             return published_checklist_done(node)
-        return pr_checklist_done(node) and step_prerequisites_done(
+        return (step == 'start' or pr_checklist_done(node)) and step_prerequisites_done(
             node, own, chain, require_published=require_published, use_master=use_master)
 
     def pending_published_prerequisites(node, own, acceptance_chain=()):
@@ -698,7 +725,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         if not step:
             return archive_done(name)
         if step == 'start':
-            return True
+            return published_step_done(node, own, acceptance_chain)
         if is_acceptance(node):
             return acceptance_done(node, own, acceptance_chain)
         if node not in vertices and node in master_vertices:
@@ -828,9 +855,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             'for': raw.get('for'), 'source': source,
         }
 
+    dependency_changes = {node.partition('#')[0] for node in vertices.keys() | master_vertices.keys()}
     for name, change in changes.items():
         if 'milestones' not in change:
             continue
+        start_ready = name not in dependency_changes or published_step_done(f'{name}#start', name)
         config = configs.get(name, {})
         tasks = tasks_by_change[name]
         shared = []
@@ -893,7 +922,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 for t in part_tasks)
             if not part_tasks:
                 part['state'] = 'unknown'
-            elif (not pending and not (config_wait or task_wait or selection_wait or sequence_wait)
+            elif (start_ready and not pending and not (config_wait or task_wait or selection_wait or sequence_wait)
                   and not part.get('publishedWait') and (not internal[name] or not blocked)):
                 part['state'] = 'done'
             elif version_wait or task_wait or selection_wait or sequence_wait:
@@ -921,6 +950,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             change['completionWait'] = 'Change снят с итогового плана.'
         elif not version_wait and (final in vertices or final in master_vertices) and not step_done(final, name):
             change['completionWait'] = 'Итоговая проверка или её предшественники ещё не подтверждены.'
+        elif not version_wait and any(
+            node and node not in vertices and node in master_vertices and not published_step_done(node, name)
+            for node in {node for node, _ in evidence.get(name, {}).get('tasks', ())}
+        ):
+            change['completionWait'] = 'Предшественники опубликованных шагов ещё не подтверждены.'
 
     # Проверка графа именно задач: зависимость на часть PR не блокирует весь PR.
     for name, change in changes.items():
@@ -1008,22 +1042,10 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             if graph_error:
                 break
 
-        def archive_targets(config, name):
-            return {snapshot_name(ref) for ref in start_archives(config, name)}
-
         if pr_graph or step_edges:
             for name in sorted(planned_changes):
                 node = f'{name}#start'
-                local = archive_targets(configs.get(name, {}), name)
-                source = evidence.get(name, {})
-                if 'mergedConfig' in source:
-                    refs = archive_targets(source['mergedConfig'], name)
-                elif 'publishedConfig' in source:
-                    before = archive_targets(source['ancestorConfig'], name)
-                    current = archive_targets(source['publishedConfig'], name)
-                    refs = (local - (before - current)) | (current - before)
-                else:
-                    refs = local
+                refs = start_prerequisites(name, use_master=False)
                 combined.setdefault(node, set()).update(refs & planned_changes)
                 combined.setdefault(name, set()).add(node)
         known_vertices = step_edges.keys() | planned_changes | {f'{name}#start' for name in planned_changes}
