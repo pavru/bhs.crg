@@ -90,6 +90,10 @@ public sealed class MaterialKeySchema
             foreach (var key in keys) yield return (key, null);
     }
 
+    internal bool IsMaterialRowField(Guid ownerType, string key) =>
+        (inline.TryGetValue(ownerType, out var fields) && fields.ContainsKey(key))
+        || (untypedComplex.TryGetValue(ownerType, out var keys) && keys.Contains(key, StringComparer.Ordinal));
+
     internal HashSet<Guid> MaterialContainers(bool requireReferenceFields = false)
     {
         var ids = references.Where(pair => !requireReferenceFields || pair.Value.Count > 0)

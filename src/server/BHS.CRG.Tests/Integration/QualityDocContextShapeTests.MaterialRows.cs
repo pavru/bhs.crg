@@ -277,6 +277,70 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QualityMaterials_KeepsSavedMappingAfterRemovingInnerMaterialField(bool inlineMaterial)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(units.Id, true)));
+        var exact = await AddCertAsync(scope, seed.CertTypeId, "QA-EXACT");
+        var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY");
+        var key = $"муфта | {unit.Id}";
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key)], exact.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта | ")], legacy.Id));
+
+        var inner = await m.Send(new CreateDocumentTypeCommand("Внутренняя обёртка", "CsvInnerWrapper",
+            DocumentTypeKind.Composite, null, J($$"""{'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}""")));
+        var outer = await m.Send(new CreateDocumentTypeCommand("Внешняя обёртка", "CsvOuterWrapper",
+            DocumentTypeKind.Composite, null, J($$"""{'fields':[{'key':'Внутренняя','type':'complex','typeId':'{{inner.Id}}'}]}""")));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с внутренней обёрткой", "CsvInnerWrapperAct",
+            DocumentTypeKind.Document, null, J($$"""{'fields':[{'key':'Внешняя','type':'complex','typeId':'{{outer.Id}}'}]}""")));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        string csv;
+        string materialMapping;
+        if (inlineMaterial)
+        {
+            csv = "A,U\nМуфта,Штука\n";
+            materialMapping = Inline(seed.MaterialTypeId, new()
+            {
+                ["Артикул"] = "A",
+                ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
+            });
+        }
+        else
+        {
+            var card = await AddCatalogRowAsync(scope, seed.MaterialTypeId, "Муфта", JsonDocument.Parse(MaterialRow(unit.Id)));
+            csv = $"M\n{card.DisplayName}\n";
+            materialMapping = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{seed.MaterialTypeId}}"}""";
+        }
+        var innerMapping = Inline(inner.Id, new() { ["Материал"] = materialMapping });
+        var outerMapping = Inline(outer.Id, new() { ["Внутренняя"] = innerMapping });
+        await BindAsync(scope, act.Id, null, csv, new() { ["Внешняя"] = outerMapping });
+        Assert.Equal(key, Assert.Single(await ReadQualityMaterialsAsync(act.Id)).Key);
+
+        await m.Send(new UpdateDocumentTypeSchemaCommand(actType.Id, J("{'fields':[{'key':'Внешняя','type':'complex'}]}")));
+        Assert.Equal(key, Assert.Single(await ReadQualityMaterialsAsync(act.Id)).Key);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(inner.Id, J("{'fields':[]}")));
+
+        var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
+        Assert.Equal(key, row.Key);
+        Assert.Equal("муфта | ", row.LegacyKey);
+        Assert.Equal("Муфта · Штука", row.Label);
+        Assert.Equal(seed.MaterialTypeId, row.MaterialTypeId);
+        var prepared = await BuildPreparedAsync(scope, act.Id);
+        var value = Assert.IsType<JsonElement>(prepared.Data["Внешняя"]);
+        Assert.Equal("QA-EXACT", CertificateName(value.GetProperty("Внутренняя").GetProperty("Материал")));
+        Assert.DoesNotContain("$quality-entry-", value.GetRawText());
+
+        static string Inline(Guid typeId, Dictionary<string, string> fields) =>
+            "@@inline:" + JsonSerializer.Serialize(new { typeId, fields });
+    }
+
+    [Theory]
     [InlineData("_baseRef")]
     [InlineData("уровень.комплект")]
     [InlineData("Единица")]

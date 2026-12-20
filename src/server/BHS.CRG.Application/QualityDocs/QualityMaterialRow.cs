@@ -71,12 +71,12 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
             {
                 foreach (var (key, child) in schema.MaterialRowFields(known))
                     if (key != target && value.TryGetProperty(key, out var nested)) Walk(nested, child, tabular: false, depth + 1);
-                return;
+                if (inlineTypeKey is null || !value.TryGetProperty(inlineTypeKey, out _)) return;
             }
 
-            // Сохранённый маппинг может содержать материал на пути, которого уже нет в схеме обёртки.
+            // Сохранённый @@inline заполняет и удалённые из схемы поля. Генератор продолжает читать их.
             foreach (var property in value.EnumerateObject())
-                if (property.Name != target)
+                if (property.Name != target && (schemaType is null || !schema.IsMaterialRowField(schemaType.Value, property.Name)))
                     Walk(property.Value, schema.FieldType(type, property.Name), tabular: false, depth + 1);
         }
     }
