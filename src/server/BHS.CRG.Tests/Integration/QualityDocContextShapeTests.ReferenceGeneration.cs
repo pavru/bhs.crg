@@ -57,9 +57,10 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ScalarCsvCatalogReferenceUsesExactCertificateForWholeMaterial(bool declareType)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ScalarCsvCatalogReferenceUsesExactCertificateForWholeMaterial(bool declareType, bool nested)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -74,13 +75,23 @@ public partial class QualityDocContextShapeTests
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта | ")], legacy.Id));
 
         var typeProperty = declareType ? $",'typeId':'{seed.MaterialTypeId}'" : "";
-        var actType = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой на материал", "CsvCatalogMaterialAct",
-            DocumentTypeKind.Document, null, J($$"""
-                {'fields':[{'key':'Материал','type':'complex'{{typeProperty}} }]}
-                """)));
-        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        var materialField = $"{{'key':'Материал','type':'complex'{typeProperty}}}";
         var mapping = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{seed.MaterialTypeId}}"}""";
-        await BindAsync(scope, act.Id, null, $"M\n{card.DisplayName}\n", new() { ["Материал"] = mapping });
+        var rootField = "Материал";
+        var schema = J($$"""{'fields':[{{materialField}}]}""");
+        if (nested)
+        {
+            rootField = "Обёртка";
+            var wrapper = await m.Send(new CreateDocumentTypeCommand("Обёртка материала", "CsvMaterialWrapper",
+                DocumentTypeKind.Composite, null, schema));
+            schema = J($$"""{'fields':[{'key':'Обёртка','type':'complex','typeId':'{{wrapper.Id}}'}]}""");
+            var fields = new Dictionary<string, string> { ["Материал"] = mapping };
+            mapping = "@@inline:" + JsonSerializer.Serialize(new { typeId = wrapper.Id, fields });
+        }
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой на материал", "CsvCatalogMaterialAct",
+            DocumentTypeKind.Document, null, schema));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        await BindAsync(scope, act.Id, null, $"M\n{card.DisplayName}\n", new() { [rootField] = mapping });
 
         var material = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
         Assert.Equal($"муфта | {unit.Id}", material.Key);
@@ -89,7 +100,8 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(seed.MaterialTypeId, material.MaterialTypeId);
 
         var ctx = await BuildPreparedAsync(scope, act.Id);
-        var row = (JsonElement)ctx.Data["Материал"]!;
+        var value = (JsonElement)ctx.Data[rootField]!;
+        var row = nested ? value.GetProperty("Материал") : value;
         Assert.Equal("Муфта", row.GetProperty("Артикул").GetString());
         Assert.Equal("Штука", row.GetProperty("Единица").GetProperty("Наименование").GetString());
         Assert.True(row.TryGetProperty("Качество", out _), "Сертификат для раскрытой карточки отсутствует");
@@ -98,15 +110,27 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GenerationRejectsMalformedCatalogCard(bool fromCsv)
+    [InlineData("Единица", false, false)]
+    [InlineData("Единица", true, false)]
+    [InlineData("Единица", false, true)]
+    [InlineData("Единица", true, true)]
+    [InlineData("_baseRef", false, true)]
+    [InlineData("уровень.комплект", false, true)]
+    public async Task GenerationRejectsMalformedCatalogCard(string path, bool fromCsv, bool inherited)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
         var units = await DefineUnitsAsync(scope);
-        var card = await AddCatalogRowAsync(scope, units.Id, "Повреждённая единица", J("[]"));
+        var damaged = await AddCatalogRowAsync(scope, units.Id, "Повреждённая единица", J("[]"));
+        var card = damaged;
+        if (inherited)
+        {
+            var parent = await AddCatalogRowAsync(scope, units.Id, "Промежуточная карточка",
+                J($$"""{'_baseRef':'{{damaged.Id}}'}"""));
+            card = await AddCatalogRowAsync(scope, units.Id, "Производная единица",
+                J($$"""{'_baseRef':'{{parent.Id}}','Наименование':'Штука'}"""));
+        }
         var actType = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой на единицу", "InvalidCatalogDataAct",
             DocumentTypeKind.Document, null, J($$"""
                 {'fields':[{'key':'Единица','type':'complex','typeId':'{{units.Id}}'}]}
@@ -118,6 +142,15 @@ public partial class QualityDocContextShapeTests
             {
                 ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
             });
+        else if (path == "_baseRef")
+            await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""{'_baseRef':'{{card.Id}}'}""")));
+        else if (path == "уровень.комплект")
+        {
+            var profile = await m.Send(new CreateDocumentTypeCommand("Профиль комплекта", "InvalidCatalogProfile",
+                DocumentTypeKind.Composite, null, J("{'tags':['profile.set'],'fields':[]}")));
+            await m.Send(new CreateCommonDataEntryCommand("Профиль", profile.Id,
+                J($$"""{'_baseRef':'{{card.Id}}'}"""), CatalogScope.Set, seed.SetId));
+        }
         else
             await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
                 {'Единица':{'$ref':'catalog','entryId':'{{card.Id}}'} }
@@ -127,9 +160,9 @@ public partial class QualityDocContextShapeTests
             m.Send(new GenerateDocumentCommand(act.Id, OutputFormat.Pdf, TestAccess.All)).AsTask());
         var error = Assert.Single(failure.Diagnostics, item => item.Severity == DiagnosticSeverity.Error);
         Assert.Equal(RefUnresolved.InvalidSourceData, error.Code);
-        Assert.Equal("Единица", error.Path);
-        Assert.Contains($"В записи каталога (id {card.Id})", error.Message);
-        Assert.Equal(new ResolutionDiagnosticField("Единица", fromCsv, fromCsv ? null : "Единица"), error.Field);
+        Assert.Equal(path, error.Path);
+        Assert.Contains($"В записи каталога (id {damaged.Id})", error.Message);
+        Assert.Equal(path == "Единица" ? new ResolutionDiagnosticField(path, fromCsv, fromCsv ? null : path) : null, error.Field);
     }
 
     [Fact]

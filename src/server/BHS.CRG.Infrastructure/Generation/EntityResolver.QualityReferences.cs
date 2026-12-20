@@ -9,7 +9,7 @@ namespace BHS.CRG.Infrastructure.Generation;
 
 public partial class EntityResolver
 {
-    private async Task<(JsonElement Data, Guid TypeId)> ReadCatalogEntryAsync(Guid id, ReferenceContext references,
+    private async Task<(ResolvedEntryData Entry, Guid TypeId)> ReadCatalogEntryAsync(Guid id, ReferenceContext references,
         CancellationToken ct)
     {
         if (references.CatalogEntries.TryGetValue(id, out var entry)) return entry;
@@ -19,7 +19,7 @@ public partial class EntityResolver
         var row = await db.DomainObjects.AsNoTracking().Where(o => o.Id == id)
             .Select(o => new { o.Data, o.CompositeTypeId }).FirstOrDefaultAsync(ct);
         entry = row is null ? default
-            : (await ResolveEntryDataAsync(row.Data.RootElement, references.Scope, [id], ct), row.CompositeTypeId);
+            : (await ResolveEntryDataAsync(id, row.Data.RootElement, references.Scope, [id], ct), row.CompositeTypeId);
         references.CatalogEntries.Add(id, entry);
         return entry;
     }
@@ -47,8 +47,9 @@ public partial class EntityResolver
         ReferenceContext references, IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct)
     {
         const string nameField = "Наименование";
-        var data = await ResolveEntryDataAsync(ownData.RootElement, references.Scope, [id], ct);
-        if (data.ValueKind != JsonValueKind.Object) return null;
+        var entry = await ResolveEntryDataAsync(id, ownData.RootElement, references.Scope, [id], ct);
+        if (entry.InvalidCatalogId is not null || entry.Data.ValueKind != JsonValueKind.Object) return null;
+        var data = entry.Data;
 
         var field = DocumentTypeSchemaReader.Field(typeId, nameField, types);
         if (field is { Computed: true } && !string.IsNullOrWhiteSpace(field.Expression))

@@ -27,6 +27,11 @@ public static class ArchivedRefCodes
 public record ResolutionDiagnostic(DiagnosticSeverity Severity, string Path, string Message, string Code = "")
 {
     public ResolutionDiagnosticField? Field { get; init; }
+
+    public static ResolutionDiagnostic MalformedCatalogData(string path, Guid? sourceId) =>
+        new(DiagnosticSeverity.Error, path,
+            $"В записи каталога{(sourceId is { } id ? $" (id {id})" : "")} некорректный формат реквизитов.",
+            RefUnresolved.InvalidSourceData);
 }
 
 /// <summary>Ключ поля схемы, признак внешнего значения и путь к исходному значению реквизита.</summary>
@@ -54,6 +59,7 @@ public static class ResolutionScanner
     public static void ScanLeftoverRefs(GenerationContext ctx, List<ResolutionDiagnostic> diagnostics,
         Func<string, ResolutionDiagnosticField>? describeField = null)
     {
+        diagnostics.AddRange(ctx.SourceDiagnostics);
         foreach (var (key, value) in ctx.Data)
             if (value is JsonElement el)
                 Walk(key, el, diagnostics, describeField?.Invoke(key), key.Length);
@@ -110,9 +116,11 @@ public static class ResolutionScanner
                             $"Ссылка на {kindHuman}{id} не развёрнута — исчерпан предел длины цепочки ссылок. " +
                             "Целевая запись при этом может существовать: укоротите цепочку либо поднимите предел.",
                             "ref-depth-limit"),
+                        RefUnresolved.InvalidSourceData when kind == "catalog" =>
+                            ResolutionDiagnostic.MalformedCatalogData(path, ReadCatalogSource(el, target))
+                                with { Field = field?.ForResolvedPath(path, contextKeyLength) },
                         RefUnresolved.InvalidSourceData => new ResolutionDiagnostic(DiagnosticSeverity.Error, path,
-                            kind == "catalog" ? $"В записи каталога{id} некорректный формат реквизитов."
-                                : $"В документе-источнике{id} некорректный формат реквизитов.", RefUnresolved.InvalidSourceData)
+                            $"В документе-источнике{id} некорректный формат реквизитов.", RefUnresolved.InvalidSourceData)
                             { Field = field?.ForResolvedPath(path, contextKeyLength) },
                         // Не ошибка, а незаконченная работа: документ-источник на месте, поле в нём
                         // ещё не заполнили. Связать «как в АОСР» и заполнить АОСР потом — нормальный
@@ -144,4 +152,9 @@ public static class ResolutionScanner
                 break;
         }
     }
+
+    private static Guid? ReadCatalogSource(JsonElement reference, string? target) =>
+        reference.TryGetProperty(RefUnresolved.InvalidCatalogSourceKey, out var source)
+        && source.ValueKind == JsonValueKind.String && Guid.TryParse(source.GetString(), out var id) ? id
+        : Guid.TryParse(target, out var selected) ? selected : null;
 }

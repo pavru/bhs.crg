@@ -51,8 +51,10 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         {
             var scope = await ScopeChains.LoadAsync(db, instance.DocumentSetId, ct);
             var effReq = await ResolveObjectBaseRefAsync(reqRoot, scope, [instance.Id], ct);
-            using var effReqDoc = JsonSerializer.SerializeToDocument(effReq);
+            using var effReqDoc = JsonSerializer.SerializeToDocument(effReq.Data);
             ctx = GenerationContext.FromJson(effReqDoc, instance.PluginData, schemaKeys);
+            if (effReq.InvalidCatalogId is { } sourceId)
+                ctx.AddSourceDiagnostic(ResolutionDiagnostic.MalformedCatalogData("_baseRef", sourceId));
         }
         else
         {
@@ -96,7 +98,13 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
                 var profileObj = await db.DomainObjects.AsNoTracking().FirstOrDefaultAsync(
                     o => o.ScopeLevel == level && o.ScopeId == containerId && o.CompositeTypeId == typeId, ct);
                 if (profileObj is not null)
-                    value = await ResolveEntryByIdAsync(profileObj.Id, scope, [], ct);
+                {
+                    var resolved = await ResolveEntryByIdAsync(profileObj.Id, scope, [], ct);
+                    if (resolved.InvalidCatalogId is { } sourceId)
+                        ctx.AddSourceDiagnostic(ResolutionDiagnostic.MalformedCatalogData($"уровень.{key}", sourceId));
+                    else if (resolved.Data.ValueKind != JsonValueKind.Undefined)
+                        value = resolved.Data;
+                }
             }
             profiles[key] = value;
         }
@@ -109,7 +117,7 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
     private sealed record ReferenceContext(ScopeChain Scope, Lazy<Task<Dictionary<Guid, DocumentType>>> Types,
         string? EntryProvenanceKey)
     {
-        public Dictionary<Guid, (JsonElement Data, Guid TypeId)> CatalogEntries { get; } = [];
+        public Dictionary<Guid, (ResolvedEntryData Entry, Guid TypeId)> CatalogEntries { get; } = [];
     }
 
     private async Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId,
@@ -258,10 +266,11 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
             case "catalog" when CatalogRefs.EntryId(node) is { } entryId:
             {
                 var (resolved, typeId) = await ReadCatalogEntryAsync(entryId, references, ct);
-                if (resolved.ValueKind == JsonValueKind.Undefined) return node.Clone();
-                if (resolved.ValueKind != JsonValueKind.Object)
-                    return WithMeta(node, RefUnresolved.Key, RefUnresolved.InvalidSourceData);
-                var recursed = await ResolveNode(resolved, references, refDepth + 1, nodeDepth + 1, allowInstanceRefs, ct);
+                if (resolved.InvalidCatalogId is { } sourceId)
+                    return WithMeta(WithMeta(node, RefUnresolved.Key, RefUnresolved.InvalidSourceData),
+                        RefUnresolved.InvalidCatalogSourceKey, sourceId.ToString());
+                if (resolved.Data.ValueKind == JsonValueKind.Undefined) return node.Clone();
+                var recursed = await ResolveNode(resolved.Data, references, refDepth + 1, nodeDepth + 1, allowInstanceRefs, ct);
                 // Фактический тип записи каталога (issue #344) — для корректного instance-of на подтипах
                 // (поле «Организация», запись «Подрядчик»). Application развернёт _typeId в _type.
                 var stamped = WithTypeId(recursed, typeId);
@@ -475,6 +484,8 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         QualityOutOfScope,
     }
 
+    private readonly record struct ResolvedEntryData(JsonElement Data, Guid? InvalidCatalogId = null);
+
     /// <summary>
     /// Рекурсивно разрешает объект общих данных по id с поддержкой _baseRef: если в data есть
     /// "_baseRef", подтягивает данные базового объекта и выполняет deep-merge (собственные поля
@@ -482,7 +493,7 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
     /// быть в скоуп-поддереве документа (<paramref name="scope"/>) — вверх по оси/System да, вбок
     /// (другая стройка/раздел/комплект) нет; иначе утечка чужих данных. Цикл — <paramref name="visited"/>.
     /// </summary>
-    private async Task<JsonElement> ResolveEntryByIdAsync(Guid id, ScopeChain scope, HashSet<Guid> visited, CancellationToken ct)
+    private async Task<ResolvedEntryData> ResolveEntryByIdAsync(Guid id, ScopeChain scope, HashSet<Guid> visited, CancellationToken ct)
     {
         if (!visited.Add(id))
             return default; // защита от циклических ссылок
@@ -490,23 +501,23 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         var obj = await db.DomainObjects.AsNoTracking().FirstOrDefaultAsync(o => o.Id == id, ct);
         if (obj is null) return default;
 
-        return await ResolveEntryDataAsync(obj.Data.RootElement, scope, visited, ct);
+        return await ResolveEntryDataAsync(id, obj.Data.RootElement, scope, visited, ct);
     }
 
-    private async Task<JsonElement> ResolveEntryDataAsync(JsonElement ownData, ScopeChain scope,
+    private async Task<ResolvedEntryData> ResolveEntryDataAsync(Guid id, JsonElement ownData, ScopeChain scope,
         HashSet<Guid> visited, CancellationToken ct)
     {
-        if (ownData.ValueKind != JsonValueKind.Object) return ownData;
+        if (ownData.ValueKind != JsonValueKind.Object) return new(ownData, id);
         if (!ownData.TryGetProperty("_baseRef", out var baseRefEl) || ParseBaseRef(baseRefEl) is not { } baseId)
-            return ownData;
+            return new(ownData);
 
         // Scope-guard на цель базы/прокси (issue #89): вне скоуп-поддерева документа — не наследуем.
         var baseObj = await db.DomainObjects.AsNoTracking().FirstOrDefaultAsync(o => o.Id == baseId, ct);
         if (baseObj is null || !scope.Contains(baseObj.ScopeLevel, baseObj.ScopeId))
-            return ownData;
+            return new(ownData);
 
         var baseData = await ResolveEntryByIdAsync(baseId, scope, visited, ct);
-        return baseData.ValueKind == JsonValueKind.Object ? MergeBaseObjects(baseData, ownData) : ownData;
+        return MergeInheritedData(ownData, baseData);
     }
 
     /// <summary>
@@ -516,32 +527,36 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
     /// Guard: цель-документ — тот же комплект (same-set); цель-общие-данные — скоп-поддерево документа
     /// (иначе утечка чужих данных). Собственные поля переопределяют унаследованные (<see cref="MergeBaseObjects"/>).
     /// </summary>
-    private async Task<JsonElement> ResolveObjectBaseRefAsync(
+    private async Task<ResolvedEntryData> ResolveObjectBaseRefAsync(
         JsonElement ownData, ScopeChain scope, HashSet<Guid> visited, CancellationToken ct)
     {
-        if (ownData.ValueKind != JsonValueKind.Object) return ownData;
-        if (!ownData.TryGetProperty("_baseRef", out var baseRefEl)) return ownData;
-        if (ParseBaseRef(baseRefEl) is not { } id) return ownData;
+        if (ownData.ValueKind != JsonValueKind.Object) return new(ownData);
+        if (!ownData.TryGetProperty("_baseRef", out var baseRefEl)) return new(ownData);
+        if (ParseBaseRef(baseRefEl) is not { } id) return new(ownData);
 
         var baseObj = await db.DomainObjects.AsNoTracking().Include(o => o.Facet)
             .FirstOrDefaultAsync(o => o.Id == id, ct);
-        if (baseObj is null) return ownData;
+        if (baseObj is null) return new(ownData);
 
-        JsonElement baseData;
+        ResolvedEntryData baseData;
         if (baseObj.IsDocument)
         {
-            if (!visited.Add(id)) return ownData; // цикл/самоссылка → без наследования
-            if (baseObj.ScopeLevel != CatalogScope.Set || baseObj.ScopeId != scope.SetId) return ownData; // same-set guard
+            if (!visited.Add(id)) return new(ownData); // цикл/самоссылка → без наследования
+            if (baseObj.ScopeLevel != CatalogScope.Set || baseObj.ScopeId != scope.SetId) return new(ownData); // same-set guard
             baseData = await ResolveObjectBaseRefAsync(baseObj.Data.RootElement, scope, visited, ct);
         }
         else // запись общих данных
         {
-            if (!scope.Contains(baseObj.ScopeLevel, baseObj.ScopeId)) return ownData; // scope-subtree guard
+            if (!scope.Contains(baseObj.ScopeLevel, baseObj.ScopeId)) return new(ownData); // scope-subtree guard
             baseData = await ResolveEntryByIdAsync(id, scope, visited, ct); // entry→entry цепочка (guard на всю цепь) + свой visited.Add(id)
         }
 
-        return baseData.ValueKind == JsonValueKind.Object ? MergeBaseObjects(baseData, ownData) : ownData;
+        return MergeInheritedData(ownData, baseData);
     }
+
+    private static ResolvedEntryData MergeInheritedData(JsonElement ownData, ResolvedEntryData inherited) =>
+        inherited.InvalidCatalogId is { } invalidId ? new(ownData, invalidId)
+            : new(inherited.Data.ValueKind == JsonValueKind.Object ? MergeBaseObjects(inherited.Data, ownData) : ownData);
 
     /// Разбор "_baseRef": делегирует общему <see cref="BaseRefReader.ParseRef"/> — единое правило
     /// для резолвера и guard'ов удаления (issue #71). Разновидность цели определяется её природой

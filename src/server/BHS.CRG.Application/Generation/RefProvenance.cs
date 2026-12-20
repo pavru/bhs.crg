@@ -88,4 +88,6 @@ public static class RefUnresolved
 
     /// <summary>Реквизиты источника ссылки сохранены в форме, из которой нельзя прочитать поля.</summary>
     public const string InvalidSourceData = "invalid-source-data";
+
+    public const string InvalidCatalogSourceKey = "_invalidCatalogSource";
 }

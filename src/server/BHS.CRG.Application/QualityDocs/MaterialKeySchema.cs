@@ -13,6 +13,7 @@ public sealed class MaterialKeySchema
     private readonly IReadOnlyDictionary<Guid, IReadOnlySet<string>> references;
     private readonly HashSet<Guid> materials;
     private readonly Dictionary<Guid, Dictionary<string, Guid>> inline;
+    private readonly Dictionary<Guid, string[]> untypedComplex;
     private readonly Dictionary<Guid, Dictionary<string, Guid>> contextAliases;
     private readonly Dictionary<Guid, Guid> parents;
     private readonly IReadOnlySet<string> untyped;
@@ -28,6 +29,8 @@ public sealed class MaterialKeySchema
         inline = fields.ToDictionary(pair => pair.Key, pair => pair.Value
             .Where(field => field.Type is "complex" or "array" && field.TypeId is { } target && byId.ContainsKey(target))
             .ToDictionary(field => field.Key, field => field.TypeId!.Value));
+        untypedComplex = fields.ToDictionary(pair => pair.Key, pair => pair.Value
+            .Where(field => field is { Type: "complex", TypeId: null }).Select(field => field.Key).ToArray());
         contextAliases = fields.ToDictionary(pair => pair.Key, pair => pair.Value
             .GroupBy(field => field.Key, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1 && inline[pair.Key].ContainsKey(group.Key))
@@ -72,6 +75,14 @@ public sealed class MaterialKeySchema
 
     public IEnumerable<KeyValuePair<string, Guid>> InlineFields(Guid type) =>
         inline.TryGetValue(type, out var fields) ? fields : [];
+
+    internal IEnumerable<(string Key, Guid? TypeId)> MaterialRowFields(Guid ownerType)
+    {
+        foreach (var (key, type) in InlineFields(ownerType)) yield return (key, type);
+        // @@ref может заполнить составное поле без typeId на любой глубине. Тип поставит резолвер.
+        if (untypedComplex.TryGetValue(ownerType, out var keys))
+            foreach (var key in keys) yield return (key, null);
+    }
 
     internal HashSet<Guid> MaterialContainers(bool requireReferenceFields = false)
     {

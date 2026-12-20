@@ -10,6 +10,7 @@ public class GenerationContext
 {
     private readonly Dictionary<string, object?> _data;
     private readonly Dictionary<string, Guid?> _tabularBindingTypes;
+    private readonly List<ResolutionDiagnostic> _sourceDiagnostics = [];
     // Исходное написание ключа реквизита. Null означает значение из внешнего источника.
     private readonly Dictionary<string, string?> _requisiteKeys;
 
@@ -32,6 +33,10 @@ public class GenerationContext
     internal bool IsExternalField(string key) => _requisiteKeys.TryGetValue(key, out var requisiteKey) && requisiteKey is null;
 
     internal string? RequisiteKey(string key) => _requisiteKeys.GetValueOrDefault(key);
+
+    internal IReadOnlyList<ResolutionDiagnostic> SourceDiagnostics => _sourceDiagnostics;
+
+    public void AddSourceDiagnostic(ResolutionDiagnostic diagnostic) => _sourceDiagnostics.Add(diagnostic);
 
     /// <summary>Типы строк привязанных наборов. Эти сведения не входят в данные шаблона.</summary>
     public IReadOnlyDictionary<string, Guid?> TabularBindingTypes => _tabularBindingTypes;
@@ -66,6 +71,7 @@ public class GenerationContext
         foreach (var (k, v) in _data) copy._data[k] = v;
         foreach (var (k, v) in _tabularBindingTypes) copy._tabularBindingTypes[k] = v;
         foreach (var (k, v) in _requisiteKeys) copy._requisiteKeys[k] = v;
+        copy._sourceDiagnostics.AddRange(_sourceDiagnostics);
         copy.Set(key, value);
         copy._tabularBindingTypes.Remove(key);
         copy._requisiteKeys.Remove(key);
