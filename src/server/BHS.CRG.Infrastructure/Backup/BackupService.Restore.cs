@@ -683,55 +683,6 @@ public partial class BackupService
             await db.Constructions.Select(x => x.Id).ToHashSetAsync(ct));
 
     /// <summary>
-    /// Связки «материал ↔ документ качества».
-    ///
-    /// Единственная из новых секций, которую нельзя раскладывать по одному лишь идентификатору:
-    /// у таблицы есть УНИКАЛЬНЫЙ индекс по (уровень, носитель, ключ материала). Копия, снятая
-    /// здесь, и связка, заведённая на целевой системе, описывают один и тот же материал разными
-    /// строками — вставка по Id упёрлась бы в 23505, а он в этом коде означает не «пропустим одну
-    /// строку», а откат ВСЕГО восстановления: администратор получил бы «Ошибка восстановления БД»
-    /// и пустую систему. Поэтому сначала ищем по природному ключу и правим найденную строку.
-    /// </summary>
-    private async Task RestoreMaterialQualityLinksAsync(
-        BackupMaterialQualityLink[] items, RestoreStats stats, List<string> warnings, CancellationToken ct)
-    {
-        if (items.Length == 0) return;
-        var existing = await db.MaterialQualityLinks.AsNoTracking()
-            .Select(x => new { x.Id, x.Scope, x.ScopeId, x.MaterialKey }).ToListAsync(ct);
-        var byKey = existing.ToDictionary(
-            x => (x.Scope, x.ScopeId, x.MaterialKey), x => x.Id);
-        var byId = existing.Select(x => x.Id).ToHashSet();
-        var qualityIds = await db.QualityDocuments.Select(x => x.Id).ToHashSetAsync(ct);
-
-        var (ok, orphans) = Split(items, i => qualityIds.Contains(i.QualityDocumentId));
-        Warn(warnings, orphans.Count, "связок с материалами", "их документа качества нет");
-
-        int created = 0, updated = 0;
-        foreach (var item in ok)
-        {
-            if (!TryParseEnum<CatalogScope>(item.Scope, "уровень связки с материалом", warnings, out var scope))
-                continue;
-
-            // Тот же материал в том же месте — правим ТУ строку, какой бы идентификатор у неё ни
-            // был: здесь личность связки задаёт материал, а не Id.
-            var targetId = byKey.TryGetValue((scope, item.ScopeId, item.MaterialKey), out var sameMaterial)
-                ? sameMaterial
-                : item.Id;
-            var exists = targetId != item.Id || byId.Contains(item.Id);
-
-            db.Entry(MaterialQualityLink.Restore(
-                targetId, scope, item.ScopeId, item.MaterialKey, item.MaterialLabel,
-                item.QualityDocumentId, item.CreatedAt, item.UpdatedAt)).State =
-                exists ? EntityState.Modified : EntityState.Added;
-
-            if (exists) updated++; else created++;
-        }
-        await db.SaveChangesAsync(ct);
-        db.ChangeTracker.Clear();
-        stats.Count("Связки с материалами", created, updated);
-    }
-
-    /// <summary>
     /// Разбор перечисления из копии: неизвестное значение пропускает ОДНУ запись с предупреждением,
     /// а не валит восстановление.
     ///

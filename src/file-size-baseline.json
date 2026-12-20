@@ -5,7 +5,7 @@
   "src/client/src/features/document-sets/catalog/index.tsx": 626,
   "src/client/src/features/document-sets/editor/RequisitesTab.tsx": 631,
   "src/client/src/features/document-sets/fields/ComplexFields.tsx": 654,
-  "src/server/BHS.CRG.Infrastructure/Backup/BackupService.Restore.cs": 535,
+  "src/server/BHS.CRG.Infrastructure/Backup/BackupService.Restore.cs": 504,
   "src/server/BHS.CRG.Infrastructure/DataSets/DataSetSourceService.cs": 507,
-  "src/server/BHS.CRG.Tests/Integration/BackupServiceTests.RoundTrip.cs": 629
+  "src/server/BHS.CRG.Tests/Integration/BackupServiceTests.RoundTrip.cs": 564
 }

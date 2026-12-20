@@ -29,12 +29,14 @@ public static class ModuleTypeProjector
 {
     public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default)
     {
+        var db = services.GetRequiredService<AppDbContext>();
+        await new MaterialLinkHistory(db).CaptureLegacyAsync(ct);
         var registry = services.GetRequiredService<ModuleRegistry>();
         var mediator = services.GetRequiredService<IMediator>();
         var fieldTypes = services.GetService<FieldTypeDeclarations>() ?? ModuleFieldTypeDeclarations.Create(registry);
         var declarations = fieldTypes.Primitives.Cast<FieldTypeDeclaration>().Concat(fieldTypes.Enumerations)
             .Where(type => TypeOwner.IsCore(type.Module) || registry.IsEnabled(type.Module));
-        await FieldTypeProjector.ProjectAsync(services.GetRequiredService<AppDbContext>(), declarations, ct);
+        await FieldTypeProjector.ProjectAsync(db, declarations, ct);
 
         // Типы ЯДРА — первыми (issue #962). Порядок обязателен: тип модуля вправе опереться на тип
         // ядра (ТЗ CORE-30), и опора должна существовать к моменту проекции наследника. Обратной

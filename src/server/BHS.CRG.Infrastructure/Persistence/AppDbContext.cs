@@ -143,7 +143,13 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken ct = default)
     {
         RefuseAppendOnlyEdits();
-        try { return await base.SaveChangesAsync(acceptAllChangesOnSuccess, ct); }
+        try
+        {
+            return ChangeTracker.Entries().Any(entry =>
+                entry.State == EntityState.Deleted && entry.Entity is MaterialQualityLink or QualityDocument)
+                ? await SaveWithMaterialLinkCleanupAsync(acceptAllChangesOnSuccess, ct)
+                : await base.SaveChangesAsync(acceptAllChangesOnSuccess, ct);
+        }
         catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException
             { SqlState: Npgsql.PostgresErrorCodes.ForeignKeyViolation, ConstraintName: OnecMatch.TargetForeignKey }
             && ChangeTracker.Entries<DomainObject>().Any(entry => entry.State == EntityState.Deleted))
@@ -159,6 +165,32 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
         {
             throw new BHS.CRG.Domain.Common.ConflictException(BHS.CRG.Domain.Catalog.NomenclatureGroupMembership.DeletionConflict);
         }
+    }
+
+    private async Task<int> SaveWithMaterialLinkCleanupAsync(bool acceptAllChangesOnSuccess, CancellationToken ct)
+    {
+        const string savepoint = "material_link_cleanup";
+        var outer = Database.CurrentTransaction;
+        await using var transaction = outer is null ? await Database.BeginTransactionAsync(ct) : null;
+        if (outer is not null) await outer.CreateSavepointAsync(savepoint, ct);
+        int saved;
+        try
+        {
+            saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess: false, ct);
+            // FK мог удалить связи из других областей. Убираем снимки по результату каскада:
+            // связь, которую успели перепривязать к другому сертификату, останется.
+            await MaterialLinkHistory.RemoveOrphansAsync(this, ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
+            if (outer is not null) await outer.ReleaseSavepointAsync(savepoint, ct);
+        }
+        catch
+        {
+            if (outer is not null) await outer.RollbackToSavepointAsync(savepoint, CancellationToken.None);
+            throw;
+        }
+
+        if (acceptAllChangesOnSuccess) ChangeTracker.AcceptAllChanges();
+        return saved;
     }
 
     /// <summary>

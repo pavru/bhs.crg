@@ -132,9 +132,13 @@ public class OrphanObjectCleanup(
             var objIds = objectIds.Where(id => !held.Contains(id)).ToList();
             var qIds = qualityIds.Where(id => !held.Contains(id)).ToList();
 
+            await using var transaction = db.Database.CurrentTransaction is null
+                ? await db.Database.BeginTransactionAsync(ct) : null;
             await db.MaterialQualityLinks.Where(l => linkIds.Contains(l.Id)).ExecuteDeleteAsync(ct);
             await db.QualityDocuments.Where(d => qIds.Contains(d.Id)).ExecuteDeleteAsync(ct);
+            await MaterialLinkHistory.RemoveOrphansAsync(db, ct);
             await db.DomainObjects.Where(o => objIds.Contains(o.Id)).ExecuteDeleteAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
         }
 
         return report;

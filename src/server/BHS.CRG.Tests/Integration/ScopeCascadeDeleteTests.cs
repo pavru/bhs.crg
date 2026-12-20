@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
@@ -6,7 +7,11 @@ using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Maintenance;
+using BHS.CRG.Infrastructure.Persistence;
 using Mediator;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -279,20 +284,38 @@ public class ScopeCascadeDeleteTests(IntegrationTestFixture fixture) : IAsyncLif
     /// объекты, и внешнего ключа у них тоже нет. Не унеси их каскад — они остались бы сиротами: на
     /// рабочей базе таких документов 14, а связок 54, так что это не теоретическая полнота.
     /// </summary>
-    [Fact]
-    public async Task DeletingSet_RemovesQualityDocsAndLinksOfThatScope()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeletingSet_RemovesQualityDocsAndLinksOfThatScope(bool orphanCleanup)
     {
         var seed = await SeedAsync();
+        Guid[] linkIds;
         using (var scope = fixture.Services.CreateScope())
         {
             var cert = await M(scope).Send(new CreateQualityDocumentCommand(
                 seed.DocTypeId, "Сертификат комплекта", J("{}"),
                 CatalogScope.Set, seed.SetId, QualityDocSource.Manual, null, null, null));
             await M(scope).Send(new SetMaterialLinksCommand(
-                CatalogScope.Set, seed.SetId, [new MaterialLinkInput("ВВГнг|3х2,5", "Кабель")], cert.Id));
+                CatalogScope.Set, seed.SetId, [new MaterialLinkInput("ВВГнг|3х2,5", "Кабель", seed.DocTypeId)], cert.Id));
+            await M(scope).Send(new SetMaterialLinksCommand(
+                CatalogScope.System, null, [new MaterialLinkInput("ВВГнг|3х2,5", "Кабель", seed.DocTypeId)], cert.Id));
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            linkIds = await db.MaterialQualityLinks.Select(link => link.Id).ToArrayAsync();
+            var history = scope.ServiceProvider.GetRequiredService<MaterialLinkHistory>();
+            Assert.Equal(2, (await history.ReadAsync(linkIds, default)).Count);
         }
 
-        await SendAsync(new DeleteDocumentSetCommand(seed.SetId));
+        if (orphanCleanup)
+        {
+            using var scope = fixture.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.DocumentSets.Where(set => set.Id == seed.SetId).ExecuteDeleteAsync();
+            var cleanup = scope.ServiceProvider.GetRequiredService<OrphanObjectCleanup>();
+            await cleanup.RunAsync(dryRun: false);
+        }
+        else
+            await SendAsync(new DeleteDocumentSetCommand(seed.SetId));
 
         using var check = fixture.Services.CreateScope();
         var quality = await check.ServiceProvider.GetRequiredService<IRepository<QualityDocument>>()
@@ -301,6 +324,64 @@ public class ScopeCascadeDeleteTests(IntegrationTestFixture fixture) : IAsyncLif
             .FindAsync(_ => true);
         Assert.Empty(quality);
         Assert.Empty(links);
+        Assert.Empty(await check.ServiceProvider.GetRequiredService<MaterialLinkHistory>().ReadAsync(linkIds, default));
+    }
+
+    [Fact]
+    public async Task DeletingSet_CleansOnlySnapshotsOfLinksRemovedByConcurrentCascade()
+    {
+        var seed = await SeedAsync();
+        using var setup = fixture.Services.CreateScope();
+        var m = M(setup);
+        var leaving = await m.Send(new CreateQualityDocumentCommand(seed.DocTypeId, "Сертификат комплекта", J("{}"),
+            CatalogScope.Set, seed.SetId, QualityDocSource.Manual, null, null, null));
+        var staying = await m.Send(new CreateQualityDocumentCommand(seed.DocTypeId, "Другой сертификат", J("{}"),
+            CatalogScope.System, null, QualityDocSource.Manual, null, null, null));
+        var key = Guid.NewGuid().ToString("N");
+        var lateKey = Guid.NewGuid().ToString("N");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new(key, MaterialTypeId: seed.DocTypeId)], leaving.Id));
+        Guid lateId = default;
+
+        var probe = new BeforeCertificateDelete(async ct =>
+        {
+            using var update = fixture.Services.CreateScope();
+            var editor = M(update);
+            await editor.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new(key)], staying.Id), ct);
+            await editor.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new(lateKey, MaterialTypeId: seed.DocTypeId)], leaving.Id), ct);
+            var db = update.ServiceProvider.GetRequiredService<AppDbContext>();
+            lateId = await db.MaterialQualityLinks.Where(link => link.MaterialKey == lateKey).Select(link => link.Id).SingleAsync(ct);
+        });
+        await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(probe))));
+        using var deletion = host.Services.CreateScope();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await M(deletion).Send(new DeleteDocumentSetCommand(seed.SetId), timeout.Token);
+
+        Assert.NotEqual(Guid.Empty, lateId);
+        using var check = fixture.Services.CreateScope();
+        var remaining = await check.ServiceProvider.GetRequiredService<AppDbContext>().MaterialQualityLinks.SingleAsync();
+        Assert.Equal(staying.Id, remaining.QualityDocumentId);
+        var snapshots = await check.ServiceProvider.GetRequiredService<MaterialLinkHistory>()
+            .ReadAsync([remaining.Id, lateId], default);
+        var saved = Assert.Single(snapshots);
+        Assert.Equal(remaining.Id, saved.Key);
+        Assert.Equal(seed.DocTypeId, saved.Value.MaterialTypeId);
+    }
+
+    private sealed class BeforeCertificateDelete(Func<CancellationToken, Task> interveningWrite) : DbCommandInterceptor
+    {
+        private bool ran;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
+        {
+            if (!ran && command.CommandText.Contains("DELETE FROM quality_documents", StringComparison.Ordinal))
+            {
+                ran = true;
+                await interveningWrite(ct);
+            }
+            return result;
+        }
     }
 
     /// <summary>
