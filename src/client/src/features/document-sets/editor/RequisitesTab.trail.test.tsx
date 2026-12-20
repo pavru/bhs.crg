@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { PropsWithChildren } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { ACCESS_KEY } from '@/shared/api/access';
 import { apiClient } from '@/shared/api/client';
 import { resolutionDiagnosticsKey, useResolutionDiagnostics, type ResolutionDiagnostic } from '@/shared/api/documentSets';
 import { useDeleteDataSetFile, useListDataSetBindings, useUpdateDataSetFile } from '@/shared/api/datasets';
@@ -45,6 +46,8 @@ const sourceError = 'В документе-источнике (id old) неко�
 const sourceField = { key: 'Источник', title: 'Источник', type: 'complex', typeId: 'material' } as SchemaField;
 const sourceType = { id: 'source-type', name: 'Акт', kind: 'Document', schema: { fields: [sourceField] } } as unknown as DocumentType;
 const materialType = { id: 'material', name: 'Материал', kind: 'Composite', schema: { fields: [] } } as unknown as DocumentType;
+const profileType = { ...materialType, id: 'construction-profile', schema: { tags: ['profile.construction'], fields: [] } };
+const generationAccess = { permissions: ['id.document.read', 'id.document.generate', 'core.types.read', 'core.datasets.read'], modules: [] };
 const originalDocument: DocumentInstance = { id: 'doc', documentSetId: 'set', documentTypeId: sourceType.id, name: 'АОСР',
   requisites: { Источник: damagedSource }, pluginData: {}, updatedAt: '2026-05-12T10:00:00Z', createdAt: '2026-05-12T10:00:00Z',
   templateId: null, templateIds: null, templateParams: null, generatedFiles: [], sortOrder: 0, status: 'Draft' };
@@ -66,7 +69,8 @@ function renderTab(canEdit = true, diagnostic?: ResolutionDiagnostic, rows?: typ
   fieldKey = sourceField.key, storedRequisites?: DocumentInstance['requisites']) {
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/account/access') {
-      return { data: { permissions: canEdit ? ['core.datasets.read', 'core.datasets.edit'] : ['core.datasets.read'], modules: [] } };
+      const permissions = canEdit ? [...generationAccess.permissions, 'core.datasets.edit'] : generationAccess.permissions;
+      return { data: { ...generationAccess, permissions } };
     }
     if (url === '/generate/validate/doc') return loadDiagnostics();
     return { data: url === '/datasets/bindings' ? bindings : [] };
@@ -271,7 +275,7 @@ it('при возврате в документ перечитывает диа�
       field: { key: 'Источник', isExternal: true } },
   ]);
   vi.mocked(apiClient.delete).mockResolvedValue({ data: undefined });
-  vi.mocked(apiClient.get).mockResolvedValue({ data: [] });
+  vi.mocked(apiClient.get).mockImplementation(async url => ({ data: url === '/account/access' ? generationAccess : [] }));
 
   const { result: file } = renderHook(() => useDeleteDataSetFile(), { wrapper });
   await act(async () => { await file.current.mutateAsync({ id: 'csv', scope: 'System' }); });
@@ -310,7 +314,7 @@ it('после замены CSV проверяет новую ссылку из 
     if (url === '/document-types') return { data: [type, materialType] };
     if (url === '/datasets/bindings') return { data: [{ ...binding, targetFieldKey: 'Источник' }] };
     if (url === '/generate/validate/doc') return validate();
-    if (url === '/account/access') return { data: { permissions: [], modules: [] } };
+    if (url === '/account/access') return { data: generationAccess };
     return { data: [] };
   });
   renderDocumentEditor(client);
@@ -322,6 +326,47 @@ it('после замены CSV проверяет новую ссылку из 
   const generation = await screen.findByRole('tabpanel', { name: 'Генерация' });
   expect(within(generation).getByText(sourceError)).toBeDefined();
   expect(validate).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { source: 'CSV', canGenerate: false },
+  { source: 'профиль уровня', canGenerate: false },
+  { source: 'список привязок недоступен', canGenerate: false },
+  { source: 'список привязок недоступен', canGenerate: true },
+])('фоновая диагностика учитывает право генерации ($source, право есть: $canGenerate)', async ({ source, canGenerate }) => {
+  const instance = { ...originalDocument, requisites: {} };
+  const set: DocumentSet = { id: 'set', name: 'Комплект', sectionId: 'section',
+    createdAt: instance.createdAt, updatedAt: instance.updatedAt, instances: [instance] };
+  const bindingsDenied = source === 'список привязок недоступен';
+  const permissions = ['id.document.read', 'core.types.read', ...(!bindingsDenied ? ['core.datasets.read'] : []),
+    ...(canGenerate ? ['id.document.generate'] : [])];
+  const access = { permissions, modules: [] };
+  const forbidden = { response: { status: 403 } };
+  const validate = vi.fn().mockImplementation(async () => {
+    if (!canGenerate) throw forbidden;
+    return { data: [] };
+  });
+  vi.mocked(apiClient.get).mockImplementation(async url => {
+    if (url === '/account/access') return { data: access };
+    if (url === '/document-sets/set') return { data: set };
+    if (url === '/document-types') return { data: source === 'профиль уровня' ? [sourceType, profileType] : [sourceType] };
+    if (url === '/datasets/bindings') {
+      if (bindingsDenied) throw forbidden;
+      return { data: source === 'CSV' ? [{ ...binding, targetFieldKey: 'Источник' }] : [] };
+    }
+    if (url === '/generate/validate/doc') return validate();
+    return { data: [] };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderDocumentEditor(client);
+  const tab = await screen.findByRole('tab', { name: 'Генерация' });
+  await waitFor(() => expect(client.getQueryState(['datasets', 'bindings', instance.id])?.status)
+    .toBe(bindingsDenied ? 'error' : 'success'));
+  fireEvent.click(tab);
+  await screen.findByRole('tabpanel', { name: 'Генерация' });
+  await waitFor(() => expect(client.getQueryData(ACCESS_KEY)).toEqual(access));
+  if (canGenerate) await waitFor(() => expect(validate).toHaveBeenCalledTimes(1));
+  else expect(validate).not.toHaveBeenCalled();
 });
 
 it.each([false, true])('игнорирует запоздалый GET привязок после удаления файла (редактор открыт: %s)', async keepOpen => {
@@ -391,7 +436,6 @@ it('после снятия и сохранения последней ручн�
   } } };
   const saved = { ...instance, requisites: { Уровень: null }, updatedAt: savedDocument.updatedAt };
   const type = { ...sourceType, schema: { fields: [{ ...sourceField, key: 'Уровень', type: 'doc-ref', typeId: sourceType.id }] } };
-  const profile = { ...materialType, id: 'construction-profile', schema: { tags: ['profile.construction'], fields: [] } };
   const set: DocumentSet = { id: 'set', name: 'Комплект', sectionId: 'section',
     createdAt: instance.createdAt, updatedAt: instance.updatedAt, instances: [instance] };
   const validate = vi.fn().mockResolvedValue({ data: [diagnostic] });
@@ -399,9 +443,9 @@ it('после снятия и сохранения последней ручн�
   vi.mocked(apiClient.get).mockImplementation(async url => {
     if (url === '/document-sets/set') return readSet();
     if (url === '/document-sets/set/available-instances') return { data: [replacement] };
-    if (url === '/document-types') return { data: [type, materialType, profile] };
+    if (url === '/document-types') return { data: [type, materialType, profileType] };
     if (url === '/generate/validate/doc') return validate();
-    if (url === '/account/access') return { data: { permissions: [], modules: [] } };
+    if (url === '/account/access') return { data: generationAccess };
     return { data: [] };
   });
   vi.mocked(apiClient.put).mockResolvedValue({ data: saved });
@@ -443,7 +487,7 @@ it.each(['успех', 'ошибка'])('при переходе в «Генер
     if (url === '/document-sets/set/available-instances') return { data: [replacement] };
     if (url === '/document-types') return { data: [sourceType, materialType] };
     if (url === '/generate/validate/doc') return validate();
-    if (url === '/account/access') return { data: { permissions: [], modules: [] } };
+    if (url === '/account/access') return { data: generationAccess };
     return { data: [] };
   });
   vi.mocked(apiClient.put).mockResolvedValue({ data: { ...savedDocument, updatedAt: '2026-05-12T10:01:00.1234507Z' } });

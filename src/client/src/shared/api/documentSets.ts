@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { hasPermission, NO_ACCESS, useAccess } from './access';
 import { invalidatePlans } from './plans';
 import type { DocumentSet, DocumentInstance, DocumentSearchResult } from './types';
 import { filenameFromContentDisposition, saveBlob } from './attachments';
@@ -319,15 +320,16 @@ export const resolutionDiagnosticsKey = (instanceId: string) => [...resolutionDi
 /**
  * Панель «Проверить ссылки» и индикаторы полей читают общий кэш диагностики (issue #332).
  * Ключ включает время изменения экземпляра: ответ на запрос до сохранения относится
- * к прежним реквизитам и не должен публиковаться для новых.
+ * к прежним реквизитам и не должен публиковаться для новых. Фоновый запрос допустим с правом генерации.
  */
 export function useResolutionDiagnostics({ id, updatedAt }: Pick<DocumentInstance, 'id' | 'updatedAt'>, enabled: boolean) {
+  const { data: access = NO_ACCESS } = useAccess(enabled);
   // PUT может вернуть 100-нс долю секунды. После чтения из PostgreSQL остаются микросекунды.
   const revision = updatedAt?.replace(/(\.\d{6})\d(?=[Z+-])/u, (_, micros: string) => micros.replace(/\.?0+$/u, ''));
   return useQuery({
     queryKey: [...resolutionDiagnosticsKey(id), revision],
     queryFn: ({ signal }) => validateResolution(id, signal),
-    enabled,
+    enabled: enabled && hasPermission(access, 'id.document.generate'),
     staleTime: 30_000,
   });
 }
