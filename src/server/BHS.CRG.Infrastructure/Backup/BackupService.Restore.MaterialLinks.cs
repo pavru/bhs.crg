@@ -29,6 +29,7 @@ public partial class BackupService
         var byId = existing.Select(x => x.Id).ToHashSet();
         var qualityIds = await db.QualityDocuments.Select(x => x.Id).ToHashSetAsync(ct);
         var snapshots = new Dictionary<Guid, MaterialLinkSnapshot?>();
+        var legacyIds = new List<Guid>();
 
         var (ok, orphans) = Split(items, i => qualityIds.Contains(i.QualityDocumentId));
         Warn(warnings, orphans.Count, "связок с материалами", "их документа качества нет");
@@ -51,13 +52,23 @@ public partial class BackupService
                 exists ? EntityState.Modified : EntityState.Added;
             if (item.ArticleSlots is not null || item.MaterialTypeId is not null)
                 snapshots[targetId] = new(item.MaterialTypeId, item.ArticleSlots);
-            else if (sameMaterial?.QualityDocumentId != item.QualityDocumentId)
-                snapshots[targetId] = null;
+            else
+            {
+                if (sameMaterial?.QualityDocumentId != item.QualityDocumentId)
+                    snapshots[targetId] = null;
+                if (MaterialLinkSnapshotBuilder.ContainsUuid(item.MaterialKey))
+                    legacyIds.Add(targetId);
+            }
 
             if (exists) updated++; else created++;
         }
-        await new MaterialLinkHistory(db).StageAsync(snapshots, ct);
+        var history = new MaterialLinkHistory(db);
+        await history.StageAsync(snapshots, ct);
         await db.SaveChangesAsync(ct);
+        // Старые связи получают снимок в транзакции восстановления, пока редактор
+        // не видит восстановленную схему и не может поменять назначение поля.
+        if (legacyIds.Count > 0)
+            await history.CaptureMissingAsync(ct, [.. legacyIds]);
         db.ChangeTracker.Clear();
         stats.Count("Связки с материалами", created, updated);
     }

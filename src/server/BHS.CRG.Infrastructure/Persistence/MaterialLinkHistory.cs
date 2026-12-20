@@ -1,6 +1,5 @@
 using System.Text.Json;
 using BHS.CRG.Application.QualityDocs;
-using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Settings;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,7 +17,16 @@ public sealed class MaterialLinkHistory(AppDbContext db) : IMaterialLinkHistory
     {
         // При откате 3.6.16 удаляет связи обычным способом, без обработки служебного снимка.
         await RemoveOrphansAsync(db, ct);
-        var candidates = await db.MaterialQualityLinks.AsNoTracking()
+        await CaptureMissingAsync(ct);
+    }
+
+    internal async Task CaptureMissingAsync(CancellationToken ct, Guid[]? linkIds = null)
+    {
+        var links = db.MaterialQualityLinks.AsNoTracking();
+        if (linkIds is not null)
+            links = links.Where(link => linkIds.Contains(link.Id));
+
+        var candidates = await links
             .Where(link => link.MaterialKey.Length >= 32 && !db.ServiceState.Any(state =>
                 state.Key == Prefix + link.Id.ToString().Replace("-", "")))
             .Select(link => new { link.Id, link.MaterialKey, link.QualityDocumentId }).ToListAsync(ct);
@@ -72,20 +80,6 @@ public sealed class MaterialLinkHistory(AppDbContext db) : IMaterialLinkHistory
             if (existing is null) db.ServiceState.Add(ServiceStateEntity.Create(key, data));
             else existing.Update(data);
         }
-    }
-
-    internal static async Task RemoveDeletedAsync(AppDbContext db, CancellationToken ct)
-    {
-        var deleted = db.ChangeTracker.Entries<MaterialQualityLink>()
-            .Where(entry => entry.State == EntityState.Deleted).Select(entry => entry.Entity.Id).ToHashSet();
-        var certificates = db.ChangeTracker.Entries<QualityDocument>()
-            .Where(entry => entry.State == EntityState.Deleted).Select(entry => entry.Entity.Id).ToArray();
-        // Каскад по FK может удалить связь из другой области, которую каскад комплекта не загрузил.
-        if (certificates.Length > 0)
-            deleted.UnionWith(await db.MaterialQualityLinks.Where(link => certificates.Contains(link.QualityDocumentId))
-                .Select(link => link.Id).ToListAsync(ct));
-        await new MaterialLinkHistory(db).StageAsync(
-            deleted.ToDictionary(id => id, _ => (MaterialLinkSnapshot?)null), ct);
     }
 
     internal static Task RemoveOrphansAsync(AppDbContext db, CancellationToken ct) =>

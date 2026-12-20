@@ -3,11 +3,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Settings;
+using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using Mediator;
 using Microsoft.AspNetCore.Hosting;
@@ -124,6 +126,41 @@ public partial class BackupServiceTests
     }
 
     [Fact]
+    public async Task LegacyBackup_PreservesWarehouseRoleWhenSchemaChangesDuringFileCheck()
+    {
+        const string scanPath = "quality/concurrent-restore.pdf";
+        using var setup = fixture.Services.CreateScope();
+        var seed = await CreateWarehouseLinkAsync(setup);
+        var backup = await ExportManifestAsync(setup);
+        var legacy = backup with
+        {
+            AppVersion = "3.6.16",
+            QualityDocuments = backup.QualityDocuments!.Select(doc => doc.Id == seed.Link.QualityDocumentId
+                ? doc with { ScanBlobPath = scanPath, ScanFileName = "Сертификат.pdf", ScanMimeType = "application/pdf" }
+                : doc).ToArray(),
+        };
+        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.MaterialQualityLinks.Where(link => link.Id == seed.Link.Id).ExecuteDeleteAsync();
+        MaterialLinkSnapshot? committedSnapshot = null;
+        var schemaChanged = false;
+        var storage = new DuringMissingScanCheck(scanPath, async () =>
+        {
+            using var edit = fixture.Services.CreateScope();
+            committedSnapshot = (await LinkHistory(edit).ReadAsync([seed.Link.Id], default)).GetValueOrDefault(seed.Link.Id);
+            await RenameWarehouseFieldAsync(edit, seed);
+            schemaChanged = true;
+        });
+
+        var report = await RestoreLegacyManifestAsync(fixture, legacy, storage);
+
+        Assert.True(report.Success, string.Join(", ", report.Warnings));
+        Assert.True(schemaChanged);
+        Assert.Empty(Assert.IsType<int[]>(Assert.IsType<MaterialLinkSnapshot>(committedSnapshot).ArticleSlots));
+        await RunProjectionAsync(fixture);
+        await AssertWarehouseSnapshotAsync(fixture, seed.Link.Id);
+    }
+
+    [Fact]
     public async Task MaterialLinkDeletedByLegacyVersion_DoesNotHoldNamesakeDuringRestore()
     {
         using var setup = fixture.Services.CreateScope();
@@ -213,7 +250,8 @@ public partial class BackupServiceTests
         return (await JsonSerializer.DeserializeAsync<BackupManifest>(manifest))!;
     }
 
-    private static async Task<RestoreReport> RestoreLegacyManifestAsync(IntegrationTestFixture host, BackupManifest manifest)
+    private static async Task<RestoreReport> RestoreLegacyManifestAsync(
+        IntegrationTestFixture host, BackupManifest manifest, IBlobStorage? storage = null)
     {
         using var bytes = new MemoryStream();
         using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
@@ -224,10 +262,21 @@ public partial class BackupServiceTests
         }
         bytes.Position = 0;
         using var scope = host.Services.CreateScope();
-        return await Backup(scope).ImportAsync(bytes);
+        var backup = storage is null ? Backup(scope) :
+            ActivatorUtilities.CreateInstance<BackupService>(scope.ServiceProvider, storage);
+        return await backup.ImportAsync(bytes);
     }
 
     private sealed record LinkSeed(Guid TypeId, Guid SetId, MaterialQualityLink Link, Guid OtherCertificateId);
+
+    private sealed class DuringMissingScanCheck(string path, Func<Task> editSchema) : FakeBlobStorage
+    {
+        public override async Task<long?> GetSizeAsync(string blobPath, CancellationToken ct = default)
+        {
+            if (blobPath == path) await editSchema();
+            return await base.GetSizeAsync(blobPath, ct);
+        }
+    }
 
     private sealed class MaterialHistoryHost(string suffix) : IntegrationTestFixture
     {
