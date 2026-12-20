@@ -313,4 +313,38 @@ public partial class QualityDocContextShapeTests
         static KeyEvidence OldName(Guid manufacturer) => new(["кабель", "муфта", ""], new() { [2] = manufacturer },
             new() { [0] = ["кабель"] }, [], "");
     }
+
+    [Fact]
+    public void HistorySuggestion_NameMatchSkipsConflictingTextUuidsInBothDirections()
+    {
+        const int batchSize = 400;
+        var documentId = Guid.NewGuid();
+        var maker = Guid.NewGuid();
+        var stableSlots = new HashSet<int> { 2 };
+        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>> { [(1, maker)] = new HashSet<string> { "север" } };
+        var legacy = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: true)).ToArray();
+        var current = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: false)).ToArray();
+        var nameIndex = new HistoryCandidateIndex(legacy, names, stableSlots);
+        var referenceIndex = new HistoryCandidateIndex(current, names, stableSlots);
+        Assert.Equal(0, current.Sum(row => nameIndex.Find(row.Evidence).Length));
+        Assert.Equal(0, legacy.Sum(row => referenceIndex.Find(row.Evidence).Length));
+
+        var article = Guid.NewGuid().ToString();
+        var sameName = Row(article, oldName: true);
+        var sameReference = Row(article, oldName: false);
+        var emptyName = Row("", oldName: true);
+        var emptyReference = Row("", oldName: false);
+        var nameWithMatch = new HistoryCandidateIndex([.. legacy, sameName, emptyName], names, stableSlots);
+        var referenceWithMatch = new HistoryCandidateIndex([.. current, sameReference, emptyReference], names, stableSlots);
+        Assert.Equal([sameName, emptyName], nameWithMatch.Find(sameReference.Evidence));
+        Assert.Equal([sameReference, emptyReference], referenceWithMatch.Find(sameName.Evidence));
+
+        // Если роль позиции может измениться после сопоставления имени, раннего отказа нет.
+        var withUnresolvedRole = new HistoryCandidateIndex([sameName], names);
+        Assert.Same(sameName, Assert.Single(withUnresolvedRole.Find(current[0].Evidence)));
+
+        HistoryRow Row(string value, bool oldName) => new(documentId,
+            new(["кабель", oldName ? "север" : maker.ToString(), value], oldName ? [] : new() { [1] = maker },
+                new() { [0] = ["кабель"] }, value.Length == 0 ? [] : new() { [2] = value }, ""));
+    }
 }

@@ -11,7 +11,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private readonly Dictionary<(int Slot, Guid Id, string Token), AliasBucket> byReference;
         private readonly ILookup<(int Slot, string Name), Guid> referencesByName;
 
-        public HistoryCandidateIndex(HistoryRow[] history, IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names)
+        public HistoryCandidateIndex(HistoryRow[] history, IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names,
+            IReadOnlySet<int>? stableTextSlots = null)
         {
             this.names = names;
             // Разные UUID в одной позиции исключаем до чтения строк. Подтверждённое имя
@@ -25,12 +26,12 @@ public sealed partial class SuggestLinksFromHistoryHandler
             byOldName = history.SelectMany(row => row.Evidence.Names().Where(referencesByName.Contains)
                     .SelectMany(name => row.Evidence.TokensOutsideName(name.Slot).Select(token => (name.Slot, name.Name, token, row))))
                 .GroupBy(pair => (pair.Slot, pair.Name, pair.token), pair => pair.row)
-                .ToDictionary(group => group.Key, group => new AliasBucket(group));
+                .ToDictionary(group => group.Key, group => new AliasBucket(group, stableTextSlots));
             byReference = history.SelectMany(row => row.Evidence.References.Where(pair => names.ContainsKey((pair.Key, pair.Value)))
                     .SelectMany(reference => row.Evidence.TokensOutsideName(reference.Key)
                         .Select(token => (reference.Key, reference.Value, token, row))))
                 .GroupBy(pair => (pair.Key, pair.Value, pair.token), pair => pair.row)
-                .ToDictionary(group => group.Key, group => new AliasBucket(group));
+                .ToDictionary(group => group.Key, group => new AliasBucket(group, stableTextSlots));
         }
 
         public HistoryRow[] Find(KeyEvidence material)
@@ -38,10 +39,10 @@ public sealed partial class SuggestLinksFromHistoryHandler
             var oldNames = material.References.Where(pair => names.ContainsKey((pair.Key, pair.Value)))
                 .SelectMany(pair => names[(pair.Key, pair.Value)].SelectMany(name => material.TokensOutsideName(pair.Key)
                     .Select(token => (pair.Key, name, token))))
-                .SelectMany(name => byOldName.GetValueOrDefault(name)?.Find(material.References) ?? []);
+                .SelectMany(name => byOldName.GetValueOrDefault(name)?.Find(material) ?? []);
             var namedReferences = material.Names().SelectMany(name => referencesByName[name]
                     .SelectMany(id => material.TokensOutsideName(name.Slot).Select(token => (name.Slot, id, token))))
-                .SelectMany(reference => byReference.GetValueOrDefault(reference)?.Find(material.References) ?? []);
+                .SelectMany(reference => byReference.GetValueOrDefault(reference)?.Find(material) ?? []);
             return FindByLiteral(material).Concat(oldNames).Concat(namedReferences).Distinct().ToArray();
         }
 
@@ -55,29 +56,48 @@ public sealed partial class SuggestLinksFromHistoryHandler
             private readonly Dictionary<string, int> signatureOrder = rows.Select((row, index) => (row.Evidence.Signature.Literals, index))
                 .DistinctBy(entry => entry.Literals).ToDictionary(entry => entry.Literals, entry => entry.index);
             private readonly LiteralGroup[] groups = rows.Select((row, index) => (Row: row, Index: index))
-                .GroupBy(entry => (Occupied: string.Join(",", OccupiedSlots(entry.Row.Evidence)),
-                    Literals: string.Join(",", entry.Row.Evidence.Literals.Keys.Order())))
+                .GroupBy(entry => LiteralShape.Signature(entry.Row.Evidence))
                 .Select(group => new LiteralGroup(group.ToArray())).ToArray();
 
             public IEnumerable<HistoryRow> Find(KeyEvidence material) => groups.SelectMany(group => group.Find(material))
                 .OrderBy(entry => signatureOrder[entry.Row.Evidence.Signature.Literals]).ThenBy(entry => entry.Index)
                 .Select(entry => entry.Row);
+        }
 
-            internal static IEnumerable<int> OccupiedSlots(KeyEvidence evidence) => Enumerable.Range(0, evidence.Parts.Length)
-                .Where(slot => !string.IsNullOrEmpty(evidence.Parts[slot])).Union(evidence.Literals.Keys).Order();
+        private sealed class LiteralShape(KeyEvidence evidence, IReadOnlySet<int>? slots = null)
+        {
+            private readonly HashSet<int> occupied = OccupiedSlots(evidence, slots).ToHashSet();
+            private readonly HashSet<int> literals = LiteralSlots(evidence, slots).ToHashSet();
+
+            // Строковый UUID совместим с таким же UUID или пустой позицией на другой стороне.
+            public bool CanMatch(KeyEvidence material) =>
+                !material.Literals.Keys.Any(slot => occupied.Contains(slot) && !literals.Contains(slot))
+                && literals.All(slot => material.Literals.ContainsKey(slot) || string.IsNullOrEmpty(material.Parts.ElementAtOrDefault(slot)));
+
+            public KeyValuePair<int, string>[] SharedLiterals(KeyEvidence material) =>
+                material.Literals.Where(pair => literals.Contains(pair.Key)).ToArray();
+
+            public static (string Occupied, string Literals) Signature(KeyEvidence evidence, IReadOnlySet<int>? slots = null) =>
+                (string.Join(",", OccupiedSlots(evidence, slots).Order()), string.Join(",", LiteralSlots(evidence, slots).Order()));
+
+            private static IEnumerable<int> OccupiedSlots(KeyEvidence evidence, IReadOnlySet<int>? slots) => slots is null
+                ? Enumerable.Range(0, evidence.Parts.Length).Where(slot => !string.IsNullOrEmpty(evidence.Parts[slot]))
+                    .Union(evidence.Literals.Keys)
+                : slots.Where(slot => evidence.Literals.ContainsKey(slot) || !string.IsNullOrEmpty(evidence.Parts.ElementAtOrDefault(slot)));
+
+            public static IEnumerable<int> LiteralSlots(KeyEvidence evidence, IReadOnlySet<int>? slots) =>
+                slots is null ? evidence.Literals.Keys : evidence.Literals.Keys.Where(slots.Contains);
         }
 
         private sealed class LiteralGroup
         {
-            private readonly HashSet<int> occupied;
-            private readonly HashSet<int> literalSlots;
+            private readonly LiteralShape shape;
             private readonly LiteralRows[] signatures;
             private readonly Dictionary<(int Slot, string Value), LiteralRows[]> byLiteral;
 
             public LiteralGroup((HistoryRow Row, int Index)[] rows)
             {
-                occupied = LiteralBucket.OccupiedSlots(rows[0].Row.Evidence).ToHashSet();
-                literalSlots = rows[0].Row.Evidence.Literals.Keys.ToHashSet();
+                shape = new LiteralShape(rows[0].Row.Evidence);
                 signatures = rows.GroupBy(entry => entry.Row.Evidence.Signature.Literals)
                     .Select(group => new LiteralRows(group.Key, group.First().Row.Evidence.Literals, group.ToArray())).ToArray();
                 byLiteral = signatures.SelectMany(group => group.Literals.Select(pair => (Position: (pair.Key, pair.Value), Group: group)))
@@ -86,55 +106,62 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
             public IEnumerable<(HistoryRow Row, int Index)> Find(KeyEvidence material)
             {
-                // Строковый UUID совместим с таким же UUID или пустой позицией на другой стороне.
-                if (material.Literals.Keys.Any(slot => occupied.Contains(slot) && !literalSlots.Contains(slot))) return [];
+                if (!shape.CanMatch(material)) return [];
+                var required = shape.SharedLiterals(material);
                 var candidates = signatures;
-                foreach (var slot in literalSlots)
+                foreach (var (slot, value) in required)
                 {
-                    if (!material.Literals.TryGetValue(slot, out var value))
-                    {
-                        if (!string.IsNullOrEmpty(material.Parts.ElementAtOrDefault(slot))) return [];
-                        continue;
-                    }
                     if (!byLiteral.TryGetValue((slot, value), out var matching)) return [];
                     if (matching.Length < candidates.Length) candidates = matching;
                 }
                 return candidates.Where(group => group.Signature != material.Signature.Literals
-                        && group.Literals.All(pair => !material.Literals.TryGetValue(pair.Key, out var value) || pair.Value == value))
+                        && required.All(pair => group.Literals[pair.Key] == pair.Value))
                     .SelectMany(group => group.Rows);
             }
 
             private sealed record LiteralRows(string Signature, Dictionary<int, string> Literals, (HistoryRow Row, int Index)[] Rows);
         }
 
-        private sealed class AliasBucket(IEnumerable<HistoryRow> rows)
+        private sealed class AliasBucket
         {
-            private readonly ReferenceGroup[] groups = rows.Select((row, index) => (Row: row, Index: index))
-                .GroupBy(entry => entry.Row.Evidence.ReferenceSlots).Select(group => new ReferenceGroup(group.ToArray())).ToArray();
+            private readonly ReferenceGroup[] groups;
 
-            public IEnumerable<HistoryRow> Find(Dictionary<int, Guid> references) =>
-                groups.SelectMany(group => group.Find(references)).OrderBy(entry => entry.Index).Select(entry => entry.Row);
+            public AliasBucket(IEnumerable<HistoryRow> rows, IReadOnlySet<int>? stableTextSlots)
+            {
+                stableTextSlots ??= new HashSet<int>();
+                // Проверка имени может уточнить схему. До этого шага отбираем только по неизменным строковым позициям.
+                groups = rows.Select((row, index) => (Row: row, Index: index))
+                    .GroupBy(entry => (entry.Row.Evidence.ReferenceSlots, LiteralShape.Signature(entry.Row.Evidence, stableTextSlots)))
+                    .Select(group => new ReferenceGroup(group.ToArray(), stableTextSlots)).ToArray();
+            }
+
+            public IEnumerable<HistoryRow> Find(KeyEvidence material) =>
+                groups.SelectMany(group => group.Find(material)).OrderBy(entry => entry.Index).Select(entry => entry.Row);
         }
 
-        private sealed class ReferenceGroup((HistoryRow Row, int Index)[] rows)
+        private sealed class ReferenceGroup((HistoryRow Row, int Index)[] rows, IReadOnlySet<int> stableTextSlots)
         {
             private readonly HashSet<int> slots = rows[0].Row.Evidence.References.Keys.ToHashSet();
+            private readonly LiteralShape literalShape = new(rows[0].Row.Evidence, stableTextSlots);
             private readonly Dictionary<(int Slot, Guid Id), (HistoryRow Row, int Index)[]> byReference = rows
                 .SelectMany(entry => entry.Row.Evidence.References.Select(pair => (Reference: (pair.Key, pair.Value), Entry: entry)))
                 .GroupBy(pair => pair.Reference, pair => pair.Entry).ToDictionary(group => group.Key, group => group.ToArray());
+            private readonly Dictionary<(int Slot, string Value), (HistoryRow Row, int Index)[]> byLiteral = rows
+                .SelectMany(entry => LiteralShape.LiteralSlots(entry.Row.Evidence, stableTextSlots)
+                    .Select(slot => (Literal: (slot, entry.Row.Evidence.Literals[slot]), Entry: entry)))
+                .GroupBy(pair => pair.Literal, pair => pair.Entry).ToDictionary(group => group.Key, group => group.ToArray());
 
-            public IEnumerable<(HistoryRow Row, int Index)> Find(Dictionary<int, Guid> references)
+            public IEnumerable<(HistoryRow Row, int Index)> Find(KeyEvidence material)
             {
-                // Внутри группы позиции ссылок одинаковы. Начинаем с наименьшей выборки по общему UUID.
-                var candidates = rows;
-                foreach (var (slot, id) in references)
-                {
-                    if (!slots.Contains(slot)) continue;
-                    if (!byReference.TryGetValue((slot, id), out var matching)) return [];
-                    if (matching.Length < candidates.Length) candidates = matching;
-                }
-                return candidates.Where(entry => references.All(pair =>
-                    !entry.Row.Evidence.References.TryGetValue(pair.Key, out var id) || id == pair.Value));
+                if (!literalShape.CanMatch(material)) return [];
+                var references = material.References.Where(pair => slots.Contains(pair.Key)).ToArray();
+                var literals = literalShape.SharedLiterals(material);
+                // Выбираем наименьшую группу до просмотра строк, независимо от вида UUID.
+                var candidates = references.Select(pair => byReference.GetValueOrDefault((pair.Key, pair.Value)) ?? [])
+                    .Concat(literals.Select(pair => byLiteral.GetValueOrDefault((pair.Key, pair.Value)) ?? []))
+                    .Append(rows).MinBy(group => group.Length)!;
+                return candidates.Where(entry => references.All(pair => entry.Row.Evidence.References[pair.Key] == pair.Value)
+                    && literals.All(pair => entry.Row.Evidence.Literals[pair.Key] == pair.Value));
             }
         }
     }

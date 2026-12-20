@@ -80,7 +80,12 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var names = nameCandidates.Count == 0 ? new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>()
             : await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates, references.Slots.CatalogTypes, types, ct);
         var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
-        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names));
+        var candidateIndex = new Lazy<HistoryCandidateIndex>(() =>
+        {
+            var stableTextSlots = previousKeys.Concat(currentKeys).SelectMany(evidence => evidence.Literals.Keys)
+                .Where(slot => references.Slots.Text.Contains(slot) && !references.Slots.Units.Contains(slot)).ToHashSet();
+            return new(history, names, stableTextSlots);
+        });
         var result = new List<LinkSuggestion>();
         foreach (var (material, evidence, best) in probes)
         {
