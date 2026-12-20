@@ -18,7 +18,7 @@ namespace BHS.CRG.Application.Generation;
 /// сертификата вовсе, и выпуск документа блокировать нельзя — иначе система встанет в тот же день.
 /// Молчать тоже нельзя: сегодня такой документ выпускается без единого следа в UI.
 /// </summary>
-public static class QualityLinkScanner
+public static partial class QualityLinkScanner
 {
     public const string Code = "material-no-quality-doc";
 
@@ -150,11 +150,7 @@ public static class QualityLinkScanner
 
         if (!MaterialIdentity.HasQualityDoc(item, targetField))
         {
-            diagnostics.Add(new ResolutionDiagnostic(
-                DiagnosticSeverity.Warning,
-                $"{path}.{targetField}",
-                $"Материал «{identity}» без документа качества: привязка не найдена.",
-                Code));
+            ReportMissing(path, targetField, identity, diagnostics);
             return;
         }
 
@@ -162,10 +158,20 @@ public static class QualityLinkScanner
         // строку, отдельного запроса не нужно.
         if (!item.TryGetProperty(targetField, out var doc)) return;
 
-        var docTexts = new List<string>();
-        ProductScopeMatcher.CollectStrings(doc, docTexts);
         // Человеческие значения, а не ключ: сравнивать надо со словами, а ключ — машинный.
         var materialText = string.Join(' ', identityFields.Select(f => Text(item, f)).Where(v => !string.IsNullOrWhiteSpace(v)));
+        CheckProductScope(doc, path, targetField, identity, materialText, diagnostics);
+    }
+
+    private static void ReportMissing(string path, string targetField, string identity, List<ResolutionDiagnostic> diagnostics)
+        => diagnostics.Add(new ResolutionDiagnostic(DiagnosticSeverity.Warning, $"{path}.{targetField}",
+            $"Материал «{identity}» без документа качества: привязка не найдена.", Code));
+
+    private static void CheckProductScope(JsonElement doc, string path, string targetField, string identity,
+        string materialText, List<ResolutionDiagnostic> diagnostics)
+    {
+        var docTexts = new List<string>();
+        ProductScopeMatcher.CollectStrings(doc, docTexts);
 
         if (ProductScopeMatcher.Assess(materialText, docTexts) == ProductScopeVerdict.Mismatched)
             diagnostics.Add(new ResolutionDiagnostic(

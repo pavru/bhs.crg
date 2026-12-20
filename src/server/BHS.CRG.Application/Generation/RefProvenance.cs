@@ -11,7 +11,8 @@ namespace BHS.CRG.Application.Generation;
 /// а внешнему читателю нет: без идентификатора ни свернуть повторы, ни проверить тождество.
 ///
 /// Внешние ключи добавляются по запросу <c>keepRefProvenance</c>. Подбор сертификатов сохраняет ID
-/// записей и типы встроенных объектов под временными ключами, которые снимаются перед передачей данных шаблону.
+/// записей и типы встроенных объектов под временными ключами. Сверка также сохраняет происхождение
+/// данных другого документа. Временные ключи снимаются перед вычислением полей и передачей шаблону.
 /// </summary>
 public static class RefProvenance
 {
@@ -25,17 +26,19 @@ public static class RefProvenance
 
     public static string InlineTypeKey(string referenceKey) => $"{referenceKey}-inline-type";
 
+    public static string DocumentSourceKey(string referenceKey) => $"{referenceKey}-document-source";
+
     public static void RemoveQualityReferenceMarkers(GenerationContext context)
     {
         if (context.QualityReferenceKey is not { } marker) return;
-        var inlineTypeKey = InlineTypeKey(marker);
+        var markers = new HashSet<string>(StringComparer.Ordinal) { marker, InlineTypeKey(marker), DocumentSourceKey(marker) };
         foreach (var (key, value) in context.Data.ToArray())
-            if (value is JsonElement element && WithoutMarkers(element, marker, inlineTypeKey) is { } clean)
+            if (value is JsonElement element && WithoutMarkers(element, markers) is { } clean)
                 context.Set(key, clean);
         context.QualityReferenceKey = null;
     }
 
-    private static JsonElement? WithoutMarkers(JsonElement value, string marker, string inlineTypeKey)
+    private static JsonElement? WithoutMarkers(JsonElement value, IReadOnlySet<string> markers)
     {
         if (value.ValueKind == JsonValueKind.Object)
         {
@@ -43,15 +46,15 @@ public static class RefProvenance
             var changed = false;
             foreach (var property in value.EnumerateObject())
             {
-                if (property.Name == marker || property.Name == inlineTypeKey) { changed = true; continue; }
-                var clean = WithoutMarkers(property.Value, marker, inlineTypeKey);
+                if (markers.Contains(property.Name)) { changed = true; continue; }
+                var clean = WithoutMarkers(property.Value, markers);
                 changed |= clean.HasValue;
                 properties[property.Name] = clean ?? property.Value;
             }
             return changed ? JsonSerializer.SerializeToElement(properties) : null;
         }
         if (value.ValueKind != JsonValueKind.Array) return null;
-        var items = value.EnumerateArray().Select(item => (Value: item, Clean: WithoutMarkers(item, marker, inlineTypeKey))).ToArray();
+        var items = value.EnumerateArray().Select(item => (Value: item, Clean: WithoutMarkers(item, markers))).ToArray();
         return items.Any(item => item.Clean.HasValue)
             ? JsonSerializer.SerializeToElement(items.Select(item => item.Clean ?? item.Value)) : null;
     }

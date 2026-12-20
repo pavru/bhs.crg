@@ -51,6 +51,7 @@ public static class MaterialQualityInjector
 
         JsonElement? Match(JsonElement row, Guid? type)
         {
+            if (MaterialIdentity.HasQualityDoc(row, targetField)) return null;
             var key = MaterialIdentity.KeyOf(row, identityFields);
             return !IdentityKey.IsEmpty(key) && byKey.TryGetValue(key, out var id)
                 && reqByDoc.TryGetValue(id, out var data) ? data : null;
@@ -61,14 +62,16 @@ public static class MaterialQualityInjector
         IReadOnlyDictionary<string, MaterialCertificateMatch> byKey, Func<Guid, JsonElement?> certificate,
         MaterialReferenceContext references, out JsonElement injected)
     {
-        var inlineTypeKey = references.ReferenceMarker is { } marker ? RefProvenance.InlineTypeKey(marker) : null;
+        var marker = references.ReferenceMarker;
+        var inlineTypeKey = marker is null ? null : RefProvenance.InlineTypeKey(marker);
+        var documentSourceKey = marker is null ? null : RefProvenance.DocumentSourceKey(marker);
         injected = Walk(value, targetField, Match, references.Schema, references.DeclaredType, inlineTypeKey, 0, out var changed);
         return changed;
 
         JsonElement? Match(JsonElement row, Guid? type)
         {
-            var keys = MaterialIdentity.MatchKeysOf(row, identityFields, references.Schema.ReferenceFields(type),
-                references.ReferenceMarker);
+            if (MaterialIdentity.HasQualityDoc(row, targetField, documentSourceKey)) return null;
+            var keys = MaterialIdentity.MatchKeysOf(row, identityFields, references.Schema.ReferenceFields(type), marker);
             MaterialCertificateMatch? winner = null;
             foreach (var key in keys.InPriorityOrder())
                 if (byKey.TryGetValue(key, out var match) && (winner is null || match.Scope < winner.Value.Scope))
@@ -114,7 +117,7 @@ public static class MaterialQualityInjector
                     changed |= propChanged;
                 }
 
-                if (!MaterialIdentity.HasQualityDoc(value, targetField) && match(value, type) is { } reqs)
+                if (match(value, type) is { } reqs)
                 {
                     props[targetField] = reqs;
                     changed = true;
