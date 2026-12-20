@@ -191,6 +191,9 @@
   function renderMilestone(id, part) {
     const tasks = partTasks(id, part);
     const st = stats(tasks);
+    const publishedTasks = part.publishedTasks?.length;
+    const taskStatus = publishedTasks ? 'Задачи в origin/master: ' + esc(part.publishedTasks.join(', '))
+      : st.done + '/' + st.total + ' задач';
     const transferred = tasks.some(t => !t.done && t.completedBy);
     const prNumber = part.pullRequest?.number;
     const prLink = prNumber ? '<a class="linkbtn" href="https://github.com/pavru/bhs.crg/pull/' + esc(prNumber)
@@ -201,11 +204,12 @@
       + ')</summary><ol>' + order.map(step => '<li>' + esc(step) + '</li>').join('') + '</ol></details>' : '';
     return '<article class="milestone" data-milestone="' + esc(part.id) + '" data-state="' + part.state + '" id="' + domId(part.id) + '">'
       + '<div class="milestone-head"><div><span class="pr-number">' + esc(part.label) + '</span><h3>' + inline(cap(part.title)) + '</h3></div>'
-      + badge(part) + '</div><div class="meta"><span>' + st.done + '/' + st.total + ' задач'
+      + badge(part) + '</div><div class="meta"><span>' + taskStatus
       + (transferred ? ' по исходным галочкам' : '') + '</span><span class="muted">'
       + (archiveStatusUnknown ? 'Статус в master не проверен'
         : CH[id].archived ? 'Change архивирован' : 'Change открыт') + '</span>' + prLink + '</div>'
-      + renderConditions(id, part) + steps + renderTasks(id, part.tasks, part.id, steps ? 'Задачи вехи' : 'Задачи PR') + '</article>';
+      + renderConditions(id, part) + steps
+      + (publishedTasks ? '' : renderTasks(id, part.tasks, part.id, steps ? 'Задачи вехи' : 'Задачи PR')) + '</article>';
   }
   function nextOf(track) {
     for (const step of ALL_STEPS.filter(s => s.track === track && s.change && !s.withdrawn)) {

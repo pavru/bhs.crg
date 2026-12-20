@@ -2191,6 +2191,55 @@ class RoadmapTests(unittest.TestCase):
                                        and phase['state'] == 'done')
                         self.assertEqual(may_archive, checked and archived)
 
+    def test_unf_milestone_with_only_published_tasks_keeps_status_and_dependency(self):
+        desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        definitions[desk]['parts']['1']['after'].append({'ref': f'{target}#1', 'for': ['1.1']})
+        definitions[target] = {'parts': {'1': {'title': 'Первый шаг', 'tasks': ['1.1']}}}
+        old_config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        old = example_change(target, done=True)
+        for selectors in (['1.2.1'], ['1.2.'], []):
+            updated = copy.deepcopy(definitions)
+            updated[target]['parts']['1']['tasks'] = selectors
+            new_config = json.dumps({'changes': updated}, ensure_ascii=False, indent=2)
+            for checked, archived, epic_done in ((False, True, True), (True, False, False),
+                                                 (True, True, False), (True, True, True)):
+                mark = 'x' if checked else ' '
+                published = old + (f'\n| `{target}#1B` | `{target}#1`, `{packages}` | Сверить архив |\n'
+                                   f'\n### PR 1B. Сверка\n\n- [{mark}] 1.2.1 Проверить архив.\n')
+                for working in (old, published):
+                    with self.subTest(selectors=selectors, synced=working == published, checked=checked,
+                                      archived=archived, epic_done=epic_done):
+                        plan = copy.deepcopy(changes)
+                        title, sections = parse_tasks(working, target)
+                        plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                        'path': f'openspec/changes/{target}'}
+                        evidence, wait = config_evidence(plan, new_config, old_config, new_config,
+                            (desk, desk_text, desk_text, desk_text), (target, working, old, published))
+                        self.assertIsNone(wait)
+                        evidence.update(published_archives('unf-10-apply-refresh'))
+                        evidence[packages] = {'archived': archived, 'epicDone': epic_done}
+                        attach_milestones(plan, updated, evidence)
+                        state = plan[target]
+                        phase = state['milestones'][0]
+                        ready = bool(selectors) and checked and epic_done
+                        self.assertEqual(phase['tasks'], ['1.2.1'] if working == published and selectors else [])
+                        self.assertEqual(phase.get('publishedTasks'), ['1.2.1'] if working == old and selectors else None)
+                        if not selectors:
+                            expected = 'unknown'
+                        elif ready:
+                            expected = 'done'
+                        elif working == published and not checked:
+                            expected = 'ready'
+                        else:
+                            expected = 'waiting'
+                        self.assertEqual(phase['state'], expected)
+                        self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], ready)
+                        may_archive = (not state['hasUnseenMasterTasks'] and not state['completionWait']
+                                       and phase['state'] == 'done')
+                        self.assertEqual(may_archive, ready)
+
     def test_unf_archiving_checks_pr_left_in_common_checklist(self):
         target, packages = 'unf-15-example', 'unf-13-packages'
         changes, definitions = unf_without_progress()

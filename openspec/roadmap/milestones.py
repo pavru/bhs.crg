@@ -567,6 +567,11 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 'tasks': ids, 'conditions': [], 'documented': name in configs,
                 'note': explicit.get('note', ''),
             })
+            if not ids and explicit.get('tasks'):
+                published_tasks = sorted(n for n, phase in known_numbers.items() if phase == number
+                                         and any(matches_selector(n, selector) for selector in explicit['tasks']))
+                if published_tasks:
+                    change['milestones'][-1]['publishedTasks'] = published_tasks
             published_steps = published_part.get('prSteps', [])
             if name in sequential:
                 sequence_steps.update(f'{name}#{step}' for step in step_ids(published_steps))
@@ -786,12 +791,15 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                    for node, n in evidence.get(target, {}).get('tasks', ())
                    if n in numbers)
 
-    def published_milestone_status(target, number, own):
+    def published_milestone_status(target, number, own, numbers=None):
         published_numbers = published_parts.get(target, {}).get(number, set())
-        if target in merged_task_parts:
-            numbers = {n for n, part in merged_task_parts[target].items() if part == number}
+        if numbers is None:
+            if target in merged_task_parts:
+                numbers = {n for n, part in merged_task_parts[target].items() if part == number}
+            else:
+                numbers = published_numbers
         else:
-            numbers = published_numbers
+            numbers = set(numbers)
         pending = sorted({n for _, n in master_pending.get(target, ()) if n in numbers or n in published_numbers})
         confirmed = {n for _, n in evidence.get(target, {}).get('tasks', ())}
         done = (bool(numbers) and not pending and numbers <= confirmed
@@ -820,9 +828,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             picked = [t for t in select(target_tasks, part['tasks']) if not t['obsolete']]
             pending_remote = sorted(extra_pending(target_name, number, picked, external=target_name != own))
             phase = (target_name, number)
-            if not picked and part['tasks']:
-                # Прежний состав целиком устарел. Явно пустой селектор сюда не попадает.
-                done, pending_remote = published_milestone_status(target_name, number, own)
+            if not picked and (part['tasks'] or part.get('publishedTasks')):
+                # Веха может иметь только опубликованные строки. Явно пустой селектор сюда не попадает.
+                done, pending_remote = published_milestone_status(target_name, number, own, part.get('publishedTasks'))
             else:
                 done = bool(picked) and not pending_remote and selector_done(picked, target_name, own)
             done = done and phase not in selection_waits and phase not in sequence_waits and not config_waits[phase]
@@ -860,6 +868,23 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             'for': raw.get('for'), 'source': source,
         }
 
+    def published_after_ready(name, numbers):
+        placements = effective_parts.get(name, {})
+        for number in numbers:
+            for ref, step, task in effective_after_keys(name, placements.get(number), number):
+                rule = {'ref': ref}
+                if task is not None:
+                    rule['tasks'] = [task]
+                if step:
+                    rule['step'] = step
+                try:
+                    if not condition(rule, name)['done']:
+                        return False
+                except ValueError:
+                    # Неизвестная цель скрытого условия также не подтверждает завершение.
+                    return False
+        return True
+
     def work_outside_milestones_waits(name, visible_tasks):
         confirmed = set(evidence.get(name, {}).get('tasks', ()))
         checked = {task_key(t) for t in tasks_by_change[name] if not t['obsolete'] and task_checked(t)}
@@ -869,22 +894,8 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                         if node in vertices or node in master_vertices}
         if any(not published_step_done(node, name) for node in unseen_steps):
             return True
-        placements = effective_parts.get(name, {})
         unseen_tasks = {number for _, number in confirmed} - {number for _, number in visible_tasks}
-        for number in unseen_tasks:
-            for ref, step, task in effective_after_keys(name, placements.get(number), number):
-                rule = {'ref': ref}
-                if task is not None:
-                    rule['tasks'] = [task]
-                if step:
-                    rule['step'] = step
-                try:
-                    if not condition(rule, name)['done']:
-                        return True
-                except ValueError:
-                    # Неизвестная цель скрытого условия также не подтверждает завершение.
-                    return True
-        return False
+        return not published_after_ready(name, unseen_tasks)
 
     def validate_for_selectors(name, rules, local_numbers, part=None):
         # При чистом слиянии селекторы уже проверены на итоговом чеклисте.
@@ -960,7 +971,15 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             active_step = isinstance(active, str) and any(
                 t.get('vertex') == f'{name}#{active}' and t['n'] in part['startable']
                 for t in part_tasks)
-            if not part_tasks:
+            if published_tasks := part.get('publishedTasks'):
+                done, _ = published_milestone_status(name, number, name, published_tasks)
+                ready = (start_ready and done and not (assignment_error or config_wait or task_wait
+                                                      or selection_wait or sequence_wait)
+                         and published_after_ready(name, published_tasks))
+                part['state'] = 'done' if ready else 'waiting'
+                if not ready:
+                    part.setdefault('versionWait', 'В origin/master ещё не подтверждены задачи вехи или их условия.')
+            elif not part_tasks:
                 part['state'] = 'unknown'
             elif (start_ready and not pending and not (config_wait or task_wait or selection_wait or sequence_wait)
                   and not part.get('publishedWait') and (name not in dependency_changes or not blocked)):
