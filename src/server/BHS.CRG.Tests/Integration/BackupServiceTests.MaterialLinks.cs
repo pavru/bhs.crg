@@ -122,6 +122,10 @@ public partial class BackupServiceTests
             using var scope = host.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             Assert.Equal(1, await db.ServiceState.CountAsync(row => row.Key.StartsWith("quality-link:")));
+            var code = seed.Link.MaterialKey.Split(IdentityKey.Separator)[0];
+            var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+            Assert.Empty(await mediator.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+                [new(IdentityKey.From([code, "кабель"]), "Кабель") { MaterialTypeId = seed.TypeId }])));
         }
     }
 

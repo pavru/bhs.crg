@@ -22,7 +22,7 @@ public sealed partial class SuggestLinksFromHistoryHandler
             // Разные UUID в одной позиции исключаем до чтения строк. Подтверждённое имя
             // использует отдельный индекс и может уточнить схему и обязательные позиции ключа.
             hasHistoryLiterals = history.Any(row => row.Evidence.Literals.Count > 0);
-            byToken = new(() => history.SelectMany(row => row.Evidence.Tokens.Select(token => (Token: token, Row: row)))
+            byToken = new(() => history.SelectMany(row => row.Evidence.CandidateTokens.Select(token => (Token: token, Row: row)))
                 .GroupBy(pair => (pair.Token, pair.Row.Evidence.Signature.Required, pair.Row.Evidence.Signature.References), pair => pair.Row)
                 .ToDictionary(group => group.Key, group => new LiteralBucket(group.ToArray())));
             referencesByName = names.SelectMany(pair => pair.Value.Select(name => (Name: (pair.Key.Slot, name), pair.Key.Id)))
@@ -58,7 +58,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
             var populated = schema.Slots.PopulatedPositions(evidence.SourceParts);
             // UUID единицы участвует в выборе схемы. Подстановка имени не меняет UUID без допустимого имени.
             var confirmedTypes = schema.ObservedTypes(ReadUuids(evidence.SourceParts))
-                .Where(pair => evidence.NameAt(pair.Key) is null).OrderBy(pair => pair.Key).ToDictionary();
+                .Where(pair => !evidence.Articles.ContainsKey(pair.Key) && evidence.NameAt(pair.Key) is null)
+                .OrderBy(pair => pair.Key).ToDictionary();
             var shape = (string.Join(",", populated), string.Join(",", confirmedTypes.Select(pair => $"{pair.Key}:{pair.Value:D}")));
             if (!stableTextByShape.TryGetValue(shape, out var slots))
                 stableTextByShape[shape] = slots = schema.Slots.StableTextSlots(populated, confirmedTypes, schema.Types);
@@ -66,7 +67,7 @@ public sealed partial class SuggestLinksFromHistoryHandler
         }
 
         private IEnumerable<HistoryRow> FindByLiteral(KeyEvidence material) => hasHistoryLiterals || material.Literals.Count > 0
-            ? material.Tokens.SelectMany(token => byToken.Value
+            ? material.CandidateTokens.SelectMany(token => byToken.Value
                 .GetValueOrDefault((token, material.Signature.Required, material.Signature.References))?.Find(material) ?? [])
             : [];
 

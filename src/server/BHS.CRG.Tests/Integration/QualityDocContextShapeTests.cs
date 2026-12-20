@@ -104,7 +104,7 @@ public partial class QualityDocContextShapeTests(IntegrationTestFixture fixture)
         using var suggestion = await client.PostAsJsonAsync("/api/quality-docs/suggest", new
         {
             seed.SetId,
-            Materials = new[] { new SuggestMaterial(" | ВВГ-3х2.5", "Кабель") },
+            Materials = new[] { new { Key = " | ВВГ-3х2.5", Name = "Кабель" } },
         });
         suggestion.EnsureSuccessStatusCode();
         var proposed = Assert.Single((await suggestion.Content.ReadFromJsonAsync<LinkSuggestion[]>())!);

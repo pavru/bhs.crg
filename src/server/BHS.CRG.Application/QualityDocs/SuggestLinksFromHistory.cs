@@ -17,6 +17,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     IRepository<DocumentSet> setRepo,
     IRepository<Section> sectionRepo,
     IRepository<MaterialQualityLink> linkRepo,
+    IMaterialLinkHistory linkHistory,
     IRepository<QualityDocument> docRepo,
     IRepository<DocumentType> typeRepo,
     IEntityResolver entities
@@ -40,7 +41,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 
         // Перекрытая связь не даёт покрытие истории для этого комплекта.
         var effectiveLinks = links.OrderBy(link => link.Scope).ThenBy(link => link.Id)
-            .Select(link => (Key: IdentityKey.Canonicalize(link.MaterialKey), link.QualityDocumentId))
+            .Select(link => (Key: IdentityKey.Canonicalize(link.MaterialKey), link.Id, link.QualityDocumentId))
             .DistinctBy(link => link.Key).ToArray();
         var linkedKeys = effectiveLinks.Select(link => link.Key).ToHashSet();
         var materials = q.Materials.Select(material => material with { Key = IdentityKey.Canonicalize(material.Key) })
@@ -50,30 +51,40 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var types = await typeRepo.GetAllAsync(cancellationToken);
         var referenceEvidence = await ReadReferencesAsync(q.SetId,
             linkedKeys.Concat(materials.Select(material => material.Key)), types, cancellationToken);
+        var articleRoles = new MaterialLinkSnapshotBuilder(types);
+        var snapshots = await linkHistory.ReadAsync(effectiveLinks.Select(link => link.Id), cancellationToken);
         var history = effectiveLinks.Select(link =>
-            new HistoryRow(link.QualityDocumentId, ReadEvidence(link.Key, referenceEvidence))).ToArray();
+        {
+            var snapshot = snapshots.GetValueOrDefault(link.Id);
+            var articles = snapshot?.ArticleSlots ?? ReadArticleSlots(link.Key, snapshot?.MaterialTypeId, articleRoles);
+            return new HistoryRow(link.QualityDocumentId,
+                ReadEvidence(link.Key, referenceEvidence, snapshot?.MaterialTypeId, articles));
+        }).ToArray();
         var docIds = history.Select(row => row.DocumentId).Distinct().ToArray();
         var docs = await docRepo.FindAsync(doc => docIds.Contains(doc.Id), cancellationToken);
 
-        return await SuggestAsync(q.SetId, materials, history, referenceEvidence, types, docs, cancellationToken);
+        return await SuggestAsync(q.SetId, materials, history, referenceEvidence, articleRoles, types, docs, cancellationToken);
     }
 
     private async Task<IReadOnlyList<LinkSuggestion>> SuggestAsync(Guid setId, SuggestMaterial[] materials, HistoryRow[] history,
-        ReferenceEvidence references, IReadOnlyList<DocumentType> types, IReadOnlyList<QualityDocument> docs, CancellationToken ct)
+        ReferenceEvidence references, MaterialLinkSnapshotBuilder articleRoles,
+        IReadOnlyList<DocumentType> types, IReadOnlyList<QualityDocument> docs, CancellationToken ct)
     {
-        var exactCoverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId))
+        var exactCoverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId, row.Evidence.ArticleSignature))
             .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.Key.DocumentId,
-                group.SelectMany(row => row.Evidence.Tokens).ToHashSet()));
+                group.SelectMany(row => row.Evidence.Tokens).ToHashSet(), group.First().Evidence.Articles));
         var docNames = docs.ToDictionary(doc => doc.Id, doc => doc.DisplayName);
         var probes = materials.Select(material =>
         {
-            var evidence = ReadEvidence(material.Key, references);
+            var articles = ReadArticleSlots(material.Key, material.MaterialTypeId, articleRoles);
+            var evidence = ReadEvidence(material.Key, references, material.MaterialTypeId, articles);
             var best = new BestMatch(docNames);
-            best.ScoreExact(evidence.Tokens, exactCoverage[evidence.Signature]);
+            foreach (var match in exactCoverage[evidence.Signature])
+                best.Score(match.DocumentId, evidence.Tokens, match.Tokens, MatchedArticles(evidence, match.Articles));
             return (Material: material, Evidence: evidence, Best: best);
         }).ToArray();
         var previousKeys = history.Select(row => row.Evidence);
-        var currentKeys = probes.Where(probe => probe.Best.Value < 1).Select(probe => probe.Evidence);
+        var currentKeys = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).Select(probe => probe.Evidence);
         var nameCandidates = ReferencesOppositeNames(previousKeys, currentKeys).Concat(ReferencesOppositeNames(currentKeys, previousKeys))
             .Where(pair => references.ReferenceTypes.ContainsKey(pair.Id)).Distinct()
             .ToDictionary(pair => pair, pair => references.ReferenceTypes[pair.Id]);
@@ -84,11 +95,11 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var result = new List<LinkSuggestion>();
         foreach (var (material, evidence, best) in probes)
         {
-            if (best.Value < 1 && (canBridgeFromHistory || evidence.Literals.Count > 0))
+            if (!best.IsComplete(evidence) && (canBridgeFromHistory || evidence.Literals.Count > 0))
             {
                 var candidates = candidateIndex.Value.Find(evidence);
                 foreach (var match in CompatibleCoverage(evidence, candidates, names, references))
-                    best.Score(match.DocumentId, match.Material, match.Covered);
+                    best.Score(match.DocumentId, match.Material, match.Covered, match.Articles);
             }
 
             if (best.Value >= Threshold)
@@ -106,6 +117,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             .Select(pair => (pair.Key, pair.Value));
     }
 
+    private static IReadOnlyList<int> ReadArticleSlots(string key, Guid? typeId, MaterialLinkSnapshotBuilder roles) =>
+        MaterialLinkSnapshotBuilder.ContainsUuid(key) ? roles.Capture(key, typeId).ArticleSlots ?? [] : [];
+
     private async Task<ReferenceEvidence> ReadReferencesAsync(Guid setId, IEnumerable<string> keys,
         IReadOnlyList<DocumentType> types, CancellationToken ct)
     {
@@ -121,28 +135,40 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         return new(slots, typesById, unitTypes, referenceTypes);
     }
 
-    internal static KeyEvidence ReadEvidence(string key, ReferenceEvidence schema)
+    internal static KeyEvidence ReadEvidence(string key, ReferenceEvidence schema,
+        Guid? materialType = null, IReadOnlyList<int>? articles = null)
     {
         var parts = key.Split(IdentityKey.Separator);
         var uuids = ReadUuids(parts);
-        return ReadEvidence(parts, uuids, ShapesFor(parts, uuids, schema), schema);
+        return ReadEvidence(parts, uuids, ShapesFor(parts, uuids, schema, materialType), schema, materialType, articles ?? []);
     }
 
     private static KeyEvidence ReadEvidence(string[] sourceParts, Dictionary<int, Guid> uuids,
-        Dictionary<int, MaterialIdentity.HistoryField>[] shapes, ReferenceEvidence schema)
+        Dictionary<int, MaterialIdentity.HistoryField>[] shapes, ReferenceEvidence schema,
+        Guid? materialType, IReadOnlyList<int> articles)
     {
         var references = new Dictionary<int, Guid>();
         var text = new Dictionary<int, string[]>();
         var possibleText = new Dictionary<int, string[]>();
         var literals = new Dictionary<int, string>();
         var requiredLiterals = new Dictionary<int, string>();
+        var articleValues = new Dictionary<int, string>();
         var parts = (string[])sourceParts.Clone();
+        var hasDeclaredShape = materialType is { } id && schema.Slots.TypedShapes.ContainsKey(id);
         for (var index = 0; index < parts.Length; index++)
         {
             var part = parts[index];
             if (part.Length == 0) continue;
-            var kind = ClassifyPart(index, uuids, shapes, schema);
-            if (kind != HistoryPart.Text && schema.Slots.SharedText.Contains(index) && !uuids.ContainsKey(index))
+            var isArticle = articles.Contains(index) && uuids.ContainsKey(index);
+            var kind = isArticle && materialType.HasValue ? HistoryPart.Literal
+                : ClassifyPart(index, uuids, shapes, schema, hasDeclaredShape);
+            if (isArticle && kind is HistoryPart.Literal or HistoryPart.RequiredLiteral)
+            {
+                kind = HistoryPart.Literal;
+                articleValues.Add(index, part);
+            }
+            if (kind != HistoryPart.Text && !hasDeclaredShape
+                && schema.Slots.SharedText.Contains(index) && !uuids.ContainsKey(index))
                 possibleText.Add(index, Tokenize(part));
             switch (kind)
             {
@@ -166,7 +192,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             }
         }
         return new(parts, references, text, literals, KeyEvidence.LiteralSignature(requiredLiterals))
-            { SourceParts = sourceParts, PossibleText = possibleText };
+            { SourceParts = sourceParts, PossibleText = possibleText, MaterialTypeId = materialType, Articles = articleValues };
     }
 
     private static string[] Tokenize(string part) => Splitter.Split(part.ToLower(CultureInfo.InvariantCulture))
@@ -175,9 +201,15 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     private enum HistoryPart { Text, Unit, Reference, Literal, RequiredLiteral }
 
     private static HistoryPart ClassifyPart(int slot, Dictionary<int, Guid> uuids,
-        Dictionary<int, MaterialIdentity.HistoryField>[] shapes, ReferenceEvidence schema)
+        Dictionary<int, MaterialIdentity.HistoryField>[] shapes, ReferenceEvidence schema, bool hasMaterialType)
     {
         var isUuid = uuids.TryGetValue(slot, out var id);
+        if (hasMaterialType && shapes.Length == 1 && shapes[0].TryGetValue(slot, out var declared))
+        {
+            if (declared.Unit) return HistoryPart.Unit;
+            if (declared.Text) return isUuid ? HistoryPart.Literal : HistoryPart.Text;
+            if (isUuid && declared.Reference) return HistoryPart.Reference;
+        }
         var typeId = schema.ReferenceTypes.TryGetValue(id, out var actualType) ? (Guid?)actualType : null;
         if (schema.Slots.IsUnitSlot(slot, shapes)
             && (typeId is null || schema.Slots.MatchesReferenceTarget(slot, typeId.Value, schema.Types))) return HistoryPart.Unit;
@@ -197,8 +229,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         .Where(pair => pair.Id.HasValue).ToDictionary(pair => pair.Slot, pair => pair.Id!.Value);
 
     private static Dictionary<int, MaterialIdentity.HistoryField>[] ShapesFor(string[] parts,
-        IReadOnlyDictionary<int, Guid> uuids, ReferenceEvidence schema, bool inferNames = false)
+        IReadOnlyDictionary<int, Guid> uuids, ReferenceEvidence schema, Guid? materialType = null, bool inferNames = false)
     {
+        if (materialType is { } id && schema.Slots.TypedShapes.TryGetValue(id, out var declared)) return [declared];
         if (!inferNames && schema.Slots.SharedText.Count == 0 && !uuids.Keys.Any(schema.Slots.Mixed.Contains)) return [];
         var populated = schema.Slots.PopulatedPositions(parts);
         var observedTypes = schema.ObservedTypes(uuids).ToDictionary();
@@ -216,26 +249,29 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         }
     }
 
-    private sealed record DocumentCoverage(Guid DocumentId, HashSet<string> Tokens);
+    private static int MatchedArticles(KeyEvidence material, IReadOnlyDictionary<int, string> previous) =>
+        material.Articles.Count(pair => previous.GetValueOrDefault(pair.Key) == pair.Value);
+
+    private sealed record DocumentCoverage(Guid DocumentId, HashSet<string> Tokens, IReadOnlyDictionary<int, string> Articles);
 
     private sealed class BestMatch(IReadOnlyDictionary<Guid, string> docNames)
     {
         public Guid DocumentId { get; private set; }
         public double Value { get; private set; }
+        private int articles;
 
-        public void ScoreExact(HashSet<string> material, IEnumerable<DocumentCoverage> matches)
-        {
-            foreach (var match in matches)
-                Score(match.DocumentId, material, match.Tokens);
-        }
+        public bool IsComplete(KeyEvidence evidence) => Value == 1 && articles == evidence.Articles.Count;
 
-        public void Score(Guid doc, HashSet<string> materialTokens, HashSet<string> covered)
+        public void Score(Guid doc, HashSet<string> materialTokens, HashSet<string> covered, int matchedArticles)
         {
-            if (materialTokens.Count == 0 || !docNames.ContainsKey(doc)) return;
-            var score = (double)materialTokens.Count(covered.Contains) / materialTokens.Count;
-            if (score <= Value) return;
+            var compared = materialTokens.Count + matchedArticles;
+            if (compared == 0 || !docNames.ContainsKey(doc) || matchedArticles < articles) return;
+            var similarity = (double)(materialTokens.Count(covered.Contains) + matchedArticles) / compared;
+            var score = matchedArticles > 0 ? Threshold + (1 - Threshold) * similarity : similarity;
+            if (score < Threshold || matchedArticles == articles && score <= Value) return;
             Value = score;
             DocumentId = doc;
+            articles = matchedArticles;
         }
     }
 
@@ -246,15 +282,22 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     {
         public string[] SourceParts { get; init; } = Parts;
         public Dictionary<int, string[]> PossibleText { get; init; } = [];
+        public Guid? MaterialTypeId { get; init; }
+        public IReadOnlyDictionary<int, string> Articles { get; init; } = new Dictionary<int, string>();
+        public string ArticleSignature => LiteralSignature(Articles);
         public (string Required, string References, string Literals) Signature { get; } =
             (RequiredLiteralSignature, ReferenceSignature(References), LiteralSignature(Literals));
         public string ReferenceSlots { get; } = string.Join(",", References.Keys.Order());
         public HashSet<string> Tokens { get; } = Text.Values.SelectMany(tokens => tokens).ToHashSet();
+        public IEnumerable<string> CandidateTokens => Tokens.Concat(ArticleTokens());
+
+        private IEnumerable<string> ArticleTokens(int? excludedSlot = null) => Articles
+            .Where(pair => pair.Key != excludedSlot).Select(pair => $"{pair.Key}:{pair.Value}");
 
         public string? NameAt(int slot)
         {
             var raw = SourceParts.ElementAtOrDefault(slot);
-            if (string.IsNullOrEmpty(raw) || References.ContainsKey(slot)) return null;
+            if (string.IsNullOrEmpty(raw) || References.ContainsKey(slot) || Articles.ContainsKey(slot)) return null;
             return Guid.TryParse(raw, out _) && string.IsNullOrEmpty(Parts[slot]) ? null : raw;
         }
 
@@ -263,7 +306,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             .Select(part => (part.Slot, part.Name!));
 
         public IEnumerable<string> TokensOutsideName(int slot) => Text.Concat(PossibleText)
-            .Where(pair => pair.Key != slot).SelectMany(pair => pair.Value).Distinct();
+            .Where(pair => pair.Key != slot).SelectMany(pair => pair.Value).Concat(ArticleTokens(slot)).Distinct();
 
         internal static string LiteralSignature(IEnumerable<KeyValuePair<int, string>> literals) =>
             string.Join("|", literals.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Length}:{pair.Value}"));
@@ -272,22 +315,23 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             string.Join("|", references.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value:D}"));
     }
 
-    private static IEnumerable<(Guid DocumentId, HashSet<string> Material, HashSet<string> Covered)>
+    private static IEnumerable<(Guid DocumentId, HashSet<string> Material, HashSet<string> Covered, int Articles)>
         CompatibleCoverage(KeyEvidence material, IEnumerable<HistoryRow> candidates,
             IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
-        var coverage = new Dictionary<(Guid DocumentId, string References, string Required, string Literals),
+        var coverage = new Dictionary<(Guid DocumentId, string References, string Required, string Literals, int Articles),
             (HashSet<string> Material, HashSet<string> Covered)>();
         foreach (var (documentId, previous) in candidates)
         {
             if (MatchEvidence(material, previous, names, schema) is not { } match) continue;
             var group = (documentId, match.Material.Signature.References,
-                match.Material.RequiredLiteralSignature, match.Previous.Signature.Literals);
+                match.Material.RequiredLiteralSignature, match.Previous.Signature.Literals,
+                MatchedArticles(match.Material, match.Previous.Articles));
             if (!coverage.TryGetValue(group, out var entry))
                 coverage[group] = entry = (match.Material.Tokens, []);
             entry.Covered.UnionWith(match.Previous.Tokens);
         }
-        return coverage.Select(pair => (pair.Key.DocumentId, pair.Value.Material, pair.Value.Covered));
+        return coverage.Select(pair => (pair.Key.DocumentId, pair.Value.Material, pair.Value.Covered, pair.Key.Articles));
     }
 
     private static (KeyEvidence Material, KeyEvidence Previous)? MatchEvidence(KeyEvidence material, KeyEvidence previous,
@@ -308,10 +352,10 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     {
         if (qualifiers.Count == evidence.References.Count) return evidence;
         var inferred = qualifiers.Where(pair => !evidence.References.ContainsKey(pair.Key)).ToArray();
-        var uuids = ResolveIndependentNames(evidence.SourceParts, inferred, schema);
+        var uuids = ResolveIndependentNames(evidence, inferred, schema);
         if (uuids is null) return null;
 
-        var shapes = ShapesFor(evidence.SourceParts, uuids, schema, inferNames: true);
+        var shapes = ShapesFor(evidence.SourceParts, uuids, schema, evidence.MaterialTypeId, inferNames: true);
         var declared = inferred.Select(pair => pair.Key).Where(slot => schema.Slots.CatalogTypes.ContainsKey(slot)
             || schema.Slots.Mixed.Contains(slot)).ToArray();
         if (declared.Length > 0)
@@ -319,23 +363,25 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             shapes = shapes.Where(shape => declared.All(slot => shape.GetValueOrDefault(slot) is { Reference: true, Unit: false })).ToArray();
             if (shapes.Length == 0) return null;
         }
-        var resolved = ReadEvidence(evidence.SourceParts, uuids, shapes, schema);
+        var resolved = ReadEvidence(evidence.SourceParts, uuids, shapes, schema,
+            evidence.MaterialTypeId, evidence.Articles.Keys.ToArray());
         return qualifiers.All(pair => resolved.References.TryGetValue(pair.Key, out var id) && id == pair.Value) ? resolved : null;
     }
 
-    private static Dictionary<int, Guid>? ResolveIndependentNames(string[] parts, KeyValuePair<int, Guid>[] inferred,
+    private static Dictionary<int, Guid>? ResolveIndependentNames(KeyEvidence evidence, KeyValuePair<int, Guid>[] inferred,
         ReferenceEvidence schema)
     {
+        var parts = evidence.SourceParts;
         var uuids = ReadUuids(parts);
         var possibleUnits = inferred.Where(pair => schema.Slots.Units.Contains(pair.Key)).ToArray();
         if (possibleUnits.Length > 0)
         {
             // Имена, которые могут быть единицами, не служат доказательством друг для друга.
-            var originalShapes = ShapesFor(parts, uuids, schema, inferNames: true);
+            var originalShapes = ShapesFor(parts, uuids, schema, evidence.MaterialTypeId, inferNames: true);
             var ambiguous = possibleUnits.Where(pair => UnitIsPossible(pair.Key, originalShapes)).ToArray();
             var ambiguousSlots = ambiguous.Select(pair => pair.Key).ToHashSet();
             foreach (var (slot, id) in inferred.Where(pair => !ambiguousSlots.Contains(pair.Key))) uuids[slot] = id;
-            var independentShapes = ShapesFor(parts, uuids, schema, inferNames: true);
+            var independentShapes = ShapesFor(parts, uuids, schema, evidence.MaterialTypeId, inferNames: true);
             if (ambiguous.Any(pair => UnitIsPossible(pair.Key, independentShapes))) return null;
         }
         foreach (var (slot, id) in inferred) uuids[slot] = id;

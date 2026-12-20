@@ -131,7 +131,7 @@ public static class MaterialIdentity
         var keys = KeysOf(types);
         var fieldSlots = keys.Select((key, slot) => (key, slot)).ToDictionary(pair => pair.key, pair => pair.slot);
         var referenceFields = ReferenceFieldsOf(types);
-        var shapes = types.Where(type => IsMaterial(type, types)).Select(type =>
+        var typedShapes = types.Where(type => referenceFields.ContainsKey(type.Id)).ToDictionary(type => type.Id, type =>
         {
             var taggedUnits = SchemaTags.TaggedFieldsInSchemaOrder(type, types)
                 .Where(field => field.Tag.Code == FunctionalTag.NomenclatureUnit).Select(field => field.Key).ToHashSet();
@@ -142,7 +142,8 @@ public static class MaterialIdentity
                 .ToDictionary(field => fieldSlots[field.Key], field => new HistoryField(
                     IsHistoryUnitField(field, taggedUnits, unitTypes, nomenclature, byId),
                     field.Type is "string" or "text" or "primitive", references.Contains(field.Key), field.TypeId));
-        }).ToArray();
+        });
+        var shapes = types.Where(type => IsMaterial(type, types)).Select(type => typedShapes[type.Id]).ToArray();
         var positions = Enumerable.Range(0, keys.Length);
         var bySlot = shapes.SelectMany(shape => shape).ToLookup(field => field.Key, field => field.Value);
         var slots = positions.Select(slot =>
@@ -160,7 +161,7 @@ public static class MaterialIdentity
             positions.Where(slot => slots[slot] is { Text: true, Reference: true }).ToHashSet(),
             positions.Where(slot => slots[slot].Targets.Count > 0).ToDictionary(slot => slot, slot => slots[slot].Targets),
             positions.Where(slot => slots[slot] is { Unit: true, Product: true }).ToHashSet(),
-            positions.Where(slot => slots[slot].LegacyTextUnit).ToHashSet(), shapes);
+            positions.Where(slot => slots[slot].LegacyTextUnit).ToHashSet(), shapes, typedShapes);
     }
 
     private static bool IsHistoryUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged, IReadOnlySet<Guid> unitTypes,
@@ -180,7 +181,7 @@ public static class MaterialIdentity
 
     internal sealed record HistorySlots(int Count, HashSet<int> Units, HashSet<int> Text, HashSet<int> Mixed,
         Dictionary<int, HashSet<Guid>> CatalogTypes, HashSet<int> SharedText, HashSet<int> LegacyTextUnits,
-        Dictionary<int, HistoryField>[] Shapes)
+        Dictionary<int, HistoryField>[] Shapes, Dictionary<Guid, Dictionary<int, HistoryField>> TypedShapes)
     {
         public int[] PopulatedPositions(string[] parts) => Enumerable.Range(0, Math.Min(Count, parts.Length))
             .Where(slot => parts[slot].Length > 0).ToArray();
