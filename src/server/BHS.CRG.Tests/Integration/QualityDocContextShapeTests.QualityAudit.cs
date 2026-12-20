@@ -303,9 +303,16 @@ public partial class QualityDocContextShapeTests
         if (linkedName)
             Assert.Equal(makerName, Assert.IsType<JsonElement>(before.Context.Data["Материалы"])[0]
                 .GetProperty("Производитель").GetProperty("Наименование").GetString());
+        var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
+        if (linkedName)
+        {
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("a17 изделие | восток", null)], wrong.Id));
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("a17 изделие | север", null)], right.Id));
+            Assert.Equal(key, row.Key);
+            Assert.Equal(right.Id, Assert.Single(await ReadHistoryAsync(scope, seed.SetId, row.Key)).QualityDocumentId);
+        }
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key, null)], wrong.Id));
 
-        var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
         IReadOnlyList<string> expectedEvidence = nameForm == "no-name" ? ["A17"] : ["A17", makerName];
         Assert.Equal(expectedEvidence, row.IdValues);
         Assert.Equal($"A17 · {(nameForm == "no-name" ? maker.Id.ToString() : makerName)}", row.Label);

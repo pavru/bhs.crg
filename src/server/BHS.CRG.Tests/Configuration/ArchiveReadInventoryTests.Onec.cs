@@ -20,6 +20,9 @@ public partial class ArchiveReadInventoryTests
         reads.Add(
             "BHS.CRG.Infrastructure/Backup/BackupService.OnecNomenclature.cs|var found = await db.DomainObjects.CountAsync(row => batch.Contains(row.Id), ct);",
             Service("для восстановления проверяется существование цели, включая архивные записи"));
+        reads.Add(
+            "BHS.CRG.Infrastructure/Generation/EntityResolver.QualityReferences.cs|db.DomainObjects.AsNoTracking().Where(row => row.Facet == null",
+            Service("история читает тип уже указанной карточки и проверяет однозначность имени с учётом архивных тёзок"));
         return reads;
     }
 }
