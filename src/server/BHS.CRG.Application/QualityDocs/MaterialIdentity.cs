@@ -129,6 +129,7 @@ public static class MaterialIdentity
         var byId = types.ToDictionary(type => type.Id);
         var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, types);
         var keys = KeysOf(types);
+        var fieldSlots = keys.Select((key, slot) => (key, slot)).ToDictionary(pair => pair.key, pair => pair.slot);
         var referenceFields = ReferenceFieldsOf(types);
         var shapes = types.Where(type => IsMaterial(type, types)).Select(type =>
         {
@@ -137,33 +138,27 @@ public static class MaterialIdentity
             var references = referenceFields[type.Id];
             // Текстовое значение участвует в общем ключе и без локального тэга identity.
             return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
-                .Select(field => (field.Key, IsUnit: IsHistoryUnitField(field, taggedUnits, unitTypes, nomenclature, byId),
-                    IsText: field.Type is "string" or "text" or "primitive",
-                    IsReference: references.Contains(field.Key),
-                    Target: references.Contains(field.Key) ? field.TypeId : null))
-                .ToDictionary(field => field.Key);
-        }).ToArray();
-        var fieldSlots = keys.Select((key, slot) => (key, slot)).ToDictionary(pair => pair.key, pair => pair.slot);
-        var bySlot = shapes.SelectMany(shape => shape.Values).ToLookup(field => field.Key);
-        var slots = keys.Select(key =>
-        {
-            var fields = bySlot[key];
-            return (TextUnit: fields.Any(field => field.IsText && field.IsUnit) || fields.Any() && fields.All(field => field.IsUnit),
-                TextProduct: fields.Any(field => field.IsText && !field.IsUnit),
-                Text: fields.Any(field => field.IsText), Reference: fields.Any(field => field.IsReference),
-                Targets: fields.Select(field => field.Target).OfType<Guid>().ToHashSet());
+                .Where(field => fieldSlots.ContainsKey(field.Key))
+                .ToDictionary(field => fieldSlots[field.Key], field => new HistoryField(
+                    IsHistoryUnitField(field, taggedUnits, unitTypes, nomenclature, byId),
+                    field.Type is "string" or "text" or "primitive", references.Contains(field.Key), field.TypeId));
         }).ToArray();
         var positions = Enumerable.Range(0, keys.Length);
-        var shared = positions.Where(slot => slots[slot].TextUnit && slots[slot].TextProduct);
+        var bySlot = shapes.SelectMany(shape => shape).ToLookup(field => field.Key, field => field.Value);
+        var slots = positions.Select(slot =>
+        {
+            var fields = bySlot[slot];
+            return (TextUnit: fields.Any(field => field.Text && field.Unit) || fields.Any() && fields.All(field => field.Unit),
+                TextProduct: fields.Any(field => field.Text && !field.Unit),
+                Text: fields.Any(field => field.Text), Reference: fields.Any(field => field.Reference),
+                Targets: fields.Where(field => field.Reference).Select(field => field.Target).OfType<Guid>().ToHashSet());
+        }).ToArray();
         return new(keys.Length,
             positions.Where(slot => slots[slot].TextUnit).ToHashSet(),
             positions.Where(slot => slots[slot] is { Text: true, Reference: false }).ToHashSet(),
             positions.Where(slot => slots[slot] is { Text: true, Reference: true }).ToHashSet(),
             positions.Where(slot => slots[slot].Targets.Count > 0).ToDictionary(slot => slot, slot => slots[slot].Targets),
-            shared.ToDictionary(slot => slot, slot => shapes
-                .Where(shape => shape.TryGetValue(keys[slot], out var field) && field.IsText)
-                .Select(shape => (shape[keys[slot]].IsUnit, shape.Keys.Where(fieldSlots.ContainsKey)
-                    .Select(key => fieldSlots[key]).ToHashSet())).ToArray()));
+            positions.Where(slot => slots[slot] is { TextUnit: true, TextProduct: true }).ToHashSet(), shapes);
     }
 
     private static bool IsHistoryUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged, IReadOnlySet<Guid> unitTypes,
@@ -178,18 +173,63 @@ public static class MaterialIdentity
     }
 
     internal enum HistoryTextKind { Product, Unit, Ambiguous }
+    internal enum HistoryUuidKind { Reference, Text, Ambiguous }
+    internal readonly record struct HistoryField(bool Unit, bool Text, bool Reference, Guid? Target);
 
     internal sealed record HistorySlots(int Count, HashSet<int> TextUnits, HashSet<int> Text, HashSet<int> Mixed,
-        Dictionary<int, HashSet<Guid>> CatalogTypes, Dictionary<int, (bool Unit, HashSet<int> Slots)[]> SharedText)
+        Dictionary<int, HashSet<Guid>> CatalogTypes, HashSet<int> SharedText, Dictionary<int, HistoryField>[] Shapes)
     {
-        public HistoryTextKind TextKind(int slot, IReadOnlyList<int> populated)
+        public Dictionary<int, HistoryField>[] CompatibleShapes(IReadOnlyList<int> populated,
+            IReadOnlyDictionary<int, Guid> observedTypes, IReadOnlyDictionary<Guid, DocumentType> types)
         {
+            // Сначала проверяем форму ключа и цели ссылок. Среди допустимых схем предпочтительны те,
+            // которые объясняют больше UUID видимыми карточками.
+            var compatible = Shapes.Where(shape => populated.All(shape.ContainsKey))
+                .Select(shape => (Shape: shape, Matches: MatchingReferences(shape, observedTypes, types)))
+                .Where(shape => shape.Matches >= 0).ToArray();
+            if (compatible.Length == 0) return [];
+            var best = compatible.Max(shape => shape.Matches);
+            return compatible.Where(shape => shape.Matches == best).Select(shape => shape.Shape).ToArray();
+        }
+
+        private static int MatchingReferences(Dictionary<int, HistoryField> shape, IReadOnlyDictionary<int, Guid> observedTypes,
+            IReadOnlyDictionary<Guid, DocumentType> types)
+        {
+            var count = 0;
+            foreach (var (slot, typeId) in observedTypes)
+            {
+                if (!shape.TryGetValue(slot, out var field) || !field.Reference) continue;
+                if (field.Target is { } target && !DocumentTypeSchemaReader.IsSameOrDescendant(typeId, target, types))
+                    return -1;
+                count++;
+            }
+            return count;
+        }
+
+        public HistoryTextKind TextKind(int slot, HistoryUuidKind uuidKind, Dictionary<int, HistoryField>[] shapes)
+        {
+            if (uuidKind == HistoryUuidKind.Ambiguous) return HistoryTextKind.Ambiguous;
             if (!TextUnits.Contains(slot)) return HistoryTextKind.Product;
-            if (!SharedText.TryGetValue(slot, out var shapes)) return HistoryTextKind.Unit;
-            // Заполненные компоненты плоского ключа сужают набор возможных схем.
-            var roles = shapes.Where(shape => populated.All(shape.Slots.Contains)).Select(shape => shape.Unit).Distinct().ToArray();
+            if (!SharedText.Contains(slot)) return HistoryTextKind.Unit;
+            var roles = shapes.Select(shape => shape.GetValueOrDefault(slot)).Where(field => field.Text)
+                .Select(field => field.Unit).Distinct().ToArray();
             if (roles.Length != 1) return HistoryTextKind.Ambiguous;
             return roles[0] ? HistoryTextKind.Unit : HistoryTextKind.Product;
+        }
+
+        public HistoryUuidKind UuidKind(int slot, Guid? typeId, Dictionary<int, HistoryField>[] shapes,
+            IReadOnlyDictionary<Guid, DocumentType> types)
+        {
+            if (Text.Contains(slot)) return HistoryUuidKind.Text;
+            if (!Mixed.Contains(slot)) return HistoryUuidKind.Reference;
+            if (shapes.Length == 0)
+                return typeId is { } known && (!CatalogTypes.TryGetValue(slot, out var targets)
+                    || targets.Any(target => DocumentTypeSchemaReader.IsSameOrDescendant(known, target, types)))
+                    ? HistoryUuidKind.Reference : HistoryUuidKind.Ambiguous;
+            var fields = shapes.Select(shape => shape.GetValueOrDefault(slot)).ToArray();
+            if (fields.All(field => field.Reference)) return HistoryUuidKind.Reference;
+            if (fields.All(field => field.Text)) return HistoryUuidKind.Text;
+            return HistoryUuidKind.Ambiguous;
         }
     }
 

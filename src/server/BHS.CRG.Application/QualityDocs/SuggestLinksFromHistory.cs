@@ -3,7 +3,6 @@ using System.Text.RegularExpressions;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
-using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using Mediator;
@@ -65,27 +64,26 @@ public sealed class SuggestLinksFromHistoryHandler(
         var exactCoverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId))
             .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.Key.DocumentId,
                 group.SelectMany(row => row.Evidence.Tokens).ToHashSet()));
-        var canBridgeFromHistory = references.NameCandidates.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
         var docNames = docs.ToDictionary(doc => doc.Id, doc => doc.DisplayName);
-        // Сначала отсеиваем группы с уже учтённым составом ссылок, затем перебираем их строки.
-        var byToken = new Lazy<ILookup<string, ((string References, string Literals) Signature, HistoryRow[] Rows)>>(() =>
-            history.SelectMany(row => row.Evidence.Tokens.Select(token => (token, row)))
-                .GroupBy(pair => (pair.token, pair.row.Evidence.Signature), pair => pair.row)
-                .ToLookup(group => group.Key.token, group => (group.Key.Signature, group.ToArray())));
+        var probes = materials.Select(material => (Material: material, Evidence: ReadEvidence(material.Key, references)))
+            .Where(probe => probe.Evidence.Tokens.Count > 0).ToArray();
+        var nameCandidates = history.Select(row => row.Evidence).Concat(probes.Select(probe => probe.Evidence))
+            .SelectMany(evidence => evidence.References.Select(pair => (Slot: pair.Key, Id: pair.Value)))
+            .Where(pair => references.Records.ContainsKey(pair.Id)).Distinct()
+            .ToDictionary(pair => pair, pair => references.Records[pair.Id]);
+        var canBridgeFromHistory = nameCandidates.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
+        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history));
         IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>>? names = null;
         var result = new List<LinkSuggestion>();
-        var probes = materials.Select(material => (Material: material, Evidence: ReadEvidence(material.Key, references)))
-            .Where(probe => probe.Evidence.Tokens.Count > 0);
         foreach (var (material, evidence) in probes)
         {
             var best = new BestMatch(docNames);
             best.ScoreExact(evidence.Tokens, exactCoverage[evidence.Signature]);
             if (best.Value < 1 && (canBridgeFromHistory || evidence.Literals.Count > 0))
             {
-                var candidates = evidence.Tokens.SelectMany(token => byToken.Value[token])
-                    .Where(group => group.Signature != evidence.Signature).SelectMany(group => group.Rows).Distinct().ToArray();
-                if (names is null && references.NameCandidates.Count > 0 && candidates.Any(row => DifferentReferenceSlots(evidence, row.Evidence)))
-                    names = await entities.ReadUniqueQualityReferenceNamesAsync(setId, references.NameCandidates,
+                var candidates = candidateIndex.Value.Find(evidence);
+                if (names is null && nameCandidates.Count > 0 && candidates.Any(row => DifferentReferenceSlots(evidence, row.Evidence)))
+                    names = await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates,
                         references.Slots.CatalogTypes, types, ct);
                 foreach (var match in CompatibleCoverage(evidence, candidates, names))
                     best.Score(match.DocumentId, match.Material, match.Covered);
@@ -104,22 +102,13 @@ public sealed class SuggestLinksFromHistoryHandler(
         var typesById = types.ToDictionary(type => type.Id);
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
         var slots = MaterialIdentity.HistorySlotsOf(types, unitTypes);
-        var positions = keys.SelectMany(key => key.Split(IdentityKey.Separator)
+        var ids = keys.SelectMany(key => key.Split(IdentityKey.Separator)
                 .Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? (Guid?)id : null)))
-            .Where(position => position.Id.HasValue && !slots.Text.Contains(position.Slot))
-            .Select(position => (position.Slot, Id: position.Id!.Value)).Distinct().ToArray();
-        var ids = positions.Select(position => position.Id).Where(id => id != Guid.Empty).Distinct().ToArray();
-        var records = ids.Length == 0 ? null : await entities.ReadQualityReferencesAsync(setId, ids, typesById, ct);
-        // В смешанной позиции UUID может оказаться текстом, если подходящей видимой карточки нет.
-        var textUuids = positions.Where(position => slots.Mixed.Contains(position.Slot) &&
-            (records?.GetValueOrDefault(position.Id) is not { } entry ||
-             slots.CatalogTypes.TryGetValue(position.Slot, out var targets) && !targets.Any(target =>
-                 DocumentTypeSchemaReader.IsSameOrDescendant(entry.TypeId, target, typesById)))).ToHashSet();
-        var unitIds = records?.Where(pair => unitTypes.Contains(pair.Value.TypeId)).Select(pair => pair.Key).ToHashSet() ?? [];
-        var nameCandidates = records is null ? [] : positions
-            .Where(position => !textUuids.Contains(position) && !unitIds.Contains(position.Id) && records.ContainsKey(position.Id))
-            .ToDictionary(position => position, position => records[position.Id]);
-        return new(slots, textUuids, unitIds, nameCandidates);
+            .Where(position => position.Id is { } id && id != Guid.Empty && !slots.Text.Contains(position.Slot))
+            .Select(position => position.Id!.Value).Distinct().ToArray();
+        var records = ids.Length == 0 ? new Dictionary<Guid, QualityReferenceInfo>()
+            : await entities.ReadQualityReferencesAsync(setId, ids, typesById, ct);
+        return new(slots, typesById, unitTypes, records);
     }
 
     private static KeyEvidence ReadEvidence(string key, ReferenceEvidence schema)
@@ -127,29 +116,33 @@ public sealed class SuggestLinksFromHistoryHandler(
         var references = new Dictionary<int, Guid>();
         var text = new Dictionary<int, string[]>();
         var literals = new Dictionary<int, string>();
+        var requiredLiterals = new Dictionary<int, string>();
         var parts = key.Split(IdentityKey.Separator);
-        var populated = schema.Slots.SharedText.Count == 0 ? [] : Enumerable.Range(0, Math.Min(schema.Slots.Count, parts.Length))
-            .Where(index => parts[index].Length > 0).ToArray();
+        var uuids = parts.Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? (Guid?)id : null))
+            .Where(pair => pair.Id.HasValue).ToDictionary(pair => pair.Slot, pair => pair.Id!.Value);
+        var shapes = ShapesFor(parts, uuids, schema);
         for (var index = 0; index < parts.Length; index++)
         {
             var part = parts[index];
             if (part.Length == 0) continue;
-            var isUuid = Guid.TryParse(part, out var id);
-            if (isUuid && !schema.Slots.Text.Contains(index) && !schema.TextUuids.Contains((index, id)))
+            var isUuid = uuids.TryGetValue(index, out var id);
+            var typeId = schema.Records.GetValueOrDefault(id)?.TypeId;
+            var uuidKind = isUuid ? schema.Slots.UuidKind(index, typeId, shapes, schema.Types) : MaterialIdentity.HistoryUuidKind.Text;
+            if (uuidKind == MaterialIdentity.HistoryUuidKind.Reference)
             {
-                if (schema.UnitIds.Contains(id)) parts[index] = "";
+                if (typeId is { } known && schema.UnitTypes.Contains(known)) parts[index] = "";
                 else references.Add(index, id);
                 continue;
             }
 
-            switch (schema.Slots.TextKind(index, populated))
+            switch (schema.Slots.TextKind(index, uuidKind, shapes))
             {
                 case MaterialIdentity.HistoryTextKind.Unit:
                     parts[index] = "";
                     break;
                 case MaterialIdentity.HistoryTextKind.Ambiguous:
-                    // Неоднозначный текст не даёт баллов и не подставляется как имя карточки.
-                    literals.Add(index, part);
+                    // Неизвестную роль подтверждает только то же значение на той же позиции.
+                    requiredLiterals.Add(index, part);
                     parts[index] = "";
                     break;
                 case MaterialIdentity.HistoryTextKind.Product when isUuid:
@@ -161,14 +154,26 @@ public sealed class SuggestLinksFromHistoryHandler(
                     break;
             }
         }
-        return new(parts, references, text, literals);
+        return new(parts, references, text, literals, LiteralSignature(requiredLiterals));
+    }
+
+    private static Dictionary<int, MaterialIdentity.HistoryField>[] ShapesFor(string[] parts,
+        IReadOnlyDictionary<int, Guid> uuids, ReferenceEvidence schema)
+    {
+        if (schema.Slots.SharedText.Count == 0 && !uuids.Keys.Any(schema.Slots.Mixed.Contains)) return [];
+        var populated = Enumerable.Range(0, Math.Min(schema.Slots.Count, parts.Length))
+            .Where(index => parts[index].Length > 0).ToArray();
+        var observedTypes = uuids.Where(pair => pair.Key < schema.Slots.Count && !schema.Slots.Text.Contains(pair.Key)
+                && schema.Records.ContainsKey(pair.Value))
+            .ToDictionary(pair => pair.Key, pair => schema.Records[pair.Value].TypeId);
+        return schema.Slots.CompatibleShapes(populated, observedTypes, schema.Types);
     }
 
     private static bool DifferentReferenceSlots(KeyEvidence left, KeyEvidence right) =>
         left.References.Count != right.References.Count || right.References.Keys.Any(index => !left.References.ContainsKey(index));
 
-    private sealed record ReferenceEvidence(MaterialIdentity.HistorySlots Slots, HashSet<(int Slot, Guid Id)> TextUuids,
-        HashSet<Guid> UnitIds, Dictionary<(int Slot, Guid Id), QualityReferenceInfo> NameCandidates);
+    private sealed record ReferenceEvidence(MaterialIdentity.HistorySlots Slots, IReadOnlyDictionary<Guid, DocumentType> Types,
+        IReadOnlySet<Guid> UnitTypes, IReadOnlyDictionary<Guid, QualityReferenceInfo> Records);
 
     private sealed record DocumentCoverage(Guid DocumentId, HashSet<string> Tokens);
 
@@ -193,17 +198,33 @@ public sealed class SuggestLinksFromHistoryHandler(
         }
     }
 
-    private sealed record HistoryRow(Guid DocumentId, KeyEvidence Evidence);
+    internal sealed record HistoryRow(Guid DocumentId, KeyEvidence Evidence);
 
-    private sealed record KeyEvidence(string[] Parts, Dictionary<int, Guid> References,
-        Dictionary<int, string[]> Text, Dictionary<int, string> Literals)
+    internal sealed record KeyEvidence(string[] Parts, Dictionary<int, Guid> References,
+        Dictionary<int, string[]> Text, Dictionary<int, string> Literals, string RequiredLiteralSignature)
     {
-        public (string References, string Literals) Signature { get; } =
-            (ReferenceSignature(References), LiteralSignature(Literals));
+        public (string Required, string References, string Literals) Signature { get; } =
+            (RequiredLiteralSignature, ReferenceSignature(References), LiteralSignature(Literals));
         public HashSet<string> Tokens { get; } = Text.Values.SelectMany(tokens => tokens).ToHashSet();
 
         public HashSet<string> TokensOutside(IReadOnlyDictionary<int, Guid> qualifiers) => Text
             .Where(pair => !qualifiers.ContainsKey(pair.Key)).SelectMany(pair => pair.Value).ToHashSet();
+    }
+
+    internal sealed class HistoryCandidateIndex(IEnumerable<HistoryRow> history)
+    {
+        // Для неоднозначных позиций нужно точное совпадение до перебора строк, даже при общем слове.
+        private readonly ILookup<(string Token, string Required), CandidateGroup> byToken = history
+            .SelectMany(row => row.Evidence.Tokens.Select(token => (Token: token, Row: row)))
+            .GroupBy(pair => (pair.Token, pair.Row.Evidence.Signature), pair => pair.Row)
+            .ToLookup(group => (group.Key.Token, group.Key.Signature.Required),
+                group => new CandidateGroup(group.Key.Signature, group.ToArray()));
+
+        public HistoryRow[] Find(KeyEvidence material) => material.Tokens
+            .SelectMany(token => byToken[(token, material.RequiredLiteralSignature)])
+            .Where(group => group.Signature != material.Signature).SelectMany(group => group.Rows).Distinct().ToArray();
+
+        private sealed record CandidateGroup((string Required, string References, string Literals) Signature, HistoryRow[] Rows);
     }
 
     private static IEnumerable<(Guid DocumentId, HashSet<string> Material, HashSet<string> Covered)>
