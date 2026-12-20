@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tansta
 import { apiClient } from './client';
 import { filenameFromContentDisposition, saveBlob } from './attachments';
 import { resolutionDiagnosticsPrefix } from './documentSets';
+import { invalidateQualityMaterials } from './qualityDocs';
 import type {
   CatalogScope, ColumnExprDef, DataSetBinding, DataSetBindingOwner, DataSetBindingPreviewResult, DataSetFile,
   DataSetPreview, DataSetSource, GostGrouping, GostGroupingGroup, MaterializeDiscriminator,
@@ -22,6 +23,7 @@ import {
 function invalidateFiles(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ['datasets', 'files'] });
   qc.invalidateQueries({ queryKey: ['datasets', 'available'] });
+  void invalidateQualityMaterials(qc);
 }
 
 function refreshChangedDataSetFile(qc: ReturnType<typeof useQueryClient>) {
@@ -580,6 +582,7 @@ function refreshDataSetBindings(qc: ReturnType<typeof useQueryClient>, owner?: D
   void qc.resetQueries({ queryKey: [...resolutionDiagnosticsPrefix, ...scope] });
   const bindings = { queryKey: ['datasets', 'bindings', ...scope] };
   void qc.cancelQueries(bindings).then(() => qc.invalidateQueries(bindings));
+  if (owner) void invalidateQualityMaterials(qc, owner.ownerId);
 }
 
 export function useListDataSetBindings(owner: DataSetBindingOwner) {

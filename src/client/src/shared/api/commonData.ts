@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tansta
 import { apiClient } from './client';
 import { EMPLOYEES_KEY } from './employees';
 import { invalidateUngroupedNomenclature } from './nomenclatureGroups';
+import { invalidateQualityMaterials, qualityMaterialsKey } from './qualityDocs';
 import type { CatalogScope, CommonDataEntry, CommonDataEntryWithScope, DocumentType, RecordsPurpose } from './types';
 
 const QK = 'common-data';
@@ -226,6 +227,7 @@ export function useCreateCommonDataEntry() {
     onSuccess: (_, { doorCode, scope }) => Promise.all([
       invalidateRecords(qc, doorCode),
       scope === 'System' ? invalidateUngroupedNomenclature(qc) : undefined,
+      invalidateQualityMaterials(qc),
     ]),
   });
 }
@@ -312,6 +314,7 @@ export function useUpdateCommonDataEntry(entry: CommonDataEntry | null | undefin
       // Расхождения значений с типом считает сервер по СОХРАНЁННЫМ данным (issue #644) — без сброса
       // подсказка висела бы у поля, которое только что исправили.
       qc.invalidateQueries({ queryKey: ['common-data-audit', id] });
+      void invalidateQualityMaterials(qc);
     },
   });
 }
@@ -389,6 +392,12 @@ export function archiveRequest({ id, archived, doorCode, version }: ArchiveTarge
     : { url: `${COMMON.base}/${id}/${action}` };
 }
 
+async function refreshAfterArchive(qc: ReturnType<typeof useQueryClient>) {
+  // Архив меняет выбор тёзки в CSV. Общее перечитывание может подхватить прежний первый запрос.
+  await qc.cancelQueries({ queryKey: qualityMaterialsKey });
+  return qc.invalidateQueries();
+}
+
 /**
  * Отправить запись в архив или вернуть из него (issue #1185). Отдельные адреса, а не поле правки:
  * форма, не знающая признака, сняла бы архив обычным сохранением.
@@ -406,7 +415,7 @@ export function useSetCommonDataArchive() {
     // списком форма счёта предложила бы архивного поставщика, а со старым счётом — назвала бы его
     // «записью другого вида». Действие редкое, перечитать лишнее дешевле, чем вести здесь перечень
     // ключей чужих экранов, который отстанет на первом же новом.
-    onSuccess: () => qc.invalidateQueries(),
+    onSuccess: () => refreshAfterArchive(qc),
   });
 }
 
@@ -423,7 +432,7 @@ export function useReturnManyFromArchive() {
       const done = await Promise.allSettled(ids.map(id => apiClient.post(`/common-data/${id}/unarchive`)));
       return ids.filter((_, i) => done[i].status === 'fulfilled');
     },
-    onSuccess: () => qc.invalidateQueries(),
+    onSuccess: () => refreshAfterArchive(qc),
   });
 }
 
@@ -443,6 +452,9 @@ export function useDeleteCommonDataEntry() {
     mutationFn: ({ id, doorCode, version }: { id: string; doorCode?: string; version?: string }) =>
       apiClient.delete(`${recordWriteBase(doorCode)}/${id}`,
         recordWriteBase(doorCode) !== COMMON.base && version ? { headers: { 'If-Match': version } } : undefined),
-    onSuccess: (_, { doorCode }) => invalidateRecords(qc, doorCode),
+    onSuccess: (_, { doorCode }) => Promise.all([
+      invalidateRecords(qc, doorCode),
+      invalidateQualityMaterials(qc),
+    ]),
   });
 }

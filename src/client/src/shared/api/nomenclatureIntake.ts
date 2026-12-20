@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { invalidateQualityMaterials } from './qualityDocs';
 import type { SuggestReason } from './suggestable';
 
 /**
@@ -118,10 +119,11 @@ export function useCreateNomenclature() {
     mutationFn: (body: IntakeBody) =>
       apiClient.post<NomenclaturePosition>('/nomenclature', body).then(r => r.data),
     // Поиск в окне выбора, кандидаты строк и ответ о похожих устарели все: в справочнике новая позиция.
-    onSettled: () => Promise.all([
+    onSettled: position => Promise.all([
       queryClient.invalidateQueries({ queryKey: ['costs-nomenclature'] }),
       queryClient.invalidateQueries({ queryKey: ['nomenclature-candidates'] }),
       queryClient.invalidateQueries({ queryKey: ['nomenclature-similar'] }),
+      position ? invalidateQualityMaterials(queryClient) : undefined,
     ]),
   });
 }

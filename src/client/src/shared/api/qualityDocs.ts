@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import type { CatalogScope } from './types';
 
@@ -37,6 +37,31 @@ export interface MaterialQualityLink {
 export interface MaterialLinkInput {
   key: string;
   label?: string | null;
+}
+
+export interface QualityMaterial {
+  key: string;
+  legacyKey: string | null;
+  materialTypeId: string | null;
+  label: string;
+  idValues: string[];
+}
+
+export const qualityMaterialsKey = ['quality-materials'] as const;
+
+export async function invalidateQualityMaterials(qc: QueryClient, documentId?: string | null) {
+  const queryKey = documentId ? [...qualityMaterialsKey, documentId] : qualityMaterialsKey;
+  // Если первое чтение ещё идёт, обычная инвалидация может дождаться старого ответа.
+  await qc.cancelQueries({ queryKey });
+  return qc.invalidateQueries({ queryKey });
+}
+
+export function useQualityMaterials(documentId: string, version: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...qualityMaterialsKey, documentId, version],
+    queryFn: ({ signal }) => apiClient.get<QualityMaterial[]>(`/quality-docs/materials/${documentId}`, { signal }).then(r => r.data),
+    enabled,
+  });
 }
 
 // ─── Library ────────────────────────────────────────────────────────────────
