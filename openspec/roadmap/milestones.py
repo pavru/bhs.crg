@@ -567,7 +567,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 'tasks': ids, 'conditions': [], 'documented': name in configs,
                 'note': explicit.get('note', ''),
             })
-            if not ids and explicit.get('tasks'):
+            if explicit.get('tasks') and not any(not task['obsolete'] for task in selected):
                 published_tasks = sorted(n for n, phase in known_numbers.items() if phase == number
                                          and any(matches_selector(n, selector) for selector in explicit['tasks']))
                 if published_tasks:
@@ -786,10 +786,26 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 and all(selected_prerequisites_ready(node, own) for node, _ in remote_only))
         return picked, labels, sorted({n for _, n in pending_remote}), done
 
-    def published_prerequisites_ready(target, numbers, own):
-        return all(selected_prerequisites_ready(node, own)
-                   for node, n in evidence.get(target, {}).get('tasks', ())
-                   if n in numbers)
+    def published_milestone_prerequisites_ready(target, numbers, own):
+        nodes = {node for node, n in evidence.get(target, {}).get('tasks', ()) if n in numbers}
+        return all(step_prerequisites_done(node, own, (), require_published=False, use_master=False)
+                   if node in sequence_steps and not is_acceptance(node)
+                   else selected_prerequisites_ready(node, own) for node in nodes)
+
+    def milestone_archives_ready(target, numbers, own):
+        placements = effective_parts.get(target, {})
+        source = evidence.get(target, {})
+        published = source.get('publishedConfig', {})
+        for number in numbers:
+            edges = effective_after_keys(target, placements.get(number), number)
+            if target != own:
+                part = published_task_parts.get(target, {}).get(number)
+                if part is not None:
+                    edges.update(edge for _, edge in required_after(target, published, part, number))
+            if any(not published_checklist_done(ref) for ref, step, task in edges
+                   if step is None and task is None and '#' not in ref):
+                return False
+        return True
 
     def published_milestone_status(target, number, own, numbers=None):
         published_numbers = published_parts.get(target, {}).get(number, set())
@@ -800,10 +816,12 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 numbers = published_numbers
         else:
             numbers = set(numbers)
-        pending = sorted({n for _, n in master_pending.get(target, ()) if n in numbers or n in published_numbers})
+        scope = numbers | published_numbers if target != own else numbers
+        pending = sorted({n for _, n in master_pending.get(target, ()) if n in scope})
         confirmed = {n for _, n in evidence.get(target, {}).get('tasks', ())}
         done = (bool(numbers) and not pending and numbers <= confirmed
-                and published_prerequisites_ready(target, numbers | published_numbers, own))
+                and published_milestone_prerequisites_ready(target, scope, own)
+                and milestone_archives_ready(target, scope, own))
         return done, pending
 
     def condition(raw, own):
@@ -835,11 +853,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                 done = bool(picked) and not pending_remote and selector_done(picked, target_name, own)
             done = done and phase not in selection_waits and phase not in sequence_waits and not config_waits[phase]
             if done and picked:
-                scope = published_parts.get(target_name, {}).get(number, set()) | {
+                scope = {t['n'] for t in picked} | {
                     n for n, owner in merged_task_parts.get(target_name, {}).items() if owner == number
                 }
-                remote_numbers = scope - {t['n'] for t in picked}
-                done = published_prerequisites_ready(target_name, remote_numbers, own)
+                if target_name != own:
+                    scope.update(published_parts.get(target_name, {}).get(number, ()))
+                done = (published_milestone_prerequisites_ready(target_name, scope, own)
+                        and milestone_archives_ready(target_name, scope, own))
             label = f'{target_name} / {part["label"]}: задачи выполнены'
         elif 'tasks' in raw:
             step = raw.get('step')
