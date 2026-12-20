@@ -1861,6 +1861,83 @@ class RoadmapTests(unittest.TestCase):
                     attach_milestones(plan, definitions, evidence)
                     self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], mark == 'x')
 
+    def test_unf_external_acceptance_requires_published_rows_of_its_pr(self):
+        desk, provider = 'unf-14-operator-desk', 'unf-15-example'
+        changes, definitions = unf_without_progress()
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        old = (example_change(provider, done=True)
+               + f'\n| `{provider}#accept-1` | `{provider}#1` | Принять результат |\n'
+               + '\n### Приёмка вехи 1\n\n- [x] 1.2 Зафиксировать приёмку.\n')
+        definitions[provider] = {'parts': {'1': {'title': 'Первый шаг'}}}
+        config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        for ref in ('1', 'accept-1'):
+            current_desk = desk_text.replace(f'| `{desk}#1` | `{desk}#start` |',
+                f'| `{desk}#1` | `{desk}#start`, `{provider}#{ref}` |', 1)
+            for mark, published in ((' ', False), ('x', False), (' ', True), ('x', True)):
+                with self.subTest(ref=ref, mark=mark, published=published):
+                    plan = copy.deepcopy(changes)
+                    working = old.replace('- [x] 1.1 ', f'- [{mark}] 1.5 Проверить поставку.\n- [x] 1.1 ', 1)
+                    title, sections = parse_tasks(working, provider)
+                    plan[provider] = {'title': title, 'sections': sections, 'archived': False,
+                                      'path': f'openspec/changes/{provider}'}
+                    plan[desk]['sections'] = parse_tasks(current_desk, desk)[1]
+                    evidence, wait = config_evidence(plan, config, config, config,
+                        (desk, current_desk, desk_text, current_desk), (provider, working, old, working if published else old))
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh'))
+                    attach_milestones(plan, definitions, evidence)
+                    self.assertEqual('1.1' in plan[desk]['milestones'][0]['startable'], published and mark == 'x')
+
+    def test_unf_acceptance_reads_replacement_rows_of_required_pr_from_master(self):
+        desk = 'unf-14-operator-desk'
+        changes, definitions = unf_without_progress()
+        old = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        old = old.replace('- [ ] 1.', '- [x] 1.')
+        config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        for mark in (' ', 'x'):
+            current = old
+            for number in ('1', '2', '4'):
+                current = current.replace(f'- [x] 1.{number} ', f'- [{mark}] 1.1{number} ', 1)
+            for synced in (False, True):
+                with self.subTest(mark=mark, synced=synced):
+                    plan = copy.deepcopy(changes)
+                    working = current if synced else old
+                    plan[desk]['sections'] = parse_tasks(working, desk)[1]
+                    evidence, wait = config_evidence(plan, config, config, config, (desk, working, old, current))
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh'))
+                    attach_milestones(plan, definitions, evidence)
+                    self.assertEqual(plan[desk]['milestones'][1]['startable'], ['2.11', '2.12'] if mark == 'x' else [])
+
+    def test_unf_external_milestone_reads_replacement_rows_from_master(self):
+        desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
+        changes, definitions = unf_without_progress()
+        desk_text = (HERE.parents[1] / changes[desk]['path'] / 'tasks.md').read_text(encoding='utf-8')
+        first_text = example_change(target, done=True) + (
+            f'\n| `{target}#accept-1` | `{target}#1`, `{packages}` | Принять результат |\n')
+        old = first_text + '\n### Приёмка вехи 1\n\n- [x] 1.2.1 Зафиксировать приёмку.\n'
+        definitions[target] = {'parts': {'1': {'title': 'Первый шаг', 'tasks': ['1.2.']}}}
+        definitions[desk]['parts']['1']['after'].append({'ref': f'{target}#1', 'for': ['1.1']})
+        config = json.dumps({'changes': definitions}, ensure_ascii=False, indent=2)
+        for mark in (' ', 'x'):
+            for synced in (False, True):
+                with self.subTest(mark=mark, synced=synced):
+                    plan = copy.deepcopy(changes)
+                    current = (first_text + '\n- [x] 1.2.1 Зафиксировать результат PR.\n'
+                               f'\n### Приёмка вехи 1\n\n- [{mark}] 1.2.2 Проверить приёмку.\n')
+                    working = current if synced else old
+                    title, sections = parse_tasks(working, target)
+                    plan[target] = {'title': title, 'sections': sections, 'archived': False,
+                                    'path': f'openspec/changes/{target}'}
+                    evidence, wait = config_evidence(plan, config, config, config,
+                        (desk, desk_text, desk_text, desk_text), (target, working, old, current))
+                    self.assertIsNone(wait)
+                    evidence.update(published_archives('unf-10-apply-refresh', packages))
+                    attach_milestones(plan, definitions, evidence)
+                    first = plan[desk]['milestones'][0]
+                    self.assertEqual('1.1' in first['startable'], mark == 'x')
+                    self.assertIn('1.4', first['startable'])
+
     def test_unf_external_acceptance_keeps_required_archive_until_master_removes_edge(self):
         desk, target, packages = 'unf-14-operator-desk', 'unf-15-example', 'unf-13-packages'
         changes, base = unf_without_progress()

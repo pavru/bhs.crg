@@ -591,6 +591,13 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
         return any(key[0] == node for key in confirmed) and not any(
             key[0] == node for key in master_pending.get(name, ()))
 
+    def local_step_tasks(node):
+        name = node.partition('#')[0]
+        return [t for t in tasks_by_change.get(name, ()) if t.get('vertex') == node and not t['obsolete']]
+
+    def pr_checklist_done(node):
+        return published_checklist_done(node) and all(t['merged'] for t in local_step_tasks(node))
+
     def new_published_prerequisites(node):
         local = vertices.get(node, ())
         before = ancestor_vertices.get(node, ())
@@ -617,10 +624,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             for ref in refs:
                 if ref not in sequence_steps or ref in visited:
                     continue
-                if not published_checklist_done(ref) or any(
-                    not task['merged'] for task in tasks_by_change.get(ref.partition('#')[0], ())
-                    if task.get('vertex') == ref and not task['obsolete']
-                ):
+                if not pr_checklist_done(ref):
                     return False
                 visited.add(ref)
                 remaining.append(ref)
@@ -645,7 +649,7 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return False
         name = node.partition('#')[0]
         require_published = require_published or name != own
-        picked = [t for t in tasks_by_change.get(name, ()) if t.get('vertex') == node and not t['obsolete']]
+        picked = local_step_tasks(node)
         if picked and not require_published:
             local = {task_key(t) for t in picked}
             done = all(task_done(t) for t in picked) and not any(
@@ -659,7 +663,12 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
     def published_step_done(node, own, chain=(), *, require_published=False):
         if is_acceptance(node):
             return acceptance_done(node, own, chain, require_published=require_published)
-        return node not in chain and published_checklist_done(node) and sequential_prefix_done(node)
+        if node in chain:
+            return False
+        step = node.partition('#')[2]
+        if not step or step == 'start':
+            return published_checklist_done(node)
+        return pr_checklist_done(node) and sequential_prefix_done(node)
 
     def pending_published_prerequisites(node, own, acceptance_chain=()):
         refs = dict.fromkeys(new_published_prerequisites(node))
@@ -680,15 +689,9 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             return acceptance_done(node, own, acceptance_chain)
         if node not in vertices and node in master_vertices:
             return published_step_done(node, own, acceptance_chain)
-        picked = [t for t in tasks_by_change[name] if t.get('vertex') == node and not t['obsolete']]
-        if not picked:
-            return False
-        local = {task_key(t) for t in picked}
-        if any(key[0] == node and key not in local for key in master_pending.get(name, ())):
-            return False
         if pending_published_prerequisites(node, own, (*acceptance_chain, node)):
             return False
-        return all(t['merged'] for t in picked) and sequential_prefix_done(node)
+        return published_step_done(node, own, acceptance_chain)
 
     def selector_done(picked, target, own):
         if master is None:
@@ -725,6 +728,20 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
                         if is_acceptance(node)))
         return picked, labels, sorted({n for _, n in pending_remote}), done
 
+    def published_milestone_status(target, number, own):
+        published_numbers = published_parts.get(target, {}).get(number, set())
+        if target in merged_task_parts:
+            numbers = {n for n, part in merged_task_parts[target].items() if part == number}
+        else:
+            numbers = published_numbers
+        pending = sorted({n for _, n in master_pending.get(target, ()) if n in numbers or n in published_numbers})
+        confirmed = {n: node for node, n in evidence.get(target, {}).get('tasks', ())}
+        done = bool(numbers) and not pending and numbers <= confirmed.keys()
+        if done:
+            done = all(acceptance_prerequisites_done(confirmed[n], own) for n in numbers
+                       if is_acceptance(confirmed[n]))
+        return done, pending
+
     def condition(raw, own):
         raw = condition_spec(raw)
         ref, _, number = raw.get('ref', own).partition('#')
@@ -740,28 +757,20 @@ def attach_milestones(changes, definitions, master=None, version_wait=None):
             layout = merged_layouts.get(target_name, master_parts.get(target_name, {}))
             if number not in layout:
                 raise ValueError(f'Неизвестная веха {target_id}')
-            published_numbers = published_parts.get(target_name, {}).get(number, set())
-            if target_name in merged_task_parts:
-                numbers = {n for n, part in merged_task_parts[target_name].items() if part == number}
-            else:
-                numbers = published_numbers
-            pending_remote = sorted({n for _, n in master_pending.get(target_name, ())
-                                     if n in numbers or n in published_numbers})
             picked = []
-            confirmed = {n: node for node, n in evidence[target_name].get('tasks', ())}
-            done = bool(numbers) and not pending_remote and numbers <= confirmed.keys()
-            if done:
-                done = all(acceptance_prerequisites_done(confirmed[n], own) for n in numbers
-                           if is_acceptance(confirmed[n]))
+            done, pending_remote = published_milestone_status(target_name, number, own)
             label = f'{target_name} / веха {number}: задачи выполнены'
         elif number:
             picked = [t for t in select(target_tasks, part['tasks']) if not t['obsolete']]
             pending_remote = sorted(extra_pending(target_name, number, picked, external=target_name != own))
             phase = (target_name, number)
-            done = (bool(picked) and not pending_remote and phase not in selection_waits and phase not in sequence_waits
-                    and not config_waits[phase]
-                    and selector_done(picked, target_name, own))
-            if done:
+            if not picked and part['tasks']:
+                # Прежний состав целиком устарел. Явно пустой селектор сюда не попадает.
+                done, pending_remote = published_milestone_status(target_name, number, own)
+            else:
+                done = bool(picked) and not pending_remote and selector_done(picked, target_name, own)
+            done = done and phase not in selection_waits and phase not in sequence_waits and not config_waits[phase]
+            if done and picked:
                 scope = published_parts.get(target_name, {}).get(number, set()) | {
                     n for n, owner in merged_task_parts.get(target_name, {}).items() if owner == number
                 }
