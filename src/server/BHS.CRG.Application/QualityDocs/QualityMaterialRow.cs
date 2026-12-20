@@ -65,9 +65,16 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                         ? null : keys.Legacy, string.Join(" · ", label), idValues) { MaterialTypeId = type });
                 }
             }
-            if (type is not { } known) return;
-            foreach (var (key, child) in schema.MaterialRowFields(known))
-                if (key != target && value.TryGetProperty(key, out var nested)) Walk(nested, child, tabular: false, depth + 1);
+            if (type is { } known)
+            {
+                foreach (var (key, child) in schema.MaterialRowFields(known))
+                    if (key != target && value.TryGetProperty(key, out var nested)) Walk(nested, child, tabular: false, depth + 1);
+                return;
+            }
+
+            // У сохранённого @@inline может исчезнуть typeId поля-обёртки. У раскрытой карточки остаётся её фактический тип.
+            foreach (var property in value.EnumerateObject())
+                if (property.Name != target) Walk(property.Value, null, tabular: false, depth + 1);
         }
     }
 }

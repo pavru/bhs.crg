@@ -102,7 +102,7 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
                     var resolved = await ResolveEntryByIdAsync(profileObj.Id, scope, [], ct);
                     if (resolved.InvalidCatalogId is { } sourceId)
                         ctx.AddSourceDiagnostic(ResolutionDiagnostic.MalformedCatalogData($"уровень.{key}", sourceId));
-                    else if (resolved.Data.ValueKind != JsonValueKind.Undefined)
+                    if (resolved.Data.ValueKind == JsonValueKind.Object)
                         value = resolved.Data;
                 }
             }
@@ -555,8 +555,8 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
     }
 
     private static ResolvedEntryData MergeInheritedData(JsonElement ownData, ResolvedEntryData inherited) =>
-        inherited.InvalidCatalogId is { } invalidId ? new(ownData, invalidId)
-            : new(inherited.Data.ValueKind == JsonValueKind.Object ? MergeBaseObjects(inherited.Data, ownData) : ownData);
+        new(inherited.Data.ValueKind == JsonValueKind.Object ? MergeBaseObjects(inherited.Data, ownData) : ownData,
+            inherited.InvalidCatalogId);
 
     /// Разбор "_baseRef": делегирует общему <see cref="BaseRefReader.ParseRef"/> — единое правило
     /// для резолвера и guard'ов удаления (issue #71). Разновидность цели определяется её природой
