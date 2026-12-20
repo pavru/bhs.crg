@@ -16,9 +16,13 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
         CancellationToken ct = default)
     {
         await entity.ResolveQualityInputRefsAsync(ctx, instance.DocumentSetId, ct);
-        await InjectAsync(ctx, instance, entity, ct);
+        await InjectResolvedExactAsync(ctx, instance, entity, ct);
         RefProvenance.RemoveQualityReferenceMarkers(ctx);
     }
+
+    /// <summary>Подбирает сертификаты в раскрытом контексте. Временные метки ещё доступны для сверки.</summary>
+    internal Task InjectResolvedExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
+        CancellationToken ct = default) => InjectAsync(ctx, instance, entity, ct);
 
     private async Task InjectAsync(GenerationContext ctx, DocumentView instance, IEntityResolver? certificateRefs,
         CancellationToken ct)

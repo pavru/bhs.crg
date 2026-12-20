@@ -1,0 +1,253 @@
+using System.Text.Json;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Objects;
+using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Generation;
+using BHS.CRG.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+public partial class QualityDocContextShapeTests
+{
+    [Fact]
+    public async Task QualityAudit_ChecksInlineCsvMaterialsWithoutAuditingReferencedCatalogRows()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var wrapper = await m.Send(new CreateDocumentTypeCommand("Строка CSV с материалом", "AuditCsvWrappedMaterial",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}
+                """)));
+        var docType = await m.Send(new CreateDocumentTypeCommand("Акт с двумя источниками", "AuditCsvDeferredReferences",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'ПоСсылке','type':'array'},{'key':'Встроенные','type':'array'},
+                  {'key':'ИзРеквизитов','type':'complex','typeId':'{{wrapper.Id}}'}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
+        var card = await m.Send(new CreateCommonDataEntryCommand("Карточка", seed.MaterialTypeId,
+            J("{'Артикул':'M42'}"), CatalogScope.System, null));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+            {'ИзРеквизитов':{'Материал':{'$ref':'catalog','entryId':'{{card.Id}}'} } }
+            """)));
+        await BindAsync(scope, act.Id, "ПоСсылке", "N\nКарточка\n", new()
+        {
+            ["Материал"] = $$"""@@ref:{"strategy":"Name","column":"N","typeId":"{{seed.MaterialTypeId}}"}""",
+        }, wrapper.Id);
+        await BindAsync(scope, act.Id, "Встроенные", "A\nM43\n", new()
+        {
+            ["Материал"] = $$"""@@inline:{"typeId":"{{seed.MaterialTypeId}}","fields":{"Артикул":"A"} }""",
+        }, wrapper.Id);
+
+        Assert.Contains(await ReadQualityMaterialsAsync(act.Id), row => row.Key == "m43");
+        var audit = await BuildQualityAuditAsync(act.Id);
+        var referenced = Assert.IsType<JsonElement>(audit.Context.Data["ПоСсылке"])[0].GetProperty("Материал");
+        Assert.Equal("M42", referenced.GetProperty("Артикул").GetString());
+        var requisite = Assert.IsType<JsonElement>(audit.Context.Data["ИзРеквизитов"]).GetProperty("Материал");
+        Assert.Equal("M42", requisite.GetProperty("Артикул").GetString());
+        var missing = Assert.Single(audit.Checks);
+        Assert.Equal(QualityLinkScanner.Code, missing.Code);
+        Assert.Equal("Встроенные[0].Материал.Качество", missing.Path);
+    }
+
+    [Fact]
+    public async Task QualityAudit_UsesMaterializedCsvTypeAndHonorsExcludedQualityField()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope, "{'fields':[{'key':'Артикул','type':'string','tags':['identity']}]}");
+        var material = await m.Send(new CreateDocumentTypeCommand("Подтип материала", "AuditCsvMaterial",
+            DocumentTypeKind.Composite, seed.MaterialTypeId,
+            J("{'fields':[{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}")));
+        var withoutCertificate = await m.Send(new CreateDocumentTypeCommand("Подтип без сертификата", "AuditCsvNoQuality",
+            DocumentTypeKind.Composite, material.Id, J("{'excludedFields':['Качество'],'fields':[]}")));
+        var docType = await m.Send(new CreateDocumentTypeCommand("Акт с базовыми и производными строками", "AuditCsvTypes",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[
+                  {'key':'Базовые','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+                  {'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+                  {'key':'Исключения','type':'array','typeId':'{{material.Id}}'}
+                ]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
+        await BindAsync(scope, act.Id, "Базовые", "A\nA40\n", new() { ["Артикул"] = "A" }, seed.MaterialTypeId);
+        await BindAsync(scope, act.Id, "Материалы", "A\nA41\nA42\n", new() { ["Артикул"] = "A" }, material.Id);
+        await BindAsync(scope, act.Id, "Исключения", "A\nA43\n", new() { ["Артикул"] = "A" }, withoutCertificate.Id);
+
+        var report = await BuildQualityAuditAsync(act.Id);
+        Assert.Equal(seed.MaterialTypeId, report.Context.TabularBindingTypes["Базовые"]);
+        Assert.Equal(material.Id, report.Context.TabularBindingTypes["Материалы"]);
+        Assert.Equal(withoutCertificate.Id, report.Context.TabularBindingTypes["Исключения"]);
+        Assert.Equal(["Материалы[0].Качество", "Материалы[1].Качество"], report.Checks.Select(row => row.Path));
+        Assert.All(report.Checks, row => Assert.Equal(QualityLinkScanner.Code, row.Code));
+
+        // Штатный BuildAsync до 2U по-прежнему исходит из объявленного типа поля документа.
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        var view = DocumentView.From((await m.Send(new GetDocumentInstanceQuery(act.Id)))!);
+        var legacy = await builder.BuildAsync(view, TestAccess.All, await builder.LoadSchemasAsync(default), default);
+        var legacyMissing = Assert.Single(legacy.Checks, row => row.Code == QualityLinkScanner.Code);
+        Assert.Equal("Исключения[0].Качество", legacyMissing.Path);
+
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "A41");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("a41", null)], certificate.Id));
+        var after = await BuildQualityAuditAsync(act.Id);
+        Assert.Equal("Материалы[1].Качество", Assert.Single(after.Checks).Path);
+    }
+
+    [Theory]
+    [InlineData("typed-csv", "display")]
+    [InlineData("untyped-csv", "display")]
+    [InlineData("requisites", "display")]
+    [InlineData("typed-csv", "different-field")]
+    [InlineData("untyped-csv", "different-field")]
+    [InlineData("requisites", "different-field")]
+    [InlineData("typed-csv", "field")]
+    [InlineData("untyped-csv", "inherited-field")]
+    [InlineData("requisites", "field")]
+    [InlineData("typed-csv", "no-name")]
+    [InlineData("typed-csv", "computed-field")]
+    [InlineData("untyped-csv", "computed-field")]
+    [InlineData("requisites", "computed-field")]
+    [InlineData("typed-csv", "linked-computed-field")]
+    [InlineData("untyped-csv", "linked-computed-field")]
+    [InlineData("requisites", "linked-computed-field")]
+    public async Task QualityAudit_UsesTheSameReferenceNamesAsTheLibrary(string source, string nameForm)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var linkedName = nameForm == "linked-computed-field";
+        var manufacturerSchema = nameForm == "computed-field" || linkedName
+            ? JsonDocument.Parse("""
+                {"fields":[{"key":"Марка","type":"string"},
+                  {"key":"Наименование","type":"string","computed":true,"expression":"get('Марка') === 'Север' ? 'Север' : 'Восток'"}]}
+                """)
+            : J("{'fields':[{'key':'Наименование','type':'string'}]}");
+        var manufacturers = await m.Send(new CreateDocumentTypeCommand("Производители", "AuditMakerDirectory",
+            DocumentTypeKind.Composite, null, manufacturerSchema));
+        const string makerName = "Север";
+        var displayName = nameForm is "display" or "different-field" ? makerName : " ";
+        var lookupName = string.IsNullOrWhiteSpace(displayName) ? "Завод из CSV" : displayName;
+        var makerData = nameForm switch
+        {
+            "different-field" => "{'Наименование':'Восток'}",
+            "field" => "{'Наименование':'Север'}",
+            "computed-field" => "{'Марка':'Север'}",
+            _ => "{}",
+        };
+        if (nameForm == "inherited-field")
+        {
+            var baseMaker = await m.Send(new CreateCommonDataEntryCommand("Базовая карточка", manufacturers.Id,
+                J("{'Наименование':'Север'}"), CatalogScope.System, null));
+            makerData = $$"""{'_baseRef':'{{baseMaker.Id}}'}""";
+        }
+        if (linkedName)
+        {
+            var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник марки", "AuditMakerSource",
+                DocumentTypeKind.Document, null, J("{'fields':[]}")));
+            var sourceDocument = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+            var fields = new Dictionary<string, object> { ["Марка0"] = makerName };
+            for (var index = 1; index < RefReader.MaxReferenceDepth; index++)
+                fields[$"Марка{index}"] = new Dictionary<string, object>
+                {
+                    ["$ref"] = "document", ["instanceId"] = sourceDocument.Id, ["fieldKey"] = $"Марка{index - 1}",
+                };
+            await m.Send(new UpdateRequisitesCommand(sourceDocument.Id, JsonSerializer.SerializeToDocument(fields)));
+            makerData = $$"""
+                {'Марка':{'$ref':'document','instanceId':'{{sourceDocument.Id}}','fieldKey':'Марка{{RefReader.MaxReferenceDepth - 1}}'} }
+                """;
+        }
+        var maker = await m.Send(new CreateCommonDataEntryCommand(displayName, manufacturers.Id,
+            J(makerData), CatalogScope.System, null, Aliases: [lookupName]));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """)));
+        var actTypeId = seed.ActTypeId;
+        if (source == "untyped-csv")
+            actTypeId = (await m.Send(new CreateDocumentTypeCommand("Акт с типом строк из источника", "AuditSourceRowType",
+                DocumentTypeKind.Document, null, J("{'fields':[{'key':'Материалы','type':'array'}]}")))).Id;
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actTypeId));
+        if (source is "typed-csv" or "untyped-csv")
+            await BindAsync(scope, act.Id, "Материалы", $"A,M\nA17,{lookupName}\n", new()
+            {
+                ["Артикул"] = "A",
+                ["Производитель"] = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{manufacturers.Id}}"}""",
+            }, source == "untyped-csv" ? seed.MaterialTypeId : null);
+        else
+            await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+                {'Материалы':[{'Артикул':'A17','Производитель':{'$ref':'catalog','entryId':'{{maker.Id}}'} }]}
+                """)));
+        var wrong = await AddCertAsync(scope, seed.CertTypeId, "A17 Восток изделие крепление муфта стальная кабельная");
+        var right = await AddCertAsync(scope, seed.CertTypeId, "A17 Север изделие крепление муфта стальная кабельная");
+        var key = $"a17 | {maker.Id}";
+        var before = await BuildQualityAuditAsync(act.Id);
+        var missing = Assert.Single(before.Checks);
+        Assert.Equal(QualityLinkScanner.Code, missing.Code);
+        Assert.Equal("Материалы[0].Качество", missing.Path);
+        Assert.Contains(key, missing.Message);
+        if (linkedName)
+            Assert.Equal(makerName, Assert.IsType<JsonElement>(before.Context.Data["Материалы"])[0]
+                .GetProperty("Производитель").GetProperty("Наименование").GetString());
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key, null)], wrong.Id));
+
+        var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
+        IReadOnlyList<string> expectedEvidence = nameForm == "no-name" ? ["A17"] : ["A17", makerName];
+        Assert.Equal(expectedEvidence, row.IdValues);
+        Assert.Equal($"A17 · {(nameForm == "no-name" ? maker.Id.ToString() : makerName)}", row.Label);
+        var initial = await BuildQualityAuditAsync(act.Id);
+        Assert.Equal(wrong.DisplayName, CertificateName(Assert.IsType<JsonElement>(initial.Context.Data["Материалы"])[0]));
+        if (nameForm == "no-name") Assert.Empty(initial.Checks);
+        else
+        {
+            var warning = Assert.Single(initial.Checks);
+            Assert.Equal(QualityLinkScanner.ImplausibleCode, warning.Code);
+            Assert.Equal("Материалы[0].Качество", warning.Path);
+        }
+
+        using (var update = fixture.Services.CreateScope())
+            await M(update).Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key, null)], right.Id));
+        var after = await BuildQualityAuditAsync(act.Id);
+        Assert.Equal(right.DisplayName, CertificateName(Assert.IsType<JsonElement>(after.Context.Data["Материалы"])[0]));
+        Assert.Empty(after.Checks);
+    }
+
+    private async Task<BuiltGenerationContext> BuildQualityAuditAsync(Guid documentId)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var view = DocumentView.From((await M(scope).Send(new GetDocumentInstanceQuery(documentId)))!);
+        var schemas = await services.GetRequiredService<IGenerationContextBuilder>().LoadSchemasAsync(default);
+        var entity = services.GetRequiredService<IEntityResolver>();
+        var context = await entity.ResolveForQualityLinksAsync(view);
+        var resolution = new List<ResolutionDiagnostic>();
+        await services.GetRequiredService<IDataSetResolver>().InjectAsync(context, view, TestAccess.All, resolution);
+        await entity.ApplyDefaultsAsync(context, view);
+        await entity.ResolveEnumLabelsAsync(context, view);
+        var unresolved = new Dictionary<string, object?>(context.Data, context.FieldKeyComparer);
+        await entity.ResolveQualityInputRefsAsync(context, view.DocumentSetId, default);
+        var quality = Assert.IsType<QualityLinkResolver>(services.GetRequiredService<IQualityLinkResolver>());
+        await quality.InjectResolvedExactAsync(context, view, entity);
+        var sources = new QualityAuditSources(unresolved, new Dictionary<string, object?>(context.Data,
+            context.FieldKeyComparer), context.QualityReferenceKey);
+        var ids = context.Data.Values.OfType<JsonElement>()
+            .SelectMany(value => MaterialIdentity.ReferenceIdsIn(value, sources.ReferenceMarker)).Distinct().ToArray();
+        var references = ids.Length == 0 ? null
+            : await entity.ReadQualityReferencesAsync(view.DocumentSetId, ids, schemas.DocumentTypes, default);
+        RefProvenance.RemoveQualityReferenceMarkers(context);
+        await entity.ResolveComputedFieldsAsync(context, view, resolution);
+        ResolutionScanner.ScanLeftoverRefs(context, resolution);
+        Assert.DoesNotContain(resolution, row => row.Severity == DiagnosticSeverity.Error);
+
+        var diagnostics = new List<ResolutionDiagnostic>();
+        QualityLinkScanner.ScanResolved(context, view.DocumentTypeId, schemas, sources, references, diagnostics);
+        return new BuiltGenerationContext(context, resolution, diagnostics);
+    }
+}

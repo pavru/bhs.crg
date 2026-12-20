@@ -34,11 +34,12 @@ internal sealed class QualityMaterialEvidence
             type => CoreDirectories.TaggedKey(type, types, FunctionalTag.NomenclatureUnit));
     }
 
-    public (string? Display, string? SearchText) Read(JsonElement value, string key, Guid? type, Guid? reference)
+    public (string? Display, string? SearchText) Read(JsonElement value, string key, Guid? type, Guid? reference,
+        bool preferResolvedName = false)
     {
         if (reference is null && value.ValueKind != JsonValueKind.String) return default;
         var record = reference is { } id ? references?.GetValueOrDefault(id) : null;
-        var text = DisplayComponent(value, record);
+        var text = DisplayComponent(value, record, preferResolvedName);
         var catalogType = record?.TypeId ?? schema.FieldType(type, key);
         var isUnit = !IsNomenclature(catalogType) && (IsUnitType(catalogType)
             || type is { } owner && (taggedUnits.GetValueOrDefault(owner) == key
@@ -51,7 +52,7 @@ internal sealed class QualityMaterialEvidence
 
     private bool IsNomenclature(Guid? type) => type is { } id && nomenclature.ContainsKey(id);
 
-    private static string? DisplayComponent(JsonElement value, QualityReferenceInfo? record)
+    private static string? DisplayComponent(JsonElement value, QualityReferenceInfo? record, bool preferResolvedName)
     {
         if (value.ValueKind == JsonValueKind.String)
         {
@@ -59,7 +60,8 @@ internal sealed class QualityMaterialEvidence
             return string.IsNullOrEmpty(text) ? null : text;
         }
         if (record?.DisplayName is { } displayName) return displayName;
-        if (record is null && value.ValueKind == JsonValueKind.Object
+        // Аудит может взять вычисленное имя из окончательного контекста.
+        if ((record is null || preferResolvedName) && value.ValueKind == JsonValueKind.Object
             && value.TryGetProperty("Наименование", out var name)
             && name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString())) return name.GetString();
         return record?.NameInData;
