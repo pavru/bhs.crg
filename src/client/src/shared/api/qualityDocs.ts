@@ -47,7 +47,7 @@ export interface QualityMaterial {
   idValues: string[];
 }
 
-const qualityMaterialsKey = ['quality-materials'] as const;
+export const qualityMaterialsKey = ['quality-materials'] as const;
 
 export async function invalidateQualityMaterials(qc: QueryClient, documentId?: string | null) {
   const queryKey = documentId ? [...qualityMaterialsKey, documentId] : qualityMaterialsKey;

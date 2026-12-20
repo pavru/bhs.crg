@@ -103,6 +103,8 @@ export function useMoveDocument() {
       qc.invalidateQueries({ queryKey: ['document-sets', targetSetId] });
       // Выпущенный документ уехал в другой комплект — проценты обоих изменились (#796).
       invalidatePlans(qc);
+      // CSV может ссылаться на этот документ по ID, а версия реестра осталась прежней.
+      void invalidateQualityMaterials(qc);
     },
   });
 }
@@ -137,6 +139,7 @@ export function useDeleteDocumentInstance() {
     onSuccess: (_setId, { setId }) => {
       qc.invalidateQueries({ queryKey: ['document-sets', setId] });
       invalidatePlans(qc);   // удалили выпущенный — закрытых позиций стало меньше (#796)
+      void invalidateQualityMaterials(qc);
     },
   });
 }
