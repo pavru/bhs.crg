@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
@@ -121,6 +122,56 @@ public static class MaterialIdentity
             .ThenBy(x => x.fieldIndex)   // стабильность: поля без номера идут в порядке схемы
             .Select(x => x.Key)
             .Distinct()];
+
+    /// <summary>Назначения позиций общего ключа по эффективным схемам материалов.</summary>
+    internal static (HashSet<int> Units, HashSet<int> Text, HashSet<int> Mixed, Dictionary<int, HashSet<Guid>> CatalogTypes)
+        HistorySlotsOf(IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
+    {
+        var byId = types.ToDictionary(type => type.Id);
+        var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, types);
+        var keys = KeysOf(types);
+        var referenceFields = ReferenceFieldsOf(types);
+        var fields = types.Where(type => IsMaterial(type, types)).SelectMany(type =>
+        {
+            var taggedUnits = SchemaTags.TaggedFieldsInSchemaOrder(type, types)
+                .Where(field => field.Tag.Code == FunctionalTag.NomenclatureUnit).Select(field => field.Key).ToHashSet();
+            var references = referenceFields[type.Id];
+            // Текстовое значение участвует в общем ключе и без локального тэга identity.
+            return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
+                .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits),
+                    IsText: field.Type is "string" or "text" or "primitive",
+                    IsReference: references.Contains(field.Key),
+                    Target: references.Contains(field.Key) ? field.TypeId : null));
+        }).ToLookup(field => field.Key);
+
+        var unitSlots = new HashSet<int>();
+        var textSlots = new HashSet<int>();
+        var mixedSlots = new HashSet<int>();
+        var catalogTypes = new Dictionary<int, HashSet<Guid>>();
+        for (var slot = 0; slot < keys.Length; slot++)
+        {
+            var definitions = fields[keys[slot]];
+            if (definitions.Any() && definitions.All(field => field.IsUnit)) unitSlots.Add(slot);
+            if (definitions.Any(field => field.IsText))
+            {
+                if (definitions.Any(field => field.IsReference)) mixedSlots.Add(slot);
+                else textSlots.Add(slot);
+            }
+            var targets = definitions.Select(field => field.Target).OfType<Guid>().ToHashSet();
+            if (targets.Count > 0) catalogTypes.Add(slot, targets);
+        }
+        return (unitSlots, textSlots, mixedSlots, catalogTypes);
+
+        bool IsUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged)
+        {
+            if (field.TypeId is not { } target || !DocumentTypeSchemaReader.IsSingleComposite(field.Type))
+                return tagged.Contains(field.Key) || CoreDirectories.IsLegacyUnitIdentityName(field.Key)
+                    || CoreDirectories.IsLegacyUnitIdentityName(field.Title);
+            return !nomenclature.Family.ContainsKey(target)
+                && (nomenclature.Root is null || !DocumentTypeSchemaReader.IsSameOrDescendant(nomenclature.Root.Id, target, byId))
+                && (tagged.Contains(field.Key) || unitTypes.Contains(target));
+        }
+    }
 
     /// <summary>
     /// Заполнено ли у материала поле документа качества.
