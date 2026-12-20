@@ -1,6 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Generation;
-using BHS.CRG.Domain.Documents;
+using BHS.CRG.Application.Schema;
 
 namespace BHS.CRG.Application.QualityDocs;
 
@@ -10,9 +10,10 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
     public Guid? MaterialTypeId { get; init; }
 
     internal static IReadOnlyList<QualityMaterialRow> Collect(GenerationContext context, Guid documentTypeId,
-        IReadOnlyList<DocumentType> allTypes, MaterialKeySchema schema,
+        SchemaCatalog schemas, MaterialKeySchema schema,
         IReadOnlyDictionary<Guid, QualityReferenceInfo>? references)
     {
+        var allTypes = schemas.AllTypes;
         var fields = MaterialIdentity.KeysOf(allTypes);
         var materialTypes = schema.MaterialTypesWithBases();
         var evidence = new QualityMaterialEvidence(schema, allTypes, references);
@@ -20,6 +21,10 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
         var unique = new Dictionary<string, QualityMaterialRow>(StringComparer.Ordinal);
         foreach (var (key, type) in schema.InlineFields(documentTypeId))
             if (!context.TabularBindingTypes.ContainsKey(key)) CollectField(key, type, tabular: false);
+        // Скалярный @@ref может принести карточку в поле без объявленного типа. Её тип поставит резолвер.
+        foreach (var field in DocumentTypeSchemaReader.EffectiveFields(documentTypeId, schemas.DocumentTypes))
+            if (field is { Type: "complex", TypeId: null } && !context.TabularBindingTypes.ContainsKey(field.Key))
+                CollectField(field.Key, null, tabular: false);
         foreach (var key in context.TabularBindingTypes.Keys)
             CollectField(key, schema.ContextFieldType(context, documentTypeId, key), tabular: true);
         return [.. unique.Values];

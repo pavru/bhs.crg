@@ -6,6 +6,7 @@ using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Application.Templates;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
@@ -55,8 +56,10 @@ public partial class QualityDocContextShapeTests
         Assert.Equal("QA-LEGACY", CertificateName((JsonElement)after.Data["Материал"]!));
     }
 
-    [Fact]
-    public async Task ScalarCsvCatalogReferenceUsesExactCertificateForWholeMaterial()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScalarCsvCatalogReferenceUsesExactCertificateForWholeMaterial(bool declareType)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -70,9 +73,10 @@ public partial class QualityDocContextShapeTests
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"муфта | {unit.Id}")], exact.Id));
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта | ")], legacy.Id));
 
+        var typeProperty = declareType ? $",'typeId':'{seed.MaterialTypeId}'" : "";
         var actType = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой на материал", "CsvCatalogMaterialAct",
             DocumentTypeKind.Document, null, J($$"""
-                {'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}
+                {'fields':[{'key':'Материал','type':'complex'{{typeProperty}} }]}
                 """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
         var mapping = $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{seed.MaterialTypeId}}"}""";
@@ -80,7 +84,9 @@ public partial class QualityDocContextShapeTests
 
         var material = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
         Assert.Equal($"муфта | {unit.Id}", material.Key);
+        Assert.Equal("муфта | ", material.LegacyKey);
         Assert.Equal("Муфта · Штука", material.Label);
+        Assert.Equal(seed.MaterialTypeId, material.MaterialTypeId);
 
         var ctx = await BuildPreparedAsync(scope, act.Id);
         var row = (JsonElement)ctx.Data["Материал"]!;
@@ -89,6 +95,41 @@ public partial class QualityDocContextShapeTests
         Assert.True(row.TryGetProperty("Качество", out _), "Сертификат для раскрытой карточки отсутствует");
         Assert.Equal("QA-EXACT", CertificateName(row));
         Assert.DoesNotContain("$quality-entry-", row.GetRawText());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GenerationRejectsMalformedCatalogCard(bool fromCsv)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        var card = await AddCatalogRowAsync(scope, units.Id, "Повреждённая единица", J("[]"));
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой на единицу", "InvalidCatalogDataAct",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Единица','type':'complex','typeId':'{{units.Id}}'}]}
+                """)));
+        await m.Send(new CreateTemplateCommand(actType.Id, "Акт", "= Проверка ссылки"));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        if (fromCsv)
+            await BindAsync(scope, act.Id, null, $"U\n{card.DisplayName}\n", new()
+            {
+                ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
+            });
+        else
+            await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+                {'Единица':{'$ref':'catalog','entryId':'{{card.Id}}'} }
+                """)));
+
+        var failure = await Assert.ThrowsAsync<ResolutionValidationException>(() =>
+            m.Send(new GenerateDocumentCommand(act.Id, OutputFormat.Pdf, TestAccess.All)).AsTask());
+        var error = Assert.Single(failure.Diagnostics, item => item.Severity == DiagnosticSeverity.Error);
+        Assert.Equal(RefUnresolved.InvalidSourceData, error.Code);
+        Assert.Equal("Единица", error.Path);
+        Assert.Contains($"В записи каталога (id {card.Id})", error.Message);
+        Assert.Equal(new ResolutionDiagnosticField("Единица", fromCsv, fromCsv ? null : "Единица"), error.Field);
     }
 
     [Fact]

@@ -107,7 +107,10 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         => ResolveContextRefsAsync(ctx, documentSetId, ctx.QualityReferenceKey, ct);
 
     private sealed record ReferenceContext(ScopeChain Scope, Lazy<Task<Dictionary<Guid, DocumentType>>> Types,
-        string? EntryProvenanceKey);
+        string? EntryProvenanceKey)
+    {
+        public Dictionary<Guid, (JsonElement Data, Guid TypeId)> CatalogEntries { get; } = [];
+    }
 
     private async Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId,
         string? entryProvenanceKey, CancellationToken ct, Dictionary<Guid, DocumentType>? types = null)
@@ -254,14 +257,14 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
             // Запись каталога (с _baseRef-наследованием) → заходим внутрь, её собственные ссылки тоже разворачиваем.
             case "catalog" when CatalogRefs.EntryId(node) is { } entryId:
             {
-                var resolved = await ResolveEntryByIdAsync(entryId, scope, [], ct);
+                var (resolved, typeId) = await ReadCatalogEntryAsync(entryId, references, ct);
                 if (resolved.ValueKind == JsonValueKind.Undefined) return node.Clone();
+                if (resolved.ValueKind != JsonValueKind.Object)
+                    return WithMeta(node, RefUnresolved.Key, RefUnresolved.InvalidSourceData);
                 var recursed = await ResolveNode(resolved, references, refDepth + 1, nodeDepth + 1, allowInstanceRefs, ct);
                 // Фактический тип записи каталога (issue #344) — для корректного instance-of на подтипах
                 // (поле «Организация», запись «Подрядчик»). Application развернёт _typeId в _type.
-                var typeId = await db.DomainObjects.Where(o => o.Id == entryId)
-                    .Select(o => (Guid?)o.CompositeTypeId).FirstOrDefaultAsync(ct);
-                var stamped = typeId is { } tid ? WithTypeId(recursed, tid) : recursed;
+                var stamped = WithTypeId(recursed, typeId);
                 // Чья это карточка (issues #594, #595) — только по явной просьбе внешнего чтения.
                 return references.EntryProvenanceKey is { } key
                     ? WithMeta(stamped, key, entryId.ToString())

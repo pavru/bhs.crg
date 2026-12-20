@@ -118,6 +118,6 @@ public class GenerationContextBuilder(
             .Distinct().ToArray();
         var references = refs.Length == 0 ? null
             : await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, refs, schemas.DocumentTypes, ct);
-        return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, schema, references);
+        return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas, schema, references);
     }
 }

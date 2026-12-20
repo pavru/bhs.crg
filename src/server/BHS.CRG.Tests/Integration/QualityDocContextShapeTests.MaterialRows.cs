@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
@@ -6,6 +7,10 @@ using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
+using BHS.CRG.Infrastructure.Persistence;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -199,6 +204,78 @@ public partial class QualityDocContextShapeTests
             var row = Assert.Single(rows, row => row.Key == $"кабель | {id}");
             Assert.Equal(seed.MaterialTypeId, row.MaterialTypeId);
             Assert.Equal("кабель | ", row.LegacyKey);
+        }
+    }
+
+    [Fact]
+    public async Task QualityMaterials_ReadsRepeatedCsvReferencesWithTheSameQueryCount()
+    {
+        var probe = new MaterialReadQueryProbe();
+        await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddDbContext<AppDbContext>(options => options.AddInterceptors(probe))));
+        using var scope = host.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(units.Id, true)));
+        var mapping = new Dictionary<string, string>
+        {
+            ["Артикул"] = "A",
+            ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
+        };
+        var one = await AddCsvDocumentAsync(1);
+        var many = await AddCsvDocumentAsync(300);
+
+        using var singleScope = host.Services.CreateScope();
+        using var manyScope = host.Services.CreateScope();
+        var singleReads = await ReadAsync(one, 1, singleScope);
+        var repeatedReads = await ReadAsync(many, 300, manyScope);
+
+        Assert.Equal(3, repeatedReads.Catalog);
+        Assert.Equal(singleReads, repeatedReads);
+
+        async Task<DocumentView> AddCsvDocumentAsync(int count)
+        {
+            var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+            var csv = "A,U\n" + string.Concat(Enumerable.Range(0, count).Select(index => $"Муфта-{index},Штука\n"));
+            await BindAsync(scope, act.Id, "Материалы", csv, mapping);
+            return DocumentView.From((await m.Send(new GetDocumentInstanceQuery(act.Id)))!);
+        }
+
+        async Task<(int Total, int Catalog)> ReadAsync(DocumentView view, int rows, IServiceScope readScope)
+        {
+            var services = readScope.ServiceProvider;
+            probe.Reset(services.GetRequiredService<AppDbContext>());
+            var materials = await services.GetRequiredService<IGenerationContextBuilder>()
+                .ListQualityMaterialsAsync(view, TestAccess.All, includeDataSets: true, default);
+            Assert.Equal(rows, materials.Count);
+            Assert.All(materials, material => Assert.EndsWith($" | {unit.Id}", material.Key));
+            return (probe.TotalReads, probe.CatalogReads);
+        }
+    }
+
+    private sealed class MaterialReadQueryProbe : DbCommandInterceptor
+    {
+        private AppDbContext? context;
+        public int TotalReads { get; private set; }
+        public int CatalogReads { get; private set; }
+
+        public void Reset(AppDbContext db)
+        {
+            context = db;
+            TotalReads = CatalogReads = 0;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
+        {
+            if (eventData.Context == context)
+            {
+                TotalReads++;
+                if (command.CommandText.Contains("FROM domain_objects", StringComparison.Ordinal)) CatalogReads++;
+            }
+            return ValueTask.FromResult(result);
         }
     }
 

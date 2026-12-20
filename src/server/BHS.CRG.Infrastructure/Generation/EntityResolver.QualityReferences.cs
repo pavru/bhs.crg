@@ -9,6 +9,21 @@ namespace BHS.CRG.Infrastructure.Generation;
 
 public partial class EntityResolver
 {
+    private async Task<(JsonElement Data, Guid TypeId)> ReadCatalogEntryAsync(Guid id, ReferenceContext references,
+        CancellationToken ct)
+    {
+        if (references.CatalogEntries.TryGetValue(id, out var entry)) return entry;
+
+        // Кэшируем карточку до раскрытия вложенных ссылок. Глубина и допустимость ссылок на документ
+        // по-прежнему зависят от местоположения каждого вхождения в контексте.
+        var row = await db.DomainObjects.AsNoTracking().Where(o => o.Id == id)
+            .Select(o => new { o.Data, o.CompositeTypeId }).FirstOrDefaultAsync(ct);
+        entry = row is null ? default
+            : (await ResolveEntryDataAsync(row.Data.RootElement, references.Scope, [id], ct), row.CompositeTypeId);
+        references.CatalogEntries.Add(id, entry);
+        return entry;
+    }
+
     public async Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>> ReadQualityReferencesAsync(Guid setId, Guid[] ids,
         IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct)
     {

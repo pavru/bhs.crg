@@ -86,6 +86,6 @@ public static class RefUnresolved
     /// </summary>
     public const string SourceFieldEmpty = "source-field-empty";
 
-    /// <summary>Реквизиты документа-источника сохранены в форме, из которой нельзя прочитать поле.</summary>
+    /// <summary>Реквизиты источника ссылки сохранены в форме, из которой нельзя прочитать поля.</summary>
     public const string InvalidSourceData = "invalid-source-data";
 }
