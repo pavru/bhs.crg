@@ -132,12 +132,17 @@ public static class MaterialIdentity
     /// подмешивании существующей связки.
     /// </summary>
     public static bool HasQualityDoc(JsonElement item, string field)
+        => HasQualityDoc(item, field, documentSourceKey: null);
+
+    internal static bool HasQualityDoc(JsonElement item, string field, string? documentSourceKey)
     {
         if (!item.TryGetProperty(field, out var v)) return false;
         return v.ValueKind switch
         {
             JsonValueKind.Null or JsonValueKind.Undefined => false,
             JsonValueKind.String => !string.IsNullOrWhiteSpace(v.GetString()),
+            JsonValueKind.Object when documentSourceKey is not null =>
+                v.EnumerateObject().Any(property => !property.NameEquals(documentSourceKey)),
             JsonValueKind.Object => v.EnumerateObject().Any(),
             JsonValueKind.Array => v.GetArrayLength() > 0,
             _ => true,

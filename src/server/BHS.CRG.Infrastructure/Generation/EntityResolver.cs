@@ -350,12 +350,12 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         }
     }
 
-    // У массива нет свойств. Помечаем его объекты, сохраняя пустые объекты для подбора сертификата.
+    // У массива нет свойств. Помечаем его объекты, в том числе пустые до вычисления полей.
     private static JsonElement MarkDocumentSource(JsonElement value, string key, string documentId) => value.ValueKind switch
     {
         JsonValueKind.Array => JsonSerializer.SerializeToElement(
             value.EnumerateArray().Select(item => MarkDocumentSource(item, key, documentId))),
-        JsonValueKind.Object when value.EnumerateObject().Any() => WithMeta(value, key, documentId),
+        JsonValueKind.Object => WithMeta(value, key, documentId),
         _ => value,
     };
 

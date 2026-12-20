@@ -65,7 +65,7 @@ public static partial class QualityLinkScanner
                     if (key != targetField && value.TryGetProperty(key, out var child))
                         Walk(child, ReadProperty(unresolved, key), ReadProperty(marked, key),
                             $"{path}.{key}", childType, depth + 1);
-                if (mapped is null) return;
+                if (!HasProperty(marked, inlineMarker)) return;
             }
 
             // В нетипизированной строке CSV и полях прежней схемы тип может задать дочерний @@inline.

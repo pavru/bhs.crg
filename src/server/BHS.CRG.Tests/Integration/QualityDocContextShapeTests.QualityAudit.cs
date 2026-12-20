@@ -61,27 +61,35 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData("complex")]
-    [InlineData("array")]
-    public async Task QualityAudit_OnlyReportsMissingCertificateInSourceDocument(string fieldType)
+    [InlineData("complex", false)]
+    [InlineData("array", false)]
+    [InlineData("complex", true)]
+    [InlineData("array", true)]
+    public async Task QualityAudit_OnlyReportsMissingCertificateInSourceDocument(string fieldType, bool computedArticle)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
+        var sourceMaterialType = computedArticle
+            ? (await m.Send(new CreateDocumentTypeCommand("Материал с вычисляемым артикулом", "AuditComputedMaterial",
+                DocumentTypeKind.Composite, seed.MaterialTypeId, J("""
+                    {'fields':[{'key':'Артикул','type':'string','tags':['identity'],'computed':true,'expression':'String(44)'}]}
+                    """)))).Id
+            : seed.MaterialTypeId;
         var wrapper = await m.Send(new CreateDocumentTypeCommand("Обёртка материала", "AuditLinkedWrapper",
             DocumentTypeKind.Composite, null, J($$"""
-                {'fields':[{'key':'Материал','type':'{{fieldType}}','typeId':'{{seed.MaterialTypeId}}'}]}
+                {'fields':[{'key':'Материал','type':'{{fieldType}}','typeId':'{{sourceMaterialType}}'}]}
                 """)));
         var docType = await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой на материал", "AuditLinkedMaterial",
             DocumentTypeKind.Document, null, J($$"""
-                {'fields':[{'key':'Источник','type':'{{fieldType}}','typeId':'{{seed.MaterialTypeId}}'},
+                {'fields':[{'key':'Источник','type':'{{fieldType}}','typeId':'{{sourceMaterialType}}'},
                            {'key':'Обёртка','type':'complex','typeId':'{{wrapper.Id}}'},
                            {'key':'СвойМатериал','type':'complex','typeId':'{{seed.MaterialTypeId}}'},
                            {'key':'ПустойСертификат','type':'complex'}]}
                 """)));
         var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
         var consumer = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
-        const string material = "{'Артикул':'M42'}";
+        var material = computedArticle ? "{}" : "{'Артикул':'M42'}";
         var isArray = fieldType == "array";
         var sourceValue = isArray ? $"[{material}]" : material;
         await m.Send(new UpdateRequisitesCommand(source.Id, J($$"""
@@ -102,10 +110,47 @@ public partial class QualityDocContextShapeTests
 
         var consumerAudit = await BuildQualityAuditAsync(consumer.Id);
         var value = Assert.IsType<JsonElement>(consumerAudit.Context.Data["Обёртка"]).GetProperty("Материал");
-        Assert.Equal("M42", (isArray ? value[0] : value).GetProperty("Артикул").GetString());
+        Assert.Equal(computedArticle ? "44" : "M42", (isArray ? value[0] : value).GetProperty("Артикул").GetString());
         Assert.DoesNotContain("$quality-entry-", value.GetRawText(), StringComparison.Ordinal);
         Assert.Equal(certificate.DisplayName, CertificateName(Assert.IsType<JsonElement>(consumerAudit.Context.Data["СвойМатериал"])));
         Assert.Empty(consumerAudit.Checks);
+    }
+
+    [Fact]
+    public async Task QualityAudit_ChecksSavedInlineAfterReplacingAndDeletingWrapperType()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var oldType = await m.Send(new CreateDocumentTypeCommand("Прежняя обёртка", "AuditSavedInlineWrapper",
+            DocumentTypeKind.Composite, null, J($$"""
+                {'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}
+                """)));
+        var replacement = await m.Send(new CreateDocumentTypeCommand("Новая обёртка", "AuditCurrentInlineWrapper",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var docType = await m.Send(new CreateDocumentTypeCommand("Акт с сохранённой привязкой", "AuditSavedInline",
+            DocumentTypeKind.Document, null, WrapperSchema(oldType.Id)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
+        var inner = $$"""@@inline:{"typeId":"{{seed.MaterialTypeId}}","fields":{"Артикул":"A"} }""";
+        var outer = new { typeId = oldType.Id, fields = new Dictionary<string, string> { ["Материал"] = inner } };
+        await BindAsync(scope, act.Id, null, "A\nM45\n", new()
+        {
+            ["Обёртка"] = "@@inline:" + JsonSerializer.Serialize(outer),
+        });
+        Assert.Equal("Обёртка.Материал.Качество", Assert.Single((await BuildQualityAuditAsync(act.Id)).Checks).Path);
+
+        await m.Send(new UpdateDocumentTypeSchemaCommand(docType.Id, WrapperSchema(replacement.Id)));
+        await m.Send(new DeleteDocumentTypeCommand(oldType.Id));
+
+        var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
+        Assert.Equal(("m45", (Guid?)seed.MaterialTypeId), (row.Key, row.MaterialTypeId));
+        var missing = Assert.Single((await BuildQualityAuditAsync(act.Id)).Checks);
+        Assert.Equal(QualityLinkScanner.Code, missing.Code);
+        Assert.Equal("Обёртка.Материал.Качество", missing.Path);
+
+        static JsonDocument WrapperSchema(Guid typeId) => J($$"""
+            {'fields':[{'key':'Обёртка','type':'complex','typeId':'{{typeId}}'}]}
+            """);
     }
 
     [Fact]
