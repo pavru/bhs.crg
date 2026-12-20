@@ -49,10 +49,9 @@ public partial class EntityResolver
         IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
         IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct)
     {
-        var result = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
-        if (references.Count == 0) return result;
+        if (references.Count == 0) return new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
         var byId = types.ToDictionary(type => type.Id);
-        var rootByType = types.ToDictionary(type => type.Id, type => RootOf(type.Id));
+        var rootByType = types.ToDictionary(type => type.Id, type => ReferenceTypeRoot(type.Id, byId));
         var slots = references.Keys.Select(position => position.Slot).ToHashSet();
         var allowedBySlot = catalogTypes.Where(pair => slots.Contains(pair.Key)).ToDictionary(pair => pair.Key,
             pair => types.Where(type => pair.Value.Any(target =>
@@ -77,7 +76,7 @@ public partial class EntityResolver
         var requestedNames = knownNames.Values.Concat(visible.Where(row => knownNames.ContainsKey(row.Id))
                 .SelectMany(row => row.Aliases))
             .Select(MatchKeyNormalizer.Normalize).Where(name => name.Length > 0).ToHashSet();
-        if (requestedNames.Count == 0) return result;
+        if (requestedNames.Count == 0) return new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
         var visibleNames = new List<(Guid Id, Guid CompositeTypeId, string Name)>();
         foreach (var row in visible)
         {
@@ -88,6 +87,15 @@ public partial class EntityResolver
                 .Append(MatchKeyNormalizer.Normalize(name)).Where(requestedNames.Contains).Distinct())
                 visibleNames.Add((row.Id, row.CompositeTypeId, normalized));
         }
+        return KeepUniqueReferenceNames(visibleNames, references, allowedBySlot, rootByType);
+    }
+
+    private static IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> KeepUniqueReferenceNames(
+        List<(Guid Id, Guid CompositeTypeId, string Name)> visibleNames,
+        IReadOnlyDictionary<(int Slot, Guid Id), QualityReferenceInfo> references,
+        IReadOnlyDictionary<int, HashSet<Guid>> allowedBySlot, IReadOnlyDictionary<Guid, Guid> rootByType)
+    {
+        var result = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
         var byName = visibleNames.ToLookup(row => row.Name);
         var byCard = visibleNames.ToLookup(row => row.Id);
         foreach (var (position, reference) in references)
@@ -101,14 +109,14 @@ public partial class EntityResolver
             if (unique.Count > 0) result.Add(position, unique);
         }
         return result;
+    }
 
-        Guid RootOf(Guid typeId)
-        {
-            var visited = new HashSet<Guid> { typeId };
-            while (byId.GetValueOrDefault(typeId)?.ParentId is { } parent && byId.ContainsKey(parent) && visited.Add(parent))
-                typeId = parent;
-            return typeId;
-        }
+    private static Guid ReferenceTypeRoot(Guid typeId, IReadOnlyDictionary<Guid, DocumentType> byId)
+    {
+        var visited = new HashSet<Guid> { typeId };
+        while (byId.GetValueOrDefault(typeId)?.ParentId is { } parent && byId.ContainsKey(parent) && visited.Add(parent))
+            typeId = parent;
+        return typeId;
     }
 
     private async Task<string?> ReadMaterialNameInDataAsync(Guid id, Guid typeId, JsonDocument ownData,

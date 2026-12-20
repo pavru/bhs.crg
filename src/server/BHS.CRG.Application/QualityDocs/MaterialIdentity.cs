@@ -124,56 +124,72 @@ public static class MaterialIdentity
             .Distinct()];
 
     /// <summary>Назначения позиций общего ключа по эффективным схемам материалов.</summary>
-    internal static (HashSet<int> TextUnits, HashSet<int> Text, HashSet<int> Mixed, Dictionary<int, HashSet<Guid>> CatalogTypes)
-        HistorySlotsOf(IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
+    internal static HistorySlots HistorySlotsOf(IReadOnlyList<DocumentType> types, IReadOnlySet<Guid> unitTypes)
     {
         var byId = types.ToDictionary(type => type.Id);
         var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, types);
         var keys = KeysOf(types);
         var referenceFields = ReferenceFieldsOf(types);
-        var fields = types.Where(type => IsMaterial(type, types)).SelectMany(type =>
+        var shapes = types.Where(type => IsMaterial(type, types)).Select(type =>
         {
             var taggedUnits = SchemaTags.TaggedFieldsInSchemaOrder(type, types)
                 .Where(field => field.Tag.Code == FunctionalTag.NomenclatureUnit).Select(field => field.Key).ToHashSet();
             var references = referenceFields[type.Id];
             // Текстовое значение участвует в общем ключе и без локального тэга identity.
             return DocumentTypeSchemaReader.EffectiveFields(type.Id, byId)
-                .Select(field => (field.Key, IsUnit: IsUnitField(field, taggedUnits),
+                .Select(field => (field.Key, IsUnit: IsHistoryUnitField(field, taggedUnits, unitTypes, nomenclature, byId),
                     IsText: field.Type is "string" or "text" or "primitive",
                     IsReference: references.Contains(field.Key),
-                    Target: references.Contains(field.Key) ? field.TypeId : null));
-        }).ToLookup(field => field.Key);
-
-        var textUnitSlots = new HashSet<int>();
-        var textSlots = new HashSet<int>();
-        var mixedSlots = new HashSet<int>();
-        var catalogTypes = new Dictionary<int, HashSet<Guid>>();
-        for (var slot = 0; slot < keys.Length; slot++)
+                    Target: references.Contains(field.Key) ? field.TypeId : null))
+                .ToDictionary(field => field.Key);
+        }).ToArray();
+        var fieldSlots = keys.Select((key, slot) => (key, slot)).ToDictionary(pair => pair.key, pair => pair.slot);
+        var bySlot = shapes.SelectMany(shape => shape.Values).ToLookup(field => field.Key);
+        var slots = keys.Select(key =>
         {
-            var definitions = fields[keys[slot]];
-            // У плоского ключа текст в такой позиции может быть единицей.
-            // Ссылочную модель в той же позиции по-прежнему сравниваем по ID.
-            if (definitions.Any(field => field.IsText && field.IsUnit)
-                || definitions.Any() && definitions.All(field => field.IsUnit))
-                textUnitSlots.Add(slot);
-            if (definitions.Any(field => field.IsText))
-            {
-                if (definitions.Any(field => field.IsReference)) mixedSlots.Add(slot);
-                else textSlots.Add(slot);
-            }
-            var targets = definitions.Select(field => field.Target).OfType<Guid>().ToHashSet();
-            if (targets.Count > 0) catalogTypes.Add(slot, targets);
-        }
-        return (textUnitSlots, textSlots, mixedSlots, catalogTypes);
+            var fields = bySlot[key];
+            return (TextUnit: fields.Any(field => field.IsText && field.IsUnit) || fields.Any() && fields.All(field => field.IsUnit),
+                TextProduct: fields.Any(field => field.IsText && !field.IsUnit),
+                Text: fields.Any(field => field.IsText), Reference: fields.Any(field => field.IsReference),
+                Targets: fields.Select(field => field.Target).OfType<Guid>().ToHashSet());
+        }).ToArray();
+        var positions = Enumerable.Range(0, keys.Length);
+        var shared = positions.Where(slot => slots[slot].TextUnit && slots[slot].TextProduct);
+        return new(keys.Length,
+            positions.Where(slot => slots[slot].TextUnit).ToHashSet(),
+            positions.Where(slot => slots[slot] is { Text: true, Reference: false }).ToHashSet(),
+            positions.Where(slot => slots[slot] is { Text: true, Reference: true }).ToHashSet(),
+            positions.Where(slot => slots[slot].Targets.Count > 0).ToDictionary(slot => slot, slot => slots[slot].Targets),
+            shared.ToDictionary(slot => slot, slot => shapes
+                .Where(shape => shape.TryGetValue(keys[slot], out var field) && field.IsText)
+                .Select(shape => (shape[keys[slot]].IsUnit, shape.Keys.Where(fieldSlots.ContainsKey)
+                    .Select(key => fieldSlots[key]).ToHashSet())).ToArray()));
+    }
 
-        bool IsUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged)
+    private static bool IsHistoryUnitField(SchemaFieldInfo field, IReadOnlySet<string> tagged, IReadOnlySet<Guid> unitTypes,
+        ResolvedRole nomenclature, IReadOnlyDictionary<Guid, DocumentType> byId)
+    {
+        if (field.TypeId is not { } target || !DocumentTypeSchemaReader.IsSingleComposite(field.Type))
+            return tagged.Contains(field.Key) || CoreDirectories.IsLegacyUnitIdentityName(field.Key)
+                || CoreDirectories.IsLegacyUnitIdentityName(field.Title);
+        return !nomenclature.Family.ContainsKey(target)
+            && (nomenclature.Root is null || !DocumentTypeSchemaReader.IsSameOrDescendant(nomenclature.Root.Id, target, byId))
+            && (tagged.Contains(field.Key) || unitTypes.Contains(target));
+    }
+
+    internal enum HistoryTextKind { Product, Unit, Ambiguous }
+
+    internal sealed record HistorySlots(int Count, HashSet<int> TextUnits, HashSet<int> Text, HashSet<int> Mixed,
+        Dictionary<int, HashSet<Guid>> CatalogTypes, Dictionary<int, (bool Unit, HashSet<int> Slots)[]> SharedText)
+    {
+        public HistoryTextKind TextKind(int slot, IReadOnlyList<int> populated)
         {
-            if (field.TypeId is not { } target || !DocumentTypeSchemaReader.IsSingleComposite(field.Type))
-                return tagged.Contains(field.Key) || CoreDirectories.IsLegacyUnitIdentityName(field.Key)
-                    || CoreDirectories.IsLegacyUnitIdentityName(field.Title);
-            return !nomenclature.Family.ContainsKey(target)
-                && (nomenclature.Root is null || !DocumentTypeSchemaReader.IsSameOrDescendant(nomenclature.Root.Id, target, byId))
-                && (tagged.Contains(field.Key) || unitTypes.Contains(target));
+            if (!TextUnits.Contains(slot)) return HistoryTextKind.Product;
+            if (!SharedText.TryGetValue(slot, out var shapes)) return HistoryTextKind.Unit;
+            // Заполненные компоненты плоского ключа сужают набор возможных схем.
+            var roles = shapes.Where(shape => populated.All(shape.Slots.Contains)).Select(shape => shape.Unit).Distinct().ToArray();
+            if (roles.Length != 1) return HistoryTextKind.Ambiguous;
+            return roles[0] ? HistoryTextKind.Unit : HistoryTextKind.Product;
         }
     }
 

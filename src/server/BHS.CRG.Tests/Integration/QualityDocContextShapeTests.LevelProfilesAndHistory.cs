@@ -370,6 +370,66 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(certificate.Id, Assert.Single(await ReadHistoryAsync(scope, seed.SetId, "x20 | круглая муфта")).QualityDocumentId);
     }
 
+    [Fact]
+    public async Task HistorySuggestion_KeepsTextCharacteristicWhenAnotherSchemaUsesTheSlotForUnits()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope, """
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Форма','title':'Форма изделия','type':'string','tags':['identity:2']},
+              {'key':'Цвет','type':'string','tags':['identity:3']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-КРУГЛАЯ-МУФТА");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new("x20 изделие | круглая муфта | красный", null), new("x21 изделие | круглая муфта | ", null)], certificate.Id));
+        await m.Send(new CreateDocumentTypeCommand("Материал с текстовой единицей", "HistoryTextUnitMaterial",
+            DocumentTypeKind.Composite, null, J("""
+                {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+                  {'key':'Форма','title':'Единица измерения','type':'string','tags':['identity:2']},
+                  {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id,
+            J("{'Материалы':[{'Артикул':'X20','Форма':'Прямоугольная колодка','Цвет':'Красный'}]}")));
+        var row = Assert.Single(await ReadQualityMaterialsAsync(act.Id));
+        Assert.Equal("x20 | прямоугольная колодка | красный", row.Key);
+        const string matchingKey = "x20 | круглая муфта | красный";
+        var suggestion = Assert.Single(await ReadHistoryAsync(scope, seed.SetId, row.Key,
+            "x21 | прямоугольная колодка | ", "x22 | круглая муфта | ", matchingKey));
+        Assert.Equal(matchingKey, suggestion.MaterialKey);
+        Assert.Equal(certificate.Id, suggestion.QualityDocumentId);
+        Assert.Equal(1.0, suggestion.Score);
+    }
+
+    [Fact]
+    public async Task HistorySuggestion_UsesTheSameCoverageForATextBatchWithAnOldReference()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var maker = await m.Send(new CreateDocumentTypeCommand("Производители", "HistoryOldReferenceMaker",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var seed = await SeedAsync(scope, $$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{maker.Id}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var oldId = Guid.NewGuid();
+        var textCert = await AddCertAsync(scope, seed.CertTypeId, "QA-ТЕКСТ");
+        var oldCert = await AddCertAsync(scope, seed.CertTypeId, "QA-ПРЕЖНЯЯ-ССЫЛКА");
+        var history = Enumerable.Range(0, 100).Select(i => new MaterialLinkInput($"кабель h{i} | ")).ToArray();
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, history, textCert.Id));
+        var batch = Enumerable.Range(0, 40).Select(i => $"кабель p{i} | ").Append("кабель | ").ToArray();
+        var expected = Assert.Single(await ReadHistoryAsync(scope, seed.SetId, batch));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"кабель архивный | {oldId}", null)], oldCert.Id));
+        Assert.Equal(textCert.Id, expected.QualityDocumentId);
+        Assert.Equal(expected, Assert.Single(await ReadHistoryAsync(scope, seed.SetId, batch)));
+        Assert.Equal(expected, Assert.Single(await ReadHistoryAsync(scope, seed.SetId, "кабель | ")));
+        Assert.Equal(oldCert.Id, Assert.Single(await ReadHistoryAsync(scope, seed.SetId, $"кабель | {oldId}")).QualityDocumentId);
+    }
+
     private static Task<IReadOnlyList<LinkSuggestion>> ReadHistoryAsync(IServiceScope scope, Guid setId, params string[] keys) =>
         M(scope).Send(new SuggestLinksFromHistoryQuery(setId, keys.Select(key => new SuggestMaterial(key, key)).ToArray())).AsTask();
 }
