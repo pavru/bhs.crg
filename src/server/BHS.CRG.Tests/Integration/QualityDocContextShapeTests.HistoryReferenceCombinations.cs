@@ -195,6 +195,69 @@ public partial class QualityDocContextShapeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void HistorySuggestion_OriginalUuidIndexUsesAnotherReferenceToRecognizeTextNumber(bool aliasInHistory)
+    {
+        const int batchSize = 400;
+        var makers = CatalogType("Производители", "{'fields':[]}");
+        var child = DocumentType.Create("Оборудование", "Equipment", DocumentTypeKind.Composite, makers.Id, J("{'fields':[]}"),
+            TypeOwner.Core, TypeVisibility.Shared);
+        var cableForms = CatalogType("Формы кабеля", "{'fields':[]}");
+        var otherForms = CatalogType("Формы фурнитуры", "{'fields':[]}");
+        var numbers = CatalogType("Справочник номеров", "{'fields':[]}");
+        const string textNumber = "{'key':'Номер','type':'string','tags':['identity:3']}";
+        var cable = CatalogType("Кабель", Schema(makers.Id, cableForms.Id, textNumber));
+        var narrowCable = CatalogType("Кабель оборудования", Schema(child.Id, cableForms.Id, textNumber));
+        var fitting = CatalogType("Фурнитура", Schema(makers.Id, otherForms.Id,
+            $$"""{'key':'Номер','type':'complex','typeId':'{{numbers.Id}}','tags':['identity:3']}"""));
+        DocumentType[] types = [makers, child, cableForms, otherForms, numbers, cable, narrowCable, fitting];
+        var retired = Guid.NewGuid();
+        var resolved = Guid.NewGuid();
+        var form = Guid.NewGuid();
+        var units = new HashSet<Guid>();
+        var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, units), types.ToDictionary(type => type.Id),
+            units, new Dictionary<Guid, Guid> { [resolved] = makers.Id, [form] = cableForms.Id });
+        Assert.Contains(2, schema.Slots.Mixed);
+
+        var history = Enumerable.Range(0, batchSize).Select(i => Row(i, aliasInHistory, Guid.NewGuid().ToString())).ToArray();
+        var probes = Enumerable.Range(0, batchSize).Select(i => Row(i, !aliasInHistory, Guid.NewGuid().ToString())).ToArray();
+        Assert.All(history.Concat(probes), row =>
+        {
+            Assert.Equal(row.Evidence.SourceParts[2], row.Evidence.Literals[2]);
+            Assert.Equal(form, row.Evidence.References[3]);
+        });
+        Assert.All(aliasInHistory ? history : probes, row => Assert.Null(row.Evidence.MaterialTypeId));
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
+        var index = new HistoryCandidateIndex(history, names, schema);
+
+        Assert.Equal(0, probes.Sum(probe => index.Find(probe.Evidence).Length));
+        var same = Row(batchSize, !aliasInHistory, history[0].Evidence.Literals[2]);
+        Assert.Same(history[0], Assert.Single(index.Find(same.Evidence)));
+        var empty = Row(batchSize, aliasInHistory, "");
+        var withEmpty = new HistoryCandidateIndex([.. history, empty], names, schema);
+        Assert.Same(empty, Assert.Single(withEmpty.Find(probes[0].Evidence)));
+
+        static string Schema(Guid maker, Guid formType, string numberField) => $$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{maker}}','tags':['identity:2']},
+              {{numberField}},
+              {'key':'Форма','type':'complex','typeId':'{{formType}}','tags':['identity:4']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """;
+
+        HistoryRow Row(int index, bool alias, string number)
+        {
+            string[] source = [$"кабель {(alias ? "широкий" : "узкий")} {index}", retired.ToString(), number, form.ToString()];
+            var key = IdentityKey.From([source[0], (alias ? resolved : retired).ToString(), number, source[3]]);
+            var evidence = ReadEvidence(key, schema, alias ? null : new(narrowCable.Id, null));
+            if (alias)
+                evidence = evidence with { SourceParts = source, OriginalReferences = new Dictionary<int, Guid> { [1] = retired } };
+            return new(Guid.NewGuid(), evidence);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task HistorySuggestion_StoredCoverageIgnoresAnUnrelatedName(bool conflictingNumber)
     {
         var probe = new MaterialReadQueryProbe();

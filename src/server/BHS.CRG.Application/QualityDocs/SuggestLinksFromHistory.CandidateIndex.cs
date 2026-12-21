@@ -108,8 +108,12 @@ public sealed partial class SuggestLinksFromHistoryHandler
             });
         }
 
-        private IEnumerable<KeyValuePair<int, string>> StableLiterals(KeyEvidence evidence) => schema is null
-            ? [] : evidence.Literals.Where(pair => IsFixedLiteral(evidence, pair.Key, schema));
+        private IEnumerable<KeyValuePair<int, string>> StableLiterals(KeyEvidence evidence)
+        {
+            if (schema is null || evidence.Literals.Count == 0) return [];
+            var stableText = StableTextSlots(evidence);
+            return evidence.Literals.Where(pair => stableText.Contains(pair.Key) || IsFixedLiteral(evidence, pair.Key, schema));
+        }
 
         private sealed class OriginalReferenceGroup(HistoryRow[] rows, int[] referenceSlots, int[] literalSlots)
         {
@@ -174,9 +178,10 @@ public sealed partial class SuggestLinksFromHistoryHandler
                 return typedSlots;
             }
             var populated = schema.Slots.PopulatedPositions(evidence.SourceParts);
-            // UUID единицы участвует в выборе схемы. Подстановка имени не меняет UUID без допустимого имени.
+            // Учитываем UUID единиц и других ссылок, которые сохраняются при подстановке имени и возврате исходного UUID.
             var confirmedTypes = schema.ObservedTypes(ReadUuids(evidence.SourceParts))
-                .Where(pair => !evidence.Articles.ContainsKey(pair.Key) && evidence.NameAt(pair.Key) is null)
+                .Where(pair => !evidence.OriginalReferences.ContainsKey(pair.Key)
+                    && !evidence.Articles.ContainsKey(pair.Key) && evidence.NameAt(pair.Key) is null)
                 .OrderBy(pair => pair.Key).ToDictionary();
             var shape = (string.Join(",", populated), string.Join(",", confirmedTypes.Select(pair => $"{pair.Key}:{pair.Value:D}")));
             if (!stableTextByShape.TryGetValue(shape, out var slots))
