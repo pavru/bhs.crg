@@ -84,27 +84,36 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HistorySuggestion_CombinesDirectCoverageAndOneSidedUuidAlias(bool hyphens)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public async Task HistorySuggestion_CombinesDirectCoverageAndOneSidedUuidAlias(bool hyphens, bool aliasInProbe, bool sameTarget)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var parent = await CreateDirectoryAsync("Производители", null);
         var local = await CreateDirectoryAsync("Заводы А", parent);
         var sibling = await CreateDirectoryAsync("Заводы Б", parent);
-        var retired = Guid.NewGuid().ToString(hyphens ? "D" : "N");
+        var retired = Guid.NewGuid();
+        var alias = retired.ToString(hyphens ? "D" : "N");
+        var unresolved = sameTarget ? retired.ToString(hyphens ? "N" : "D") : alias;
         var seed = await SeedAsync(scope, CatalogMaterialSchema(parent));
-        var (act, material) = await CreateCatalogCsvTypesAsync(scope, local);
-        var broad = await ReadCatalogCsvRowAsync(scope, seed.SetId, seed.ActTypeId, "Кабель синий", retired);
-        var narrow = await ReadCatalogCsvRowAsync(scope, seed.SetId, act, "Гибкий", retired);
-        var current = await ReadCatalogCsvRowAsync(scope, seed.SetId, act, "Кабель синий гибкий медный", retired);
+        var unresolvedAct = sameTarget ? seed.ActTypeId : (await CreateCatalogCsvTypesAsync(scope, local)).Act;
+        var first = await ReadCatalogCsvRowAsync(scope, seed.SetId, aliasInProbe ? unresolvedAct : seed.ActTypeId,
+            "Кабель синий", aliasInProbe ? unresolved : alias);
+        var second = await ReadCatalogCsvRowAsync(scope, seed.SetId, aliasInProbe ? seed.ActTypeId : unresolvedAct,
+            "Гибкий", aliasInProbe ? alias : unresolved);
+        var current = await ReadCatalogCsvRowAsync(scope, seed.SetId, aliasInProbe ? seed.ActTypeId : unresolvedAct,
+            "Кабель синий гибкий медный", aliasInProbe ? alias : unresolved);
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
-            [new(broad.Key, broad.Label, broad.MaterialTypeId), new(narrow.Key, narrow.Label, narrow.MaterialTypeId)], certificate.Id));
+            [new(first.Key, first.Label, first.MaterialTypeId), new(second.Key, second.Label, second.MaterialTypeId)], certificate.Id));
 
         await AssertCoverageAsync();
-        await m.Send(new CreateCommonDataEntryCommand("Завод Б", sibling, J("{}"), CatalogScope.System, null, Aliases: [retired]));
+        await m.Send(new CreateCommonDataEntryCommand("Завод Б", sibling, J("{}"), CatalogScope.System, null, Aliases: [alias]));
         await AssertCoverageAsync();
 
         async Task<Guid> CreateDirectoryAsync(string name, Guid? parentId) =>
@@ -114,7 +123,7 @@ public partial class QualityDocContextShapeTests
         async Task AssertCoverageAsync()
         {
             var match = Assert.Single(await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
-                [new(current.Key, current.Label) { MaterialTypeId = material }])));
+                [new(current.Key, current.Label) { MaterialTypeId = current.MaterialTypeId }])));
             Assert.Equal(certificate.Id, match.QualityDocumentId);
             Assert.Equal(0.75, match.Score);
         }

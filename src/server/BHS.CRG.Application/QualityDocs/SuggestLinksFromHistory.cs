@@ -408,7 +408,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             string.Join("|", references.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value:D}"));
     }
 
-    private static (KeyEvidence Material, KeyEvidence Previous)? MatchEvidence(KeyEvidence material, KeyEvidence previous,
+    private static (KeyEvidence Material, KeyEvidence Previous, KeyEvidence ReplayedMaterial)? MatchEvidence(KeyEvidence material, KeyEvidence previous,
         IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
         if (!schema.CompatibleCatalogTargets(material.CatalogTargets, previous.CatalogTargets)) return null;
@@ -422,7 +422,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         if (current is null || historical is null || current.RequiredLiteralSignature != historical.RequiredLiteralSignature)
             return null;
         return AllowLiteralSlots(current, historical, qualifiers) && AllowLiteralSlots(historical, current, qualifiers)
-            ? (current, historical) : null;
+            ? (current, historical, shared.Current) : null;
     }
 
     private static KeyEvidence? ReadWithConfirmedNames(KeyEvidence evidence, Dictionary<int, Guid> qualifiers, ReferenceEvidence schema)

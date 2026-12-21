@@ -16,6 +16,40 @@ namespace BHS.CRG.Tests.Integration;
 public partial class QualityDocContextShapeTests
 {
     [Fact]
+    public void HistorySuggestion_StopsReadingRowsAfterTheFirstCompatibleCandidate()
+    {
+        const int batchSize = 400;
+        var history = new CountedIndexRows(batchSize);
+        var index = new RowIndex<int>(history);
+        var values = index.Index(row => new[] { (Slot: 0, Value: 1), (Slot: 1, Value: row == 0 ? 2 : 1) });
+        var readsBeforeSearching = history.Reads;
+        RowFilter[] fields = [new(values[(0, 1)]), new(values[(1, 1)])];
+
+        for (var probe = 0; probe < batchSize; probe++)
+            Assert.Equal(1, index.Find(fields).First());
+
+        Assert.Equal(batchSize, history.Reads - readsBeforeSearching);
+    }
+
+    private sealed class CountedIndexRows(int size) : IReadOnlyList<int>
+    {
+        public int Count => size;
+        public int Reads { get; private set; }
+        public int this[int index]
+        {
+            get
+            {
+                Reads++;
+                return index;
+            }
+        }
+
+        public IEnumerator<int> GetEnumerator() => Enumerable.Range(0, Count).Select(index => this[index]).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
     public async Task HistorySuggestion_UsesTheActualManufacturerTypeToSeparateUnitsAndProductText()
     {
         using var scope = fixture.Services.CreateScope();

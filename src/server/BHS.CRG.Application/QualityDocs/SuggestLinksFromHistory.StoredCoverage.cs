@@ -93,10 +93,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
             entry.Covered.UnionWith(match.Previous.Tokens);
             coverage[group] = (entry.Material, entry.Covered, Math.Min(entry.Order, order));
 
-            // Возврат исходного UUID может дать ту же группу, что и прямое совпадение.
-            if (exact is null || match.Material.Signature != material.Signature
-                || match.Previous.Signature.Literals != material.Signature.Literals
-                || !match.Material.Tokens.SetEquals(material.Tokens)) continue;
+            if (exact is null || match.Previous.Signature.Literals != material.Signature.Literals
+                || !SameCoverageKey(material, match.Material, match.ReplayedMaterial)) continue;
             var directGroup = (documentId, match.Previous.ArticleSignature);
             if (!directAdditions.TryGetValue(directGroup, out var addition)) addition = ([], order);
             addition.Covered.UnionWith(match.Previous.Tokens);
@@ -109,6 +107,21 @@ public sealed partial class SuggestLinksFromHistoryHandler
         foreach (var direct in exact.Find(material))
             if (directAdditions.TryGetValue((direct.FirstRow.DocumentId, direct.FirstRow.Evidence.ArticleSignature), out var addition))
                 ScoreContributingRows(probe, direct, addition.Covered, addition.Order);
+    }
+
+    private static bool SameCoverageKey(KeyEvidence material, KeyEvidence matched, KeyEvidence replayed)
+    {
+        if (matched.RequiredLiteralSignature != material.RequiredLiteralSignature
+            || matched.Signature.Literals != material.Signature.Literals
+            || matched.ArticleSignature != material.ArticleSignature
+            || !matched.Tokens.SetEquals(material.Tokens)) return false;
+        if (matched.Signature.References == material.Signature.References) return true;
+        // Учитываем только замену ссылок, подтверждённую при одностороннем возврате UUID.
+        return matched.Signature.References == replayed.Signature.References
+            && matched.References.All(pair => material.ReferenceAt(pair.Key) == pair.Value
+                || material.OriginalReferences.TryGetValue(pair.Key, out var original) && original == pair.Value)
+            && material.References.All(pair => matched.ReferenceAt(pair.Key) == pair.Value
+                || material.OriginalReferences.TryGetValue(pair.Key, out var original) && matched.ReferenceAt(pair.Key) == original);
     }
 
     internal sealed class CompetingSpellingIndex(HistoryRow[] history, ReferenceEvidence schema)
@@ -176,12 +189,15 @@ public sealed partial class SuggestLinksFromHistoryHandler
             public IEnumerable<HistoryRow> Find(KeyEvidence evidence, KeyValuePair<int, string>[] literals,
                 ReferenceEvidence schema, int beforeOrder)
             {
-                if (firstOrder >= beforeOrder) return [];
-                var candidates = rows.Find(literals.Where(pair => slots.Contains(pair.Key))
-                    .Select(pair => new RowFilter(byLiterals.GetValueOrDefault(pair))));
-                if (candidates.Length == 0 || candidates[0].Row.Order >= beforeOrder
-                    || !schema.CompatibleCatalogTargets(evidence.CatalogTargets, candidates[0].Row.Evidence.CatalogTargets)) return [];
-                return candidates.TakeWhile(entry => entry.Row.Order < beforeOrder).Select(entry => entry.Row);
+                if (firstOrder >= beforeOrder) yield break;
+                using var candidates = rows.Find(literals.Where(pair => slots.Contains(pair.Key))
+                    .Select(pair => new RowFilter(byLiterals.GetValueOrDefault(pair)))).GetEnumerator();
+                if (!candidates.MoveNext() || candidates.Current.Row.Order >= beforeOrder
+                    || !schema.CompatibleCatalogTargets(evidence.CatalogTargets, candidates.Current.Row.Evidence.CatalogTargets)) yield break;
+                do
+                {
+                    yield return candidates.Current.Row;
+                } while (candidates.MoveNext() && candidates.Current.Row.Order < beforeOrder);
             }
         }
     }
@@ -196,14 +212,14 @@ public sealed partial class SuggestLinksFromHistoryHandler
         public ulong BitsAt(int block) => (Primary?.GetValueOrDefault(block) ?? 0) | (Alternative?.GetValueOrDefault(block) ?? 0);
     }
 
-    internal sealed class RowIndex<TRow>(TRow[] rows)
+    internal sealed class RowIndex<TRow>(IReadOnlyList<TRow> rows)
     {
         private const int BlockSize = 64;
 
         public Dictionary<TKey, Dictionary<int, ulong>> Index<TKey>(Func<TRow, IEnumerable<TKey>> keys) where TKey : notnull
         {
             var entries = new Dictionary<TKey, Dictionary<int, ulong>>();
-            for (var position = 0; position < rows.Length; position++)
+            for (var position = 0; position < rows.Count; position++)
             {
                 var block = position / BlockSize;
                 var bit = 1UL << (position % BlockSize);
@@ -216,13 +232,17 @@ public sealed partial class SuggestLinksFromHistoryHandler
             return entries;
         }
 
-        public TRow[] Find(IEnumerable<RowFilter> filters)
+        public IEnumerable<TRow> Find(IEnumerable<RowFilter> filters)
         {
             var conditions = filters.ToArray();
             if (conditions.Length == 0) return rows;
             var smallest = conditions.MinBy(filter => filter.BlockCount);
             if (smallest.BlockCount == 0) return [];
-            var matches = new List<TRow>();
+            return MatchingRows(conditions, smallest);
+        }
+
+        private IEnumerable<TRow> MatchingRows(RowFilter[] conditions, RowFilter smallest)
+        {
             // Каждый блок описывает до 64 строк. Сами строки читаются только после пересечения всех полей.
             foreach (var block in smallest.Blocks)
             {
@@ -234,11 +254,10 @@ public sealed partial class SuggestLinksFromHistoryHandler
                 }
                 while (bits != 0)
                 {
-                    matches.Add(rows[block * BlockSize + BitOperations.TrailingZeroCount(bits)]);
+                    yield return rows[block * BlockSize + BitOperations.TrailingZeroCount(bits)];
                     bits &= bits - 1;
                 }
             }
-            return matches.ToArray();
         }
     }
 }
