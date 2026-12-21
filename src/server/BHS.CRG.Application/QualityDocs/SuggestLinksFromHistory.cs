@@ -94,6 +94,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             || row.Evidence.OriginalReferences.Count > 0);
         var hasDeferredNames = history.Any(row => row.Evidence.NameTargets.Count > 0);
         var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names, references));
+        var rescored = probes.Where(probe => probe.CompareCompatible).ToArray();
+        var exact = rescored.Length == 0 ? null : new ExactCoverageIndex(history, references);
+        if (exact is not null) ScoreExactCoverage(rescored, exact);
         var result = new List<LinkSuggestion>();
         foreach (var probe in probes)
         {
@@ -103,7 +106,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
                 : !complete && (hasDeferredNames || evidence.NameTargets.Count > 0);
             if (needsCompatibilityCheck
                 && (canBridgeFromHistory || evidence.Literals.Count > 0 || evidence.OriginalReferences.Count > 0))
-                ScoreCompatibleCoverage(probe, candidateIndex.Value, names, references);
+                ScoreCompatibleCoverage(probe, candidateIndex.Value, names, references, probe.CompareCompatible ? exact : null);
 
             if (best.Value >= Threshold)
                 result.Add(new LinkSuggestion(material.Key, material.Name, best.DocumentId,
@@ -403,34 +406,6 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 
         private static string ReferenceSignature(IReadOnlyDictionary<int, Guid> references) =>
             string.Join("|", references.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value:D}"));
-    }
-
-    private static void ScoreCompatibleCoverage(HistoryProbe probe, HistoryCandidateIndex index,
-        IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
-    {
-        foreach (var match in CompatibleCoverage(probe.Evidence, index.Find(probe.Evidence), names, schema))
-            probe.Best.Score(match.DocumentId, match.Material.Count, match.Material.Count(match.Covered.Contains), match.Articles, match.Order);
-    }
-
-    private static IEnumerable<(Guid DocumentId, HashSet<string> Material, HashSet<string> Covered, int Articles, int Order)>
-        CompatibleCoverage(KeyEvidence material, IEnumerable<HistoryRow> candidates,
-            IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
-    {
-        var coverage = new Dictionary<(Guid DocumentId, string References, string Required, string Literals, int Articles),
-            (HashSet<string> Material, HashSet<string> Covered, int Order)>();
-        foreach (var (documentId, previous, order) in candidates)
-        {
-            if (MatchEvidence(material, previous, names, schema) is not { } match) continue;
-            var articles = MatchedArticles(match.Material, match.Previous.Articles);
-            if (articles == 0 && !match.Material.Tokens.Overlaps(match.Previous.Tokens)) continue;
-            var group = (documentId, match.Material.Signature.References,
-                match.Material.RequiredLiteralSignature, match.Previous.Signature.Literals, articles);
-            if (!coverage.TryGetValue(group, out var entry))
-                entry = (match.Material.Tokens, [], order);
-            entry.Covered.UnionWith(match.Previous.Tokens);
-            coverage[group] = (entry.Material, entry.Covered, Math.Min(entry.Order, order));
-        }
-        return coverage.Select(pair => (pair.Key.DocumentId, pair.Value.Material, pair.Value.Covered, pair.Key.Articles, pair.Value.Order));
     }
 
     private static (KeyEvidence Material, KeyEvidence Previous)? MatchEvidence(KeyEvidence material, KeyEvidence previous,

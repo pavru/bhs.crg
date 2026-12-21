@@ -24,9 +24,10 @@ public sealed partial class SuggestLinksFromHistoryHandler
         if (requests.Count == 0) return (probes, history, schema, aliases);
 
         var families = RequestedFamilies(requests, previous.Concat(comparable), schema);
+        var requestedNames = requests.Select(request => request.Name).ToHashSet();
         var rows = families.Length == 0 ? [] : await entities.ReadQualityCatalogNamesAsync(setId, families,
-            requests.Select(request => request.Name).ToHashSet(), schema.Types, ct);
-        var names = new CatalogNames(rows, requests, schema);
+            requestedNames, schema.Types, ct);
+        var names = new CatalogNames(rows, requestedNames, families.ToHashSet(), schema);
 
         var resolvedHistory = new List<HistoryRow>(history.Length);
         var documentsWithExcludedRows = new HashSet<Guid>();
@@ -54,7 +55,6 @@ public sealed partial class SuggestLinksFromHistoryHandler
             rescored.Add(updated);
         }
         var orderedHistory = resolvedHistory.ToArray();
-        ScoreExactCoverage(rescored.ToArray(), orderedHistory, names.Schema);
         AddAliases(aliases, rescored, orderedHistory, names);
         return (resolvedProbes.ToArray(), orderedHistory, names.Schema, aliases);
     }
@@ -222,44 +222,53 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
     private readonly record struct NamedSlot(int Slot, Guid? Target, string Name);
 
-    private sealed class CatalogNames(IReadOnlyList<QualityCatalogMatch> rows, IReadOnlySet<NamedSlot> requests, ReferenceEvidence source)
+    private sealed class CatalogNames(IReadOnlyList<QualityCatalogMatch> rows, IReadOnlySet<string> requestedNames,
+        HashSet<Guid> readTypes, ReferenceEvidence source)
     {
         private readonly ILookup<string, QualityCatalogMatch> byName = rows.ToLookup(row => row.Name);
         private readonly ILookup<Guid, string> byCard = rows.ToLookup(row => row.Id, row => row.Name);
         private readonly Dictionary<NamedSlot, IReadOnlyList<QualityCatalogMatch>> scoped = [];
-        private readonly Dictionary<int, HashSet<Guid>> slotFamilies = [];
+        private readonly Dictionary<(int Slot, Guid? Target), HashSet<Guid>> families = [];
+        private readonly Dictionary<Guid, bool> coveredRoots = [];
 
         public ReferenceEvidence Schema { get; } = WithCatalogTypes(rows, source);
 
         public IReadOnlyList<QualityCatalogMatch> InTarget(int slot, Guid? target, string name)
         {
             var key = new NamedSlot(slot, target, name);
-            if (!requests.Contains(key)) return [];
+            if (!requestedNames.Contains(name)) return [];
             if (!scoped.TryGetValue(key, out var cards))
-                scoped[key] = cards = byName[name].Where(row => target is { } declared
-                    ? Schema.MatchesAliasTarget(row.Id, declared) : SlotFamily(slot).Contains(row.TypeId)).Take(2).ToArray();
+            {
+                // Запрос читает все сочетания имени и типа. Узкая цель пригодна, если прочитана целиком.
+                var family = Family(slot, target);
+                scoped[key] = cards = family.IsSubsetOf(readTypes)
+                    ? byName[name].Where(row => family.Contains(row.TypeId)).Take(2).ToArray() : [];
+            }
             return cards;
         }
 
         public IReadOnlySet<string> UniqueAliases(QualityReferenceNameKey key) => byCard[key.Id]
-            .Where(name => requests.Contains(new(key.Slot, key.Target, name)) && IsUniqueAlias(key, name)).ToHashSet();
+            .Where(name => IsUniqueAlias(key, name)).ToHashSet();
 
         private bool IsUniqueAlias(QualityReferenceNameKey key, string name)
         {
             if (key.Target is not null || Schema.Slots.CatalogTypes.ContainsKey(key.Slot))
                 return InTarget(key.Slot, key.Target, name) is [var card] && card.Id == key.Id;
 
-            var type = Schema.ReferenceTypes[key.Id];
-            var root = Schema.TypeRoot(type);
-            return !byName[name].Any(row => row.Id != key.Id && Schema.TypeRoot(row.TypeId) == root);
+            var root = Schema.TypeRoot(Schema.ReferenceTypes[key.Id]);
+            if (!coveredRoots.TryGetValue(root, out var covered))
+                coveredRoots[root] = covered = Schema.Types.Keys.Where(id => Schema.TypeRoot(id) == root).All(readTypes.Contains);
+            return covered && !byName[name].Any(row => row.Id != key.Id && Schema.TypeRoot(row.TypeId) == root);
         }
 
-        private HashSet<Guid> SlotFamily(int slot)
+        private HashSet<Guid> Family(int slot, Guid? target)
         {
-            if (!slotFamilies.TryGetValue(slot, out var family))
+            // Объявленная цель не зависит от позиции в ключе.
+            var key = (target is null ? slot : -1, target);
+            if (!families.TryGetValue(key, out var family))
             {
-                var choices = Schema.Slots.CatalogTypes[slot];
-                slotFamilies[slot] = family = Schema.Types.Keys.Where(id =>
+                HashSet<Guid> choices = target is { } declared ? [declared] : Schema.Slots.CatalogTypes[slot];
+                families[key] = family = Schema.Types.Keys.Where(id =>
                     Schema.NameTargetChain(id).OfType<Guid>().Any(choices.Contains)).ToHashSet();
             }
             return family;

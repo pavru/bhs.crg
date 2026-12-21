@@ -1,3 +1,6 @@
+using System.Numerics;
+using BHS.CRG.Application.Generation;
+
 namespace BHS.CRG.Application.QualityDocs;
 
 public sealed partial class SuggestLinksFromHistoryHandler
@@ -6,7 +9,7 @@ public sealed partial class SuggestLinksFromHistoryHandler
     {
         var spellings = new CompetingSpellingIndex(history, schema);
         var stored = probes.Where(probe => probe.Evidence.NameTargets.Count == 0 && !spellings.HasCompetitor(probe.Evidence)).ToArray();
-        ScoreExactCoverage(stored, history, schema);
+        ScoreExactCoverage(stored, new ExactCoverageIndex(history, schema));
         var hasLiterals = history.Any(row => row.Evidence.Literals.Count > 0);
         var index = new Lazy<HistoryCandidateIndex>(() => new(history, NoAliases, schema));
         // Совместимые сохранённые ключи учитываем до чтения имён и независимо от наличия алиасов.
@@ -16,47 +19,97 @@ public sealed partial class SuggestLinksFromHistoryHandler
                 ScoreCompatibleCoverage(probe, index.Value, NoAliases, schema);
     }
 
-    private static void ScoreExactCoverage(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
+    private static void ScoreExactCoverage(HistoryProbe[] probes, ExactCoverageIndex exact)
     {
-        var coverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId,
-                row.Evidence.ArticleSignature, row.Evidence.CatalogTargetSignature))
-            .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.First(),
-                group.SelectMany(row => row.Evidence.Tokens.Select(token => (token, row.Order)))
-                    .GroupBy(entry => entry.token).ToDictionary(entries => entries.Key, entries => entries.Min(entry => entry.Order))));
-        foreach (var group in probes.GroupBy(probe => (probe.Evidence.Signature, probe.Evidence.CatalogTargetSignature)))
+        foreach (var probe in probes)
+            foreach (var match in exact.Find(probe.Evidence))
+                ScoreContributingRows(probe, match);
+    }
+
+    private sealed class ExactCoverageIndex(HistoryRow[] history, ReferenceEvidence schema)
+    {
+        private readonly ILookup<(string Required, string References, string Literals), DocumentCoverage> coverage = history
+            .GroupBy(row => (row.Evidence.Signature, row.DocumentId, row.Evidence.ArticleSignature, row.Evidence.CatalogTargetSignature))
+            .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.First(), group
+                .SelectMany(row => row.Evidence.Tokens.Select(token => (token, row.Order)))
+                .GroupBy(entry => entry.token).ToDictionary(entries => entries.Key, entries => entries.Min(entry => entry.Order))));
+        private readonly Dictionary<((string Required, string References, string Literals) Signature, string Targets),
+            DocumentCoverage[]> byTargets = [];
+
+        public DocumentCoverage[] Find(KeyEvidence evidence)
         {
-            var targets = group.First().Evidence.CatalogTargets;
-            var compatible = coverage[group.Key.Signature]
-                .Where(match => schema.CompatibleCatalogTargets(targets, match.FirstRow.Evidence.CatalogTargets))
-                .GroupBy(match => (match.FirstRow.DocumentId, match.FirstRow.Evidence.ArticleSignature));
-            foreach (var matches in compatible)
-            {
-                var first = matches.First().FirstRow;
-                var tokenOrder = matches.Count() == 1 ? matches.First().TokenOrder : matches.SelectMany(match => match.TokenOrder)
-                    .GroupBy(pair => pair.Key).ToDictionary(entries => entries.Key, entries => entries.Min(pair => pair.Value));
-                foreach (var probe in group)
-                    ScoreContributingRows(probe, first, tokenOrder);
-            }
+            var key = (evidence.Signature, evidence.CatalogTargetSignature);
+            if (!byTargets.TryGetValue(key, out var matches))
+                byTargets[key] = matches = coverage[evidence.Signature]
+                    .Where(match => schema.CompatibleCatalogTargets(evidence.CatalogTargets, match.FirstRow.Evidence.CatalogTargets))
+                    .GroupBy(match => (match.FirstRow.DocumentId, match.FirstRow.Evidence.ArticleSignature))
+                    .Select(group => group.Count() == 1 ? group.First() : new DocumentCoverage(group.First().FirstRow,
+                        group.SelectMany(match => match.TokenOrder).GroupBy(pair => pair.Key)
+                            .ToDictionary(entries => entries.Key, entries => entries.Min(pair => pair.Value))))
+                    .ToArray();
+            return matches;
         }
     }
 
-    private static void ScoreContributingRows(HistoryProbe probe, HistoryRow first, Dictionary<string, int> tokenOrder)
+    private static void ScoreContributingRows(HistoryProbe probe, DocumentCoverage match,
+        HashSet<string>? compatible = null, int compatibleOrder = int.MaxValue)
     {
+        var (first, tokenOrder) = match;
         var terms = probe.Evidence.Tokens;
         var articles = MatchedArticles(probe.Evidence, first.Evidence.Articles);
-        var order = articles > 0 ? first.Order : int.MaxValue;
+        var order = articles > 0 ? Math.Min(first.Order, compatibleOrder) : compatibleOrder;
         var covered = 0;
         // Приоритет даёт только строка, которая покрывает слово или подтверждённый артикул.
         foreach (var term in terms)
         {
-            if (!tokenOrder.TryGetValue(term, out var termOrder)) continue;
-            order = Math.Min(order, termOrder);
-            covered++;
+            if (tokenOrder.TryGetValue(term, out var termOrder))
+            {
+                order = Math.Min(order, termOrder);
+                covered++;
+            }
+            else if (compatible?.Contains(term) == true) covered++;
         }
         probe.Best.Score(first.DocumentId, terms.Count, covered, articles, order);
     }
 
     private sealed record DocumentCoverage(HistoryRow FirstRow, Dictionary<string, int> TokenOrder);
+
+    private static void ScoreCompatibleCoverage(HistoryProbe probe, HistoryCandidateIndex index,
+        IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema,
+        ExactCoverageIndex? exact = null)
+    {
+        var material = probe.Evidence;
+        var coverage = new Dictionary<(Guid DocumentId, (string Required, string References, string Literals) Signature, int Articles),
+            (HashSet<string> Material, HashSet<string> Covered, int Order)>();
+        var directAdditions = new Dictionary<(Guid DocumentId, string Articles), (HashSet<string> Covered, int Order)>();
+        foreach (var (documentId, previous, order) in index.Find(material))
+        {
+            if (MatchEvidence(material, previous, names, schema) is not { } match) continue;
+            var articles = MatchedArticles(match.Material, match.Previous.Articles);
+            if (articles == 0 && !match.Material.Tokens.Overlaps(match.Previous.Tokens)) continue;
+            var group = (documentId, (match.Material.RequiredLiteralSignature,
+                match.Material.Signature.References, match.Previous.Signature.Literals), articles);
+            if (!coverage.TryGetValue(group, out var entry)) entry = (match.Material.Tokens, [], order);
+            entry.Covered.UnionWith(match.Previous.Tokens);
+            coverage[group] = (entry.Material, entry.Covered, Math.Min(entry.Order, order));
+
+            // Возврат исходного UUID может дать ту же группу, что и прямое совпадение.
+            if (exact is null || match.Material.Signature != material.Signature
+                || match.Previous.Signature.Literals != material.Signature.Literals
+                || !match.Material.Tokens.SetEquals(material.Tokens)) continue;
+            var directGroup = (documentId, match.Previous.ArticleSignature);
+            if (!directAdditions.TryGetValue(directGroup, out var addition)) addition = ([], order);
+            addition.Covered.UnionWith(match.Previous.Tokens);
+            directAdditions[directGroup] = (addition.Covered, Math.Min(addition.Order, order));
+        }
+
+        foreach (var (key, entry) in coverage)
+            probe.Best.Score(key.DocumentId, entry.Material.Count, entry.Material.Count(entry.Covered.Contains), key.Articles, entry.Order);
+        if (exact is null || directAdditions.Count == 0) return;
+        foreach (var direct in exact.Find(material))
+            if (directAdditions.TryGetValue((direct.FirstRow.DocumentId, direct.FirstRow.Evidence.ArticleSignature), out var addition))
+                ScoreContributingRows(probe, direct, addition.Covered, addition.Order);
+    }
 
     internal sealed class CompetingSpellingIndex(HistoryRow[] history, ReferenceEvidence schema)
     {
@@ -108,22 +161,24 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private sealed class LiteralRows
         {
             private readonly HashSet<int> slots;
-            private readonly LiteralValueIndex<(HistoryRow Row, KeyValuePair<int, string>[] Literals)> byLiterals;
+            private readonly RowIndex<(HistoryRow Row, KeyValuePair<int, string>[] Literals)> rows;
+            private readonly Dictionary<KeyValuePair<int, string>, Dictionary<int, ulong>> byLiterals;
             private readonly int firstOrder;
 
             public LiteralRows((HistoryRow Row, KeyValuePair<int, string>[] Literals)[] entries)
             {
                 firstOrder = entries[0].Row.Order;
                 slots = entries[0].Literals.Select(pair => pair.Key).ToHashSet();
-                byLiterals = new(entries, entry => entry.Literals);
+                rows = new(entries);
+                byLiterals = rows.Index(entry => entry.Literals);
             }
 
             public IEnumerable<HistoryRow> Find(KeyEvidence evidence, KeyValuePair<int, string>[] literals,
                 ReferenceEvidence schema, int beforeOrder)
             {
                 if (firstOrder >= beforeOrder) return [];
-                var shared = literals.Where(pair => slots.Contains(pair.Key)).ToArray();
-                var candidates = byLiterals.Find(shared);
+                var candidates = rows.Find(literals.Where(pair => slots.Contains(pair.Key))
+                    .Select(pair => new RowFilter(byLiterals.GetValueOrDefault(pair))));
                 if (candidates.Length == 0 || candidates[0].Row.Order >= beforeOrder
                     || !schema.CompatibleCatalogTargets(evidence.CatalogTargets, candidates[0].Row.Evidence.CatalogTargets)) return [];
                 return candidates.TakeWhile(entry => entry.Row.Order < beforeOrder).Select(entry => entry.Row);
@@ -131,23 +186,59 @@ public sealed partial class SuggestLinksFromHistoryHandler
         }
     }
 
-    private sealed class LiteralValueIndex<TRow>(TRow[] rows, Func<TRow, IEnumerable<KeyValuePair<int, string>>> readLiterals)
+    internal readonly record struct RowFilter(Dictionary<int, ulong>? Primary, Dictionary<int, ulong>? Alternative = null)
     {
-        private readonly Dictionary<string, Dictionary<string, TRow[]>> bySharedSlots = [];
+        public int BlockCount => (Primary?.Count ?? 0) + (Alternative?.Count ?? 0);
 
-        public TRow[] Find(KeyValuePair<int, string>[] shared)
+        public IEnumerable<int> Blocks => (Primary?.Keys.AsEnumerable() ?? [])
+            .Union(Alternative?.Keys.AsEnumerable() ?? []).Order();
+
+        public ulong BitsAt(int block) => (Primary?.GetValueOrDefault(block) ?? 0) | (Alternative?.GetValueOrDefault(block) ?? 0);
+    }
+
+    internal sealed class RowIndex<TRow>(TRow[] rows)
+    {
+        private const int BlockSize = 64;
+
+        public Dictionary<TKey, Dictionary<int, ulong>> Index<TKey>(Func<TRow, IEnumerable<TKey>> keys) where TKey : notnull
         {
-            if (shared.Length == 0) return rows;
-            // Пустая позиция не ограничивает поиск. Для заполненных проверяем сразу сочетание значений.
-            var slots = string.Join(",", shared.Select(pair => pair.Key).Order());
-            if (!bySharedSlots.TryGetValue(slots, out var byValues))
+            var entries = new Dictionary<TKey, Dictionary<int, ulong>>();
+            for (var position = 0; position < rows.Length; position++)
             {
-                var positions = shared.Select(pair => pair.Key).ToHashSet();
-                bySharedSlots[slots] = byValues = rows.GroupBy(row => KeyEvidence.LiteralSignature(
-                        readLiterals(row).Where(pair => positions.Contains(pair.Key))))
-                    .ToDictionary(group => group.Key, group => group.ToArray());
+                var block = position / BlockSize;
+                var bit = 1UL << (position % BlockSize);
+                foreach (var key in keys(rows[position]))
+                {
+                    if (!entries.TryGetValue(key, out var blocks)) entries[key] = blocks = [];
+                    blocks[block] = blocks.GetValueOrDefault(block) | bit;
+                }
             }
-            return byValues.GetValueOrDefault(KeyEvidence.LiteralSignature(shared)) ?? [];
+            return entries;
+        }
+
+        public TRow[] Find(IEnumerable<RowFilter> filters)
+        {
+            var conditions = filters.ToArray();
+            if (conditions.Length == 0) return rows;
+            var smallest = conditions.MinBy(filter => filter.BlockCount);
+            if (smallest.BlockCount == 0) return [];
+            var matches = new List<TRow>();
+            // Каждый блок описывает до 64 строк. Сами строки читаются только после пересечения всех полей.
+            foreach (var block in smallest.Blocks)
+            {
+                var bits = ulong.MaxValue;
+                foreach (var filter in conditions)
+                {
+                    bits &= filter.BitsAt(block);
+                    if (bits == 0) break;
+                }
+                while (bits != 0)
+                {
+                    matches.Add(rows[block * BlockSize + BitOperations.TrailingZeroCount(bits)]);
+                    bits &= bits - 1;
+                }
+            }
+            return matches.ToArray();
         }
     }
 }

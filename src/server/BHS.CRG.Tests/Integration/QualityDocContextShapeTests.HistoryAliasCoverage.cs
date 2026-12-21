@@ -24,7 +24,8 @@ public partial class QualityDocContextShapeTests
             services.AddDbContext<AppDbContext>(options => options.AddInterceptors(reads))));
         using var scope = host.Services.CreateScope();
         var m = M(scope);
-        var parent = await CreateDirectoryAsync("Производители", null);
+        var root = await CreateDirectoryAsync("Общий справочник", null);
+        var parent = await CreateDirectoryAsync("Производители", root);
         var local = await CreateDirectoryAsync("Заводы А", parent);
         var sibling = await CreateDirectoryAsync("Заводы Б", parent);
         var retired = Guid.NewGuid().ToString(hyphens ? "D" : "N");
@@ -32,6 +33,8 @@ public partial class QualityDocContextShapeTests
             CatalogScope.System, null, Aliases: [retired]));
         var seed = await SeedAsync(scope, CatalogMaterialSchema(parent));
         var (act, material) = await CreateCatalogCsvTypesAsync(scope, local);
+        var widerMaterial = await m.Send(new CreateDocumentTypeCommand("Материал общего справочника", $"HC{Guid.NewGuid():N}"[..12],
+            DocumentTypeKind.Composite, null, J(CatalogMaterialSchema(root))));
         var stored = await ReadCatalogCsvRowAsync(scope, seed.SetId, act, "Кабель синий", retired);
         Assert.Equal(material, stored.MaterialTypeId);
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт завода А");
@@ -47,6 +50,12 @@ public partial class QualityDocContextShapeTests
             CatalogScope.System, null, Aliases: [retired]));
         Assert.Empty(await SuggestAsync(1, complete, partial));
         Assert.Empty(await SuggestAsync(1, partial, complete));
+        var flat = partial with { MaterialTypeId = null };
+        Assert.Empty(await SuggestAsync(1, complete, flat));
+        Assert.Empty(await SuggestAsync(1, flat, complete));
+        Assert.Empty(await SuggestAsync(1, complete, partial with { MaterialTypeId = widerMaterial.Id }));
+        var narrow = partial with { MaterialTypeId = material };
+        Assert.Equal(new[] { 1d, 0.67 }, (await SuggestAsync(1, complete, narrow)).Select(match => match.Score));
         var actual = await ProbeAsync("Синий кабель", maker.Id.ToString());
         var result = Assert.Single(await SuggestAsync(1, complete, partial, actual));
         Assert.Equal(actual.Key, result.MaterialKey);
@@ -71,6 +80,43 @@ public partial class QualityDocContextShapeTests
             var results = await M(reader).Send(new SuggestLinksFromHistoryQuery(seed.SetId, probes));
             Assert.Equal(expectedReads, reads.CatalogNameReads);
             return results;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_CombinesDirectCoverageAndOneSidedUuidAlias(bool hyphens)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var parent = await CreateDirectoryAsync("Производители", null);
+        var local = await CreateDirectoryAsync("Заводы А", parent);
+        var sibling = await CreateDirectoryAsync("Заводы Б", parent);
+        var retired = Guid.NewGuid().ToString(hyphens ? "D" : "N");
+        var seed = await SeedAsync(scope, CatalogMaterialSchema(parent));
+        var (act, material) = await CreateCatalogCsvTypesAsync(scope, local);
+        var broad = await ReadCatalogCsvRowAsync(scope, seed.SetId, seed.ActTypeId, "Кабель синий", retired);
+        var narrow = await ReadCatalogCsvRowAsync(scope, seed.SetId, act, "Гибкий", retired);
+        var current = await ReadCatalogCsvRowAsync(scope, seed.SetId, act, "Кабель синий гибкий медный", retired);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new(broad.Key, broad.Label, broad.MaterialTypeId), new(narrow.Key, narrow.Label, narrow.MaterialTypeId)], certificate.Id));
+
+        await AssertCoverageAsync();
+        await m.Send(new CreateCommonDataEntryCommand("Завод Б", sibling, J("{}"), CatalogScope.System, null, Aliases: [retired]));
+        await AssertCoverageAsync();
+
+        async Task<Guid> CreateDirectoryAsync(string name, Guid? parentId) =>
+            (await m.Send(new CreateDocumentTypeCommand(name, $"HC{Guid.NewGuid():N}"[..12],
+                DocumentTypeKind.Composite, parentId, J("{'fields':[]}")))).Id;
+
+        async Task AssertCoverageAsync()
+        {
+            var match = Assert.Single(await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+                [new(current.Key, current.Label) { MaterialTypeId = material }])));
+            Assert.Equal(certificate.Id, match.QualityDocumentId);
+            Assert.Equal(0.75, match.Score);
         }
     }
 
@@ -297,11 +343,15 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void HistorySuggestion_ResolvedAliasIndexSkipsDisjointCompoundLiterals(bool resolvedInHistory, bool originalUuid)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void HistorySuggestion_ResolvedAliasIndexSkipsDisjointPairs(bool resolvedInHistory, bool originalUuid, bool crossSupplier)
     {
         const int batchSize = 400;
         var makers = CatalogType("Производители", "{'fields':[]}");
@@ -309,12 +359,12 @@ public partial class QualityDocContextShapeTests
         var material = CatalogType("Кабель", CompoundMaterialSchema(makers.Id, suppliers.Id));
         var maker = Guid.NewGuid();
         var retired = Guid.NewGuid();
-        var supplier = Guid.NewGuid();
+        var supplier = new[] { Guid.NewGuid(), Guid.NewGuid() };
         DocumentType[] types = [makers, suppliers, material];
         var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, new HashSet<Guid>()),
             types.ToDictionary(type => type.Id), new HashSet<Guid>(), new Dictionary<Guid, Guid>
             {
-                [maker] = makers.Id, [supplier] = suppliers.Id,
+                [maker] = makers.Id, [supplier[0]] = suppliers.Id, [supplier[1]] = suppliers.Id,
             });
         var snapshots = new MaterialLinkSnapshotBuilder(types);
         var articles = new[] { Guid.NewGuid(), Guid.NewGuid() };
@@ -324,40 +374,46 @@ public partial class QualityDocContextShapeTests
         var history = Enumerable.Range(0, batchSize).Select(row =>
         {
             var group = row / (batchSize / 2);
-            var evidence = Evidence(resolvedInHistory, row, articles[group], numbers[group]);
+            var evidence = Evidence(resolvedInHistory, row, articles[group], group);
             return new HistoryRow(Guid.NewGuid(), evidence with { Literals = new(evidence.Literals, counter) }, row);
         }).ToArray();
         var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         if (!originalUuid) names.Add(new(1, maker, null), new HashSet<string> { "север" });
         var index = new HistoryCandidateIndex(history, names, schema);
 
-        var positive = Evidence(!resolvedInHistory, null, articles[0], numbers[0]);
+        var positive = Evidence(!resolvedInHistory, null, articles[0], 0);
         Assert.Equal(history.Take(batchSize / 2), index.Find(positive));
         comparisons = 0;
         foreach (var row in Enumerable.Range(0, batchSize))
         {
             var group = row / (batchSize / 2);
-            Assert.Empty(index.Find(Evidence(!resolvedInHistory, null, articles[group], numbers[1 - group])));
+            Assert.Empty(index.Find(Evidence(!resolvedInHistory, null, articles[group], 1 - group)));
         }
         Assert.Equal(0, comparisons);
         Assert.Equal(history.Take(batchSize / 2), index.Find(Evidence(!resolvedInHistory, null, articles[0], null)));
 
-        KeyEvidence Evidence(bool resolved, int? index, Guid article, Guid? number)
+        KeyEvidence Evidence(bool resolved, int? index, Guid article, int? group)
         {
             var label = index is { } row ? $"кабель медный поставка{row}" : "кабель медный";
             var manufacturer = resolved ? maker.ToString() : originalUuid ? retired.ToString() : "север";
-            var key = $"{label} | {manufacturer} | {supplier} | {article} | {number}";
+            var vendor = crossSupplier ? group is { } position ? supplier[position] : (Guid?)null : supplier[0];
+            var number = crossSupplier ? numbers[0] : group is { } column ? numbers[column] : (Guid?)null;
+            var key = $"{label} | {manufacturer} | {vendor} | {article} | {number}";
             var evidence = ReadEvidence(key, schema, snapshots.Capture(key, originalUuid || resolved ? material.Id : null));
             return originalUuid && resolved ? evidence with { OriginalReferences = new Dictionary<int, Guid> { [1] = retired } } : evidence;
         }
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task HistorySuggestion_BatchAfterResolvingNameUsesCompoundLiterals(bool resolvedInHistory, bool originalUuid)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public async Task HistorySuggestion_BatchAfterResolvingNameUsesBothFields(bool resolvedInHistory, bool originalUuid, bool crossSupplier)
     {
         const int batchSize = 400;
         var reads = new MaterialReadQueryProbe();
@@ -371,6 +427,8 @@ public partial class QualityDocContextShapeTests
         var maker = await m.Send(new CreateCommonDataEntryCommand("Север", makers, J("{}"),
             CatalogScope.System, null, Aliases: [retired]));
         var supplier = await m.Send(new CreateCommonDataEntryCommand("Поставка", suppliers, J("{}"), CatalogScope.System, null));
+        var otherSupplier = crossSupplier ? await m.Send(new CreateCommonDataEntryCommand("Другая поставка", suppliers,
+            J("{}"), CatalogScope.System, null)) : supplier;
         var seed = await SeedAsync(scope, CompoundMaterialSchema(makers, suppliers));
         Guid? otherType = null;
         if (originalUuid)
@@ -384,16 +442,16 @@ public partial class QualityDocContextShapeTests
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, Enumerable.Range(0, batchSize).Select(index =>
         {
             var group = index / (batchSize / 2);
-            return new MaterialLinkInput(Key(resolvedInHistory, $"кабель медный поставка{index}", articles[group], numbers[group]),
+            return new MaterialLinkInput(Key(resolvedInHistory, $"кабель медный поставка{index}", articles[group], group),
                 "Поставка кабеля", resolvedInHistory ? seed.MaterialTypeId : otherType);
         }).ToArray(), certificate.Id));
 
         var probes = Enumerable.Range(0, batchSize).Select(index =>
         {
             var group = index / (batchSize / 2);
-            return Probe($"кабель медный запрос{index}", articles[group], numbers[1 - group]);
+            return Probe($"кабель медный запрос{index}", articles[group], 1 - group);
         }).ToArray();
-        var positive = Probe("кабель медный контроль", articles[0], numbers[0]);
+        var positive = Probe("кабель медный контроль", articles[0], 0);
         using var reader = host.Services.CreateScope();
         reads.Reset(reader.ServiceProvider.GetRequiredService<AppDbContext>());
         var result = Assert.Single(await M(reader).Send(new SuggestLinksFromHistoryQuery(seed.SetId, [.. probes, positive])));
@@ -405,17 +463,43 @@ public partial class QualityDocContextShapeTests
             (await m.Send(new CreateDocumentTypeCommand(name, $"HC{Guid.NewGuid():N}"[..12], DocumentTypeKind.Composite,
                 parent, J(schema)))).Id;
 
-        string Key(bool resolved, string label, Guid article, Guid number)
+        string Key(bool resolved, string label, Guid article, int group)
         {
             var manufacturer = originalUuid ? retired : resolved ? maker.Id.ToString() : "север";
-            return $"{label} | {manufacturer} | {supplier.Id} | {article} | {number}";
+            var vendor = group == 0 ? supplier : otherSupplier;
+            return $"{label} | {manufacturer} | {vendor.Id} | {article} | {numbers[crossSupplier ? 0 : group]}";
         }
 
-        SuggestMaterial Probe(string label, Guid article, Guid number) =>
-            new(Key(!resolvedInHistory, label, article, number), label)
+        SuggestMaterial Probe(string label, Guid article, int group) =>
+            new(Key(!resolvedInHistory, label, article, group), label)
             {
                 MaterialTypeId = resolvedInHistory ? otherType : seed.MaterialTypeId,
             };
+    }
+
+    [Fact]
+    public void HistorySuggestion_DoesNotRebuildIndexForEachSetOfEmptyFields()
+    {
+        const int batchSize = 400;
+        const int optionalFields = 9;
+        var saved = Enumerable.Range(0, batchSize).ToArray();
+        var index = new RowIndex<int>(saved);
+        var visits = 0;
+        var values = index.Index(row =>
+        {
+            visits++;
+            return Enumerable.Range(1, optionalFields).Select(slot => (slot, row % 2)).Prepend((0, 1));
+        });
+        Assert.Equal(batchSize, visits);
+        var differentArticle = new RowFilter(values.GetValueOrDefault((0, 2)));
+        foreach (var mask in saved)
+        {
+            var filters = Enumerable.Range(1, optionalFields).Where(slot => (mask & (1 << (slot - 1))) != 0)
+                .Select(slot => new RowFilter(values.GetValueOrDefault((slot, 1))));
+            Assert.Empty(index.Find(filters.Append(differentArticle)));
+        }
+        Assert.Equal(batchSize, visits);
+        Assert.Equal(saved.Where(row => row % 2 == 1), index.Find([new(values[(0, 1)]), new(values[(9, 1)])]));
     }
 
     private static string CompoundMaterialSchema(Guid maker, Guid supplier) => $$"""
