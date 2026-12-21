@@ -1,0 +1,96 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Application.Templates;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+public partial class QualityDocContextShapeTests
+{
+    [Fact]
+    public async Task IdentityOrderPreviewPreservesExactMatchAndLegacyHttpWarning()
+    {
+        TypstRequired.Ensure();
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var units = await DefineUnitsAsync(scope);
+        var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
+        var original = Schema(1, 2);
+        var seed = await SeedAsync(scope, original);
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+            {'Материалы':[{'Артикул':'{{unit.Id}}','Единица':{'$ref':'catalog','entryId':'{{unit.Id}}'} }]}
+            """)));
+        var documentReader = scope.ServiceProvider.GetRequiredService<IDocumentReferenceSourceReader>();
+        var source = Assert.Single(await documentReader.ReadDocumentReferenceSourcesAsync([act.Id, unit.Id], default));
+        Assert.Equal(act.Id, source.Id);
+        Assert.NotNull(source.Facet);
+        var exact = await AddCertAsync(scope, seed.CertTypeId, "QA-EXACT");
+        var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"{unit.Id} | {unit.Id}")], exact.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"{unit.Id} | ")], legacy.Id));
+        var beforePrepared = await BuildPreparedAsync(scope, act.Id);
+        Assert.Equal("QA-EXACT", CertificateName(MaterialOf(beforePrepared)));
+        Assert.Contains("QA-LEGACY", await PrintOrdinaryPdfAsync());
+
+        using var draft = J(Schema(2, 1));
+        var preview = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, draft));
+        Assert.True(preview.Changed);
+        Assert.Equal(new[] { "Артикул", "Единица" }, preview.Before);
+        Assert.Equal(new[] { "Единица", "Артикул" }, preview.After);
+        Assert.Equal(0, preview.AffectedLinks);
+        Assert.Equal(0, preview.LostLinks);
+        Assert.Equal(0, preview.ConflictingLinks);
+        Assert.Equal(0, preview.UnverifiedLinks);
+
+        using var client = await GrantedSignIn.WithPermissionsAsync(fixture, "core.types.edit");
+        using var response = await client.PostAsJsonAsync($"/api/document-types/{seed.MaterialTypeId}/identity-impact",
+            new { Schema = draft.RootElement.GetRawText() });
+        response.EnsureSuccessStatusCode();
+        var warning = Assert.IsType<IdentityImpact>(await response.Content.ReadFromJsonAsync<IdentityImpact>());
+        Assert.True(warning.Changed);
+        Assert.Equal(preview.Before, warning.Before.ToArray());
+        Assert.Equal(preview.After, warning.After.ToArray());
+        Assert.Equal(2, warning.AffectedLinks);
+        var stored = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(seed.MaterialTypeId);
+        using var originalSchema = J(original);
+        Assert.True(JsonElement.DeepEquals(originalSchema.RootElement, stored!.Schema.RootElement));
+        Assert.Contains("QA-LEGACY", await PrintOrdinaryPdfAsync());
+
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, draft));
+        Assert.Equal("QA-EXACT", CertificateName(MaterialOf(await BuildPreparedAsync(scope, act.Id))));
+        Assert.Contains("NO-CERT", await PrintOrdinaryPdfAsync());
+        var links = await scope.ServiceProvider.GetRequiredService<IRepository<MaterialQualityLink>>().GetAllAsync();
+        Assert.Equal(new[] { $"{unit.Id} | ", $"{unit.Id} | {unit.Id}" }, links.Select(link => link.MaterialKey).Order());
+
+        string Schema(int articleOrder, int referenceOrder) => $$"""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity:{{articleOrder}}']},
+              {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:{{referenceOrder}}']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """;
+
+        static JsonElement MaterialOf(GenerationContext context) => ((JsonElement)context.Data["Материалы"]!)[0];
+
+        async Task<string> PrintOrdinaryPdfAsync()
+        {
+            var view = DocumentView.From((await m.Send(new GetDocumentInstanceQuery(act.Id)))!);
+            var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+            var context = await builder.BuildAsync(view, TestAccess.All, await builder.LoadSchemasAsync(default), default);
+            var generator = scope.ServiceProvider.GetRequiredService<IDocumentGeneratorFactory>().Create(OutputFormat.Pdf);
+            var bytes = await generator.GenerateAsync(new("""
+                #let row = json("data.json").at("Материалы").first()
+                #let cert = row.at("Качество", default: none)
+                #if cert == none { [NO-CERT] } else { cert.at("displayName") }
+                """, OutputFormat.Pdf, context.Context));
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open(bytes);
+            return pdf.GetPage(1).Text;
+        }
+    }
+}

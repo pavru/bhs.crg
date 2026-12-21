@@ -1,5 +1,6 @@
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
@@ -12,8 +13,13 @@ namespace BHS.CRG.Infrastructure.Persistence;
 /// Репозиторий единого <see cref="DomainObject"/> (issue #84). Грузит документную фасету и её
 /// сгенерированные файлы — для общих данных фасета просто отсутствует (null).
 /// </summary>
-public partial class DomainObjectRepository(AppDbContext db) : Repository<DomainObject>(db), IDomainObjectRepository
+public partial class DomainObjectRepository(AppDbContext db) : Repository<DomainObject>(db), IDomainObjectRepository,
+    IDocumentReferenceSourceReader
 {
+    public async Task<IReadOnlyList<DomainObject>> ReadDocumentReferenceSourcesAsync(Guid[] ids, CancellationToken ct) =>
+        await Db.DomainObjects.AsNoTracking().Include(row => row.Facet)
+            .Where(row => ids.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set && row.Facet != null).ToListAsync(ct);
+
     public async Task<HashSet<Guid>> OnecMatchTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
         (await Db.OnecMatches.Where(match => match.LocalPositionId != null && ids.Contains(match.LocalPositionId.Value))
             .Select(match => match.LocalPositionId!.Value).Distinct().ToListAsync(ct)).ToHashSet();
