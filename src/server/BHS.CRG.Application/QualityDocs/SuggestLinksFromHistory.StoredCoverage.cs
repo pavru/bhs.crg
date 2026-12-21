@@ -105,36 +105,49 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private static string SlotSignature(IEnumerable<KeyValuePair<int, string>> literals) =>
             string.Join(",", literals.Select(pair => pair.Key).Order());
 
-        private sealed class LiteralRows((HistoryRow Row, KeyValuePair<int, string>[] Literals)[] entries)
+        private sealed class LiteralRows
         {
-            private readonly HashSet<int> slots = entries[0].Literals.Select(pair => pair.Key).ToHashSet();
-            private readonly HistoryRow[] rows = entries.Select(entry => entry.Row).ToArray();
-            private readonly Dictionary<string, ILookup<string, HistoryRow>> bySharedSlots = [];
+            private readonly HashSet<int> slots;
+            private readonly LiteralValueIndex<(HistoryRow Row, KeyValuePair<int, string>[] Literals)> byLiterals;
+            private readonly int firstOrder;
+
+            public LiteralRows((HistoryRow Row, KeyValuePair<int, string>[] Literals)[] entries)
+            {
+                firstOrder = entries[0].Row.Order;
+                slots = entries[0].Literals.Select(pair => pair.Key).ToHashSet();
+                byLiterals = new(entries, entry => entry.Literals);
+            }
 
             public IEnumerable<HistoryRow> Find(KeyEvidence evidence, KeyValuePair<int, string>[] literals,
                 ReferenceEvidence schema, int beforeOrder)
             {
-                if (rows[0].Order >= beforeOrder) return [];
+                if (firstOrder >= beforeOrder) return [];
                 var shared = literals.Where(pair => slots.Contains(pair.Key)).ToArray();
-                var candidates = shared.Length == 0 ? rows : FindByValues(shared);
-                return candidates.FirstOrDefault() is { } first && first.Order < beforeOrder
-                    && schema.CompatibleCatalogTargets(evidence.CatalogTargets, first.Evidence.CatalogTargets)
-                    ? candidates.TakeWhile(row => row.Order < beforeOrder) : [];
+                var candidates = byLiterals.Find(shared);
+                if (candidates.Length == 0 || candidates[0].Row.Order >= beforeOrder
+                    || !schema.CompatibleCatalogTargets(evidence.CatalogTargets, candidates[0].Row.Evidence.CatalogTargets)) return [];
+                return candidates.TakeWhile(entry => entry.Row.Order < beforeOrder).Select(entry => entry.Row);
             }
+        }
+    }
 
-            private IEnumerable<HistoryRow> FindByValues(KeyValuePair<int, string>[] shared)
+    private sealed class LiteralValueIndex<TRow>(TRow[] rows, Func<TRow, IEnumerable<KeyValuePair<int, string>>> readLiterals)
+    {
+        private readonly Dictionary<string, Dictionary<string, TRow[]>> bySharedSlots = [];
+
+        public TRow[] Find(KeyValuePair<int, string>[] shared)
+        {
+            if (shared.Length == 0) return rows;
+            // Пустая позиция не ограничивает поиск. Для заполненных проверяем сразу сочетание значений.
+            var slots = string.Join(",", shared.Select(pair => pair.Key).Order());
+            if (!bySharedSlots.TryGetValue(slots, out var byValues))
             {
-                // Индексируем сочетание заполненных с обеих сторон позиций. Пустая позиция не ограничивает поиск.
-                var signature = SlotSignature(shared);
-                if (!bySharedSlots.TryGetValue(signature, out var byValues))
-                {
-                    var positions = shared.Select(pair => pair.Key).ToHashSet();
-                    bySharedSlots[signature] = byValues = entries.ToLookup(
-                        entry => KeyEvidence.LiteralSignature(entry.Literals.Where(pair => positions.Contains(pair.Key))),
-                        entry => entry.Row);
-                }
-                return byValues[KeyEvidence.LiteralSignature(shared)];
+                var positions = shared.Select(pair => pair.Key).ToHashSet();
+                bySharedSlots[slots] = byValues = rows.GroupBy(row => KeyEvidence.LiteralSignature(
+                        readLiterals(row).Where(pair => positions.Contains(pair.Key))))
+                    .ToDictionary(group => group.Key, group => group.ToArray());
             }
+            return byValues.GetValueOrDefault(KeyEvidence.LiteralSignature(shared)) ?? [];
         }
     }
 }

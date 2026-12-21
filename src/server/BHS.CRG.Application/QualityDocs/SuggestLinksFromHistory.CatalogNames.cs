@@ -41,14 +41,17 @@ public sealed partial class SuggestLinksFromHistoryHandler
         var rescored = new List<HistoryProbe>(active.Count);
         foreach (var probe in probes)
         {
-            if (!active.Contains(probe) && !documentsWithExcludedRows.Contains(probe.Best.DocumentId)) resolvedProbes.Add(probe);
-            else if (ResolveCatalogNameEvidence(probe.Evidence, names) is { } resolved)
+            // Уже прочитанные имена относятся и к строкам, которые не запускали поиск.
+            if (ResolveCatalogNameEvidence(probe.Evidence, names) is not { } resolved) continue;
+            if (ReferenceEquals(resolved, probe.Evidence) && !active.Contains(probe)
+                && !documentsWithExcludedRows.Contains(probe.Best.DocumentId))
             {
-                // При разрешении алиасов строки могут быть исключены или сменить группу покрытия.
-                var updated = probe with { Evidence = resolved, Best = probe.Best.Fresh(), CompareCompatible = true };
-                resolvedProbes.Add(updated);
-                rescored.Add(updated);
+                resolvedProbes.Add(probe);
+                continue;
             }
+            var updated = probe with { Evidence = resolved, Best = probe.Best.Fresh(), CompareCompatible = true };
+            resolvedProbes.Add(updated);
+            rescored.Add(updated);
         }
         var orderedHistory = resolvedHistory.ToArray();
         ScoreExactCoverage(rescored.ToArray(), orderedHistory, names.Schema);
