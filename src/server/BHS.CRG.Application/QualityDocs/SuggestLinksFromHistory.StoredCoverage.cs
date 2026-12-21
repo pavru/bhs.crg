@@ -170,6 +170,9 @@ public sealed partial class SuggestLinksFromHistoryHandler
                 return;
             }
 
+            if (conflicts.Length > 1 && TryScoreIndependentParts(parts, conflicts.ToHashSet(), possible, ref best))
+                return;
+
             var limit = CoverageLimit(parts, conflicts, possible);
             if (!best.CanImprove(limit, earliest)) return;
 
@@ -181,6 +184,62 @@ public sealed partial class SuggestLinksFromHistoryHandler
             {
                 FindBestCoverage([.. card, .. unknown], terms, ref best);
                 if (!best.CanImprove(limit, earliest)) return;
+            }
+        }
+
+        private static bool TryScoreIndependentParts(CoveragePart[] parts, HashSet<int> conflicts,
+            HashSet<string> terms, ref CoverageScore best)
+        {
+            var byConflict = parts.ToLookup(part => part.Confirmed.Keys.Any(conflicts.Contains));
+            var compatible = byConflict[false];
+            // Эти строки совместимы с любым выбором карточек. Их слова больше не связывают варианты.
+            var covered = compatible.SelectMany(part => part.Covered).Where(terms.Contains).ToHashSet();
+            var remaining = covered.Count == 0 ? terms : terms.Except(covered).ToHashSet();
+            var components = CoverageComponents(byConflict[true].ToArray(), conflicts, remaining);
+            if (components.Length == 1 && !compatible.Any()) return false;
+
+            var words = covered.Count;
+            var earliest = compatible.Select(part => part.Order).DefaultIfEmpty(int.MaxValue).Min();
+            // Между компонентами нет ни конфликтов карточек, ни общих непокрытых слов.
+            foreach (var component in components)
+            {
+                var score = new CoverageScore(0, int.MaxValue);
+                FindBestCoverage(component, remaining, ref score);
+                words += score.Words;
+                earliest = Math.Min(earliest, score.Order);
+            }
+            if (best.CanImprove(words, earliest)) best = new(words, earliest);
+            return true;
+        }
+
+        private static CoveragePart[][] CoverageComponents(CoveragePart[] parts, HashSet<int> conflicts, HashSet<string> terms)
+        {
+            var parents = Enumerable.Range(0, parts.Length).ToArray();
+            var bySlot = new Dictionary<int, int>();
+            var byWord = new Dictionary<string, int>();
+            for (var index = 0; index < parts.Length; index++)
+            {
+                foreach (var slot in parts[index].Confirmed.Keys.Where(conflicts.Contains))
+                    Connect(bySlot, slot, index);
+                foreach (var word in parts[index].Covered.Where(terms.Contains))
+                    Connect(byWord, word, index);
+            }
+            return Enumerable.Range(0, parts.Length).GroupBy(Root, index => parts[index])
+                .Select(group => group.ToArray()).ToArray();
+
+            void Connect<TKey>(Dictionary<TKey, int> firstByKey, TKey key, int index) where TKey : notnull
+            {
+                if (!firstByKey.TryAdd(key, index)) parents[Root(index)] = Root(firstByKey[key]);
+            }
+
+            int Root(int index)
+            {
+                while (parents[index] != index)
+                {
+                    parents[index] = parents[parents[index]];
+                    index = parents[index];
+                }
+                return index;
             }
         }
 
