@@ -80,7 +80,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var probes = materials.Select(probe => new HistoryProbe(probe.Material,
             ReadEvidence(probe.Material.Key, references, probe.Roles), new BestMatch(docNames))).ToArray();
         var storedHistory = history.Where(row => row.Evidence.NameTargets.Count == 0).ToArray();
-        ScoreStoredCoverage(ProbesWithoutCompetingSpellings(probes, storedHistory, references), storedHistory, references);
+        ScoreStoredCoverage(probes, storedHistory, references);
         var (resolvedProbes, resolvedHistory, schema, names) = await ResolveCatalogNamesAsync(setId, probes, history,
             references, ct);
         return FindSuggestions(resolvedProbes, resolvedHistory, schema, docNames, names);
@@ -110,42 +110,6 @@ public sealed partial class SuggestLinksFromHistoryHandler(
                     docNames[best.DocumentId], Math.Round(best.Value, 2)));
         }
         return result.OrderByDescending(row => row.Score).ToList();
-    }
-
-    private static void ScoreStoredCoverage(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
-    {
-        ScoreExactCoverage(probes, history, schema);
-        var hasLiterals = history.Any(row => row.Evidence.Literals.Count > 0);
-        var index = new Lazy<HistoryCandidateIndex>(() => new(history, NoAliases, schema));
-        // Совместимые сохранённые ключи учитываем до чтения имён и независимо от наличия алиасов.
-        foreach (var probe in probes)
-            if ((hasLiterals || probe.Evidence.Literals.Count > 0)
-                && (!probe.Best.IsComplete(probe.Evidence) || probe.Best.Order > 0))
-                ScoreCompatibleCoverage(probe, index.Value, NoAliases, schema);
-    }
-
-    private static void ScoreExactCoverage(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
-    {
-        var coverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId,
-                row.Evidence.ArticleSignature, row.Evidence.CatalogTargetSignature))
-            .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.First(),
-                group.SelectMany(row => row.Evidence.Tokens).ToHashSet()));
-        foreach (var group in probes.GroupBy(probe => (probe.Evidence.Signature, probe.Evidence.CatalogTargetSignature)))
-        {
-            var targets = group.First().Evidence.CatalogTargets;
-            // Объединяем покрытие сертификата после отсечения несовместимых справочников.
-            var compatible = coverage[group.Key.Signature]
-                .Where(match => schema.CompatibleCatalogTargets(targets, match.FirstRow.Evidence.CatalogTargets))
-                .GroupBy(match => (match.FirstRow.DocumentId, match.FirstRow.Evidence.ArticleSignature));
-            foreach (var matches in compatible)
-            {
-                var first = matches.First();
-                var covered = matches.Count() == 1 ? first.Tokens : matches.SelectMany(match => match.Tokens).ToHashSet();
-                foreach (var probe in group)
-                    probe.Best.Score(first.FirstRow.DocumentId, probe.Evidence.Tokens, covered,
-                        MatchedArticles(probe.Evidence, first.FirstRow.Evidence.Articles), first.FirstRow.Order);
-            }
-        }
     }
 
     private static MaterialLinkSnapshot? ReadRoles(string key, Guid? typeId, MaterialLinkSnapshotBuilder roles)
@@ -354,8 +318,6 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         public bool CompareCompatible { get; init; }
     }
 
-    private sealed record DocumentCoverage(HistoryRow FirstRow, HashSet<string> Tokens);
-
     private sealed class BestMatch(IReadOnlyDictionary<Guid, string> docNames)
     {
         public Guid DocumentId { get; private set; }
@@ -365,11 +327,11 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 
         public bool IsComplete(KeyEvidence evidence) => Value >= 1 && articles == evidence.Articles.Count;
 
-        public void Score(Guid doc, HashSet<string> materialTokens, HashSet<string> covered, int matchedArticles, int order)
+        public void Score(Guid doc, int materialTokens, int coveredTokens, int matchedArticles, int order)
         {
-            var compared = materialTokens.Count + matchedArticles;
+            var compared = materialTokens + matchedArticles;
             if (compared == 0 || !docNames.ContainsKey(doc) || matchedArticles < articles) return;
-            var similarity = (double)(materialTokens.Count(covered.Contains) + matchedArticles) / compared;
+            var similarity = (double)(coveredTokens + matchedArticles) / compared;
             var score = matchedArticles > 0 ? Threshold + (1 - Threshold) * similarity : similarity;
             var comparison = score.CompareTo(Value);
             if (score < Threshold || matchedArticles == articles && (comparison < 0 || comparison == 0 && order >= Order)) return;
@@ -445,7 +407,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
         foreach (var match in CompatibleCoverage(probe.Evidence, index.Find(probe.Evidence), names, schema))
-            probe.Best.Score(match.DocumentId, match.Material, match.Covered, match.Articles, match.Order);
+            probe.Best.Score(match.DocumentId, match.Material.Count, match.Material.Count(match.Covered.Contains), match.Articles, match.Order);
     }
 
     private static IEnumerable<(Guid DocumentId, HashSet<string> Material, HashSet<string> Covered, int Articles, int Order)>
@@ -457,9 +419,10 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         foreach (var (documentId, previous, order) in candidates)
         {
             if (MatchEvidence(material, previous, names, schema) is not { } match) continue;
+            var articles = MatchedArticles(match.Material, match.Previous.Articles);
+            if (articles == 0 && !match.Material.Tokens.Overlaps(match.Previous.Tokens)) continue;
             var group = (documentId, match.Material.Signature.References,
-                match.Material.RequiredLiteralSignature, match.Previous.Signature.Literals,
-                MatchedArticles(match.Material, match.Previous.Articles));
+                match.Material.RequiredLiteralSignature, match.Previous.Signature.Literals, articles);
             if (!coverage.TryGetValue(group, out var entry))
                 entry = (match.Material.Tokens, [], order);
             entry.Covered.UnionWith(match.Previous.Tokens);

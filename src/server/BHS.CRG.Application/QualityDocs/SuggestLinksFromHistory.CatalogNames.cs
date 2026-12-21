@@ -133,31 +133,6 @@ public sealed partial class SuggestLinksFromHistoryHandler
         }
     }
 
-    private static HistoryProbe[] ProbesWithoutCompetingSpellings(HistoryProbe[] probes, HistoryRow[] storedHistory,
-        ReferenceEvidence schema)
-    {
-        // Разные написания могут обозначать разные карточки. Проверяем их до оценки только у строк,
-        // которые могли бы совпасть по сохранённым ссылкам и дать покрытие сертификата.
-        var spellings = new Lazy<ILookup<(string References, int Slot, string Token), (string Raw, IEnumerable<KeyEvidence> Rows)>>(() =>
-            storedHistory.SelectMany(row => UnresolvedReferenceSpellings(row.Evidence, schema)
-                    .Select(part => (part.Slot, part.Token, part.Raw, row.Evidence)))
-                .GroupBy(part => (part.Evidence.Signature.References, part.Slot, part.Token, part.Raw), part => part.Evidence)
-                .ToLookup(group => (group.Key.References, group.Key.Slot, group.Key.Token),
-                    group => (group.Key.Raw, (IEnumerable<KeyEvidence>)group)));
-        return probes.Where(probe => probe.Evidence.NameTargets.Count == 0 && !HasCompetingSpelling(probe.Evidence)).ToArray();
-
-        bool HasCompetingSpelling(KeyEvidence evidence) => UnresolvedReferenceSpellings(evidence, schema)
-            .Any(part => spellings.Value[(evidence.Signature.References, part.Slot, part.Token)]
-                .Any(group => group.Raw != part.Raw && group.Rows.Any(previous =>
-                    schema.CompatibleCatalogTargets(evidence.CatalogTargets, previous.CatalogTargets)
-                    && !HasConflictingFixedLiterals(evidence, previous, schema))));
-    }
-
-    private static IEnumerable<(int Slot, string Token, string Raw)> UnresolvedReferenceSpellings(
-        KeyEvidence evidence, ReferenceEvidence schema) => CatalogNameSlots(evidence, schema)
-        .Where(part => evidence.References.ContainsKey(part.Slot))
-        .SelectMany(part => MatchTokens(evidence).Distinct().Select(token => (part.Slot, token, evidence.SourceParts[part.Slot])));
-
     private static Guid[] RequestedFamilies(IReadOnlySet<NamedSlot> requests, IEnumerable<KeyEvidence> evidence, ReferenceEvidence schema)
     {
         var flat = requests.Where(request => request.Target is null).Select(request => request.Slot).ToHashSet();
@@ -178,10 +153,12 @@ public sealed partial class SuggestLinksFromHistoryHandler
         {
             var raw = evidence.SourceParts[slot];
             var cards = names.InTarget(slot, target, raw);
-            if (cards.Count != 1)
+            // Несколько карточек не подтверждают исходный UUID для одностороннего сравнения.
+            if (cards.Count > 1) return null;
+            if (cards.Count == 0)
             {
-                if (target is { } declared && evidence.NameTargets.ContainsKey(slot) && (cards.Count > 1
-                        || Guid.TryParse(raw, out var id) && names.Schema.IsForeignReference(id, declared))) return null;
+                if (target is { } declared && evidence.NameTargets.ContainsKey(slot)
+                    && Guid.TryParse(raw, out var id) && names.Schema.IsForeignReference(id, declared)) return null;
                 continue;
             }
             resolved ??= ReadUuids(evidence.SourceParts);

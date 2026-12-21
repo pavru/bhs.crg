@@ -166,6 +166,9 @@ public partial class QualityDocContextShapeTests
         await m.Send(new CreateCommonDataEntryCommand("Второй производитель", makers, J("{}"),
             CatalogScope.System, null, Aliases: [withHyphens]));
         Assert.Empty(await SuggestAsync());
+        await m.Send(new CreateCommonDataEntryCommand("Третий производитель", makers, J("{}"),
+            CatalogScope.System, null, Aliases: [withoutHyphens]));
+        Assert.Empty(await SuggestAsync());
 
         async Task AssertSharedSuggestionAsync()
         {
