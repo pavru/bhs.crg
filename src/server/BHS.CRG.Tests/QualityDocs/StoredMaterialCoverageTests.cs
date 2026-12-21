@@ -50,8 +50,10 @@ public class StoredMaterialCoverageTests
         Assert.InRange(allocated, 0, 8 * 1024 * 1024);
     }
 
-    [Fact]
-    public void BoundsCoverageSearchWhenAdjacentPairsAlwaysCoverTheSameWord()
+    [Theory]
+    [InlineData(true, 8)]
+    [InlineData(false, 240)]
+    public void BoundsCoverageSearchWhenAdjacentPairsShareWords(bool guaranteed, int allocationLimitMiB)
     {
         const int pairs = 12;
         var words = Enumerable.Range(0, pairs * 4).Select(index => $"слово{index}").ToArray();
@@ -64,8 +66,11 @@ public class StoredMaterialCoverageTests
             var pair = index / 4;
             var row = index % 4;
             var covered = wordPositions[row].Select(position => words[4 * pair + position]).ToHashSet();
-            if (row < 2 && pair > 0) covered.Add(shared[pair - 1]);
-            if (row < 2 && pair < shared.Length) covered.Add(shared[pair]);
+            if (row == 0 || guaranteed && row == 1)
+            {
+                if (pair > 0) covered.Add(shared[pair - 1]);
+                if (pair < shared.Length) covered.Add(shared[pair]);
+            }
             coverage.Add(new Dictionary<int, Guid> { [index / 2] = Guid.NewGuid() }, covered, index);
         }
 
@@ -74,7 +79,7 @@ public class StoredMaterialCoverageTests
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(new CoverageScore(3 * pairs + shared.Length, 0), result);
-        Assert.InRange(allocated, 0, 8 * 1024 * 1024);
+        Assert.InRange(allocated, 0, allocationLimitMiB * 1024L * 1024);
     }
 
     [Fact]

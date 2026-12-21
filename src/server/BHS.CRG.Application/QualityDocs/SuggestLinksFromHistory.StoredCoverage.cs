@@ -158,8 +158,15 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
         private static void FindBestCoverage(CoveragePart[] parts, HashSet<string> terms, ref CoverageScore best)
         {
-            var earliest = parts.Min(part => part.Order);
-            var possible = parts.SelectMany(part => part.Covered).Where(terms.Contains).ToHashSet();
+            var earliest = int.MaxValue;
+            var possible = new HashSet<string>();
+            foreach (var part in parts)
+            {
+                earliest = Math.Min(earliest, part.Order);
+                foreach (var word in part.Covered)
+                    if (terms.Contains(word))
+                        possible.Add(word);
+            }
             if (!best.CanImprove(possible.Count, earliest)) return;
 
             var conflicts = parts.SelectMany(part => part.Confirmed).Distinct().GroupBy(pair => pair.Key, pair => pair.Value)
@@ -191,17 +198,15 @@ public sealed partial class SuggestLinksFromHistoryHandler
             HashSet<string> terms, ref CoverageScore best)
         {
             var slots = conflicts.Select(field => field.Key).ToHashSet();
-            var byConflict = parts.ToLookup(part => part.Confirmed.Keys.Any(slots.Contains));
-            var compatible = byConflict[false];
-            var alternatives = byConflict[true].ToArray();
-            var covered = compatible.SelectMany(part => part.Covered).Where(terms.Contains).ToHashSet();
+            var covered = new HashSet<string>();
+            var earliest = int.MaxValue;
+            var alternatives = SeparateCompatibleParts(parts, slots, terms, covered, ref earliest);
             AddGuaranteedWords(alternatives, conflicts, slots, terms, covered);
             var remaining = covered.Count == 0 ? terms : terms.Except(covered).ToHashSet();
             var components = CoverageComponents(alternatives, slots, remaining);
-            if (components.Length == 1 && !compatible.Any()) return false;
+            if (components.Length == 1 && alternatives == parts) return false;
 
             var words = covered.Count;
-            var earliest = compatible.Select(part => part.Order).DefaultIfEmpty(int.MaxValue).Min();
             // Между компонентами нет ни конфликтов карточек, ни общих непокрытых слов.
             foreach (var component in components)
             {
@@ -214,31 +219,101 @@ public sealed partial class SuggestLinksFromHistoryHandler
             return true;
         }
 
+        private static CoveragePart[] SeparateCompatibleParts(CoveragePart[] parts, HashSet<int> slots,
+            HashSet<string> terms, HashSet<string> covered, ref int earliest)
+        {
+            List<CoveragePart>? alternatives = null;
+            for (var index = 0; index < parts.Length; index++)
+            {
+                var part = parts[index];
+                if (HasConflict(part, slots))
+                {
+                    alternatives?.Add(part);
+                    continue;
+                }
+
+                // Пока все строки конфликтуют, используем исходный массив.
+                alternatives ??= [.. parts.AsSpan(0, index)];
+                earliest = Math.Min(earliest, part.Order);
+                foreach (var word in part.Covered)
+                    if (terms.Contains(word))
+                        covered.Add(word);
+            }
+            return alternatives?.ToArray() ?? parts;
+        }
+
+        private static bool HasConflict(CoveragePart part, HashSet<int> slots)
+        {
+            foreach (var slot in part.Confirmed.Keys)
+                if (slots.Contains(slot))
+                    return true;
+            return false;
+        }
+
         private static void AddGuaranteedWords(CoveragePart[] parts, IGrouping<int, Guid>[] conflicts,
             HashSet<int> slots, HashSet<string> terms, HashSet<string> covered)
         {
-            var byCard = new Dictionary<KeyValuePair<int, Guid>, HashSet<string>>();
-            foreach (var part in parts)
-            {
-                using var positions = part.Confirmed.Where(pair => slots.Contains(pair.Key)).GetEnumerator();
-                if (!positions.MoveNext()) continue;
-                var card = positions.Current;
-                // Слово не должно зависеть от выбора карточки в другой конфликтующей позиции.
-                if (positions.MoveNext()) continue;
-                if (!byCard.TryGetValue(card, out var words)) byCard[card] = words = [];
-                words.UnionWith(part.Covered.Where(terms.Contains));
-            }
-
+            var byCard = WordsBySingleConflict(parts, slots);
+            var choices = new List<HashSet<string>>();
             foreach (var field in conflicts)
             {
-                var common = terms.Except(covered).ToHashSet();
+                choices.Clear();
                 foreach (var card in field)
                 {
-                    common.IntersectWith(byCard.GetValueOrDefault(new(field.Key, card)) ?? []);
-                    if (common.Count == 0) break;
+                    if (!byCard.TryGetValue(new(field.Key, card), out var words))
+                    {
+                        choices.Clear();
+                        break;
+                    }
+                    choices.Add(words.Words);
                 }
-                covered.UnionWith(common);
+
+                // Достаточно проверить слова самой маленькой карточки. Копия всех слов запроса не нужна.
+                if (choices.MinBy(words => words.Count) is not { } smallest) continue;
+                foreach (var word in smallest)
+                    if (terms.Contains(word) && !covered.Contains(word) && OnEveryCard(word, choices))
+                        covered.Add(word);
             }
+        }
+
+        private static Dictionary<KeyValuePair<int, Guid>, (HashSet<string> Words, bool OwnsWords)> WordsBySingleConflict(
+            CoveragePart[] parts, HashSet<int> slots)
+        {
+            var byCard = new Dictionary<KeyValuePair<int, Guid>, (HashSet<string> Words, bool OwnsWords)>();
+            foreach (var part in parts)
+            {
+                if (SingleConflict(part, slots) is not { } card) continue;
+                if (!byCard.TryGetValue(card, out var words))
+                {
+                    byCard.Add(card, (part.Covered, false));
+                    continue;
+                }
+
+                if (!words.OwnsWords) byCard[card] = words = (new HashSet<string>(words.Words), true);
+                words.Words.UnionWith(part.Covered);
+            }
+            return byCard;
+        }
+
+        private static KeyValuePair<int, Guid>? SingleConflict(CoveragePart part, HashSet<int> slots)
+        {
+            KeyValuePair<int, Guid>? card = null;
+            foreach (var pair in part.Confirmed)
+            {
+                if (!slots.Contains(pair.Key)) continue;
+                // Слово не должно зависеть от выбора карточки в другой конфликтующей позиции.
+                if (card.HasValue) return null;
+                card = pair;
+            }
+            return card;
+        }
+
+        private static bool OnEveryCard(string word, List<HashSet<string>> choices)
+        {
+            foreach (var words in choices)
+                if (!words.Contains(word))
+                    return false;
+            return true;
         }
 
         private static CoveragePart[][] CoverageComponents(CoveragePart[] parts, HashSet<int> conflicts, HashSet<string> terms)
@@ -246,19 +321,28 @@ public sealed partial class SuggestLinksFromHistoryHandler
             var parents = Enumerable.Range(0, parts.Length).ToArray();
             var bySlot = new Dictionary<int, int>();
             var byWord = new Dictionary<string, int>();
+            var componentCount = parts.Length;
             for (var index = 0; index < parts.Length; index++)
             {
-                foreach (var slot in parts[index].Confirmed.Keys.Where(conflicts.Contains))
-                    Connect(bySlot, slot, index);
-                foreach (var word in parts[index].Covered.Where(terms.Contains))
-                    Connect(byWord, word, index);
+                foreach (var slot in parts[index].Confirmed.Keys)
+                    if (conflicts.Contains(slot))
+                        Connect(bySlot, slot, index);
+                foreach (var word in parts[index].Covered)
+                    if (terms.Contains(word))
+                        Connect(byWord, word, index);
+                if (componentCount == 1) return [parts];
             }
             return Enumerable.Range(0, parts.Length).GroupBy(Root, index => parts[index])
                 .Select(group => group.ToArray()).ToArray();
 
             void Connect<TKey>(Dictionary<TKey, int> firstByKey, TKey key, int index) where TKey : notnull
             {
-                if (!firstByKey.TryAdd(key, index)) parents[Root(index)] = Root(firstByKey[key]);
+                if (firstByKey.TryAdd(key, index)) return;
+                var current = Root(index);
+                var first = Root(firstByKey[key]);
+                if (current == first) return;
+                parents[current] = first;
+                componentCount--;
             }
 
             int Root(int index)
@@ -275,21 +359,39 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private static int CoverageLimit(CoveragePart[] parts, IGrouping<int, Guid>[] conflicts, HashSet<string> uncounted)
         {
             var limit = 0;
+            var unrestricted = new HashSet<string>();
+            var constrained = new HashSet<string>();
             foreach (var field in conflicts)
             {
                 var slot = field.Key;
                 // Слова, которые в этой позиции дают только строки с карточкой,
                 // можно получить не более чем от одной карточки. Каждое слово учитываем один раз.
-                var unrestricted = parts.Where(part => !part.Confirmed.ContainsKey(slot))
-                    .SelectMany(part => part.Covered).ToHashSet();
-                var constrained = uncounted.Where(word => !unrestricted.Contains(word)).ToHashSet();
-                if (constrained.Count == 0) continue;
-
+                ReadWordsWithoutCard(parts, slot, uncounted, unrestricted);
+                if (unrestricted.Count == uncounted.Count) continue;
+                constrained.Clear();
+                foreach (var word in uncounted)
+                    if (!unrestricted.Contains(word))
+                        constrained.Add(word);
                 limit += parts.Where(part => part.Confirmed.ContainsKey(slot)).GroupBy(part => part.Confirmed[slot])
                     .Max(card => card.SelectMany(part => part.Covered).Where(constrained.Contains).Distinct().Count());
                 uncounted.ExceptWith(constrained);
+                if (uncounted.Count == 0) break;
             }
             return limit + uncounted.Count;
+        }
+
+        private static void ReadWordsWithoutCard(CoveragePart[] parts, int slot, HashSet<string> uncounted,
+            HashSet<string> unrestricted)
+        {
+            unrestricted.Clear();
+            foreach (var part in parts)
+            {
+                if (part.Confirmed.ContainsKey(slot)) continue;
+                foreach (var word in part.Covered)
+                    if (uncounted.Contains(word))
+                        unrestricted.Add(word);
+                if (unrestricted.Count == uncounted.Count) return;
+            }
         }
     }
 
