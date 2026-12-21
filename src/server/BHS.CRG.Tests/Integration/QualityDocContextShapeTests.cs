@@ -82,9 +82,14 @@ public partial class QualityDocContextShapeTests(IntegrationTestFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HistorySuggestion_CombinesReplayedFieldsWithoutDirectMatch(bool supplierFirst)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public async Task HistorySuggestion_CombinesReplayedFieldsWithoutDirectMatch(bool supplierFirst, bool articleInProbe,
+        bool differentHistoryNumber)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -93,9 +98,17 @@ public partial class QualityDocContextShapeTests(IntegrationTestFixture fixture)
         var oldMaker = Guid.NewGuid();
         var oldSupplier = Guid.NewGuid();
         var seed = await SeedAsync(scope, CompoundMaterialSchema(makers, suppliers));
-        var first = await ReadRowAsync("Кабель синий", oldMaker.ToString("N"), oldSupplier.ToString("D"));
+        var first = await ReadRowAsync("Кабель синий", oldMaker.ToString("N"), oldSupplier.ToString("D"),
+            number: differentHistoryNumber ? Guid.NewGuid().ToString() : "");
         var second = await ReadRowAsync("Гибкий провод", oldMaker.ToString("D"), oldSupplier.ToString("N"));
-        var current = await ReadRowAsync("Кабель синий гибкий медный", oldMaker.ToString("D"), oldSupplier.ToString("D"));
+        var article = articleInProbe ? Guid.NewGuid().ToString() : "";
+        var current = await ReadRowAsync("Кабель синий гибкий медный", oldMaker.ToString("D"), oldSupplier.ToString("D"), article);
+        if (articleInProbe)
+        {
+            Assert.Contains(article, current.Key);
+            Assert.DoesNotContain(article, first.Key);
+            Assert.DoesNotContain(article, second.Key);
+        }
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [new(first.Key, first.Label, first.MaterialTypeId), new(second.Key, second.Label, second.MaterialTypeId)], certificate.Id));
@@ -119,19 +132,26 @@ public partial class QualityDocContextShapeTests(IntegrationTestFixture fixture)
                 J("{}"), CatalogScope.System, null, Aliases: [(supplier ? oldSupplier : oldMaker).ToString("D")]));
         }
 
-        async Task<QualityMaterialRow> ReadRowAsync(string label, string maker, string supplier)
+        async Task<QualityMaterialRow> ReadRowAsync(string label, string maker, string supplier, string article = "", string number = "")
         {
             var doc = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
-            await BindAsync(scope, doc.Id, "Материалы", $"N,M,S\n{label},{maker},{supplier}\n", new()
+            await BindAsync(scope, doc.Id, "Материалы", $"N,M,S,A,R\n{label},{maker},{supplier},{article},{number}\n", new()
             {
                 ["Наименование"] = "N", ["Производитель"] = "M", ["Поставщик"] = "S",
+                ["Артикул"] = "A", ["Номер"] = "R",
             });
             return Assert.Single(await ReadQualityMaterialsAsync(scope, doc.Id));
         }
 
         async Task AssertCoverageAsync()
         {
-            var match = Assert.Single(await SuggestAsync());
+            var matches = await SuggestAsync();
+            if (differentHistoryNumber)
+            {
+                Assert.Empty(matches);
+                return;
+            }
+            var match = Assert.Single(matches);
             Assert.Equal(certificate.Id, match.QualityDocumentId);
             Assert.Equal(0.75, match.Score);
         }
