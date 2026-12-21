@@ -123,21 +123,40 @@ public sealed partial class SuggestLinksFromHistoryHandler
     private static IEnumerable<(int Slot, Guid? Target)> CatalogNameSlots(KeyEvidence key, ReferenceEvidence schema)
     {
         foreach (var (slot, target) in key.NameTargets) yield return (slot, target);
+        var hasDeclaredShape = key.MaterialTypeId is { } type && schema.Slots.TypedShapes.ContainsKey(type);
         // Отсутствующий UUID остаётся пригодным для точного сравнения. После него проверяем прежнее имя.
         foreach (var (slot, id) in key.References)
         {
             if (schema.ReferenceTypes.ContainsKey(id)) continue;
             if (key.CatalogTargets.TryGetValue(slot, out var target)) yield return (slot, target);
-            else if (key.MaterialTypeId is null && schema.Slots.CatalogTypes.ContainsKey(slot)) yield return (slot, null);
+            else if (!hasDeclaredShape && schema.Slots.CatalogTypes.ContainsKey(slot)) yield return (slot, null);
         }
     }
 
-    private static IEnumerable<(int Slot, Guid Id, string Raw)> UnresolvedReferenceSpellings(KeyEvidence evidence, ReferenceEvidence schema)
+    private static HistoryProbe[] ProbesWithoutCompetingSpellings(HistoryProbe[] probes, HistoryRow[] storedHistory,
+        ReferenceEvidence schema)
     {
-        foreach (var (slot, _) in CatalogNameSlots(evidence, schema))
-            if (evidence.References.TryGetValue(slot, out var id))
-                yield return (slot, id, evidence.SourceParts[slot]);
+        // Разные написания могут обозначать разные карточки. Проверяем их до оценки только у строк,
+        // которые могли бы совпасть по сохранённым ссылкам и дать покрытие сертификата.
+        var spellings = new Lazy<ILookup<(string References, int Slot, string Token), (string Raw, IEnumerable<KeyEvidence> Rows)>>(() =>
+            storedHistory.SelectMany(row => UnresolvedReferenceSpellings(row.Evidence, schema)
+                    .Select(part => (part.Slot, part.Token, part.Raw, row.Evidence)))
+                .GroupBy(part => (part.Evidence.Signature.References, part.Slot, part.Token, part.Raw), part => part.Evidence)
+                .ToLookup(group => (group.Key.References, group.Key.Slot, group.Key.Token),
+                    group => (group.Key.Raw, (IEnumerable<KeyEvidence>)group)));
+        return probes.Where(probe => probe.Evidence.NameTargets.Count == 0 && !HasCompetingSpelling(probe.Evidence)).ToArray();
+
+        bool HasCompetingSpelling(KeyEvidence evidence) => UnresolvedReferenceSpellings(evidence, schema)
+            .Any(part => spellings.Value[(evidence.Signature.References, part.Slot, part.Token)]
+                .Any(group => group.Raw != part.Raw && group.Rows.Any(previous =>
+                    schema.CompatibleCatalogTargets(evidence.CatalogTargets, previous.CatalogTargets)
+                    && !HasConflictingFixedLiterals(evidence, previous, schema))));
     }
+
+    private static IEnumerable<(int Slot, string Token, string Raw)> UnresolvedReferenceSpellings(
+        KeyEvidence evidence, ReferenceEvidence schema) => CatalogNameSlots(evidence, schema)
+        .Where(part => evidence.References.ContainsKey(part.Slot))
+        .SelectMany(part => MatchTokens(evidence).Distinct().Select(token => (part.Slot, token, evidence.SourceParts[part.Slot])));
 
     private static Guid[] RequestedFamilies(IReadOnlySet<NamedSlot> requests, IEnumerable<KeyEvidence> evidence, ReferenceEvidence schema)
     {
@@ -185,10 +204,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
         if (current.OriginalReferences.Count == 0 && previous.OriginalReferences.Count == 0) return (current, previous);
         // Возвращаем исходный UUID только при одностороннем разрешении алиаса.
         var shared = current.OriginalReferences.Keys.Union(previous.OriginalReferences.Keys)
-            .Where(slot => current.OriginalReferences.ContainsKey(slot) != previous.OriginalReferences.ContainsKey(slot)
-                && current.ReferenceAt(slot) != previous.ReferenceAt(slot)
-                && current.TryGetOriginalReference(slot, out var id)
-                && previous.TryGetOriginalReference(slot, out var other) && id == other)
+            .Where(slot => current.ReferenceAt(slot) != previous.ReferenceAt(slot)
+                && current.SharesOneSidedOriginalReference(previous, slot))
             .ToDictionary(slot => slot, current.OriginalReferenceAt);
         if (shared.Count == 0) return (current, previous);
         var originalCurrent = UseOriginalReferences(current, shared, schema);

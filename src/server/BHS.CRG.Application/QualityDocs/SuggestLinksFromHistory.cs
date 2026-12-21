@@ -80,14 +80,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var probes = materials.Select(probe => new HistoryProbe(probe.Material,
             ReadEvidence(probe.Material.Key, references, probe.Roles), new BestMatch(docNames))).ToArray();
         var storedHistory = history.Where(row => row.Evidence.NameTargets.Count == 0).ToArray();
-        // Разные написания одного отсутствующего UUID могут оказаться алиасами разных карточек.
-        var spellings = new Lazy<ILookup<(int Slot, Guid Id), string>>(() => storedHistory
-            .SelectMany(row => UnresolvedReferenceSpellings(row.Evidence, references)).Distinct()
-            .ToLookup(part => (part.Slot, part.Id), part => part.Raw));
-        var storedProbes = probes.Where(probe => probe.Evidence.NameTargets.Count == 0
-            && !UnresolvedReferenceSpellings(probe.Evidence, references)
-                .Any(part => spellings.Value[(part.Slot, part.Id)].Any(raw => raw != part.Raw))).ToArray();
-        ScoreStoredCoverage(storedProbes, storedHistory, references);
+        ScoreStoredCoverage(ProbesWithoutCompetingSpellings(probes, storedHistory, references), storedHistory, references);
         var (resolvedProbes, resolvedHistory, schema, names) = await ResolveCatalogNamesAsync(setId, probes, history,
             references, ct);
         return FindSuggestions(resolvedProbes, resolvedHistory, schema, docNames, names);
@@ -415,6 +408,11 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 
         public bool TryGetOriginalReference(int slot, out Guid id) =>
             OriginalReferences.TryGetValue(slot, out id) || References.TryGetValue(slot, out id);
+
+        public bool SharesOneSidedOriginalReference(KeyEvidence other, int slot) =>
+            OriginalReferences.ContainsKey(slot) != other.OriginalReferences.ContainsKey(slot)
+            && TryGetOriginalReference(slot, out var id)
+            && other.TryGetOriginalReference(slot, out var otherId) && id == otherId;
 
         public Guid OriginalReferenceAt(int slot) =>
             OriginalReferences.TryGetValue(slot, out var id) ? id : References[slot];

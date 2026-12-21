@@ -69,8 +69,9 @@ public sealed partial class SuggestLinksFromHistoryHandler
         {
             if (originalReferenceKeys.Count == 0 && material.OriginalReferences.Count == 0) return [];
             // Общий исходный UUID даёт кандидатов только при совместимости других устойчивых позиций.
-            var stored = material.References.Where(pair => originalReferenceKeys.Contains((pair.Key, pair.Value)));
-            var keys = stored.Concat(material.OriginalReferences).Select(pair => (pair.Key, pair.Value, Original: true))
+            var stored = material.References.Where(pair => !material.OriginalReferences.ContainsKey(pair.Key)
+                && originalReferenceKeys.Contains((pair.Key, pair.Value)));
+            var keys = stored.Select(pair => (pair.Key, pair.Value, Original: true))
                 .Concat(material.OriginalReferences.Select(pair => (pair.Key, pair.Value, Original: false)));
             var stableReferences = StableReferences(material).ToArray();
             var stableLiterals = StableLiterals(material).ToArray();
@@ -86,6 +87,7 @@ public sealed partial class SuggestLinksFromHistoryHandler
                     ReferenceSlots: StableReferences(row.Evidence).Select(pair => pair.Key).Order().ToArray(),
                     LiteralSlots: StableLiterals(row.Evidence).Select(pair => pair.Key).Order().ToArray()))
                 .SelectMany(entry => entry.Row.Evidence.CandidateTokens.SelectMany(token => entry.Row.Evidence.References
+                    .Where(pair => !entry.Row.Evidence.OriginalReferences.ContainsKey(pair.Key))
                     .Select(pair => (pair.Key, pair.Value, token, Original: false))
                     .Concat(entry.Row.Evidence.OriginalReferences.Select(pair => (pair.Key, pair.Value, token, Original: true)))
                     .Select(key => (Key: key, entry.Row, entry.ReferenceSlots, entry.LiteralSlots))))
@@ -122,12 +124,14 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
         private sealed class OriginalReferenceGroup(HistoryRow[] rows, int[] referenceSlots, int[] literalSlots)
         {
-            private readonly Dictionary<(int Slot, Guid Id, bool Original), HistoryRow[]> byReference = rows
-                .SelectMany(row => referenceSlots.SelectMany(slot => new[]
-                {
-                    (Key: (slot, row.Evidence.References[slot], false), Row: row),
-                    (Key: (slot, row.Evidence.OriginalReferenceAt(slot), true), Row: row),
-                }))
+            private readonly Dictionary<(int Slot, Guid Id), HistoryRow[]> byReference = rows
+                .SelectMany(row => referenceSlots.Select(slot => (Key: (slot, row.Evidence.References[slot]), Row: row)))
+                .GroupBy(entry => entry.Key, entry => entry.Row)
+                .ToDictionary(group => group.Key, group => group.ToArray());
+
+            private readonly Dictionary<(int Slot, Guid Id, bool HasAlias), HistoryRow[]> byOriginal = rows
+                .SelectMany(row => referenceSlots.Select(slot =>
+                    (Key: (slot, row.Evidence.OriginalReferenceAt(slot), row.Evidence.OriginalReferences.ContainsKey(slot)), Row: row)))
                 .GroupBy(entry => entry.Key, entry => entry.Row)
                 .ToDictionary(group => group.Key, group => group.ToArray());
 
@@ -142,14 +146,15 @@ public sealed partial class SuggestLinksFromHistoryHandler
                 var references = stableReferences.Where(pair => referenceSlots.Contains(pair.Key)).ToArray();
                 var literals = stableLiterals.Where(pair => literalSlots.Contains(pair.Key)).ToArray();
                 var candidates = references.Select(pair => (
-                        Primary: byReference.GetValueOrDefault((pair.Key, pair.Value, false)) ?? [],
-                        Original: byReference.GetValueOrDefault((pair.Key, material.OriginalReferenceAt(pair.Key), true)) ?? []))
+                        Primary: byReference.GetValueOrDefault((pair.Key, pair.Value)) ?? [],
+                        Original: byOriginal.GetValueOrDefault((pair.Key, material.OriginalReferenceAt(pair.Key),
+                            !material.OriginalReferences.ContainsKey(pair.Key))) ?? []))
                     .Concat(literals.Select(pair => (Primary: byLiteral.GetValueOrDefault((pair.Key, pair.Value)) ?? [],
                         Original: Array.Empty<HistoryRow>())))
                     .Append((rows, [])).MinBy(group => group.Primary.Length + group.Original.Length);
                 return candidates.Primary.Concat(candidates.Original).Where(row =>
                     references.All(pair => row.Evidence.References[pair.Key] == pair.Value
-                        || row.Evidence.OriginalReferenceAt(pair.Key) == material.OriginalReferenceAt(pair.Key))
+                        || material.SharesOneSidedOriginalReference(row.Evidence, pair.Key))
                     && literals.All(pair => row.Evidence.Literals[pair.Key] == pair.Value));
             }
         }

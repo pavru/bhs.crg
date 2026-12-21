@@ -110,24 +110,29 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
     public async Task HistorySuggestion_DistinguishesResolvedUuidAliasesWithAndWithoutHyphens(
-        bool hyphensInHistory, bool oldSupplierName)
+        bool hyphensInHistory, bool oldSupplierName, bool deleteHistoryType)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var makers = await CreateCatalogAsync("Производители");
         var suppliers = await CreateCatalogAsync("Поставщики");
         var supplier = await m.Send(new CreateCommonDataEntryCommand("Север", suppliers, J("{}"), CatalogScope.System, null));
-        var seed = await SeedAsync(scope, $$"""
+        var materialSchema = $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{makers}}','tags':['identity:2']},
               {'key':'Поставщик','type':'complex','typeId':'{{suppliers}}','tags':['identity:3']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
-            """);
+            """;
+        var seed = await SeedAsync(scope, materialSchema);
         var retired = Guid.NewGuid();
         var withHyphens = retired.ToString("D");
         var withoutHyphens = retired.ToString("N");
@@ -136,12 +141,22 @@ public partial class QualityDocContextShapeTests
         var previousSupplier = oldSupplierName ? "Север" : supplier.Id.ToString();
         var currentLabel = oldSupplierName ? "Кабель синий гибкий" : "Синий кабель";
         var previous = await ReadRowAsync("Кабель синий", previousUuid, previousSupplier);
-        var current = await ReadRowAsync(currentLabel, currentUuid, supplier.Id.ToString());
         Assert.Equal($"кабель синий | {previousUuid} | {previousSupplier.ToLowerInvariant()}", previous.Key);
-        Assert.Equal($"{currentLabel.ToLowerInvariant()} | {currentUuid} | {supplier.Id}", current.Key);
+        Assert.Equal(seed.MaterialTypeId, previous.MaterialTypeId);
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [new(previous.Key, previous.Label, previous.MaterialTypeId)], certificate.Id));
+        if (deleteHistoryType)
+        {
+            var replacement = await m.Send(new CreateDocumentTypeCommand("Новый тип материала", $"HC{Guid.NewGuid():N}"[..12],
+                DocumentTypeKind.Composite, null, J(materialSchema)));
+            await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId,
+                J($$"""{'fields':[{'key':'Материалы','type':'array','typeId':'{{replacement.Id}}'}]}""")));
+            await m.Send(new DeleteDocumentTypeCommand(seed.MaterialTypeId));
+        }
+        var current = await ReadRowAsync(currentLabel, currentUuid, supplier.Id.ToString());
+        Assert.Equal($"{currentLabel.ToLowerInvariant()} | {currentUuid} | {supplier.Id}", current.Key);
+        Assert.Equal(deleteHistoryType, current.MaterialTypeId != previous.MaterialTypeId);
 
         await AssertSharedSuggestionAsync();
         await m.Send(new CreateCommonDataEntryCommand("Первый производитель", makers, J("{}"),
@@ -330,6 +345,96 @@ public partial class QualityDocContextShapeTests
             if (alias)
                 evidence = evidence with { SourceParts = source, OriginalReferences = new Dictionary<int, Guid> { [1] = retired } };
             return new(Guid.NewGuid(), evidence);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void HistorySuggestion_OriginalUuidIndexSkipsAliasesResolvedToDifferentManufacturers(
+        bool hyphensInHistory, bool supplierAlias)
+    {
+        var makers = CatalogType("Производители", "{'fields':[]}");
+        var suppliers = CatalogType("Поставщики", "{'fields':[]}");
+        var product = CatalogType("Кабель", $$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{makers.Id}}','tags':['identity:2']},
+              {'key':'Поставщик','type':'complex','typeId':'{{suppliers.Id}}','tags':['identity:3']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var retiredMaker = Guid.NewGuid();
+        var firstMaker = Guid.NewGuid();
+        var secondMaker = Guid.NewGuid();
+        var supplier = Guid.NewGuid();
+        var retiredSupplier = Guid.NewGuid();
+        DocumentType[] types = [makers, suppliers, product];
+        var noUnits = new HashSet<Guid>();
+        var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, noUnits), types.ToDictionary(type => type.Id),
+            noUnits, new Dictionary<Guid, Guid> { [firstMaker] = makers.Id, [secondMaker] = makers.Id, [supplier] = suppliers.Id });
+        var history = Enumerable.Range(0, 400).Select(i => new HistoryRow(Guid.NewGuid(), Evidence(i, true, firstMaker))).ToArray();
+        var probes = Enumerable.Range(0, 400).Select(i => Evidence(i, false, secondMaker)).ToArray();
+        var index = new HistoryCandidateIndex(history, new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>(), schema);
+
+        Assert.Equal(0, probes.Sum(probe => index.Find(probe).Length));
+        Assert.Equal(history, index.Find(Evidence(0, false, retiredMaker)));
+
+        KeyEvidence Evidence(int index, bool saved, Guid manufacturer)
+        {
+            var supplierValue = supplierAlias && !saved ? retiredSupplier : supplier;
+            var label = $"кабель {(saved ? "поставка" : "запрос")} {index}";
+            var evidence = ReadEvidence(IdentityKey.From([label, manufacturer.ToString(), supplierValue.ToString()]),
+                schema, new(product.Id, null));
+            var aliases = new Dictionary<int, Guid>();
+            if (manufacturer != retiredMaker) aliases.Add(1, retiredMaker);
+            if (supplierAlias && saved) aliases.Add(2, retiredSupplier);
+            return evidence with
+            {
+                SourceParts = [label, retiredMaker.ToString(hyphensInHistory == saved ? "D" : "N"),
+                    (supplierAlias ? retiredSupplier : supplier).ToString()],
+                OriginalReferences = aliases,
+            };
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_OtherUuidSpellingWithDifferentArticleDoesNotReadNames(bool hyphensInHistory)
+    {
+        var probe = new MaterialReadQueryProbe();
+        await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddDbContext<AppDbContext>(options => options.AddInterceptors(probe))));
+        using var scope = host.Services.CreateScope();
+        var m = M(scope);
+        var makers = await m.Send(new CreateDocumentTypeCommand("Производители", $"HC{Guid.NewGuid():N}"[..12],
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var seed = await SeedAsync(scope, CatalogMaterialSchema(makers.Id, includeArticle: true));
+        var local = await AddCertAsync(scope, seed.CertTypeId, "Паспорт комплекта");
+        var other = await AddCertAsync(scope, seed.CertTypeId, "Паспорт другого артикула");
+        var retired = Guid.NewGuid();
+        var storedSpelling = retired.ToString(hyphensInHistory ? "D" : "N");
+        var otherSpelling = retired.ToString(hyphensInHistory ? "N" : "D");
+        var article = Guid.NewGuid();
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"кабель синий | {storedSpelling} | {article}", "Кабель синий", seed.MaterialTypeId)], local.Id));
+        var before = await SuggestAsync();
+        Assert.Equal(local.Id, before.QualityDocumentId);
+        Assert.Equal(1, before.Score);
+        Assert.Equal(0, probe.CatalogNameReads);
+
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"кабель серый | {otherSpelling} | {Guid.NewGuid()}", "Кабель серый", seed.MaterialTypeId)], other.Id));
+        Assert.Equal(before, await SuggestAsync());
+        Assert.Equal(0, probe.CatalogNameReads);
+
+        async Task<LinkSuggestion> SuggestAsync()
+        {
+            using var reader = host.Services.CreateScope();
+            probe.Reset(reader.ServiceProvider.GetRequiredService<AppDbContext>());
+            return Assert.Single(await M(reader).Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+                [new($"синий кабель | {storedSpelling} | {article}", "Синий кабель") { MaterialTypeId = seed.MaterialTypeId }])));
         }
     }
 
