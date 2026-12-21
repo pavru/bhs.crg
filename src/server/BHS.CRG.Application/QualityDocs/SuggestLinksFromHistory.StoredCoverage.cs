@@ -52,13 +52,14 @@ public sealed partial class SuggestLinksFromHistoryHandler
     }
 
     private static void ScoreContributingRows(HistoryProbe probe, DocumentCoverage match,
-        HashSet<string>? compatible = null, int compatibleOrder = int.MaxValue)
+        CoverageScore? compatible = null)
     {
         var (first, tokenOrder) = match;
         var terms = probe.Evidence.Tokens;
         var articles = MatchedArticles(probe.Evidence, first.Evidence.Articles);
-        var order = articles > 0 ? Math.Min(first.Order, compatibleOrder) : compatibleOrder;
-        var covered = 0;
+        var order = compatible?.Order ?? int.MaxValue;
+        if (articles > 0) order = Math.Min(order, first.Order);
+        var covered = compatible?.Words ?? 0;
         // Приоритет даёт только строка, которая покрывает слово или подтверждённый артикул.
         foreach (var term in terms)
         {
@@ -67,7 +68,6 @@ public sealed partial class SuggestLinksFromHistoryHandler
                 order = Math.Min(order, termOrder);
                 covered++;
             }
-            else if (compatible?.Contains(term) == true) covered++;
         }
         probe.Best.Score(first.DocumentId, terms.Count, covered, articles, order);
     }
@@ -87,10 +87,7 @@ public sealed partial class SuggestLinksFromHistoryHandler
             if (MatchEvidence(material, previous, names, schema) is not { } match) continue;
             var articles = MatchedArticles(match.Material, match.Previous.Articles);
             if (articles == 0 && !match.Material.Tokens.Overlaps(match.Previous.Tokens)) continue;
-            // Возврат UUID нужен для сравнения с запросом. Он не отменяет известную карточку в истории.
-            var confirmed = previous.OriginalReferences.Count == 0 ? NoReplayedCards : previous.References
-                .Where(pair => previous.OriginalReferences.ContainsKey(pair.Key) && match.Previous.ReferenceAt(pair.Key) != pair.Value)
-                .ToDictionary();
+            var confirmed = ReplayedCatalogCards(previous, match.Previous);
             var group = (documentId, (match.Material.RequiredLiteralSignature,
                 match.Material.Signature.References, match.Previous.Signature.Literals), match.Previous.ArticleSignature, articles);
             if (!coverage.TryGetValue(group, out var entry)) coverage[group] = entry = new(match.Material.Tokens, articles);
@@ -104,24 +101,39 @@ public sealed partial class SuggestLinksFromHistoryHandler
         }
 
         foreach (var (key, entry) in coverage)
-            entry.Score(probe.Best, key.DocumentId);
+            ScoreCompatibleGroup(probe.Best, key.DocumentId, entry);
         if (exact is null || resolvedCoverage.Count == 0) return;
         foreach (var direct in exact.Find(material))
             if (resolvedCoverage.Remove((direct.FirstRow.DocumentId, direct.FirstRow.Evidence.Signature.Literals,
                 direct.FirstRow.Evidence.ArticleSignature), out var resolved))
-                foreach (var part in resolved.CompatibleParts())
-                    ScoreContributingRows(probe, direct, part.Covered, part.Order);
+                ScoreContributingRows(probe, direct, resolved.BestCoverage(direct.TokenOrder));
 
         // Строки, вернувшие UUID в разных полях, могут покрывать один ключ без прямого совпадения.
         foreach (var (key, resolved) in resolvedCoverage)
-            resolved.Score(probe.Best, key.DocumentId);
+            ScoreCompatibleGroup(probe.Best, key.DocumentId, resolved);
+    }
+
+    private static void ScoreCompatibleGroup(BestMatch best, Guid documentId, CompatibleDocumentCoverage group)
+    {
+        var coverage = group.BestCoverage();
+        best.Score(documentId, group.TermCount, coverage.Words, group.Articles, coverage.Order);
     }
 
     private static readonly IReadOnlyDictionary<int, Guid> NoReplayedCards = new Dictionary<int, Guid>();
 
-    private sealed class CompatibleDocumentCoverage(HashSet<string> terms, int articles)
+    private static IReadOnlyDictionary<int, Guid> ReplayedCatalogCards(KeyEvidence previous, KeyEvidence matched)
+    {
+        if (previous.OriginalReferences.Count == 0 || previous.Uuids is not { } actual) return NoReplayedCards;
+        // Карточка единицы исключена из References, но остаётся подтверждением при возврате исходного UUID.
+        return previous.OriginalReferences.Where(pair => matched.ReferenceAt(pair.Key) == pair.Value)
+            .ToDictionary(pair => pair.Key, pair => actual[pair.Key]);
+    }
+
+    internal sealed class CompatibleDocumentCoverage(HashSet<string> terms, int articles)
     {
         private readonly Dictionary<string, CoveragePart> byConfirmedCards = [];
+        public int TermCount => terms.Count;
+        public int Articles { get; } = articles;
 
         public void Add(IReadOnlyDictionary<int, Guid> confirmed, HashSet<string> covered, int order)
         {
@@ -131,53 +143,70 @@ public sealed partial class SuggestLinksFromHistoryHandler
             byConfirmedCards[key] = part with { Order = Math.Min(part.Order, order) };
         }
 
-        public void Score(BestMatch best, Guid documentId)
+        public CoverageScore BestCoverage(IReadOnlyDictionary<string, int>? direct = null)
         {
-            foreach (var part in CompatibleParts())
-                best.Score(documentId, terms.Count, terms.Count(part.Covered.Contains), articles, part.Order);
-        }
-
-        public IEnumerable<CoveragePart> CompatibleParts()
-        {
+            // При прямом совпадении нужны только новые слова и приоритет совместимых строк.
+            var uncovered = direct is null ? terms : terms.Where(term => !direct.ContainsKey(term)).ToHashSet();
             var parts = byConfirmedCards.Values.ToArray();
             if (parts.Length == 1)
-            {
-                yield return parts[0];
-                yield break;
-            }
+                return new(uncovered.Count(parts[0].Covered.Contains), parts[0].Order);
 
-            var earliest = parts.Min(part => part.Order);
-            var possible = terms.Count(term => parts.Any(part => part.Covered.Contains(term)));
-            foreach (var part in SplitConflicts(parts))
-            {
-                yield return part;
-                if (part.Order == earliest && terms.Count(part.Covered.Contains) == possible) yield break;
-            }
+            var best = new CoverageScore(0, int.MaxValue);
+            FindBestCoverage(parts, uncovered, ref best);
+            return best;
         }
 
-        private static IEnumerable<CoveragePart> SplitConflicts(CoveragePart[] parts)
+        private static void FindBestCoverage(CoveragePart[] parts, HashSet<string> terms, ref CoverageScore best)
         {
-            if (parts.Length == 1)
+            var earliest = parts.Min(part => part.Order);
+            var possible = parts.SelectMany(part => part.Covered).Where(terms.Contains).ToHashSet();
+            if (!best.CanImprove(possible.Count, earliest)) return;
+
+            var conflicts = parts.SelectMany(part => part.Confirmed).Distinct().GroupBy(pair => pair.Key)
+                .Where(field => field.Skip(1).Any()).Select(field => field.Key).ToArray();
+            if (conflicts.Length == 0 || possible.Count == 0)
             {
-                yield return parts[0];
-                yield break;
+                best = new(possible.Count, earliest);
+                return;
             }
 
-            var conflict = parts.SelectMany(part => part.Confirmed).Distinct().GroupBy(pair => pair.Key)
-                .FirstOrDefault(field => field.Skip(1).Any());
-            if (conflict is null)
-            {
-                yield return new(NoReplayedCards, parts.SelectMany(part => part.Covered).ToHashSet(), parts.Min(part => part.Order));
-                yield break;
-            }
+            var limit = CoverageLimit(parts, conflicts, possible);
+            if (!best.CanImprove(limit, earliest)) return;
 
             // Строка без подтверждённой карточки может дополнить каждую группу, но не склеивает разные карточки.
-            var byCard = parts.ToLookup(part => part.Confirmed.TryGetValue(conflict.Key, out var card) ? (Guid?)card : null);
+            var slot = conflicts[0];
+            var byCard = parts.ToLookup(part => part.Confirmed.TryGetValue(slot, out var card) ? (Guid?)card : null);
             var unknown = byCard[null];
-            foreach (var card in byCard.Where(group => group.Key.HasValue))
-                foreach (var part in SplitConflicts([.. card, .. unknown]))
-                    yield return part;
+            foreach (var card in byCard.Where(group => group.Key.HasValue).OrderBy(group => group.Min(part => part.Order)))
+            {
+                FindBestCoverage([.. card, .. unknown], terms, ref best);
+                if (!best.CanImprove(limit, earliest)) return;
+            }
         }
+
+        private static int CoverageLimit(CoveragePart[] parts, int[] conflicts, HashSet<string> uncounted)
+        {
+            var limit = 0;
+            foreach (var slot in conflicts)
+            {
+                // Слова, которые в этой позиции дают только строки с карточкой,
+                // можно получить не более чем от одной карточки. Каждое слово учитываем один раз.
+                var unrestricted = parts.Where(part => !part.Confirmed.ContainsKey(slot))
+                    .SelectMany(part => part.Covered).ToHashSet();
+                var constrained = uncounted.Where(word => !unrestricted.Contains(word)).ToHashSet();
+                if (constrained.Count == 0) continue;
+
+                limit += parts.Where(part => part.Confirmed.ContainsKey(slot)).GroupBy(part => part.Confirmed[slot])
+                    .Max(card => card.SelectMany(part => part.Covered).Where(constrained.Contains).Distinct().Count());
+                uncounted.ExceptWith(constrained);
+            }
+            return limit + uncounted.Count;
+        }
+    }
+
+    internal readonly record struct CoverageScore(int Words, int Order)
+    {
+        public bool CanImprove(int words, int order) => words > Words || words == Words && order < Order;
     }
 
     private readonly record struct CoveragePart(IReadOnlyDictionary<int, Guid> Confirmed, HashSet<string> Covered, int Order);

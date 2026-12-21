@@ -82,10 +82,13 @@ public partial class QualityDocContextShapeTests(IntegrationTestFixture fixture)
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public async Task HistorySuggestion_SeparatesConfirmedSuppliersAfterRestoringUuid(bool sameSupplier, bool sameMakerSpelling)
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    public async Task HistorySuggestion_SeparatesConfirmedSuppliersAfterRestoringUuid(
+        bool sameSupplier, bool sameMakerSpelling, bool secondAliasResolvesToUnit)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -113,7 +116,14 @@ public partial class QualityDocContextShapeTests(IntegrationTestFixture fixture)
 
         if (!sameSupplier)
         {
-            await m.Send(new CreateCommonDataEntryCommand("Другой поставщик", suppliers, J("{}"),
+            var secondType = suppliers;
+            if (secondAliasResolvesToUnit)
+            {
+                var units = await m.Send(new CreateDocumentTypeCommand("Справочник единиц поставщика", $"HC{Guid.NewGuid():N}"[..12],
+                    DocumentTypeKind.Composite, suppliers, J("{'fields':[]}")));
+                secondType = units.Id;
+            }
+            await m.Send(new CreateCommonDataEntryCommand("Другая карточка", secondType, J("{}"),
                 CatalogScope.System, null, Aliases: [oldSupplier.ToString("N")]));
             Assert.Empty(await SuggestAsync(current));
         }
