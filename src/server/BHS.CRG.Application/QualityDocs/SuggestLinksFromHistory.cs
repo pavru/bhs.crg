@@ -404,7 +404,13 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 
         public Dictionary<int, Guid> CopyUuids() => Uuids is { } values ? new(values) : ReadUuids(SourceParts);
 
-        public Guid OriginalReferenceAt(int slot) => OriginalReferences.GetValueOrDefault(slot, References[slot]);
+        public Guid? ReferenceAt(int slot) => References.TryGetValue(slot, out var id) ? id : null;
+
+        public bool TryGetOriginalReference(int slot, out Guid id) =>
+            OriginalReferences.TryGetValue(slot, out id) || References.TryGetValue(slot, out id);
+
+        public Guid OriginalReferenceAt(int slot) =>
+            OriginalReferences.TryGetValue(slot, out var id) ? id : References[slot];
 
         private IEnumerable<string> ArticleTokens(int? excludedSlot = null) => Articles
             .Where(pair => pair.Key != excludedSlot).Select(pair => $"{pair.Key}:{pair.Value}");

@@ -166,7 +166,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
         var normalized = ReadEvidence(evidence.SourceParts, resolved, shapes, names.Schema, evidence.Roles);
         return normalized with
         {
-            OriginalReferences = evidence.References.Where(pair => normalized.References.TryGetValue(pair.Key, out var card)
+            // Разрешённая единица исчезает из References, но исходная ссылка остаётся вариантом сравнения.
+            OriginalReferences = evidence.References.Where(pair => resolved.TryGetValue(pair.Key, out var card)
                 && card != pair.Value).ToDictionary(),
         };
     }
@@ -176,23 +177,28 @@ public sealed partial class SuggestLinksFromHistoryHandler
     {
         if (current.OriginalReferences.Count == 0 && previous.OriginalReferences.Count == 0) return (current, previous);
         // Подтверждение имени в одном поле сохраняется при сравнении исходного UUID в другом поле.
-        var shared = current.References.Where(pair => previous.References.TryGetValue(pair.Key, out var other)
-                && pair.Value != other && current.OriginalReferenceAt(pair.Key) == previous.OriginalReferenceAt(pair.Key))
-            .ToDictionary(pair => pair.Key, pair => current.OriginalReferenceAt(pair.Key));
+        var shared = current.OriginalReferences.Keys.Union(previous.OriginalReferences.Keys)
+            .Where(slot => current.ReferenceAt(slot) != previous.ReferenceAt(slot)
+                && current.TryGetOriginalReference(slot, out var id)
+                && previous.TryGetOriginalReference(slot, out var other) && id == other)
+            .ToDictionary(slot => slot, current.OriginalReferenceAt);
+        if (shared.Count == 0) return (current, previous);
         var originalCurrent = UseOriginalReferences(current, shared, schema);
         var originalPrevious = UseOriginalReferences(previous, shared, schema);
-        return originalCurrent is not null && originalPrevious is not null ? (originalCurrent, originalPrevious) : null;
+        return originalCurrent is not null && originalPrevious is not null
+            && schema.CompatibleCatalogTargets(originalCurrent.CatalogTargets, originalPrevious.CatalogTargets)
+            ? (originalCurrent, originalPrevious) : null;
     }
 
     private static KeyEvidence? UseOriginalReferences(KeyEvidence evidence, Dictionary<int, Guid> shared, ReferenceEvidence schema)
     {
-        if (shared.Count == 0 || shared.All(pair => evidence.References[pair.Key] == pair.Value)) return evidence;
+        if (shared.All(pair => evidence.ReferenceAt(pair.Key) == pair.Value)) return evidence;
         // Единица уже могла распознаться по имени и поэтому отсутствовать среди References.
         var uuids = evidence.CopyUuids();
         foreach (var (slot, id) in shared) uuids[slot] = id;
         var shapes = ShapesFor(evidence.SourceParts, uuids, schema, evidence.MaterialTypeId);
         var projected = ReadEvidence(evidence.SourceParts, uuids, shapes, schema, evidence.Roles);
-        return shared.All(pair => projected.References.GetValueOrDefault(pair.Key) == pair.Value) ? projected : null;
+        return shared.All(pair => projected.ReferenceAt(pair.Key) == pair.Value) ? projected : null;
     }
 
     private static IEnumerable<QualityReferenceNameKey> ReferencesOppositeNames(IEnumerable<KeyEvidence> references,
