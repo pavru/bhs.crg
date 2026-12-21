@@ -315,6 +315,55 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HistorySuggestion_NameMatchSkipsConflictingConfirmedArticles(bool oldNameInHistory)
+    {
+        var manufacturers = Type("Производители", "{'fields':[]}");
+        var numbers = Type("Артикулы", "{'fields':[]}");
+        var commonFields = $$"""
+            {'key':'Наименование','type':'string','tags':['identity:1']},
+            {'key':'Производитель','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:2']},
+            {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}
+            """;
+        var material = Type("Кабель", $$"""
+            {'fields':[{{commonFields}},{'key':'Артикул','type':'string','tags':['identity:3','nomenclature.article']}]}
+            """);
+        var original = new MaterialLinkSnapshotBuilder([manufacturers, material]);
+        var other = Type("Фурнитура", $$"""
+            {'fields':[{{commonFields}},{'key':'Артикул','type':'complex','typeId':'{{numbers.Id}}','tags':['identity:3']}]}
+            """);
+        DocumentType[] types = [manufacturers, numbers, material, other];
+        var maker = Guid.NewGuid();
+        var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, new HashSet<Guid>()),
+            types.ToDictionary(type => type.Id), new HashSet<Guid>(), new Dictionary<Guid, Guid> { [maker] = manufacturers.Id });
+        Assert.Contains(2, schema.Slots.Mixed);
+        var names = new Dictionary<(int, Guid), IReadOnlySet<string>> { [(1, maker)] = new HashSet<string> { "север" } };
+        var document = Guid.NewGuid();
+
+        var historical = Enumerable.Range(0, 400).Select(_ => Row(Guid.NewGuid().ToString(), saved: true)).ToArray();
+        var probes = Enumerable.Range(0, 400).Select(_ => Row(Guid.NewGuid().ToString(), saved: false)).ToArray();
+        Assert.All(historical, row => Assert.True(row.Evidence.Roles?.ConfirmsArticle(2)));
+        var index = new HistoryCandidateIndex(historical, names, schema);
+        Assert.Equal(0, probes.Sum(probe => index.Find(probe.Evidence).Length));
+
+        var article = Guid.NewGuid().ToString();
+        var matching = Row(article, saved: true);
+        var empty = Row("", saved: true);
+        var withControls = new HistoryCandidateIndex([.. historical, matching, empty], names, schema);
+        Assert.Equal([matching, empty], withControls.Find(Row(article, saved: false).Evidence));
+
+        HistoryRow Row(string value, bool saved)
+        {
+            var key = IdentityKey.From(["кабель", saved == oldNameInHistory ? "север" : maker.ToString(), value]);
+            return new(document, ReadEvidence(key, schema, original.Capture(key, saved ? null : material.Id)));
+        }
+
+        static DocumentType Type(string name, string fields) => DocumentType.Create(name, name, DocumentTypeKind.Composite,
+            null, J(fields), TypeOwner.Core, TypeVisibility.Shared);
+    }
+
+    [Theory]
     [InlineData(false, false, false, false, false)]
     [InlineData(true, false, false, false, false)]
     [InlineData(true, true, false, false, false)]

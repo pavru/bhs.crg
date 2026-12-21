@@ -88,14 +88,17 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         }).ToArray();
         var previousKeys = history.Select(row => row.Evidence);
         var currentKeys = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).Select(probe => probe.Evidence);
-        var nameCandidates = ReferencesOppositeNames(previousKeys, currentKeys).Concat(ReferencesOppositeNames(currentKeys, previousKeys))
-            .Where(pair => references.ReferenceTypes.ContainsKey(pair.Id)).Distinct()
+        var nameCandidates = ReferencesOppositeNames(previousKeys, currentKeys, references)
+            .Concat(ReferencesOppositeNames(currentKeys, previousKeys, references))
+            .Where(pair => references.ReferenceTypes.ContainsKey(pair.Id) && references.MatchesAliasTarget(pair.Id, pair.Target))
+            .Distinct()
             .ToDictionary(pair => pair, pair => references.ReferenceTypes[pair.Id]);
-        var names = nameCandidates.Count == 0 ? new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>()
+        var names = nameCandidates.Count == 0 ? new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>()
             : await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates,
                 references.Slots.CatalogTypes, [.. references.Types.Values], ct);
         var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
-        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names, references));
+        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names.GroupBy(pair => (pair.Key.Slot, pair.Key.Id))
+            .ToDictionary(group => group.Key, group => (IReadOnlySet<string>)group.SelectMany(pair => pair.Value).ToHashSet()), references));
         var result = new List<LinkSuggestion>();
         foreach (var (material, evidence, best) in probes)
         {
@@ -113,12 +116,14 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         return result.OrderByDescending(row => row.Score).ToList();
     }
 
-    private static IEnumerable<(int Slot, Guid Id)> ReferencesOppositeNames(IEnumerable<KeyEvidence> references,
-        IEnumerable<KeyEvidence> names)
+    private static IEnumerable<QualityReferenceNameKey> ReferencesOppositeNames(IEnumerable<KeyEvidence> references,
+        IEnumerable<KeyEvidence> names, ReferenceEvidence schema)
     {
-        var slots = names.SelectMany(row => row.Names()).Select(part => part.Slot).ToHashSet();
-        return references.SelectMany(row => row.References).Where(pair => slots.Contains(pair.Key))
-            .Select(pair => (pair.Key, pair.Value));
+        var targets = names.SelectMany(row => row.Names()
+                .Select(part => (part.Slot, Target: schema.NameTarget(part.Slot, row.MaterialTypeId))))
+            .Distinct().ToLookup(pair => pair.Slot, pair => pair.Target);
+        return references.SelectMany(row => row.References).Distinct()
+            .SelectMany(pair => targets[pair.Key].Select(target => new QualityReferenceNameKey(pair.Key, pair.Value, target)));
     }
 
     private static MaterialLinkSnapshot? ReadRoles(string key, Guid? typeId, MaterialLinkSnapshotBuilder roles)
@@ -262,12 +267,11 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     internal sealed record ReferenceEvidence(MaterialIdentity.HistorySlots Slots, IReadOnlyDictionary<Guid, DocumentType> Types,
         IReadOnlySet<Guid> UnitTypes, IReadOnlyDictionary<Guid, Guid> ReferenceTypes)
     {
-        public bool AcceptsAlias(int slot, Guid id, Guid? materialType)
-        {
-            var target = Slots.DeclaredField(slot, materialType)?.Target;
-            return target is null || ReferenceTypes.TryGetValue(id, out var actual)
-                && DocumentTypeSchemaReader.IsSameOrDescendant(actual, target.Value, Types);
-        }
+        public Guid? NameTarget(int slot, Guid? materialType) => Slots.DeclaredField(slot, materialType)?.Target;
+
+        public bool MatchesAliasTarget(Guid id, Guid? target) =>
+            target is null || ReferenceTypes.TryGetValue(id, out var actual)
+            && DocumentTypeSchemaReader.IsSameOrDescendant(actual, target.Value, Types);
 
         public IEnumerable<KeyValuePair<int, Guid>> ObservedTypes(IEnumerable<KeyValuePair<int, Guid>> uuids)
         {
@@ -346,7 +350,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 
     private static IEnumerable<(Guid DocumentId, HashSet<string> Material, HashSet<string> Covered, int Articles)>
         CompatibleCoverage(KeyEvidence material, IEnumerable<HistoryRow> candidates,
-            IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names, ReferenceEvidence schema)
+            IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
         var coverage = new Dictionary<(Guid DocumentId, string References, string Required, string Literals, int Articles),
             (HashSet<string> Material, HashSet<string> Covered)>();
@@ -364,7 +368,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     }
 
     private static (KeyEvidence Material, KeyEvidence Previous)? MatchEvidence(KeyEvidence material, KeyEvidence previous,
-        IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names, ReferenceEvidence schema)
+        IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
         var qualifiers = new Dictionary<int, Guid>(material.References);
         if (!AddMatchingReferences(material, previous, qualifiers, names, schema)
@@ -431,7 +435,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     }
 
     private static bool AddMatchingReferences(KeyEvidence owner, KeyEvidence other, Dictionary<int, Guid> qualifiers,
-        IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names, ReferenceEvidence schema)
+        IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
         foreach (var (index, id) in owner.References)
         {
@@ -439,10 +443,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             {
                 if (id != otherId) return false;
             }
-            else if (!names.TryGetValue((index, id), out var uniqueNames)
+            else if (!names.TryGetValue(new(index, id, schema.NameTarget(index, other.MaterialTypeId)), out var uniqueNames)
                 || other.NameAt(index) is not { } part || !uniqueNames.Contains(part)
-                || !schema.AcceptsAlias(index, id, owner.MaterialTypeId)
-                || !schema.AcceptsAlias(index, id, other.MaterialTypeId))
+                || !schema.MatchesAliasTarget(id, schema.NameTarget(index, owner.MaterialTypeId)))
                 return false;
             qualifiers[index] = id;
         }

@@ -61,20 +61,23 @@ public partial class EntityResolver
                 || row.ScopeLevel == CatalogScope.Section && row.ScopeId == scope.SectionId
                 || row.ScopeLevel == CatalogScope.Construction && row.ScopeId == scope.ConstructionId));
 
-    public async Task<IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
-        IReadOnlyDictionary<(int Slot, Guid Id), Guid> referenceTypes,
+    public async Task<IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
+        IReadOnlyDictionary<QualityReferenceNameKey, Guid> referenceTypes,
         IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct)
     {
-        if (referenceTypes.Count == 0) return new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        if (referenceTypes.Count == 0) return new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         var byId = types.ToDictionary(type => type.Id);
-        var rootByType = types.ToDictionary(type => type.Id, type => ReferenceTypeRoot(type.Id, byId));
-        var slots = referenceTypes.Keys.Select(position => position.Slot).ToHashSet();
-        var allowedBySlot = catalogTypes.Where(pair => slots.Contains(pair.Key)).ToDictionary(pair => pair.Key,
-            pair => types.Where(type => pair.Value.Any(target =>
-                DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, target, byId))).Select(type => type.Id).ToHashSet());
-        var fallbackRoots = referenceTypes.Where(pair => !allowedBySlot.ContainsKey(pair.Key.Slot))
+        var slots = referenceTypes.Keys.Where(position => position.Target is null).Select(position => position.Slot).ToHashSet();
+        var allowedBySlot = catalogTypes.Where(pair => slots.Contains(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => CatalogFamily(pair.Value));
+        var allowedByTarget = referenceTypes.Keys.Select(position => position.Target).OfType<Guid>().Distinct()
+            .ToDictionary(target => target, target => CatalogFamily([target]));
+        var fallback = referenceTypes.Where(pair => pair.Key.Target is null && !allowedBySlot.ContainsKey(pair.Key.Slot)).ToArray();
+        var rootByType = fallback.Length == 0
+            ? new Dictionary<Guid, Guid>() : types.ToDictionary(type => type.Id, type => ReferenceTypeRoot(type.Id, byId));
+        var fallbackRoots = fallback
             .Select(pair => rootByType.GetValueOrDefault(pair.Value)).ToHashSet();
-        var family = allowedBySlot.Values.SelectMany(allowed => allowed)
+        var family = allowedBySlot.Values.Concat(allowedByTarget.Values).SelectMany(allowed => allowed)
             .Concat(rootByType.Where(pair => fallbackRoots.Contains(pair.Value)).Select(pair => pair.Key)).Distinct().ToArray();
         var scope = await ScopeChains.LoadAsync(db, setId, ct);
         var readContext = new ReferenceContext(scope, new(() => Task.FromResult(byId)), null);
@@ -91,7 +94,7 @@ public partial class EntityResolver
             knownNames.Add(row.Id, name);
             requestedNames.UnionWith(QualityNames(row, name).Where(value => value.Length > 0));
         }
-        if (requestedNames.Count == 0) return new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        if (requestedNames.Count == 0) return new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         var visibleNames = new List<(Guid Id, Guid CompositeTypeId, string Name)>();
         foreach (var row in visible)
         {
@@ -100,7 +103,10 @@ public partial class EntityResolver
             foreach (var normalized in QualityNames(row, name).Where(requestedNames.Contains).Distinct())
                 visibleNames.Add((row.Id, row.CompositeTypeId, normalized));
         }
-        return KeepUniqueReferenceNames(visibleNames, referenceTypes, allowedBySlot, rootByType);
+        return KeepUniqueReferenceNames(visibleNames, referenceTypes, allowedBySlot, allowedByTarget, rootByType);
+
+        HashSet<Guid> CatalogFamily(IEnumerable<Guid> targets) => types.Where(type => targets.Any(target =>
+            DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, target, byId))).Select(type => type.Id).ToHashSet();
     }
 
     private sealed record QualityNameRow(Guid Id, Guid CompositeTypeId, string? DisplayName,
@@ -113,17 +119,18 @@ public partial class EntityResolver
     private static IEnumerable<string> QualityNames(QualityNameRow row, string? name) =>
         row.Aliases.Select(MatchKeyNormalizer.Normalize).Append(MatchKeyNormalizer.Normalize(name));
 
-    private static IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> KeepUniqueReferenceNames(
+    private static IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> KeepUniqueReferenceNames(
         List<(Guid Id, Guid CompositeTypeId, string Name)> visibleNames,
-        IReadOnlyDictionary<(int Slot, Guid Id), Guid> referenceTypes,
-        IReadOnlyDictionary<int, HashSet<Guid>> allowedBySlot, IReadOnlyDictionary<Guid, Guid> rootByType)
+        IReadOnlyDictionary<QualityReferenceNameKey, Guid> referenceTypes,
+        IReadOnlyDictionary<int, HashSet<Guid>> allowedBySlot, IReadOnlyDictionary<Guid, HashSet<Guid>> allowedByTarget,
+        IReadOnlyDictionary<Guid, Guid> rootByType)
     {
-        var result = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        var result = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         var byName = visibleNames.ToLookup(row => row.Name);
         var byCard = visibleNames.ToLookup(row => row.Id);
         foreach (var (position, typeId) in referenceTypes)
         {
-            var allowed = allowedBySlot.GetValueOrDefault(position.Slot);
+            var allowed = position.Target is { } target ? allowedByTarget[target] : allowedBySlot.GetValueOrDefault(position.Slot);
             if (allowed is not null && !allowed.Contains(typeId)) continue;
             var root = rootByType.GetValueOrDefault(typeId);
             var unique = byCard[position.Id].Select(row => row.Name).Where(name => !byName[name].Any(row =>

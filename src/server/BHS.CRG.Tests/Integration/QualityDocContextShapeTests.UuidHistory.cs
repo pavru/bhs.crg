@@ -310,6 +310,58 @@ public partial class QualityDocContextShapeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task HistorySuggestion_OldManufacturerNameUsesBaseCsvCatalog(bool nameInHistory)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var local = await m.Send(new CreateDocumentTypeCommand("Производители А", "CsvBaseMaker",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var other = await m.Send(new CreateDocumentTypeCommand("Производители Б", "CsvOverrideMaker",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var maker = await m.Send(new CreateCommonDataEntryCommand("Завод", local.Id, J("{}"),
+            CatalogScope.System, null, Aliases: ["Север"]));
+        await m.Send(new CreateCommonDataEntryCommand("Другой завод", other.Id, J("{}"),
+            CatalogScope.System, null, Aliases: ["Север"]));
+        var seed = await SeedAsync(scope, MaterialSchema(local.Id, tagged: false));
+        await m.Send(new CreateDocumentTypeCommand("Кабель", "CsvMakerOverride", DocumentTypeKind.Composite,
+            seed.MaterialTypeId, J(MaterialSchema(other.Id, tagged: true))));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await BindAsync(scope, act.Id, "Материалы", $"N,M\nКабель ВВГ,Север\nКабель ВВГ,{maker.Id}\n",
+            new() { ["Наименование"] = "N", ["Производитель"] = "M" });
+        var rows = await ReadQualityMaterialsAsync(act.Id);
+        var byName = Assert.Single(rows, row => row.Key == "кабель ввг | север");
+        var byId = Assert.Single(rows, row => row.Key == $"кабель ввг | {maker.Id}");
+        Assert.All(rows, row => Assert.Equal(seed.MaterialTypeId, row.MaterialTypeId));
+        var (history, query) = nameInHistory ? (byName, byId) : (byId, byName);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new(history.Key, history.Label, history.MaterialTypeId)], certificate.Id));
+        var request = new SuggestLinksFromHistoryQuery(seed.SetId, [new(query.Key, query.Label) { MaterialTypeId = query.MaterialTypeId }]);
+        Assert.Equal(certificate.Id, Assert.Single(await m.Send(request)).QualityDocumentId);
+        if (!nameInHistory)
+        {
+            var untyped = request.Materials[0] with { MaterialTypeId = null };
+            var batch = request with { Materials = [untyped, request.Materials[0]] };
+            Assert.Equal(certificate.Id, Assert.Single(await m.Send(batch)).QualityDocumentId);
+        }
+
+        await m.Send(new CreateCommonDataEntryCommand("Тёзка в том же справочнике", local.Id, J("{}"),
+            CatalogScope.System, null, Aliases: ["Север"]));
+        Assert.Empty(await m.Send(request));
+
+        static string MaterialSchema(Guid target, bool tagged)
+        {
+            const string quality = ",{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}";
+            return $$"""
+                {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+                  {'key':'Производитель','type':'complex','typeId':'{{target}}','tags':['identity:2']}{{(tagged ? quality : "")}}]}
+                """;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task HistorySuggestion_OldManufacturerNameRequiresTheDeclaredCatalog(bool nameInHistory)
     {
         using var scope = fixture.Services.CreateScope();

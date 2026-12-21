@@ -55,6 +55,14 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
         private IReadOnlySet<int> StableTextSlots(KeyEvidence evidence)
         {
+            var schemaSlots = StableSchemaTextSlots(evidence);
+            // Подстановка имени не меняет роль артикула, подтверждённого снимком этой строки.
+            var confirmed = evidence.Articles.Keys.Where(slot => evidence.Roles?.ConfirmsArticle(slot) == true);
+            return evidence.Articles.Count == 0 ? schemaSlots : schemaSlots.Union(confirmed).ToHashSet();
+        }
+
+        private IReadOnlySet<int> StableSchemaTextSlots(KeyEvidence evidence)
+        {
             if (schema is null) return NoStableTextSlots;
             if (evidence.MaterialTypeId is { } type && schema.Slots.TypedShapes.TryGetValue(type, out var declared))
             {

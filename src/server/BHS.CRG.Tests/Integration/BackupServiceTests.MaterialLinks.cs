@@ -80,11 +80,12 @@ public partial class BackupServiceTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(true, "2I")]
+    [InlineData(true, "2J")]
     public async Task HistorySuggestion_RestoresConfirmedArticleWhenSchemaAllowsTheSameUuidAsAReference(
-        bool restoreLegacy, bool existingSnapshot)
+        bool restoreLegacy, string? localSnapshot)
     {
         using var setup = fixture.Services.CreateScope();
         var mediator = setup.ServiceProvider.GetRequiredService<IMediator>();
@@ -98,14 +99,22 @@ public partial class BackupServiceTests
         {
             var old = await ExportManifestAsync(setup);
             Assert.Null(Assert.Single(old.MaterialQualityLinks!).ArticleSlots);
-            if (existingSnapshot)
+            if (localSnapshot is null)
+                await db.MaterialQualityLinks.Where(link => link.Id == seed.Link.Id).ExecuteDeleteAsync();
+            await AddReferenceTypeAsync();
+            if (localSnapshot == "2I")
             {
                 await LinkHistory(setup).StageAsync(new Dictionary<Guid, MaterialLinkSnapshot?>
                     { [seed.Link.Id] = new(null, [0]) }, default);
                 await db.SaveChangesAsync();
             }
-            else await db.MaterialQualityLinks.Where(link => link.Id == seed.Link.Id).ExecuteDeleteAsync();
-            await AddReferenceTypeAsync();
+            if (localSnapshot == "2J")
+            {
+                await RunProjectionAsync(fixture);
+                var local = (await LinkHistory(setup).ReadAsync([seed.Link.Id], default))[seed.Link.Id];
+                Assert.Equal([0], local.ArticleSlots);
+                Assert.Empty(Assert.IsType<int[]>(local.ConfirmedArticleSlots));
+            }
             Assert.True((await RestoreLegacyManifestAsync(fixture, old with { AppVersion = "3.6.16" })).Success);
         }
         else

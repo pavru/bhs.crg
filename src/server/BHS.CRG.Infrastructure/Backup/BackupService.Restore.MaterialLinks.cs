@@ -82,10 +82,12 @@ public partial class BackupService
         if (item.ArticleSlots is null && item.MaterialTypeId is null && item.ConfirmedArticleSlots is null)
         {
             if (local is null) return source;
-            // У 3.6.16 нет снимка. Дополняем старый снимок лишь для тех же ранее записанных позиций.
-            if (local.MaterialTypeId is not null || local.ConfirmedArticleSlots is not null || source is null) return local;
-            var confirmed = source.ConfirmedArticleSlots?.Intersect(local.ArticleSlots ?? []).ToArray();
-            return confirmed is { Length: > 0 } ? local with { ConfirmedArticleSlots = confirmed } : local;
+            // У 3.6.16 нет снимка. Подтверждаем лишь ранее записанные позиции и сохраняем уже доказанные.
+            if (local.MaterialTypeId is not null || source?.ConfirmedArticleSlots is not { Length: > 0 } archiveSlots)
+                return local;
+            var known = local.ConfirmedArticleSlots ?? [];
+            var confirmed = known.Union(archiveSlots.Intersect(local.ArticleSlots ?? [])).Order().ToArray();
+            return confirmed.Length > known.Length ? local with { ConfirmedArticleSlots = confirmed } : local;
         }
 
         var confirmation = item.ConfirmedArticleSlots;
