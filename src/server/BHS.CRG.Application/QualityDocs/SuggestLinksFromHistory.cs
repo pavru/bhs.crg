@@ -77,7 +77,15 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var docNames = docs.ToDictionary(doc => doc.Id, doc => doc.DisplayName);
         var probes = materials.Select(probe => new HistoryProbe(probe.Material,
             ReadEvidence(probe.Material.Key, references, probe.Roles), new BestMatch(docNames))).ToArray();
-        ScoreExactCoverage(probes, history, references);
+        ScoreExactCoverage(probes.Where(probe => probe.Evidence.NameTargets.Count == 0).ToArray(),
+            history.Where(row => row.Evidence.NameTargets.Count == 0).ToArray(), references);
+        var incomplete = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).ToArray();
+        if (incomplete.Length > 0 && (history.Any(row => row.Evidence.NameTargets.Count > 0)
+                || incomplete.Any(probe => probe.Evidence.NameTargets.Count > 0)))
+        {
+            (probes, history, references) = await ResolveCatalogNamesAsync(setId, probes, history, references, ct);
+            ScoreExactCoverage(probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).ToArray(), history, references);
+        }
         var previousKeys = history.Select(row => row.Evidence);
         var currentKeys = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).Select(probe => probe.Evidence);
         var nameCandidates = ReferencesOppositeNames(previousKeys, currentKeys, references)
@@ -190,11 +198,15 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             var part = parts[index];
             if (part.Length == 0) continue;
             var uuid = uuids.TryGetValue(index, out var value) ? (Guid?)value : null;
-            var (kind, isArticle) = ClassifyWithArticle(index, uuid, declaredShape, shapes, schema, roles);
+            var field = declaredShape?.GetValueOrDefault(index);
+            var nameTarget = field is { Unit: false, Reference: true, Target: { } target } ? (Guid?)target : null;
+            var foreign = nameTarget is { } catalog && roles?.ConfirmsArticle(index) != true
+                && uuid is { } identifier && schema.IsForeignReference(identifier, catalog);
+            var (kind, isArticle) = foreign
+                ? (HistoryPart.Text, false) : ClassifyWithArticle(index, uuid, declaredShape, shapes, schema, roles);
             if (isArticle) articleValues.Add(index, part);
-            if (!uuid.HasValue && kind != HistoryPart.Unit
-                && declaredShape?.GetValueOrDefault(index) is { Reference: true, Target: { } target })
-                nameTargets.Add(index, target);
+            if (nameTarget.HasValue && (foreign || !uuid.HasValue && kind != HistoryPart.Unit))
+                nameTargets.Add(index, nameTarget.Value);
             if (IsPossibleText(kind, uuid, declaredShape is not null, schema.Slots, index))
                 possibleText.Add(index, Tokenize(part));
             switch (kind)
@@ -300,6 +312,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         public bool MatchesAliasTarget(Guid id, Guid? target) =>
             target is null || ReferenceTypes.TryGetValue(id, out var actual)
             && DocumentTypeSchemaReader.IsSameOrDescendant(actual, target.Value, Types);
+
+        public bool IsForeignReference(Guid id, Guid target) => ReferenceTypes.TryGetValue(id, out var actual)
+            && !DocumentTypeSchemaReader.IsSameOrDescendant(actual, target, Types);
 
         public IEnumerable<Guid?> NameTargetChain(Guid type)
         {
@@ -450,6 +465,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     {
         var parts = evidence.SourceParts;
         var uuids = ReadUuids(parts);
+        foreach (var (slot, id) in evidence.References) uuids[slot] = id;
         var possibleUnits = inferred.Where(pair => schema.Slots.Units.Contains(pair.Key)).ToArray();
         if (possibleUnits.Length > 0)
         {

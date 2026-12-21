@@ -62,6 +62,10 @@ public class GenerationContextBuilderTests
             IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct) =>
             throw new NotSupportedException();
 
+        public Task<IReadOnlyDictionary<QualityCatalogName, QualityCatalogCard?>> ReadQualityCatalogNamesAsync(Guid setId,
+            IReadOnlySet<QualityCatalogName> names, IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct) =>
+            throw new NotSupportedException();
+
         public Task ResolveComputedFieldsAsync(GenerationContext ctx, DocumentView instance,
             List<ResolutionDiagnostic> diagnostics, CancellationToken ct = default)
         {

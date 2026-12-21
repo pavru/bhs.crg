@@ -99,20 +99,26 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
         private IEnumerable<HistoryRow> FindByLiteral(KeyEvidence material) => hasHistoryLiterals || material.Literals.Count > 0
             ? material.CandidateTokens.SelectMany(token => byToken.Value
-                .GetValueOrDefault((token, material.Signature.Required, material.Signature.References))?.Find(material) ?? [])
+                .GetValueOrDefault((token, material.Signature.Required, material.Signature.References))?.Find(material, schema) ?? [])
             : [];
 
         private sealed class LiteralBucket(HistoryRow[] rows)
         {
             private readonly Dictionary<string, int> signatureOrder = rows.Select((row, index) => (row.Evidence.Signature.Literals, index))
                 .DistinctBy(entry => entry.Literals).ToDictionary(entry => entry.Literals, entry => entry.index);
-            private readonly LiteralGroup[] groups = rows.Select((row, index) => (Row: row, Index: index))
-                .GroupBy(entry => LiteralShape.Signature(entry.Row.Evidence))
-                .Select(group => new LiteralGroup(group.ToArray())).ToArray();
+            private readonly CatalogLiterals[] catalogs = rows.Select((row, index) => (Row: row, Index: index))
+                .GroupBy(entry => entry.Row.Evidence.NameTargetSignature)
+                .Select(catalog => new CatalogLiterals(catalog.First().Row.Evidence.NameTargets,
+                    catalog.GroupBy(entry => LiteralShape.Signature(entry.Row.Evidence))
+                        .Select(group => new LiteralGroup(group.ToArray())).ToArray())).ToArray();
 
-            public IEnumerable<HistoryRow> Find(KeyEvidence material) => groups.SelectMany(group => group.Find(material))
+            public IEnumerable<HistoryRow> Find(KeyEvidence material, ReferenceEvidence? schema) => catalogs
+                .Where(catalog => schema is null || schema.CompatibleNameTargets(material.NameTargets, catalog.Targets))
+                .SelectMany(catalog => catalog.Groups).SelectMany(group => group.Find(material))
                 .OrderBy(entry => signatureOrder[entry.Row.Evidence.Signature.Literals]).ThenBy(entry => entry.Index)
                 .Select(entry => entry.Row);
+
+            private sealed record CatalogLiterals(IReadOnlyDictionary<int, Guid> Targets, LiteralGroup[] Groups);
         }
 
         private sealed class LiteralShape(KeyEvidence evidence, IReadOnlySet<int>? slots = null)

@@ -69,9 +69,9 @@ public partial class EntityResolver
         var byId = types.ToDictionary(type => type.Id);
         var slots = referenceTypes.Keys.Where(position => position.Target is null).Select(position => position.Slot).ToHashSet();
         var allowedBySlot = catalogTypes.Where(pair => slots.Contains(pair.Key))
-            .ToDictionary(pair => pair.Key, pair => CatalogFamily(pair.Value));
+            .ToDictionary(pair => pair.Key, pair => CatalogFamily(pair.Value, byId));
         var allowedByTarget = referenceTypes.Keys.Select(position => position.Target).OfType<Guid>().Distinct()
-            .ToDictionary(target => target, target => CatalogFamily([target]));
+            .ToDictionary(target => target, target => CatalogFamily([target], byId));
         var fallback = referenceTypes.Where(pair => pair.Key.Target is null && !allowedBySlot.ContainsKey(pair.Key.Slot)).ToArray();
         var rootByType = fallback.Length == 0
             ? new Dictionary<Guid, Guid>() : types.ToDictionary(type => type.Id, type => ReferenceTypeRoot(type.Id, byId));
@@ -79,12 +79,7 @@ public partial class EntityResolver
             .Select(pair => rootByType.GetValueOrDefault(pair.Value)).ToHashSet();
         var family = allowedBySlot.Values.Concat(allowedByTarget.Values).SelectMany(allowed => allowed)
             .Concat(rootByType.Where(pair => fallbackRoots.Contains(pair.Value)).Select(pair => pair.Key)).Distinct().ToArray();
-        var scope = await ScopeChains.LoadAsync(db, setId, ct);
-        var readContext = new ReferenceContext(scope, new(() => Task.FromResult(byId)), null);
-        // Архивная карточка тоже могла дать прежнюю связь и учитывается при проверке тёзок.
-        var visible = await QualityReferenceRows(scope).Where(row => family.Contains(row.CompositeTypeId))
-            .Select(row => new QualityNameRow(row.Id, row.CompositeTypeId, row.DisplayName, row.Aliases,
-                string.IsNullOrWhiteSpace(row.DisplayName) ? row.Data : null)).ToListAsync(ct);
+        var (visible, readContext) = await ReadVisibleQualityNamesAsync(setId, family, byId, ct);
         var candidateIds = referenceTypes.Keys.Select(position => position.Id).ToHashSet();
         var knownNames = new Dictionary<Guid, string?>();
         var requestedNames = new HashSet<string>();
@@ -104,9 +99,44 @@ public partial class EntityResolver
                 visibleNames.Add((row.Id, row.CompositeTypeId, normalized));
         }
         return KeepUniqueReferenceNames(visibleNames, referenceTypes, allowedBySlot, allowedByTarget, rootByType);
+    }
 
-        HashSet<Guid> CatalogFamily(IEnumerable<Guid> targets) => types.Where(type => targets.Any(target =>
-            DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, target, byId))).Select(type => type.Id).ToHashSet();
+    public async Task<IReadOnlyDictionary<QualityCatalogName, QualityCatalogCard?>> ReadQualityCatalogNamesAsync(Guid setId,
+        IReadOnlySet<QualityCatalogName> names, IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct)
+    {
+        var targets = names.Select(name => name.Target).Distinct().ToArray();
+        var targetsByType = types.Keys.Select(type => (Type: type, Targets: targets.Where(target =>
+                DocumentTypeSchemaReader.IsSameOrDescendant(type, target, types)).ToArray()))
+            .Where(entry => entry.Targets.Length > 0).ToDictionary(entry => entry.Type, entry => entry.Targets);
+        var (visible, context) = await ReadVisibleQualityNamesAsync(setId, targetsByType.Keys.ToArray(), types, ct);
+        var requestedNames = names.Select(name => name.Name).ToHashSet();
+        var matches = new Dictionary<QualityCatalogName, QualityCatalogCard?>();
+        foreach (var row in visible)
+        {
+            var label = await ReadQualityNameAsync(row, context, types, ct);
+            foreach (var name in QualityNames(row, label).Where(requestedNames.Contains).Distinct())
+            foreach (var target in targetsByType[row.CompositeTypeId])
+            {
+                var key = new QualityCatalogName(target, name);
+                if (names.Contains(key) && !matches.TryAdd(key, new(row.Id, row.CompositeTypeId))) matches[key] = null;
+            }
+        }
+        return matches;
+    }
+
+    private static HashSet<Guid> CatalogFamily(IEnumerable<Guid> targets, IReadOnlyDictionary<Guid, DocumentType> types) =>
+        types.Keys.Where(type => targets.Any(target => DocumentTypeSchemaReader.IsSameOrDescendant(type, target, types))).ToHashSet();
+
+    private async Task<(List<QualityNameRow> Rows, ReferenceContext Context)> ReadVisibleQualityNamesAsync(Guid setId,
+        Guid[] family, IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct)
+    {
+        var scope = await ScopeChains.LoadAsync(db, setId, ct);
+        var context = new ReferenceContext(scope, new(() => Task.FromResult(new Dictionary<Guid, DocumentType>(types))), null);
+        // Архивная карточка тоже могла дать прежнюю связь и учитывается при проверке тёзок.
+        var rows = await QualityReferenceRows(scope).Where(row => family.Contains(row.CompositeTypeId))
+            .Select(row => new QualityNameRow(row.Id, row.CompositeTypeId, row.DisplayName, row.Aliases,
+                string.IsNullOrWhiteSpace(row.DisplayName) ? row.Data : null)).ToListAsync(ct);
+        return (rows, context);
     }
 
     private sealed record QualityNameRow(Guid Id, Guid CompositeTypeId, string? DisplayName,
