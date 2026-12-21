@@ -9,7 +9,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private static readonly HashSet<int> NoStableTextSlots = [];
         private readonly IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names;
         private readonly ReferenceEvidence? schema;
-        private readonly Dictionary<(string Positions, string ReferenceTypes), HashSet<int>> stableTextByShape = [];
+        private readonly Dictionary<(string Positions, string ReferenceTypes), (HashSet<int> Text, HashSet<int> References)>
+            stableFieldsByShape = [];
         private readonly Dictionary<Guid, HashSet<int>> stableTextByType = [];
         private readonly bool hasHistoryLiterals;
         private readonly Lazy<Dictionary<(string Token, string Required, string References), LiteralBucket>> byToken;
@@ -100,10 +101,14 @@ public sealed partial class SuggestLinksFromHistoryHandler
         {
             if (schema is null) return [];
             // При восстановлении соседней ссылки может измениться вывод схемы нетипизированной строки.
-            return evidence.References.Where(pair => schema.Slots.DeclaredField(pair.Key, evidence.MaterialTypeId) switch
+            var slots = schema.Slots;
+            var inferred = (evidence.MaterialTypeId is not { } type || !slots.TypedShapes.ContainsKey(type))
+                && evidence.References.Keys.Any(slot => slots.Mixed.Contains(slot) || slots.SharedText.Contains(slot))
+                ? StableSchemaFields(evidence, schema).References : null;
+            return evidence.References.Where(pair => slots.DeclaredField(pair.Key, evidence.MaterialTypeId) switch
             {
                 { Reference: true } => true,
-                null => !schema.Slots.Mixed.Contains(pair.Key) && !schema.Slots.Units.Contains(pair.Key),
+                null => !slots.Mixed.Contains(pair.Key) && !slots.Units.Contains(pair.Key) || inferred?.Contains(pair.Key) == true,
                 _ => false,
             });
         }
@@ -177,15 +182,21 @@ public sealed partial class SuggestLinksFromHistoryHandler
                         .ToHashSet();
                 return typedSlots;
             }
+            return StableSchemaFields(evidence, schema).Text;
+        }
+
+        private (HashSet<int> Text, HashSet<int> References) StableSchemaFields(KeyEvidence evidence, ReferenceEvidence schema)
+        {
             var populated = schema.Slots.PopulatedPositions(evidence.SourceParts);
             // Учитываем UUID единиц и других ссылок, которые сохраняются при подстановке имени и возврате исходного UUID.
-            var confirmedTypes = schema.ObservedTypes(ReadUuids(evidence.SourceParts))
-                .Where(pair => !evidence.OriginalReferences.ContainsKey(pair.Key)
-                    && !evidence.Articles.ContainsKey(pair.Key) && evidence.NameAt(pair.Key) is null)
+            var confirmed = ReadUuids(evidence.SourceParts).Where(pair => !evidence.OriginalReferences.ContainsKey(pair.Key)
+                && !evidence.Articles.ContainsKey(pair.Key) && evidence.NameAt(pair.Key) is null
+                && (evidence.Uuids is null || evidence.Uuids.GetValueOrDefault(pair.Key) == pair.Value));
+            var confirmedTypes = schema.ObservedTypes(confirmed)
                 .OrderBy(pair => pair.Key).ToDictionary();
             var shape = (string.Join(",", populated), string.Join(",", confirmedTypes.Select(pair => $"{pair.Key}:{pair.Value:D}")));
-            if (!stableTextByShape.TryGetValue(shape, out var slots))
-                stableTextByShape[shape] = slots = schema.Slots.StableTextSlots(populated, confirmedTypes, schema.Types);
+            if (!stableFieldsByShape.TryGetValue(shape, out var slots))
+                stableFieldsByShape[shape] = slots = schema.Slots.StableFields(populated, confirmedTypes, schema.Types);
             return slots;
         }
 

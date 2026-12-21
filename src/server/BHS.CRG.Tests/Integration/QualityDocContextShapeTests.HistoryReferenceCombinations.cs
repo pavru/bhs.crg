@@ -110,6 +110,74 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task HistorySuggestion_DistinguishesResolvedUuidAliasesWithAndWithoutHyphens(
+        bool hyphensInHistory, bool oldSupplierName)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var makers = await CreateCatalogAsync("Производители");
+        var suppliers = await CreateCatalogAsync("Поставщики");
+        var supplier = await m.Send(new CreateCommonDataEntryCommand("Север", suppliers, J("{}"), CatalogScope.System, null));
+        var seed = await SeedAsync(scope, $$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{makers}}','tags':['identity:2']},
+              {'key':'Поставщик','type':'complex','typeId':'{{suppliers}}','tags':['identity:3']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var retired = Guid.NewGuid();
+        var withHyphens = retired.ToString("D");
+        var withoutHyphens = retired.ToString("N");
+        var previousUuid = hyphensInHistory ? withHyphens : withoutHyphens;
+        var currentUuid = hyphensInHistory ? withoutHyphens : withHyphens;
+        var previousSupplier = oldSupplierName ? "Север" : supplier.Id.ToString();
+        var currentLabel = oldSupplierName ? "Кабель синий гибкий" : "Синий кабель";
+        var previous = await ReadRowAsync("Кабель синий", previousUuid, previousSupplier);
+        var current = await ReadRowAsync(currentLabel, currentUuid, supplier.Id.ToString());
+        Assert.Equal($"кабель синий | {previousUuid} | {previousSupplier.ToLowerInvariant()}", previous.Key);
+        Assert.Equal($"{currentLabel.ToLowerInvariant()} | {currentUuid} | {supplier.Id}", current.Key);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new(previous.Key, previous.Label, previous.MaterialTypeId)], certificate.Id));
+
+        await AssertSharedSuggestionAsync();
+        await m.Send(new CreateCommonDataEntryCommand("Первый производитель", makers, J("{}"),
+            CatalogScope.System, null, Aliases: [withoutHyphens]));
+        await AssertSharedSuggestionAsync();
+
+        await m.Send(new CreateCommonDataEntryCommand("Второй производитель", makers, J("{}"),
+            CatalogScope.System, null, Aliases: [withHyphens]));
+        Assert.Empty(await SuggestAsync());
+
+        async Task AssertSharedSuggestionAsync()
+        {
+            var shared = Assert.Single(await SuggestAsync());
+            Assert.Equal(certificate.Id, shared.QualityDocumentId);
+            Assert.Equal(oldSupplierName ? 0.67 : 1, shared.Score);
+        }
+
+        async Task<Guid> CreateCatalogAsync(string name) =>
+            (await m.Send(new CreateDocumentTypeCommand(name, $"HC{Guid.NewGuid():N}"[..12],
+                DocumentTypeKind.Composite, null, J("{'fields':[]}")))).Id;
+
+        async Task<QualityMaterialRow> ReadRowAsync(string label, string manufacturer, string supplierValue)
+        {
+            var document = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+            await BindAsync(scope, document.Id, "Материалы", $"N,M,S\n{label},{manufacturer},{supplierValue}\n", new()
+            {
+                ["Наименование"] = "N", ["Производитель"] = "M", ["Поставщик"] = "S",
+            });
+            return Assert.Single(await ReadQualityMaterialsAsync(scope, document.Id));
+        }
+
+        Task<IReadOnlyList<LinkSuggestion>> SuggestAsync() => m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+            [new(current.Key, current.Label) { MaterialTypeId = current.MaterialTypeId }])).AsTask();
+    }
+
+    [Theory]
     [InlineData(false, false, "Поставщик")]
     [InlineData(false, true, "Поставщик")]
     [InlineData(true, false, "Поставщик")]
@@ -193,9 +261,11 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void HistorySuggestion_OriginalUuidIndexUsesAnotherReferenceToRecognizeTextNumber(bool aliasInHistory)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void HistorySuggestion_OriginalUuidIndexUsesAnotherReferenceToRecognizeField(bool aliasInHistory, bool supplierReference)
     {
         const int batchSize = 400;
         var makers = CatalogType("Производители", "{'fields':[]}");
@@ -203,26 +273,34 @@ public partial class QualityDocContextShapeTests
             TypeOwner.Core, TypeVisibility.Shared);
         var cableForms = CatalogType("Формы кабеля", "{'fields':[]}");
         var otherForms = CatalogType("Формы фурнитуры", "{'fields':[]}");
-        var numbers = CatalogType("Справочник номеров", "{'fields':[]}");
-        const string textNumber = "{'key':'Номер','type':'string','tags':['identity:3']}";
-        var cable = CatalogType("Кабель", Schema(makers.Id, cableForms.Id, textNumber));
-        var narrowCable = CatalogType("Кабель оборудования", Schema(child.Id, cableForms.Id, textNumber));
-        var fitting = CatalogType("Фурнитура", Schema(makers.Id, otherForms.Id,
-            $$"""{'key':'Номер','type':'complex','typeId':'{{numbers.Id}}','tags':['identity:3']}"""));
-        DocumentType[] types = [makers, child, cableForms, otherForms, numbers, cable, narrowCable, fitting];
+        var directory = CatalogType(supplierReference ? "Поставщики" : "Справочник номеров", "{'fields':[]}");
+        var field = supplierReference ? "Поставщик" : "Номер";
+        var textField = $$"""{'key':'{{field}}','type':'string','tags':['identity:3']}""";
+        var referenceField = $$"""{'key':'{{field}}','type':'complex','typeId':'{{directory.Id}}','tags':['identity:3']}""";
+        var cableField = supplierReference ? referenceField : textField;
+        var cable = CatalogType("Кабель", Schema(makers.Id, cableForms.Id, cableField));
+        var narrowCable = CatalogType("Кабель оборудования", Schema(child.Id, cableForms.Id, cableField));
+        var fitting = CatalogType("Фурнитура", Schema(makers.Id, otherForms.Id, supplierReference ? textField : referenceField));
+        DocumentType[] types = [makers, child, cableForms, otherForms, directory, cable, narrowCable, fitting];
         var retired = Guid.NewGuid();
         var resolved = Guid.NewGuid();
         var form = Guid.NewGuid();
         var units = new HashSet<Guid>();
+        var historyValues = Enumerable.Range(0, batchSize).Select(_ => Guid.NewGuid()).ToArray();
+        var probeValues = Enumerable.Range(0, batchSize).Select(_ => Guid.NewGuid()).ToArray();
+        var referenceTypes = new Dictionary<Guid, Guid> { [resolved] = makers.Id, [form] = cableForms.Id };
+        if (supplierReference)
+            foreach (var id in historyValues.Concat(probeValues)) referenceTypes.Add(id, directory.Id);
         var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, units), types.ToDictionary(type => type.Id),
-            units, new Dictionary<Guid, Guid> { [resolved] = makers.Id, [form] = cableForms.Id });
+            units, referenceTypes);
         Assert.Contains(2, schema.Slots.Mixed);
 
-        var history = Enumerable.Range(0, batchSize).Select(i => Row(i, aliasInHistory, Guid.NewGuid().ToString())).ToArray();
-        var probes = Enumerable.Range(0, batchSize).Select(i => Row(i, !aliasInHistory, Guid.NewGuid().ToString())).ToArray();
+        var history = historyValues.Select((id, i) => Row(i, aliasInHistory, id.ToString())).ToArray();
+        var probes = probeValues.Select((id, i) => Row(i, !aliasInHistory, id.ToString())).ToArray();
         Assert.All(history.Concat(probes), row =>
         {
-            Assert.Equal(row.Evidence.SourceParts[2], row.Evidence.Literals[2]);
+            if (supplierReference) Assert.Equal(Guid.Parse(row.Evidence.SourceParts[2]), row.Evidence.References[2]);
+            else Assert.Equal(row.Evidence.SourceParts[2], row.Evidence.Literals[2]);
             Assert.Equal(form, row.Evidence.References[3]);
         });
         Assert.All(aliasInHistory ? history : probes, row => Assert.Null(row.Evidence.MaterialTypeId));
@@ -230,24 +308,24 @@ public partial class QualityDocContextShapeTests
         var index = new HistoryCandidateIndex(history, names, schema);
 
         Assert.Equal(0, probes.Sum(probe => index.Find(probe.Evidence).Length));
-        var same = Row(batchSize, !aliasInHistory, history[0].Evidence.Literals[2]);
+        var same = Row(batchSize, !aliasInHistory, historyValues[0].ToString());
         Assert.Same(history[0], Assert.Single(index.Find(same.Evidence)));
         var empty = Row(batchSize, aliasInHistory, "");
         var withEmpty = new HistoryCandidateIndex([.. history, empty], names, schema);
         Assert.Same(empty, Assert.Single(withEmpty.Find(probes[0].Evidence)));
 
-        static string Schema(Guid maker, Guid formType, string numberField) => $$"""
+        static string Schema(Guid maker, Guid formType, string field) => $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{maker}}','tags':['identity:2']},
-              {{numberField}},
+              {{field}},
               {'key':'Форма','type':'complex','typeId':'{{formType}}','tags':['identity:4']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """;
 
-        HistoryRow Row(int index, bool alias, string number)
+        HistoryRow Row(int index, bool alias, string value)
         {
-            string[] source = [$"кабель {(alias ? "широкий" : "узкий")} {index}", retired.ToString(), number, form.ToString()];
-            var key = IdentityKey.From([source[0], (alias ? resolved : retired).ToString(), number, source[3]]);
+            string[] source = [$"кабель {(alias ? "широкий" : "узкий")} {index}", retired.ToString(), value, form.ToString()];
+            var key = IdentityKey.From([source[0], (alias ? resolved : retired).ToString(), value, source[3]]);
             var evidence = ReadEvidence(key, schema, alias ? null : new(narrowCable.Id, null));
             if (alias)
                 evidence = evidence with { SourceParts = source, OriginalReferences = new Dictionary<int, Guid> { [1] = retired } };

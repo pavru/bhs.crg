@@ -132,6 +132,13 @@ public sealed partial class SuggestLinksFromHistoryHandler
         }
     }
 
+    private static IEnumerable<(int Slot, Guid Id, string Raw)> UnresolvedReferenceSpellings(KeyEvidence evidence, ReferenceEvidence schema)
+    {
+        foreach (var (slot, _) in CatalogNameSlots(evidence, schema))
+            if (evidence.References.TryGetValue(slot, out var id))
+                yield return (slot, id, evidence.SourceParts[slot]);
+    }
+
     private static Guid[] RequestedFamilies(IReadOnlySet<NamedSlot> requests, IEnumerable<KeyEvidence> evidence, ReferenceEvidence schema)
     {
         var flat = requests.Where(request => request.Target is null).Select(request => request.Slot).ToHashSet();
@@ -176,9 +183,10 @@ public sealed partial class SuggestLinksFromHistoryHandler
         KeyEvidence current, KeyEvidence previous, ReferenceEvidence schema)
     {
         if (current.OriginalReferences.Count == 0 && previous.OriginalReferences.Count == 0) return (current, previous);
-        // Подтверждение имени в одном поле сохраняется при сравнении исходного UUID в другом поле.
+        // Возвращаем исходный UUID только при одностороннем разрешении алиаса.
         var shared = current.OriginalReferences.Keys.Union(previous.OriginalReferences.Keys)
-            .Where(slot => current.ReferenceAt(slot) != previous.ReferenceAt(slot)
+            .Where(slot => current.OriginalReferences.ContainsKey(slot) != previous.OriginalReferences.ContainsKey(slot)
+                && current.ReferenceAt(slot) != previous.ReferenceAt(slot)
                 && current.TryGetOriginalReference(slot, out var id)
                 && previous.TryGetOriginalReference(slot, out var other) && id == other)
             .ToDictionary(slot => slot, current.OriginalReferenceAt);

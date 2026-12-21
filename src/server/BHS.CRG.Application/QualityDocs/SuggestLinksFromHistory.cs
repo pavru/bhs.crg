@@ -79,8 +79,15 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var docNames = docs.ToDictionary(doc => doc.Id, doc => doc.DisplayName);
         var probes = materials.Select(probe => new HistoryProbe(probe.Material,
             ReadEvidence(probe.Material.Key, references, probe.Roles), new BestMatch(docNames))).ToArray();
-        ScoreStoredCoverage(probes.Where(probe => probe.Evidence.NameTargets.Count == 0).ToArray(),
-            history.Where(row => row.Evidence.NameTargets.Count == 0).ToArray(), references);
+        var storedHistory = history.Where(row => row.Evidence.NameTargets.Count == 0).ToArray();
+        // Разные написания одного отсутствующего UUID могут оказаться алиасами разных карточек.
+        var spellings = new Lazy<ILookup<(int Slot, Guid Id), string>>(() => storedHistory
+            .SelectMany(row => UnresolvedReferenceSpellings(row.Evidence, references)).Distinct()
+            .ToLookup(part => (part.Slot, part.Id), part => part.Raw));
+        var storedProbes = probes.Where(probe => probe.Evidence.NameTargets.Count == 0
+            && !UnresolvedReferenceSpellings(probe.Evidence, references)
+                .Any(part => spellings.Value[(part.Slot, part.Id)].Any(raw => raw != part.Raw))).ToArray();
+        ScoreStoredCoverage(storedProbes, storedHistory, references);
         var (resolvedProbes, resolvedHistory, schema, names) = await ResolveCatalogNamesAsync(setId, probes, history,
             references, ct);
         return FindSuggestions(resolvedProbes, resolvedHistory, schema, docNames, names);
