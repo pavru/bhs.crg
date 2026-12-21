@@ -8,8 +8,7 @@ public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName, stri
 }
 
 public readonly record struct QualityReferenceNameKey(int Slot, Guid Id, Guid? Target);
-public readonly record struct QualityCatalogName(Guid Target, string Name);
-public readonly record struct QualityCatalogCard(Guid Id, Guid TypeId);
+public readonly record struct QualityCatalogMatch(string Name, Guid Id, Guid TypeId);
 
 /// <summary>
 /// Разворачивает ссылки ($ref) и наследование (_baseRef) в реквизитах документа.
@@ -42,14 +41,9 @@ public interface IEntityResolver
     /// <summary>Фактические типы видимых карточек для сравнения ссылок по UUID.</summary>
     Task<IReadOnlyDictionary<Guid, Guid>> ReadQualityReferenceTypesAsync(Guid setId, Guid[] ids, CancellationToken ct);
 
-    /// <summary>Имена без тёзок в объявленной цели поля или среди общих целей позиции без типа.</summary>
-    Task<IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
-        IReadOnlyDictionary<QualityReferenceNameKey, Guid> referenceTypes,
-        IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct);
-
-    /// <summary>Для прежних имён в объявленном справочнике null означает тёзок, отсутствие ключа — отсутствие карточек.</summary>
-    Task<IReadOnlyDictionary<QualityCatalogName, QualityCatalogCard?>> ReadQualityCatalogNamesAsync(Guid setId,
-        IReadOnlySet<QualityCatalogName> names, IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct);
+    /// <summary>Все видимые карточки с запрошенными именами, включая тёзок и архив.</summary>
+    Task<IReadOnlyList<QualityCatalogMatch>> ReadQualityCatalogNamesAsync(Guid setId, Guid[] typeIds,
+        IReadOnlySet<string> names, IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct);
 
     /// <summary>Раскрывает ссылки, добавленные привязками, включая остаток цепочки после первого прохода.</summary>
     async Task ResolveQualityInputRefsAsync(GenerationContext context, Guid setId, CancellationToken ct)

@@ -4,48 +4,190 @@ namespace BHS.CRG.Application.QualityDocs;
 
 public sealed partial class SuggestLinksFromHistoryHandler
 {
-    private async Task<(HistoryProbe[] Probes, HistoryRow[] History, ReferenceEvidence Schema)> ResolveCatalogNamesAsync(
-        Guid setId, HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence sourceSchema, CancellationToken ct)
+    private async Task<(HistoryProbe[] Probes, HistoryRow[] History, ReferenceEvidence Schema,
+        IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> Aliases)> ResolveCatalogNamesAsync(
+        Guid setId, HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema,
+        IReadOnlyDictionary<Guid, string> docNames, CancellationToken ct)
     {
-        var requested = history.Select(row => row.Evidence)
-            .Concat(probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).Select(probe => probe.Evidence))
-            .SelectMany(evidence => evidence.NameTargets.Select(pair => new QualityCatalogName(pair.Value, evidence.SourceParts[pair.Key])))
+        // При равной оценке ещё не проверенная строка того же ключа может иметь более приоритетную область.
+        var deferredTokens = history.Where(row => row.Evidence.NameTargets.Count > 0)
+            .GroupBy(row => row.Evidence.Signature)
+            .ToDictionary(group => group.Key, group => group.SelectMany(row => MatchTokens(row.Evidence)).ToHashSet());
+        var active = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)
+            || deferredTokens.TryGetValue(probe.Evidence.Signature, out var words) && words.Overlaps(MatchTokens(probe.Evidence)))
             .ToHashSet();
-        var matches = await entities.ReadQualityCatalogNamesAsync(setId, requested, sourceSchema.Types, ct);
-        var types = new Dictionary<Guid, Guid>(sourceSchema.ReferenceTypes);
-        foreach (var card in matches.Values.OfType<QualityCatalogCard>()) types.TryAdd(card.Id, card.TypeId);
-        var schema = sourceSchema with { ReferenceTypes = types };
+        var aliases = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
+        if (active.Count == 0) return (probes, history, schema, aliases);
+
+        var current = active.Select(probe => probe.Evidence).ToArray();
+        var currentTokens = current.SelectMany(MatchTokens).ToHashSet();
+        var previous = history.Select(row => row.Evidence).Where(row => currentTokens.Overlaps(MatchTokens(row))).ToArray();
+        var previousTokens = previous.SelectMany(MatchTokens).ToHashSet();
+        var comparable = current.Where(row => previousTokens.Overlaps(MatchTokens(row))).ToArray();
+        var requests = RequestedNames(previous, comparable, schema).Concat(RequestedNames(comparable, previous, schema)).ToHashSet();
+        if (requests.Count == 0) return (probes, history, schema, aliases);
+
+        var families = RequestedFamilies(requests, previous.Concat(comparable), schema);
+        var rows = families.Length == 0 ? [] : await entities.ReadQualityCatalogNamesAsync(setId, families,
+            requests.Select(request => request.Name).ToHashSet(), schema.Types, ct);
+        var names = new CatalogNames(rows, requests, schema);
+        schema = names.Schema;
 
         var resolvedProbes = new List<HistoryProbe>(probes.Length);
+        var rescored = new List<HistoryProbe>(active.Count);
         foreach (var probe in probes)
-            if (ResolveCatalogNameEvidence(probe.Evidence, matches, schema) is { } resolved)
-                resolvedProbes.Add(probe with { Evidence = resolved });
+        {
+            if (!active.Contains(probe)) resolvedProbes.Add(probe);
+            else if (ResolveCatalogNameEvidence(probe.Evidence, names) is { } resolved)
+            {
+                var updated = probe with { Evidence = resolved, Best = new BestMatch(docNames) };
+                resolvedProbes.Add(updated);
+                rescored.Add(updated);
+            }
+        }
         var resolvedHistory = new List<HistoryRow>(history.Length);
         foreach (var row in history)
-            if (ResolveCatalogNameEvidence(row.Evidence, matches, schema) is { } resolved)
+            if (ResolveCatalogNameEvidence(row.Evidence, names) is { } resolved)
                 resolvedHistory.Add(row with { Evidence = resolved });
-        return (resolvedProbes.ToArray(), resolvedHistory.ToArray(), schema);
+
+        var orderedHistory = resolvedHistory.ToArray();
+        ScoreExactCoverage(rescored.ToArray(), orderedHistory, schema);
+        AddAliases(aliases, rescored, orderedHistory, names);
+        return (resolvedProbes.ToArray(), orderedHistory, schema, aliases);
     }
 
-    private static KeyEvidence? ResolveCatalogNameEvidence(KeyEvidence evidence,
-        IReadOnlyDictionary<QualityCatalogName, QualityCatalogCard?> matches, ReferenceEvidence schema)
+    private static void AddAliases(Dictionary<QualityReferenceNameKey, IReadOnlySet<string>> aliases,
+        IEnumerable<HistoryProbe> rescored, HistoryRow[] history, CatalogNames names)
+    {
+        var pending = rescored.Where(probe => !probe.Best.IsComplete(probe.Evidence)).Select(probe => probe.Evidence).ToArray();
+        var historical = history.Select(row => row.Evidence).ToArray();
+        foreach (var key in ReferencesOppositeNames(historical, pending, names.Schema)
+                     .Concat(ReferencesOppositeNames(pending, historical, names.Schema)).Distinct())
+        {
+            var unique = names.UniqueAliases(key);
+            if (unique.Count > 0) aliases.Add(key, unique);
+        }
+    }
+
+    private static IEnumerable<string> MatchTokens(KeyEvidence evidence) =>
+        evidence.CandidateTokens.Concat(evidence.PossibleText.Values.SelectMany(words => words));
+
+    private static IEnumerable<NamedSlot> RequestedNames(KeyEvidence[] source, KeyEvidence[] opposite, ReferenceEvidence schema)
+    {
+        var referenceSlots = opposite.SelectMany(row => row.References.Where(pair => schema.ReferenceTypes.ContainsKey(pair.Value))
+            .Select(pair => pair.Key).Concat(row.NameTargets.Keys)).ToHashSet();
+        foreach (var row in source)
+        {
+            foreach (var (slot, target) in CatalogNameSlots(row, schema))
+                yield return new(slot, target, row.SourceParts[slot]);
+            foreach (var (slot, name) in row.Names().Where(part => referenceSlots.Contains(part.Slot)))
+                yield return new(slot, schema.NameTarget(slot, row.MaterialTypeId), name);
+        }
+    }
+
+    private static IEnumerable<KeyValuePair<int, Guid>> CatalogNameSlots(KeyEvidence key, ReferenceEvidence schema)
+    {
+        foreach (var pair in key.NameTargets) yield return pair;
+        // Отсутствующий UUID остаётся пригодным для точного сравнения. После него проверяем прежнее имя.
+        foreach (var (slot, id) in key.References)
+            if (!schema.ReferenceTypes.ContainsKey(id)
+                && schema.Slots.DeclaredField(slot, key.MaterialTypeId) is { Reference: true, Unit: false, Target: { } target })
+                yield return new(slot, target);
+    }
+
+    private static Guid[] RequestedFamilies(IReadOnlySet<NamedSlot> requests, IEnumerable<KeyEvidence> evidence, ReferenceEvidence schema)
+    {
+        var flat = requests.Where(request => request.Target is null).Select(request => request.Slot).ToHashSet();
+        var targets = requests.Select(request => request.Target).OfType<Guid>()
+            .Concat(schema.Slots.CatalogTypes.Where(pair => flat.Contains(pair.Key)).SelectMany(pair => pair.Value)).ToHashSet();
+        var fallback = flat.Where(slot => !schema.Slots.CatalogTypes.ContainsKey(slot)).ToHashSet();
+        var roots = evidence.SelectMany(row => row.References).Where(pair => fallback.Contains(pair.Key))
+            .Select(pair => schema.ReferenceTypes.GetValueOrDefault(pair.Value)).Where(type => type != Guid.Empty)
+            .Distinct().Select(schema.TypeRoot).ToHashSet();
+        return schema.Types.Keys.Where(type => schema.NameTargetChain(type).OfType<Guid>().Any(targets.Contains)
+            || roots.Count > 0 && roots.Contains(schema.TypeRoot(type))).ToArray();
+    }
+
+    private static KeyEvidence? ResolveCatalogNameEvidence(KeyEvidence evidence, CatalogNames names)
     {
         Dictionary<int, Guid>? resolved = null;
-        foreach (var (slot, target) in evidence.NameTargets)
+        foreach (var (slot, target) in CatalogNameSlots(evidence, names.Schema))
         {
             var raw = evidence.SourceParts[slot];
-            if (!matches.TryGetValue(new(target, raw), out var card))
+            var cards = names.InTarget(slot, target, raw);
+            if (cards.Count != 1)
             {
-                // UUID чужой карточки может быть прежним именем, если оно подтверждено в своей цели.
-                if (Guid.TryParse(raw, out var id) && schema.IsForeignReference(id, target)) return null;
+                if (evidence.NameTargets.ContainsKey(slot) && (cards.Count > 1
+                        || Guid.TryParse(raw, out var id) && names.Schema.IsForeignReference(id, target))) return null;
                 continue;
             }
-            if (card is null) return null;
             resolved ??= ReadUuids(evidence.SourceParts);
-            resolved[slot] = card.Value.Id;
+            resolved[slot] = cards[0].Id;
         }
         if (resolved is null) return evidence;
-        var shapes = ShapesFor(evidence.SourceParts, resolved, schema, evidence.MaterialTypeId);
-        return ReadEvidence(evidence.SourceParts, resolved, shapes, schema, evidence.Roles);
+        var shapes = ShapesFor(evidence.SourceParts, resolved, names.Schema, evidence.MaterialTypeId);
+        return ReadEvidence(evidence.SourceParts, resolved, shapes, names.Schema, evidence.Roles);
+    }
+
+    private static IEnumerable<QualityReferenceNameKey> ReferencesOppositeNames(IEnumerable<KeyEvidence> references,
+        IEnumerable<KeyEvidence> names, ReferenceEvidence schema)
+    {
+        var targets = names.SelectMany(row => row.Names()
+                .Select(part => (part.Slot, Target: schema.NameTarget(part.Slot, row.MaterialTypeId))))
+            .ToHashSet();
+        if (targets.Count == 0) yield break;
+        foreach (var (slot, id) in references.SelectMany(row => row.References).Distinct())
+        {
+            if (!schema.ReferenceTypes.TryGetValue(id, out var actual)) continue;
+            foreach (var target in schema.NameTargetChain(actual))
+                if (targets.Contains((slot, target))) yield return new(slot, id, target);
+        }
+    }
+
+    private readonly record struct NamedSlot(int Slot, Guid? Target, string Name);
+
+    private sealed class CatalogNames(IReadOnlyList<QualityCatalogMatch> rows, IReadOnlySet<NamedSlot> requests, ReferenceEvidence source)
+    {
+        private readonly ILookup<string, QualityCatalogMatch> byName = rows.ToLookup(row => row.Name);
+        private readonly ILookup<Guid, string> byCard = rows.ToLookup(row => row.Id, row => row.Name);
+        private readonly Dictionary<(Guid Target, string Name), IReadOnlyList<QualityCatalogMatch>> scoped = [];
+        private readonly Dictionary<int, HashSet<Guid>> slotFamilies = [];
+
+        public ReferenceEvidence Schema { get; } = WithCatalogTypes(rows, source);
+
+        public IReadOnlyList<QualityCatalogMatch> InTarget(int slot, Guid target, string name)
+        {
+            if (!requests.Contains(new(slot, target, name))) return [];
+            if (!scoped.TryGetValue((target, name), out var cards))
+                scoped[(target, name)] = cards = byName[name].Where(row => Schema.MatchesAliasTarget(row.Id, target)).Take(2).ToArray();
+            return cards;
+        }
+
+        public IReadOnlySet<string> UniqueAliases(QualityReferenceNameKey key) => byCard[key.Id]
+            .Where(name => requests.Contains(new(key.Slot, key.Target, name)) && IsUniqueAlias(key, name)).ToHashSet();
+
+        private bool IsUniqueAlias(QualityReferenceNameKey key, string name)
+        {
+            if (key.Target is { } target)
+                return InTarget(key.Slot, target, name) is [var card] && card.Id == key.Id;
+
+            var type = Schema.ReferenceTypes[key.Id];
+            if (Schema.Slots.CatalogTypes.TryGetValue(key.Slot, out var choices))
+            {
+                if (!slotFamilies.TryGetValue(key.Slot, out var family))
+                    slotFamilies[key.Slot] = family = Schema.Types.Keys.Where(id =>
+                        Schema.NameTargetChain(id).OfType<Guid>().Any(choices.Contains)).ToHashSet();
+                return family.Contains(type) && !byName[name].Any(row => row.Id != key.Id && family.Contains(row.TypeId));
+            }
+            var root = Schema.TypeRoot(type);
+            return !byName[name].Any(row => row.Id != key.Id && Schema.TypeRoot(row.TypeId) == root);
+        }
+
+        private static ReferenceEvidence WithCatalogTypes(IEnumerable<QualityCatalogMatch> rows, ReferenceEvidence source)
+        {
+            var types = new Dictionary<Guid, Guid>(source.ReferenceTypes);
+            foreach (var row in rows) types.TryAdd(row.Id, row.TypeId);
+            return source with { ReferenceTypes = types };
+        }
     }
 }

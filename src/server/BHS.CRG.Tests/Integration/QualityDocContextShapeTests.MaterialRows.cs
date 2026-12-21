@@ -448,11 +448,12 @@ public partial class QualityDocContextShapeTests
         private AppDbContext? context;
         public int TotalReads { get; private set; }
         public int CatalogReads { get; private set; }
+        public int CatalogNameReads { get; private set; }
 
         public void Reset(AppDbContext db)
         {
             context = db;
-            TotalReads = CatalogReads = 0;
+            TotalReads = CatalogReads = CatalogNameReads = 0;
         }
 
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
@@ -461,7 +462,11 @@ public partial class QualityDocContextShapeTests
             if (eventData.Context == context)
             {
                 TotalReads++;
-                if (command.CommandText.Contains("FROM domain_objects", StringComparison.Ordinal)) CatalogReads++;
+                if (command.CommandText.Contains("FROM domain_objects", StringComparison.Ordinal))
+                {
+                    CatalogReads++;
+                    if (command.CommandText.Contains("\"Aliases\"", StringComparison.Ordinal)) CatalogNameReads++;
+                }
             }
             return ValueTask.FromResult(result);
         }

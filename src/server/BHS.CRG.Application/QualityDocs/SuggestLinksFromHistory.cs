@@ -79,22 +79,15 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             ReadEvidence(probe.Material.Key, references, probe.Roles), new BestMatch(docNames))).ToArray();
         ScoreExactCoverage(probes.Where(probe => probe.Evidence.NameTargets.Count == 0).ToArray(),
             history.Where(row => row.Evidence.NameTargets.Count == 0).ToArray(), references);
-        var incomplete = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).ToArray();
-        if (incomplete.Length > 0 && (history.Any(row => row.Evidence.NameTargets.Count > 0)
-                || incomplete.Any(probe => probe.Evidence.NameTargets.Count > 0)))
-        {
-            (probes, history, references) = await ResolveCatalogNamesAsync(setId, probes, history, references, ct);
-            ScoreExactCoverage(probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).ToArray(), history, references);
-        }
-        var previousKeys = history.Select(row => row.Evidence);
-        var currentKeys = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).Select(probe => probe.Evidence);
-        var nameCandidates = ReferencesOppositeNames(previousKeys, currentKeys, references)
-            .Concat(ReferencesOppositeNames(currentKeys, previousKeys, references))
-            .Distinct()
-            .ToDictionary(pair => pair, pair => references.ReferenceTypes[pair.Id]);
-        var names = nameCandidates.Count == 0 ? new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>()
-            : await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates,
-                references.Slots.CatalogTypes, [.. references.Types.Values], ct);
+        var (resolvedProbes, resolvedHistory, schema, names) = await ResolveCatalogNamesAsync(setId, probes, history,
+            references, docNames, ct);
+        return FindSuggestions(resolvedProbes, resolvedHistory, schema, docNames, names);
+    }
+
+    private static IReadOnlyList<LinkSuggestion> FindSuggestions(HistoryProbe[] probes, HistoryRow[] history,
+        ReferenceEvidence references, IReadOnlyDictionary<Guid, string> docNames,
+        IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names)
+    {
         var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
         var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names, references));
         var result = new List<LinkSuggestion>();
@@ -117,15 +110,15 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     private static void ScoreExactCoverage(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
     {
         var coverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId,
-                row.Evidence.ArticleSignature, row.Evidence.NameTargetSignature))
+                row.Evidence.ArticleSignature, row.Evidence.CatalogTargetSignature))
             .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.Key.DocumentId,
                 group.SelectMany(row => row.Evidence.Tokens).ToHashSet(), group.First().Evidence));
-        foreach (var group in probes.GroupBy(probe => (probe.Evidence.Signature, probe.Evidence.NameTargetSignature)))
+        foreach (var group in probes.GroupBy(probe => (probe.Evidence.Signature, probe.Evidence.CatalogTargetSignature)))
         {
-            var targets = group.First().Evidence.NameTargets;
+            var targets = group.First().Evidence.CatalogTargets;
             // Объединяем покрытие сертификата после отсечения несовместимых справочников.
             var compatible = coverage[group.Key.Signature]
-                .Where(match => schema.CompatibleNameTargets(targets, match.Evidence.NameTargets))
+                .Where(match => schema.CompatibleCatalogTargets(targets, match.Evidence.CatalogTargets))
                 .GroupBy(match => (match.DocumentId, match.Evidence.ArticleSignature));
             foreach (var matches in compatible)
             {
@@ -135,21 +128,6 @@ public sealed partial class SuggestLinksFromHistoryHandler(
                     probe.Best.Score(first.DocumentId, probe.Evidence.Tokens, covered,
                         MatchedArticles(probe.Evidence, first.Evidence.Articles));
             }
-        }
-    }
-
-    private static IEnumerable<QualityReferenceNameKey> ReferencesOppositeNames(IEnumerable<KeyEvidence> references,
-        IEnumerable<KeyEvidence> names, ReferenceEvidence schema)
-    {
-        var targets = names.SelectMany(row => row.Names()
-                .Select(part => (part.Slot, Target: schema.NameTarget(part.Slot, row.MaterialTypeId))))
-            .ToHashSet();
-        if (targets.Count == 0) yield break;
-        foreach (var (slot, id) in references.SelectMany(row => row.References).Distinct())
-        {
-            if (!schema.ReferenceTypes.TryGetValue(id, out var actual)) continue;
-            foreach (var target in schema.NameTargetChain(actual))
-                if (targets.Contains((slot, target))) yield return new(slot, id, target);
         }
     }
 
@@ -191,6 +169,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var requiredLiterals = new Dictionary<int, string>();
         var articleValues = new Dictionary<int, string>();
         var nameTargets = new Dictionary<int, Guid>();
+        var catalogTargets = new Dictionary<int, Guid>();
         var parts = (string[])sourceParts.Clone();
         var declaredShape = roles?.MaterialTypeId is { } id ? schema.Slots.TypedShapes.GetValueOrDefault(id) : null;
         for (var index = 0; index < parts.Length; index++)
@@ -205,8 +184,11 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             var (kind, isArticle) = foreign
                 ? (HistoryPart.Text, false) : ClassifyWithArticle(index, uuid, declaredShape, shapes, schema, roles);
             if (isArticle) articleValues.Add(index, part);
-            if (nameTarget.HasValue && (foreign || !uuid.HasValue && kind != HistoryPart.Unit))
-                nameTargets.Add(index, nameTarget.Value);
+            if (nameTarget is { } catalogTarget && kind != HistoryPart.Unit && !isArticle)
+            {
+                catalogTargets.Add(index, catalogTarget);
+                if (foreign || !uuid.HasValue) nameTargets.Add(index, catalogTarget);
+            }
             if (IsPossibleText(kind, uuid, declaredShape is not null, schema.Slots, index))
                 possibleText.Add(index, Tokenize(part));
             switch (kind)
@@ -231,7 +213,10 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             }
         }
         return new(parts, references, text, literals, KeyEvidence.LiteralSignature(requiredLiterals))
-            { SourceParts = sourceParts, PossibleText = possibleText, Roles = roles, Articles = articleValues, NameTargets = nameTargets };
+        {
+            SourceParts = sourceParts, PossibleText = possibleText, Roles = roles, Articles = articleValues,
+            NameTargets = nameTargets, CatalogTargets = catalogTargets,
+        };
     }
 
     private static (HistoryPart Kind, bool IsArticle) ClassifyWithArticle(int slot, Guid? uuid,
@@ -304,7 +289,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     {
         public Guid? NameTarget(int slot, Guid? materialType) => Slots.DeclaredField(slot, materialType)?.Target;
 
-        public bool CompatibleNameTargets(IReadOnlyDictionary<int, Guid> left, IReadOnlyDictionary<int, Guid> right) =>
+        public bool CompatibleCatalogTargets(IReadOnlyDictionary<int, Guid> left, IReadOnlyDictionary<int, Guid> right) =>
             left.All(pair => !right.TryGetValue(pair.Key, out var other)
                 || DocumentTypeSchemaReader.IsSameOrDescendant(pair.Value, other, Types)
                 || DocumentTypeSchemaReader.IsSameOrDescendant(other, pair.Value, Types));
@@ -326,6 +311,14 @@ public sealed partial class SuggestLinksFromHistoryHandler(
                 if (Types.GetValueOrDefault(type)?.ParentId is not { } parent) yield break;
                 type = parent;
             }
+        }
+
+        public Guid TypeRoot(Guid type)
+        {
+            var visited = new HashSet<Guid> { type };
+            while (Types.GetValueOrDefault(type)?.ParentId is { } parent && Types.ContainsKey(parent) && visited.Add(parent))
+                type = parent;
+            return type;
         }
 
         public IEnumerable<KeyValuePair<int, Guid>> ObservedTypes(IEnumerable<KeyValuePair<int, Guid>> uuids)
@@ -375,8 +368,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         public Guid? MaterialTypeId => Roles?.MaterialTypeId;
         public IReadOnlyDictionary<int, string> Articles { get; init; } = new Dictionary<int, string>();
         public IReadOnlyDictionary<int, Guid> NameTargets { get; init; } = new Dictionary<int, Guid>();
+        public IReadOnlyDictionary<int, Guid> CatalogTargets { get; init; } = new Dictionary<int, Guid>();
         public string ArticleSignature => LiteralSignature(Articles);
-        public string NameTargetSignature => ReferenceSignature(NameTargets);
+        public string CatalogTargetSignature => ReferenceSignature(CatalogTargets);
         public (string Required, string References, string Literals) Signature { get; } =
             (RequiredLiteralSignature, ReferenceSignature(References), LiteralSignature(Literals));
         public string ReferenceSlots { get; } = string.Join(",", References.Keys.Order());
@@ -429,7 +423,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     private static (KeyEvidence Material, KeyEvidence Previous)? MatchEvidence(KeyEvidence material, KeyEvidence previous,
         IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
-        if (!schema.CompatibleNameTargets(material.NameTargets, previous.NameTargets)) return null;
+        if (!schema.CompatibleCatalogTargets(material.CatalogTargets, previous.CatalogTargets)) return null;
         var qualifiers = new Dictionary<int, Guid>(material.References);
         if (!AddMatchingReferences(material, previous, qualifiers, names, schema)
             || !AddMatchingReferences(previous, material, qualifiers, names, schema)) return null;
