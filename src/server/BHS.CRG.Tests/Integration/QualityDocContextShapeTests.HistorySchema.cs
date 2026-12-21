@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -252,7 +253,7 @@ public partial class QualityDocContextShapeTests
         var unrelated = Enumerable.Range(0, batchSize).Select(i => new HistoryRow(documentId, Evidence($"история {i}", sameReference)));
         var exact = new HistoryRow(documentId, Evidence("общая форма", sameReference));
         var compatible = new HistoryRow(documentId, Evidence("общая форма", sameReference, Guid.NewGuid().ToString()));
-        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         var index = new HistoryCandidateIndex(unrelated.Append(exact).Append(compatible).ToArray(), names);
         Assert.Equal(0, Enumerable.Range(0, batchSize).Sum(i => index.Find(Evidence($"запрос {i}", sameReference)).Length));
         Assert.Same(compatible, Assert.Single(index.Find(Evidence("общая форма", sameReference))));
@@ -271,7 +272,7 @@ public partial class QualityDocContextShapeTests
         const int batchSize = 400;
         var makerId = Guid.NewGuid();
         var documentId = Guid.NewGuid();
-        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         var unrelated = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString())).ToArray();
         var ordinaryText = Row("артикул без UUID");
         var uuid = Guid.NewGuid().ToString();
@@ -296,7 +297,7 @@ public partial class QualityDocContextShapeTests
         var documentId = Guid.NewGuid();
         var model = Guid.NewGuid();
         var maker = Guid.NewGuid();
-        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>> { [(1, model)] = new HashSet<string> { "муфта" } };
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>> { [new(1, model, null)] = new HashSet<string> { "муфта" } };
         var legacy = Enumerable.Range(0, batchSize).Select(_ => new HistoryRow(documentId, OldName(Guid.NewGuid()))).ToArray();
         var references = Enumerable.Range(0, batchSize).Select(_ => new HistoryRow(documentId, Reference(Guid.NewGuid()))).ToArray();
         var matchingName = new HistoryRow(documentId, OldName(maker));
@@ -338,7 +339,11 @@ public partial class QualityDocContextShapeTests
         var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, new HashSet<Guid>()),
             types.ToDictionary(type => type.Id), new HashSet<Guid>(), new Dictionary<Guid, Guid> { [maker] = manufacturers.Id });
         Assert.Contains(2, schema.Slots.Mixed);
-        var names = new Dictionary<(int, Guid), IReadOnlySet<string>> { [(1, maker)] = new HashSet<string> { "север" } };
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>
+        {
+            [new(1, maker, null)] = new HashSet<string> { "север" },
+            [new(1, maker, manufacturers.Id)] = new HashSet<string> { "север" },
+        };
         var document = Guid.NewGuid();
 
         var historical = Enumerable.Range(0, 400).Select(_ => Row(Guid.NewGuid().ToString(), saved: true)).ToArray();
@@ -408,7 +413,10 @@ public partial class QualityDocContextShapeTests
         var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, unitTypes),
             types.ToDictionary(type => type.Id), unitTypes, cards);
         Assert.Equal(mixed, schema.Slots.Mixed.Contains(2));
-        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>> { [(1, maker)] = new HashSet<string> { "север" } };
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>
+        {
+            [new(1, maker, explicitType ? makerType.Id : null)] = new HashSet<string> { "север" },
+        };
         var legacy = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: true)).ToArray();
         var current = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: false)).ToArray();
         Assert.All(legacy.Concat(current), row =>

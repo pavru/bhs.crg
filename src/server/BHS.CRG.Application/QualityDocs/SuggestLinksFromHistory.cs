@@ -74,31 +74,21 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         (SuggestMaterial Material, MaterialLinkSnapshot? Roles)[] materials, HistoryRow[] history,
         ReferenceEvidence references, IReadOnlyList<QualityDocument> docs, CancellationToken ct)
     {
-        var exactCoverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId, row.Evidence.ArticleSignature))
-            .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.Key.DocumentId,
-                group.SelectMany(row => row.Evidence.Tokens).ToHashSet(), group.First().Evidence.Articles));
         var docNames = docs.ToDictionary(doc => doc.Id, doc => doc.DisplayName);
-        var probes = materials.Select(probe =>
-        {
-            var evidence = ReadEvidence(probe.Material.Key, references, probe.Roles);
-            var best = new BestMatch(docNames);
-            foreach (var match in exactCoverage[evidence.Signature])
-                best.Score(match.DocumentId, evidence.Tokens, match.Tokens, MatchedArticles(evidence, match.Articles));
-            return (probe.Material, Evidence: evidence, Best: best);
-        }).ToArray();
+        var probes = materials.Select(probe => new HistoryProbe(probe.Material,
+            ReadEvidence(probe.Material.Key, references, probe.Roles), new BestMatch(docNames))).ToArray();
+        ScoreExactCoverage(probes, history, references);
         var previousKeys = history.Select(row => row.Evidence);
         var currentKeys = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).Select(probe => probe.Evidence);
         var nameCandidates = ReferencesOppositeNames(previousKeys, currentKeys, references)
             .Concat(ReferencesOppositeNames(currentKeys, previousKeys, references))
-            .Where(pair => references.ReferenceTypes.ContainsKey(pair.Id) && references.MatchesAliasTarget(pair.Id, pair.Target))
             .Distinct()
             .ToDictionary(pair => pair, pair => references.ReferenceTypes[pair.Id]);
         var names = nameCandidates.Count == 0 ? new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>()
             : await entities.ReadUniqueQualityReferenceNamesAsync(setId, nameCandidates,
                 references.Slots.CatalogTypes, [.. references.Types.Values], ct);
         var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
-        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names.GroupBy(pair => (pair.Key.Slot, pair.Key.Id))
-            .ToDictionary(group => group.Key, group => (IReadOnlySet<string>)group.SelectMany(pair => pair.Value).ToHashSet()), references));
+        var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names, references));
         var result = new List<LinkSuggestion>();
         foreach (var (material, evidence, best) in probes)
         {
@@ -116,14 +106,43 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         return result.OrderByDescending(row => row.Score).ToList();
     }
 
+    private static void ScoreExactCoverage(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
+    {
+        var coverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId,
+                row.Evidence.ArticleSignature, row.Evidence.NameTargetSignature))
+            .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.Key.DocumentId,
+                group.SelectMany(row => row.Evidence.Tokens).ToHashSet(), group.First().Evidence));
+        foreach (var group in probes.GroupBy(probe => (probe.Evidence.Signature, probe.Evidence.NameTargetSignature)))
+        {
+            var targets = group.First().Evidence.NameTargets;
+            // Объединяем покрытие сертификата после отсечения несовместимых справочников.
+            var compatible = coverage[group.Key.Signature]
+                .Where(match => schema.CompatibleNameTargets(targets, match.Evidence.NameTargets))
+                .GroupBy(match => (match.DocumentId, match.Evidence.ArticleSignature));
+            foreach (var matches in compatible)
+            {
+                var first = matches.First();
+                var covered = matches.Count() == 1 ? first.Tokens : matches.SelectMany(match => match.Tokens).ToHashSet();
+                foreach (var probe in group)
+                    probe.Best.Score(first.DocumentId, probe.Evidence.Tokens, covered,
+                        MatchedArticles(probe.Evidence, first.Evidence.Articles));
+            }
+        }
+    }
+
     private static IEnumerable<QualityReferenceNameKey> ReferencesOppositeNames(IEnumerable<KeyEvidence> references,
         IEnumerable<KeyEvidence> names, ReferenceEvidence schema)
     {
         var targets = names.SelectMany(row => row.Names()
                 .Select(part => (part.Slot, Target: schema.NameTarget(part.Slot, row.MaterialTypeId))))
-            .Distinct().ToLookup(pair => pair.Slot, pair => pair.Target);
-        return references.SelectMany(row => row.References).Distinct()
-            .SelectMany(pair => targets[pair.Key].Select(target => new QualityReferenceNameKey(pair.Key, pair.Value, target)));
+            .ToHashSet();
+        if (targets.Count == 0) yield break;
+        foreach (var (slot, id) in references.SelectMany(row => row.References).Distinct())
+        {
+            if (!schema.ReferenceTypes.TryGetValue(id, out var actual)) continue;
+            foreach (var target in schema.NameTargetChain(actual))
+                if (targets.Contains((slot, target))) yield return new(slot, id, target);
+        }
     }
 
     private static MaterialLinkSnapshot? ReadRoles(string key, Guid? typeId, MaterialLinkSnapshotBuilder roles)
@@ -163,6 +182,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var literals = new Dictionary<int, string>();
         var requiredLiterals = new Dictionary<int, string>();
         var articleValues = new Dictionary<int, string>();
+        var nameTargets = new Dictionary<int, Guid>();
         var parts = (string[])sourceParts.Clone();
         var declaredShape = roles?.MaterialTypeId is { } id ? schema.Slots.TypedShapes.GetValueOrDefault(id) : null;
         for (var index = 0; index < parts.Length; index++)
@@ -172,6 +192,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             var uuid = uuids.TryGetValue(index, out var value) ? (Guid?)value : null;
             var (kind, isArticle) = ClassifyWithArticle(index, uuid, declaredShape, shapes, schema, roles);
             if (isArticle) articleValues.Add(index, part);
+            if (!uuid.HasValue && kind != HistoryPart.Unit
+                && declaredShape?.GetValueOrDefault(index) is { Reference: true, Target: { } target })
+                nameTargets.Add(index, target);
             if (IsPossibleText(kind, uuid, declaredShape is not null, schema.Slots, index))
                 possibleText.Add(index, Tokenize(part));
             switch (kind)
@@ -196,7 +219,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
             }
         }
         return new(parts, references, text, literals, KeyEvidence.LiteralSignature(requiredLiterals))
-            { SourceParts = sourceParts, PossibleText = possibleText, Roles = roles, Articles = articleValues };
+            { SourceParts = sourceParts, PossibleText = possibleText, Roles = roles, Articles = articleValues, NameTargets = nameTargets };
     }
 
     private static (HistoryPart Kind, bool IsArticle) ClassifyWithArticle(int slot, Guid? uuid,
@@ -269,9 +292,26 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     {
         public Guid? NameTarget(int slot, Guid? materialType) => Slots.DeclaredField(slot, materialType)?.Target;
 
+        public bool CompatibleNameTargets(IReadOnlyDictionary<int, Guid> left, IReadOnlyDictionary<int, Guid> right) =>
+            left.All(pair => !right.TryGetValue(pair.Key, out var other)
+                || DocumentTypeSchemaReader.IsSameOrDescendant(pair.Value, other, Types)
+                || DocumentTypeSchemaReader.IsSameOrDescendant(other, pair.Value, Types));
+
         public bool MatchesAliasTarget(Guid id, Guid? target) =>
             target is null || ReferenceTypes.TryGetValue(id, out var actual)
             && DocumentTypeSchemaReader.IsSameOrDescendant(actual, target.Value, Types);
+
+        public IEnumerable<Guid?> NameTargetChain(Guid type)
+        {
+            yield return null;
+            // Та же глубина наследования, что и при проверке цели ссылки.
+            for (var depth = 0; depth < 32; depth++)
+            {
+                yield return type;
+                if (Types.GetValueOrDefault(type)?.ParentId is not { } parent) yield break;
+                type = parent;
+            }
+        }
 
         public IEnumerable<KeyValuePair<int, Guid>> ObservedTypes(IEnumerable<KeyValuePair<int, Guid>> uuids)
         {
@@ -284,7 +324,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     private static int MatchedArticles(KeyEvidence material, IReadOnlyDictionary<int, string> previous) =>
         material.Articles.Count(pair => previous.GetValueOrDefault(pair.Key) == pair.Value);
 
-    private sealed record DocumentCoverage(Guid DocumentId, HashSet<string> Tokens, IReadOnlyDictionary<int, string> Articles);
+    private sealed record HistoryProbe(SuggestMaterial Material, KeyEvidence Evidence, BestMatch Best);
+
+    private sealed record DocumentCoverage(Guid DocumentId, HashSet<string> Tokens, KeyEvidence Evidence);
 
     private sealed class BestMatch(IReadOnlyDictionary<Guid, string> docNames)
     {
@@ -317,7 +359,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         public MaterialLinkSnapshot? Roles { get; init; }
         public Guid? MaterialTypeId => Roles?.MaterialTypeId;
         public IReadOnlyDictionary<int, string> Articles { get; init; } = new Dictionary<int, string>();
+        public IReadOnlyDictionary<int, Guid> NameTargets { get; init; } = new Dictionary<int, Guid>();
         public string ArticleSignature => LiteralSignature(Articles);
+        public string NameTargetSignature => ReferenceSignature(NameTargets);
         public (string Required, string References, string Literals) Signature { get; } =
             (RequiredLiteralSignature, ReferenceSignature(References), LiteralSignature(Literals));
         public string ReferenceSlots { get; } = string.Join(",", References.Keys.Order());
@@ -370,6 +414,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     private static (KeyEvidence Material, KeyEvidence Previous)? MatchEvidence(KeyEvidence material, KeyEvidence previous,
         IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
+        if (!schema.CompatibleNameTargets(material.NameTargets, previous.NameTargets)) return null;
         var qualifiers = new Dictionary<int, Guid>(material.References);
         if (!AddMatchingReferences(material, previous, qualifiers, names, schema)
             || !AddMatchingReferences(previous, material, qualifiers, names, schema)) return null;

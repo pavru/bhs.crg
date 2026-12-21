@@ -1,3 +1,5 @@
+using BHS.CRG.Application.Generation;
+
 namespace BHS.CRG.Application.QualityDocs;
 
 public sealed partial class SuggestLinksFromHistoryHandler
@@ -5,17 +7,18 @@ public sealed partial class SuggestLinksFromHistoryHandler
     internal sealed class HistoryCandidateIndex
     {
         private static readonly HashSet<int> NoStableTextSlots = [];
-        private readonly IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names;
+        private readonly IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names;
         private readonly ReferenceEvidence? schema;
         private readonly Dictionary<(string Positions, string ReferenceTypes), HashSet<int>> stableTextByShape = [];
         private readonly Dictionary<Guid, HashSet<int>> stableTextByType = [];
         private readonly bool hasHistoryLiterals;
         private readonly Lazy<Dictionary<(string Token, string Required, string References), LiteralBucket>> byToken;
-        private readonly Dictionary<(int Slot, string Name, string Token), AliasBucket> byOldName;
-        private readonly Dictionary<(int Slot, Guid Id, string Token), AliasBucket> byReference;
-        private readonly ILookup<(int Slot, string Name), Guid> referencesByName;
+        private readonly Dictionary<((int Slot, string Name, Guid? Target) Name, string Token), AliasBucket> byOldName;
+        private readonly Dictionary<(QualityReferenceNameKey Reference, string Token), AliasBucket> byReference;
+        private readonly ILookup<(int Slot, string Name, Guid? Target), QualityReferenceNameKey> referencesByName;
+        private readonly ILookup<(int Slot, Guid Id), QualityReferenceNameKey> targetsByReference;
 
-        public HistoryCandidateIndex(HistoryRow[] history, IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names,
+        public HistoryCandidateIndex(HistoryRow[] history, IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names,
             ReferenceEvidence? schema = null)
         {
             this.names = names;
@@ -26,16 +29,18 @@ public sealed partial class SuggestLinksFromHistoryHandler
             byToken = new(() => history.SelectMany(row => row.Evidence.CandidateTokens.Select(token => (Token: token, Row: row)))
                 .GroupBy(pair => (pair.Token, pair.Row.Evidence.Signature.Required, pair.Row.Evidence.Signature.References), pair => pair.Row)
                 .ToDictionary(group => group.Key, group => new LiteralBucket(group.ToArray())));
-            referencesByName = names.SelectMany(pair => pair.Value.Select(name => (Name: (pair.Key.Slot, name), pair.Key.Id)))
-                .ToLookup(pair => pair.Name, pair => pair.Id);
-            byOldName = history.SelectMany(row => row.Evidence.Names().Where(referencesByName.Contains)
-                    .SelectMany(name => row.Evidence.TokensOutsideName(name.Slot).Select(token => (name.Slot, name.Name, token, row))))
-                .GroupBy(pair => (pair.Slot, pair.Name, pair.token), pair => pair.row)
+            // Цель берётся со стороны имени, даже когда запрос содержит UUID, а имя хранится в истории.
+            referencesByName = names.SelectMany(pair => pair.Value.Select(name => (Name: (pair.Key.Slot, name, pair.Key.Target), pair.Key)))
+                .ToLookup(pair => pair.Name, pair => pair.Key);
+            targetsByReference = names.Keys.ToLookup(key => (key.Slot, key.Id));
+            byOldName = history.SelectMany(row => ScopedNames(row.Evidence).Where(referencesByName.Contains)
+                    .SelectMany(name => row.Evidence.TokensOutsideName(name.Slot).Select(token => (name, token, row))))
+                .GroupBy(pair => (pair.name, pair.token), pair => pair.row)
                 .ToDictionary(group => group.Key, group => new AliasBucket(group, StableTextSlots));
-            byReference = history.SelectMany(row => row.Evidence.References.Where(pair => names.ContainsKey((pair.Key, pair.Value)))
-                    .SelectMany(reference => row.Evidence.TokensOutsideName(reference.Key)
-                        .Select(token => (reference.Key, reference.Value, token, row))))
-                .GroupBy(pair => (pair.Key, pair.Value, pair.token), pair => pair.row)
+            byReference = history.SelectMany(row => ScopedReferences(row.Evidence)
+                    .SelectMany(reference => row.Evidence.TokensOutsideName(reference.Slot)
+                        .Select(token => (reference, token, row))))
+                .GroupBy(pair => (pair.reference, pair.token), pair => pair.row)
                 .ToDictionary(group => group.Key, group => new AliasBucket(group, StableTextSlots));
         }
 
@@ -43,15 +48,23 @@ public sealed partial class SuggestLinksFromHistoryHandler
         {
             if (names.Count == 0) return FindByLiteral(material).Distinct().ToArray();
             var stableTextSlots = StableTextSlots(material);
-            var oldNames = material.References.Where(pair => names.ContainsKey((pair.Key, pair.Value)))
-                .SelectMany(pair => names[(pair.Key, pair.Value)].SelectMany(name => material.TokensOutsideName(pair.Key)
-                    .Select(token => (pair.Key, name, token))))
+            var oldNames = ScopedReferences(material)
+                .SelectMany(reference => names[reference].SelectMany(name => material.TokensOutsideName(reference.Slot)
+                    .Select(token => ((reference.Slot, name, reference.Target), token))))
                 .SelectMany(name => byOldName.GetValueOrDefault(name)?.Find(material, stableTextSlots) ?? []);
-            var namedReferences = material.Names().SelectMany(name => referencesByName[name]
-                    .SelectMany(id => material.TokensOutsideName(name.Slot).Select(token => (name.Slot, id, token))))
+            var namedReferences = ScopedNames(material).SelectMany(name => referencesByName[name]
+                    .SelectMany(reference => material.TokensOutsideName(name.Slot).Select(token => (reference, token))))
                 .SelectMany(reference => byReference.GetValueOrDefault(reference)?.Find(material, stableTextSlots) ?? []);
             return FindByLiteral(material).Concat(oldNames).Concat(namedReferences).Distinct().ToArray();
         }
+
+        private IEnumerable<(int Slot, string Name, Guid? Target)> ScopedNames(KeyEvidence evidence) =>
+            evidence.Names().Select(name => (name.Slot, name.Name, schema?.NameTarget(name.Slot, evidence.MaterialTypeId)));
+
+        private IEnumerable<QualityReferenceNameKey> ScopedReferences(KeyEvidence evidence) =>
+            evidence.References.Where(pair => schema is null
+                    || schema.MatchesAliasTarget(pair.Value, schema.NameTarget(pair.Key, evidence.MaterialTypeId)))
+                .SelectMany(pair => targetsByReference[(pair.Key, pair.Value)]);
 
         private IReadOnlySet<int> StableTextSlots(KeyEvidence evidence)
         {
