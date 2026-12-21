@@ -404,7 +404,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         internal static string LiteralSignature(IEnumerable<KeyValuePair<int, string>> literals) =>
             string.Join("|", literals.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Length}:{pair.Value}"));
 
-        private static string ReferenceSignature(IReadOnlyDictionary<int, Guid> references) =>
+        internal static string ReferenceSignature(IReadOnlyDictionary<int, Guid> references) =>
             string.Join("|", references.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value:D}"));
     }
 

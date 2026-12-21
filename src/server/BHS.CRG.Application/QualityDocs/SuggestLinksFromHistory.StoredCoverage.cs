@@ -79,42 +79,108 @@ public sealed partial class SuggestLinksFromHistoryHandler
         ExactCoverageIndex? exact = null)
     {
         var material = probe.Evidence;
-        var coverage = new Dictionary<(Guid DocumentId, (string Required, string References, string Literals) Signature, int Articles),
-            (HashSet<string> Material, HashSet<string> Covered, int Order)>();
-        var resolvedCoverage = new Dictionary<(Guid DocumentId, string Literals, string ArticleSignature),
-            (HashSet<string> Covered, int Articles, int Order)>();
+        var coverage = new Dictionary<(Guid DocumentId, (string Required, string References, string Literals) Signature,
+            string ArticleSignature, int Articles), CompatibleDocumentCoverage>();
+        var resolvedCoverage = new Dictionary<(Guid DocumentId, string Literals, string ArticleSignature), CompatibleDocumentCoverage>();
         foreach (var (documentId, previous, order) in index.Find(material))
         {
             if (MatchEvidence(material, previous, names, schema) is not { } match) continue;
             var articles = MatchedArticles(match.Material, match.Previous.Articles);
             if (articles == 0 && !match.Material.Tokens.Overlaps(match.Previous.Tokens)) continue;
+            // Возврат UUID нужен для сравнения с запросом. Он не отменяет известную карточку в истории.
+            var confirmed = previous.OriginalReferences.Count == 0 ? NoReplayedCards : previous.References
+                .Where(pair => previous.OriginalReferences.ContainsKey(pair.Key) && match.Previous.ReferenceAt(pair.Key) != pair.Value)
+                .ToDictionary();
             var group = (documentId, (match.Material.RequiredLiteralSignature,
-                match.Material.Signature.References, match.Previous.Signature.Literals), articles);
-            if (!coverage.TryGetValue(group, out var entry)) entry = (match.Material.Tokens, [], order);
-            entry.Covered.UnionWith(match.Previous.Tokens);
-            coverage[group] = (entry.Material, entry.Covered, Math.Min(entry.Order, order));
+                match.Material.Signature.References, match.Previous.Signature.Literals), match.Previous.ArticleSignature, articles);
+            if (!coverage.TryGetValue(group, out var entry)) coverage[group] = entry = new(match.Material.Tokens, articles);
+            entry.Add(confirmed, match.Previous.Tokens, order);
 
             if (exact is null || !SameCoverageKey(material, match.Material, match.ReplayedMaterial)) continue;
             // Пустые поля совместимы с запросом, а разные сохранённые значения дают раздельное покрытие.
             var resolvedGroup = (documentId, match.Previous.Signature.Literals, match.Previous.ArticleSignature);
-            if (!resolvedCoverage.TryGetValue(resolvedGroup, out var resolved)) resolved = ([], articles, order);
-            resolved.Covered.UnionWith(match.Previous.Tokens);
-            resolvedCoverage[resolvedGroup] = (resolved.Covered, articles, Math.Min(resolved.Order, order));
+            if (!resolvedCoverage.TryGetValue(resolvedGroup, out var resolved)) resolvedCoverage[resolvedGroup] = resolved = new(material.Tokens, articles);
+            resolved.Add(confirmed, match.Previous.Tokens, order);
         }
 
         foreach (var (key, entry) in coverage)
-            probe.Best.Score(key.DocumentId, entry.Material.Count, entry.Material.Count(entry.Covered.Contains), key.Articles, entry.Order);
+            entry.Score(probe.Best, key.DocumentId);
         if (exact is null || resolvedCoverage.Count == 0) return;
         foreach (var direct in exact.Find(material))
             if (resolvedCoverage.Remove((direct.FirstRow.DocumentId, direct.FirstRow.Evidence.Signature.Literals,
                 direct.FirstRow.Evidence.ArticleSignature), out var resolved))
-                ScoreContributingRows(probe, direct, resolved.Covered, resolved.Order);
+                foreach (var part in resolved.CompatibleParts())
+                    ScoreContributingRows(probe, direct, part.Covered, part.Order);
 
         // Строки, вернувшие UUID в разных полях, могут покрывать один ключ без прямого совпадения.
         foreach (var (key, resolved) in resolvedCoverage)
-            probe.Best.Score(key.DocumentId, material.Tokens.Count, material.Tokens.Count(resolved.Covered.Contains),
-                resolved.Articles, resolved.Order);
+            resolved.Score(probe.Best, key.DocumentId);
     }
+
+    private static readonly IReadOnlyDictionary<int, Guid> NoReplayedCards = new Dictionary<int, Guid>();
+
+    private sealed class CompatibleDocumentCoverage(HashSet<string> terms, int articles)
+    {
+        private readonly Dictionary<string, CoveragePart> byConfirmedCards = [];
+
+        public void Add(IReadOnlyDictionary<int, Guid> confirmed, HashSet<string> covered, int order)
+        {
+            var key = confirmed.Count == 0 ? "" : KeyEvidence.ReferenceSignature(confirmed);
+            if (!byConfirmedCards.TryGetValue(key, out var part)) part = new(confirmed, [], order);
+            part.Covered.UnionWith(covered);
+            byConfirmedCards[key] = part with { Order = Math.Min(part.Order, order) };
+        }
+
+        public void Score(BestMatch best, Guid documentId)
+        {
+            foreach (var part in CompatibleParts())
+                best.Score(documentId, terms.Count, terms.Count(part.Covered.Contains), articles, part.Order);
+        }
+
+        public IEnumerable<CoveragePart> CompatibleParts()
+        {
+            var parts = byConfirmedCards.Values.ToArray();
+            if (parts.Length == 1)
+            {
+                yield return parts[0];
+                yield break;
+            }
+
+            var earliest = parts.Min(part => part.Order);
+            var possible = terms.Count(term => parts.Any(part => part.Covered.Contains(term)));
+            foreach (var part in SplitConflicts(parts))
+            {
+                yield return part;
+                if (part.Order == earliest && terms.Count(part.Covered.Contains) == possible) yield break;
+            }
+        }
+
+        private static IEnumerable<CoveragePart> SplitConflicts(CoveragePart[] parts)
+        {
+            if (parts.Length == 1)
+            {
+                yield return parts[0];
+                yield break;
+            }
+
+            var conflict = parts.SelectMany(part => part.Confirmed).Distinct().GroupBy(pair => pair.Key)
+                .FirstOrDefault(field => field.Skip(1).Any());
+            if (conflict is null)
+            {
+                yield return new(NoReplayedCards, parts.SelectMany(part => part.Covered).ToHashSet(), parts.Min(part => part.Order));
+                yield break;
+            }
+
+            // Строка без подтверждённой карточки может дополнить каждую группу, но не склеивает разные карточки.
+            var byCard = parts.ToLookup(part => part.Confirmed.TryGetValue(conflict.Key, out var card) ? (Guid?)card : null);
+            var unknown = byCard[null];
+            foreach (var card in byCard.Where(group => group.Key.HasValue))
+                foreach (var part in SplitConflicts([.. card, .. unknown]))
+                    yield return part;
+        }
+    }
+
+    private readonly record struct CoveragePart(IReadOnlyDictionary<int, Guid> Confirmed, HashSet<string> Covered, int Order);
 
     private static bool SameCoverageKey(KeyEvidence material, KeyEvidence matched, KeyEvidence replayed)
     {
