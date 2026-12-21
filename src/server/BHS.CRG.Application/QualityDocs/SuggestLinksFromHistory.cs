@@ -79,7 +79,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         var docNames = docs.ToDictionary(doc => doc.Id, doc => doc.DisplayName);
         var probes = materials.Select(probe => new HistoryProbe(probe.Material,
             ReadEvidence(probe.Material.Key, references, probe.Roles), new BestMatch(docNames))).ToArray();
-        ScoreExactCoverage(probes.Where(probe => probe.Evidence.NameTargets.Count == 0).ToArray(),
+        ScoreStoredCoverage(probes.Where(probe => probe.Evidence.NameTargets.Count == 0).ToArray(),
             history.Where(row => row.Evidence.NameTargets.Count == 0).ToArray(), references);
         var (resolvedProbes, resolvedHistory, schema, names) = await ResolveCatalogNamesAsync(setId, probes, history,
             references, ct);
@@ -90,15 +90,19 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         ReferenceEvidence references, IReadOnlyDictionary<Guid, string> docNames,
         IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names)
     {
-        var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0);
+        var canBridgeFromHistory = names.Count > 0 || history.Any(row => row.Evidence.Literals.Count > 0
+            || row.Evidence.OriginalReferences.Count > 0);
+        var hasDeferredNames = history.Any(row => row.Evidence.NameTargets.Count > 0);
         var candidateIndex = new Lazy<HistoryCandidateIndex>(() => new(history, names, references));
         var result = new List<LinkSuggestion>();
         foreach (var probe in probes)
         {
             var (material, evidence, best) = probe;
             var complete = best.IsComplete(evidence);
-            if ((!complete || probe.CompareCompatible && best.Order > 0)
-                && (canBridgeFromHistory || evidence.Literals.Count > 0))
+            var needsCompatibilityCheck = probe.CompareCompatible ? !complete || best.Order > 0
+                : !complete && (hasDeferredNames || evidence.NameTargets.Count > 0);
+            if (needsCompatibilityCheck
+                && (canBridgeFromHistory || evidence.Literals.Count > 0 || evidence.OriginalReferences.Count > 0))
                 ScoreCompatibleCoverage(probe, candidateIndex.Value, names, references);
 
             if (best.Value >= Threshold)
@@ -106,6 +110,18 @@ public sealed partial class SuggestLinksFromHistoryHandler(
                     docNames[best.DocumentId], Math.Round(best.Value, 2)));
         }
         return result.OrderByDescending(row => row.Score).ToList();
+    }
+
+    private static void ScoreStoredCoverage(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
+    {
+        ScoreExactCoverage(probes, history, schema);
+        var hasLiterals = history.Any(row => row.Evidence.Literals.Count > 0);
+        var index = new Lazy<HistoryCandidateIndex>(() => new(history, NoAliases, schema));
+        // Совместимые сохранённые ключи учитываем до чтения имён и независимо от наличия алиасов.
+        foreach (var probe in probes)
+            if ((hasLiterals || probe.Evidence.Literals.Count > 0)
+                && (!probe.Best.IsComplete(probe.Evidence) || probe.Best.Order > 0))
+                ScoreCompatibleCoverage(probe, index.Value, NoAliases, schema);
     }
 
     private static void ScoreExactCoverage(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
@@ -376,6 +392,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         public IReadOnlyDictionary<int, string> Articles { get; init; } = new Dictionary<int, string>();
         public IReadOnlyDictionary<int, Guid> NameTargets { get; init; } = new Dictionary<int, Guid>();
         public IReadOnlyDictionary<int, Guid> CatalogTargets { get; init; } = new Dictionary<int, Guid>();
+        public IReadOnlyDictionary<int, Guid> OriginalReferences { get; init; } = new Dictionary<int, Guid>();
         public string ArticleSignature => LiteralSignature(Articles);
         public string CatalogTargetSignature => ReferenceSignature(CatalogTargets);
         public (string Required, string References, string Literals) Signature { get; } =
@@ -439,6 +456,8 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
         if (!schema.CompatibleCatalogTargets(material.CatalogTargets, previous.CatalogTargets)) return null;
+        if (PreserveSharedOriginalReferences(material, previous, schema) is not { } shared) return null;
+        (material, previous) = shared;
         var qualifiers = new Dictionary<int, Guid>(material.References);
         if (!AddMatchingReferences(material, previous, qualifiers, names, schema)
             || !AddMatchingReferences(previous, material, qualifiers, names, schema)) return null;

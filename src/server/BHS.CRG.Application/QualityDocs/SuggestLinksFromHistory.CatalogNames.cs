@@ -28,7 +28,6 @@ public sealed partial class SuggestLinksFromHistoryHandler
             requests.Select(request => request.Name).ToHashSet(), schema.Types, ct);
         var names = new CatalogNames(rows, requests, schema);
 
-        var changedReferences = new HashSet<string>();
         var resolvedProbes = new List<HistoryProbe>(probes.Length);
         var rescored = new List<HistoryProbe>(active.Count);
         foreach (var probe in probes)
@@ -36,7 +35,6 @@ public sealed partial class SuggestLinksFromHistoryHandler
             if (!active.Contains(probe)) resolvedProbes.Add(probe);
             else if (ResolveCatalogNameEvidence(probe.Evidence, names) is { } resolved)
             {
-                RememberChangedReferences(probe.Evidence, resolved, changedReferences);
                 var updated = probe with { Evidence = resolved, CompareCompatible = true };
                 resolvedProbes.Add(updated);
                 rescored.Add(updated);
@@ -45,35 +43,12 @@ public sealed partial class SuggestLinksFromHistoryHandler
         var resolvedHistory = new List<HistoryRow>(history.Length);
         foreach (var row in history)
             if (ResolveCatalogNameEvidence(row.Evidence, names) is { } resolved)
-            {
-                RememberChangedReferences(row.Evidence, resolved, changedReferences);
                 resolvedHistory.Add(row with { Evidence = resolved });
-            }
 
         var orderedHistory = resolvedHistory.ToArray();
         ScoreExactCoverage(rescored.ToArray(), orderedHistory, names.Schema);
-        ScoreOriginalReferences(active, history, changedReferences, schema);
         AddAliases(aliases, rescored, orderedHistory, names);
         return (resolvedProbes.ToArray(), orderedHistory, names.Schema, aliases);
-    }
-
-    private static void RememberChangedReferences(KeyEvidence original, KeyEvidence resolved, HashSet<string> changed)
-    {
-        if (!ReferenceEquals(original, resolved) && original.NameTargets.Count == 0
-            && original.References.Any(pair => resolved.References.GetValueOrDefault(pair.Key) != pair.Value))
-            changed.Add(original.Signature.References);
-    }
-
-    private static void ScoreOriginalReferences(IEnumerable<HistoryProbe> probes, HistoryRow[] history,
-        HashSet<string> changed, ReferenceEvidence schema)
-    {
-        if (changed.Count == 0) return;
-        // Алиас может разрешиться только у одной стороны. Пустой артикул оставляет исходные ссылки совместимыми.
-        bool HasOriginalReference(KeyEvidence evidence) => evidence.NameTargets.Count == 0 && changed.Contains(evidence.Signature.References);
-        var original = new Lazy<HistoryCandidateIndex>(() => new(history.Where(row => HasOriginalReference(row.Evidence)).ToArray(), NoAliases, schema));
-        foreach (var probe in probes.Where(probe => HasOriginalReference(probe.Evidence)))
-            if (!probe.Best.IsComplete(probe.Evidence) || probe.Best.Order > 0)
-                ScoreCompatibleCoverage(probe, original.Value, NoAliases, schema);
     }
 
     private static ILookup<string, HistoryRow> IndexNameCandidates(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
@@ -97,14 +72,18 @@ public sealed partial class SuggestLinksFromHistoryHandler
         return MatchTokens(evidence).Distinct().SelectMany(token => byToken.Value[token].TakeWhile(row => row.Order < probe.Best.Order))
             .Distinct().Any(row => row.DocumentId != probe.Best.DocumentId
                 && schema.CompatibleCatalogTargets(evidence.CatalogTargets, row.Evidence.CatalogTargets)
-                && !HasConflictingArticles(evidence, row.Evidence)
+                && !HasConflictingFixedLiterals(evidence, row.Evidence, schema)
                 && CouldUseCatalogName(evidence, row.Evidence, schema));
     }
 
-    private static bool HasConflictingArticles(KeyEvidence current, KeyEvidence previous) =>
-        current.Articles.Any(pair => current.Roles?.ConfirmsArticle(pair.Key) == true
-            && previous.Roles?.ConfirmsArticle(pair.Key) == true
-            && previous.Articles.TryGetValue(pair.Key, out var other) && other != pair.Value);
+    private static bool HasConflictingFixedLiterals(KeyEvidence current, KeyEvidence previous, ReferenceEvidence schema) =>
+        current.Literals.Any(pair => previous.Literals.TryGetValue(pair.Key, out var other) && other != pair.Value
+            && IsFixedLiteral(current, pair.Key, schema) && IsFixedLiteral(previous, pair.Key, schema));
+
+    private static bool IsFixedLiteral(KeyEvidence evidence, int slot, ReferenceEvidence schema) =>
+        evidence.Roles?.ConfirmsArticle(slot) == true
+        || schema.Slots.DeclaredField(slot, evidence.MaterialTypeId) is { Text: true, Unit: false, Reference: false }
+        || schema.Slots.Text.Contains(slot) && !schema.Slots.Units.Contains(slot);
 
     private static bool CouldUseCatalogName(KeyEvidence current, KeyEvidence previous, ReferenceEvidence schema) =>
         previous.NameTargets.Count > 0 && previous.Signature == current.Signature
@@ -184,7 +163,36 @@ public sealed partial class SuggestLinksFromHistoryHandler
         }
         if (resolved is null) return evidence;
         var shapes = ShapesFor(evidence.SourceParts, resolved, names.Schema, evidence.MaterialTypeId);
-        return ReadEvidence(evidence.SourceParts, resolved, shapes, names.Schema, evidence.Roles);
+        var normalized = ReadEvidence(evidence.SourceParts, resolved, shapes, names.Schema, evidence.Roles);
+        return normalized with
+        {
+            OriginalReferences = evidence.References.Where(pair => normalized.References.TryGetValue(pair.Key, out var card)
+                && card != pair.Value).ToDictionary(),
+        };
+    }
+
+    private static (KeyEvidence Current, KeyEvidence Previous)? PreserveSharedOriginalReferences(
+        KeyEvidence current, KeyEvidence previous, ReferenceEvidence schema)
+    {
+        if (current.OriginalReferences.Count == 0 && previous.OriginalReferences.Count == 0) return (current, previous);
+        // Подтверждение имени в одном поле сохраняется при сравнении исходного UUID в другом поле.
+        var shared = current.References.Where(pair => previous.References.TryGetValue(pair.Key, out var other)
+                && pair.Value != other && current.OriginalReferences.GetValueOrDefault(pair.Key, pair.Value)
+                    == previous.OriginalReferences.GetValueOrDefault(pair.Key, other))
+            .ToDictionary(pair => pair.Key, pair => current.OriginalReferences.GetValueOrDefault(pair.Key, pair.Value));
+        var originalCurrent = UseOriginalReferences(current, shared, schema);
+        var originalPrevious = UseOriginalReferences(previous, shared, schema);
+        return originalCurrent is not null && originalPrevious is not null ? (originalCurrent, originalPrevious) : null;
+    }
+
+    private static KeyEvidence? UseOriginalReferences(KeyEvidence evidence, Dictionary<int, Guid> shared, ReferenceEvidence schema)
+    {
+        if (shared.Count == 0 || shared.All(pair => evidence.References[pair.Key] == pair.Value)) return evidence;
+        var uuids = ReadUuids(evidence.SourceParts);
+        foreach (var (slot, id) in evidence.References) uuids[slot] = shared.GetValueOrDefault(slot, id);
+        var shapes = ShapesFor(evidence.SourceParts, uuids, schema, evidence.MaterialTypeId);
+        var projected = ReadEvidence(evidence.SourceParts, uuids, shapes, schema, evidence.Roles);
+        return shared.All(pair => projected.References.GetValueOrDefault(pair.Key) == pair.Value) ? projected : null;
     }
 
     private static IEnumerable<QualityReferenceNameKey> ReferencesOppositeNames(IEnumerable<KeyEvidence> references,

@@ -17,6 +17,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private readonly Dictionary<(QualityReferenceNameKey Reference, string Token), AliasBucket> byReference;
         private readonly ILookup<(int Slot, string Name, Guid? Target), QualityReferenceNameKey> referencesByName;
         private readonly ILookup<(int Slot, Guid Id), QualityReferenceNameKey> targetsByReference;
+        private readonly HashSet<(int Slot, Guid Id)> originalReferenceKeys;
+        private readonly Lazy<ILookup<(int Slot, Guid Id, string Token, bool Original), HistoryRow>> byOriginalReference;
 
         public HistoryCandidateIndex(HistoryRow[] history, IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names,
             ReferenceEvidence? schema = null)
@@ -26,6 +28,12 @@ public sealed partial class SuggestLinksFromHistoryHandler
             // Разные UUID в одной позиции исключаем до чтения строк. Подтверждённое имя
             // использует отдельный индекс и может уточнить схему и обязательные позиции ключа.
             hasHistoryLiterals = history.Any(row => row.Evidence.Literals.Count > 0);
+            originalReferenceKeys = history.SelectMany(row => row.Evidence.OriginalReferences)
+                .Select(pair => (pair.Key, pair.Value)).ToHashSet();
+            byOriginalReference = new(() => history.SelectMany(row => row.Evidence.CandidateTokens.SelectMany(token =>
+                    row.Evidence.References.Select(pair => (Key: (pair.Key, pair.Value, token, false), Row: row))
+                        .Concat(row.Evidence.OriginalReferences.Select(pair => (Key: (pair.Key, pair.Value, token, true), Row: row)))))
+                .ToLookup(entry => entry.Key, entry => entry.Row));
             byToken = new(() => history.SelectMany(row => row.Evidence.CandidateTokens.Select(token => (Token: token, Row: row)))
                 .GroupBy(pair => (pair.Token, pair.Row.Evidence.Signature.Required, pair.Row.Evidence.Signature.References), pair => pair.Row)
                 .ToDictionary(group => group.Key, group => new LiteralBucket(group.ToArray())));
@@ -46,7 +54,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
         public HistoryRow[] Find(KeyEvidence material)
         {
-            if (names.Count == 0) return FindByLiteral(material).Distinct().ToArray();
+            var stored = FindByLiteral(material).Concat(FindByOriginalReference(material));
+            if (names.Count == 0) return stored.Distinct().ToArray();
             var stableTextSlots = StableTextSlots(material);
             var oldNames = ScopedReferences(material)
                 .SelectMany(reference => names[reference].SelectMany(name => material.TokensOutsideName(reference.Slot)
@@ -55,7 +64,18 @@ public sealed partial class SuggestLinksFromHistoryHandler
             var namedReferences = ScopedNames(material).SelectMany(name => referencesByName[name]
                     .SelectMany(reference => material.TokensOutsideName(name.Slot).Select(token => (reference, token))))
                 .SelectMany(reference => byReference.GetValueOrDefault(reference)?.Find(material, stableTextSlots) ?? []);
-            return FindByLiteral(material).Concat(oldNames).Concat(namedReferences).Distinct().ToArray();
+            return stored.Concat(oldNames).Concat(namedReferences).Distinct().ToArray();
+        }
+
+        private IEnumerable<HistoryRow> FindByOriginalReference(KeyEvidence material)
+        {
+            if (originalReferenceKeys.Count == 0 && material.OriginalReferences.Count == 0) return [];
+            // Достаточно одного общего исходного UUID, чтобы проверить весь ключ с уже подтверждёнными именами.
+            var stored = material.References.Where(pair => originalReferenceKeys.Contains((pair.Key, pair.Value)));
+            var keys = stored.Concat(material.OriginalReferences).Select(pair => (pair.Key, pair.Value, Original: true))
+                .Concat(material.OriginalReferences.Select(pair => (pair.Key, pair.Value, Original: false)));
+            return keys.SelectMany(pair => material.CandidateTokens.SelectMany(token =>
+                byOriginalReference.Value[(pair.Key, pair.Value, token, pair.Original)]));
         }
 
         private IEnumerable<(int Slot, string Name, Guid? Target)> ScopedNames(KeyEvidence evidence) =>
