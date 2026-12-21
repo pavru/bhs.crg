@@ -1,4 +1,5 @@
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -6,25 +7,33 @@ using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using static BHS.CRG.Application.QualityDocs.SuggestLinksFromHistoryHandler;
 
 namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task HistorySuggestion_KeepsOriginalUuidWhileResolvingAnotherName(bool parentInHistory, bool nameInHistory)
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task HistorySuggestion_KeepsOriginalUuidWhileResolvingAnotherName(bool parentInHistory, bool nameInHistory, bool unit)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var makers = await CreateCatalogAsync("Справочник производителей");
         var child = await CreateCatalogAsync("Производители оборудования", makers);
         var sibling = await CreateCatalogAsync("Производители крепежа", makers);
-        var suppliers = await CreateCatalogAsync("Поставщики");
-        var supplier = await m.Send(new CreateCommonDataEntryCommand("Север", suppliers, J("{}"), CatalogScope.System, null));
+        var directory = await CreateCatalogAsync(unit ? "Общий справочник" : "Поставщики");
+        var cardType = unit ? (await m.Send(new CreateDocumentTypeCommand("Единица измерения", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, directory, J("{'fields':[]}")))).Id : directory;
+        var cardName = unit ? "Метр" : "Север";
+        var card = await m.Send(new CreateCommonDataEntryCommand(cardName, cardType, J("{}"), CatalogScope.System, null));
         var seed = await SeedAsync(scope, Schema(makers));
         var childMaterial = await m.Send(new CreateDocumentTypeCommand("Материал оборудования", "HistoryCombinationMaterial",
             DocumentTypeKind.Composite, null, J(Schema(child))));
@@ -36,16 +45,17 @@ public partial class QualityDocContextShapeTests
         var current = await ReadRowAsync(parentInHistory ? childAct.Id : seed.ActTypeId, "Кабель синий гибкий", !nameInHistory, "");
         Assert.Equal(parentInHistory ? seed.MaterialTypeId : childMaterial.Id, previous.MaterialTypeId);
         Assert.Equal(parentInHistory ? childMaterial.Id : seed.MaterialTypeId, current.MaterialTypeId);
-        Assert.Equal($"кабель синий | {retired} | {(nameInHistory ? "север" : supplier.Id.ToString())} | {article}", previous.Key);
-        Assert.Equal($"кабель синий гибкий | {retired} | {(nameInHistory ? supplier.Id.ToString() : "север")} | ", current.Key);
+        var normalizedName = cardName.ToLowerInvariant();
+        Assert.Equal($"кабель синий | {retired} | {(nameInHistory ? normalizedName : card.Id.ToString())} | {article}", previous.Key);
+        Assert.Equal($"кабель синий гибкий | {retired} | {(nameInHistory ? card.Id.ToString() : normalizedName)} | ", current.Key);
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [new(previous.Key, previous.Label, previous.MaterialTypeId)], certificate.Id));
         await AssertMatchAsync();
         await m.Send(new CreateCommonDataEntryCommand("Завод крепежа", sibling, J("{}"), CatalogScope.System, null, Aliases: [retired]));
         await AssertMatchAsync();
-        var supplierBranch = await CreateCatalogAsync("Филиалы поставщиков", suppliers);
-        await m.Send(new CreateCommonDataEntryCommand("Север", supplierBranch, J("{}"), CatalogScope.System, null));
+        var otherBranch = await CreateCatalogAsync("Дочерний справочник", directory);
+        await m.Send(new CreateCommonDataEntryCommand(cardName, otherBranch, J("{}"), CatalogScope.System, null));
         Assert.Empty(await SuggestAsync());
 
         async Task<Guid> CreateCatalogAsync(string name, Guid? parent = null) =>
@@ -55,18 +65,18 @@ public partial class QualityDocContextShapeTests
         string Schema(Guid maker) => $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
               {'key':'Производитель','type':'complex','typeId':'{{maker}}','tags':['identity:2']},
-              {'key':'Поставщик','type':'complex','typeId':'{{suppliers}}','tags':['identity:3']},
+              {'key':'Справочная запись','type':'complex','typeId':'{{directory}}','tags':['identity:3']},
               {'key':'Артикул','type':'string','tags':['identity:4','nomenclature.article']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """;
 
-        async Task<QualityMaterialRow> ReadRowAsync(Guid documentType, string label, bool supplierAsName, string sku)
+        async Task<QualityMaterialRow> ReadRowAsync(Guid documentType, string label, bool cardAsName, string sku)
         {
             var document = await m.Send(new AddDocumentToSetCommand(seed.SetId, documentType));
-            var supplierColumn = supplierAsName ? "S" : $$"""@@ref:{"strategy":"Name","column":"S","typeId":"{{suppliers}}"}""";
-            await BindAsync(scope, document.Id, "Материалы", $"N,M,S,A\n{label},{retired},Север,{sku}\n", new()
+            var cardColumn = cardAsName ? "S" : $$"""@@ref:{"strategy":"Name","column":"S","typeId":"{{cardType}}"}""";
+            await BindAsync(scope, document.Id, "Материалы", $"N,M,S,A\n{label},{retired},{cardName},{sku}\n", new()
             {
-                ["Наименование"] = "N", ["Производитель"] = "M", ["Поставщик"] = supplierColumn, ["Артикул"] = "A",
+                ["Наименование"] = "N", ["Производитель"] = "M", ["Справочная запись"] = cardColumn, ["Артикул"] = "A",
             });
             return Assert.Single(await ReadQualityMaterialsAsync(scope, document.Id));
         }
@@ -80,6 +90,63 @@ public partial class QualityDocContextShapeTests
 
         Task<IReadOnlyList<LinkSuggestion>> SuggestAsync() => m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
             [new(current.Key, current.Label) { MaterialTypeId = current.MaterialTypeId }])).AsTask();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void HistorySuggestion_OriginalUuidIndexSkipsDifferentSuppliers(bool aliasInHistory, bool typed)
+    {
+        const int batchSize = 400;
+        var makers = CatalogType("Производители", "{'fields':[]}");
+        var child = DocumentType.Create("Оборудование", "Equipment", DocumentTypeKind.Composite, makers.Id, J("{'fields':[]}"),
+            TypeOwner.Core, TypeVisibility.Shared);
+        var suppliers = CatalogType("Поставщики", "{'fields':[]}");
+        var parentProduct = CatalogType("Материал без уточнения", Schema(makers.Id));
+        var childProduct = CatalogType("Материал оборудования", Schema(child.Id));
+        DocumentType[] types = [makers, child, suppliers, parentProduct, childProduct];
+        var retired = Guid.NewGuid();
+        var resolved = Guid.NewGuid();
+        var historySuppliers = Enumerable.Range(0, batchSize).Select(_ => Guid.NewGuid()).ToArray();
+        var probeSuppliers = Enumerable.Range(0, batchSize).Select(_ => Guid.NewGuid()).ToArray();
+        var referenceTypes = historySuppliers.Concat(probeSuppliers).ToDictionary(id => id, _ => suppliers.Id);
+        referenceTypes.Add(resolved, makers.Id);
+        var units = new HashSet<Guid>();
+        var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, units), types.ToDictionary(type => type.Id),
+            units, referenceTypes);
+        var roles = new MaterialLinkSnapshotBuilder(types);
+        var history = historySuppliers.Select((supplier, i) => new HistoryRow(Guid.NewGuid(), Evidence(supplier, i, true))).ToArray();
+        var probes = probeSuppliers.Select((supplier, i) => Evidence(supplier, i, false)).ToArray();
+        var index = new HistoryCandidateIndex(history, new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>(), schema);
+
+        Assert.Equal(0, probes.Sum(probe => index.Find(probe).Length));
+        Assert.Same(history[0], Assert.Single(index.Find(Evidence(historySuppliers[0], 0, false))));
+        var otherSupplierAlias = Evidence(probeSuppliers[0], 0, false);
+        otherSupplierAlias = otherSupplierAlias with
+        {
+            OriginalReferences = otherSupplierAlias.OriginalReferences.Append(new(2, historySuppliers[0])).ToDictionary(),
+        };
+        Assert.Same(history[0], Assert.Single(index.Find(otherSupplierAlias)));
+
+        string Schema(Guid maker) => $$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{maker}}','tags':['identity:2']},
+              {'key':'Поставщик','type':'complex','typeId':'{{suppliers.Id}}','tags':['identity:3']},
+              {'key':'Артикул','type':'string','tags':['identity:4','nomenclature.article']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """;
+
+        KeyEvidence Evidence(Guid supplier, int index, bool saved)
+        {
+            var alias = aliasInHistory == saved;
+            var article = saved ? Guid.NewGuid().ToString() : "";
+            var key = $"кабель {(saved ? "поставка" : "запрос")} {index} | {(alias ? resolved : retired)} | {supplier} | {article}";
+            var type = alias ? parentProduct.Id : childProduct.Id;
+            var evidence = ReadEvidence(key, schema, roles.Capture(key, typed ? type : null));
+            return alias ? evidence with { OriginalReferences = new Dictionary<int, Guid> { [1] = retired } } : evidence;
+        }
     }
 
     [Theory]

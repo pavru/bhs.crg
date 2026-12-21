@@ -177,9 +177,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
         if (current.OriginalReferences.Count == 0 && previous.OriginalReferences.Count == 0) return (current, previous);
         // Подтверждение имени в одном поле сохраняется при сравнении исходного UUID в другом поле.
         var shared = current.References.Where(pair => previous.References.TryGetValue(pair.Key, out var other)
-                && pair.Value != other && current.OriginalReferences.GetValueOrDefault(pair.Key, pair.Value)
-                    == previous.OriginalReferences.GetValueOrDefault(pair.Key, other))
-            .ToDictionary(pair => pair.Key, pair => current.OriginalReferences.GetValueOrDefault(pair.Key, pair.Value));
+                && pair.Value != other && current.OriginalReferenceAt(pair.Key) == previous.OriginalReferenceAt(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => current.OriginalReferenceAt(pair.Key));
         var originalCurrent = UseOriginalReferences(current, shared, schema);
         var originalPrevious = UseOriginalReferences(previous, shared, schema);
         return originalCurrent is not null && originalPrevious is not null ? (originalCurrent, originalPrevious) : null;
@@ -188,8 +187,9 @@ public sealed partial class SuggestLinksFromHistoryHandler
     private static KeyEvidence? UseOriginalReferences(KeyEvidence evidence, Dictionary<int, Guid> shared, ReferenceEvidence schema)
     {
         if (shared.Count == 0 || shared.All(pair => evidence.References[pair.Key] == pair.Value)) return evidence;
-        var uuids = ReadUuids(evidence.SourceParts);
-        foreach (var (slot, id) in evidence.References) uuids[slot] = shared.GetValueOrDefault(slot, id);
+        // Единица уже могла распознаться по имени и поэтому отсутствовать среди References.
+        var uuids = evidence.CopyUuids();
+        foreach (var (slot, id) in shared) uuids[slot] = id;
         var shapes = ShapesFor(evidence.SourceParts, uuids, schema, evidence.MaterialTypeId);
         var projected = ReadEvidence(evidence.SourceParts, uuids, shapes, schema, evidence.Roles);
         return shared.All(pair => projected.References.GetValueOrDefault(pair.Key) == pair.Value) ? projected : null;

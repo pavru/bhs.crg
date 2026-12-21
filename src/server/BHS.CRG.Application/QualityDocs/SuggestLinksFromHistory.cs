@@ -231,7 +231,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         }
         return new(parts, references, text, literals, KeyEvidence.LiteralSignature(requiredLiterals))
         {
-            SourceParts = sourceParts, PossibleText = possibleText, Roles = roles, Articles = articleValues,
+            SourceParts = sourceParts, Uuids = uuids, PossibleText = possibleText, Roles = roles, Articles = articleValues,
             NameTargets = nameTargets, CatalogTargets = catalogTargets,
         };
     }
@@ -386,6 +386,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         Dictionary<int, string[]> Text, Dictionary<int, string> Literals, string RequiredLiteralSignature)
     {
         public string[] SourceParts { get; init; } = Parts;
+        public IReadOnlyDictionary<int, Guid>? Uuids { get; init; }
         public Dictionary<int, string[]> PossibleText { get; init; } = [];
         public MaterialLinkSnapshot? Roles { get; init; }
         public Guid? MaterialTypeId => Roles?.MaterialTypeId;
@@ -400,6 +401,10 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         public string ReferenceSlots { get; } = string.Join(",", References.Keys.Order());
         public HashSet<string> Tokens { get; } = Text.Values.SelectMany(tokens => tokens).ToHashSet();
         public IEnumerable<string> CandidateTokens => Tokens.Concat(ArticleTokens());
+
+        public Dictionary<int, Guid> CopyUuids() => Uuids is { } values ? new(values) : ReadUuids(SourceParts);
+
+        public Guid OriginalReferenceAt(int slot) => OriginalReferences.GetValueOrDefault(slot, References[slot]);
 
         private IEnumerable<string> ArticleTokens(int? excludedSlot = null) => Articles
             .Where(pair => pair.Key != excludedSlot).Select(pair => $"{pair.Key}:{pair.Value}");
@@ -492,8 +497,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         ReferenceEvidence schema)
     {
         var parts = evidence.SourceParts;
-        var uuids = ReadUuids(parts);
-        foreach (var (slot, id) in evidence.References) uuids[slot] = id;
+        var uuids = evidence.CopyUuids();
         var possibleUnits = inferred.Where(pair => schema.Slots.Units.Contains(pair.Key)).ToArray();
         if (possibleUnits.Length > 0)
         {
