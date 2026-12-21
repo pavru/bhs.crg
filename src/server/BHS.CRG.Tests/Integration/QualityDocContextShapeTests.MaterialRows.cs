@@ -475,6 +475,12 @@ public partial class QualityDocContextShapeTests
     private async Task<IReadOnlyList<QualityMaterialRow>> ReadQualityMaterialsAsync(Guid documentId, bool includeDataSets = true)
     {
         using var scope = fixture.Services.CreateScope();
+        return await ReadQualityMaterialsAsync(scope, documentId, includeDataSets);
+    }
+
+    private static async Task<IReadOnlyList<QualityMaterialRow>> ReadQualityMaterialsAsync(IServiceScope scope,
+        Guid documentId, bool includeDataSets = true)
+    {
         var document = await M(scope).Send(new GetDocumentInstanceQuery(documentId));
         var service = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
         return await service.ListQualityMaterialsAsync(DocumentView.From(document!), TestAccess.All, includeDataSets, default);
