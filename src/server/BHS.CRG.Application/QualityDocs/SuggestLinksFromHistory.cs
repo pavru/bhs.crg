@@ -25,6 +25,8 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 ) : IRequestHandler<SuggestLinksFromHistoryQuery, IReadOnlyList<LinkSuggestion>>
 {
     private const double Threshold = 0.6;
+    private static readonly IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> NoAliases =
+        new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
     private static readonly Regex Splitter = new(@"[^\p{L}\p{Nd}]+", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     public async ValueTask<IReadOnlyList<LinkSuggestion>> Handle(SuggestLinksFromHistoryQuery q, CancellationToken cancellationToken)
@@ -95,13 +97,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         {
             var (material, evidence, best) = probe;
             var complete = best.IsComplete(evidence);
-            if ((!complete || probe.CompareAliases && best.Order > 0 && names.Count > 0)
+            if ((!complete || probe.CompareCompatible && best.Order > 0)
                 && (canBridgeFromHistory || evidence.Literals.Count > 0))
-            {
-                var candidates = candidateIndex.Value.Find(evidence);
-                foreach (var match in CompatibleCoverage(evidence, candidates, names, references))
-                    best.Score(match.DocumentId, match.Material, match.Covered, match.Articles, match.Order);
-            }
+                ScoreCompatibleCoverage(probe, candidateIndex.Value, names, references);
 
             if (best.Value >= Threshold)
                 result.Add(new LinkSuggestion(material.Key, material.Name, best.DocumentId,
@@ -337,7 +335,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 
     private sealed record HistoryProbe(SuggestMaterial Material, KeyEvidence Evidence, BestMatch Best)
     {
-        public bool CompareAliases { get; init; }
+        public bool CompareCompatible { get; init; }
     }
 
     private sealed record DocumentCoverage(HistoryRow FirstRow, HashSet<string> Tokens);
@@ -408,6 +406,13 @@ public sealed partial class SuggestLinksFromHistoryHandler(
 
         private static string ReferenceSignature(IReadOnlyDictionary<int, Guid> references) =>
             string.Join("|", references.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value:D}"));
+    }
+
+    private static void ScoreCompatibleCoverage(HistoryProbe probe, HistoryCandidateIndex index,
+        IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> names, ReferenceEvidence schema)
+    {
+        foreach (var match in CompatibleCoverage(probe.Evidence, index.Find(probe.Evidence), names, schema))
+            probe.Best.Score(match.DocumentId, match.Material, match.Covered, match.Articles, match.Order);
     }
 
     private static IEnumerable<(Guid DocumentId, HashSet<string> Material, HashSet<string> Covered, int Articles, int Order)>

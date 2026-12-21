@@ -208,7 +208,55 @@ public partial class QualityDocContextShapeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task HistorySuggestion_ResolvesTypedUuidAliasAgainstUntypedCsvName(bool aliasInHistory)
+    public async Task HistorySuggestion_OptionalArticleKeepsPriorityAndConflictingArticleSkipsNames(bool conflictingArticle)
+    {
+        var probe = new MaterialReadQueryProbe();
+        await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddDbContext<AppDbContext>(options => options.AddInterceptors(probe))));
+        using var scope = host.Services.CreateScope();
+        var m = M(scope);
+        var makers = await m.Send(new CreateDocumentTypeCommand("Производители", "CsvOptionalArticleMaker",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var maker = await m.Send(new CreateCommonDataEntryCommand("Север", makers.Id, J("{}"), CatalogScope.System, null));
+        var other = await m.Send(new CreateCommonDataEntryCommand("Восток", makers.Id, J("{}"), CatalogScope.System, null));
+        var seed = await SeedAsync(scope, CatalogMaterialSchema(makers.Id, includeArticle: true));
+        var local = await AddCertAsync(scope, seed.CertTypeId, "Паспорт комплекта");
+        var system = await AddCertAsync(scope, seed.CertTypeId, "Общий паспорт");
+        var article = conflictingArticle ? Guid.NewGuid().ToString() : "";
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"кабель ввг | север | {Guid.NewGuid()}", "Кабель ВВГ", seed.MaterialTypeId),
+                new("муфта силовая | восток | ", "Муфта силовая")], local.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null,
+            [new($"кабель внг | {maker.Id} | {article}", "Кабель ВНГ", seed.MaterialTypeId)], system.Id));
+        var cable = new SuggestMaterial($"кабель | {maker.Id} | {article}", "Кабель") { MaterialTypeId = seed.MaterialTypeId };
+
+        var single = Assert.Single(await SuggestAsync([cable], conflictingArticle ? 0 : 1));
+        Assert.Equal(conflictingArticle ? system.Id : local.Id, single.QualityDocumentId);
+        Assert.Equal(1, single.Score);
+        if (!conflictingArticle)
+        {
+            var coupling = new SuggestMaterial($"муфта | {other.Id} | ", "Муфта") { MaterialTypeId = seed.MaterialTypeId };
+            var batch = await SuggestAsync([cable, coupling], 1);
+            Assert.Equal(2, batch.Count);
+            Assert.Equal(single, Assert.Single(batch, row => row.MaterialKey == cable.Key));
+        }
+
+        async Task<IReadOnlyList<LinkSuggestion>> SuggestAsync(SuggestMaterial[] materials, int expectedReads)
+        {
+            using var reader = host.Services.CreateScope();
+            probe.Reset(reader.ServiceProvider.GetRequiredService<AppDbContext>());
+            var result = await M(reader).Send(new SuggestLinksFromHistoryQuery(seed.SetId, materials));
+            Assert.Equal(expectedReads, probe.CatalogNameReads);
+            return result;
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task HistorySuggestion_ResolvesUuidAliasAcrossTypedAndUntypedCsv(bool aliasWithoutType, bool aliasInHistory)
     {
         var probe = new MaterialReadQueryProbe();
         await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
@@ -218,40 +266,58 @@ public partial class QualityDocContextShapeTests
         var makers = await m.Send(new CreateDocumentTypeCommand("Производители", "CsvMixedUuidAlias",
             DocumentTypeKind.Composite, null, J("{'fields':[]}")));
         var alias = Guid.NewGuid().ToString();
-        await m.Send(new CreateCommonDataEntryCommand("Север", makers.Id, J("{}"), CatalogScope.System, null, Aliases: [alias]));
+        var maker = await m.Send(new CreateCommonDataEntryCommand("Север", makers.Id, J("{}"), CatalogScope.System, null, Aliases: [alias]));
         var seed = await SeedAsync(scope, CatalogMaterialSchema(makers.Id));
-        var typed = await ReadCatalogCsvRowAsync(scope, seed.SetId, seed.ActTypeId, aliasInHistory ? "Кабель ВВГ" : "Кабель", alias);
+        var historyHasType = aliasInHistory != aliasWithoutType;
+        var typed = await ReadCatalogCsvRowAsync(scope, seed.SetId, seed.ActTypeId, historyHasType ? "Кабель ВВГ" : "Кабель",
+            aliasWithoutType ? "Север" : alias, aliasWithoutType ? makers.Id : null);
         var legacyAct = await m.Send(new CreateDocumentTypeCommand("Акт с простым CSV", "CsvUntypedMakerAct",
             DocumentTypeKind.Document, null, J($$"""
                 {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
                   {'key':'ПростойCSV','type':'array'}]}
                 """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, legacyAct.Id));
-        var legacyLabel = aliasInHistory ? "Кабель" : "Кабель ВВГ";
-        await BindAsync(scope, act.Id, "ПростойCSV", $"N,M\n{legacyLabel},Север\n",
+        var legacyLabel = historyHasType ? "Кабель" : "Кабель ВВГ";
+        await BindAsync(scope, act.Id, "ПростойCSV", $"N,M\n{legacyLabel},{(aliasWithoutType ? alias : "Север")}\n",
             new() { ["Наименование"] = "N", ["Производитель"] = "M" });
         var untyped = Assert.Single(await ReadQualityMaterialsAsync(scope, act.Id));
         Assert.Equal(seed.MaterialTypeId, typed.MaterialTypeId);
         Assert.Null(untyped.MaterialTypeId);
-        Assert.EndsWith($" | {alias}", typed.Key, StringComparison.Ordinal);
-        Assert.EndsWith(" | север", untyped.Key, StringComparison.Ordinal);
-        var (previous, current) = aliasInHistory ? (typed, untyped) : (untyped, typed);
+        Assert.EndsWith($" | {alias}", (aliasWithoutType ? untyped : typed).Key, StringComparison.Ordinal);
+        Assert.EndsWith(aliasWithoutType ? $" | {maker.Id}" : " | север", (aliasWithoutType ? typed : untyped).Key, StringComparison.Ordinal);
+        var (previous, current) = historyHasType ? (typed, untyped) : (untyped, typed);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [new(previous.Key, previous.Label, previous.MaterialTypeId)], cert.Id));
 
-        using var reader = host.Services.CreateScope();
-        probe.Reset(reader.ServiceProvider.GetRequiredService<AppDbContext>());
-        var result = await M(reader).Send(new SuggestLinksFromHistoryQuery(seed.SetId,
-            [new(current.Key, current.Label) { MaterialTypeId = current.MaterialTypeId }]));
-        Assert.Equal(cert.Id, Assert.Single(result).QualityDocumentId);
-        Assert.Equal(1, probe.CatalogNameReads);
+        Assert.Equal(cert.Id, Assert.Single(await SuggestAsync()).QualityDocumentId);
+        if (aliasWithoutType)
+        {
+            var child = await m.Send(new CreateDocumentTypeCommand("Производители по поставкам", "CsvMixedUuidAliasChild",
+                DocumentTypeKind.Composite, makers.Id, J("{'fields':[]}")));
+            await m.Send(new CreateCommonDataEntryCommand("Восток", child.Id, J("{}"), CatalogScope.System, null, Aliases: [alias]));
+            Assert.Empty(await SuggestAsync());
+        }
+
+        async Task<IReadOnlyList<LinkSuggestion>> SuggestAsync()
+        {
+            using var reader = host.Services.CreateScope();
+            probe.Reset(reader.ServiceProvider.GetRequiredService<AppDbContext>());
+            var result = await M(reader).Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+                [new(current.Key, current.Label) { MaterialTypeId = current.MaterialTypeId }]));
+            Assert.Equal(1, probe.CatalogNameReads);
+            return result;
+        }
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HistorySuggestion_ExactMissingUuidSurvivesAnAliasInASiblingCatalog(bool parentInHistory)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task HistorySuggestion_ExactMissingUuidSurvivesAnAliasInASiblingCatalog(bool parentInHistory, bool? articleInHistory)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -261,13 +327,21 @@ public partial class QualityDocContextShapeTests
             DocumentTypeKind.Composite, parent.Id, J("{'fields':[]}")));
         var sibling = await m.Send(new CreateDocumentTypeCommand("Производители Б", "CsvRetiredMakerB",
             DocumentTypeKind.Composite, parent.Id, J("{'fields':[]}")));
-        var seed = await SeedAsync(scope, CatalogMaterialSchema(parent.Id));
-        var (childAct, childType) = await CreateCatalogCsvTypesAsync(scope, child.Id);
+        var seed = await SeedAsync(scope, CatalogMaterialSchema(parent.Id, articleInHistory.HasValue));
+        var (childAct, childType) = await CreateCatalogCsvTypesAsync(scope, child.Id, articleInHistory.HasValue);
         var retiredUuid = Guid.NewGuid().ToString();
-        var previous = await ReadCatalogCsvRowAsync(scope, seed.SetId, parentInHistory ? seed.ActTypeId : childAct, "Кабель синий", retiredUuid);
-        var current = await ReadCatalogCsvRowAsync(scope, seed.SetId, parentInHistory ? childAct : seed.ActTypeId, "Кабель синий гибкий", retiredUuid);
+        var article = Guid.NewGuid().ToString();
+        var previous = await ReadCatalogCsvRowAsync(scope, seed.SetId, parentInHistory ? seed.ActTypeId : childAct,
+            "Кабель синий", retiredUuid, article: articleInHistory == true ? article : null);
+        var current = await ReadCatalogCsvRowAsync(scope, seed.SetId, parentInHistory ? childAct : seed.ActTypeId,
+            "Кабель синий гибкий", retiredUuid, article: articleInHistory == false ? article : null);
         Assert.Equal(parentInHistory ? seed.MaterialTypeId : childType, previous.MaterialTypeId);
         Assert.Equal(parentInHistory ? childType : seed.MaterialTypeId, current.MaterialTypeId);
+        if (articleInHistory is { } storedArticle)
+        {
+            Assert.EndsWith($" | {article}", (storedArticle ? previous : current).Key, StringComparison.Ordinal);
+            Assert.EndsWith($" | {retiredUuid} | ", (storedArticle ? current : previous).Key, StringComparison.Ordinal);
+        }
         var cert = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [new(previous.Key, previous.Label, previous.MaterialTypeId)], cert.Id));
@@ -409,24 +483,25 @@ public partial class QualityDocContextShapeTests
     private static DocumentType CatalogType(string name, string schema) =>
         DocumentType.Create(name, name, DocumentTypeKind.Composite, null, J(schema), TypeOwner.Core, TypeVisibility.Shared);
 
-    private static async Task<(Guid Act, Guid Material)> CreateCatalogCsvTypesAsync(IServiceScope scope, Guid maker)
+    private static async Task<(Guid Act, Guid Material)> CreateCatalogCsvTypesAsync(IServiceScope scope, Guid maker, bool includeArticle = false)
     {
         var m = M(scope);
         var material = await m.Send(new CreateDocumentTypeCommand("Исходный материал", "CsvStoredMaterial",
-            DocumentTypeKind.Composite, null, J(CatalogMaterialSchema(maker))));
+            DocumentTypeKind.Composite, null, J(CatalogMaterialSchema(maker, includeArticle))));
         var act = await m.Send(new CreateDocumentTypeCommand("Исходный акт", "CsvStoredAct", DocumentTypeKind.Document, null,
             J($$"""{'fields':[{'key':'Материалы','type':'array','typeId':'{{material.Id}}'}]}""")));
         return (act.Id, material.Id);
     }
 
     private static async Task<QualityMaterialRow> ReadCatalogCsvRowAsync(IServiceScope scope, Guid setId, Guid documentType,
-        string label, string maker, Guid? referenceTarget = null)
+        string label, string maker, Guid? referenceTarget = null, string? article = null)
     {
         var act = await M(scope).Send(new AddDocumentToSetCommand(setId, documentType));
         var column = referenceTarget is null ? "M"
             : $$"""@@ref:{"strategy":"Name","column":"M","typeId":"{{referenceTarget}}"}""";
-        await BindAsync(scope, act.Id, "Материалы", $"N,M\n{label},{maker}\n",
-            new() { ["Наименование"] = "N", ["Производитель"] = column });
+        var mapping = new Dictionary<string, string> { ["Наименование"] = "N", ["Производитель"] = column };
+        if (article is not null) mapping.Add("Артикул", "A");
+        await BindAsync(scope, act.Id, "Материалы", $"N,M,A\n{label},{maker},{article}\n", mapping);
         return Assert.Single(await ReadQualityMaterialsAsync(scope, act.Id));
     }
 

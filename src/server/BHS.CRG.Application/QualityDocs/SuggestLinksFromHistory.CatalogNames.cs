@@ -27,8 +27,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
         var rows = families.Length == 0 ? [] : await entities.ReadQualityCatalogNamesAsync(setId, families,
             requests.Select(request => request.Name).ToHashSet(), schema.Types, ct);
         var names = new CatalogNames(rows, requests, schema);
-        schema = names.Schema;
 
+        var changedReferences = new HashSet<string>();
         var resolvedProbes = new List<HistoryProbe>(probes.Length);
         var rescored = new List<HistoryProbe>(active.Count);
         foreach (var probe in probes)
@@ -36,8 +36,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
             if (!active.Contains(probe)) resolvedProbes.Add(probe);
             else if (ResolveCatalogNameEvidence(probe.Evidence, names) is { } resolved)
             {
-                // Точное совпадение старого UUID сохраняется, даже если алиас разрешился только в одной цели.
-                var updated = probe with { Evidence = resolved, CompareAliases = true };
+                RememberChangedReferences(probe.Evidence, resolved, changedReferences);
+                var updated = probe with { Evidence = resolved, CompareCompatible = true };
                 resolvedProbes.Add(updated);
                 rescored.Add(updated);
             }
@@ -45,22 +45,45 @@ public sealed partial class SuggestLinksFromHistoryHandler
         var resolvedHistory = new List<HistoryRow>(history.Length);
         foreach (var row in history)
             if (ResolveCatalogNameEvidence(row.Evidence, names) is { } resolved)
+            {
+                RememberChangedReferences(row.Evidence, resolved, changedReferences);
                 resolvedHistory.Add(row with { Evidence = resolved });
+            }
 
         var orderedHistory = resolvedHistory.ToArray();
-        ScoreExactCoverage(rescored.ToArray(), orderedHistory, schema);
+        ScoreExactCoverage(rescored.ToArray(), orderedHistory, names.Schema);
+        ScoreOriginalReferences(active, history, changedReferences, schema);
         AddAliases(aliases, rescored, orderedHistory, names);
-        return (resolvedProbes.ToArray(), orderedHistory, schema, aliases);
+        return (resolvedProbes.ToArray(), orderedHistory, names.Schema, aliases);
+    }
+
+    private static void RememberChangedReferences(KeyEvidence original, KeyEvidence resolved, HashSet<string> changed)
+    {
+        if (!ReferenceEquals(original, resolved) && original.NameTargets.Count == 0
+            && original.References.Any(pair => resolved.References.GetValueOrDefault(pair.Key) != pair.Value))
+            changed.Add(original.Signature.References);
+    }
+
+    private static void ScoreOriginalReferences(IEnumerable<HistoryProbe> probes, HistoryRow[] history,
+        HashSet<string> changed, ReferenceEvidence schema)
+    {
+        if (changed.Count == 0) return;
+        // Алиас может разрешиться только у одной стороны. Пустой артикул оставляет исходные ссылки совместимыми.
+        bool HasOriginalReference(KeyEvidence evidence) => evidence.NameTargets.Count == 0 && changed.Contains(evidence.Signature.References);
+        var original = new Lazy<HistoryCandidateIndex>(() => new(history.Where(row => HasOriginalReference(row.Evidence)).ToArray(), NoAliases, schema));
+        foreach (var probe in probes.Where(probe => HasOriginalReference(probe.Evidence)))
+            if (!probe.Best.IsComplete(probe.Evidence) || probe.Best.Order > 0)
+                ScoreCompatibleCoverage(probe, original.Value, NoAliases, schema);
     }
 
     private static ILookup<string, HistoryRow> IndexNameCandidates(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
     {
         var complete = probes.Where(probe => probe.Best.Order > 0 && probe.Best.IsComplete(probe.Evidence)).ToArray();
         var referenceSlots = complete.SelectMany(probe => probe.Evidence.References.Keys).ToHashSet();
-        var aliasSlots = complete.SelectMany(probe => CatalogNameSlots(probe.Evidence, schema).Select(pair => pair.Key)).ToHashSet();
+        var aliasSlots = complete.SelectMany(probe => CatalogNameSlots(probe.Evidence, schema).Select(pair => pair.Slot)).ToHashSet();
         // Строки с одними известными UUID не участвуют в повторном сравнении без алиаса в запросе.
         return history.Where(row => row.Evidence.NameTargets.Count > 0
-                || CatalogNameSlots(row.Evidence, schema).Any(pair => referenceSlots.Contains(pair.Key))
+                || CatalogNameSlots(row.Evidence, schema).Any(pair => referenceSlots.Contains(pair.Slot))
                 || row.Evidence.Names().Any(name => referenceSlots.Contains(name.Slot))
                 || row.Evidence.References.Keys.Any(aliasSlots.Contains))
             .SelectMany(row => MatchTokens(row.Evidence).Distinct().Select(token => (token, row)))
@@ -74,14 +97,20 @@ public sealed partial class SuggestLinksFromHistoryHandler
         return MatchTokens(evidence).Distinct().SelectMany(token => byToken.Value[token].TakeWhile(row => row.Order < probe.Best.Order))
             .Distinct().Any(row => row.DocumentId != probe.Best.DocumentId
                 && schema.CompatibleCatalogTargets(evidence.CatalogTargets, row.Evidence.CatalogTargets)
+                && !HasConflictingArticles(evidence, row.Evidence)
                 && CouldUseCatalogName(evidence, row.Evidence, schema));
     }
+
+    private static bool HasConflictingArticles(KeyEvidence current, KeyEvidence previous) =>
+        current.Articles.Any(pair => current.Roles?.ConfirmsArticle(pair.Key) == true
+            && previous.Roles?.ConfirmsArticle(pair.Key) == true
+            && previous.Articles.TryGetValue(pair.Key, out var other) && other != pair.Value);
 
     private static bool CouldUseCatalogName(KeyEvidence current, KeyEvidence previous, ReferenceEvidence schema) =>
         previous.NameTargets.Count > 0 && previous.Signature == current.Signature
         || current.References.Keys.Any(slot => previous.NameAt(slot) is not null)
-        || CatalogNameSlots(previous, schema).Any(pair => current.References.ContainsKey(pair.Key))
-        || CatalogNameSlots(current, schema).Any(pair => previous.References.ContainsKey(pair.Key) || previous.NameAt(pair.Key) is not null);
+        || CatalogNameSlots(previous, schema).Any(pair => current.References.ContainsKey(pair.Slot))
+        || CatalogNameSlots(current, schema).Any(pair => previous.References.ContainsKey(pair.Slot) || previous.NameAt(pair.Slot) is not null);
 
     private static void AddAliases(Dictionary<QualityReferenceNameKey, IReadOnlySet<string>> aliases,
         IEnumerable<HistoryProbe> rescored, HistoryRow[] history, CatalogNames names)
@@ -102,7 +131,7 @@ public sealed partial class SuggestLinksFromHistoryHandler
     private static IEnumerable<NamedSlot> RequestedNames(KeyEvidence[] source, KeyEvidence[] opposite, ReferenceEvidence schema)
     {
         var referenceSlots = opposite.SelectMany(row => row.References.Where(pair => schema.ReferenceTypes.ContainsKey(pair.Value))
-            .Select(pair => pair.Key).Concat(CatalogNameSlots(row, schema).Select(pair => pair.Key))).ToHashSet();
+            .Select(pair => pair.Key).Concat(CatalogNameSlots(row, schema).Select(pair => pair.Slot))).ToHashSet();
         foreach (var row in source)
         {
             foreach (var (slot, target) in CatalogNameSlots(row, schema))
@@ -112,13 +141,16 @@ public sealed partial class SuggestLinksFromHistoryHandler
         }
     }
 
-    private static IEnumerable<KeyValuePair<int, Guid>> CatalogNameSlots(KeyEvidence key, ReferenceEvidence schema)
+    private static IEnumerable<(int Slot, Guid? Target)> CatalogNameSlots(KeyEvidence key, ReferenceEvidence schema)
     {
-        foreach (var pair in key.NameTargets) yield return pair;
+        foreach (var (slot, target) in key.NameTargets) yield return (slot, target);
         // Отсутствующий UUID остаётся пригодным для точного сравнения. После него проверяем прежнее имя.
         foreach (var (slot, id) in key.References)
-            if (!schema.ReferenceTypes.ContainsKey(id) && key.CatalogTargets.TryGetValue(slot, out var target))
-                yield return new(slot, target);
+        {
+            if (schema.ReferenceTypes.ContainsKey(id)) continue;
+            if (key.CatalogTargets.TryGetValue(slot, out var target)) yield return (slot, target);
+            else if (key.MaterialTypeId is null && schema.Slots.CatalogTypes.ContainsKey(slot)) yield return (slot, null);
+        }
     }
 
     private static Guid[] RequestedFamilies(IReadOnlySet<NamedSlot> requests, IEnumerable<KeyEvidence> evidence, ReferenceEvidence schema)
@@ -143,8 +175,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
             var cards = names.InTarget(slot, target, raw);
             if (cards.Count != 1)
             {
-                if (evidence.NameTargets.ContainsKey(slot) && (cards.Count > 1
-                        || Guid.TryParse(raw, out var id) && names.Schema.IsForeignReference(id, target))) return null;
+                if (target is { } declared && evidence.NameTargets.ContainsKey(slot) && (cards.Count > 1
+                        || Guid.TryParse(raw, out var id) && names.Schema.IsForeignReference(id, declared))) return null;
                 continue;
             }
             resolved ??= ReadUuids(evidence.SourceParts);
@@ -176,16 +208,18 @@ public sealed partial class SuggestLinksFromHistoryHandler
     {
         private readonly ILookup<string, QualityCatalogMatch> byName = rows.ToLookup(row => row.Name);
         private readonly ILookup<Guid, string> byCard = rows.ToLookup(row => row.Id, row => row.Name);
-        private readonly Dictionary<(Guid Target, string Name), IReadOnlyList<QualityCatalogMatch>> scoped = [];
+        private readonly Dictionary<NamedSlot, IReadOnlyList<QualityCatalogMatch>> scoped = [];
         private readonly Dictionary<int, HashSet<Guid>> slotFamilies = [];
 
         public ReferenceEvidence Schema { get; } = WithCatalogTypes(rows, source);
 
-        public IReadOnlyList<QualityCatalogMatch> InTarget(int slot, Guid target, string name)
+        public IReadOnlyList<QualityCatalogMatch> InTarget(int slot, Guid? target, string name)
         {
-            if (!requests.Contains(new(slot, target, name))) return [];
-            if (!scoped.TryGetValue((target, name), out var cards))
-                scoped[(target, name)] = cards = byName[name].Where(row => Schema.MatchesAliasTarget(row.Id, target)).Take(2).ToArray();
+            var key = new NamedSlot(slot, target, name);
+            if (!requests.Contains(key)) return [];
+            if (!scoped.TryGetValue(key, out var cards))
+                scoped[key] = cards = byName[name].Where(row => target is { } declared
+                    ? Schema.MatchesAliasTarget(row.Id, declared) : SlotFamily(slot).Contains(row.TypeId)).Take(2).ToArray();
             return cards;
         }
 
@@ -194,19 +228,23 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
         private bool IsUniqueAlias(QualityReferenceNameKey key, string name)
         {
-            if (key.Target is { } target)
-                return InTarget(key.Slot, target, name) is [var card] && card.Id == key.Id;
+            if (key.Target is not null || Schema.Slots.CatalogTypes.ContainsKey(key.Slot))
+                return InTarget(key.Slot, key.Target, name) is [var card] && card.Id == key.Id;
 
             var type = Schema.ReferenceTypes[key.Id];
-            if (Schema.Slots.CatalogTypes.TryGetValue(key.Slot, out var choices))
-            {
-                if (!slotFamilies.TryGetValue(key.Slot, out var family))
-                    slotFamilies[key.Slot] = family = Schema.Types.Keys.Where(id =>
-                        Schema.NameTargetChain(id).OfType<Guid>().Any(choices.Contains)).ToHashSet();
-                return family.Contains(type) && !byName[name].Any(row => row.Id != key.Id && family.Contains(row.TypeId));
-            }
             var root = Schema.TypeRoot(type);
             return !byName[name].Any(row => row.Id != key.Id && Schema.TypeRoot(row.TypeId) == root);
+        }
+
+        private HashSet<Guid> SlotFamily(int slot)
+        {
+            if (!slotFamilies.TryGetValue(slot, out var family))
+            {
+                var choices = Schema.Slots.CatalogTypes[slot];
+                slotFamilies[slot] = family = Schema.Types.Keys.Where(id =>
+                    Schema.NameTargetChain(id).OfType<Guid>().Any(choices.Contains)).ToHashSet();
+            }
+            return family;
         }
 
         private static ReferenceEvidence WithCatalogTypes(IEnumerable<QualityCatalogMatch> rows, ReferenceEvidence source)
