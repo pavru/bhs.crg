@@ -204,7 +204,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
             AddGuaranteedWords(alternatives, conflicts, slots, terms, covered);
             var remaining = covered.Count == 0 ? terms : terms.Except(covered).ToHashSet();
             var components = CoverageComponents(alternatives, slots, remaining);
-            if (components.Length == 1 && alternatives == parts) return false;
+            // Если разбиение оставило все строки в одной группе, ветвимся по карточкам.
+            if (components.Length == 1 && alternatives.Length == parts.Length) return false;
 
             var words = covered.Count;
             // Между компонентами нет ни конфликтов карточек, ни общих непокрытых слов.
