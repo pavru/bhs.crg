@@ -64,17 +64,17 @@ public sealed partial class SuggestLinksFromHistoryHandler
         // написание присутствует в строке, которая может дать покрытие сертификата.
         private readonly Lazy<ILookup<(string References, int Slot, string Token), SpellingRows>> spellings = new(() =>
             history.SelectMany(row => UnresolvedSpellings(row.Evidence, schema)
-                    .Select(part => (part.Slot, part.Token, part.Raw, row.Evidence)))
-                .GroupBy(part => (part.Evidence.Signature.References, part.Slot, part.Token, part.Raw), part => part.Evidence)
+                    .Select(part => (part.Slot, part.Token, part.Raw, Row: row)))
+                .GroupBy(part => (part.Row.Evidence.Signature.References, part.Slot, part.Token, part.Raw), part => part.Row)
                 .ToLookup(group => (group.Key.References, group.Key.Slot, group.Key.Token),
-                    group => new SpellingRows(group.Key.Raw, group, schema)));
+                    group => new SpellingRows(group.Key.Raw, new FixedLiteralIndex(group, schema))));
 
         public bool HasCompetitor(KeyEvidence evidence)
         {
             var fixedLiterals = FixedLiterals(evidence, schema);
             return UnresolvedSpellings(evidence, schema)
                 .Any(part => spellings.Value[(evidence.Signature.References, part.Slot, part.Token)]
-                    .Any(group => group.Raw != part.Raw && group.HasCompatibleRow(evidence, fixedLiterals, schema)));
+                    .Any(group => group.Raw != part.Raw && group.Index.Find(evidence, fixedLiterals).Any()));
         }
 
         private static IEnumerable<(int Slot, string Token, string Raw)> UnresolvedSpellings(
@@ -82,35 +82,58 @@ public sealed partial class SuggestLinksFromHistoryHandler
             .Where(part => evidence.References.ContainsKey(part.Slot))
             .SelectMany(part => MatchTokens(evidence).Distinct().Select(token => (part.Slot, token, evidence.SourceParts[part.Slot])));
 
-        private static KeyValuePair<int, string>[] FixedLiterals(KeyEvidence evidence, ReferenceEvidence schema) =>
-            evidence.Literals.Where(pair => IsFixedLiteral(evidence, pair.Key, schema)).ToArray();
+        private sealed record SpellingRows(string Raw, FixedLiteralIndex Index);
+    }
 
-        private sealed class SpellingRows(string raw, IEnumerable<KeyEvidence> rows, ReferenceEvidence schema)
+    private static KeyValuePair<int, string>[] FixedLiterals(KeyEvidence evidence, ReferenceEvidence schema) =>
+        evidence.Literals.Where(pair => IsFixedLiteral(evidence, pair.Key, schema)).ToArray();
+
+    private static bool IsFixedLiteral(KeyEvidence evidence, int slot, ReferenceEvidence schema) =>
+        evidence.Roles?.ConfirmsArticle(slot) == true
+        || schema.Slots.DeclaredField(slot, evidence.MaterialTypeId) is { Text: true, Unit: false, Reference: false }
+        || schema.Slots.Text.Contains(slot) && !schema.Slots.Units.Contains(slot);
+
+    private sealed class FixedLiteralIndex(IEnumerable<HistoryRow> history, ReferenceEvidence schema)
+    {
+        private readonly LiteralRows[] groups = history.Select(row => (Row: row, Literals: FixedLiterals(row.Evidence, schema)))
+            .GroupBy(entry => (entry.Row.Evidence.CatalogTargetSignature, Slots: SlotSignature(entry.Literals)))
+            .Select(group => new LiteralRows(group.ToArray())).ToArray();
+
+        public IEnumerable<HistoryRow> Find(KeyEvidence evidence, KeyValuePair<int, string>[] literals,
+            int beforeOrder = int.MaxValue) => groups.SelectMany(group => group.Find(evidence, literals, schema, beforeOrder));
+
+        private static string SlotSignature(IEnumerable<KeyValuePair<int, string>> literals) =>
+            string.Join(",", literals.Select(pair => pair.Key).Order());
+
+        private sealed class LiteralRows((HistoryRow Row, KeyValuePair<int, string>[] Literals)[] entries)
         {
-            private readonly LiteralRows[] groups = rows.Select(row => (Row: row, Literals: FixedLiterals(row, schema)))
-                .GroupBy(part => (part.Row.CatalogTargetSignature, Slots: string.Join(",", part.Literals.Select(pair => pair.Key).Order())))
-                .Select(group => new LiteralRows(group.Select(part => part.Row).ToArray(),
-                    group.First().Literals.Select(pair => pair.Key).ToHashSet())).ToArray();
+            private readonly HashSet<int> slots = entries[0].Literals.Select(pair => pair.Key).ToHashSet();
+            private readonly HistoryRow[] rows = entries.Select(entry => entry.Row).ToArray();
+            private readonly Dictionary<string, ILookup<string, HistoryRow>> bySharedSlots = [];
 
-            public string Raw { get; } = raw;
-
-            public bool HasCompatibleRow(KeyEvidence evidence, KeyValuePair<int, string>[] literals, ReferenceEvidence schema) =>
-                groups.Any(group => group.CanMatch(evidence, literals, schema));
-        }
-
-        private sealed class LiteralRows(KeyEvidence[] rows, HashSet<int> slots)
-        {
-            private readonly Dictionary<(int Slot, string Value), KeyEvidence[]> byValue = rows
-                .SelectMany(row => slots.Select(slot => (Key: (slot, row.Literals[slot]), Row: row)))
-                .GroupBy(part => part.Key, part => part.Row).ToDictionary(group => group.Key, group => group.ToArray());
-
-            public bool CanMatch(KeyEvidence evidence, KeyValuePair<int, string>[] literals, ReferenceEvidence schema)
+            public IEnumerable<HistoryRow> Find(KeyEvidence evidence, KeyValuePair<int, string>[] literals,
+                ReferenceEvidence schema, int beforeOrder)
             {
+                if (rows[0].Order >= beforeOrder) return [];
                 var shared = literals.Where(pair => slots.Contains(pair.Key)).ToArray();
-                var candidates = shared.Select(pair => byValue.GetValueOrDefault((pair.Key, pair.Value)) ?? [])
-                    .Append(rows).MinBy(group => group.Length)!;
-                return candidates.Length > 0 && schema.CompatibleCatalogTargets(evidence.CatalogTargets, rows[0].CatalogTargets)
-                    && candidates.Any(row => shared.All(pair => row.Literals[pair.Key] == pair.Value));
+                var candidates = shared.Length == 0 ? rows : FindByValues(shared);
+                return candidates.FirstOrDefault() is { } first && first.Order < beforeOrder
+                    && schema.CompatibleCatalogTargets(evidence.CatalogTargets, first.Evidence.CatalogTargets)
+                    ? candidates.TakeWhile(row => row.Order < beforeOrder) : [];
+            }
+
+            private IEnumerable<HistoryRow> FindByValues(KeyValuePair<int, string>[] shared)
+            {
+                // Индексируем сочетание заполненных с обеих сторон позиций. Пустая позиция не ограничивает поиск.
+                var signature = SlotSignature(shared);
+                if (!bySharedSlots.TryGetValue(signature, out var byValues))
+                {
+                    var positions = shared.Select(pair => pair.Key).ToHashSet();
+                    bySharedSlots[signature] = byValues = entries.ToLookup(
+                        entry => KeyEvidence.LiteralSignature(entry.Literals.Where(pair => positions.Contains(pair.Key))),
+                        entry => entry.Row);
+                }
+                return byValues[KeyEvidence.LiteralSignature(shared)];
             }
         }
     }

@@ -325,6 +325,8 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         public int Order { get; private set; } = int.MaxValue;
         private int articles;
 
+        public BestMatch Fresh() => new(docNames);
+
         public bool IsComplete(KeyEvidence evidence) => Value >= 1 && articles == evidence.Articles.Count;
 
         public void Score(Guid doc, int materialTokens, int coveredTokens, int matchedArticles, int order)

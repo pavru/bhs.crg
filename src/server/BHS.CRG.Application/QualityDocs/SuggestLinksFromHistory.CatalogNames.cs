@@ -8,9 +8,9 @@ public sealed partial class SuggestLinksFromHistoryHandler
         IReadOnlyDictionary<QualityReferenceNameKey, IReadOnlySet<string>> Aliases)> ResolveCatalogNamesAsync(
         Guid setId, HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema, CancellationToken ct)
     {
-        var byToken = new Lazy<ILookup<string, HistoryRow>>(() => IndexNameCandidates(probes, history, schema));
+        var earlier = new Lazy<EarlierNameCandidates>(() => new(NameCandidateRows(probes, history, schema), schema));
         var active = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)
-            || HasEarlierNameCandidate(probe, byToken, schema))
+            || probe.Best.Order > 0 && earlier.Value.HasCandidate(probe.Evidence, probe.Best.DocumentId, probe.Best.Order))
             .ToHashSet();
         var aliases = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         if (active.Count == 0) return (probes, history, schema, aliases);
@@ -28,30 +28,35 @@ public sealed partial class SuggestLinksFromHistoryHandler
             requests.Select(request => request.Name).ToHashSet(), schema.Types, ct);
         var names = new CatalogNames(rows, requests, schema);
 
+        var resolvedHistory = new List<HistoryRow>(history.Length);
+        var documentsWithExcludedRows = new HashSet<Guid>();
+        foreach (var row in history)
+        {
+            if (ResolveCatalogNameEvidence(row.Evidence, names) is { } resolved)
+                resolvedHistory.Add(row with { Evidence = resolved });
+            else documentsWithExcludedRows.Add(row.DocumentId);
+        }
+
         var resolvedProbes = new List<HistoryProbe>(probes.Length);
         var rescored = new List<HistoryProbe>(active.Count);
         foreach (var probe in probes)
         {
-            if (!active.Contains(probe)) resolvedProbes.Add(probe);
+            if (!active.Contains(probe) && !documentsWithExcludedRows.Contains(probe.Best.DocumentId)) resolvedProbes.Add(probe);
             else if (ResolveCatalogNameEvidence(probe.Evidence, names) is { } resolved)
             {
-                var updated = probe with { Evidence = resolved, CompareCompatible = true };
+                // При разрешении алиасов строки могут быть исключены или сменить группу покрытия.
+                var updated = probe with { Evidence = resolved, Best = probe.Best.Fresh(), CompareCompatible = true };
                 resolvedProbes.Add(updated);
                 rescored.Add(updated);
             }
         }
-        var resolvedHistory = new List<HistoryRow>(history.Length);
-        foreach (var row in history)
-            if (ResolveCatalogNameEvidence(row.Evidence, names) is { } resolved)
-                resolvedHistory.Add(row with { Evidence = resolved });
-
         var orderedHistory = resolvedHistory.ToArray();
         ScoreExactCoverage(rescored.ToArray(), orderedHistory, names.Schema);
         AddAliases(aliases, rescored, orderedHistory, names);
         return (resolvedProbes.ToArray(), orderedHistory, names.Schema, aliases);
     }
 
-    private static ILookup<string, HistoryRow> IndexNameCandidates(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
+    private static IEnumerable<HistoryRow> NameCandidateRows(HistoryProbe[] probes, HistoryRow[] history, ReferenceEvidence schema)
     {
         var complete = probes.Where(probe => probe.Best.Order > 0 && probe.Best.IsComplete(probe.Evidence)).ToArray();
         var referenceSlots = complete.SelectMany(probe => probe.Evidence.References.Keys).ToHashSet();
@@ -60,30 +65,24 @@ public sealed partial class SuggestLinksFromHistoryHandler
         return history.Where(row => row.Evidence.NameTargets.Count > 0
                 || CatalogNameSlots(row.Evidence, schema).Any(pair => referenceSlots.Contains(pair.Slot))
                 || row.Evidence.Names().Any(name => referenceSlots.Contains(name.Slot))
-                || row.Evidence.References.Keys.Any(aliasSlots.Contains))
-            .SelectMany(row => MatchTokens(row.Evidence).Distinct().Select(token => (token, row)))
-            .ToLookup(pair => pair.token, pair => pair.row);
+                || row.Evidence.References.Keys.Any(aliasSlots.Contains));
     }
 
-    private static bool HasEarlierNameCandidate(HistoryProbe probe, Lazy<ILookup<string, HistoryRow>> byToken, ReferenceEvidence schema)
+    internal sealed class EarlierNameCandidates(IEnumerable<HistoryRow> history, ReferenceEvidence schema)
     {
-        if (probe.Best.Order == 0) return false;
-        var evidence = probe.Evidence;
-        return MatchTokens(evidence).Distinct().SelectMany(token => byToken.Value[token].TakeWhile(row => row.Order < probe.Best.Order))
-            .Distinct().Any(row => row.DocumentId != probe.Best.DocumentId
-                && schema.CompatibleCatalogTargets(evidence.CatalogTargets, row.Evidence.CatalogTargets)
-                && !HasConflictingFixedLiterals(evidence, row.Evidence, schema)
-                && CouldUseCatalogName(evidence, row.Evidence, schema));
+        private readonly Dictionary<string, FixedLiteralIndex> byToken = history
+            .SelectMany(row => MatchTokens(row.Evidence).Distinct().Select(token => (token, row)))
+            .GroupBy(pair => pair.token, pair => pair.row)
+            .ToDictionary(group => group.Key, group => new FixedLiteralIndex(group, schema));
+
+        public bool HasCandidate(KeyEvidence evidence, Guid winningDocument, int beforeOrder)
+        {
+            var literals = FixedLiterals(evidence, schema);
+            return MatchTokens(evidence).Distinct()
+                .Where(byToken.ContainsKey).SelectMany(token => byToken[token].Find(evidence, literals, beforeOrder))
+                .Distinct().Any(row => row.DocumentId != winningDocument && CouldUseCatalogName(evidence, row.Evidence, schema));
+        }
     }
-
-    private static bool HasConflictingFixedLiterals(KeyEvidence current, KeyEvidence previous, ReferenceEvidence schema) =>
-        current.Literals.Any(pair => previous.Literals.TryGetValue(pair.Key, out var other) && other != pair.Value
-            && IsFixedLiteral(current, pair.Key, schema) && IsFixedLiteral(previous, pair.Key, schema));
-
-    private static bool IsFixedLiteral(KeyEvidence evidence, int slot, ReferenceEvidence schema) =>
-        evidence.Roles?.ConfirmsArticle(slot) == true
-        || schema.Slots.DeclaredField(slot, evidence.MaterialTypeId) is { Text: true, Unit: false, Reference: false }
-        || schema.Slots.Text.Contains(slot) && !schema.Slots.Units.Contains(slot);
 
     private static bool CouldUseCatalogName(KeyEvidence current, KeyEvidence previous, ReferenceEvidence schema) =>
         previous.NameTargets.Count > 0 && previous.Signature == current.Signature
