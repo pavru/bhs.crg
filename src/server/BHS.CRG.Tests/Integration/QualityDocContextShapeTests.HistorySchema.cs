@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -14,6 +15,40 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
+    [Fact]
+    public void HistorySuggestion_StopsReadingRowsAfterTheFirstCompatibleCandidate()
+    {
+        const int batchSize = 400;
+        var history = new CountedIndexRows(batchSize);
+        var index = new RowIndex<int>(history);
+        var values = index.Index(row => new[] { (Slot: 0, Value: 1), (Slot: 1, Value: row == 0 ? 2 : 1) });
+        var readsBeforeSearching = history.Reads;
+        RowFilter[] fields = [new(values[(0, 1)]), new(values[(1, 1)])];
+
+        for (var probe = 0; probe < batchSize; probe++)
+            Assert.Equal(1, index.Find(fields).First());
+
+        Assert.Equal(batchSize, history.Reads - readsBeforeSearching);
+    }
+
+    private sealed class CountedIndexRows(int size) : IReadOnlyList<int>
+    {
+        public int Count => size;
+        public int Reads { get; private set; }
+        public int this[int index]
+        {
+            get
+            {
+                Reads++;
+                return index;
+            }
+        }
+
+        public IEnumerator<int> GetEnumerator() => Enumerable.Range(0, Count).Select(index => this[index]).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [Fact]
     public async Task HistorySuggestion_UsesTheActualManufacturerTypeToSeparateUnitsAndProductText()
     {
@@ -252,7 +287,7 @@ public partial class QualityDocContextShapeTests
         var unrelated = Enumerable.Range(0, batchSize).Select(i => new HistoryRow(documentId, Evidence($"история {i}", sameReference)));
         var exact = new HistoryRow(documentId, Evidence("общая форма", sameReference));
         var compatible = new HistoryRow(documentId, Evidence("общая форма", sameReference, Guid.NewGuid().ToString()));
-        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         var index = new HistoryCandidateIndex(unrelated.Append(exact).Append(compatible).ToArray(), names);
         Assert.Equal(0, Enumerable.Range(0, batchSize).Sum(i => index.Find(Evidence($"запрос {i}", sameReference)).Length));
         Assert.Same(compatible, Assert.Single(index.Find(Evidence("общая форма", sameReference))));
@@ -271,7 +306,7 @@ public partial class QualityDocContextShapeTests
         const int batchSize = 400;
         var makerId = Guid.NewGuid();
         var documentId = Guid.NewGuid();
-        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>>();
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>();
         var unrelated = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString())).ToArray();
         var ordinaryText = Row("артикул без UUID");
         var uuid = Guid.NewGuid().ToString();
@@ -296,7 +331,7 @@ public partial class QualityDocContextShapeTests
         var documentId = Guid.NewGuid();
         var model = Guid.NewGuid();
         var maker = Guid.NewGuid();
-        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>> { [(1, model)] = new HashSet<string> { "муфта" } };
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>> { [new(1, model, null)] = new HashSet<string> { "муфта" } };
         var legacy = Enumerable.Range(0, batchSize).Select(_ => new HistoryRow(documentId, OldName(Guid.NewGuid()))).ToArray();
         var references = Enumerable.Range(0, batchSize).Select(_ => new HistoryRow(documentId, Reference(Guid.NewGuid()))).ToArray();
         var matchingName = new HistoryRow(documentId, OldName(maker));
@@ -315,12 +350,67 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(true, true, true)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HistorySuggestion_NameMatchSkipsConflictingConfirmedArticles(bool oldNameInHistory)
+    {
+        var manufacturers = Type("Производители", "{'fields':[]}");
+        var numbers = Type("Артикулы", "{'fields':[]}");
+        var commonFields = $$"""
+            {'key':'Наименование','type':'string','tags':['identity:1']},
+            {'key':'Производитель','type':'complex','typeId':'{{manufacturers.Id}}','tags':['identity:2']},
+            {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}
+            """;
+        var material = Type("Кабель", $$"""
+            {'fields':[{{commonFields}},{'key':'Артикул','type':'string','tags':['identity:3','nomenclature.article']}]}
+            """);
+        var original = new MaterialLinkSnapshotBuilder([manufacturers, material]);
+        var other = Type("Фурнитура", $$"""
+            {'fields':[{{commonFields}},{'key':'Артикул','type':'complex','typeId':'{{numbers.Id}}','tags':['identity:3']}]}
+            """);
+        DocumentType[] types = [manufacturers, numbers, material, other];
+        var maker = Guid.NewGuid();
+        var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, new HashSet<Guid>()),
+            types.ToDictionary(type => type.Id), new HashSet<Guid>(), new Dictionary<Guid, Guid> { [maker] = manufacturers.Id });
+        Assert.Contains(2, schema.Slots.Mixed);
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>
+        {
+            [new(1, maker, null)] = new HashSet<string> { "север" },
+            [new(1, maker, manufacturers.Id)] = new HashSet<string> { "север" },
+        };
+        var document = Guid.NewGuid();
+
+        var historical = Enumerable.Range(0, 400).Select(_ => Row(Guid.NewGuid().ToString(), saved: true)).ToArray();
+        var probes = Enumerable.Range(0, 400).Select(_ => Row(Guid.NewGuid().ToString(), saved: false)).ToArray();
+        Assert.All(historical, row => Assert.True(row.Evidence.Roles?.ConfirmsArticle(2)));
+        var index = new HistoryCandidateIndex(historical, names, schema);
+        Assert.Equal(0, probes.Sum(probe => index.Find(probe.Evidence).Length));
+
+        var article = Guid.NewGuid().ToString();
+        var matching = Row(article, saved: true);
+        var empty = Row("", saved: true);
+        var withControls = new HistoryCandidateIndex([.. historical, matching, empty], names, schema);
+        Assert.Equal([matching, empty], withControls.Find(Row(article, saved: false).Evidence));
+
+        HistoryRow Row(string value, bool saved)
+        {
+            var key = IdentityKey.From(["кабель", saved == oldNameInHistory ? "север" : maker.ToString(), value]);
+            return new(document, ReadEvidence(key, schema, original.Capture(key, saved ? null : material.Id)));
+        }
+
+        static DocumentType Type(string name, string fields) => DocumentType.Create(name, name, DocumentTypeKind.Composite,
+            null, J(fields), TypeOwner.Core, TypeVisibility.Shared);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, false, false, true, false)]
+    [InlineData(false, false, false, true, true)]
     public void HistorySuggestion_NameMatchSkipsConflictingTextUuidsInBothDirections(bool mixed, bool distinguishByReferenceType,
-        bool referenceIsUnit)
+        bool referenceIsUnit, bool explicitType, bool removedTextField)
     {
         const int batchSize = 400;
         var documentId = Guid.NewGuid();
@@ -334,19 +424,22 @@ public partial class QualityDocContextShapeTests
         var cableField = distinguishByReferenceType
             ? DistinguishingReference(cableDirectory.Id) : ",{'key':'Цвет','type':'string','tags':['identity:4']}";
         var accessoryField = distinguishByReferenceType ? DistinguishingReference(accessoryDirectory.Id) : "";
+        const string textNumber = ",{'key':'Номер','type':'string','tags':['identity:3']}";
+        var cableNumber = removedTextField ? "" : textNumber;
+        var accessoryNumber = removedTextField ? textNumber
+            : $$""",{'key':'Номер','type':'complex','typeId':'{{articleType.Id}}','tags':['identity:3']}""";
         var cable = Type("Кабель", $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
-              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']},
-              {'key':'Номер','type':'string','tags':['identity:3']}{{cableField}},
+              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']}{{cableNumber}}{{cableField}},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """);
         var accessory = Type("Фурнитура", $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
-              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']},
-              {'key':'Номер','type':'complex','typeId':'{{articleType.Id}}','tags':['identity:3']}{{accessoryField}},
+              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']}{{accessoryNumber}}{{accessoryField}},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """);
-        DocumentType[] types = mixed ? [makerType, articleType, cableDirectory, accessoryDirectory, cable, accessory] : [makerType, cable];
+        DocumentType[] types = mixed || removedTextField
+            ? [makerType, articleType, cableDirectory, accessoryDirectory, cable, accessory] : [makerType, cable];
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
         if (referenceIsUnit) Assert.True(unitTypes.SetEquals([cableDirectory.Id, accessoryDirectory.Id]));
         var cards = new Dictionary<Guid, Guid> { [maker] = makerType.Id, [savedValue] = cableDirectory.Id };
@@ -354,7 +447,10 @@ public partial class QualityDocContextShapeTests
         var schema = new ReferenceEvidence(MaterialIdentity.HistorySlotsOf(types, unitTypes),
             types.ToDictionary(type => type.Id), unitTypes, cards);
         Assert.Equal(mixed, schema.Slots.Mixed.Contains(2));
-        var names = new Dictionary<(int Slot, Guid Id), IReadOnlySet<string>> { [(1, maker)] = new HashSet<string> { "север" } };
+        var names = new Dictionary<QualityReferenceNameKey, IReadOnlySet<string>>
+        {
+            [new(1, maker, explicitType ? makerType.Id : null)] = new HashSet<string> { "север" },
+        };
         var legacy = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: true)).ToArray();
         var current = Enumerable.Range(0, batchSize).Select(_ => Row(Guid.NewGuid().ToString(), oldName: false)).ToArray();
         Assert.All(legacy.Concat(current), row =>
@@ -387,7 +483,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal([sameName, emptyName], nameWithMatch.Find(sameReference.Evidence));
         Assert.Equal([sameReference, emptyReference], referenceWithMatch.Find(sameName.Evidence));
 
-        if (mixed)
+        if (mixed && !explicitType)
         {
             // Без различающего поля допустимы обе схемы.
             var unresolvedReference = Row(Guid.NewGuid().ToString(), oldName: false, distinguishingValue: "");
@@ -401,7 +497,7 @@ public partial class QualityDocContextShapeTests
         {
             var defaultValue = distinguishByReferenceType ? (oldName ? savedValue : requestedValue).ToString() : "красный";
             return new(documentId, ReadEvidence(IdentityKey.From(["кабель", oldName ? "север" : maker.ToString(), value,
-                distinguishingValue ?? defaultValue]), schema));
+                distinguishingValue ?? defaultValue]), schema, explicitType ? new(cable.Id, null) : null));
         }
 
         string DistinguishingReference(Guid typeId) =>

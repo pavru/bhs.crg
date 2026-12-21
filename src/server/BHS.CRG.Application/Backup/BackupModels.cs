@@ -319,7 +319,7 @@ public record BackupReconciliationDefinition(
 public record BackupMaterialQualityLink(
     Guid Id, string Scope, Guid? ScopeId, string MaterialKey, string? MaterialLabel,
     Guid QualityDocumentId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-    Guid? MaterialTypeId = null, int[]? ArticleSlots = null);
+    Guid? MaterialTypeId = null, int[]? ArticleSlots = null, int[]? ConfirmedArticleSlots = null);
 
 /// <summary>
 /// Переиспользуемый рецепт обработки источника (issue #687). Внешних ключей не имеет вовсе — внутри

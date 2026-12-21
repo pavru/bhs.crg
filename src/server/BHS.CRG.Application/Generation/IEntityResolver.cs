@@ -7,6 +7,9 @@ public sealed record QualityReferenceInfo(Guid TypeId, string? DisplayName, stri
     public string? EffectiveName => DisplayName ?? NameInData;
 }
 
+public readonly record struct QualityReferenceNameKey(int Slot, Guid Id, Guid? Target);
+public readonly record struct QualityCatalogMatch(string Name, Guid Id, Guid TypeId);
+
 /// <summary>
 /// Разворачивает ссылки ($ref) и наследование (_baseRef) в реквизитах документа.
 /// Принимает <see cref="DocumentView"/>, разрешает ссылки на сущности каталога,
@@ -38,10 +41,9 @@ public interface IEntityResolver
     /// <summary>Фактические типы видимых карточек для сравнения ссылок по UUID.</summary>
     Task<IReadOnlyDictionary<Guid, Guid>> ReadQualityReferenceTypesAsync(Guid setId, Guid[] ids, CancellationToken ct);
 
-    /// <summary>Имена и псевдонимы без тёзок среди карточек, допустимых в позиции ключа.</summary>
-    Task<IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>>> ReadUniqueQualityReferenceNamesAsync(Guid setId,
-        IReadOnlyDictionary<(int Slot, Guid Id), Guid> referenceTypes,
-        IReadOnlyDictionary<int, HashSet<Guid>> catalogTypes, IReadOnlyList<DocumentType> types, CancellationToken ct);
+    /// <summary>Все видимые карточки с запрошенными именами, включая тёзок и архив.</summary>
+    Task<IReadOnlyList<QualityCatalogMatch>> ReadQualityCatalogNamesAsync(Guid setId, Guid[] typeIds,
+        IReadOnlySet<string> names, IReadOnlyDictionary<Guid, DocumentType> types, CancellationToken ct);
 
     /// <summary>Раскрывает ссылки, добавленные привязками, включая остаток цепочки после первого прохода.</summary>
     async Task ResolveQualityInputRefsAsync(GenerationContext context, Guid setId, CancellationToken ct)

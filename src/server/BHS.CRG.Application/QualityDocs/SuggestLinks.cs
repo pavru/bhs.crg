@@ -7,7 +7,10 @@ using Mediator;
 
 namespace BHS.CRG.Application.QualityDocs;
 
-public record SuggestMaterial(string Key, string Name);
+public record SuggestMaterial(string Key, string Name)
+{
+    public Guid? MaterialTypeId { get; init; }
+}
 public record LinkSuggestion(string MaterialKey, string MaterialName, Guid QualityDocumentId, string DocDisplayName, double Score);
 
 /// <summary>
