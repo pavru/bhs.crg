@@ -81,7 +81,8 @@ public sealed partial class SuggestLinksFromHistoryHandler
         var material = probe.Evidence;
         var coverage = new Dictionary<(Guid DocumentId, (string Required, string References, string Literals) Signature, int Articles),
             (HashSet<string> Material, HashSet<string> Covered, int Order)>();
-        var directAdditions = new Dictionary<(Guid DocumentId, string Articles), (HashSet<string> Covered, int Order)>();
+        var resolvedCoverage = new Dictionary<(Guid DocumentId, string ArticleSignature),
+            (HashSet<string> Covered, int Articles, int Order)>();
         foreach (var (documentId, previous, order) in index.Find(material))
         {
             if (MatchEvidence(material, previous, names, schema) is not { } match) continue;
@@ -95,18 +96,23 @@ public sealed partial class SuggestLinksFromHistoryHandler
 
             if (exact is null || match.Previous.Signature.Literals != material.Signature.Literals
                 || !SameCoverageKey(material, match.Material, match.ReplayedMaterial)) continue;
-            var directGroup = (documentId, match.Previous.ArticleSignature);
-            if (!directAdditions.TryGetValue(directGroup, out var addition)) addition = ([], order);
-            addition.Covered.UnionWith(match.Previous.Tokens);
-            directAdditions[directGroup] = (addition.Covered, Math.Min(addition.Order, order));
+            var resolvedGroup = (documentId, match.Previous.ArticleSignature);
+            if (!resolvedCoverage.TryGetValue(resolvedGroup, out var resolved)) resolved = ([], articles, order);
+            resolved.Covered.UnionWith(match.Previous.Tokens);
+            resolvedCoverage[resolvedGroup] = (resolved.Covered, articles, Math.Min(resolved.Order, order));
         }
 
         foreach (var (key, entry) in coverage)
             probe.Best.Score(key.DocumentId, entry.Material.Count, entry.Material.Count(entry.Covered.Contains), key.Articles, entry.Order);
-        if (exact is null || directAdditions.Count == 0) return;
+        if (exact is null || resolvedCoverage.Count == 0) return;
         foreach (var direct in exact.Find(material))
-            if (directAdditions.TryGetValue((direct.FirstRow.DocumentId, direct.FirstRow.Evidence.ArticleSignature), out var addition))
-                ScoreContributingRows(probe, direct, addition.Covered, addition.Order);
+            if (resolvedCoverage.Remove((direct.FirstRow.DocumentId, direct.FirstRow.Evidence.ArticleSignature), out var resolved))
+                ScoreContributingRows(probe, direct, resolved.Covered, resolved.Order);
+
+        // Строки, вернувшие UUID в разных полях, могут покрывать один ключ без прямого совпадения.
+        foreach (var (key, resolved) in resolvedCoverage)
+            probe.Best.Score(key.DocumentId, material.Tokens.Count, material.Tokens.Count(resolved.Covered.Contains),
+                resolved.Articles, resolved.Order);
     }
 
     private static bool SameCoverageKey(KeyEvidence material, KeyEvidence matched, KeyEvidence replayed)

@@ -81,6 +81,65 @@ public partial class QualityDocContextShapeTests(IntegrationTestFixture fixture)
         return ctx;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_CombinesReplayedFieldsWithoutDirectMatch(bool supplierFirst)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var makers = await CreateDirectoryAsync("Производители");
+        var suppliers = await CreateDirectoryAsync("Поставщики");
+        var oldMaker = Guid.NewGuid();
+        var oldSupplier = Guid.NewGuid();
+        var seed = await SeedAsync(scope, CompoundMaterialSchema(makers, suppliers));
+        var first = await ReadRowAsync("Кабель синий", oldMaker.ToString("N"), oldSupplier.ToString("D"));
+        var second = await ReadRowAsync("Гибкий провод", oldMaker.ToString("D"), oldSupplier.ToString("N"));
+        var current = await ReadRowAsync("Кабель синий гибкий медный", oldMaker.ToString("D"), oldSupplier.ToString("D"));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new(first.Key, first.Label, first.MaterialTypeId), new(second.Key, second.Label, second.MaterialTypeId)], certificate.Id));
+
+        await AssertCoverageAsync();
+        await AddAliasAsync(supplierFirst);
+        await AssertCoverageAsync();
+        await AddAliasAsync(!supplierFirst);
+        await AssertCoverageAsync();
+
+        await m.Send(new CreateCommonDataEntryCommand("Другой завод", makers, J("{}"),
+            CatalogScope.System, null, Aliases: [oldMaker.ToString("N")]));
+        Assert.Empty(await SuggestAsync());
+
+        async Task<Guid> CreateDirectoryAsync(string name) => (await m.Send(new CreateDocumentTypeCommand(
+            name, $"HC{Guid.NewGuid():N}"[..12], DocumentTypeKind.Composite, null, J("{'fields':[]}")))).Id;
+
+        async Task AddAliasAsync(bool supplier)
+        {
+            await m.Send(new CreateCommonDataEntryCommand(supplier ? "Поставка" : "Завод", supplier ? suppliers : makers,
+                J("{}"), CatalogScope.System, null, Aliases: [(supplier ? oldSupplier : oldMaker).ToString("D")]));
+        }
+
+        async Task<QualityMaterialRow> ReadRowAsync(string label, string maker, string supplier)
+        {
+            var doc = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+            await BindAsync(scope, doc.Id, "Материалы", $"N,M,S\n{label},{maker},{supplier}\n", new()
+            {
+                ["Наименование"] = "N", ["Производитель"] = "M", ["Поставщик"] = "S",
+            });
+            return Assert.Single(await ReadQualityMaterialsAsync(scope, doc.Id));
+        }
+
+        async Task AssertCoverageAsync()
+        {
+            var match = Assert.Single(await SuggestAsync());
+            Assert.Equal(certificate.Id, match.QualityDocumentId);
+            Assert.Equal(0.75, match.Score);
+        }
+
+        Task<IReadOnlyList<LinkSuggestion>> SuggestAsync() => m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+            [new(current.Key, current.Label) { MaterialTypeId = current.MaterialTypeId }])).AsTask();
+    }
+
     /// <summary>
     /// Сертификат, пришедший ЧЕРЕЗ СВЯЗЬ МАТЕРИАЛА, несёт наименование, штамп типа и скан — ровно
     /// как пришедший ссылкой. Раньше здесь были голые реквизиты, и «.Скан» в шаблоне давал пустоту.
