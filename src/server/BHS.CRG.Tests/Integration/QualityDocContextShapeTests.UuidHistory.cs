@@ -225,6 +225,7 @@ public partial class QualityDocContextShapeTests
             await m.Send(new CreateDocumentTypeCommand("Материал со ссылочным артикулом", "MaterialWithArticleRef",
                 DocumentTypeKind.Composite, null, J($$"""
                     {'fields':[{'key':'{{key}}','type':'complex','typeId':'{{catalog.Id}}','tags':['identity:1']},
+                      {'key':'Наименование','type':'string','tags':['identity:2']},
                       {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
                     """)));
             var reference = await m.Send(new CreateCommonDataEntryCommand("RE-002", catalog.Id, J("{}"),
@@ -250,6 +251,38 @@ public partial class QualityDocContextShapeTests
         Assert.Contains(suggestions, item => item.MaterialKey == IdentityKey.Canonicalize(exactKey));
         Assert.Contains(suggestions, item => item.MaterialKey == IdentityKey.Canonicalize($"{articleWithoutRecord} | "));
         Assert.All(suggestions, item => Assert.Equal(certificate.Id, item.QualityDocumentId));
+        if (referenceArticle is not null)
+        {
+            var referenceMatch = Assert.Single(await ReadHistoryAsync(scope, seed.SetId, $"{referenceArticle} | кабель"));
+            Assert.Equal(certificate.Id, referenceMatch.QualityDocumentId);
+            Assert.Empty(await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+                [new($"{referenceArticle} | провод", "Провод") { MaterialTypeId = seed.MaterialTypeId }])));
+        }
+    }
+
+    [Fact]
+    public async Task HistorySuggestion_IgnoresActualUnitThroughDeclaredBaseDirectory()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var parent = await m.Send(new CreateDocumentTypeCommand("Справочник", "HistoryUnitBaseDirectory",
+            DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+        var unitType = await m.Send(new CreateDocumentTypeCommand("Единица измерения", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, parent.Id, J("{'fields':[]}")));
+        var first = await m.Send(new CreateCommonDataEntryCommand("Метр", unitType.Id, J("{}"), CatalogScope.System, null));
+        var second = await m.Send(new CreateCommonDataEntryCommand("Штука", unitType.Id, J("{}"), CatalogScope.System, null));
+        var seed = await SeedAsync(scope, $$"""
+            {'fields':[{'key':'Article','type':'string','tags':['identity:1']},
+              {'key':'Package','type':'complex','typeId':'{{parent.Id}}','tags':['identity:2']},
+              {'key':'Quality','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var cert = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"кабель | {first.Id}")], cert.Id));
+        var current = new SuggestMaterial($"кабель | {second.Id}", "Кабель");
+        Assert.Equal(cert.Id, Assert.Single(await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId, [current]))).QualityDocumentId);
+        Assert.Equal(cert.Id, Assert.Single(await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+            [current with { MaterialTypeId = seed.MaterialTypeId }]))).QualityDocumentId);
     }
 
     [Theory]

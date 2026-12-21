@@ -222,10 +222,13 @@ public partial class BackupService
             Reconciliations: full ? reconciliations.Select(r => new BackupReconciliationDefinition(
                 r.Id, r.Name, r.Scope.ToString(), r.ScopeId, r.Spec.RootElement.Clone(),
                 r.CreatedAt, r.UpdatedAt)).ToArray() : null,
-            MaterialQualityLinks: full ? materialLinks.Select(l => new BackupMaterialQualityLink(
-                l.Id, l.Scope.ToString(), l.ScopeId, l.MaterialKey, l.MaterialLabel,
-                l.QualityDocumentId, l.CreatedAt, l.UpdatedAt, snapshots.GetValueOrDefault(l.Id)?.MaterialTypeId,
-                snapshots.GetValueOrDefault(l.Id)?.ArticleSlots)).ToArray() : null,
+            MaterialQualityLinks: full ? materialLinks.Select(l =>
+            {
+                var snapshot = snapshots.GetValueOrDefault(l.Id);
+                return new BackupMaterialQualityLink(l.Id, l.Scope.ToString(), l.ScopeId, l.MaterialKey, l.MaterialLabel,
+                    l.QualityDocumentId, l.CreatedAt, l.UpdatedAt, snapshot?.MaterialTypeId, snapshot?.ArticleSlots,
+                    snapshot?.ConfirmedArticleSlots);
+            }).ToArray() : null,
             // Журнал действий — в любой копии, включая конфигурационную (ТЗ CORE-28). Читается
             // через службу, а не из набора: прямой доступ к журналу есть только у неё.
             ActivityLog: activity.Select(r => new BackupActivityRecord(

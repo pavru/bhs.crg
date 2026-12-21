@@ -6,7 +6,12 @@ using BHS.CRG.Domain.Schema;
 namespace BHS.CRG.Application.QualityDocs;
 
 /// <summary>Позиции в сохранённом ключе. Пустой массив отличает известную партию от старой связи без снимка.</summary>
-public sealed record MaterialLinkSnapshot(Guid? MaterialTypeId, int[]? ArticleSlots);
+public sealed record MaterialLinkSnapshot(Guid? MaterialTypeId, int[]? ArticleSlots, int[]? ConfirmedArticleSlots = null)
+{
+    // Для плоского ключа прежнего списка недостаточно. Те же позиции могли быть ссылками.
+    public bool ConfirmsArticle(int slot) =>
+        (MaterialTypeId.HasValue ? ArticleSlots : ConfirmedArticleSlots)?.Contains(slot) == true;
+}
 
 /// <summary>Схемы читаются один раз на пакет. Артикул фиксируется в позиции исходного ключа.</summary>
 public sealed class MaterialLinkSnapshotBuilder(IReadOnlyList<DocumentType> types)
@@ -21,9 +26,12 @@ public sealed class MaterialLinkSnapshotBuilder(IReadOnlyList<DocumentType> type
             return new(id, shapes.TryGetValue(id, out var shape) ? uuids.Where(shape.Articles.Contains).ToArray() : []);
 
         var populated = parts.Index().Where(part => part.Item.Length > 0).Select(part => part.Index).ToArray();
-        return new(null, uuids.Where(IsUnambiguouslyArticle).ToArray());
+        var articles = uuids.Where(IsTextualArticle).ToArray();
+        var confirmed = articles.Where(slot => shapes.Values.All(shape =>
+            !shape.Fields.Contains(slot) || shape.Articles.Contains(slot))).ToArray();
+        return new(null, articles, confirmed);
 
-        bool IsUnambiguouslyArticle(int slot)
+        bool IsTextualArticle(int slot)
         {
             var textual = shapes.Values.Where(shape => shape.Text.Contains(slot)).ToArray();
             var possible = textual.Where(shape => populated.All(shape.Fields.Contains)).ToArray();

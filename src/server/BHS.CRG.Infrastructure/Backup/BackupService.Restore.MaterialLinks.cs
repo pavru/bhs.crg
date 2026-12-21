@@ -30,6 +30,7 @@ public partial class BackupService
         var qualityIds = await db.QualityDocuments.Select(x => x.Id).ToHashSetAsync(ct);
         var snapshots = new Dictionary<Guid, MaterialLinkSnapshot?>();
         var legacyIds = new List<Guid>();
+        var preserveConfirmation = new List<Guid>();
 
         var (ok, orphans) = Split(items, i => qualityIds.Contains(i.QualityDocumentId));
         Warn(warnings, orphans.Count, "связок с материалами", "их документа качества нет");
@@ -51,7 +52,11 @@ public partial class BackupService
                 item.QualityDocumentId, item.CreatedAt, item.UpdatedAt)).State =
                 exists ? EntityState.Modified : EntityState.Added;
             if (item.ArticleSlots is not null || item.MaterialTypeId is not null)
-                snapshots[targetId] = new(item.MaterialTypeId, item.ArticleSlots);
+            {
+                snapshots[targetId] = new(item.MaterialTypeId, item.ArticleSlots, item.ConfirmedArticleSlots);
+                if (sameMaterial?.QualityDocumentId == item.QualityDocumentId)
+                    preserveConfirmation.Add(targetId);
+            }
             else
             {
                 if (sameMaterial?.QualityDocumentId != item.QualityDocumentId)
@@ -63,6 +68,7 @@ public partial class BackupService
             if (exists) updated++; else created++;
         }
         var history = new MaterialLinkHistory(db);
+        await PreserveArticleConfirmationAsync(history, snapshots, preserveConfirmation, ct);
         await history.StageAsync(snapshots, ct);
         await db.SaveChangesAsync(ct);
         // Старые связи получают снимок в транзакции восстановления, пока редактор
@@ -71,5 +77,20 @@ public partial class BackupService
             await history.CaptureMissingAsync(ct, [.. legacyIds]);
         db.ChangeTracker.Clear();
         stats.Count("Связки с материалами", created, updated);
+    }
+
+    private static async Task PreserveArticleConfirmationAsync(MaterialLinkHistory history,
+        Dictionary<Guid, MaterialLinkSnapshot?> snapshots, List<Guid> candidates, CancellationToken ct)
+    {
+        // Копия 2I той же связи не стирает подтверждение, если позиции и тип в ней совпадают.
+        foreach (var (id, local) in await history.ReadAsync(
+            candidates.Where(id => snapshots[id]?.ConfirmedArticleSlots is null), ct))
+        {
+            var restored = snapshots[id]!;
+            if (local.MaterialTypeId == restored.MaterialTypeId && local.ConfirmedArticleSlots is not null
+                && local.ArticleSlots is not null && restored.ArticleSlots is not null
+                && local.ArticleSlots.AsSpan().SequenceEqual(restored.ArticleSlots))
+                snapshots[id] = restored with { ConfirmedArticleSlots = local.ConfirmedArticleSlots };
+        }
     }
 }

@@ -8,6 +8,7 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private readonly IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names;
         private readonly ReferenceEvidence? schema;
         private readonly Dictionary<(string Positions, string ReferenceTypes), HashSet<int>> stableTextByShape = [];
+        private readonly Dictionary<Guid, HashSet<int>> stableTextByType = [];
         private readonly bool hasHistoryLiterals;
         private readonly Lazy<Dictionary<(string Token, string Required, string References), LiteralBucket>> byToken;
         private readonly Dictionary<(int Slot, string Name, string Token), AliasBucket> byOldName;
@@ -55,6 +56,13 @@ public sealed partial class SuggestLinksFromHistoryHandler
         private IReadOnlySet<int> StableTextSlots(KeyEvidence evidence)
         {
             if (schema is null) return NoStableTextSlots;
+            if (evidence.MaterialTypeId is { } type && schema.Slots.TypedShapes.TryGetValue(type, out var declared))
+            {
+                if (!stableTextByType.TryGetValue(type, out var typedSlots))
+                    stableTextByType[type] = typedSlots = declared.Where(pair =>
+                        pair.Value is { Text: true, Unit: false, Reference: false }).Select(pair => pair.Key).ToHashSet();
+                return typedSlots;
+            }
             var populated = schema.Slots.PopulatedPositions(evidence.SourceParts);
             // UUID единицы участвует в выборе схемы. Подстановка имени не меняет UUID без допустимого имени.
             var confirmedTypes = schema.ObservedTypes(ReadUuids(evidence.SourceParts))

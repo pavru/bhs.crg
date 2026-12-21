@@ -315,12 +315,13 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(true, true, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, false, false, true)]
     public void HistorySuggestion_NameMatchSkipsConflictingTextUuidsInBothDirections(bool mixed, bool distinguishByReferenceType,
-        bool referenceIsUnit)
+        bool referenceIsUnit, bool explicitType)
     {
         const int batchSize = 400;
         var documentId = Guid.NewGuid();
@@ -387,7 +388,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal([sameName, emptyName], nameWithMatch.Find(sameReference.Evidence));
         Assert.Equal([sameReference, emptyReference], referenceWithMatch.Find(sameName.Evidence));
 
-        if (mixed)
+        if (mixed && !explicitType)
         {
             // Без различающего поля допустимы обе схемы.
             var unresolvedReference = Row(Guid.NewGuid().ToString(), oldName: false, distinguishingValue: "");
@@ -401,7 +402,7 @@ public partial class QualityDocContextShapeTests
         {
             var defaultValue = distinguishByReferenceType ? (oldName ? savedValue : requestedValue).ToString() : "красный";
             return new(documentId, ReadEvidence(IdentityKey.From(["кабель", oldName ? "север" : maker.ToString(), value,
-                distinguishingValue ?? defaultValue]), schema));
+                distinguishingValue ?? defaultValue]), schema, explicitType ? new(cable.Id, null) : null));
         }
 
         string DistinguishingReference(Guid typeId) =>
