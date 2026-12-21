@@ -51,6 +51,50 @@ public class StoredMaterialCoverageTests
     }
 
     [Fact]
+    public void BoundsCoverageSearchWhenAdjacentPairsAlwaysCoverTheSameWord()
+    {
+        const int pairs = 12;
+        var words = Enumerable.Range(0, pairs * 4).Select(index => $"слово{index}").ToArray();
+        var shared = Enumerable.Range(0, pairs - 1).Select(index => $"связь{index}").ToArray();
+        var coverage = new CompatibleDocumentCoverage(words.Concat(shared).ToHashSet(), articles: 0);
+        int[][] wordPositions = [[0, 1], [2, 3], [0, 2], [1, 3]];
+
+        for (var index = 0; index < words.Length; index++)
+        {
+            var pair = index / 4;
+            var row = index % 4;
+            var covered = wordPositions[row].Select(position => words[4 * pair + position]).ToHashSet();
+            if (row < 2 && pair > 0) covered.Add(shared[pair - 1]);
+            if (row < 2 && pair < shared.Length) covered.Add(shared[pair]);
+            coverage.Add(new Dictionary<int, Guid> { [index / 2] = Guid.NewGuid() }, covered, index);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = coverage.BestCoverage();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(new CoverageScore(3 * pairs + shared.Length, 0), result);
+        Assert.InRange(allocated, 0, 8 * 1024 * 1024);
+    }
+
+    [Fact]
+    public void DoesNotCountAWordThatRequiresAnotherConflictingCardAsGuaranteed()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var third = Guid.NewGuid();
+        var fourth = Guid.NewGuid();
+        var coverage = new CompatibleDocumentCoverage(["общий", "медь", "синий", "гибкий", "экран", "монтаж", "круглый"], articles: 0);
+        coverage.Add(new Dictionary<int, Guid> { [0] = first }, ["общий"], 9);
+        coverage.Add(new Dictionary<int, Guid> { [0] = second, [1] = third }, ["общий"], 6);
+        coverage.Add(new Dictionary<int, Guid> { [0] = second }, ["медь", "синий"], 1);
+        coverage.Add(new Dictionary<int, Guid> { [1] = fourth }, ["гибкий", "экран", "монтаж"], 3);
+        coverage.Add(new Dictionary<int, Guid> { [1] = third }, ["круглый"], 0);
+
+        Assert.Equal(new CoverageScore(5, 1), coverage.BestCoverage());
+    }
+
+    [Fact]
     public void CountsWordsAcrossConflictsAndUnconditionalRowsOnce()
     {
         var coverage = new CompatibleDocumentCoverage(["общий", "синий", "медный", "гибкий"], articles: 0);
