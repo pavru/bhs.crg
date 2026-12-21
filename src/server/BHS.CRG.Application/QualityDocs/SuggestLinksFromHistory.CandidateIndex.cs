@@ -60,7 +60,9 @@ public sealed partial class SuggestLinksFromHistoryHandler
             {
                 if (!stableTextByType.TryGetValue(type, out var typedSlots))
                     stableTextByType[type] = typedSlots = declared.Where(pair =>
-                        pair.Value is { Text: true, Unit: false, Reference: false }).Select(pair => pair.Key).ToHashSet();
+                        pair.Value is { Text: true, Unit: false, Reference: false }).Select(pair => pair.Key)
+                        .Concat(schema.Slots.Text.Where(slot => !schema.Slots.Units.Contains(slot) && !declared.ContainsKey(slot)))
+                        .ToHashSet();
                 return typedSlots;
             }
             var populated = schema.Slots.PopulatedPositions(evidence.SourceParts);

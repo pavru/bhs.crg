@@ -183,6 +183,18 @@ public static class MaterialIdentity
         Dictionary<int, HashSet<Guid>> CatalogTypes, HashSet<int> SharedText, HashSet<int> LegacyTextUnits,
         Dictionary<int, HistoryField>[] Shapes, Dictionary<Guid, Dictionary<int, HistoryField>> TypedShapes)
     {
+        public HistoryField? DeclaredField(int slot, Guid? typeId) =>
+            typeId is { } id && TypedShapes.TryGetValue(id, out var shape) && shape.TryGetValue(slot, out var field)
+                ? field : null;
+
+        public bool MayBeReference(int slot, MaterialLinkSnapshot? roles) =>
+            roles?.ConfirmsArticle(slot) != true && (DeclaredField(slot, roles?.MaterialTypeId) switch
+            {
+                { Reference: true } => true,
+                { Text: true } => false,
+                _ => !Text.Contains(slot),
+            });
+
         public int[] PopulatedPositions(string[] parts) => Enumerable.Range(0, Math.Min(Count, parts.Length))
             .Where(slot => parts[slot].Length > 0).ToArray();
 

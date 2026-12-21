@@ -20,13 +20,9 @@ public sealed class MaterialLinkHistory(AppDbContext db) : IMaterialLinkHistory
         await CaptureMissingAsync(ct);
     }
 
-    internal async Task CaptureMissingAsync(CancellationToken ct, Guid[]? linkIds = null)
+    private async Task CaptureMissingAsync(CancellationToken ct)
     {
-        var links = db.MaterialQualityLinks.AsNoTracking();
-        if (linkIds is not null)
-            links = links.Where(link => linkIds.Contains(link.Id));
-
-        var candidates = await links
+        var candidates = await db.MaterialQualityLinks.AsNoTracking()
             .Where(link => link.MaterialKey.Length >= 32 && !db.ServiceState.Any(state =>
                 state.Key == Prefix + link.Id.ToString().Replace("-", "")))
             .Select(link => new { link.Id, link.MaterialKey, link.QualityDocumentId }).ToListAsync(ct);

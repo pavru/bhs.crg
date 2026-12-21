@@ -80,9 +80,11 @@ public partial class BackupServiceTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HistorySuggestion_RestoresConfirmedArticleWhenSchemaAllowsTheSameUuidAsAReference(bool restoreLegacy)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task HistorySuggestion_RestoresConfirmedArticleWhenSchemaAllowsTheSameUuidAsAReference(
+        bool restoreLegacy, bool existingSnapshot)
     {
         using var setup = fixture.Services.CreateScope();
         var mediator = setup.ServiceProvider.GetRequiredService<IMediator>();
@@ -91,20 +93,26 @@ public partial class BackupServiceTests
         var card = await mediator.Send(new CreateCommonDataEntryCommand("Карточка", catalog.Id, JsonDocument.Parse("{}"),
             CatalogScope.System, null));
         var seed = await CreateWarehouseLinkAsync(setup, "Артикул поставщика", card.Id);
+        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
         if (restoreLegacy)
         {
             var old = await ExportManifestAsync(setup);
             Assert.Null(Assert.Single(old.MaterialQualityLinks!).ArticleSlots);
+            if (existingSnapshot)
+            {
+                await LinkHistory(setup).StageAsync(new Dictionary<Guid, MaterialLinkSnapshot?>
+                    { [seed.Link.Id] = new(null, [0]) }, default);
+                await db.SaveChangesAsync();
+            }
+            else await db.MaterialQualityLinks.Where(link => link.Id == seed.Link.Id).ExecuteDeleteAsync();
+            await AddReferenceTypeAsync();
             Assert.True((await RestoreLegacyManifestAsync(fixture, old with { AppVersion = "3.6.16" })).Success);
         }
-        else await RunProjectionAsync(fixture);
-
-        await mediator.Send(new CreateDocumentTypeCommand("Материал со ссылкой", "HistoryArticleReferenceMaterial",
-            DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
-                {"fields":[{"key":"Код","type":"complex","typeId":"{{catalog.Id}}","tags":["identity:1"]},
-                  {"key":"Наименование","type":"string","tags":["identity:2"]},
-                  {"key":"Качество","type":"complex","tags":["material.qualityDocLink"]}]}
-                """)));
+        else
+        {
+            await RunProjectionAsync(fixture);
+            await AddReferenceTypeAsync();
+        }
         await AssertHistoryAsync();
 
         var full = await ExportManifestAsync(setup);
@@ -115,10 +123,17 @@ public partial class BackupServiceTests
         Assert.True((await RestoreLegacyManifestAsync(fixture, olderFull)).Success);
         await AssertHistoryAsync();
 
-        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.ServiceState.Where(row => row.Key == $"quality-link:{seed.Link.Id:N}").ExecuteDeleteAsync();
         Assert.True((await RestoreLegacyManifestAsync(fixture, full)).Success);
         await AssertHistoryAsync();
+
+        async Task AddReferenceTypeAsync() =>
+            await mediator.Send(new CreateDocumentTypeCommand("Материал со ссылкой", "HistoryArticleReferenceMaterial",
+                DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
+                    {"fields":[{"key":"Код","type":"complex","typeId":"{{catalog.Id}}","tags":["identity:1"]},
+                      {"key":"Наименование","type":"string","tags":["identity:2"]},
+                      {"key":"Качество","type":"complex","tags":["material.qualityDocLink"]}]}
+                    """)));
 
         async Task AssertHistoryAsync()
         {

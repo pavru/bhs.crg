@@ -225,7 +225,7 @@ public partial class BackupService
             // Определение сверки адресует источники по идентификатору — только после них.
             await RestoreReconciliationsAsync(manifest.Reconciliations ?? [], stats, warnings, ct);
             // Связка «материал ↔ документ качества» — после самих документов качества.
-            await RestoreMaterialQualityLinksAsync(manifest.MaterialQualityLinks ?? [], stats, warnings, ct);
+            await RestoreMaterialQualityLinksAsync(manifest, stats, warnings, ct);
             await RestoreAppSettingsAsync(manifest.AppSettings ?? [], manifest.ModuleData ?? [], stats, warnings, ct);
             await RestoreTableViewsAsync(manifest.TableViews ?? [], stats, warnings, ct);
             await RestorePrintProfilesAsync(manifest.PrintProfiles ?? [], stats, warnings, ct);

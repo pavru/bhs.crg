@@ -315,13 +315,14 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, false, false, false)]
-    [InlineData(true, true, false, false)]
-    [InlineData(true, true, true, false)]
-    [InlineData(true, false, false, true)]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, false, false, true, false)]
+    [InlineData(false, false, false, true, true)]
     public void HistorySuggestion_NameMatchSkipsConflictingTextUuidsInBothDirections(bool mixed, bool distinguishByReferenceType,
-        bool referenceIsUnit, bool explicitType)
+        bool referenceIsUnit, bool explicitType, bool removedTextField)
     {
         const int batchSize = 400;
         var documentId = Guid.NewGuid();
@@ -335,19 +336,22 @@ public partial class QualityDocContextShapeTests
         var cableField = distinguishByReferenceType
             ? DistinguishingReference(cableDirectory.Id) : ",{'key':'Цвет','type':'string','tags':['identity:4']}";
         var accessoryField = distinguishByReferenceType ? DistinguishingReference(accessoryDirectory.Id) : "";
+        const string textNumber = ",{'key':'Номер','type':'string','tags':['identity:3']}";
+        var cableNumber = removedTextField ? "" : textNumber;
+        var accessoryNumber = removedTextField ? textNumber
+            : $$""",{'key':'Номер','type':'complex','typeId':'{{articleType.Id}}','tags':['identity:3']}""";
         var cable = Type("Кабель", $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
-              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']},
-              {'key':'Номер','type':'string','tags':['identity:3']}{{cableField}},
+              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']}{{cableNumber}}{{cableField}},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """);
         var accessory = Type("Фурнитура", $$"""
             {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
-              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']},
-              {'key':'Номер','type':'complex','typeId':'{{articleType.Id}}','tags':['identity:3']}{{accessoryField}},
+              {'key':'Производитель','type':'complex','typeId':'{{makerType.Id}}','tags':['identity:2']}{{accessoryNumber}}{{accessoryField}},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """);
-        DocumentType[] types = mixed ? [makerType, articleType, cableDirectory, accessoryDirectory, cable, accessory] : [makerType, cable];
+        DocumentType[] types = mixed || removedTextField
+            ? [makerType, articleType, cableDirectory, accessoryDirectory, cable, accessory] : [makerType, cable];
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
         if (referenceIsUnit) Assert.True(unitTypes.SetEquals([cableDirectory.Id, accessoryDirectory.Id]));
         var cards = new Dictionary<Guid, Guid> { [maker] = makerType.Id, [savedValue] = cableDirectory.Id };

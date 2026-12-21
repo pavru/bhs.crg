@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using Mediator;
@@ -49,36 +50,41 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         if (materials.Length == 0) return [];
 
         var types = await typeRepo.GetAllAsync(cancellationToken);
-        var referenceEvidence = await ReadReferencesAsync(q.SetId,
-            linkedKeys.Concat(materials.Select(material => material.Key)), types, cancellationToken);
         var articleRoles = new MaterialLinkSnapshotBuilder(types);
         var snapshots = await linkHistory.ReadAsync(effectiveLinks.Select(link => link.Id), cancellationToken);
-        var history = effectiveLinks.Select(link =>
+        var historyKeys = effectiveLinks.Select(link =>
         {
             var snapshot = snapshots.GetValueOrDefault(link.Id);
             var roles = snapshot?.ArticleSlots is null ? ReadRoles(link.Key, snapshot?.MaterialTypeId, articleRoles) : snapshot;
-            return new HistoryRow(link.QualityDocumentId, ReadEvidence(link.Key, referenceEvidence, roles));
+            return (link.Key, link.QualityDocumentId, Roles: roles);
         }).ToArray();
+        var probes = materials.Select(material => (Material: material,
+            Roles: ReadRoles(material.Key, material.MaterialTypeId, articleRoles))).ToArray();
+        var referenceEvidence = await ReadReferencesAsync(q.SetId, historyKeys.Select(link => (link.Key, link.Roles))
+            .Concat(probes.Select(probe => (probe.Material.Key, probe.Roles))), types, cancellationToken);
+        var history = historyKeys.Select(link => new HistoryRow(link.QualityDocumentId,
+            ReadEvidence(link.Key, referenceEvidence, link.Roles))).ToArray();
         var docIds = history.Select(row => row.DocumentId).Distinct().ToArray();
         var docs = await docRepo.FindAsync(doc => docIds.Contains(doc.Id), cancellationToken);
 
-        return await SuggestAsync(q.SetId, materials, history, referenceEvidence, articleRoles, docs, cancellationToken);
+        return await SuggestAsync(q.SetId, probes, history, referenceEvidence, docs, cancellationToken);
     }
 
-    private async Task<IReadOnlyList<LinkSuggestion>> SuggestAsync(Guid setId, SuggestMaterial[] materials, HistoryRow[] history,
-        ReferenceEvidence references, MaterialLinkSnapshotBuilder articleRoles, IReadOnlyList<QualityDocument> docs, CancellationToken ct)
+    private async Task<IReadOnlyList<LinkSuggestion>> SuggestAsync(Guid setId,
+        (SuggestMaterial Material, MaterialLinkSnapshot? Roles)[] materials, HistoryRow[] history,
+        ReferenceEvidence references, IReadOnlyList<QualityDocument> docs, CancellationToken ct)
     {
         var exactCoverage = history.GroupBy(row => (row.Evidence.Signature, row.DocumentId, row.Evidence.ArticleSignature))
             .ToLookup(group => group.Key.Signature, group => new DocumentCoverage(group.Key.DocumentId,
                 group.SelectMany(row => row.Evidence.Tokens).ToHashSet(), group.First().Evidence.Articles));
         var docNames = docs.ToDictionary(doc => doc.Id, doc => doc.DisplayName);
-        var probes = materials.Select(material =>
+        var probes = materials.Select(probe =>
         {
-            var evidence = ReadEvidence(material.Key, references, ReadRoles(material.Key, material.MaterialTypeId, articleRoles));
+            var evidence = ReadEvidence(probe.Material.Key, references, probe.Roles);
             var best = new BestMatch(docNames);
             foreach (var match in exactCoverage[evidence.Signature])
                 best.Score(match.DocumentId, evidence.Tokens, match.Tokens, MatchedArticles(evidence, match.Articles));
-            return (Material: material, Evidence: evidence, Best: best);
+            return (probe.Material, Evidence: evidence, Best: best);
         }).ToArray();
         var previousKeys = history.Select(row => row.Evidence);
         var currentKeys = probes.Where(probe => !probe.Best.IsComplete(probe.Evidence)).Select(probe => probe.Evidence);
@@ -121,16 +127,16 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         return typeId.HasValue ? new(typeId, null) : null;
     }
 
-    private async Task<ReferenceEvidence> ReadReferencesAsync(Guid setId, IEnumerable<string> keys,
+    private async Task<ReferenceEvidence> ReadReferencesAsync(Guid setId, IEnumerable<(string Key, MaterialLinkSnapshot? Roles)> keys,
         IReadOnlyList<DocumentType> types, CancellationToken ct)
     {
         var typesById = types.ToDictionary(type => type.Id);
         var unitTypes = CoreDirectories.KnownUnitTypes(types);
         var slots = MaterialIdentity.HistorySlotsOf(types, unitTypes);
-        var ids = keys.SelectMany(key => key.Split(IdentityKey.Separator)
-                .Select((part, slot) => (Slot: slot, Id: Guid.TryParse(part, out var id) ? (Guid?)id : null)))
-            .Where(position => position.Id is { } id && id != Guid.Empty && !slots.Text.Contains(position.Slot))
-            .Select(position => position.Id!.Value).Distinct().ToArray();
+        var ids = keys.SelectMany(key => ReadUuids(key.Key.Split(IdentityKey.Separator))
+                .Where(pair => pair.Value != Guid.Empty && slots.MayBeReference(pair.Key, key.Roles))
+                .Select(pair => pair.Value))
+            .Distinct().ToArray();
         var referenceTypes = ids.Length == 0 ? new Dictionary<Guid, Guid>()
             : await entities.ReadQualityReferenceTypesAsync(setId, ids, ct);
         return new(slots, typesById, unitTypes, referenceTypes);
@@ -256,6 +262,13 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     internal sealed record ReferenceEvidence(MaterialIdentity.HistorySlots Slots, IReadOnlyDictionary<Guid, DocumentType> Types,
         IReadOnlySet<Guid> UnitTypes, IReadOnlyDictionary<Guid, Guid> ReferenceTypes)
     {
+        public bool AcceptsAlias(int slot, Guid id, Guid? materialType)
+        {
+            var target = Slots.DeclaredField(slot, materialType)?.Target;
+            return target is null || ReferenceTypes.TryGetValue(id, out var actual)
+                && DocumentTypeSchemaReader.IsSameOrDescendant(actual, target.Value, Types);
+        }
+
         public IEnumerable<KeyValuePair<int, Guid>> ObservedTypes(IEnumerable<KeyValuePair<int, Guid>> uuids)
         {
             foreach (var (slot, id) in uuids)
@@ -354,8 +367,8 @@ public sealed partial class SuggestLinksFromHistoryHandler(
         IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
         var qualifiers = new Dictionary<int, Guid>(material.References);
-        if (!AddMatchingReferences(material, previous, qualifiers, names)
-            || !AddMatchingReferences(previous, material, qualifiers, names)) return null;
+        if (!AddMatchingReferences(material, previous, qualifiers, names, schema)
+            || !AddMatchingReferences(previous, material, qualifiers, names, schema)) return null;
         var current = ReadWithConfirmedNames(material, qualifiers, schema);
         var historical = ReadWithConfirmedNames(previous, qualifiers, schema);
         if (current is null || historical is null || current.RequiredLiteralSignature != historical.RequiredLiteralSignature)
@@ -418,7 +431,7 @@ public sealed partial class SuggestLinksFromHistoryHandler(
     }
 
     private static bool AddMatchingReferences(KeyEvidence owner, KeyEvidence other, Dictionary<int, Guid> qualifiers,
-        IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names)
+        IReadOnlyDictionary<(int Slot, Guid Id), IReadOnlySet<string>> names, ReferenceEvidence schema)
     {
         foreach (var (index, id) in owner.References)
         {
@@ -427,7 +440,9 @@ public sealed partial class SuggestLinksFromHistoryHandler(
                 if (id != otherId) return false;
             }
             else if (!names.TryGetValue((index, id), out var uniqueNames)
-                || other.NameAt(index) is not { } part || !uniqueNames.Contains(part))
+                || other.NameAt(index) is not { } part || !uniqueNames.Contains(part)
+                || !schema.AcceptsAlias(index, id, owner.MaterialTypeId)
+                || !schema.AcceptsAlias(index, id, other.MaterialTypeId))
                 return false;
             qualifiers[index] = id;
         }

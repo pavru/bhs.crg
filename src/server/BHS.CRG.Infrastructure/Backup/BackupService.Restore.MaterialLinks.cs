@@ -20,17 +20,16 @@ public partial class BackupService
     /// и пустую систему. Поэтому сначала ищем по природному ключу и правим найденную строку.
     /// </summary>
     private async Task RestoreMaterialQualityLinksAsync(
-        BackupMaterialQualityLink[] items, RestoreStats stats, List<string> warnings, CancellationToken ct)
+        BackupManifest manifest, RestoreStats stats, List<string> warnings, CancellationToken ct)
     {
+        var items = manifest.MaterialQualityLinks ?? [];
         if (items.Length == 0) return;
         var existing = await db.MaterialQualityLinks.AsNoTracking()
             .Select(x => new { x.Id, x.Scope, x.ScopeId, x.MaterialKey, x.QualityDocumentId }).ToListAsync(ct);
         var byKey = existing.ToDictionary(x => (x.Scope, x.ScopeId, x.MaterialKey));
         var byId = existing.Select(x => x.Id).ToHashSet();
         var qualityIds = await db.QualityDocuments.Select(x => x.Id).ToHashSetAsync(ct);
-        var snapshots = new Dictionary<Guid, MaterialLinkSnapshot?>();
-        var legacyIds = new List<Guid>();
-        var preserveConfirmation = new List<Guid>();
+        var restored = new List<(Guid TargetId, BackupMaterialQualityLink Item, bool SameCertificate)>();
 
         var (ok, orphans) = Split(items, i => qualityIds.Contains(i.QualityDocumentId));
         Warn(warnings, orphans.Count, "связок с материалами", "их документа качества нет");
@@ -51,46 +50,49 @@ public partial class BackupService
                 targetId, scope, item.ScopeId, item.MaterialKey, item.MaterialLabel,
                 item.QualityDocumentId, item.CreatedAt, item.UpdatedAt)).State =
                 exists ? EntityState.Modified : EntityState.Added;
-            if (item.ArticleSlots is not null || item.MaterialTypeId is not null)
-            {
-                snapshots[targetId] = new(item.MaterialTypeId, item.ArticleSlots, item.ConfirmedArticleSlots);
-                if (sameMaterial?.QualityDocumentId == item.QualityDocumentId)
-                    preserveConfirmation.Add(targetId);
-            }
-            else
-            {
-                if (sameMaterial?.QualityDocumentId != item.QualityDocumentId)
-                    snapshots[targetId] = null;
-                if (MaterialLinkSnapshotBuilder.ContainsUuid(item.MaterialKey))
-                    legacyIds.Add(targetId);
-            }
+            restored.Add((targetId, item, sameMaterial?.QualityDocumentId == item.QualityDocumentId));
 
             if (exists) updated++; else created++;
         }
         var history = new MaterialLinkHistory(db);
-        await PreserveArticleConfirmationAsync(history, snapshots, preserveConfirmation, ct);
+        var local = await history.ReadAsync(restored.Where(link => link.SameCertificate
+            && link.Item.ConfirmedArticleSlots is null).Select(link => link.TargetId), ct);
+        var sourceTypes = manifest.DocumentTypes.Select(type => type.Id).ToArray();
+        // Фиксируем роль по схемам источника в той же транзакции, что и саму связь.
+        var sourceRoles = restored.Any(link => NeedsSourceRole(link.Item))
+            ? new MaterialLinkSnapshotBuilder(await db.DocumentTypes.AsNoTracking()
+                .Where(type => sourceTypes.Contains(type.Id)).ToListAsync(ct))
+            : null;
+        var snapshots = restored.ToDictionary(link => link.TargetId,
+            link => RestoredSnapshot(link.Item, local.GetValueOrDefault(link.TargetId), sourceRoles));
         await history.StageAsync(snapshots, ct);
         await db.SaveChangesAsync(ct);
-        // Старые связи получают снимок в транзакции восстановления, пока редактор
-        // не видит восстановленную схему и не может поменять назначение поля.
-        if (legacyIds.Count > 0)
-            await history.CaptureMissingAsync(ct, [.. legacyIds]);
         db.ChangeTracker.Clear();
         stats.Count("Связки с материалами", created, updated);
     }
 
-    private static async Task PreserveArticleConfirmationAsync(MaterialLinkHistory history,
-        Dictionary<Guid, MaterialLinkSnapshot?> snapshots, List<Guid> candidates, CancellationToken ct)
+    private static bool NeedsSourceRole(BackupMaterialQualityLink item) =>
+        item.MaterialTypeId is null && item.ConfirmedArticleSlots is null && item.ArticleSlots is null
+        && MaterialLinkSnapshotBuilder.ContainsUuid(item.MaterialKey);
+
+    private static MaterialLinkSnapshot? RestoredSnapshot(BackupMaterialQualityLink item,
+        MaterialLinkSnapshot? local, MaterialLinkSnapshotBuilder? sourceRoles)
     {
-        // Копия 2I той же связи не стирает подтверждение, если позиции и тип в ней совпадают.
-        foreach (var (id, local) in await history.ReadAsync(
-            candidates.Where(id => snapshots[id]?.ConfirmedArticleSlots is null), ct))
+        var source = sourceRoles is not null && NeedsSourceRole(item) ? sourceRoles.Capture(item.MaterialKey, null) : null;
+        if (item.ArticleSlots is null && item.MaterialTypeId is null && item.ConfirmedArticleSlots is null)
         {
-            var restored = snapshots[id]!;
-            if (local.MaterialTypeId == restored.MaterialTypeId && local.ConfirmedArticleSlots is not null
-                && local.ArticleSlots is not null && restored.ArticleSlots is not null
-                && local.ArticleSlots.AsSpan().SequenceEqual(restored.ArticleSlots))
-                snapshots[id] = restored with { ConfirmedArticleSlots = local.ConfirmedArticleSlots };
+            if (local is null) return source;
+            // У 3.6.16 нет снимка. Дополняем старый снимок лишь для тех же ранее записанных позиций.
+            if (local.MaterialTypeId is not null || local.ConfirmedArticleSlots is not null || source is null) return local;
+            var confirmed = source.ConfirmedArticleSlots?.Intersect(local.ArticleSlots ?? []).ToArray();
+            return confirmed is { Length: > 0 } ? local with { ConfirmedArticleSlots = confirmed } : local;
         }
+
+        var confirmation = item.ConfirmedArticleSlots;
+        if (confirmation is null && local?.ConfirmedArticleSlots is not null && local.MaterialTypeId == item.MaterialTypeId
+            && local.ArticleSlots is not null && item.ArticleSlots is not null
+            && local.ArticleSlots.AsSpan().SequenceEqual(item.ArticleSlots))
+            confirmation = local.ConfirmedArticleSlots;
+        return new(item.MaterialTypeId, item.ArticleSlots, confirmation);
     }
 }

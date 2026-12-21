@@ -260,8 +260,10 @@ public partial class QualityDocContextShapeTests
         }
     }
 
-    [Fact]
-    public async Task HistorySuggestion_IgnoresActualUnitThroughDeclaredBaseDirectory()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_IgnoresActualUnitThroughDeclaredBaseDirectory(bool baseCsv)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -271,18 +273,78 @@ public partial class QualityDocContextShapeTests
             DocumentTypeKind.Composite, parent.Id, J("{'fields':[]}")));
         var first = await m.Send(new CreateCommonDataEntryCommand("Метр", unitType.Id, J("{}"), CatalogScope.System, null));
         var second = await m.Send(new CreateCommonDataEntryCommand("Штука", unitType.Id, J("{}"), CatalogScope.System, null));
+        const string quality = ",{'key':'Quality','type':'complex','tags':['material.qualityDocLink']}";
         var seed = await SeedAsync(scope, $$"""
             {'fields':[{'key':'Article','type':'string','tags':['identity:1']},
-              {'key':'Package','type':'complex','typeId':'{{parent.Id}}','tags':['identity:2']},
-              {'key':'Quality','type':'complex','tags':['material.qualityDocLink']}]}
+              {'key':'Package','type':'complex','typeId':'{{parent.Id}}','tags':['identity:2']}{{(baseCsv ? "" : quality)}}]}
             """);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        if (baseCsv)
+        {
+            await m.Send(new CreateDocumentTypeCommand("Кабель с текстовой упаковкой", "TextPackage",
+                DocumentTypeKind.Composite, seed.MaterialTypeId, J($$"""
+                    {'fields':[{'key':'Package','type':'string','tags':['identity:2']}{{quality}}]}
+                    """)));
+            var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+            await BindAsync(scope, act.Id, "Материалы", $"A,P\nКабель ВВГ,{first.Id}\nКабель,{second.Id}\n",
+                new() { ["Article"] = "A", ["Package"] = "P" });
+            var rows = await ReadQualityMaterialsAsync(act.Id);
+            Assert.Equal(2, rows.Count);
+            Assert.All(rows, row => Assert.Equal(seed.MaterialTypeId, row.MaterialTypeId));
+            var oldRow = Assert.Single(rows, row => row.Key == $"кабель ввг | {first.Id}");
+            var newRow = Assert.Single(rows, row => row.Key == $"кабель | {second.Id}");
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+                [new(oldRow.Key, oldRow.Label, oldRow.MaterialTypeId)], cert.Id));
+            Assert.Equal(cert.Id, Assert.Single(await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+                [new(newRow.Key, newRow.Label) { MaterialTypeId = newRow.MaterialTypeId }]))).QualityDocumentId);
+            return;
+        }
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
             [new($"кабель | {first.Id}")], cert.Id));
         var current = new SuggestMaterial($"кабель | {second.Id}", "Кабель");
         Assert.Equal(cert.Id, Assert.Single(await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId, [current]))).QualityDocumentId);
         Assert.Equal(cert.Id, Assert.Single(await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
             [current with { MaterialTypeId = seed.MaterialTypeId }]))).QualityDocumentId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistorySuggestion_OldManufacturerNameRequiresTheDeclaredCatalog(bool nameInHistory)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var local = await m.Send(new CreateDocumentTypeCommand("Производители А", "LocalMaker", DocumentTypeKind.Composite,
+            null, J("{'fields':[]}")));
+        var other = await m.Send(new CreateDocumentTypeCommand("Производители Б", "OtherMaker", DocumentTypeKind.Composite,
+            null, J("{'fields':[]}")));
+        var branch = await m.Send(new CreateDocumentTypeCommand("Филиалы Б", "OtherMakerBranch", DocumentTypeKind.Composite,
+            other.Id, J("{'fields':[]}")));
+        var maker = await m.Send(new CreateCommonDataEntryCommand("Завод", branch.Id, J("{}"), CatalogScope.System, null,
+            Aliases: ["Север"]));
+        var seed = await SeedAsync(scope);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(local.Id)));
+        var otherMaterial = await m.Send(new CreateDocumentTypeCommand("Материал Б", "OtherMaterial", DocumentTypeKind.Composite,
+            null, MaterialSchema(other.Id)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "Паспорт кабеля");
+        var oldKey = $"кабель ввг | {(nameInHistory ? "север" : maker.Id.ToString())}";
+        var newKey = $"кабель | {(nameInHistory ? maker.Id.ToString() : "север")}";
+        await SaveAsync(oldKey, nameInHistory ? seed.MaterialTypeId : otherMaterial.Id);
+        Assert.Empty(await LookupAsync(nameInHistory ? otherMaterial.Id : seed.MaterialTypeId));
+        if (nameInHistory)
+            await SaveAsync("кабель медный | север", otherMaterial.Id);
+        Assert.Equal(certificate.Id, Assert.Single(await LookupAsync(otherMaterial.Id)).QualityDocumentId);
+
+        async Task SaveAsync(string key, Guid typeId) => await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new(key, "Кабель", typeId)], certificate.Id));
+        async Task<IReadOnlyList<LinkSuggestion>> LookupAsync(Guid typeId) => await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
+            [new(newKey, "Кабель") { MaterialTypeId = typeId }]));
+
+        static JsonDocument MaterialSchema(Guid target) => J($$"""
+            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
+              {'key':'Производитель','type':'complex','typeId':'{{target}}','tags':['identity:2']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
     }
 
     [Theory]
