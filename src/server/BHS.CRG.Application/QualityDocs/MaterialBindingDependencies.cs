@@ -78,24 +78,25 @@ internal static class MaterialBindingDependencies
             if (rowType != (config.MaterializeType ?? next.TypeId)) return true;
             if (lookupTypes.Count > 0 && UsesChangedLookup(config.Pairs)) return true;
 
-            return UsesChangedValues(config.Pairs, rowType, rowType)
+            return UsesChangedValues(config.Pairs, (rowType, rowType), (rowType, rowType))
                 || rowType is { } id && !config.Discriminated && defaultsByType.TryGetValue(id, out var defaults)
                     && defaults.Any(field => !config.Pairs.ContainsKey(field));
         }
 
         bool UsesChangedLookup(IReadOnlyDictionary<string, string> mapping, int depth = 0) =>
-            depth < DataSetColumnCoercion.MaxInlineDepth && mapping.Values.Any(token =>
+            depth < MaterialKeySchema.MaxDepth && mapping.Values.Any(token =>
                 DataSetMappingValue.ParseRef(token) is { IsIdentity: true } lookup && lookupTypes.Contains(lookup.TypeId)
                 || DataSetMappingValue.ParseInline(token) is { } inline && UsesChangedLookup(inline.Fields, depth + 1));
 
-        bool UsesChangedValues(IReadOnlyDictionary<string, string> mapping, Guid? oldType, Guid? newType,
+        bool UsesChangedValues(IReadOnlyDictionary<string, string> mapping,
+            (Guid? Declared, Guid? Matching) oldType, (Guid? Declared, Guid? Matching) newType,
             int depth = 0, bool identityOnly = true)
         {
-            if (depth >= DataSetColumnCoercion.MaxInlineDepth) return false;
-            var old = FieldsOf(oldType, oldTypes, oldFields);
-            var next = FieldsOf(newType, newTypes, newFields);
-            var oldReferences = oldSchema.ReferenceFields(oldType);
-            var newReferences = nextSchema.ReferenceFields(newType);
+            if (depth >= MaterialKeySchema.MaxDepth) return false;
+            var old = FieldsOf(oldType.Declared, oldTypes, oldFields);
+            var next = FieldsOf(newType.Declared, newTypes, newFields);
+            var oldReferences = oldSchema.ReferenceFields(oldType.Matching);
+            var newReferences = nextSchema.ReferenceFields(newType.Matching);
             foreach (var (key, token) in mapping)
             {
                 if (string.IsNullOrEmpty(token)) continue;
@@ -107,9 +108,13 @@ internal static class MaterialBindingDependencies
                 var newField = next.GetValueOrDefault(key);
                 if (DataSetMappingValue.ParseInline(token) is { } inline)
                 {
-                    if (UsesChangedValues(inline.Fields, oldField?.TypeId, newField?.TypeId, depth + 1, onlyKeyFields)) return true;
+                    // Подбор видит тип из @@inline, а приведение ячеек использует только объявленную схему.
+                    var oldMatching = oldSchema.FieldType(oldType.Matching, key) ?? oldSchema.MappedTypeOf(inline.TypeId);
+                    var newMatching = nextSchema.FieldType(newType.Matching, key) ?? nextSchema.MappedTypeOf(inline.TypeId);
+                    if (UsesChangedValues(inline.Fields, (oldField?.TypeId, oldMatching), (newField?.TypeId, newMatching),
+                            depth + 1, onlyKeyFields)) return true;
                 }
-                else if (shapeChanged && (!onlyKeyFields || keys.Contains(key))
+                else if (shapeChanged && depth < DataSetColumnCoercion.MaxInlineDepth && (!onlyKeyFields || keys.Contains(key))
                     && DataSetColumnCoercion.ModeOf(oldField, primitives) != DataSetColumnCoercion.ModeOf(newField, primitives)
                     && DataSetMappingValue.ParseRef(token) is null && DataSetMappingValue.ParseFile(token) is null)
                     return true;
