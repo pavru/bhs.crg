@@ -15,7 +15,10 @@ public class GenerationContext
     private readonly Dictionary<string, string?> _requisiteKeys;
 
     public GenerationContext(IEnumerable<string>? schemaKeys = null)
-        : this(schemaKeys is null ? StringComparer.Ordinal : new SchemaKeyComparer(schemaKeys)) { }
+        : this(CreateFieldKeyComparer(schemaKeys)) { }
+
+    private static IEqualityComparer<string> CreateFieldKeyComparer(IEnumerable<string>? schemaKeys) =>
+        schemaKeys is null ? StringComparer.Ordinal : new SchemaKeyComparer(schemaKeys);
 
     private GenerationContext(IEqualityComparer<string> comparer)
     {
@@ -81,15 +84,15 @@ public class GenerationContext
     public static GenerationContext FromJson(JsonDocument requisites, JsonDocument pluginData,
         IEnumerable<string>? schemaKeys = null)
     {
-        var ctx = FromRequisites(requisites.RootElement, schemaKeys);
+        var ctx = FromRequisites(requisites.RootElement, CreateFieldKeyComparer(schemaKeys));
         foreach (var prop in pluginData.RootElement.EnumerateObject())
             ctx.SetExternalValue(prop.Name, prop.Value.Clone());
         return ctx;
     }
 
-    internal static GenerationContext FromRequisites(JsonElement requisites, IEnumerable<string>? schemaKeys)
+    internal static GenerationContext FromRequisites(JsonElement requisites, IEqualityComparer<string> comparer)
     {
-        var ctx = new GenerationContext(schemaKeys);
+        var ctx = new GenerationContext(comparer);
         foreach (var prop in requisites.EnumerateObject())
         {
             ctx.Set(prop.Name, prop.Value.Clone());
@@ -102,7 +105,7 @@ public class GenerationContext
 
     // Прежнее написание остаётся псевдонимом для одиночного ключа. Если схема объявляет
     // оба написания, они независимы во всех слоях данных, включая данные плагина.
-    private sealed class SchemaKeyComparer(IEnumerable<string> schemaKeys) : IEqualityComparer<string>
+    internal sealed class SchemaKeyComparer(IEnumerable<string> schemaKeys) : IEqualityComparer<string>
     {
         private readonly HashSet<string> _distinctKeys = schemaKeys.GroupBy(key => key, StringComparer.OrdinalIgnoreCase)
             .Where(keys => keys.Skip(1).Any()).Select(keys => keys.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -111,5 +114,7 @@ public class GenerationContext
             && (left is null || !_distinctKeys.Contains(left) || StringComparer.Ordinal.Equals(left, right));
 
         public int GetHashCode(string key) => StringComparer.OrdinalIgnoreCase.GetHashCode(key);
+
+        internal bool HasSameCaseRules(SchemaKeyComparer other) => _distinctKeys.SetEquals(other._distinctKeys);
     }
 }

@@ -29,6 +29,36 @@ public partial class IdentityImpactHandlerTests
         public Task<IReadOnlyList<DataSetBinding>> ReadAsync(CancellationToken ct) => Task.FromResult(bindings);
     }
 
+    [Theory]
+    [InlineData("Материалы", "материалы")]
+    [InlineData("материалы", "Материалы")]
+    public async Task DraftRequisiteCaseChangeKeepsExistingCertificate(string before, string after)
+    {
+        var material = Material(TwoKeys);
+        using var schema = JsonDocument.Parse($$"""
+            {"fields":[{"key":"Материалы","type":"array","typeId":"{{material.Id}}"}]}
+            """);
+        var type = DocumentType.Create("Акт", "Act", DocumentTypeKind.Document, null, schema,
+            TypeOwner.Core, TypeVisibility.Shared);
+        using var stored = Data(before);
+        using var draft = Data(after);
+        var set = Guid.NewGuid();
+        var document = DomainObject.Create(type.Id, null, stored, CatalogScope.Set, set);
+        document.EnsureFacet();
+        var link = MaterialQualityLink.Create(CatalogScope.Set, set, "муфта | м001", Guid.NewGuid());
+
+        var preview = await Preview([material, type], [link], [document])
+            .Handle(new(type.Id, schema, [new(document.Id, draft.RootElement)]), default);
+
+        Assert.False(preview.Changed);
+        Assert.Equal(0, preview.AffectedLinks);
+        Assert.Equal(0, preview.LostLinks);
+
+        static JsonDocument Data(string key) => JsonDocument.Parse($$"""
+            {"{{key}}":[{"Наименование":"Муфта","Артикул":"м001"}]}
+            """);
+    }
+
     [Fact]
     public async Task UnrelatedNestedFieldDoesNotChangeSavedKeys()
     {

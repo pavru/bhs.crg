@@ -42,7 +42,8 @@ public sealed class MaterialIdentityImpactHandler(
             || before.Schema.HasChangedMaterialPaths(after.Schema, before.Containers, after.Containers);
         var untypedFieldsChanged = !before.Schema.SameUntypedReferenceFields(after.Schema);
         var untypedPathsChanged = before.Schema.HasChangedUntypedPaths(after.Schema);
-        if (!schemaChanged && !untypedFieldsChanged && !untypedPathsChanged && query.Changes is not { Count: > 0 })
+        if (!schemaChanged && !untypedFieldsChanged && !untypedPathsChanged && query.Changes is not { Count: > 0 }
+            && !HasChangedDocumentKeyAliases(query.TypeId, before, after))
             return new(false, before.Fields, after.Fields, 0);
 
         var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
@@ -52,10 +53,13 @@ public sealed class MaterialIdentityImpactHandler(
         foreach (var row in rows)
         {
             var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
-            var old = ReadMaterialRows(row.Data.RootElement, row.CompositeTypeId, before, row.IsDocument);
+            var pathComparer = row.IsDocument
+                ? new MaterialRowPathComparer(before.DocumentKeyComparer(row.CompositeTypeId), after.DocumentKeyComparer(row.CompositeTypeId))
+                : null;
+            var old = ReadMaterialRows(row.Data.RootElement, row.CompositeTypeId, before, pathComparer);
             var next = ReadMaterialRows(replacements.GetValueOrDefault(row.Id, row.Data.RootElement),
-                row.CompositeTypeId, after, row.IsDocument);
-            foreach (var key in old.Keys.Union(next.Keys))
+                row.CompositeTypeId, after, pathComparer);
+            foreach (var key in old.Keys.Union(next.Keys, old.Comparer))
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
         if (!schemaChanged && !untypedFieldsChanged && !candidates.Any(row => row.Before != row.After))
@@ -91,16 +95,20 @@ public sealed class MaterialIdentityImpactHandler(
     private sealed record KeyShape(string[] Fields, string? QualityField, MaterialKeySchema Schema, HashSet<Guid> Containers,
         IReadOnlyDictionary<Guid, DocumentType> Types)
     {
-        private readonly Dictionary<Guid, string[]> documentKeys = [];
+        private readonly Dictionary<Guid, GenerationContext.SchemaKeyComparer> documentComparers = [];
 
-        public string[] DocumentKeys(Guid typeId)
+        public GenerationContext.SchemaKeyComparer DocumentKeyComparer(Guid typeId)
         {
-            if (!documentKeys.TryGetValue(typeId, out var keys))
-                documentKeys[typeId] = keys = DocumentTypeSchemaReader.EffectiveFields(typeId, Types)
-                    .Select(field => field.Key).ToArray();
-            return keys;
+            if (!documentComparers.TryGetValue(typeId, out var comparer))
+                documentComparers[typeId] = comparer = new(DocumentTypeSchemaReader.EffectiveFields(typeId, Types)
+                    .Select(field => field.Key));
+            return comparer;
         }
     }
+
+    private static bool HasChangedDocumentKeyAliases(Guid changedType, KeyShape before, KeyShape after) =>
+        after.Types.Keys.Where(typeId => DocumentTypeSchemaReader.IsSameOrDescendant(typeId, changedType, after.Types))
+            .Any(typeId => !before.DocumentKeyComparer(typeId).HasSameCaseRules(after.DocumentKeyComparer(typeId)));
 
     private static KeyShape ReadShape(IReadOnlyList<DocumentType> types)
     {
@@ -129,28 +137,30 @@ public sealed class MaterialIdentityImpactHandler(
         });
     }
 
-    private static Dictionary<string, MaterialMatchKeys> ReadMaterialRows(JsonElement data, Guid rootType,
-        KeyShape shape, bool document)
+    private static Dictionary<MaterialRowPath, MaterialMatchKeys> ReadMaterialRows(JsonElement data, Guid rootType,
+        KeyShape shape, MaterialRowPathComparer? pathComparer)
     {
-        var rows = new Dictionary<string, MaterialMatchKeys>(StringComparer.Ordinal);
+        var document = pathComparer is not null;
+        var rows = new Dictionary<MaterialRowPath, MaterialMatchKeys>(pathComparer);
         if (!document)
-            Walk(data, rootType, "", -1);
+            Walk(data, rootType, new("", ""), -1);
         else if (data.ValueKind == JsonValueKind.Object && !data.TryGetProperty("$ref", out _))
         {
-            var context = GenerationContext.FromRequisites(data, shape.DocumentKeys(rootType));
+            var context = GenerationContext.FromRequisites(data, shape.DocumentKeyComparer(rootType));
             foreach (var (key, value) in context.Data)
                 if (value is JsonElement field)
-                    Walk(field, shape.Schema.ContextFieldType(rootType, key), $"/{EscapePath(key)}", 0);
+                    Walk(field, shape.Schema.ContextFieldType(rootType, key), new(context.RequisiteKey(key) ?? key, ""), 0);
         }
         return rows;
 
-        void Walk(JsonElement value, Guid? declaredType, string path, int depth)
+        void Walk(JsonElement value, Guid? declaredType, MaterialRowPath path, int depth)
         {
             if (depth >= MaterialKeySchema.MaxDepth) return;
             if (value.ValueKind == JsonValueKind.Array)
             {
                 var index = 0;
-                foreach (var item in value.EnumerateArray()) Walk(item, declaredType, $"{path}/{index++}", depth + 1);
+                foreach (var item in value.EnumerateArray())
+                    Walk(item, declaredType, path with { Nested = $"{path.Nested}/{index++}" }, depth + 1);
                 return;
             }
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
@@ -166,13 +176,27 @@ public sealed class MaterialIdentityImpactHandler(
                 if (depth >= 0 && property.Name == shape.QualityField) continue;
                 var childType = shape.Schema.FieldType(type, property.Name);
                 if (document || childType is not null)
-                    Walk(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1);
+                    Walk(property.Value, childType, path with { Nested = $"{path.Nested}/{EscapePath(property.Name)}" }, depth + 1);
             }
         }
     }
 
     private static string EscapePath(string key) => key.Replace("~", "~0", StringComparison.Ordinal)
         .Replace("/", "~1", StringComparison.Ordinal);
+
+    private readonly record struct MaterialRowPath(string Root, string Nested);
+
+    // Корневой псевдоним обозначает ту же строку, пока обе схемы считают написания одним полем.
+    // Если одна из схем различает написания, сопоставляем сохранённые имена. Вложенные пути всегда точные.
+    private sealed class MaterialRowPathComparer(GenerationContext.SchemaKeyComparer before, GenerationContext.SchemaKeyComparer after)
+        : IEqualityComparer<MaterialRowPath>
+    {
+        public bool Equals(MaterialRowPath left, MaterialRowPath right) => left.Nested == right.Nested
+            && before.Equals(left.Root, right.Root) && after.Equals(left.Root, right.Root);
+
+        public int GetHashCode(MaterialRowPath path) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(path.Root), path.Nested);
+    }
 
     private sealed record KeyChange(MaterialMatchKeys Before, MaterialMatchKeys After, MaterialScope Scope);
     private readonly record struct MaterialScope(CatalogScope Level, Guid? Id)

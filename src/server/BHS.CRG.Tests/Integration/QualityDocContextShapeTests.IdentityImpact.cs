@@ -79,6 +79,62 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentityImpactComparesRowsWhenRootCaseAliasesSplitAndMerge(bool typedSecondField)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var document = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(document.Id, J("""
+            {'Материалы':[{'Артикул':'первый'}],'материалы':[{'Артикул':'второй'}]}
+            """)));
+        var original = (await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>()
+            .GetByIdAsync(seed.ActTypeId))!;
+        using var merged = JsonDocument.Parse(original.Schema.RootElement.GetRawText());
+        var secondType = typedSecondField ? $",'typeId':'{seed.MaterialTypeId}'" : "";
+        using var distinct = J($$"""
+            {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+              {'key':'Сертификат','type':'doc-ref'},{'key':'материалы','type':'array'{{secondType}}}]}
+            """);
+        var visible = Assert.Single(await PreparedMaterialsAsync());
+        var hidden = visible.GetProperty("Артикул").GetString() == "первый" ? "второй" : "первый";
+        var linkedArticle = typedSecondField ? visible.GetProperty("Артикул").GetString()! : hidden;
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-CASE");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(linkedArticle)], certificate.Id));
+        Assert.Equal(typedSecondField ? new[] { linkedArticle } : [], await LinkedArticlesAsync());
+
+        var split = await m.Send(new MaterialIdentityImpactQuery(seed.ActTypeId, distinct));
+        Assert.True(split.Changed);
+        Assert.Equal(typedSecondField ? 0 : 1, split.AffectedLinks);
+        Assert.Equal(typedSecondField ? 0 : 1, split.ConflictingLinks);
+        Assert.Equal(0, split.LostLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, distinct));
+        Assert.Equal(2, (await PreparedMaterialsAsync()).Length);
+        Assert.Equal(new[] { linkedArticle }, await LinkedArticlesAsync());
+
+        var merge = await m.Send(new MaterialIdentityImpactQuery(seed.ActTypeId, merged));
+        Assert.True(merge.Changed);
+        Assert.Equal(typedSecondField ? 0 : 1, merge.AffectedLinks);
+        Assert.Equal(0, merge.ConflictingLinks);
+        Assert.Equal(typedSecondField ? 0 : 1, merge.LostLinks);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, merged));
+        Assert.Equal(typedSecondField ? new[] { linkedArticle } : [], await LinkedArticlesAsync());
+
+        async Task<JsonElement[]> PreparedMaterialsAsync()
+        {
+            var context = await BuildPreparedAsync(scope, document.Id);
+            return context.Data.Where(pair => pair.Key.Equals("Материалы", StringComparison.OrdinalIgnoreCase))
+                .Select(pair => ((JsonElement)pair.Value!)[0]).ToArray();
+        }
+
+        async Task<string[]> LinkedArticlesAsync() => (await PreparedMaterialsAsync())
+            .Where(row => row.TryGetProperty("Качество", out _))
+            .Select(row => row.GetProperty("Артикул").GetString()!).ToArray();
+    }
+
+    [Theory]
     [InlineData(true, 1)]
     [InlineData(false, 0)]
     public async Task IdentityImpactCountsBindingOwnersByDocumentFacet(bool hasFacet, int unverified)
