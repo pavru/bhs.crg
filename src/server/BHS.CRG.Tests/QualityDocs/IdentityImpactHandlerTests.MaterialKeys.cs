@@ -163,6 +163,39 @@ public partial class IdentityImpactHandlerTests
         Assert.Equal("Муфта", resolved.GetProperty("Артикул").GetString());
     }
 
+    [Theory]
+    [InlineData(true, 4)]
+    [InlineData(false, 5)]
+    public async Task LateInheritedCatalogTailResumesUntilACycleOrMissingBase(bool cycle, int expectedReads)
+    {
+        var type = Guid.NewGuid();
+        var middleId = Guid.NewGuid();
+        var tailId = Guid.NewGuid();
+        var selected = Card(type, JsonDocument.Parse("{}"));
+        var inherited = Card(type, JsonDocument.Parse("{}"));
+        var now = DateTimeOffset.UtcNow;
+        var middle = DomainObject.Restore(middleId, type, null,
+            JsonDocument.Parse($$"""{"_baseRef":"{{tailId}}"}"""), CatalogScope.System, null, now, now, null, null);
+        var tail = DomainObject.Restore(tailId, type, null, JsonDocument.Parse($$"""
+            {"_baseRef":"{{(cycle ? middleId : Guid.NewGuid())}}","$ref":"catalog","entryId":"{{inherited.Id}}"}
+            """), CatalogScope.System, null, now, now, null, now);
+        var root = Card(type, JsonDocument.Parse($$"""{"_baseRef":"{{middleId}}","entryId":"{{selected.Id}}"}"""));
+        var repo = new FakeRepo<DomainObject>([root, middle, tail, selected, inherited]);
+        var sources = new MaterialDocumentFields.Sources(new Dictionary<Guid, JsonElement>(),
+            repo, new EmptyDocumentReader([]), new FakeRepo<QualityDocument>([]));
+
+        Assert.Null(sources.FindCatalog(root.Id, default, draft: false, remaining: 2));
+        Assert.True(await sources.LoadMissingAsync(default));
+
+        var resolved = sources.ResolveCatalog(root.Id, default, draft: false, remaining: 2);
+        Assert.NotNull(resolved);
+        Assert.Equal(selected.Id, CatalogRefs.EntryId(resolved.Value.Data));
+        Assert.NotNull(sources.LoadedObject(selected.Id));
+        Assert.Null(sources.LoadedObject(inherited.Id));
+        Assert.False(await sources.LoadMissingAsync(default));
+        Assert.Equal(expectedReads, repo.FindCalls);
+    }
+
     private static DomainObject Card(Guid type, JsonDocument data) =>
         DomainObject.Create(type, null, data, CatalogScope.System, null);
 

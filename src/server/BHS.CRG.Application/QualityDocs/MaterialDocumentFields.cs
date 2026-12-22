@@ -24,7 +24,15 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
         private readonly HashSet<Guid> asked = [];
         private readonly HashSet<Guid> askedWhole = [];
         private readonly HashSet<(Guid Id, bool Whole)> missing = [];
-        private readonly Dictionary<(Guid Id, ScopeAncestry Scope, bool Draft), int> catalogReads = [];
+        private readonly Dictionary<(Guid Id, ScopeAncestry Scope, bool Draft), (int Remaining, InheritanceWalk? Walk)>
+            catalogReads = [];
+
+        private sealed class InheritanceWalk
+        {
+            public List<JsonElement> Data { get; } = [];
+            public HashSet<Guid> Seen { get; } = [];
+            public Guid NextBase { get; set; }
+        }
 
         public DomainObject? FindObject(Guid id)
         {
@@ -50,11 +58,12 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
             return data.ValueKind == JsonValueKind.Object ? (data, row.CompositeTypeId) : null;
         }
 
-        private void QueueCatalogTail(Guid id, ScopeAncestry scope, bool draft, int remaining)
+        private void QueueCatalogTail(Guid id, ScopeAncestry scope, bool draft, int remaining, InheritanceWalk? walk = null)
         {
             if (remaining <= 1) return;
             var key = (id, scope, draft);
-            catalogReads[key] = Math.Max(remaining, catalogReads.GetValueOrDefault(key));
+            var queued = catalogReads.GetValueOrDefault(key);
+            catalogReads[key] = (Math.Max(remaining, queued.Remaining), walk ?? queued.Walk);
         }
 
         public QualityDocument? FindLibraryDocument(Guid id)
@@ -103,23 +112,26 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
                 var ids = references.Where(source => !source.Whole).Select(source => source.Id).Where(asked.Add).ToArray();
                 var linked = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id), ct);
                 pending = [.. documents, .. linked];
+                // Чтение фасета может заменить уже виденную запись более свежими реквизитами.
+                var refreshed = documents.Any(row => objects.ContainsKey(row.Id));
                 foreach (var row in pending) objects[row.Id] = row;
-                foreach (var ((id, scope, draft), remaining) in chains) ReadCatalogTail(id, scope, draft, remaining);
+                foreach (var ((id, scope, draft), (remaining, walk)) in chains)
+                    ReadCatalogTail(id, scope, draft, remaining, refreshed ? null : walk);
                 loaded |= pending.Count > 0 || pendingLibrary.Count > 0;
             }
             return loaded;
         }
 
-        private void ReadCatalogTail(Guid id, ScopeAncestry scope, bool draft, int remaining)
+        private void ReadCatalogTail(Guid id, ScopeAncestry scope, bool draft, int remaining, InheritanceWalk? walk)
         {
             for (; remaining > 0; remaining--)
             {
                 if (FindCatalog(id, scope, draft, remaining) is not { } row || remaining == 1) break;
-                var data = EffectiveData(row, scope, draft, rejectMalformed: true, out var complete, requireComplete: true);
+                var data = EffectiveData(row, scope, draft, rejectMalformed: true, ref walk, out var complete, requireComplete: true);
                 if (!complete)
                 {
                     // Дочитанная основа не расходует переход по каталожной ссылке.
-                    QueueCatalogTail(id, scope, draft, remaining);
+                    QueueCatalogTail(id, scope, draft, remaining, walk);
                     break;
                 }
                 if (CatalogRefs.EntryId(data) is not { } next) break;
@@ -133,28 +145,50 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
         public JsonElement EffectiveData(DomainObject row, ScopeAncestry scope, bool draft, bool rejectMalformed,
             out bool complete, bool requireComplete = false)
         {
+            InheritanceWalk? walk = null;
+            return EffectiveData(row, scope, draft, rejectMalformed, ref walk, out complete, requireComplete);
+        }
+
+        private JsonElement EffectiveData(DomainObject row, ScopeAncestry scope, bool draft, bool rejectMalformed,
+            ref InheritanceWalk? walk, out bool complete, bool requireComplete)
+        {
             complete = true;
-            var own = DataOf(row, draft);
-            if (own.ValueKind != JsonValueKind.Object || BaseRefReader.GetBaseRefId(own) is null) return own;
-            var data = new List<JsonElement>();
-            var seen = new HashSet<Guid>();
-            while (seen.Add(row.Id))
+            var chain = walk;
+            walk = null;
+            Guid? nextBase = chain?.NextBase;
+            if (chain is null)
             {
+                var own = DataOf(row, draft);
+                if (own.ValueKind != JsonValueKind.Object || BaseRefReader.GetBaseRefId(own) is null) return own;
+                chain = new InheritanceWalk();
+            }
+            while (true)
+            {
+                if (nextBase is { } id)
+                {
+                    if (FindObject(id) is not { } parent)
+                    {
+                        complete = asked.Contains(id);
+                        if (!complete && requireComplete)
+                        {
+                            chain.NextBase = id;
+                            walk = chain;
+                            return default;
+                        }
+                        break;
+                    }
+                    if (!Contains(scope, parent.ScopeLevel, parent.ScopeId)) break;
+                    row = parent;
+                }
+                if (!chain.Seen.Add(row.Id)) break;
                 var value = DataOf(row, draft);
                 if (rejectMalformed && value.ValueKind != JsonValueKind.Object) return default;
-                data.Add(value);
-                if (BaseRefReader.GetBaseRefId(value) is not { } id) break;
-                if (FindObject(id) is not { } parent)
-                {
-                    complete = asked.Contains(id);
-                    if (!complete && requireComplete) return default;
-                    break;
-                }
-                if (!Contains(scope, parent.ScopeLevel, parent.ScopeId)) break;
-                row = parent;
+                chain.Data.Add(value);
+                nextBase = BaseRefReader.GetBaseRefId(value);
+                if (nextBase is null) break;
             }
-            data.Reverse();
-            return data.Aggregate(BaseRefReader.MergeObjects);
+            chain.Data.Reverse();
+            return chain.Data.Aggregate(BaseRefReader.MergeObjects);
         }
     }
 
