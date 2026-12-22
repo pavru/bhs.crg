@@ -96,7 +96,54 @@ internal sealed class MaterialDocumentFields(
         return context;
     }
 
-    public (JsonElement Value, int RefDepth) ResolveFields(JsonElement value, ScopeAncestry scope, int refDepth)
+    public ResolvedValue ResolveValue(JsonElement value, ScopeAncestry scope,
+        Func<Guid, GenerationContext.SchemaKeyComparer> comparer, int refDepth, int? instancePass, string catalogMarker)
+    {
+        (Guid TypeId, Guid Id)? provenance = null;
+        int? catalogPass = null;
+        DocumentSource? source = null;
+        while (refDepth < MaxPreparedReferenceDepth)
+        {
+            var beforeFields = refDepth;
+            (value, refDepth) = ResolveFields(value, scope, refDepth);
+            if (refDepth != beforeFields && (refDepth - 1) / RefReader.MaxReferenceDepth != catalogPass)
+                provenance = null;
+            if (refDepth >= MaxPreparedReferenceDepth) break;
+            var pass = refDepth / RefReader.MaxReferenceDepth;
+            if (CatalogRefs.EntryId(value) is { } entryId && ResolveCatalog(entryId, scope) is { } catalog)
+            {
+                // Повторный проход ставит тип и UUID первой карточки, раскрытой в этом проходе.
+                if (catalogPass != pass)
+                {
+                    catalogPass = pass;
+                    provenance = (catalog.TypeId, entryId);
+                }
+                value = catalog.Data;
+                refDepth++;
+                continue;
+            }
+            if (!RefReader.TryDocumentInstance(value, out var documentId)) break;
+            if (instancePass == pass)
+            {
+                value = RefReader.StripRef(value);
+                refDepth = (pass + 1) * RefReader.MaxReferenceDepth;
+            }
+            else if (ResolveInstance(documentId, scope, comparer) is { } instance)
+            {
+                if (catalogPass != pass) provenance = null;
+                instancePass = pass;
+                (value, source) = instance;
+                refDepth++;
+            }
+            break;
+        }
+        if (provenance is { } resolved) value = Stamp(value, resolved.TypeId, (catalogMarker, resolved.Id));
+        return new(value, refDepth, instancePass, source);
+    }
+
+    public readonly record struct ResolvedValue(JsonElement Value, int RefDepth, int? InstancePass, DocumentSource? Source);
+
+    private (JsonElement Value, int RefDepth) ResolveFields(JsonElement value, ScopeAncestry scope, int refDepth)
     {
         while (refDepth < MaxPreparedReferenceDepth && RefReader.TryDocumentField(value, out var id, out var key)
             && SetSource(id, scope) is { } source)
@@ -109,14 +156,14 @@ internal sealed class MaterialDocumentFields(
         return (value, refDepth);
     }
 
-    public (JsonElement Data, Guid TypeId)? ResolveCatalog(JsonElement value, ScopeAncestry scope)
+    private (JsonElement Data, Guid TypeId)? ResolveCatalog(Guid id, ScopeAncestry scope)
     {
-        if (CatalogRefs.EntryId(value) is not { } id || !objects.TryGetValue(id, out var entry)) return null;
+        if (!objects.TryGetValue(id, out var entry)) return null;
         var data = EffectiveData(entry, scope, rejectMalformed: true);
         return data.ValueKind == JsonValueKind.Object ? (data, entry.CompositeTypeId) : null;
     }
 
-    public (JsonElement Data, DocumentSource? Source)? ResolveInstance(Guid id, ScopeAncestry scope,
+    private (JsonElement Data, DocumentSource? Source)? ResolveInstance(Guid id, ScopeAncestry scope,
         Func<Guid, GenerationContext.SchemaKeyComparer> comparer)
     {
         if (scope.SetId is null) return null;
@@ -149,12 +196,13 @@ internal sealed class MaterialDocumentFields(
     private JsonElement DataOf(DomainObject row) =>
         replacements?.GetValueOrDefault(row.Id, row.Data.RootElement) ?? row.Data.RootElement;
 
-    public static JsonElement Stamp(JsonElement data, Guid type)
+    private static JsonElement Stamp(JsonElement data, Guid type, (string Key, Guid Id)? reference = null)
     {
         if (data.ValueKind != JsonValueKind.Object) return data;
         var fields = new Dictionary<string, JsonElement>();
         foreach (var property in data.EnumerateObject()) fields[property.Name] = property.Value;
         fields[TypeStamper.TypeIdKey] = JsonSerializer.SerializeToElement(type);
+        if (reference is { } catalog) fields[catalog.Key] = JsonSerializer.SerializeToElement(catalog.Id);
         return JsonSerializer.SerializeToElement(fields);
     }
 

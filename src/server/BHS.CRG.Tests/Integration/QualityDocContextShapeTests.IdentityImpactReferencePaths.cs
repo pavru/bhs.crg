@@ -52,6 +52,42 @@ public partial class QualityDocContextShapeTests
     }
 
     [Fact]
+    public async Task IdentityImpact_KeepsCertificateWhenReplacingLinkedDocumentWithSameMaterial()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var secondType = await m.Send(new CreateDocumentTypeCommand("Материалы в связанном документе", "AliasSecondSource",
+            DocumentTypeKind.Document, null, J($$"""
+            {'fields':[{'key':'материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'}]}
+            """)));
+        var before = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var after = await m.Send(new AddDocumentToSetCommand(seed.SetId, secondType.Id));
+        await m.Send(new UpdateRequisitesCommand(before.Id, J("{'Материалы':[{'Артикул':'Муфта'}]}")));
+        await m.Send(new UpdateRequisitesCommand(after.Id, J("{'материалы':[{'Артикул':'Муфта'}]}")));
+        var actId = await CreateDocumentReferencingAsync(scope, seed.SetId, seed.ActTypeId, before.Id);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SAME-LINK");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта")], certificate.Id));
+        Assert.Equal("QA-SAME-LINK", await PreparedCertificate("Материалы"));
+
+        using var draft = J($$"""{'Источник':{'$ref':'instance','instanceId':'{{after.Id}}'} }""");
+        var material = (await m.Send(new GetDocumentTypeQuery(seed.MaterialTypeId)))!;
+        var preview = await m.Send(new MaterialIdentityImpactQuery(material.Id, material.Schema,
+            [new(actId, draft.RootElement)]));
+        await m.Send(new UpdateRequisitesCommand(actId, draft));
+        Assert.Equal("QA-SAME-LINK", await PreparedCertificate("материалы"));
+        Assert.False(preview.Changed);
+        Assert.Equal(0, preview.ConflictingLinks);
+
+        async Task<string?> PreparedCertificate(string key)
+        {
+            var context = await BuildPreparedAsync(scope, actId);
+            var doc = (JsonElement)context.Data["Источник"]!;
+            return CertificateName(Assert.Single(doc.GetProperty(key).EnumerateArray()));
+        }
+    }
+
+    [Fact]
     public async Task IdentityImpact_PairsWithWinningRequisiteWhenReferencedAliasesBecomeDistinct()
     {
         using var scope = fixture.Services.CreateScope();
@@ -170,6 +206,95 @@ public partial class QualityDocContextShapeTests
             {'Артикул':'{{name}}','Единица':{{CatalogReference(unit.Id)}} }
             """);
         async Task<JsonElement> PreparedRow() => (JsonElement)(await BuildPreparedAsync(scope, act.Id)).Data["ПрочиеСтроки"]!;
+    }
+
+    [Theory]
+    [InlineData(RefReader.MaxReferenceDepth - 1)]
+    [InlineData(RefReader.MaxReferenceDepth)]
+    public async Task IdentityImpact_UsesThePreparedCatalogUuidInAKeyComponent(int wrappers)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        using var schema = MaterialSchema(units.Id, unitInKey: true);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, schema));
+        var leaf = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
+        var outer = leaf;
+        for (var i = 0; i < wrappers; i++)
+            outer = await AddCatalogRowAsync(scope, units.Id, $"Указатель единицы {i}", J($$"""
+                {'$ref':'catalog','entryId':'{{outer.Id}}'}
+                """));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id, Requisites("Муфта")));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-UNIT-CHAIN");
+        var preparedId = wrappers < RefReader.MaxReferenceDepth ? outer.Id : leaf.Id;
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new($"муфта | {preparedId}")], certificate.Id));
+        Assert.Equal("QA-UNIT-CHAIN", CertificateName(await PreparedRow()));
+
+        using var draft = Requisites("Фланец");
+        var impact = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, schema,
+            [new(act.Id, draft.RootElement)]));
+        await m.Send(new UpdateRequisitesCommand(act.Id, draft));
+
+        Assert.False((await PreparedRow()).TryGetProperty("Качество", out _));
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(0, impact.LostLinks);
+        Assert.Equal(0, impact.ConflictingLinks);
+
+        JsonDocument Requisites(string article) => J($$"""
+            {'Материалы':[{'Артикул':'{{article}}','Единица':{'$ref':'catalog','entryId':'{{outer.Id}}'} }]}
+            """);
+        async Task<JsonElement> PreparedRow() => ((JsonElement)(await BuildPreparedAsync(scope, act.Id)).Data["Материалы"]!)[0];
+    }
+
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "")]
+    [InlineData(true, "Ручной сертификат")]
+    public async Task IdentityImpact_UsesTheResolvedQualityValueBehindCatalogReference(bool catalog, string quality)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник реквизита качества", "ImpactQualityValueSource",
+            DocumentTypeKind.Document, null, J("{'fields':[{'key':'Значение','type':'string'}]}")));
+        var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+        await m.Send(new UpdateRequisitesCommand(source.Id, J($$"""{'Значение':'{{quality}}'}""")));
+        var reference = $$"""{'$ref':'document','instanceId':'{{source.Id}}','fieldKey':'Значение'}""";
+        if (catalog)
+        {
+            var type = await m.Send(new CreateDocumentTypeCommand("Карточка качества", "ImpactQualityValueProxy",
+                DocumentTypeKind.Composite, null, J("{'fields':[]}")));
+            var proxy = await m.Send(new CreateCommonDataEntryCommand("Указатель на реквизит", type.Id, J(reference),
+                CatalogScope.System, null));
+            reference = $$"""{'$ref':'catalog','entryId':'{{proxy.Id}}'}""";
+        }
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id, Requisites("Муфта")));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-AUTO");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта")], certificate.Id));
+        var before = await PreparedRow();
+        if (quality.Length == 0) Assert.Equal("QA-AUTO", CertificateName(before));
+        else Assert.Equal(quality, before.GetProperty("Качество").GetString());
+
+        using var schema = J("""
+            {'fields':[{'key':'Артикул','type':'string','tags':['identity']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        using var draft = Requisites("Фланец");
+        var preview = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, schema,
+            [new(act.Id, draft.RootElement)]));
+        await m.Send(new UpdateRequisitesCommand(act.Id, draft));
+
+        Assert.Equal(quality, (await PreparedRow()).GetProperty("Качество").GetString());
+        Assert.Equal(quality.Length == 0, preview.Changed);
+        Assert.Equal(quality.Length == 0 ? 1 : 0, preview.AffectedLinks);
+
+        JsonDocument Requisites(string article) => J($$"""{"Материалы":[{"Артикул":"{{article}}","Качество":{{reference}} }]}""");
+        async Task<JsonElement> PreparedRow() => ((JsonElement)(await BuildPreparedAsync(scope, act.Id)).Data["Материалы"]!)[0];
     }
 
     private static async Task<Guid> CreateDocumentReferencingAsync(IServiceScope scope, Guid setId, Guid typeId, Guid sourceId)

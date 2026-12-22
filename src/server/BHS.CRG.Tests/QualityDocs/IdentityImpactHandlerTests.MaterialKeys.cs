@@ -31,6 +31,50 @@ public partial class IdentityImpactHandlerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SwitchingDocumentTypeKeepsSamePathRegardlessOfUnrelatedSourceOrder(bool unrelatedFirst)
+    {
+        var material = Material(TwoKeys);
+        using var sourceSchema = JsonDocument.Parse($$"""
+            {"fields":[{"key":"Материалы","type":"array","typeId":"{{material.Id}}"}]}
+            """);
+        using var actSchema = JsonDocument.Parse("""{"fields":[{"key":"Источник","type":"doc-ref"}]}""");
+        var first = Type("First", sourceSchema);
+        var second = Type("Second", sourceSchema);
+        var actType = Type("Owner", actSchema);
+        var set = Guid.NewGuid();
+        using var identical = JsonDocument.Parse("""{"Материалы":[{"Наименование":"Муфта","Артикул":"м001"}]}""");
+        using var unrelatedData = JsonDocument.Parse("""{"материалы":[{"Наименование":"Другая"}]}""");
+        var oldSource = Document(first.Id, identical, set);
+        var newSource = Document(second.Id, identical, set);
+        var unrelated = Document(first.Id, unrelatedData, Guid.NewGuid());
+        using var saved = Ref(oldSource.Id);
+        using var draft = Ref(newSource.Id);
+        var owner = Document(actType.Id, saved, set);
+        DomainObject[] rows = unrelatedFirst ? [unrelated, owner, oldSource, newSource] : [owner, oldSource, newSource, unrelated];
+        var link = MaterialQualityLink.Create(CatalogScope.Set, set, "муфта | м001", Guid.NewGuid());
+
+        var result = await Preview([material, first, second, actType], [link], rows)
+            .Handle(new(material.Id, material.Schema, [new(owner.Id, draft.RootElement)]), default);
+
+        Assert.False(result.Changed);
+        Assert.Equal(0, result.ConflictingLinks);
+        Assert.Equal(0, result.LostLinks);
+
+        static DocumentType Type(string name, JsonDocument schema) => DocumentType.Create(name, name,
+            DocumentTypeKind.Document, null, schema, TypeOwner.Core, TypeVisibility.Shared);
+        static DomainObject Document(Guid type, JsonDocument data, Guid set)
+        {
+            var row = DomainObject.Create(type, null, data, CatalogScope.Set, set);
+            row.EnsureFacet();
+            return row;
+        }
+        static JsonDocument Ref(Guid id) =>
+            JsonDocument.Parse($$"""{"Источник":{"$ref":"instance","instanceId":"{{id}}"} }""");
+    }
+
+    [Theory]
     [InlineData("Материалы", "материалы")]
     [InlineData("материалы", "Материалы")]
     public async Task DraftRequisiteCaseChangeKeepsExistingCertificate(string before, string after)
