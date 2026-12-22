@@ -15,6 +15,9 @@ internal sealed class MaterialDocumentFields(
     IReadOnlyDictionary<Guid, QualityDocument> library,
     IReadOnlyDictionary<Guid, JsonElement>? replacements)
 {
+    // Сохранённые ссылки проходят начальное раскрытие и повторные проходы перед подбором.
+    public const int MaxPreparedReferenceDepth = (1 + RefReader.QualityInputReferencePasses) * RefReader.MaxReferenceDepth;
+
     public static async Task<(Dictionary<Guid, DomainObject> Objects, Dictionary<Guid, QualityDocument> Library)> LoadAsync(
         IEnumerable<DomainObject> rows, IReadOnlyDictionary<Guid, JsonElement> replacements,
         IRepository<DomainObject> objectRepo, IDocumentReferenceSourceReader documentReader,
@@ -74,7 +77,7 @@ internal sealed class MaterialDocumentFields(
         {
             var owner = ContainerId(scope, level);
             var row = owner is not null && typeId is { } id ? profiles[(level, owner, id)].FirstOrDefault() : null;
-            var value = row is null ? default : EffectiveData(row, scope, rejectMalformed: true);
+            var value = row is null ? default : EffectiveData(row, scope);
             fields[key] = value.ValueKind == JsonValueKind.Object ? value : EmptyObject;
         }
         return JsonSerializer.SerializeToElement(fields);
@@ -95,7 +98,7 @@ internal sealed class MaterialDocumentFields(
 
     public (JsonElement Value, int RefDepth) ResolveFields(JsonElement value, ScopeAncestry scope, int refDepth)
     {
-        while (refDepth < RefReader.MaxReferenceDepth && RefReader.TryDocumentField(value, out var id, out var key)
+        while (refDepth < MaxPreparedReferenceDepth && RefReader.TryDocumentField(value, out var id, out var key)
             && SetSource(id, scope) is { } source)
         {
             var data = DataOf(source);
@@ -106,7 +109,7 @@ internal sealed class MaterialDocumentFields(
         return (value, refDepth);
     }
 
-    public JsonElement? ResolveObject(JsonElement value, ScopeAncestry scope, bool allowInstances,
+    public JsonElement? ResolveObject(JsonElement value, ScopeAncestry scope,
         Func<Guid, GenerationContext.SchemaKeyComparer> comparer)
     {
         if (CatalogRefs.EntryId(value) is { } entryId && objects.TryGetValue(entryId, out var entry))
@@ -114,7 +117,7 @@ internal sealed class MaterialDocumentFields(
             var data = EffectiveData(entry, scope, rejectMalformed: true);
             return data.ValueKind == JsonValueKind.Object ? Stamp(data, entry.CompositeTypeId) : null;
         }
-        if (!allowInstances || scope.SetId is null || !RefReader.TryDocumentInstance(value, out var id)) return null;
+        if (scope.SetId is null || !RefReader.TryDocumentInstance(value, out var id)) return null;
         if (SetSource(id, scope) is { Facet: { } facet } source)
         {
             var data = DataOf(source);

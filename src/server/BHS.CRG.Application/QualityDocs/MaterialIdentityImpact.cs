@@ -168,7 +168,7 @@ public sealed class MaterialIdentityImpactHandler(
         var data = fields.EffectiveData(row, scope, rejectMalformed: !document);
         var rows = new Dictionary<MaterialRowPath, MaterialMatchKeys>(pathComparer);
         if (!document)
-            Walk(data, rootType, new("", ""), -1, 0, true);
+            Walk(data, rootType, new("", ""), -1, 0, null);
         else if (data.ValueKind == JsonValueKind.Object && !data.TryGetProperty("$ref", out _))
         {
             var comparer = shape.DocumentKeyComparer(rootType);
@@ -179,26 +179,35 @@ public sealed class MaterialIdentityImpactHandler(
             foreach (var (key, value) in context.Data)
                 if (value is JsonElement field)
                     Walk(field, shape.Schema.ContextFieldType(rootType, key),
-                        new(context.RequisiteKey(key) ?? external.GetValueOrDefault(key, key), ""), 0, 0, true);
+                        new(context.RequisiteKey(key) ?? external.GetValueOrDefault(key, key), ""), 0, 0, null);
         }
         return rows;
 
-        void Walk(JsonElement value, Guid? declaredType, MaterialRowPath path, int depth, int refDepth, bool allowInstances)
+        void Walk(JsonElement value, Guid? declaredType, MaterialRowPath path, int depth, int refDepth, int? instancePass)
         {
             if (depth >= MaterialKeySchema.MaxDepth) return;
             (value, refDepth) = fields.ResolveFields(value, scope, refDepth);
-            if (refDepth < RefReader.MaxReferenceDepth
-                && fields.ResolveObject(value, scope, allowInstances, shape.DocumentKeyComparer) is { } resolved)
+            if (refDepth < MaterialDocumentFields.MaxPreparedReferenceDepth)
             {
-                if (RefReader.TryDocumentInstance(value, out _)) allowInstances = false;
-                value = resolved;
-                refDepth++;
+                var pass = refDepth / RefReader.MaxReferenceDepth;
+                var instance = RefReader.TryDocumentInstance(value, out _);
+                if (instance && instancePass == pass)
+                {
+                    value = RefReader.StripRef(value);
+                    refDepth = (pass + 1) * RefReader.MaxReferenceDepth;
+                }
+                else if (fields.ResolveObject(value, scope, shape.DocumentKeyComparer) is { } resolved)
+                {
+                    if (instance) instancePass = pass;
+                    value = resolved;
+                    refDepth++;
+                }
             }
             if (value.ValueKind == JsonValueKind.Array)
             {
                 var index = 0;
                 foreach (var item in value.EnumerateArray())
-                    Walk(item, declaredType, path with { Nested = $"{path.Nested}/{index++}" }, depth + 1, refDepth, allowInstances);
+                    Walk(item, declaredType, path with { Nested = $"{path.Nested}/{index++}" }, depth + 1, refDepth, instancePass);
                 return;
             }
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
@@ -216,7 +225,7 @@ public sealed class MaterialIdentityImpactHandler(
                 var childType = shape.Schema.FieldType(type, property.Name);
                 if (document || childType is not null)
                     Walk(property.Value, childType, path with { Nested = $"{path.Nested}/{EscapePath(property.Name)}" },
-                        depth + 1, refDepth, allowInstances);
+                        depth + 1, refDepth, instancePass);
             }
 
             bool HasQuality() => shape.QualityField is { } field && value.TryGetProperty(field, out var quality)

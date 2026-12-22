@@ -95,8 +95,10 @@ public partial class QualityDocContextShapeTests
             """;
     }
 
-    [Fact]
-    public async Task IdentityImpact_UsesCurrentAndProposedFieldsOfReferencedDocuments()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(RefReader.MaxReferenceDepth)]
+    public async Task IdentityImpact_UsesCurrentAndProposedFieldsOfReferencedDocuments(int intermediateDocuments)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -115,8 +117,17 @@ public partial class QualityDocContextShapeTests
         var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
         await m.Send(new UpdateRequisitesCommand(source.Id, UnitData(firstUnit.Id)));
+        var referencedId = source.Id;
+        for (var i = 0; i < intermediateDocuments; i++)
+        {
+            var intermediate = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+            await m.Send(new UpdateRequisitesCommand(intermediate.Id, J($$"""
+                {'Единица':{'$ref':'document','instanceId':'{{referencedId}}','fieldKey':'Единица'} }
+                """)));
+            referencedId = intermediate.Id;
+        }
         await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
-            {'Материалы':[{'Артикул':'Муфта','Единица':{'$ref':'document','instanceId':'{{source.Id}}','fieldKey':'Единица'} }]}
+            {'Материалы':[{'Артикул':'Муфта','Единица':{'$ref':'document','instanceId':'{{referencedId}}','fieldKey':'Единица'} }]}
             """)));
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-DOCUMENT-FIELD");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new($"муфта | {firstUnit.Id}", null)], cert.Id));
@@ -133,6 +144,7 @@ public partial class QualityDocContextShapeTests
             [new(source.Id, proposedSource.RootElement)]));
         Assert.True(schemaImpact.Changed);
         Assert.Equal(1, schemaImpact.AffectedLinks);
+        Assert.Equal(0, schemaImpact.LostLinks);
         Assert.True(dataImpact.Changed);
         Assert.Equal(1, dataImpact.AffectedLinks);
         Assert.True(await HasCertificateAsync());
@@ -141,6 +153,48 @@ public partial class QualityDocContextShapeTests
 
         async Task<bool> HasCertificateAsync() => ((JsonElement)(await BuildPreparedAsync(scope, act.Id)).Data["Материалы"]!)
             .EnumerateArray().Single().TryGetProperty("Качество", out _);
+    }
+
+    [Fact]
+    public async Task IdentityImpact_UsesStoredLabelOfNestedInstanceStub()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        const string schema = """
+            {'fields':[{'key':'displayName','type':'string','tags':['identity']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """;
+        var seed = await SeedAsync(scope, schema);
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник вложенной ссылки", "NestedInstanceSource",
+            DocumentTypeKind.Document, null, J("{'fields':[{'key':'Вложенный','type':'doc-ref'}]}")));
+        var nested = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+        var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(source.Id, SourceData("Муфта")));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+            {'Источник':{'$ref':'instance','instanceId':'{{source.Id}}'} }
+            """)));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-STUB");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта")], certificate.Id));
+        Assert.Equal("QA-STUB", CertificateName(await PreparedStub()));
+
+        using var replacement = SourceData("Фланец");
+        var impact = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, J(schema),
+            [new(source.Id, replacement.RootElement)]));
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(0, impact.LostLinks);
+        await m.Send(new UpdateRequisitesCommand(source.Id, replacement));
+        var stub = await PreparedStub();
+        Assert.Equal("Фланец", stub.GetProperty("displayName").GetString());
+        Assert.False(stub.TryGetProperty("$ref", out _));
+        Assert.False(stub.TryGetProperty("Качество", out _));
+
+        JsonDocument SourceData(string name) => J($$"""
+            {'Вложенный':{'$ref':'instance','instanceId':'{{nested.Id}}','displayName':'{{name}}'} }
+            """);
+        async Task<JsonElement> PreparedStub() =>
+            ((JsonElement)(await BuildPreparedAsync(scope, act.Id)).Data["Источник"]!).GetProperty("Вложенный");
     }
 
     [Theory]
@@ -358,10 +412,12 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(CatalogScope.Construction, "profile.construction", "стройка")]
-    [InlineData(CatalogScope.Section, "profile.section", "раздел")]
-    [InlineData(CatalogScope.Set, "profile.set", "комплект")]
-    public async Task IdentityImpact_FindsCertificateLossInLevelProfile(CatalogScope level, string tag, string key)
+    [InlineData(CatalogScope.Construction, "profile.construction", "стройка", false)]
+    [InlineData(CatalogScope.Section, "profile.section", "раздел", false)]
+    [InlineData(CatalogScope.Set, "profile.set", "комплект", false)]
+    [InlineData(CatalogScope.Set, "profile.set", "комплект", true)]
+    public async Task IdentityImpact_FindsCertificateLossInLevelProfile(
+        CatalogScope level, string tag, string key, bool malformedBase)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -391,8 +447,14 @@ public partial class QualityDocContextShapeTests
             CatalogScope.Section => section.Id,
             _ => set.Id,
         };
-        await m.Send(new CreateCommonDataEntryCommand("Профиль", profile.Id,
-            J("{'Оборудование':[{'Артикул':'Муфта','Марка':'Другая'}]}"), level, owner));
+        const string equipment = "'Оборудование':[{'Артикул':'Муфта','Марка':'Другая'}]";
+        var profileData = $"{{{equipment}}}";
+        if (malformedBase)
+        {
+            var basis = await AddCatalogRowAsync(scope, item.Id, "Повреждённая основа профиля", J("[]"));
+            profileData = $"{{'_baseRef':'{basis.Id}',{equipment}}}";
+        }
+        await m.Send(new CreateCommonDataEntryCommand("Профиль", profile.Id, J(profileData), level, owner));
         var act = await m.Send(new AddDocumentToSetCommand(set.Id, actType.Id));
         await m.Send(new UpdateRequisitesCommand(act.Id, J("{'Материалы':[{'Артикул':'Муфта','Марка':'Муфта'}]}")));
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-PROFILE");
