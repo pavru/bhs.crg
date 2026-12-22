@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Text.Json;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
@@ -32,8 +33,11 @@ public partial class IdentityImpactHandlerTests
         public Task<IReadOnlyList<DataSetBinding>> ReadAsync(CancellationToken ct) => Task.FromResult(bindings);
     }
 
-    [Fact]
-    public async Task LateCatalogChainRequiresOnlyOneRecalculationOfSourceRows()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task LateCatalogChainRequiresOnlyOneRecalculationOfSourceRows(bool archivedBase, bool preloadedBase)
     {
         var material = Material(TwoKeys);
         var act = DocumentType.Create("Акт", "Act", DocumentTypeKind.Document, null,
@@ -42,8 +46,18 @@ public partial class IdentityImpactHandlerTests
         var neutral = Guid.NewGuid();
         var leaf = Card(neutral, JsonDocument.Parse("""{"Наименование":"Муфта","Артикул":"001"}"""));
         var cards = new List<DomainObject> { leaf };
+        var now = DateTimeOffset.UtcNow;
+        var basis = archivedBase ? DomainObject.Restore(Guid.NewGuid(), neutral, "Основание",
+            JsonDocument.Parse("""{"$ref":"catalog"}"""), CatalogScope.System, null, now, now, null, now) : null;
         var depth = RefReader.QualityInputReferencePasses * RefReader.MaxReferenceDepth;
-        for (var i = 1; i < depth; i++) cards.Add(Card(neutral, CatalogReference(cards[^1].Id)));
+        for (var i = 1; i < depth; i++)
+        {
+            var previousId = cards[^1].Id;
+            var data = basis is null ? CatalogReference(previousId) : JsonDocument.Parse($$"""
+                {"_baseRef":"{{basis.Id}}","entryId":"{{previousId}}"}
+                """);
+            cards.Add(Card(neutral, data));
+        }
 
         var wrapper = Document(JsonDocument.Parse("""{"$ref":"catalog"}"""));
         wrapper.UpdatePluginData(JsonSerializer.SerializeToDocument(new { entryId = cards[^1].Id }));
@@ -51,7 +65,10 @@ public partial class IdentityImpactHandlerTests
             {"Источник":{"$ref":"instance","instanceId":"{{wrapper.Id}}"} }
             """));
         using var unrelated = JsonDocument.Parse("""{"Примечание":"Другой документ"}""");
-        var reader = new CountedDocumentReader([owner, wrapper, .. Enumerable.Range(0, 500).Select(_ => Document(unrelated))]);
+        using var warmBase = preloadedBase ? JsonSerializer.SerializeToDocument(new { _baseRef = basis!.Id }) : null;
+        var reader = new CountedDocumentReader([owner, wrapper,
+            .. Enumerable.Range(0, 500).Select(i => Document(i == 0 && warmBase is not null ? warmBase : unrelated))]);
+        if (basis is not null) cards.Add(basis);
         var objectRepo = new FakeRepo<DomainObject>(cards);
         var link = MaterialQualityLink.Create(CatalogScope.Set, set, "муфта | 001", Guid.NewGuid());
         var handler = new MaterialIdentityImpactHandler(new FakeRepo<DocumentType>([material, act]),
@@ -63,7 +80,7 @@ public partial class IdentityImpactHandlerTests
 
         Assert.True(impact.Changed);
         Assert.Equal(1, impact.AffectedLinks);
-        Assert.Equal(depth, objectRepo.FindCalls);
+        Assert.Equal(depth + (archivedBase ? 1 : 0), objectRepo.FindCalls);
         // Один проход заполняет кэш, следующие два вычисляют состояние до и после догрузки.
         Assert.Equal(3, reader.Enumerations);
 
@@ -88,8 +105,8 @@ public partial class IdentityImpactHandlerTests
         var sources = new MaterialDocumentFields.Sources(new Dictionary<Guid, JsonElement> { [root.Id] = replacement.RootElement },
             repo, new EmptyDocumentReader([]), new FakeRepo<QualityDocument>([]));
 
-        Assert.Null(sources.FindCatalog(root.Id, draft: false, remaining: 1));
-        Assert.Null(sources.FindCatalog(root.Id, draft: true, remaining: 2));
+        Assert.Null(sources.FindCatalog(root.Id, default, draft: false, remaining: 1));
+        Assert.Null(sources.FindCatalog(root.Id, default, draft: true, remaining: 2));
         Assert.True(await sources.LoadMissingAsync(default));
 
         Assert.Equal(2, repo.FindCalls);
@@ -97,6 +114,29 @@ public partial class IdentityImpactHandlerTests
         Assert.NotNull(sources.LoadedObject(draftTail.Id));
         Assert.Null(sources.LoadedObject(savedTail.Id));
         Assert.Null(sources.LoadedObject(draftEnd.Id));
+    }
+
+    [Fact]
+    public async Task LateInheritedCatalogTailUsesTheBudgetOfTheScopeThatCanSeeTheBase()
+    {
+        var neutral = Guid.NewGuid();
+        var construction = Guid.NewGuid();
+        var end = Card(neutral, JsonDocument.Parse("{}"));
+        var next = Card(neutral, CatalogReference(end.Id));
+        var basis = DomainObject.Create(neutral, null, JsonDocument.Parse("""{"$ref":"catalog"}"""),
+            CatalogScope.Construction, construction);
+        var root = Card(neutral, JsonDocument.Parse($$"""{"_baseRef":"{{basis.Id}}","entryId":"{{next.Id}}"}"""));
+        var repo = new FakeRepo<DomainObject>([root, basis, next, end]);
+        var sources = new MaterialDocumentFields.Sources(new Dictionary<Guid, JsonElement>(),
+            repo, new EmptyDocumentReader([]), new FakeRepo<QualityDocument>([]));
+
+        Assert.Null(sources.FindCatalog(root.Id, default, draft: false, remaining: 3));
+        Assert.Null(sources.FindCatalog(root.Id, new ScopeAncestry(null, null, construction), draft: false, remaining: 2));
+        Assert.True(await sources.LoadMissingAsync(default));
+
+        Assert.Equal(3, repo.FindCalls);
+        Assert.NotNull(sources.LoadedObject(next.Id));
+        Assert.Null(sources.LoadedObject(end.Id));
     }
 
     private static DomainObject Card(Guid type, JsonDocument data) =>

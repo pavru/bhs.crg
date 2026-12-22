@@ -210,10 +210,12 @@ public partial class QualityDocContextShapeTests
     [InlineData(95, true, false, "catalog")]
     [InlineData(95, true, false, "composed")]
     [InlineData(95, true, false, "base")]
+    [InlineData(15, true, false, "composed-base")]
     public async Task IdentityImpact_ReadsMaterialThroughCatalogReferenceChain(int wrappers, bool archiveWrapper, bool cycle,
         string mode)
     {
-        var checkReads = wrappers == 95;
+        var composed = mode is "composed" or "composed-base";
+        var checkReads = wrappers == 95 || mode == "composed-base";
         var probe = new MaterialReadQueryProbe();
         await using var host = checkReads ? fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
             services.AddDbContext<AppDbContext>(options => options.AddInterceptors(probe)))) : null;
@@ -232,11 +234,18 @@ public partial class QualityDocContextShapeTests
                 DocumentTypeKind.Composite, null, J("{'fields':[]}")))).Id;
         var source = await m.Send(new CreateCommonDataEntryCommand("Муфта", cardType.Id,
             Article("Муфта"), CatalogScope.System, null));
+        var pointerBase = mode == "composed-base" ? await m.Send(new CreateCommonDataEntryCommand("Основа указателей",
+            cardType.Id, J("{'$ref':'catalog'}"), CatalogScope.System, null)) : null;
         var outerId = source.Id;
         for (var i = 0; i < wrappers; i++)
         {
             var typeId = i == wrappers - 1 ? outerType : cardType.Id;
-            var data = mode == "base" ? $$"""{'_baseRef':'{{outerId}}'}""" : CatalogReference(outerId);
+            var data = mode switch
+            {
+                "base" => $$"""{'_baseRef':'{{outerId}}'}""",
+                "composed-base" => $$"""{'_baseRef':'{{pointerBase!.Id}}','entryId':'{{outerId}}'}""",
+                _ => CatalogReference(outerId)
+            };
             var wrapper = await m.Send(new CreateCommonDataEntryCommand($"Карточка-указатель {i}", typeId,
                 J(data), CatalogScope.System, null));
             outerId = wrapper.Id;
@@ -247,7 +256,7 @@ public partial class QualityDocContextShapeTests
             """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
         var reference = CatalogReference(outerId);
-        if (mode == "composed")
+        if (composed)
         {
             var sourceDocument = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
             await m.Send(new UpdateRequisitesCommand(sourceDocument.Id, J("{'$ref':'catalog'}")));
@@ -255,14 +264,17 @@ public partial class QualityDocContextShapeTests
             reference = $$"""{'$ref':'instance','instanceId':'{{sourceDocument.Id}}'}""";
         }
         await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""{'ПрочиеСтроки':{{reference}} }""")));
+        var archive = scope.ServiceProvider.GetRequiredService<IRecordArchive>();
+        if (pointerBase is not null) Assert.Equal(ArchiveOutcome.Changed, await archive.SetAsync(pointerBase.Id, true));
         if (archiveWrapper)
-            Assert.Equal(ArchiveOutcome.Changed,
-                await scope.ServiceProvider.GetRequiredService<IRecordArchive>().SetAsync(outerId, true));
+            Assert.Equal(ArchiveOutcome.Changed, await archive.SetAsync(outerId, true));
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-CATALOG-CHAIN");
         var key = useTypedOuter ? $"муфта | {unit.Id}" : "муфта";
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key)], certificate.Id));
         var before = await PreparedRow();
-        var withinLimit = mode == "base" || wrappers < MaterialDocumentFields.MaxPreparedReferenceDepth;
+        var remaining = composed ? RefReader.QualityInputReferencePasses * RefReader.MaxReferenceDepth
+            : MaterialDocumentFields.MaxPreparedReferenceDepth;
+        var withinLimit = mode == "base" || wrappers < remaining;
         if (withinLimit)
         {
             Assert.Equal("QA-CATALOG-CHAIN", CertificateName(before));
@@ -284,7 +296,8 @@ public partial class QualityDocContextShapeTests
             var expectedCardReads = mode switch
             {
                 "base" => wrappers + 1,
-                "composed" => RefReader.QualityInputReferencePasses * RefReader.MaxReferenceDepth,
+                "composed-base" => remaining + 1,
+                "composed" => remaining,
                 _ => MaterialDocumentFields.MaxPreparedReferenceDepth
             };
             // Один запрос читает исходные строки, остальные последовательно дочитывают карточки цепочки.

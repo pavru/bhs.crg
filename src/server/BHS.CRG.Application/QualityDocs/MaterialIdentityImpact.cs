@@ -61,8 +61,8 @@ public sealed class MaterialIdentityImpactHandler(
         var profiles = profileRows.ToLookup(row => (row.ScopeLevel, row.ScopeId, row.CompositeTypeId));
         var sources = new MaterialDocumentFields.Sources(replacements, objectRepo, sourceReader, qualityRepo);
         await sources.LoadInitialAsync(rows.Concat(profileRows), ct);
-        var savedFields = new MaterialDocumentFields(sources, null);
-        var draftFields = new MaterialDocumentFields(sources, replacements);
+        var savedFields = new MaterialDocumentFields(sources, draft: false);
+        var draftFields = new MaterialDocumentFields(sources, draft: true);
         var scopes = new MaterialScopes(sets, sections, ct);
         var catalogMarker = RefProvenance.NewQualityReferenceKey();
         var profileData = new Dictionary<MaterialScope, (JsonElement Before, JsonElement After)>();

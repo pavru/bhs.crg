@@ -10,9 +10,7 @@ using BHS.CRG.Domain.Objects;
 namespace BHS.CRG.Application.QualityDocs;
 
 /// <summary>Сохранённые источники и замены реквизитов для внутреннего предпросчёта ключей.</summary>
-internal sealed class MaterialDocumentFields(
-    MaterialDocumentFields.Sources sources,
-    IReadOnlyDictionary<Guid, JsonElement>? replacements)
+internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sources, bool draft)
 {
     // Сохранённые ссылки проходят начальное раскрытие и повторные проходы перед подбором.
     public const int MaxPreparedReferenceDepth = (1 + RefReader.QualityInputReferencePasses) * RefReader.MaxReferenceDepth;
@@ -26,7 +24,7 @@ internal sealed class MaterialDocumentFields(
         private readonly HashSet<Guid> asked = [];
         private readonly HashSet<Guid> askedWhole = [];
         private readonly HashSet<(Guid Id, bool Whole)> missing = [];
-        private readonly Dictionary<(Guid Id, bool Draft), int> catalogReads = [];
+        private readonly Dictionary<(Guid Id, ScopeAncestry Scope, bool Draft), int> catalogReads = [];
 
         public DomainObject? FindObject(Guid id)
         {
@@ -37,15 +35,26 @@ internal sealed class MaterialDocumentFields(
 
         public DomainObject? LoadedObject(Guid id) => objects.GetValueOrDefault(id);
 
-        public DomainObject? FindCatalog(Guid id, bool draft, int remaining)
+        public DomainObject? FindCatalog(Guid id, ScopeAncestry scope, bool draft, int remaining)
         {
             var row = FindObject(id);
-            if (row is null && remaining > 1 && !asked.Contains(id))
-            {
-                var key = (id, draft);
-                catalogReads[key] = Math.Max(remaining, catalogReads.GetValueOrDefault(key));
-            }
+            if (row is null && !asked.Contains(id)) QueueCatalogTail(id, scope, draft, remaining);
             return row;
+        }
+
+        public (JsonElement Data, Guid TypeId)? ResolveCatalog(Guid id, ScopeAncestry scope, bool draft, int remaining)
+        {
+            if (FindCatalog(id, scope, draft, remaining) is not { } row) return null;
+            var data = EffectiveData(row, scope, draft, rejectMalformed: true, out var complete);
+            if (!complete) QueueCatalogTail(id, scope, draft, remaining);
+            return data.ValueKind == JsonValueKind.Object ? (data, row.CompositeTypeId) : null;
+        }
+
+        private void QueueCatalogTail(Guid id, ScopeAncestry scope, bool draft, int remaining)
+        {
+            if (remaining <= 1) return;
+            var key = (id, scope, draft);
+            catalogReads[key] = Math.Max(remaining, catalogReads.GetValueOrDefault(key));
         }
 
         public QualityDocument? FindLibraryDocument(Guid id)
@@ -95,43 +104,61 @@ internal sealed class MaterialDocumentFields(
                 var linked = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id), ct);
                 pending = [.. documents, .. linked];
                 foreach (var row in pending) objects[row.Id] = row;
-                foreach (var ((id, draft), remaining) in chains) ReadCatalogTail(id, draft, remaining);
+                foreach (var ((id, scope, draft), remaining) in chains) ReadCatalogTail(id, scope, draft, remaining);
                 loaded |= pending.Count > 0 || pendingLibrary.Count > 0;
             }
             return loaded;
         }
 
-        private void ReadCatalogTail(Guid id, bool draft, int remaining)
+        private void ReadCatalogTail(Guid id, ScopeAncestry scope, bool draft, int remaining)
         {
-            // Дочитываем известный хвост до следующего преобразования реквизитов, сохраняя бюджет резолвера.
             for (; remaining > 0; remaining--)
             {
-                if (FindCatalog(id, draft, remaining) is not { } row) break;
-                var data = draft ? replacements.GetValueOrDefault(id, row.Data.RootElement) : row.Data.RootElement;
-                if (BaseRefReader.GetBaseRefId(data) is not null || CatalogRefs.EntryId(data) is not { } next) break;
+                if (FindCatalog(id, scope, draft, remaining) is not { } row || remaining == 1) break;
+                var data = EffectiveData(row, scope, draft, rejectMalformed: true, out var complete);
+                if (!complete)
+                {
+                    // Дочитанная основа не расходует переход по каталожной ссылке.
+                    QueueCatalogTail(id, scope, draft, remaining);
+                    break;
+                }
+                if (CatalogRefs.EntryId(data) is not { } next) break;
                 id = next;
             }
         }
+
+        public JsonElement DataOf(DomainObject row, bool draft) =>
+            draft ? replacements.GetValueOrDefault(row.Id, row.Data.RootElement) : row.Data.RootElement;
+
+        public JsonElement EffectiveData(DomainObject row, ScopeAncestry scope, bool draft, bool rejectMalformed,
+            out bool complete)
+        {
+            complete = true;
+            var own = DataOf(row, draft);
+            if (own.ValueKind != JsonValueKind.Object || BaseRefReader.GetBaseRefId(own) is null) return own;
+            var data = new List<JsonElement>();
+            var seen = new HashSet<Guid>();
+            while (seen.Add(row.Id))
+            {
+                var value = DataOf(row, draft);
+                if (rejectMalformed && value.ValueKind != JsonValueKind.Object) return default;
+                data.Add(value);
+                if (BaseRefReader.GetBaseRefId(value) is not { } id) break;
+                if (FindObject(id) is not { } parent)
+                {
+                    complete = asked.Contains(id);
+                    break;
+                }
+                if (!Contains(scope, parent.ScopeLevel, parent.ScopeId)) break;
+                row = parent;
+            }
+            data.Reverse();
+            return data.Aggregate(BaseRefReader.MergeObjects);
+        }
     }
 
-    public JsonElement EffectiveData(DomainObject row, ScopeAncestry scope, bool rejectMalformed = false)
-    {
-        var own = DataOf(row);
-        if (own.ValueKind != JsonValueKind.Object || BaseRefReader.GetBaseRefId(own) is null) return own;
-        var data = new List<JsonElement>();
-        var seen = new HashSet<Guid>();
-        while (seen.Add(row.Id))
-        {
-            var value = DataOf(row);
-            if (rejectMalformed && value.ValueKind != JsonValueKind.Object) return default;
-            data.Add(value);
-            if (BaseRefReader.GetBaseRefId(value) is not { } id || sources.FindObject(id) is not { } parent
-                || !Contains(scope, parent.ScopeLevel, parent.ScopeId)) break;
-            row = parent;
-        }
-        data.Reverse();
-        return data.Aggregate(BaseRefReader.MergeObjects);
-    }
+    public JsonElement EffectiveData(DomainObject row, ScopeAncestry scope, bool rejectMalformed = false) =>
+        sources.EffectiveData(row, scope, draft, rejectMalformed, out _);
 
     public JsonElement Profiles(ScopeAncestry scope, (CatalogScope Level, string Key, Guid? TypeId)[] types,
         ILookup<(CatalogScope Level, Guid? ScopeId, Guid TypeId), DomainObject> profiles)
@@ -175,7 +202,7 @@ internal sealed class MaterialDocumentFields(
             if (refDepth >= MaxPreparedReferenceDepth) break;
             var pass = refDepth / RefReader.MaxReferenceDepth;
             if (CatalogRefs.EntryId(value) is { } entryId
-                && ResolveCatalog(entryId, scope, MaxPreparedReferenceDepth - refDepth) is { } catalog)
+                && sources.ResolveCatalog(entryId, scope, draft, MaxPreparedReferenceDepth - refDepth) is { } catalog)
             {
                 // Повторный проход ставит тип и UUID первой карточки, раскрытой в этом проходе.
                 if (catalogPass != pass)
@@ -254,7 +281,7 @@ internal sealed class MaterialDocumentFields(
         {
             (value, refDepth) = ResolveFields(value, scope, refDepth, limit);
             if (refDepth >= limit || CatalogRefs.EntryId(value) is not { } id
-                || ResolveCatalog(id, scope, limit - refDepth) is not { } catalog) break;
+                || sources.ResolveCatalog(id, scope, draft, limit - refDepth) is not { } catalog) break;
             value = catalog.Data;
             refDepth++;
         }
@@ -267,19 +294,12 @@ internal sealed class MaterialDocumentFields(
         while (refDepth < limit && RefReader.TryDocumentField(value, out var id, out var key)
             && InSet(sources.FindObject(id), scope) is { } source)
         {
-            var data = DataOf(source);
+            var data = sources.DataOf(source, draft);
             if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(key, out var field)) break;
             refDepth++;
             value = field;
         }
         return (value, refDepth);
-    }
-
-    private (JsonElement Data, Guid TypeId)? ResolveCatalog(Guid id, ScopeAncestry scope, int remaining)
-    {
-        if (sources.FindCatalog(id, replacements is not null, remaining) is not { } entry) return null;
-        var data = EffectiveData(entry, scope, rejectMalformed: true);
-        return data.ValueKind == JsonValueKind.Object ? (data, entry.CompositeTypeId) : null;
     }
 
     private (JsonElement Data, DocumentSource? Source)? ResolveInstance(Guid id, ScopeAncestry scope,
@@ -288,7 +308,7 @@ internal sealed class MaterialDocumentFields(
         if (scope.SetId is null) return null;
         if (InSet(sources.LoadedObject(id), scope) is { Facet: { } facet } source)
         {
-            var data = DataOf(source);
+            var data = sources.DataOf(source, draft);
             if (data.ValueKind != JsonValueKind.Object) return null;
             var keyComparer = comparer(source.CompositeTypeId);
             var external = new Dictionary<string, string>(keyComparer);
@@ -310,9 +330,6 @@ internal sealed class MaterialDocumentFields(
 
     private static DomainObject? InSet(DomainObject? row, ScopeAncestry scope) =>
         scope.SetId is { } set && row is { ScopeLevel: CatalogScope.Set } && row.ScopeId == set ? row : null;
-
-    private JsonElement DataOf(DomainObject row) =>
-        replacements?.GetValueOrDefault(row.Id, row.Data.RootElement) ?? row.Data.RootElement;
 
     private static JsonElement Stamp(JsonElement data, Guid type, (string Key, Guid Id)? reference = null)
     {
