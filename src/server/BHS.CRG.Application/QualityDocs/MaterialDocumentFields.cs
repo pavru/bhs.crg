@@ -134,6 +134,13 @@ internal sealed class MaterialDocumentFields(
                 instancePass = pass;
                 (value, source) = instance;
                 refDepth++;
+                if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("$ref", out _))
+                {
+                    // Генерация раскрывает поля документа в этом проходе, а ссылку на его корне — в следующем.
+                    refDepth = (pass + 1) * RefReader.MaxReferenceDepth;
+                    source = null;
+                    continue;
+                }
             }
             break;
         }

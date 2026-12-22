@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
@@ -12,6 +13,76 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, RefReader.QualityInputReferencePasses * RefReader.MaxReferenceDepth - 1)]
+    [InlineData(false, RefReader.QualityInputReferencePasses * RefReader.MaxReferenceDepth)]
+    public async Task IdentityImpact_ResolvesCatalogReferenceAtRootOfLinkedDocument(bool archiveCard, int wrappers)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var cardType = await m.Send(new CreateDocumentTypeCommand("Карточка реквизитов", "InstanceRootCard",
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Артикул','type':'string'},{'key':'Марка','type':'string'}]}")));
+        var card = await m.Send(new CreateCommonDataEntryCommand("Муфта", cardType.Id,
+            J("{'Артикул':'Муфта','Марка':'Переходная муфта'}"), CatalogScope.System, null));
+        var targetId = card.Id;
+        for (var i = 0; i < wrappers; i++)
+        {
+            var wrapper = await m.Send(new CreateCommonDataEntryCommand($"Промежуточная карточка {i}", cardType.Id,
+                CatalogReference(targetId), CatalogScope.System, null));
+            targetId = wrapper.Id;
+        }
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник со ссылкой в реквизитах", "InstanceRootSource",
+            DocumentTypeKind.Document, null, J("{'fields':[]}")));
+        var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+        using var client = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.edit");
+        using var reference = CatalogReference(targetId);
+        using var response = await client.PutAsJsonAsync($"/api/document-sets/{seed.SetId}/documents/{source.Id}/requisites",
+            reference.RootElement);
+        response.EnsureSuccessStatusCode();
+        if (archiveCard)
+            Assert.Equal(ArchiveOutcome.Changed,
+                await scope.ServiceProvider.GetRequiredService<IRecordArchive>().SetAsync(card.Id, true));
+        var actId = await CreateDocumentReferencingAsync(scope, seed.SetId, sourceType.Id, source.Id);
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-INSTANCE-ROOT");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта")], certificate.Id));
+        var withinLimit = wrappers < RefReader.QualityInputReferencePasses * RefReader.MaxReferenceDepth;
+        var before = await PreparedRow();
+        if (withinLimit)
+            Assert.Equal("QA-INSTANCE-ROOT", CertificateName(before));
+        else
+            Assert.Equal(RefUnresolved.DepthLimit, before.GetProperty(RefUnresolved.Key).GetString());
+
+        using var draft = J("""
+            {'fields':[{'key':'Артикул','type':'string'},{'key':'Марка','type':'string','tags':['identity']},
+              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
+            """);
+        var preview = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, draft));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, draft));
+        var after = await PreparedRow();
+        Assert.False(after.TryGetProperty("Качество", out _));
+        if (withinLimit)
+        {
+            Assert.Equal("Переходная муфта", after.GetProperty("Марка").GetString());
+            await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("переходная муфта")], certificate.Id));
+            Assert.Equal("QA-INSTANCE-ROOT", CertificateName(await PreparedRow()));
+        }
+        else
+        {
+            Assert.Equal(RefUnresolved.DepthLimit, after.GetProperty(RefUnresolved.Key).GetString());
+        }
+
+        Assert.True(preview.Changed);
+        Assert.Equal(1, preview.AffectedLinks);
+        Assert.Equal(withinLimit ? 0 : 1, preview.LostLinks);
+        Assert.Equal(0, preview.ConflictingLinks);
+
+        static JsonDocument CatalogReference(Guid id) => J($$"""{'$ref':'catalog','entryId':'{{id}}'}""");
+        async Task<JsonElement> PreparedRow() => (JsonElement)(await BuildPreparedAsync(scope, actId)).Data["Источник"]!;
+    }
+
     [Theory]
     [InlineData("материалы", "Материалы")]
     [InlineData("Материалы", "материалы")]
