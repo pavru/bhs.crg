@@ -1,0 +1,336 @@
+using System.Text.Json;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
+using BHS.CRG.Domain.Schema;
+using Mediator;
+
+namespace BHS.CRG.Application.QualityDocs;
+
+/// <summary>Итоговые данные карточки в предварительном плане перехода.</summary>
+public sealed record MaterialIdentityChange(Guid RecordId, JsonElement Data);
+
+public sealed record MaterialIdentityImpact(
+    bool Changed, IReadOnlyList<string> Before, IReadOnlyList<string> After, int AffectedLinks,
+    int LostLinks = 0, int ConflictingLinks = 0, int UnverifiedLinks = 0);
+
+/// <summary>Внутренний предпросчёт ключей и связей по сохранённым реквизитам и черновику правок.</summary>
+public sealed record MaterialIdentityImpactQuery(Guid TypeId, JsonDocument DraftSchema,
+    IReadOnlyList<MaterialIdentityChange>? Changes = null) : IRequest<MaterialIdentityImpact>;
+
+public sealed class MaterialIdentityImpactHandler(
+    IRepository<DocumentType> typeRepo,
+    IRepository<MaterialQualityLink> linkRepo,
+    IDocumentReferenceSourceReader sourceReader,
+    IRepository<DocumentSet> sets,
+    IRepository<Section> sections,
+    IEffectiveDataSetBindingReader bindingReader
+) : IRequestHandler<MaterialIdentityImpactQuery, MaterialIdentityImpact>
+{
+    public async ValueTask<MaterialIdentityImpact> Handle(MaterialIdentityImpactQuery query, CancellationToken ct)
+    {
+        var types = await typeRepo.GetAllAsync(ct);
+        var proposed = types.Select(type => type.Id == query.TypeId ? type.WithSchema(query.DraftSchema) : type).ToArray();
+        var before = ReadShape(types);
+        var after = ReadShape(proposed);
+        var keyShapeChanged = !before.Fields.SequenceEqual(after.Fields) || before.QualityField != after.QualityField;
+        var schemaChanged = keyShapeChanged || HasChangedMaterialTypes(types, proposed)
+            || before.Schema.HasChangedMaterialPaths(after.Schema, before.Containers, after.Containers);
+        var untypedFieldsChanged = !before.Schema.SameUntypedReferenceFields(after.Schema);
+        var untypedPathsChanged = before.Schema.HasChangedUntypedPaths(after.Schema);
+        if (!schemaChanged && !untypedFieldsChanged && !untypedPathsChanged && query.Changes is not { Count: > 0 }
+            && !HasChangedDocumentKeyAliases(query.TypeId, before, after))
+            return new(false, before.Fields, after.Fields, 0);
+
+        var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
+        var containers = before.Containers.Union(after.Containers).ToArray();
+        var rows = await sourceReader.ReadIdentityImpactSourcesAsync(containers, ct);
+        var candidates = new List<KeyChange>();
+        foreach (var row in rows)
+        {
+            var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
+            var pathComparer = row.IsDocument
+                ? new MaterialRowPathComparer(before.DocumentKeyComparer(row.CompositeTypeId), after.DocumentKeyComparer(row.CompositeTypeId))
+                : null;
+            var old = ReadMaterialRows(row.Data.RootElement, row.CompositeTypeId, before, pathComparer);
+            var next = ReadMaterialRows(replacements.GetValueOrDefault(row.Id, row.Data.RootElement),
+                row.CompositeTypeId, after, pathComparer, old);
+            foreach (var key in old.Keys.Union(next.Keys, old.Comparer))
+            {
+                var remains = next.TryGetValue(key, out var nextKeys);
+                candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), remains ? nextKeys : EmptyKeys, scope, !remains));
+            }
+        }
+        if (!schemaChanged && !untypedFieldsChanged && !candidates.Any(row => row.Before != row.After))
+            return new(false, before.Fields, after.Fields, 0);
+
+        var links = await linkRepo.GetAllAsync(ct);
+        var scopes = new MaterialScopes(sets, sections, ct);
+        var unverified = links.Count > 0 && keyShapeChanged
+            ? await UnverifiedLinksAsync(rows, links, scopes, ct) : [];
+        var effects = await AssessAsync(links, candidates, keyShapeChanged, after.QualityField is not null, scopes, unverified);
+        return new(true, before.Fields, after.Fields, effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
+    }
+
+    private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlyList<DomainObject> rows,
+        IReadOnlyList<MaterialQualityLink> links, MaterialScopes scopes, CancellationToken ct)
+    {
+        // Реквизиты не содержат строки источника. Для проверки берём владельцев действующих привязок.
+        var bindings = await bindingReader.ReadAsync(ct);
+        if (bindings.Count == 0) return [];
+        var owners = bindings.Select(binding => binding.OwnerId).ToHashSet();
+        var boundSets = rows.Where(row => row.IsDocument && row.ScopeLevel == CatalogScope.Set && owners.Contains(row.Id))
+            .Select(row => row.ScopeId).OfType<Guid>().Distinct();
+        var unverified = new HashSet<Guid>();
+        foreach (var set in boundSets)
+            foreach (var link in links)
+                if (await scopes.VisibleAsync(MaterialScope.Of(link), new(CatalogScope.Set, set)))
+                    unverified.Add(link.Id);
+        return unverified;
+    }
+
+    private static readonly MaterialMatchKeys EmptyKeys = new("", "");
+
+    private sealed record KeyShape(string[] Fields, string? QualityField, MaterialKeySchema Schema, HashSet<Guid> Containers,
+        IReadOnlyDictionary<Guid, DocumentType> Types)
+    {
+        private readonly Dictionary<Guid, GenerationContext.SchemaKeyComparer> documentComparers = [];
+
+        public GenerationContext.SchemaKeyComparer DocumentKeyComparer(Guid typeId)
+        {
+            if (!documentComparers.TryGetValue(typeId, out var comparer))
+                documentComparers[typeId] = comparer = new(DocumentTypeSchemaReader.EffectiveFields(typeId, Types)
+                    .Select(field => field.Key));
+            return comparer;
+        }
+    }
+
+    private static bool HasChangedDocumentKeyAliases(Guid changedType, KeyShape before, KeyShape after) =>
+        after.Types.Keys.Where(typeId => DocumentTypeSchemaReader.IsSameOrDescendant(typeId, changedType, after.Types))
+            .Any(typeId => !before.DocumentKeyComparer(typeId).HasSameCaseRules(after.DocumentKeyComparer(typeId)));
+
+    private static KeyShape ReadShape(IReadOnlyList<DocumentType> types)
+    {
+        var schema = new MaterialKeySchema(types);
+        return new(MaterialIdentity.KeysOf(types), MaterialIdentity.QualityDocFieldOf(types), schema,
+            schema.MaterialContainers(), types.ToDictionary(type => type.Id));
+    }
+
+    private static bool HasChangedMaterialTypes(IReadOnlyList<DocumentType> before, IReadOnlyList<DocumentType> after)
+    {
+        var previous = MaterialTypes(before);
+        var proposed = MaterialTypes(after);
+        return previous.Count != proposed.Count || previous.Any(pair => !proposed.TryGetValue(pair.Key, out var fields)
+            || !pair.Value.SequenceEqual(fields));
+    }
+
+    private static Dictionary<Guid, (string Key, (string? Type, Guid? Target) Shape)[]> MaterialTypes(
+        IReadOnlyList<DocumentType> types)
+    {
+        var all = types.ToDictionary(type => type.Id);
+        return types.Where(type => MaterialIdentity.IsMaterial(type, types)).ToDictionary(type => type.Id, type =>
+        {
+            var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, all).ToDictionary(field => field.Key);
+            return SchemaTags.OrderedKeysWithTag(type, types, FunctionalTag.Identity)
+                .Where(fields.ContainsKey).Select(key => (key, MaterialBindingDependencies.ShapeOf(fields[key]))).ToArray();
+        });
+    }
+
+    private static Dictionary<MaterialRowPath, MaterialMatchKeys> ReadMaterialRows(JsonElement data, Guid rootType,
+        KeyShape shape, MaterialRowPathComparer? pathComparer,
+        IReadOnlyDictionary<MaterialRowPath, MaterialMatchKeys>? previous = null)
+    {
+        var document = pathComparer is not null;
+        var rows = new Dictionary<MaterialRowPath, MaterialMatchKeys>(pathComparer);
+        if (!document)
+            Walk(data, rootType, new("", ""), -1);
+        else if (data.ValueKind == JsonValueKind.Object && !data.TryGetProperty("$ref", out _))
+        {
+            var context = GenerationContext.FromRequisites(data, shape.DocumentKeyComparer(rootType));
+            foreach (var (key, value) in context.Data)
+                if (value is JsonElement field)
+                    Walk(field, shape.Schema.ContextFieldType(rootType, key), new(context.RequisiteKey(key) ?? key, ""), 0);
+        }
+        return rows;
+
+        void Walk(JsonElement value, Guid? declaredType, MaterialRowPath path, int depth)
+        {
+            if (depth >= MaterialKeySchema.MaxDepth) return;
+            if (value.ValueKind == JsonValueKind.Array)
+            {
+                var index = 0;
+                foreach (var item in value.EnumerateArray())
+                    Walk(item, declaredType, path with { Nested = $"{path.Nested}/{index++}" }, depth + 1);
+                return;
+            }
+            if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
+            var type = shape.Schema.TypeOf(value, declaredType);
+            var candidate = document || type is { } id && shape.Schema.IsMaterial(id);
+            if (candidate && (shape.QualityField is null || !MaterialIdentity.HasQualityDoc(value, shape.QualityField)))
+            {
+                var keys = MaterialIdentity.MatchKeysOf(value, shape.Fields, shape.Schema.ReferenceFields(type));
+                if (keys.InPriorityOrder().Any() || previous?.ContainsKey(path) == true) rows[path] = keys;
+            }
+            foreach (var property in value.EnumerateObject())
+            {
+                if (depth >= 0 && property.Name == shape.QualityField) continue;
+                var childType = shape.Schema.FieldType(type, property.Name);
+                if (document || childType is not null)
+                    Walk(property.Value, childType, path with { Nested = $"{path.Nested}/{EscapePath(property.Name)}" }, depth + 1);
+            }
+        }
+    }
+
+    private static string EscapePath(string key) => key.Replace("~", "~0", StringComparison.Ordinal)
+        .Replace("/", "~1", StringComparison.Ordinal);
+
+    private readonly record struct MaterialRowPath(string Root, string Nested);
+
+    // Корневой псевдоним обозначает ту же строку, пока обе схемы считают написания одним полем.
+    // Если одна из схем различает написания, сопоставляем сохранённые имена. Вложенные пути всегда точные.
+    private sealed class MaterialRowPathComparer(GenerationContext.SchemaKeyComparer before, GenerationContext.SchemaKeyComparer after)
+        : IEqualityComparer<MaterialRowPath>
+    {
+        public bool Equals(MaterialRowPath left, MaterialRowPath right) => left.Nested == right.Nested
+            && before.Equals(left.Root, right.Root) && after.Equals(left.Root, right.Root);
+
+        public int GetHashCode(MaterialRowPath path) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(path.Root), path.Nested);
+    }
+
+    private sealed record KeyChange(MaterialMatchKeys Before, MaterialMatchKeys After, MaterialScope Scope, bool Removed);
+    private readonly record struct MaterialScope(CatalogScope Level, Guid? Id)
+    {
+        public static MaterialScope Of(MaterialQualityLink link) => new(link.Scope, link.ScopeId);
+    }
+
+    private static async Task<(int Affected, int Lost, int Conflicting)> AssessAsync(
+        IReadOnlyList<MaterialQualityLink> links, IReadOnlyList<KeyChange> candidates, bool keyShapeChanged,
+        bool hasQualityField, MaterialScopes scopes, IReadOnlySet<Guid> unverified)
+    {
+        if (!hasQualityField) return (links.Count, links.Count, 0);
+        var oldKeys = links.ToDictionary(link => link.Id, link => IdentityKey.Canonicalize(link.MaterialKey));
+        var oldLinks = links.OrderBy(link => link.Scope).ToLookup(link => oldKeys[link.Id]);
+        var linkScopes = links.Select(MaterialScope.Of).Distinct().ToArray();
+        var viewingScopes = new Dictionary<MaterialScope, IReadOnlyList<MaterialScope>>();
+        var covered = new HashSet<Guid>();
+        var expected = new HashSet<(MaterialQualityLink? Link, MaterialMatchKeys Keys, MaterialScope View)>();
+        var destinations = new Dictionary<Guid, HashSet<string>>();
+        var affected = new HashSet<Guid>();
+        var lost = new HashSet<Guid>();
+        var conflicting = new HashSet<Guid>();
+        var removedUses = new HashSet<(Guid LinkId, MaterialScope View)>();
+
+        foreach (var row in candidates)
+        {
+            var matches = row.Before.InPriorityOrder().SelectMany(key => oldLinks[key]).OrderBy(link => link.Scope).ToArray();
+            if (matches.Length == 0 && !row.After.InPriorityOrder().Any()) continue;
+            if (!viewingScopes.TryGetValue(row.Scope, out var views))
+            {
+                var visible = new List<MaterialScope>();
+                foreach (var scope in linkScopes.Append(row.Scope).Distinct())
+                    if (await scopes.VisibleAsync(row.Scope, scope)) visible.Add(scope);
+                viewingScopes[row.Scope] = views = visible;
+            }
+            foreach (var view in views)
+            {
+                MaterialQualityLink? winner = null;
+                // Узкая область выигрывает, а внутри неё сначала проверяется точный ключ.
+                foreach (var link in matches)
+                {
+                    if (!await scopes.VisibleAsync(MaterialScope.Of(link), view)) continue;
+                    covered.Add(link.Id);
+                    winner ??= link;
+                }
+                // Исчезнувшая строка не создаёт новое назначение. Та же связь может остаться
+                // победителем для другой строки в этой области.
+                if (row.Removed)
+                {
+                    if (winner is not null) removedUses.Add((winner.Id, view));
+                    continue;
+                }
+                expected.Add((winner, row.After, view));
+                if (winner is null) continue;
+                var old = oldKeys[winner.Id];
+                var key = row.After.InPriorityOrder().Contains(old) ? old : row.After.Current;
+                if (IdentityKey.IsEmpty(key)) lost.Add(winner.Id);
+                if (!destinations.TryGetValue(winner.Id, out var keys)) destinations[winner.Id] = keys = [];
+                keys.Add(key);
+            }
+        }
+
+        var moved = new List<(MaterialQualityLink Link, string Key)>();
+        foreach (var link in links)
+        {
+            var old = oldKeys[link.Id];
+            if (!destinations.TryGetValue(link.Id, out var keys))
+            {
+                if (keyShapeChanged && !covered.Contains(link.Id)) lost.Add(link.Id);
+                moved.Add((link, old)); // связь пока существует, в том числе когда её перекрывает более узкая
+                continue;
+            }
+            if (keys.Count > 1) conflicting.Add(link.Id);
+            foreach (var key in keys.Where(key => !IdentityKey.IsEmpty(key)))
+            {
+                if (key != old) affected.Add(link.Id);
+                moved.Add((link, key));
+            }
+        }
+
+        foreach (var group in moved.GroupBy(row => (row.Link.Scope, row.Link.ScopeId, row.Key)))
+            if (group.Select(row => row.Link.QualityDocumentId).Distinct().Skip(1).Any())
+                conflicting.UnionWith(group.Select(row => row.Link.Id));
+        var movedByKey = moved.OrderBy(row => row.Link.Scope).ToLookup(row => row.Key, row => row.Link);
+        var retainedUses = new HashSet<(Guid LinkId, MaterialScope View)>();
+        foreach (var (before, keys, view) in expected)
+        {
+            MaterialQualityLink? winner = null;
+            foreach (var link in keys.InPriorityOrder().SelectMany(key => movedByKey[key]).OrderBy(link => link.Scope))
+            {
+                if (!await scopes.VisibleAsync(MaterialScope.Of(link), view)) continue;
+                winner = link;
+                break;
+            }
+            if (winner is null)
+            {
+                if (before is not null) lost.Add(before.Id);
+            }
+            else if (winner.QualityDocumentId != before?.QualityDocumentId)
+            {
+                if (before is not null) conflicting.Add(before.Id);
+                conflicting.Add(winner.Id);
+            }
+            if (winner is not null && removedUses.Contains((winner.Id, view)))
+                retainedUses.Add((winner.Id, view));
+        }
+        lost.UnionWith(removedUses.Where(use => !retainedUses.Contains(use)).Select(use => use.LinkId));
+        affected.UnionWith(lost);
+        affected.UnionWith(conflicting);
+        affected.UnionWith(unverified);
+        return (affected.Count, lost.Count, conflicting.Count);
+    }
+
+    private sealed class MaterialScopes(IRepository<DocumentSet> sets, IRepository<Section> sections, CancellationToken ct)
+    {
+        private readonly Dictionary<MaterialScope, ScopeAncestry> ancestry = [];
+
+        public async ValueTask<bool> VisibleAsync(MaterialScope source, MaterialScope view)
+        {
+            if (source.Level == CatalogScope.System) return true;
+            if (source.Level < view.Level || source.Id is null) return false;
+            if (source.Level == view.Level) return source.Id == view.Id;
+            if (!ancestry.TryGetValue(view, out var parents))
+                ancestry[view] = parents = await ScopeAncestry.ResolveAsync(view.Level, view.Id, sets, sections, ct);
+            return source.Level switch
+            {
+                CatalogScope.Construction => source.Id == parents.ConstructionId,
+                CatalogScope.Section => source.Id == parents.SectionId,
+                _ => false,
+            };
+        }
+    }
+}
