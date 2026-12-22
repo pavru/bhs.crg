@@ -115,7 +115,7 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
             for (; remaining > 0; remaining--)
             {
                 if (FindCatalog(id, scope, draft, remaining) is not { } row || remaining == 1) break;
-                var data = EffectiveData(row, scope, draft, rejectMalformed: true, out var complete);
+                var data = EffectiveData(row, scope, draft, rejectMalformed: true, out var complete, requireComplete: true);
                 if (!complete)
                 {
                     // Дочитанная основа не расходует переход по каталожной ссылке.
@@ -131,7 +131,7 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
             draft ? replacements.GetValueOrDefault(row.Id, row.Data.RootElement) : row.Data.RootElement;
 
         public JsonElement EffectiveData(DomainObject row, ScopeAncestry scope, bool draft, bool rejectMalformed,
-            out bool complete)
+            out bool complete, bool requireComplete = false)
         {
             complete = true;
             var own = DataOf(row, draft);
@@ -147,6 +147,7 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
                 if (FindObject(id) is not { } parent)
                 {
                     complete = asked.Contains(id);
+                    if (!complete && requireComplete) return default;
                     break;
                 }
                 if (!Contains(scope, parent.ScopeLevel, parent.ScopeId)) break;

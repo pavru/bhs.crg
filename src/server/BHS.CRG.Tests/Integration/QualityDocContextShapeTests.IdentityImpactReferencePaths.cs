@@ -211,10 +211,12 @@ public partial class QualityDocContextShapeTests
     [InlineData(95, true, false, "composed")]
     [InlineData(95, true, false, "base")]
     [InlineData(15, true, false, "composed-base")]
+    [InlineData(95, true, false, "composed-inheritance")]
     public async Task IdentityImpact_ReadsMaterialThroughCatalogReferenceChain(int wrappers, bool archiveWrapper, bool cycle,
         string mode)
     {
-        var composed = mode is "composed" or "composed-base";
+        var composed = mode is "composed" or "composed-base" or "composed-inheritance";
+        var inheritance = mode is "base" or "composed-inheritance";
         var checkReads = wrappers == 95 || mode == "composed-base";
         var probe = new MaterialReadQueryProbe();
         await using var host = checkReads ? fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
@@ -242,7 +244,7 @@ public partial class QualityDocContextShapeTests
             var typeId = i == wrappers - 1 ? outerType : cardType.Id;
             var data = mode switch
             {
-                "base" => $$"""{'_baseRef':'{{outerId}}'}""",
+                "base" or "composed-inheritance" => $$"""{'_baseRef':'{{outerId}}'}""",
                 "composed-base" => $$"""{'_baseRef':'{{pointerBase!.Id}}','entryId':'{{outerId}}'}""",
                 _ => CatalogReference(outerId)
             };
@@ -274,11 +276,11 @@ public partial class QualityDocContextShapeTests
         var before = await PreparedRow();
         var remaining = composed ? RefReader.QualityInputReferencePasses * RefReader.MaxReferenceDepth
             : MaterialDocumentFields.MaxPreparedReferenceDepth;
-        var withinLimit = mode == "base" || wrappers < remaining;
+        var withinLimit = inheritance || wrappers < remaining;
         if (withinLimit)
         {
             Assert.Equal("QA-CATALOG-CHAIN", CertificateName(before));
-            Assert.Equal(mode == "base" || wrappers < RefReader.MaxReferenceDepth ? outerType : cardType.Id,
+            Assert.Equal(inheritance || wrappers < RefReader.MaxReferenceDepth ? outerType : cardType.Id,
                 before.GetProperty(TypeStamper.TypeIdKey).GetGuid());
         }
         else
@@ -295,7 +297,7 @@ public partial class QualityDocContextShapeTests
         {
             var expectedCardReads = mode switch
             {
-                "base" => wrappers + 1,
+                "base" or "composed-inheritance" => wrappers + 1,
                 "composed-base" => remaining + 1,
                 "composed" => remaining,
                 _ => MaterialDocumentFields.MaxPreparedReferenceDepth

@@ -139,6 +139,30 @@ public partial class IdentityImpactHandlerTests
         Assert.Null(sources.LoadedObject(end.Id));
     }
 
+    [Fact]
+    public async Task IncompleteInheritanceIsDeferredOnlyWhilePrefetching()
+    {
+        var neutral = Guid.NewGuid();
+        var row = Card(neutral, JsonDocument.Parse($$"""{"_baseRef":"{{Guid.NewGuid()}}","Артикул":"Муфта"}"""));
+        var sources = new MaterialDocumentFields.Sources(new Dictionary<Guid, JsonElement>(),
+            new FakeRepo<DomainObject>([]), new EmptyDocumentReader([]), new FakeRepo<QualityDocument>([]));
+
+        var deferred = sources.EffectiveData(row, default, draft: false, rejectMalformed: true,
+            out var complete, requireComplete: true);
+        Assert.False(complete);
+        Assert.Equal(JsonValueKind.Undefined, deferred.ValueKind);
+
+        var preview = sources.EffectiveData(row, default, draft: false, rejectMalformed: true, out complete);
+        Assert.False(complete);
+        Assert.Equal("Муфта", preview.GetProperty("Артикул").GetString());
+
+        Assert.False(await sources.LoadMissingAsync(default));
+        var resolved = sources.EffectiveData(row, default, draft: false, rejectMalformed: true,
+            out complete, requireComplete: true);
+        Assert.True(complete);
+        Assert.Equal("Муфта", resolved.GetProperty("Артикул").GetString());
+    }
+
     private static DomainObject Card(Guid type, JsonDocument data) =>
         DomainObject.Create(type, null, data, CatalogScope.System, null);
 
