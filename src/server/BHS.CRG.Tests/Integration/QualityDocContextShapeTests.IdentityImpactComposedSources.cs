@@ -70,6 +70,71 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, RefReader.MaxReferenceDepth - 1)]
+    [InlineData(false, RefReader.MaxReferenceDepth)]
+    public async Task IdentityImpact_ResolvesComposedCatalogIdFromDocumentField(bool archive, int fieldHops)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var neutral = await m.Send(new CreateDocumentTypeCommand("Карточка материала", "DocumentFieldReferenceCard",
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Артикул','type':'string'}]}")));
+        var card = await m.Send(new CreateCommonDataEntryCommand("Муфта", neutral.Id,
+            J("{'Артикул':'Муфта'}"), CatalogScope.System, null));
+        var identifiers = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var fields = new Dictionary<string, JsonElement> { ["Идентификатор0"] = JsonSerializer.SerializeToElement(card.Id) };
+        for (var i = 1; i < fieldHops; i++)
+            fields[$"Идентификатор{i}"] = FieldReference(i - 1);
+        await m.Send(new UpdateRequisitesCommand(identifiers.Id, JsonSerializer.SerializeToDocument(fields)));
+        var wrapper = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(wrapper.Id, J("{'$ref':'catalog'}")));
+        await m.Send(new UpdatePluginDataCommand(wrapper.Id, JsonSerializer.SerializeToDocument(
+            new Dictionary<string, JsonElement> { ["entryId"] = FieldReference(fieldHops - 1) })));
+        var actId = await CreateDocumentReferencingAsync(scope, seed.SetId, seed.ActTypeId, wrapper.Id);
+        var archiveStore = scope.ServiceProvider.GetRequiredService<IRecordArchive>();
+        if (archive) Assert.Equal(ArchiveOutcome.Changed, await archiveStore.SetAsync(card.Id, true));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-DOCUMENT-FIELD-ID");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта")], certificate.Id));
+
+        var withinLimit = fieldHops < RefReader.MaxReferenceDepth;
+        var before = await PreparedRow();
+        Assert.Equal(withinLimit, before.TryGetProperty("Артикул", out _));
+        if (withinLimit) Assert.Equal("QA-DOCUMENT-FIELD-ID", CertificateName(before));
+        else Assert.False(before.TryGetProperty("Качество", out _));
+
+        var material = (await m.Send(new GetDocumentTypeQuery(seed.MaterialTypeId)))!;
+        using var replacement = J("{'Артикул':'Фланец'}");
+        var preview = await m.Send(new MaterialIdentityImpactQuery(material.Id, material.Schema,
+            [new(card.Id, replacement.RootElement)]));
+        if (archive) Assert.Equal(ArchiveOutcome.Changed, await archiveStore.SetAsync(card.Id, false));
+        using (var editScope = fixture.Services.CreateScope())
+        {
+            var editor = M(editScope);
+            var current = (await editor.Send(new GetCommonDataEntryQuery(card.Id)))!;
+            await editor.Send(new UpdateCommonDataEntryCommand(card.Id, "Фланец", replacement, TestAccess.All, current.Version));
+        }
+        if (archive) Assert.Equal(ArchiveOutcome.Changed, await archiveStore.SetAsync(card.Id, true));
+        var after = await PreparedRow();
+        Assert.Equal(withinLimit, after.TryGetProperty("Артикул", out var article));
+        if (withinLimit) Assert.Equal("Фланец", article.GetString());
+        Assert.False(after.TryGetProperty("Качество", out _));
+        Assert.Equal(withinLimit, preview.Changed);
+        Assert.Equal(withinLimit ? 1 : 0, preview.AffectedLinks);
+        Assert.Equal(0, preview.LostLinks);
+        Assert.Equal(0, preview.ConflictingLinks);
+
+        JsonElement FieldReference(int field) => JsonSerializer.SerializeToElement(new Dictionary<string, string>
+        {
+            ["$ref"] = "document",
+            ["instanceId"] = identifiers.Id.ToString(),
+            ["fieldKey"] = $"Идентификатор{field}"
+        });
+        async Task<JsonElement> PreparedRow() => (JsonElement)(await BuildPreparedAsync(scope, actId)).Data["Источник"]!;
+    }
+
+    [Theory]
     [InlineData("Источник", "источник")]
     [InlineData("источник", "Источник")]
     public async Task IdentityImpact_MatchesExactAndCaseAliasSegmentsInSamePath(string beforeKey, string afterKey)

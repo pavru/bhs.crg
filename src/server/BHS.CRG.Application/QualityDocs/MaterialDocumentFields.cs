@@ -168,10 +168,13 @@ internal sealed class MaterialDocumentFields(
                 instancePass = pass;
                 (value, source) = instance;
                 refDepth++;
-                if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("$ref", out _))
+                if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("$ref", out var kind))
                 {
                     // Генерация раскрывает поля документа в этом проходе, а ссылку на его корне — в следующем.
-                    refDepth = (pass + 1) * RefReader.MaxReferenceDepth;
+                    var nextPass = (pass + 1) * RefReader.MaxReferenceDepth;
+                    if (kind.ValueKind == JsonValueKind.String && kind.ValueEquals("catalog"))
+                        value = ResolveCatalogIdField(value, scope, refDepth, nextPass);
+                    refDepth = nextPass;
                     source = null;
                     continue;
                 }
@@ -184,9 +187,20 @@ internal sealed class MaterialDocumentFields(
 
     public readonly record struct ResolvedValue(JsonElement Value, int RefDepth, int? InstancePass, DocumentSource? Source);
 
-    private (JsonElement Value, int RefDepth) ResolveFields(JsonElement value, ScopeAncestry scope, int refDepth)
+    private JsonElement ResolveCatalogIdField(JsonElement value, ScopeAncestry scope, int refDepth, int limit)
     {
-        while (refDepth < MaxPreparedReferenceDepth && RefReader.TryDocumentField(value, out var id, out var key)
+        if (!value.TryGetProperty("entryId", out var entryId) || entryId.ValueKind != JsonValueKind.Object) return value;
+        var (resolved, _) = ResolveFields(entryId, scope, refDepth, limit);
+        if (resolved.ValueKind != JsonValueKind.String) return value;
+        var fields = value.EnumerateObject().ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal);
+        fields["entryId"] = resolved;
+        return JsonSerializer.SerializeToElement(fields);
+    }
+
+    private (JsonElement Value, int RefDepth) ResolveFields(JsonElement value, ScopeAncestry scope, int refDepth,
+        int limit = MaxPreparedReferenceDepth)
+    {
+        while (refDepth < limit && RefReader.TryDocumentField(value, out var id, out var key)
             && InSet(sources.FindObject(id), scope) is { } source)
         {
             var data = DataOf(source);
