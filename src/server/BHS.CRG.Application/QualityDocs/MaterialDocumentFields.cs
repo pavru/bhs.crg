@@ -11,43 +11,77 @@ namespace BHS.CRG.Application.QualityDocs;
 
 /// <summary>Сохранённые источники и замены реквизитов для внутреннего предпросчёта ключей.</summary>
 internal sealed class MaterialDocumentFields(
-    IReadOnlyDictionary<Guid, DomainObject> objects,
-    IReadOnlyDictionary<Guid, QualityDocument> library,
+    MaterialDocumentFields.Sources sources,
     IReadOnlyDictionary<Guid, JsonElement>? replacements)
 {
     // Сохранённые ссылки проходят начальное раскрытие и повторные проходы перед подбором.
     public const int MaxPreparedReferenceDepth = (1 + RefReader.QualityInputReferencePasses) * RefReader.MaxReferenceDepth;
 
-    public static async Task<(Dictionary<Guid, DomainObject> Objects, Dictionary<Guid, QualityDocument> Library)> LoadAsync(
-        IEnumerable<DomainObject> rows, IReadOnlyDictionary<Guid, JsonElement> replacements,
+    public sealed class Sources(IReadOnlyDictionary<Guid, JsonElement> replacements,
         IRepository<DomainObject> objectRepo, IDocumentReferenceSourceReader documentReader,
-        IRepository<QualityDocument> qualityRepo, CancellationToken ct)
+        IRepository<QualityDocument> qualityRepo)
     {
-        var objects = rows.DistinctBy(row => row.Id).ToDictionary(row => row.Id);
-        var library = new Dictionary<Guid, QualityDocument>();
-        IReadOnlyList<DomainObject> pending = objects.Values.ToArray();
-        IReadOnlyList<QualityDocument> pendingLibrary = [];
-        var asked = objects.Keys.ToHashSet();
-        var askedWhole = objects.Values.Where(row => row.Facet is not null).Select(row => row.Id).ToHashSet();
+        private readonly Dictionary<Guid, DomainObject> objects = [];
+        private readonly Dictionary<Guid, QualityDocument> library = [];
+        private readonly HashSet<Guid> asked = [];
+        private readonly HashSet<Guid> askedWhole = [];
+        private readonly HashSet<(Guid Id, bool Whole)> missing = [];
 
-        while (pending.Count > 0 || pendingLibrary.Count > 0)
+        public DomainObject? FindObject(Guid id)
         {
-            var sources = pending.SelectMany(row => SourcesIn(row.Data.RootElement)
-                    .Concat(SourcesIn(row.Facet?.PluginData.RootElement ?? default))
-                    .Concat(SourcesIn(replacements.GetValueOrDefault(row.Id))))
-                .Concat(pendingLibrary.SelectMany(doc => SourcesIn(doc.Requisites.RootElement))).ToArray();
-            var wholeIds = sources.Where(source => source.Whole).Select(source => source.Id).Where(askedWhole.Add).ToArray();
-            var documents = wholeIds.Length == 0 ? [] : await documentReader.ReadDocumentReferenceSourcesAsync(wholeIds, ct);
-            var libraryIds = wholeIds.Except(documents.Select(doc => doc.Id)).ToArray();
-            pendingLibrary = libraryIds.Length == 0 ? [] : await qualityRepo.FindAsync(doc => libraryIds.Contains(doc.Id), ct);
-            foreach (var doc in pendingLibrary) library[doc.Id] = doc;
-            foreach (var doc in documents) asked.Add(doc.Id);
-            var ids = sources.Where(source => !source.Whole).Select(source => source.Id).Where(asked.Add).ToArray();
-            var linked = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id), ct);
-            pending = [.. documents, .. linked];
-            foreach (var row in pending) objects[row.Id] = row;
+            if (objects.TryGetValue(id, out var row)) return row;
+            if (!asked.Contains(id)) missing.Add((id, false));
+            return null;
         }
-        return (objects, library);
+
+        public DomainObject? LoadedObject(Guid id) => objects.GetValueOrDefault(id);
+
+        public QualityDocument? FindLibraryDocument(Guid id)
+        {
+            if (library.TryGetValue(id, out var doc)) return doc;
+            if (!askedWhole.Contains(id)) missing.Add((id, true));
+            return null;
+        }
+
+        public async Task LoadInitialAsync(IEnumerable<DomainObject> rows, CancellationToken ct)
+        {
+            foreach (var row in rows.DistinctBy(row => row.Id))
+            {
+                objects.Add(row.Id, row);
+                asked.Add(row.Id);
+                if (row.Facet is not null) askedWhole.Add(row.Id);
+            }
+            await LoadAsync(objects.Values.ToArray(), ct);
+        }
+
+        public Task<bool> LoadMissingAsync(CancellationToken ct) => LoadAsync([], ct);
+
+        private async Task<bool> LoadAsync(IReadOnlyList<DomainObject> pending, CancellationToken ct)
+        {
+            IReadOnlyList<QualityDocument> pendingLibrary = [];
+            var loaded = false;
+            while (pending.Count > 0 || pendingLibrary.Count > 0 || missing.Count > 0)
+            {
+                var references = pending.SelectMany(row => SourcesIn(row.Data.RootElement)
+                        .Concat(SourcesIn(row.Facet?.PluginData.RootElement ?? default))
+                        .Concat(SourcesIn(replacements.GetValueOrDefault(row.Id))))
+                    .Concat(pendingLibrary.SelectMany(doc => SourcesIn(doc.Requisites.RootElement)))
+                    .Concat(missing).ToArray();
+                missing.Clear();
+                var wholeIds = references.Where(source => source.Whole).Select(source => source.Id).Where(askedWhole.Add).ToArray();
+                var documents = wholeIds.Length == 0 ? [] : await documentReader.ReadDocumentReferenceSourcesAsync(wholeIds, ct);
+                var libraryIds = wholeIds.Except(documents.Select(doc => doc.Id)).ToArray();
+                pendingLibrary = libraryIds.Length == 0 ? [] : await qualityRepo.FindAsync(doc => libraryIds.Contains(doc.Id), ct);
+                foreach (var doc in pendingLibrary) library[doc.Id] = doc;
+                foreach (var doc in documents) asked.Add(doc.Id);
+                var ids = references.Where(source => !source.Whole).Select(source => source.Id).Where(asked.Add).ToArray();
+                var linked = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id), ct);
+                pending = [.. documents, .. linked];
+                foreach (var row in pending) objects[row.Id] = row;
+                loaded |= pending.Count > 0 || pendingLibrary.Count > 0;
+            }
+            return loaded;
+        }
     }
 
     public JsonElement EffectiveData(DomainObject row, ScopeAncestry scope, bool rejectMalformed = false)
@@ -61,7 +95,7 @@ internal sealed class MaterialDocumentFields(
             var value = DataOf(row);
             if (rejectMalformed && value.ValueKind != JsonValueKind.Object) return default;
             data.Add(value);
-            if (BaseRefReader.GetBaseRefId(value) is not { } id || !objects.TryGetValue(id, out var parent)
+            if (BaseRefReader.GetBaseRefId(value) is not { } id || sources.FindObject(id) is not { } parent
                 || !Contains(scope, parent.ScopeLevel, parent.ScopeId)) break;
             row = parent;
         }
@@ -153,7 +187,7 @@ internal sealed class MaterialDocumentFields(
     private (JsonElement Value, int RefDepth) ResolveFields(JsonElement value, ScopeAncestry scope, int refDepth)
     {
         while (refDepth < MaxPreparedReferenceDepth && RefReader.TryDocumentField(value, out var id, out var key)
-            && SetSource(id, scope) is { } source)
+            && InSet(sources.FindObject(id), scope) is { } source)
         {
             var data = DataOf(source);
             if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(key, out var field)) break;
@@ -165,7 +199,7 @@ internal sealed class MaterialDocumentFields(
 
     private (JsonElement Data, Guid TypeId)? ResolveCatalog(Guid id, ScopeAncestry scope)
     {
-        if (!objects.TryGetValue(id, out var entry)) return null;
+        if (sources.FindObject(id) is not { } entry) return null;
         var data = EffectiveData(entry, scope, rejectMalformed: true);
         return data.ValueKind == JsonValueKind.Object ? (data, entry.CompositeTypeId) : null;
     }
@@ -174,7 +208,7 @@ internal sealed class MaterialDocumentFields(
         Func<Guid, GenerationContext.SchemaKeyComparer> comparer)
     {
         if (scope.SetId is null) return null;
-        if (SetSource(id, scope) is { Facet: { } facet } source)
+        if (InSet(sources.LoadedObject(id), scope) is { Facet: { } facet } source)
         {
             var data = DataOf(source);
             if (data.ValueKind != JsonValueKind.Object) return null;
@@ -186,7 +220,7 @@ internal sealed class MaterialDocumentFields(
             return (Stamp(JsonSerializer.SerializeToElement(context.Data), source.CompositeTypeId),
                 new DocumentSource(source.CompositeTypeId, fieldKeys));
         }
-        return library.TryGetValue(id, out var doc) && Contains(scope, doc.Scope, doc.ScopeId)
+        return sources.FindLibraryDocument(id) is { } doc && Contains(scope, doc.Scope, doc.ScopeId)
             ? (QualityDocShape.Build(doc.Requisites.RootElement, doc.DisplayName, doc.DocumentTypeId,
                 doc.ScanBlobPath, doc.ScanFileName, doc.ScanMimeType), null)
             : null;
@@ -196,9 +230,8 @@ internal sealed class MaterialDocumentFields(
 
     private static readonly JsonElement EmptyObject = JsonSerializer.SerializeToElement(new Dictionary<string, object>());
 
-    private DomainObject? SetSource(Guid id, ScopeAncestry scope) =>
-        scope.SetId is { } set && objects.TryGetValue(id, out var row)
-            && row.ScopeLevel == CatalogScope.Set && row.ScopeId == set ? row : null;
+    private static DomainObject? InSet(DomainObject? row, ScopeAncestry scope) =>
+        scope.SetId is { } set && row is { ScopeLevel: CatalogScope.Set } && row.ScopeId == set ? row : null;
 
     private JsonElement DataOf(DomainObject row) =>
         replacements?.GetValueOrDefault(row.Id, row.Data.RootElement) ?? row.Data.RootElement;

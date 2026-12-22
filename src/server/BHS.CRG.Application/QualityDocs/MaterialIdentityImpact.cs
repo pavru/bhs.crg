@@ -59,26 +59,33 @@ public sealed class MaterialIdentityImpactHandler(
         var profileRows = profileTypes.Length == 0 || !rows.Any(row => row.IsDocument) ? []
             : await objectRepo.FindAsync(row => profileTypes.Contains(row.CompositeTypeId) && row.ScopeId != null, ct);
         var profiles = profileRows.ToLookup(row => (row.ScopeLevel, row.ScopeId, row.CompositeTypeId));
-        var (objects, library) = await MaterialDocumentFields.LoadAsync(rows.Concat(profileRows),
-            replacements, objectRepo, sourceReader, qualityRepo, ct);
-        var savedFields = new MaterialDocumentFields(objects, library, null);
-        var draftFields = new MaterialDocumentFields(objects, library, replacements);
+        var sources = new MaterialDocumentFields.Sources(replacements, objectRepo, sourceReader, qualityRepo);
+        await sources.LoadInitialAsync(rows.Concat(profileRows), ct);
+        var savedFields = new MaterialDocumentFields(sources, null);
+        var draftFields = new MaterialDocumentFields(sources, replacements);
         var scopes = new MaterialScopes(sets, sections, ct);
         var catalogMarker = RefProvenance.NewQualityReferenceKey();
         var profileData = new Dictionary<MaterialScope, (JsonElement Before, JsonElement After)>();
         var candidates = new List<KeyChange>();
-        foreach (var row in rows)
+        do
         {
-            var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
-            var ancestry = await scopes.AncestorsAsync(scope);
-            (JsonElement Before, JsonElement After) levels = default;
-            if (row.IsDocument && !profileData.TryGetValue(scope, out levels))
-                profileData[scope] = levels = (savedFields.Profiles(ancestry, beforeProfiles, profiles),
-                    draftFields.Profiles(ancestry, afterProfiles, profiles));
-            var old = ReadMaterialRows(row, before, after, savedFields, ancestry, levels.Before, catalogMarker);
-            var next = ReadMaterialRows(row, after, before, draftFields, ancestry, levels.After, catalogMarker, old);
-            candidates.AddRange(old.ChangesTo(next, scope));
+            profileData.Clear();
+            candidates.Clear();
+            foreach (var row in rows)
+            {
+                var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
+                var ancestry = await scopes.AncestorsAsync(scope);
+                (JsonElement Before, JsonElement After) levels = default;
+                if (row.IsDocument && !profileData.TryGetValue(scope, out levels))
+                    profileData[scope] = levels = (savedFields.Profiles(ancestry, beforeProfiles, profiles),
+                        draftFields.Profiles(ancestry, afterProfiles, profiles));
+                var old = ReadMaterialRows(row, before, after, savedFields, ancestry, levels.Before, catalogMarker);
+                var next = ReadMaterialRows(row, after, before, draftFields, ancestry, levels.After, catalogMarker, old);
+                candidates.AddRange(old.ChangesTo(next, scope));
+            }
         }
+        // Ссылки могут появиться после наложения базы, реквизитов и плагина.
+        while (await sources.LoadMissingAsync(ct));
         if (!schemaChanged && !untypedFieldsChanged && !candidates.Any(row => row.Before != row.After))
             return new(false, before.Fields, after.Fields, 0);
 
@@ -159,7 +166,7 @@ public sealed class MaterialIdentityImpactHandler(
         var document = row.IsDocument;
         var rootType = row.CompositeTypeId;
         var data = fields.EffectiveData(row, scope, rejectMalformed: !document);
-        var root = new MaterialRowPath("", "");
+        var root = new MaterialRowPath("", "", false, null);
         var rows = new MaterialRows();
         if (!document)
             Walk(data, rootType, root, -1, 0, null);
@@ -226,16 +233,28 @@ public sealed class MaterialIdentityImpactHandler(
         }
     }
 
-    private readonly record struct MaterialRowPath(string Exact, string Alias)
+    private sealed class MaterialRowPath(string exact, string segment, bool allowsAlias, MaterialRowPath? parent)
     {
-        public MaterialRowPath Append(string key, bool allowsAlias = false)
+        public string Exact { get; } = exact;
+        private string Segment { get; } = segment;
+        private bool AllowsAlias { get; } = allowsAlias;
+        private MaterialRowPath? Parent { get; } = parent;
+
+        public MaterialRowPath Append(string key, bool allowsAlias = false) =>
+            new($"{Exact}/{Escape(key)}", key, allowsAlias, this);
+
+        public bool Matches(MaterialRowPath other)
         {
-            var exact = Escape(key);
-            var folded = allowsAlias ? key.ToUpperInvariant() : key;
-            // Не объединяем символы, у которых преобразование регистра шире OrdinalIgnoreCase.
-            var alias = allowsAlias && StringComparer.OrdinalIgnoreCase.Equals(key, folded)
-                ? $"i:{Escape(folded)}" : $"s:{exact}";
-            return new($"{Exact}/{exact}", $"{Alias}/{alias}");
+            MaterialRowPath? left = this;
+            MaterialRowPath? right = other;
+            while (left is not null && right is not null)
+            {
+                if (left.Segment != right.Segment && (!left.AllowsAlias || !right.AllowsAlias
+                        || !StringComparer.OrdinalIgnoreCase.Equals(left.Segment, right.Segment))) return false;
+                left = left.Parent;
+                right = right.Parent;
+            }
+            return left is null && right is null;
         }
 
         private static string Escape(string key) =>
@@ -245,16 +264,22 @@ public sealed class MaterialIdentityImpactHandler(
     private sealed class MaterialRows
     {
         private readonly Dictionary<string, Row> exact = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, Row> aliases = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<string>> byFoldedPath = new(StringComparer.OrdinalIgnoreCase);
 
         public void Add(MaterialRowPath path, MaterialMatchKeys keys)
         {
             var row = new Row(path, keys);
-            exact[path.Exact] = row;
-            aliases[path.Alias] = row;
+            if (!exact.TryAdd(path.Exact, row))
+            {
+                exact[path.Exact] = row;
+                return;
+            }
+            if (!byFoldedPath.TryGetValue(path.Exact, out var sameLetters))
+                byFoldedPath.Add(path.Exact, sameLetters = []);
+            sameLetters.Add(path.Exact);
         }
 
-        public bool Contains(MaterialRowPath path) => exact.ContainsKey(path.Exact) || aliases.ContainsKey(path.Alias);
+        public bool Contains(MaterialRowPath path) => exact.ContainsKey(path.Exact) || MatchingRows(path).Any();
 
         public IEnumerable<KeyChange> ChangesTo(MaterialRows next, MaterialScope scope)
         {
@@ -263,13 +288,29 @@ public sealed class MaterialIdentityImpactHandler(
             {
                 // Сначала сохраняем точный путь, даже если сменился тип или источник поля.
                 var remains = next.exact.TryGetValue(before.Path.Exact, out var after)
-                    || next.aliases.TryGetValue(before.Path.Alias, out after) && !exact.ContainsKey(after.Path.Exact);
+                    || TryMatchAlias(next, before.Path, matched, out after);
                 if (remains) matched.Add(after.Path.Exact);
                 yield return new(before.Keys, remains ? after.Keys : EmptyKeys, scope, !remains);
             }
             foreach (var after in next.exact.Values)
                 if (!matched.Contains(after.Path.Exact)) yield return new(EmptyKeys, after.Keys, scope, false);
         }
+
+        private bool TryMatchAlias(MaterialRows next, MaterialRowPath path, HashSet<string> matched, out Row after)
+        {
+            foreach (var candidate in next.MatchingRows(path))
+            {
+                if (exact.ContainsKey(candidate.Path.Exact) || matched.Contains(candidate.Path.Exact)) continue;
+                after = candidate;
+                return true;
+            }
+            after = default;
+            return false;
+        }
+
+        private IEnumerable<Row> MatchingRows(MaterialRowPath path) =>
+            byFoldedPath.TryGetValue(path.Exact, out var sameLetters)
+                ? sameLetters.Select(key => exact[key]).Where(row => path.Matches(row.Path)) : [];
 
         private readonly record struct Row(MaterialRowPath Path, MaterialMatchKeys Keys);
     }
