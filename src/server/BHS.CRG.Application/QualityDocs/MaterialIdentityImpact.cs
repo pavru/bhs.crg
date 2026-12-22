@@ -285,6 +285,7 @@ public sealed class MaterialIdentityImpactHandler(
             if (group.Select(row => row.Link.QualityDocumentId).Distinct().Skip(1).Any())
                 conflicting.UnionWith(group.Select(row => row.Link.Id));
         var movedByKey = moved.OrderBy(row => row.Link.Scope).ToLookup(row => row.Key, row => row.Link);
+        var retainedUses = new HashSet<(Guid LinkId, MaterialScope View)>();
         foreach (var (before, keys, view) in expected)
         {
             MaterialQualityLink? winner = null;
@@ -303,9 +304,10 @@ public sealed class MaterialIdentityImpactHandler(
                 if (before is not null) conflicting.Add(before.Id);
                 conflicting.Add(winner.Id);
             }
-            if (winner is not null) removedUses.Remove((winner.Id, view));
+            if (winner is not null && removedUses.Contains((winner.Id, view)))
+                retainedUses.Add((winner.Id, view));
         }
-        lost.UnionWith(removedUses.Select(use => use.LinkId));
+        lost.UnionWith(removedUses.Where(use => !retainedUses.Contains(use)).Select(use => use.LinkId));
         affected.UnionWith(lost);
         affected.UnionWith(conflicting);
         affected.UnionWith(unverified);
