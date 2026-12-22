@@ -1,5 +1,4 @@
 using System.Text.Json;
-using BHS.CRG.Application.Common;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.DataSets;
@@ -10,11 +9,20 @@ namespace BHS.CRG.Tests.QualityDocs;
 
 public partial class IdentityImpactHandlerTests
 {
-    private sealed class EmptyScopeSubtree : IScopeSubtree
+    private sealed class SourceReader(IReadOnlyList<DomainObject> rows) : IDocumentReferenceSourceReader
     {
-        public Task<IReadOnlyList<Guid>> SetIdsUnderAsync(CatalogScope scope, Guid? id, CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<Guid>>([]);
+        public Task<IReadOnlyList<DomainObject>> ReadDocumentReferenceSourcesAsync(Guid[] ids, CancellationToken ct)
+            => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<DomainObject>> ReadIdentityImpactSourcesAsync(Guid[] materialTypes, CancellationToken ct)
+            => Task.FromResult<IReadOnlyList<DomainObject>>(rows.Where(row => materialTypes.Contains(row.CompositeTypeId)
+                || row.ScopeLevel == CatalogScope.Set && row.ScopeId != null && row.IsDocument).ToArray());
     }
+
+    private static MaterialIdentityImpactHandler Preview(DocumentType[] types, MaterialQualityLink[] links,
+        DomainObject[] rows, DataSetBinding[]? bindings = null) =>
+        new(new FakeRepo<DocumentType>(types), new FakeRepo<MaterialQualityLink>(links), new SourceReader(rows),
+            new FakeRepo<DocumentSet>([]), new FakeRepo<Section>([]), new BindingReader(bindings ?? []));
 
     private sealed class BindingReader(IReadOnlyList<DataSetBinding> bindings) : IEffectiveDataSetBindingReader
     {
@@ -33,9 +41,7 @@ public partial class IdentityImpactHandlerTests
         using var draft = JsonDocument.Parse($$"""
             {"fields":[{"key":"Примечание","type":"complex","typeId":"{{detail.Id}}"}]}
             """);
-        var handler = new MaterialIdentityImpactHandler(new FakeRepo<DocumentType>([type, detail, document]),
-            new FakeRepo<MaterialQualityLink>([]), new FakeRepo<DomainObject>([]),
-            new EmptyScopeSubtree(), new BindingReader([]));
+        var handler = Preview([type, detail, document], [], []);
 
         var impact = await handler.Handle(new(document.Id, draft), default);
 
@@ -70,9 +76,7 @@ public partial class IdentityImpactHandlerTests
             ["Наименование"] = "Муфта",
             ["ЕдИзм"] = new Dictionary<string, object> { ["$ref"] = "catalog", ["entryId"] = Guid.NewGuid() },
         });
-        var handler = new MaterialIdentityImpactHandler(new FakeRepo<DocumentType>([type]),
-            new FakeRepo<MaterialQualityLink>([firstDoc, secondDoc]), new FakeRepo<DomainObject>([first, second]),
-            new EmptyScopeSubtree(), new BindingReader([]));
+        var handler = Preview([type], [firstDoc, secondDoc], [first, second]);
 
         using var draft = JsonDocument.Parse("""
             { "fields": [
@@ -126,9 +130,7 @@ public partial class IdentityImpactHandlerTests
         documentRow.EnsureFacet();
         var bindings = fromDataSet ? new[] { DataSetBinding.For(documentRow.Id, Guid.NewGuid(), "Материалы", "{}") } : [];
         var link = MaterialQualityLink.Create(CatalogScope.System, null, "муфта", Guid.NewGuid());
-        var handler = new MaterialIdentityImpactHandler(new FakeRepo<DocumentType>([baseType, type, document]),
-            new FakeRepo<MaterialQualityLink>([link]), new FakeRepo<DomainObject>([catalogRow, documentRow]),
-            new EmptyScopeSubtree(), new BindingReader(bindings));
+        var handler = Preview([baseType, type, document], [link], [catalogRow, documentRow], bindings);
 
         var impact = await handler.Handle(new(type.Id, draft), default);
 
@@ -146,8 +148,7 @@ public partial class IdentityImpactHandlerTests
         var row = DomainObject.Create(type.Id, "Муфта", ReferenceData("муфта", unit), CatalogScope.System, null);
         var key = MaterialIdentity.KeyOf(row.Data.RootElement, ["Наименование", "ЕдИзм"]);
         var link = MaterialQualityLink.Create(CatalogScope.System, null, key, Guid.NewGuid());
-        var handler = new MaterialIdentityImpactHandler(new FakeRepo<DocumentType>([type]),
-            new FakeRepo<MaterialQualityLink>([link]), new FakeRepo<DomainObject>([row]), new EmptyScopeSubtree(), new BindingReader([]));
+        var handler = Preview([type], [link], [row]);
         using var draft = JsonDocument.Parse(type.Schema.RootElement.GetRawText().Replace("\"string\"", "\"text\"", StringComparison.Ordinal));
 
         var unchanged = await handler.Handle(new(type.Id, draft), default);
@@ -172,9 +173,7 @@ public partial class IdentityImpactHandlerTests
         var old = MaterialIdentity.KeyOf(initial.RootElement, ["Наименование", "ЕдИзм"], new HashSet<string> { "ЕдИзм" });
         var local = MaterialQualityLink.Create(CatalogScope.Set, firstSet, old, Guid.NewGuid());
         var global = MaterialQualityLink.Create(CatalogScope.System, null, old, Guid.NewGuid());
-        var handler = new MaterialIdentityImpactHandler(new FakeRepo<DocumentType>([type]),
-            new FakeRepo<MaterialQualityLink>([local, global]), new FakeRepo<DomainObject>([first, second]),
-            new EmptyScopeSubtree(), new BindingReader([]));
+        var handler = Preview([type], [local, global], [first, second]);
 
         var impact = await handler.Handle(new(type.Id, type.Schema,
             [new(first.Id, ReferenceData("муфта", Guid.NewGuid()).RootElement),

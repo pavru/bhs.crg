@@ -3,6 +3,7 @@ namespace BHS.CRG.Tests.Configuration;
 public partial class ArchiveReadInventoryTests
 {
     private static readonly Dictionary<string, Row> Reads = CoreAndModuleReads().Concat(WorkTypeGroupReads())
+        .Concat(QualityDocumentReads())
         .ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
 
     private static Dictionary<string, Row> WorkTypeGroupReads() => new(StringComparer.Ordinal)

@@ -81,17 +81,21 @@ public class GenerationContext
     public static GenerationContext FromJson(JsonDocument requisites, JsonDocument pluginData,
         IEnumerable<string>? schemaKeys = null)
     {
-        var ctx = new GenerationContext(schemaKeys);
+        var ctx = FromRequisites(requisites.RootElement, schemaKeys);
+        foreach (var prop in pluginData.RootElement.EnumerateObject())
+            ctx.SetExternalValue(prop.Name, prop.Value.Clone());
+        return ctx;
+    }
 
-        foreach (var prop in requisites.RootElement.EnumerateObject())
+    internal static GenerationContext FromRequisites(JsonElement requisites, IEnumerable<string>? schemaKeys)
+    {
+        var ctx = new GenerationContext(schemaKeys);
+        foreach (var prop in requisites.EnumerateObject())
         {
             ctx.Set(prop.Name, prop.Value.Clone());
             // Словарь контекста сохраняет первое написание ключа, а значение берёт из последнего.
             ctx._requisiteKeys[prop.Name] = prop.Name;
         }
-
-        foreach (var prop in pluginData.RootElement.EnumerateObject())
-            ctx.SetExternalValue(prop.Name, prop.Value.Clone());
 
         return ctx;
     }

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -24,8 +25,9 @@ public sealed record MaterialIdentityImpactQuery(Guid TypeId, JsonDocument Draft
 public sealed class MaterialIdentityImpactHandler(
     IRepository<DocumentType> typeRepo,
     IRepository<MaterialQualityLink> linkRepo,
-    IRepository<DomainObject> objectRepo,
-    IScopeSubtree subtree,
+    IDocumentReferenceSourceReader sourceReader,
+    IRepository<DocumentSet> sets,
+    IRepository<Section> sections,
     IEffectiveDataSetBindingReader bindingReader
 ) : IRequestHandler<MaterialIdentityImpactQuery, MaterialIdentityImpact>
 {
@@ -45,17 +47,14 @@ public sealed class MaterialIdentityImpactHandler(
 
         var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
         var containers = before.Containers.Union(after.Containers).ToArray();
-        var documentTypes = types.Where(type => type.Kind == DocumentTypeKind.Document).Select(type => type.Id).ToHashSet();
-        var rows = await objectRepo.FindAsync(row => containers.Contains(row.CompositeTypeId)
-            || row.ScopeLevel == CatalogScope.Set && documentTypes.Contains(row.CompositeTypeId), ct);
+        var rows = await sourceReader.ReadIdentityImpactSourcesAsync(containers, ct);
         var candidates = new List<KeyChange>();
         foreach (var row in rows)
         {
             var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
-            var document = scope.Level == CatalogScope.Set && scope.Id is not null && documentTypes.Contains(row.CompositeTypeId);
-            var old = ReadMaterialRows(row.Data.RootElement, row.CompositeTypeId, before, document);
+            var old = ReadMaterialRows(row.Data.RootElement, row.CompositeTypeId, before, row.IsDocument);
             var next = ReadMaterialRows(replacements.GetValueOrDefault(row.Id, row.Data.RootElement),
-                row.CompositeTypeId, after, document);
+                row.CompositeTypeId, after, row.IsDocument);
             foreach (var key in old.Keys.Union(next.Keys))
                 candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
         }
@@ -63,24 +62,24 @@ public sealed class MaterialIdentityImpactHandler(
             return new(false, before.Fields, after.Fields, 0);
 
         var links = await linkRepo.GetAllAsync(ct);
-        var scopes = new MaterialScopes(subtree, ct);
+        var scopes = new MaterialScopes(sets, sections, ct);
         var unverified = links.Count > 0 && keyShapeChanged
-            ? await UnverifiedLinksAsync(documentTypes, links, scopes, ct) : [];
+            ? await UnverifiedLinksAsync(rows, links, scopes, ct) : [];
         var effects = await AssessAsync(links, candidates, keyShapeChanged, after.QualityField is not null, scopes, unverified);
         return new(true, before.Fields, after.Fields, effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
     }
 
-    private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlySet<Guid> documentTypes,
+    private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlyList<DomainObject> rows,
         IReadOnlyList<MaterialQualityLink> links, MaterialScopes scopes, CancellationToken ct)
     {
         // Реквизиты не содержат строки источника. Для проверки берём владельцев действующих привязок.
         var bindings = await bindingReader.ReadAsync(ct);
         if (bindings.Count == 0) return [];
-        var owners = bindings.Select(binding => binding.OwnerId).Distinct().ToArray();
-        var documents = await objectRepo.FindAsync(row => owners.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set
-            && documentTypes.Contains(row.CompositeTypeId), ct);
+        var owners = bindings.Select(binding => binding.OwnerId).ToHashSet();
+        var boundSets = rows.Where(row => row.IsDocument && row.ScopeLevel == CatalogScope.Set && owners.Contains(row.Id))
+            .Select(row => row.ScopeId).OfType<Guid>().Distinct();
         var unverified = new HashSet<Guid>();
-        foreach (var set in documents.Select(row => row.ScopeId).OfType<Guid>().Distinct())
+        foreach (var set in boundSets)
             foreach (var link in links)
                 if (await scopes.VisibleAsync(MaterialScope.Of(link), new(CatalogScope.Set, set)))
                     unverified.Add(link.Id);
@@ -89,12 +88,25 @@ public sealed class MaterialIdentityImpactHandler(
 
     private static readonly MaterialMatchKeys EmptyKeys = new("", "");
 
-    private sealed record KeyShape(string[] Fields, string? QualityField, MaterialKeySchema Schema, HashSet<Guid> Containers);
+    private sealed record KeyShape(string[] Fields, string? QualityField, MaterialKeySchema Schema, HashSet<Guid> Containers,
+        IReadOnlyDictionary<Guid, DocumentType> Types)
+    {
+        private readonly Dictionary<Guid, string[]> documentKeys = [];
+
+        public string[] DocumentKeys(Guid typeId)
+        {
+            if (!documentKeys.TryGetValue(typeId, out var keys))
+                documentKeys[typeId] = keys = DocumentTypeSchemaReader.EffectiveFields(typeId, Types)
+                    .Select(field => field.Key).ToArray();
+            return keys;
+        }
+    }
 
     private static KeyShape ReadShape(IReadOnlyList<DocumentType> types)
     {
         var schema = new MaterialKeySchema(types);
-        return new(MaterialIdentity.KeysOf(types), MaterialIdentity.QualityDocFieldOf(types), schema, schema.MaterialContainers());
+        return new(MaterialIdentity.KeysOf(types), MaterialIdentity.QualityDocFieldOf(types), schema,
+            schema.MaterialContainers(), types.ToDictionary(type => type.Id));
     }
 
     private static bool HasChangedMaterialTypes(IReadOnlyList<DocumentType> before, IReadOnlyList<DocumentType> after)
@@ -121,7 +133,15 @@ public sealed class MaterialIdentityImpactHandler(
         KeyShape shape, bool document)
     {
         var rows = new Dictionary<string, MaterialMatchKeys>(StringComparer.Ordinal);
-        Walk(data, rootType, "", -1);
+        if (!document)
+            Walk(data, rootType, "", -1);
+        else if (data.ValueKind == JsonValueKind.Object && !data.TryGetProperty("$ref", out _))
+        {
+            var context = GenerationContext.FromRequisites(data, shape.DocumentKeys(rootType));
+            foreach (var (key, value) in context.Data)
+                if (value is JsonElement field)
+                    Walk(field, shape.Schema.ContextFieldType(rootType, key), $"/{EscapePath(key)}", 0);
+        }
         return rows;
 
         void Walk(JsonElement value, Guid? declaredType, string path, int depth)
@@ -135,7 +155,7 @@ public sealed class MaterialIdentityImpactHandler(
             }
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
             var type = shape.Schema.TypeOf(value, declaredType);
-            var candidate = document ? depth >= 0 : type is { } id && shape.Schema.IsMaterial(id);
+            var candidate = document || type is { } id && shape.Schema.IsMaterial(id);
             if (candidate && (shape.QualityField is null || !MaterialIdentity.HasQualityDoc(value, shape.QualityField)))
             {
                 var keys = MaterialIdentity.MatchKeysOf(value, shape.Fields, shape.Schema.ReferenceFields(type));
@@ -144,8 +164,7 @@ public sealed class MaterialIdentityImpactHandler(
             foreach (var property in value.EnumerateObject())
             {
                 if (depth >= 0 && property.Name == shape.QualityField) continue;
-                var childType = document && depth < 0 ? shape.Schema.ContextFieldType(rootType, property.Name)
-                    : shape.Schema.FieldType(type, property.Name);
+                var childType = shape.Schema.FieldType(type, property.Name);
                 if (document || childType is not null)
                     Walk(property.Value, childType, $"{path}/{EscapePath(property.Name)}", depth + 1);
             }
@@ -255,29 +274,23 @@ public sealed class MaterialIdentityImpactHandler(
         return (affected.Count, lost.Count, conflicting.Count);
     }
 
-    private sealed class MaterialScopes(IScopeSubtree subtree, CancellationToken ct)
+    private sealed class MaterialScopes(IRepository<DocumentSet> sets, IRepository<Section> sections, CancellationToken ct)
     {
-        private readonly Dictionary<MaterialScope, IReadOnlyList<Guid>> sets = [];
-        private readonly Dictionary<(MaterialScope, MaterialScope), bool> visibility = [];
+        private readonly Dictionary<MaterialScope, ScopeAncestry> ancestry = [];
 
         public async ValueTask<bool> VisibleAsync(MaterialScope source, MaterialScope view)
         {
             if (source.Level == CatalogScope.System) return true;
-            if (source.Level < view.Level) return false;
+            if (source.Level < view.Level || source.Id is null) return false;
             if (source.Level == view.Level) return source.Id == view.Id;
-            if (!visibility.TryGetValue((source, view), out var result))
+            if (!ancestry.TryGetValue(view, out var parents))
+                ancestry[view] = parents = await ScopeAncestry.ResolveAsync(view.Level, view.Id, sets, sections, ct);
+            return source.Level switch
             {
-                var inside = await SetsAsync(source);
-                visibility[(source, view)] = result = (await SetsAsync(view)).Any(inside.Contains);
-            }
-            return result;
-        }
-
-        public async Task<IReadOnlyList<Guid>> SetsAsync(MaterialScope scope)
-        {
-            if (!sets.TryGetValue(scope, out var ids))
-                sets[scope] = ids = await subtree.SetIdsUnderAsync(scope.Level, scope.Id, ct);
-            return ids;
+                CatalogScope.Construction => source.Id == parents.ConstructionId,
+                CatalogScope.Section => source.Id == parents.SectionId,
+                _ => false,
+            };
         }
     }
 }

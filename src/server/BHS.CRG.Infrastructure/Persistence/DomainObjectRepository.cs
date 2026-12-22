@@ -20,6 +20,12 @@ public partial class DomainObjectRepository(AppDbContext db) : Repository<Domain
         await Db.DomainObjects.AsNoTracking().Include(row => row.Facet)
             .Where(row => ids.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set && row.Facet != null).ToListAsync(ct);
 
+    public async Task<IReadOnlyList<DomainObject>> ReadIdentityImpactSourcesAsync(Guid[] materialTypes, CancellationToken ct) =>
+        await Db.DomainObjects.AsNoTracking()
+            .Where(row => materialTypes.Contains(row.CompositeTypeId)
+                || row.ScopeLevel == CatalogScope.Set && row.ScopeId != null && row.Facet != null)
+            .Include(row => row.Facet).ToListAsync(ct);
+
     public async Task<HashSet<Guid>> OnecMatchTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
         (await Db.OnecMatches.Where(match => match.LocalPositionId != null && ids.Contains(match.LocalPositionId.Value))
             .Select(match => match.LocalPositionId!.Value).Distinct().ToListAsync(ct)).ToHashSet();
