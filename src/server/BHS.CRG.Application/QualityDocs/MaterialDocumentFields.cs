@@ -51,21 +51,24 @@ internal sealed class MaterialDocumentFields(
                 asked.Add(row.Id);
                 if (row.Facet is not null) askedWhole.Add(row.Id);
             }
-            await LoadAsync(objects.Values.ToArray(), ct);
+            await LoadAsync(objects.Values.ToArray(), MaxPreparedReferenceDepth, ct);
         }
 
-        public Task<bool> LoadMissingAsync(CancellationToken ct) => LoadAsync([], ct);
+        // Поздно найденные ссылки дочитывает сам резолвер, в пределах оставшегося бюджета.
+        public Task<bool> LoadMissingAsync(CancellationToken ct) => LoadAsync([], 0, ct);
 
-        private async Task<bool> LoadAsync(IReadOnlyList<DomainObject> pending, CancellationToken ct)
+        private async Task<bool> LoadAsync(IReadOnlyList<DomainObject> pending, int eagerReferenceDepth, CancellationToken ct)
         {
             IReadOnlyList<QualityDocument> pendingLibrary = [];
             var loaded = false;
             while (pending.Count > 0 || pendingLibrary.Count > 0 || missing.Count > 0)
             {
-                var references = pending.SelectMany(row => SourcesIn(row.Data.RootElement)
-                        .Concat(SourcesIn(row.Facet?.PluginData.RootElement ?? default))
-                        .Concat(SourcesIn(replacements.GetValueOrDefault(row.Id))))
-                    .Concat(pendingLibrary.SelectMany(doc => SourcesIn(doc.Requisites.RootElement)))
+                var followReferences = eagerReferenceDepth > 0;
+                if (followReferences) eagerReferenceDepth--;
+                var references = pending.SelectMany(row => SourcesIn(row.Data.RootElement, followReferences)
+                        .Concat(SourcesIn(row.Facet?.PluginData.RootElement ?? default, followReferences))
+                        .Concat(SourcesIn(replacements.GetValueOrDefault(row.Id), followReferences)))
+                    .Concat(pendingLibrary.SelectMany(doc => SourcesIn(doc.Requisites.RootElement, followReferences)))
                     .Concat(missing).ToArray();
                 missing.Clear();
                 var wholeIds = references.Where(source => source.Whole).Select(source => source.Id).Where(askedWhole.Add).ToArray();
@@ -304,9 +307,10 @@ internal sealed class MaterialDocumentFields(
         _ => null,
     };
 
-    private static IEnumerable<(Guid Id, bool Whole)> SourcesIn(JsonElement value)
+    private static IEnumerable<(Guid Id, bool Whole)> SourcesIn(JsonElement value, bool followReferences = true)
     {
         if (BaseRefReader.GetBaseRefId(value) is { } baseId) yield return (baseId, false);
+        if (!followReferences) yield break;
         if (CatalogRefs.EntryId(value) is { } entryId) yield return (entryId, false);
         else if (RefReader.TryDocumentField(value, out var sourceId, out _)) yield return (sourceId, false);
         else if (RefReader.TryDocumentInstance(value, out var documentId)) yield return (documentId, true);

@@ -6,7 +6,10 @@ using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Tests.Support;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -198,15 +201,23 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(1, false, false)]
-    [InlineData(1, true, false)]
-    [InlineData(2, false, false)]
-    [InlineData(2, false, true)]
-    [InlineData(MaterialDocumentFields.MaxPreparedReferenceDepth - 1, false, false)]
-    [InlineData(MaterialDocumentFields.MaxPreparedReferenceDepth, false, false)]
-    public async Task IdentityImpact_ReadsMaterialThroughCatalogReferenceChain(int wrappers, bool archiveWrapper, bool cycle)
+    [InlineData(1, false, false, "catalog")]
+    [InlineData(1, true, false, "catalog")]
+    [InlineData(2, false, false, "catalog")]
+    [InlineData(2, false, true, "catalog")]
+    [InlineData(MaterialDocumentFields.MaxPreparedReferenceDepth - 1, false, false, "catalog")]
+    [InlineData(MaterialDocumentFields.MaxPreparedReferenceDepth, false, false, "catalog")]
+    [InlineData(95, true, false, "catalog")]
+    [InlineData(95, true, false, "composed")]
+    [InlineData(95, true, false, "base")]
+    public async Task IdentityImpact_ReadsMaterialThroughCatalogReferenceChain(int wrappers, bool archiveWrapper, bool cycle,
+        string mode)
     {
-        using var scope = fixture.Services.CreateScope();
+        var checkReads = wrappers == 95;
+        var probe = new MaterialReadQueryProbe();
+        await using var host = checkReads ? fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddDbContext<AppDbContext>(options => options.AddInterceptors(probe)))) : null;
+        using var scope = (host ?? fixture).Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
         var cardType = await m.Send(new CreateDocumentTypeCommand("Карточки деталей", "CatalogReferenceChain",
@@ -225,8 +236,9 @@ public partial class QualityDocContextShapeTests
         for (var i = 0; i < wrappers; i++)
         {
             var typeId = i == wrappers - 1 ? outerType : cardType.Id;
+            var data = mode == "base" ? $$"""{'_baseRef':'{{outerId}}'}""" : CatalogReference(outerId);
             var wrapper = await m.Send(new CreateCommonDataEntryCommand($"Карточка-указатель {i}", typeId,
-                J(CatalogReference(outerId)), CatalogScope.System, null));
+                J(data), CatalogScope.System, null));
             outerId = wrapper.Id;
         }
         var actType = await m.Send(new CreateDocumentTypeCommand("Акт с карточкой-указателем", "CatalogReferenceOwner",
@@ -234,9 +246,15 @@ public partial class QualityDocContextShapeTests
             {'fields':[{'key':'ПрочиеСтроки','type':'complex','typeId':'{{cardType.Id}}'}]}
             """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
-        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
-            {'ПрочиеСтроки':{{CatalogReference(outerId)}} }
-            """)));
+        var reference = CatalogReference(outerId);
+        if (mode == "composed")
+        {
+            var sourceDocument = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+            await m.Send(new UpdateRequisitesCommand(sourceDocument.Id, J("{'$ref':'catalog'}")));
+            await m.Send(new UpdatePluginDataCommand(sourceDocument.Id, J($$"""{'entryId':'{{outerId}}'}""")));
+            reference = $$"""{'$ref':'instance','instanceId':'{{sourceDocument.Id}}'}""";
+        }
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""{'ПрочиеСтроки':{{reference}} }""")));
         if (archiveWrapper)
             Assert.Equal(ArchiveOutcome.Changed,
                 await scope.ServiceProvider.GetRequiredService<IRecordArchive>().SetAsync(outerId, true));
@@ -244,11 +262,11 @@ public partial class QualityDocContextShapeTests
         var key = useTypedOuter ? $"муфта | {unit.Id}" : "муфта";
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key)], certificate.Id));
         var before = await PreparedRow();
-        var withinLimit = wrappers < MaterialDocumentFields.MaxPreparedReferenceDepth;
+        var withinLimit = mode == "base" || wrappers < MaterialDocumentFields.MaxPreparedReferenceDepth;
         if (withinLimit)
         {
             Assert.Equal("QA-CATALOG-CHAIN", CertificateName(before));
-            Assert.Equal(wrappers < RefReader.MaxReferenceDepth ? outerType : cardType.Id,
+            Assert.Equal(mode == "base" || wrappers < RefReader.MaxReferenceDepth ? outerType : cardType.Id,
                 before.GetProperty(TypeStamper.TypeIdKey).GetGuid());
         }
         else
@@ -258,8 +276,20 @@ public partial class QualityDocContextShapeTests
         }
 
         using var replacement = cycle ? J(CatalogReference(outerId)) : Article("Фланец");
+        if (checkReads) probe.Reset(scope.ServiceProvider.GetRequiredService<AppDbContext>());
         var preview = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, materialSchema,
             [new(source.Id, replacement.RootElement)]));
+        if (checkReads)
+        {
+            var expectedCardReads = mode switch
+            {
+                "base" => wrappers + 1,
+                "composed" => RefReader.QualityInputReferencePasses * RefReader.MaxReferenceDepth,
+                _ => MaterialDocumentFields.MaxPreparedReferenceDepth
+            };
+            // Один запрос читает исходные строки, остальные последовательно дочитывают карточки цепочки.
+            Assert.Equal(1 + expectedCardReads, probe.CatalogReads);
+        }
         await m.Send(new UpdateCommonDataEntryCommand(source.Id, "Фланец", replacement, TestAccess.All, source.Version));
         var after = await PreparedRow();
         if (withinLimit && !cycle)
@@ -273,7 +303,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(cycle ? 1 : 0, preview.LostLinks);
 
         static string CatalogReference(Guid id) => $$"""{'$ref':'catalog','entryId':'{{id}}'}""";
-        JsonDocument Article(string name) => J($$"""
+        JsonDocument Article(string name) => checkReads ? J($$"""{'Артикул':'{{name}}'}""") : J($$"""
             {'Артикул':'{{name}}','Единица':{{CatalogReference(unit.Id)}} }
             """);
         async Task<JsonElement> PreparedRow() => (JsonElement)(await BuildPreparedAsync(scope, act.Id)).Data["ПрочиеСтроки"]!;
