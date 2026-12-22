@@ -397,15 +397,21 @@ CSV-запрос со старым UUID в фигурных скобках, од
 При ревью сначала сверить выбор источников и областей, затем раскрытие строк и отдельных значений,
 сопоставление реквизитов, предел раскрытия и сценарии 2D.
 
+Шаг 2L слит в [#2377](https://github.com/pavru/bhs.crg/pull/2377). Начальная база 2M — `f116207a1`, версия 3.6.31.
+
 ### PR 2M. Зависимости табличного CSV
 
 После 2L. Оценка 640–800 строк, 5–14 файлов. Источник определяет тип строки и активный маппинг одновременно. Их нужно проверять вместе с преобразованием значений и умолчаниями табличных полей.
 
-- [ ] 2.29 [ID-8] Перенести табличные зависимости MaterialBindingDependencies. Из CatalogTransition взять IdentityImpact_ChecksOnlyEnabledCsvVariants, из SchemaDependencies взять IdentityImpact_WarnsWhenCsvCanNoLongerResolveCatalogIdentity и IdentityImpact_WarnsWhenEffectiveCsvRowChangesKeyValues. Сценарии с точным ключом выполнять на подготовленном пути из 2D. Смена поля поиска в @@ref при прежнем составе ключа показывает UnverifiedLinks. Проверить оба маппинга, базу, подтип, отсутствие типа и несколько источников. Предупреждение в действующем редакторе схем проверить при переключении в 2U.
-- [ ] 2.62 [ID-8] Взять фикстуру CsvImpact.CatalogProjection_ChecksCsvBeforeRestoringTheFirstIdentityTag с явно заданными типами, `@@ref` и связями QA-EXACT и QA-LEGACY. До и после снятия первого тега сравнить точный и резервный подбор через 2D. Проверить UnverifiedLinks = 2 для черновика, возвращающего первый тег. Расширить эту проверку в 2Q, 2S3 и 2U.
-- [ ] 2.65 [ID-8] Взять из CsvImpact `IdentityImpact_ChecksCertificateDefaultInAnUnmappedCsvField` и `IdentityImpact_ChecksInlineCertificateCoercionInATabularBinding` вместе с ветвями `HasQualityDefault` и `UsesChangedConversion`, нужными табличному вызову `MaterialBindingDependencies`. Внутренним запросом 2K проверить непустое умолчание в несопоставленном поле, сопоставленное поле и пробельное умолчание, а также смену числа на строку внутри `@@inline`. Сверить `Changed` и `UnverifiedLinks` по всем вариантам. Результаты штатного предпросчёта и генерации проверить на этих же фикстурах в 2U.
-- [ ] 2.70 [ID-8] Перенести из SchemaDependencies два табличных варианта `IdentityImpact_WarnsWhenInlineCsvChangesKeyValues` (`scalar=false`) для `@@inline` с артикулом и партией в маппинге привязки и источника. Проверить одну затронутую и непроверенную связь, неизменный состав ключа, отсутствие влияния на соседний комплект и правку неключевого поля. Зафиксировать общую фикстуру для скалярного варианта в 2N и штатной генерации в 2U.
-- [ ] 2.30 [ID-8] До ревью 2M сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+- [x] 2.29 [ID-8] Перенести табличные зависимости MaterialBindingDependencies. Из CatalogTransition взять IdentityImpact_ChecksOnlyEnabledCsvVariants, из SchemaDependencies взять IdentityImpact_WarnsWhenCsvCanNoLongerResolveCatalogIdentity и IdentityImpact_WarnsWhenEffectiveCsvRowChangesKeyValues. Сценарии с точным ключом выполнять на подготовленном пути из 2D. Смена поля поиска в @@ref при прежнем составе ключа показывает UnverifiedLinks. Проверить оба маппинга, базу, подтип, отсутствие типа и несколько источников. Предупреждение в действующем редакторе схем проверить при переключении в 2U.
+- [x] 2.62 [ID-8] Взять фикстуру CsvImpact.CatalogProjection_ChecksCsvBeforeRestoringTheFirstIdentityTag с явно заданными типами, `@@ref` и связями QA-EXACT и QA-LEGACY. До и после снятия первого тега сравнить точный и резервный подбор через 2D. Проверить UnverifiedLinks = 2 для черновика, возвращающего первый тег. Расширить эту проверку в 2Q, 2S3 и 2U.
+- [x] 2.65 [ID-8] Взять из CsvImpact `IdentityImpact_ChecksCertificateDefaultInAnUnmappedCsvField` и `IdentityImpact_ChecksInlineCertificateCoercionInATabularBinding` вместе с ветвями `HasQualityDefault` и `UsesChangedConversion`, нужными табличному вызову `MaterialBindingDependencies`. Внутренним запросом 2K проверить непустое умолчание в несопоставленном поле, сопоставленное поле и пробельное умолчание, а также смену числа на строку внутри `@@inline`. Сверить `Changed` и `UnverifiedLinks` по всем вариантам. Результаты штатного предпросчёта и генерации проверить на этих же фикстурах в 2U.
+- [x] 2.70 [ID-8] Перенести из SchemaDependencies два табличных варианта `IdentityImpact_WarnsWhenInlineCsvChangesKeyValues` (`scalar=false`) для `@@inline` с артикулом и партией в маппинге привязки и источника. Проверить одну затронутую и непроверенную связь, неизменный состав ключа, отсутствие влияния на соседний комплект и правку неключевого поля. Зафиксировать общую фикстуру для скалярного варианта в 2N и штатной генерации в 2U.
+- [x] 2.30 [ID-8] До ревью 2M сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+
+Фактический дифф — 664 строки в 6 файлах, в диапазоне 2M. Разбор активного маппинга, расчёт `UnverifiedLinks` и
+проверка подготовленной генерацией 2D образуют один проверяемый результат. Общую фикстуру
+`IdentityImpact_WarnsWhenInlineCsvChangesKeyValues` продолжить в 2N через поле «Материал» того же типа.
 
 ### PR 2N. Скалярные привязки и умолчания
 
