@@ -9,10 +9,10 @@ namespace BHS.CRG.Tests.QualityDocs;
 
 public partial class IdentityImpactHandlerTests
 {
-    private sealed class SourceReader(IReadOnlyList<DomainObject> rows) : IDocumentReferenceSourceReader
+    private sealed class EmptyDocumentReader(IReadOnlyList<DomainObject> rows) : IDocumentReferenceSourceReader
     {
         public Task<IReadOnlyList<DomainObject>> ReadDocumentReferenceSourcesAsync(Guid[] ids, CancellationToken ct)
-            => throw new NotSupportedException();
+            => Task.FromResult<IReadOnlyList<DomainObject>>([]);
 
         public Task<IReadOnlyList<DomainObject>> ReadIdentityImpactSourcesAsync(Guid[] materialTypes, CancellationToken ct)
             => Task.FromResult<IReadOnlyList<DomainObject>>(rows.Where(row => materialTypes.Contains(row.CompositeTypeId)
@@ -21,8 +21,9 @@ public partial class IdentityImpactHandlerTests
 
     private static MaterialIdentityImpactHandler Preview(DocumentType[] types, MaterialQualityLink[] links,
         DomainObject[] rows, DataSetBinding[]? bindings = null) =>
-        new(new FakeRepo<DocumentType>(types), new FakeRepo<MaterialQualityLink>(links), new SourceReader(rows),
-            new FakeRepo<DocumentSet>([]), new FakeRepo<Section>([]), new BindingReader(bindings ?? []));
+        new(new FakeRepo<DocumentType>(types), new FakeRepo<MaterialQualityLink>(links), new EmptyDocumentReader(rows),
+            new FakeRepo<DocumentSet>([]), new FakeRepo<Section>([]), new BindingReader(bindings ?? []),
+            new FakeRepo<DomainObject>(rows), new FakeRepo<QualityDocument>([]));
 
     private sealed class BindingReader(IReadOnlyList<DataSetBinding> bindings) : IEffectiveDataSetBindingReader
     {

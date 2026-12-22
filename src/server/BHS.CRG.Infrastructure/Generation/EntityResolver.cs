@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
@@ -108,7 +109,7 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
             }
             profiles[key] = value;
         }
-        ctx.SetExternalValue("уровень", JsonSerializer.SerializeToElement(profiles));
+        ctx.SetExternalValue(LevelProfiles.ContextKey, JsonSerializer.SerializeToElement(profiles));
     }
 
     public Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId, CancellationToken ct = default)

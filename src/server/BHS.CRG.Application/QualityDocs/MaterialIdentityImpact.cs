@@ -2,6 +2,7 @@ using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -28,7 +29,9 @@ public sealed class MaterialIdentityImpactHandler(
     IDocumentReferenceSourceReader sourceReader,
     IRepository<DocumentSet> sets,
     IRepository<Section> sections,
-    IEffectiveDataSetBindingReader bindingReader
+    IEffectiveDataSetBindingReader bindingReader,
+    IRepository<DomainObject> objectRepo,
+    IRepository<QualityDocument> qualityRepo
 ) : IRequestHandler<MaterialIdentityImpactQuery, MaterialIdentityImpact>
 {
     public async ValueTask<MaterialIdentityImpact> Handle(MaterialIdentityImpactQuery query, CancellationToken ct)
@@ -37,8 +40,11 @@ public sealed class MaterialIdentityImpactHandler(
         var proposed = types.Select(type => type.Id == query.TypeId ? type.WithSchema(query.DraftSchema) : type).ToArray();
         var before = ReadShape(types);
         var after = ReadShape(proposed);
+        var beforeProfiles = LevelProfiles.ResolveTypes(types);
+        var afterProfiles = LevelProfiles.ResolveTypes(proposed);
+        var profilesChanged = !beforeProfiles.SequenceEqual(afterProfiles);
         var keyShapeChanged = !before.Fields.SequenceEqual(after.Fields) || before.QualityField != after.QualityField;
-        var schemaChanged = keyShapeChanged || HasChangedMaterialTypes(types, proposed)
+        var schemaChanged = keyShapeChanged || profilesChanged || HasChangedMaterialTypes(types, proposed)
             || before.Schema.HasChangedMaterialPaths(after.Schema, before.Containers, after.Containers);
         var untypedFieldsChanged = !before.Schema.SameUntypedReferenceFields(after.Schema);
         var untypedPathsChanged = before.Schema.HasChangedUntypedPaths(after.Schema);
@@ -49,16 +55,30 @@ public sealed class MaterialIdentityImpactHandler(
         var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
         var containers = before.Containers.Union(after.Containers).ToArray();
         var rows = await sourceReader.ReadIdentityImpactSourcesAsync(containers, ct);
+        var profileTypes = beforeProfiles.Concat(afterProfiles).Select(profile => profile.TypeId).OfType<Guid>().Distinct().ToArray();
+        var profileRows = profileTypes.Length == 0 || !rows.Any(row => row.IsDocument) ? []
+            : await objectRepo.FindAsync(row => profileTypes.Contains(row.CompositeTypeId) && row.ScopeId != null, ct);
+        var profiles = profileRows.ToLookup(row => (row.ScopeLevel, row.ScopeId, row.CompositeTypeId));
+        var (objects, library) = await MaterialDocumentFields.LoadAsync(rows.Concat(profileRows),
+            replacements, objectRepo, sourceReader, qualityRepo, ct);
+        var savedFields = new MaterialDocumentFields(objects, library, null);
+        var draftFields = new MaterialDocumentFields(objects, library, replacements);
+        var scopes = new MaterialScopes(sets, sections, ct);
+        var profileData = new Dictionary<MaterialScope, (JsonElement Before, JsonElement After)>();
         var candidates = new List<KeyChange>();
         foreach (var row in rows)
         {
             var scope = new MaterialScope(row.ScopeLevel, row.ScopeId);
+            var ancestry = await scopes.AncestorsAsync(scope);
             var pathComparer = row.IsDocument
                 ? new MaterialRowPathComparer(before.DocumentKeyComparer(row.CompositeTypeId), after.DocumentKeyComparer(row.CompositeTypeId))
                 : null;
-            var old = ReadMaterialRows(row.Data.RootElement, row.CompositeTypeId, before, pathComparer);
-            var next = ReadMaterialRows(replacements.GetValueOrDefault(row.Id, row.Data.RootElement),
-                row.CompositeTypeId, after, pathComparer, old);
+            (JsonElement Before, JsonElement After) levels = default;
+            if (row.IsDocument && !profileData.TryGetValue(scope, out levels))
+                profileData[scope] = levels = (savedFields.Profiles(ancestry, beforeProfiles, profiles),
+                    draftFields.Profiles(ancestry, afterProfiles, profiles));
+            var old = ReadMaterialRows(row, before, savedFields, ancestry, levels.Before, pathComparer);
+            var next = ReadMaterialRows(row, after, draftFields, ancestry, levels.After, pathComparer, old);
             foreach (var key in old.Keys.Union(next.Keys, old.Comparer))
             {
                 var remains = next.TryGetValue(key, out var nextKeys);
@@ -69,8 +89,7 @@ public sealed class MaterialIdentityImpactHandler(
             return new(false, before.Fields, after.Fields, 0);
 
         var links = await linkRepo.GetAllAsync(ct);
-        var scopes = new MaterialScopes(sets, sections, ct);
-        var unverified = links.Count > 0 && keyShapeChanged
+        var unverified = links.Count > 0 && (keyShapeChanged || profilesChanged)
             ? await UnverifiedLinksAsync(rows, links, scopes, ct) : [];
         var effects = await AssessAsync(links, candidates, keyShapeChanged, after.QualityField is not null, scopes, unverified);
         return new(true, before.Fields, after.Fields, effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
@@ -140,39 +159,55 @@ public sealed class MaterialIdentityImpactHandler(
         });
     }
 
-    private static Dictionary<MaterialRowPath, MaterialMatchKeys> ReadMaterialRows(JsonElement data, Guid rootType,
-        KeyShape shape, MaterialRowPathComparer? pathComparer,
+    private static Dictionary<MaterialRowPath, MaterialMatchKeys> ReadMaterialRows(DomainObject row,
+        KeyShape shape, MaterialDocumentFields fields, ScopeAncestry scope, JsonElement profiles, MaterialRowPathComparer? pathComparer,
         IReadOnlyDictionary<MaterialRowPath, MaterialMatchKeys>? previous = null)
     {
         var document = pathComparer is not null;
+        var rootType = row.CompositeTypeId;
+        var data = fields.EffectiveData(row, scope, rejectMalformed: !document);
         var rows = new Dictionary<MaterialRowPath, MaterialMatchKeys>(pathComparer);
         if (!document)
-            Walk(data, rootType, new("", ""), -1);
+            Walk(data, rootType, new("", ""), -1, 0, true);
         else if (data.ValueKind == JsonValueKind.Object && !data.TryGetProperty("$ref", out _))
         {
-            var context = GenerationContext.FromRequisites(data, shape.DocumentKeyComparer(rootType));
+            var comparer = shape.DocumentKeyComparer(rootType);
+            var external = new Dictionary<string, string>(comparer);
+            var context = MaterialDocumentFields.DocumentContext(data, row.Facet!.PluginData.RootElement, comparer, external);
+            context.SetExternalValue(LevelProfiles.ContextKey, profiles);
+            external[LevelProfiles.ContextKey] = LevelProfiles.ContextKey;
             foreach (var (key, value) in context.Data)
                 if (value is JsonElement field)
-                    Walk(field, shape.Schema.ContextFieldType(rootType, key), new(context.RequisiteKey(key) ?? key, ""), 0);
+                    Walk(field, shape.Schema.ContextFieldType(rootType, key),
+                        new(context.RequisiteKey(key) ?? external.GetValueOrDefault(key, key), ""), 0, 0, true);
         }
         return rows;
 
-        void Walk(JsonElement value, Guid? declaredType, MaterialRowPath path, int depth)
+        void Walk(JsonElement value, Guid? declaredType, MaterialRowPath path, int depth, int refDepth, bool allowInstances)
         {
             if (depth >= MaterialKeySchema.MaxDepth) return;
+            (value, refDepth) = fields.ResolveFields(value, scope, refDepth);
+            if (refDepth < RefReader.MaxReferenceDepth
+                && fields.ResolveObject(value, scope, allowInstances, shape.DocumentKeyComparer) is { } resolved)
+            {
+                if (RefReader.TryDocumentInstance(value, out _)) allowInstances = false;
+                value = resolved;
+                refDepth++;
+            }
             if (value.ValueKind == JsonValueKind.Array)
             {
                 var index = 0;
                 foreach (var item in value.EnumerateArray())
-                    Walk(item, declaredType, path with { Nested = $"{path.Nested}/{index++}" }, depth + 1);
+                    Walk(item, declaredType, path with { Nested = $"{path.Nested}/{index++}" }, depth + 1, refDepth, allowInstances);
                 return;
             }
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
             var type = shape.Schema.TypeOf(value, declaredType);
             var candidate = document || type is { } id && shape.Schema.IsMaterial(id);
-            if (candidate && (shape.QualityField is null || !MaterialIdentity.HasQualityDoc(value, shape.QualityField)))
+            if (candidate && !HasQuality())
             {
-                var keys = MaterialIdentity.MatchKeysOf(value, shape.Fields, shape.Schema.ReferenceFields(type));
+                var keys = MaterialIdentity.MatchKeysOf(value, shape.Fields, shape.Schema.ReferenceFields(type),
+                    resolveValue: part => fields.ResolveFields(part, scope, refDepth).Value);
                 if (keys.InPriorityOrder().Any() || previous?.ContainsKey(path) == true) rows[path] = keys;
             }
             foreach (var property in value.EnumerateObject())
@@ -180,8 +215,12 @@ public sealed class MaterialIdentityImpactHandler(
                 if (depth >= 0 && property.Name == shape.QualityField) continue;
                 var childType = shape.Schema.FieldType(type, property.Name);
                 if (document || childType is not null)
-                    Walk(property.Value, childType, path with { Nested = $"{path.Nested}/{EscapePath(property.Name)}" }, depth + 1);
+                    Walk(property.Value, childType, path with { Nested = $"{path.Nested}/{EscapePath(property.Name)}" },
+                        depth + 1, refDepth, allowInstances);
             }
+
+            bool HasQuality() => shape.QualityField is { } field && value.TryGetProperty(field, out var quality)
+                && MaterialIdentity.HasQualityValue(fields.ResolveFields(quality, scope, refDepth).Value);
         }
     }
 
@@ -318,13 +357,19 @@ public sealed class MaterialIdentityImpactHandler(
     {
         private readonly Dictionary<MaterialScope, ScopeAncestry> ancestry = [];
 
+        public async ValueTask<ScopeAncestry> AncestorsAsync(MaterialScope scope)
+        {
+            if (!ancestry.TryGetValue(scope, out var parents))
+                ancestry[scope] = parents = await ScopeAncestry.ResolveAsync(scope.Level, scope.Id, sets, sections, ct);
+            return parents;
+        }
+
         public async ValueTask<bool> VisibleAsync(MaterialScope source, MaterialScope view)
         {
             if (source.Level == CatalogScope.System) return true;
             if (source.Level < view.Level || source.Id is null) return false;
             if (source.Level == view.Level) return source.Id == view.Id;
-            if (!ancestry.TryGetValue(view, out var parents))
-                ancestry[view] = parents = await ScopeAncestry.ResolveAsync(view.Level, view.Id, sets, sections, ct);
+            var parents = await AncestorsAsync(view);
             return source.Level switch
             {
                 CatalogScope.Construction => source.Id == parents.ConstructionId,

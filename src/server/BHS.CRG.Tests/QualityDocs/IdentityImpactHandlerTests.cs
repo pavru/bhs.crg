@@ -19,7 +19,8 @@ public partial class IdentityImpactHandlerTests
     private sealed class FakeRepo<T>(IReadOnlyList<T> items) : IRepository<T> where T : Domain.Common.Entity
     {
         public Task<IReadOnlyList<T>> GetAllAsync(CancellationToken ct = default) => Task.FromResult(items);
-        public Task<T?> GetByIdAsync(Guid id, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<T?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+            Task.FromResult(items.FirstOrDefault(item => item.Id == id));
         public Task<IReadOnlyList<T>> FindAsync(Expression<Func<T, bool>> p, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<T>>(items.Where(p.Compile()).ToArray());
         public Task AddAsync(T e, CancellationToken ct = default) => throw new NotImplementedException();
