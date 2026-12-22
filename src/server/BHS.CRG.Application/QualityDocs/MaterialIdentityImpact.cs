@@ -188,20 +188,28 @@ public sealed class MaterialIdentityImpactHandler(
         {
             if (depth >= MaterialKeySchema.MaxDepth) return;
             Guid? catalogType = null;
+            int? catalogPass = null;
             MaterialDocumentFields.DocumentSource? source = null;
             while (refDepth < MaterialDocumentFields.MaxPreparedReferenceDepth)
             {
+                var beforeFields = refDepth;
                 (value, refDepth) = fields.ResolveFields(value, scope, refDepth);
+                if (refDepth != beforeFields && (refDepth - 1) / RefReader.MaxReferenceDepth != catalogPass)
+                    catalogType = null;
                 if (refDepth >= MaterialDocumentFields.MaxPreparedReferenceDepth) break;
+                var pass = refDepth / RefReader.MaxReferenceDepth;
                 if (fields.ResolveCatalog(value, scope) is { } catalog)
                 {
-                    catalogType ??= catalog.TypeId;
+                    if (catalogPass != pass)
+                    {
+                        catalogPass = pass;
+                        catalogType = catalog.TypeId;
+                    }
                     value = catalog.Data;
                     refDepth++;
                     continue;
                 }
                 if (!RefReader.TryDocumentInstance(value, out var documentId)) break;
-                var pass = refDepth / RefReader.MaxReferenceDepth;
                 if (instancePass == pass)
                 {
                     value = RefReader.StripRef(value);
@@ -209,13 +217,14 @@ public sealed class MaterialIdentityImpactHandler(
                 }
                 else if (fields.ResolveInstance(documentId, scope, shape.DocumentKeyComparer) is { } instance)
                 {
+                    if (catalogPass != pass) catalogType = null;
                     instancePass = pass;
                     (value, source) = instance;
                     refDepth++;
                 }
                 break;
             }
-            // Резолвер генерации ставит тип внешней карточки после раскрытия её значения.
+            // При раскрытии остатка цепочки новый проход заменяет штамп предыдущего прохода.
             if (catalogType is { } catalogId) value = MaterialDocumentFields.Stamp(value, catalogId);
             if (value.ValueKind == JsonValueKind.Array)
             {

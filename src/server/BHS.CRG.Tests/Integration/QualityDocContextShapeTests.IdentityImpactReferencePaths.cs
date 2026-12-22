@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
@@ -90,51 +91,84 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IdentityImpact_ReadsMaterialThroughTwoCatalogReferences(bool archiveWrapper)
+    [InlineData(1, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(2, false, false)]
+    [InlineData(2, false, true)]
+    [InlineData(MaterialDocumentFields.MaxPreparedReferenceDepth - 1, false, false)]
+    [InlineData(MaterialDocumentFields.MaxPreparedReferenceDepth, false, false)]
+    public async Task IdentityImpact_ReadsMaterialThroughCatalogReferenceChain(int wrappers, bool archiveWrapper, bool cycle)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
         var cardType = await m.Send(new CreateDocumentTypeCommand("Карточки деталей", "CatalogReferenceChain",
             DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Артикул','type':'string'}]}")));
+        var unitType = await DefineUnitsAsync(scope);
+        var unit = await AddCatalogRowAsync(scope, unitType.Id, "Штука", J("{'Наименование':'Штука'}"));
+        var useTypedOuter = wrappers == 2 && !cycle;
+        using var materialSchema = MaterialSchema(unitType.Id, unitInKey: useTypedOuter);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, materialSchema));
+        var outerType = useTypedOuter ? seed.MaterialTypeId
+            : (await m.Send(new CreateDocumentTypeCommand("Тип внешней карточки", "OuterCatalogReference",
+                DocumentTypeKind.Composite, null, J("{'fields':[]}")))).Id;
         var source = await m.Send(new CreateCommonDataEntryCommand("Муфта", cardType.Id,
-            J("{'Артикул':'Муфта'}"), CatalogScope.System, null));
-        var wrapper = await m.Send(new CreateCommonDataEntryCommand("Карточка-указатель", cardType.Id,
-            J(CatalogReference(source.Id)), CatalogScope.System, null));
+            Article("Муфта"), CatalogScope.System, null));
+        var outerId = source.Id;
+        for (var i = 0; i < wrappers; i++)
+        {
+            var typeId = i == wrappers - 1 ? outerType : cardType.Id;
+            var wrapper = await m.Send(new CreateCommonDataEntryCommand($"Карточка-указатель {i}", typeId,
+                J(CatalogReference(outerId)), CatalogScope.System, null));
+            outerId = wrapper.Id;
+        }
         var actType = await m.Send(new CreateDocumentTypeCommand("Акт с карточкой-указателем", "CatalogReferenceOwner",
             DocumentTypeKind.Document, null, J($$"""
             {'fields':[{'key':'ПрочиеСтроки','type':'complex','typeId':'{{cardType.Id}}'}]}
             """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
         await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
-            {'ПрочиеСтроки':{{CatalogReference(wrapper.Id)}} }
+            {'ПрочиеСтроки':{{CatalogReference(outerId)}} }
             """)));
         if (archiveWrapper)
             Assert.Equal(ArchiveOutcome.Changed,
-                await scope.ServiceProvider.GetRequiredService<IRecordArchive>().SetAsync(wrapper.Id, true));
+                await scope.ServiceProvider.GetRequiredService<IRecordArchive>().SetAsync(outerId, true));
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-CATALOG-CHAIN");
-        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта")], certificate.Id));
-        Assert.Equal("QA-CATALOG-CHAIN", CertificateName(await PreparedRow()));
+        var key = useTypedOuter ? $"муфта | {unit.Id}" : "муфта";
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key)], certificate.Id));
+        var before = await PreparedRow();
+        var withinLimit = wrappers < MaterialDocumentFields.MaxPreparedReferenceDepth;
+        if (withinLimit)
+        {
+            Assert.Equal("QA-CATALOG-CHAIN", CertificateName(before));
+            Assert.Equal(wrappers < RefReader.MaxReferenceDepth ? outerType : cardType.Id,
+                before.GetProperty(TypeStamper.TypeIdKey).GetGuid());
+        }
+        else
+        {
+            Assert.Equal(RefUnresolved.DepthLimit, before.GetProperty(RefUnresolved.Key).GetString());
+            Assert.False(before.TryGetProperty("Качество", out _));
+        }
 
-        using var materialSchema = J("""
-            {'fields':[{'key':'Артикул','type':'string','tags':['identity']},
-              {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
-            """);
-        using var replacement = J("{'Артикул':'Фланец'}");
+        using var replacement = cycle ? J(CatalogReference(outerId)) : Article("Фланец");
         var preview = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, materialSchema,
             [new(source.Id, replacement.RootElement)]));
         await m.Send(new UpdateCommonDataEntryCommand(source.Id, "Фланец", replacement, TestAccess.All, source.Version));
         var after = await PreparedRow();
-        Assert.Equal("Фланец", after.GetProperty("Артикул").GetString());
+        if (withinLimit && !cycle)
+            Assert.Equal("Фланец", after.GetProperty("Артикул").GetString());
+        else
+            Assert.Equal(RefUnresolved.DepthLimit, after.GetProperty(RefUnresolved.Key).GetString());
         Assert.False(after.TryGetProperty("Качество", out _));
-        Assert.True(preview.Changed);
-        Assert.Equal(1, preview.AffectedLinks);
+        Assert.Equal(withinLimit, preview.Changed);
+        Assert.Equal(withinLimit ? 1 : 0, preview.AffectedLinks);
         Assert.Equal(0, preview.ConflictingLinks);
-        Assert.Equal(0, preview.LostLinks);
+        Assert.Equal(cycle ? 1 : 0, preview.LostLinks);
 
         static string CatalogReference(Guid id) => $$"""{'$ref':'catalog','entryId':'{{id}}'}""";
+        JsonDocument Article(string name) => J($$"""
+            {'Артикул':'{{name}}','Единица':{{CatalogReference(unit.Id)}} }
+            """);
         async Task<JsonElement> PreparedRow() => (JsonElement)(await BuildPreparedAsync(scope, act.Id)).Data["ПрочиеСтроки"]!;
     }
 

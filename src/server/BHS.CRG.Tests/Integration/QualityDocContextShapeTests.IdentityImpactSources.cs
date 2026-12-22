@@ -40,19 +40,23 @@ public partial class QualityDocContextShapeTests
 
         var set = (await m.Send(new GetDocumentSetQuery(seed.SetId)))!;
         var section = (await scope.ServiceProvider.GetRequiredService<IRepository<Section>>().GetByIdAsync(set.SectionId))!;
+        var profileItem = await m.Send(new CreateDocumentTypeCommand("Строка профиля", "IdentityImpactProfileItem",
+            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Артикул','type':'string'},{'key':'Марка','type':'string'}]}")));
         var profiles = new[]
         {
             (CatalogScope.Construction, section.ConstructionId, "construction", "стройка"),
             (CatalogScope.Section, section.Id, "section", "раздел"),
             (CatalogScope.Set, set.Id, "set", "комплект"),
         };
-        foreach (var (level, owner, tag, _) in profiles)
+        var profileTypes = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (var (level, owner, tag, key) in profiles)
         {
             var type = await m.Send(new CreateDocumentTypeCommand($"Профиль {tag}", $"ImpactProfile-{tag}",
                 DocumentTypeKind.Composite, null, J($$"""
-                {'tags':['profile.{{tag}}'],'fields':[{'key':'Позиции','type':'array','typeId':'{{seed.MaterialTypeId}}'}]}
+                {'tags':['profile.{{tag}}'],'fields':[{'key':'Позиции','type':'array','typeId':'{{profileItem.Id}}'}]}
                 """)));
             await m.Send(new CreateCommonDataEntryCommand($"Профиль {tag}", type.Id, J($"{{'Позиции':{Row(tag)}}}"), level, owner));
+            profileTypes.Add(key, type.Id);
         }
 
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-PARITY");
@@ -79,6 +83,15 @@ public partial class QualityDocContextShapeTests
             var row = Assert.Single(rows.EnumerateArray());
             Assert.Equal(article, row.GetProperty("Артикул").GetString());
             Assert.Equal("QA-PARITY", CertificateName(row));
+            if (profile is not null)
+            {
+                using var withoutProfileTag = J($$"""
+                    {'fields':[{'key':'Позиции','type':'array','typeId':'{{profileItem.Id}}'}]}
+                    """);
+                var omitted = await m.Send(new MaterialIdentityImpactQuery(profileTypes[profile], withoutProfileTag));
+                Assert.Equal(1, omitted.LostLinks);
+                Assert.Equal(0, omitted.ConflictingLinks);
+            }
             var link = Assert.Single(await m.Send(new ListMaterialLinksQuery(CatalogScope.Set, seed.SetId)));
             await m.Send(new RemoveMaterialLinkCommand(link.Id));
         }
