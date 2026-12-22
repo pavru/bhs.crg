@@ -3,7 +3,7 @@ using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Schema;
 
-namespace BHS.CRG.Infrastructure.Generation;
+namespace BHS.CRG.Application.Documents;
 
 /// <summary>
 /// Профиль уровня (issue #258): сопоставление контейнерных уровней с тэгами профиль-типов и ключами в
@@ -11,6 +11,8 @@ namespace BHS.CRG.Infrastructure.Generation;
 /// </summary>
 public static class LevelProfiles
 {
+    public const string ContextKey = "уровень";
+
     /// <summary>Три контейнерных уровня: (уровень, тэг профиль-типа, ключ в data.уровень).</summary>
     public static readonly (CatalogScope Level, string Tag, string Key)[] Levels =
     [
@@ -32,4 +34,7 @@ public static class LevelProfiles
                 .OrderBy(t => t.Name, StringComparer.Ordinal)
                 .Select(t => (Guid?)t.Id)
                 .FirstOrDefault();
+
+    public static (CatalogScope Level, string Key, Guid? TypeId)[] ResolveTypes(IReadOnlyList<DocumentType> allTypes) =>
+        [.. Levels.Select(level => (level.Level, level.Key, ResolveProfileTypeId(allTypes, level.Tag)))];
 }

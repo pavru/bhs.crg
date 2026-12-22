@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.QualityDocs;
@@ -108,7 +109,7 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
             }
             profiles[key] = value;
         }
-        ctx.SetExternalValue("уровень", JsonSerializer.SerializeToElement(profiles));
+        ctx.SetExternalValue(LevelProfiles.ContextKey, JsonSerializer.SerializeToElement(profiles));
     }
 
     public Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId, CancellationToken ct = default)
@@ -342,7 +343,7 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
             // может показать имя. Не-найденная instance-ссылка (target удалён) сюда НЕ попадает — она в
             // ветке выше уходит в node.Clone() (остаётся $ref → корректно флагается).
             case "instance" when !allowInstanceRefs && RefReader.TryDocumentInstance(node, out _):
-                return StripRef(node);
+                return RefReader.StripRef(node);
 
             // Неизвестный $ref (напр. не найденная catalog/document-ссылка) — оставляем как есть (клон).
             default:
@@ -358,17 +359,6 @@ public partial class EntityResolver(AppDbContext db, IExpressionEvaluator expres
         JsonValueKind.Object => WithMeta(value, key, documentId),
         _ => value,
     };
-
-    /// <summary>Копия объекта без ключа «$ref» — стаб оборванной-по-циклу ссылки (issue #330):
-    /// перестаёт быть ссылкой (не резолвится/не флагается), но сохраняет displayName/instanceId.</summary>
-    private static JsonElement StripRef(JsonElement node)
-    {
-        var dict = new Dictionary<string, JsonElement>();
-        foreach (var p in node.EnumerateObject())
-            if (p.Name != "$ref")
-                dict[p.Name] = p.Value.Clone();
-        return JsonSerializer.SerializeToElement(dict);
-    }
 
     /// <summary>Помечает разрешённую ССЫЛКУ сырым <see cref="TypeStamper.TypeIdKey"/> = ФАКТИЧЕСКИЙ тип
     /// записи (issue #344). Chain строит уже Application-<see cref="TypeStamper"/> (резолвер знает лишь

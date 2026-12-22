@@ -116,5 +116,7 @@ public class GenerationContext
         public int GetHashCode(string key) => StringComparer.OrdinalIgnoreCase.GetHashCode(key);
 
         internal bool HasSameCaseRules(SchemaKeyComparer other) => _distinctKeys.SetEquals(other._distinctKeys);
+
+        internal bool AllowsCaseAlias(string key) => !_distinctKeys.Contains(key);
     }
 }

@@ -72,6 +72,17 @@ public static class RefReader
     /// <summary>Предел последовательных переходов по ссылкам, независимо от вложенности JSON.</summary>
     public const int MaxReferenceDepth = 8;
 
+    internal const int QualityInputReferencePasses = 2;
+
+    /// <summary>Сохраняет подпись и реквизиты ссылки, которую нельзя раскрывать повторно.</summary>
+    public static JsonElement StripRef(JsonElement node)
+    {
+        var fields = new Dictionary<string, JsonElement>();
+        foreach (var property in node.EnumerateObject())
+            if (!property.NameEquals("$ref")) fields[property.Name] = property.Value;
+        return JsonSerializer.SerializeToElement(fields);
+    }
+
     public static bool TryDocumentField(JsonElement value, out Guid instanceId, out string fieldKey)
     {
         fieldKey = "";

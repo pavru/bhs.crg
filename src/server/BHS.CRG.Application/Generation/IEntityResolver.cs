@@ -1,3 +1,4 @@
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Generation;
@@ -48,8 +49,8 @@ public interface IEntityResolver
     /// <summary>Раскрывает ссылки, добавленные привязками, включая остаток цепочки после первого прохода.</summary>
     async Task ResolveQualityInputRefsAsync(GenerationContext context, Guid setId, CancellationToken ct)
     {
-        await ResolveContextRefsAsync(context, setId, ct);
-        await ResolveContextRefsAsync(context, setId, ct);
+        for (var pass = 0; pass < RefReader.QualityInputReferencePasses; pass++)
+            await ResolveContextRefsAsync(context, setId, ct);
     }
 
     /// <summary>
