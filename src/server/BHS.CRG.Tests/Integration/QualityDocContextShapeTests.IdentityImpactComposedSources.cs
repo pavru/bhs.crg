@@ -70,11 +70,18 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false, 1)]
-    [InlineData(true, 1)]
-    [InlineData(false, RefReader.MaxReferenceDepth - 1)]
-    [InlineData(false, RefReader.MaxReferenceDepth)]
-    public async Task IdentityImpact_ResolvesComposedCatalogIdFromDocumentField(bool archive, int fieldHops)
+    [InlineData(false, 0, 1, false)]
+    [InlineData(true, 0, 1, false)]
+    [InlineData(false, 0, RefReader.MaxReferenceDepth - 1, false)]
+    [InlineData(false, 0, RefReader.MaxReferenceDepth, false)]
+    [InlineData(false, 1, 1, false)]
+    [InlineData(true, 1, 1, false)]
+    [InlineData(false, RefReader.MaxReferenceDepth - 1, RefReader.MaxReferenceDepth - 1, false)]
+    [InlineData(false, RefReader.MaxReferenceDepth, 1, false)]
+    [InlineData(false, 1, RefReader.MaxReferenceDepth, false)]
+    [InlineData(true, 1, 1, true)]
+    public async Task IdentityImpact_ResolvesCatalogReferenceFieldsBeforeChoosingCard(bool archive, int kindHops,
+        int idHops, bool throughCatalog)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -84,21 +91,35 @@ public partial class QualityDocContextShapeTests
         var card = await m.Send(new CreateCommonDataEntryCommand("Муфта", neutral.Id,
             J("{'Артикул':'Муфта'}"), CatalogScope.System, null));
         var identifiers = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
-        var fields = new Dictionary<string, JsonElement> { ["Идентификатор0"] = JsonSerializer.SerializeToElement(card.Id) };
-        for (var i = 1; i < fieldHops; i++)
-            fields[$"Идентификатор{i}"] = FieldReference(i - 1);
+        var fields = new Dictionary<string, JsonElement>();
+        var plugin = new Dictionary<string, JsonElement>
+        {
+            ["entryId"] = AddFieldChain("Идентификатор", idHops, card.Id.ToString())
+        };
+        if (kindHops > 0) plugin["$ref"] = AddFieldChain("ВидСсылки", kindHops, "catalog");
         await m.Send(new UpdateRequisitesCommand(identifiers.Id, JsonSerializer.SerializeToDocument(fields)));
         var wrapper = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
         await m.Send(new UpdateRequisitesCommand(wrapper.Id, J("{'$ref':'catalog'}")));
-        await m.Send(new UpdatePluginDataCommand(wrapper.Id, JsonSerializer.SerializeToDocument(
-            new Dictionary<string, JsonElement> { ["entryId"] = FieldReference(fieldHops - 1) })));
+        if (throughCatalog)
+            foreach (var (name, reference) in plugin.ToArray())
+            {
+                using var pointerData = JsonSerializer.SerializeToDocument(reference);
+                var pointer = await m.Send(new CreateCommonDataEntryCommand($"Указатель {name}", neutral.Id,
+                    pointerData, CatalogScope.System, null));
+                plugin[name] = JsonSerializer.SerializeToElement(new Dictionary<string, string>
+                {
+                    ["$ref"] = "catalog",
+                    ["entryId"] = pointer.Id.ToString()
+                });
+            }
+        await m.Send(new UpdatePluginDataCommand(wrapper.Id, JsonSerializer.SerializeToDocument(plugin)));
         var actId = await CreateDocumentReferencingAsync(scope, seed.SetId, seed.ActTypeId, wrapper.Id);
         var archiveStore = scope.ServiceProvider.GetRequiredService<IRecordArchive>();
         if (archive) Assert.Equal(ArchiveOutcome.Changed, await archiveStore.SetAsync(card.Id, true));
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-DOCUMENT-FIELD-ID");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта")], certificate.Id));
 
-        var withinLimit = fieldHops < RefReader.MaxReferenceDepth;
+        var withinLimit = Math.Max(kindHops, idHops) + (throughCatalog ? 1 : 0) < RefReader.MaxReferenceDepth;
         var before = await PreparedRow();
         Assert.Equal(withinLimit, before.TryGetProperty("Артикул", out _));
         if (withinLimit) Assert.Equal("QA-DOCUMENT-FIELD-ID", CertificateName(before));
@@ -125,11 +146,18 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(0, preview.LostLinks);
         Assert.Equal(0, preview.ConflictingLinks);
 
-        JsonElement FieldReference(int field) => JsonSerializer.SerializeToElement(new Dictionary<string, string>
+        JsonElement AddFieldChain(string prefix, int hops, string terminalValue)
+        {
+            fields[$"{prefix}0"] = JsonSerializer.SerializeToElement(terminalValue);
+            for (var i = 1; i < hops; i++) fields[$"{prefix}{i}"] = FieldReference($"{prefix}{i - 1}");
+            return FieldReference($"{prefix}{hops - 1}");
+        }
+
+        JsonElement FieldReference(string field) => JsonSerializer.SerializeToElement(new Dictionary<string, string>
         {
             ["$ref"] = "document",
             ["instanceId"] = identifiers.Id.ToString(),
-            ["fieldKey"] = $"Идентификатор{field}"
+            ["fieldKey"] = field
         });
         async Task<JsonElement> PreparedRow() => (JsonElement)(await BuildPreparedAsync(scope, actId)).Data["Источник"]!;
     }

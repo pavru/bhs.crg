@@ -172,8 +172,7 @@ internal sealed class MaterialDocumentFields(
                 {
                     // Генерация раскрывает поля документа в этом проходе, а ссылку на его корне — в следующем.
                     var nextPass = (pass + 1) * RefReader.MaxReferenceDepth;
-                    if (kind.ValueKind == JsonValueKind.String && kind.ValueEquals("catalog"))
-                        value = ResolveCatalogIdField(value, scope, refDepth, nextPass);
+                    value = ResolveRootReferenceFields(value, kind, scope, refDepth, nextPass);
                     refDepth = nextPass;
                     source = null;
                     continue;
@@ -187,14 +186,48 @@ internal sealed class MaterialDocumentFields(
 
     public readonly record struct ResolvedValue(JsonElement Value, int RefDepth, int? InstancePass, DocumentSource? Source);
 
-    private JsonElement ResolveCatalogIdField(JsonElement value, ScopeAncestry scope, int refDepth, int limit)
+    private JsonElement ResolveRootReferenceFields(JsonElement value, JsonElement kind, ScopeAncestry scope,
+        int refDepth, int limit)
     {
-        if (!value.TryGetProperty("entryId", out var entryId) || entryId.ValueKind != JsonValueKind.Object) return value;
-        var (resolved, _) = ResolveFields(entryId, scope, refDepth, limit);
-        if (resolved.ValueKind != JsonValueKind.String) return value;
-        var fields = value.EnumerateObject().ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal);
-        fields["entryId"] = resolved;
-        return JsonSerializer.SerializeToElement(fields);
+        var resolvedKind = ResolveReferenceOperand(kind, scope, refDepth, limit);
+        if (resolvedKind.ValueKind != JsonValueKind.String) return value;
+
+        ReadOnlySpan<string> operands = resolvedKind.GetString() switch
+        {
+            "catalog" => ["entryId"],
+            "document" => ["instanceId", "fieldKey"],
+            "instance" => ["instanceId"],
+            _ => []
+        };
+        if (operands.IsEmpty) return value;
+
+        Dictionary<string, JsonElement>? fields = null;
+        if (kind.ValueKind != JsonValueKind.String) (fields = CopyFields())["$ref"] = resolvedKind;
+        foreach (var name in operands)
+        {
+            if (!value.TryGetProperty(name, out var operand) || operand.ValueKind != JsonValueKind.Object) continue;
+            // Поля одного документа начинают раскрытие с одной глубины, независимо друг от друга.
+            var resolved = ResolveReferenceOperand(operand, scope, refDepth, limit);
+            if (resolved.ValueKind is JsonValueKind.String or JsonValueKind.Null)
+                (fields ??= CopyFields())[name] = resolved;
+        }
+        return fields is null ? value : JsonSerializer.SerializeToElement(fields);
+
+        Dictionary<string, JsonElement> CopyFields() =>
+            value.EnumerateObject().ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal);
+    }
+
+    private JsonElement ResolveReferenceOperand(JsonElement value, ScopeAncestry scope, int refDepth, int limit)
+    {
+        while (value.ValueKind == JsonValueKind.Object && refDepth < limit)
+        {
+            (value, refDepth) = ResolveFields(value, scope, refDepth, limit);
+            if (refDepth >= limit || CatalogRefs.EntryId(value) is not { } id
+                || ResolveCatalog(id, scope) is not { } catalog) break;
+            value = catalog.Data;
+            refDepth++;
+        }
+        return value;
     }
 
     private (JsonElement Value, int RefDepth) ResolveFields(JsonElement value, ScopeAncestry scope, int refDepth,
