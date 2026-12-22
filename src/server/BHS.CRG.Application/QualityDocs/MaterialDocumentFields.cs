@@ -109,28 +109,36 @@ internal sealed class MaterialDocumentFields(
         return (value, refDepth);
     }
 
-    public JsonElement? ResolveObject(JsonElement value, ScopeAncestry scope,
+    public (JsonElement Data, Guid TypeId)? ResolveCatalog(JsonElement value, ScopeAncestry scope)
+    {
+        if (CatalogRefs.EntryId(value) is not { } id || !objects.TryGetValue(id, out var entry)) return null;
+        var data = EffectiveData(entry, scope, rejectMalformed: true);
+        return data.ValueKind == JsonValueKind.Object ? (data, entry.CompositeTypeId) : null;
+    }
+
+    public (JsonElement Data, DocumentSource? Source)? ResolveInstance(Guid id, ScopeAncestry scope,
         Func<Guid, GenerationContext.SchemaKeyComparer> comparer)
     {
-        if (CatalogRefs.EntryId(value) is { } entryId && objects.TryGetValue(entryId, out var entry))
-        {
-            var data = EffectiveData(entry, scope, rejectMalformed: true);
-            return data.ValueKind == JsonValueKind.Object ? Stamp(data, entry.CompositeTypeId) : null;
-        }
-        if (scope.SetId is null || !RefReader.TryDocumentInstance(value, out var id)) return null;
+        if (scope.SetId is null) return null;
         if (SetSource(id, scope) is { Facet: { } facet } source)
         {
             var data = DataOf(source);
-            return data.ValueKind == JsonValueKind.Object
-                ? Stamp(JsonSerializer.SerializeToElement(DocumentContext(data, facet.PluginData.RootElement,
-                    comparer(source.CompositeTypeId)).Data), source.CompositeTypeId)
-                : null;
+            if (data.ValueKind != JsonValueKind.Object) return null;
+            var keyComparer = comparer(source.CompositeTypeId);
+            var external = new Dictionary<string, string>(keyComparer);
+            var context = DocumentContext(data, facet.PluginData.RootElement, keyComparer, external);
+            var fieldKeys = context.Data.Keys.ToDictionary(key => key,
+                key => context.RequisiteKey(key) ?? external.GetValueOrDefault(key, key), StringComparer.Ordinal);
+            return (Stamp(JsonSerializer.SerializeToElement(context.Data), source.CompositeTypeId),
+                new DocumentSource(source.CompositeTypeId, fieldKeys));
         }
         return library.TryGetValue(id, out var doc) && Contains(scope, doc.Scope, doc.ScopeId)
-            ? QualityDocShape.Build(doc.Requisites.RootElement, doc.DisplayName, doc.DocumentTypeId,
-                doc.ScanBlobPath, doc.ScanFileName, doc.ScanMimeType)
+            ? (QualityDocShape.Build(doc.Requisites.RootElement, doc.DisplayName, doc.DocumentTypeId,
+                doc.ScanBlobPath, doc.ScanFileName, doc.ScanMimeType), null)
             : null;
     }
+
+    public sealed record DocumentSource(Guid TypeId, IReadOnlyDictionary<string, string> FieldKeys);
 
     private static readonly JsonElement EmptyObject = JsonSerializer.SerializeToElement(new Dictionary<string, object>());
 
@@ -141,8 +149,9 @@ internal sealed class MaterialDocumentFields(
     private JsonElement DataOf(DomainObject row) =>
         replacements?.GetValueOrDefault(row.Id, row.Data.RootElement) ?? row.Data.RootElement;
 
-    private static JsonElement Stamp(JsonElement data, Guid type)
+    public static JsonElement Stamp(JsonElement data, Guid type)
     {
+        if (data.ValueKind != JsonValueKind.Object) return data;
         var fields = new Dictionary<string, JsonElement>();
         foreach (var property in data.EnumerateObject()) fields[property.Name] = property.Value;
         fields[TypeStamper.TypeIdKey] = JsonSerializer.SerializeToElement(type);
