@@ -135,6 +135,60 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task IdentityImpactCountsLinkLossWhenRootAliasesMerge(bool typedSecondField, bool sameArticle)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var document = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        var secondArticle = sameArticle ? "первый" : "второй";
+        await m.Send(new UpdateRequisitesCommand(document.Id, J($$"""
+            {'Материалы':[{'Артикул':'первый'}],'материалы':[{'Артикул':'{{secondArticle}}'}]}
+            """)));
+        var type = (await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>()
+            .GetByIdAsync(seed.ActTypeId))!;
+        using var merged = JsonDocument.Parse(type.Schema.RootElement.GetRawText());
+        var visible = Assert.Single(await PreparedRowsAsync()).GetProperty("Артикул").GetString();
+        var linked = sameArticle || visible == "второй" ? "первый" : "второй";
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-MERGED");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(linked)], certificate.Id));
+        var secondType = typedSecondField ? $",'typeId':'{seed.MaterialTypeId}'" : "";
+        using var distinct = J($$"""
+            {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
+              {'key':'Сертификат','type':'doc-ref'},{'key':'материалы','type':'array'{{secondType}}}]}
+            """);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, distinct));
+        var before = await PreparedRowsAsync();
+        Assert.Equal(2, before.Length);
+        var names = before.Where(row => row.TryGetProperty("Качество", out _)).Select(CertificateName).ToArray();
+        Assert.Equal(sameArticle ? new[] { "QA-MERGED", "QA-MERGED" } : ["QA-MERGED"], names);
+
+        var preview = await m.Send(new MaterialIdentityImpactQuery(seed.ActTypeId, merged));
+        Assert.True(preview.Changed);
+        Assert.Equal(sameArticle ? 0 : 1, preview.AffectedLinks);
+        Assert.Equal(sameArticle ? 0 : 1, preview.LostLinks);
+        Assert.Equal(0, preview.ConflictingLinks);
+
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.ActTypeId, merged));
+        var after = Assert.Single(await PreparedRowsAsync());
+        Assert.Equal(visible, after.GetProperty("Артикул").GetString());
+        if (sameArticle)
+            Assert.Equal("QA-MERGED", CertificateName(after));
+        else
+            Assert.False(after.TryGetProperty("Качество", out _));
+
+        async Task<JsonElement[]> PreparedRowsAsync()
+        {
+            var context = await BuildPreparedAsync(scope, document.Id);
+            return context.Data.Where(pair => pair.Key.Equals("Материалы", StringComparison.OrdinalIgnoreCase))
+                .Select(pair => ((JsonElement)pair.Value!)[0]).ToArray();
+        }
+    }
+
+    [Theory]
     [InlineData(true, 1)]
     [InlineData(false, 0)]
     public async Task IdentityImpactCountsBindingOwnersByDocumentFacet(bool hasFacet, int unverified)

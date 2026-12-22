@@ -58,9 +58,12 @@ public sealed class MaterialIdentityImpactHandler(
                 : null;
             var old = ReadMaterialRows(row.Data.RootElement, row.CompositeTypeId, before, pathComparer);
             var next = ReadMaterialRows(replacements.GetValueOrDefault(row.Id, row.Data.RootElement),
-                row.CompositeTypeId, after, pathComparer);
+                row.CompositeTypeId, after, pathComparer, old);
             foreach (var key in old.Keys.Union(next.Keys, old.Comparer))
-                candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), next.GetValueOrDefault(key, EmptyKeys), scope));
+            {
+                var remains = next.TryGetValue(key, out var nextKeys);
+                candidates.Add(new(old.GetValueOrDefault(key, EmptyKeys), remains ? nextKeys : EmptyKeys, scope, !remains));
+            }
         }
         if (!schemaChanged && !untypedFieldsChanged && !candidates.Any(row => row.Before != row.After))
             return new(false, before.Fields, after.Fields, 0);
@@ -138,7 +141,8 @@ public sealed class MaterialIdentityImpactHandler(
     }
 
     private static Dictionary<MaterialRowPath, MaterialMatchKeys> ReadMaterialRows(JsonElement data, Guid rootType,
-        KeyShape shape, MaterialRowPathComparer? pathComparer)
+        KeyShape shape, MaterialRowPathComparer? pathComparer,
+        IReadOnlyDictionary<MaterialRowPath, MaterialMatchKeys>? previous = null)
     {
         var document = pathComparer is not null;
         var rows = new Dictionary<MaterialRowPath, MaterialMatchKeys>(pathComparer);
@@ -169,7 +173,7 @@ public sealed class MaterialIdentityImpactHandler(
             if (candidate && (shape.QualityField is null || !MaterialIdentity.HasQualityDoc(value, shape.QualityField)))
             {
                 var keys = MaterialIdentity.MatchKeysOf(value, shape.Fields, shape.Schema.ReferenceFields(type));
-                if (keys.InPriorityOrder().Any()) rows[path] = keys;
+                if (keys.InPriorityOrder().Any() || previous?.ContainsKey(path) == true) rows[path] = keys;
             }
             foreach (var property in value.EnumerateObject())
             {
@@ -198,7 +202,7 @@ public sealed class MaterialIdentityImpactHandler(
             HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(path.Root), path.Nested);
     }
 
-    private sealed record KeyChange(MaterialMatchKeys Before, MaterialMatchKeys After, MaterialScope Scope);
+    private sealed record KeyChange(MaterialMatchKeys Before, MaterialMatchKeys After, MaterialScope Scope, bool Removed);
     private readonly record struct MaterialScope(CatalogScope Level, Guid? Id)
     {
         public static MaterialScope Of(MaterialQualityLink link) => new(link.Scope, link.ScopeId);
@@ -219,6 +223,7 @@ public sealed class MaterialIdentityImpactHandler(
         var affected = new HashSet<Guid>();
         var lost = new HashSet<Guid>();
         var conflicting = new HashSet<Guid>();
+        var removedUses = new HashSet<(Guid LinkId, MaterialScope View)>();
 
         foreach (var row in candidates)
         {
@@ -240,6 +245,13 @@ public sealed class MaterialIdentityImpactHandler(
                     if (!await scopes.VisibleAsync(MaterialScope.Of(link), view)) continue;
                     covered.Add(link.Id);
                     winner ??= link;
+                }
+                // Исчезнувшая строка не создаёт новое назначение. Та же связь может остаться
+                // победителем для другой строки в этой области.
+                if (row.Removed)
+                {
+                    if (winner is not null) removedUses.Add((winner.Id, view));
+                    continue;
                 }
                 expected.Add((winner, row.After, view));
                 if (winner is null) continue;
@@ -291,7 +303,9 @@ public sealed class MaterialIdentityImpactHandler(
                 if (before is not null) conflicting.Add(before.Id);
                 conflicting.Add(winner.Id);
             }
+            if (winner is not null) removedUses.Remove((winner.Id, view));
         }
+        lost.UnionWith(removedUses.Select(use => use.LinkId));
         affected.UnionWith(lost);
         affected.UnionWith(conflicting);
         affected.UnionWith(unverified);
