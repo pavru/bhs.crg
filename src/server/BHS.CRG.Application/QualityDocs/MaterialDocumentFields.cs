@@ -26,6 +26,7 @@ internal sealed class MaterialDocumentFields(
         private readonly HashSet<Guid> asked = [];
         private readonly HashSet<Guid> askedWhole = [];
         private readonly HashSet<(Guid Id, bool Whole)> missing = [];
+        private readonly Dictionary<(Guid Id, bool Draft), int> catalogReads = [];
 
         public DomainObject? FindObject(Guid id)
         {
@@ -35,6 +36,17 @@ internal sealed class MaterialDocumentFields(
         }
 
         public DomainObject? LoadedObject(Guid id) => objects.GetValueOrDefault(id);
+
+        public DomainObject? FindCatalog(Guid id, bool draft, int remaining)
+        {
+            var row = FindObject(id);
+            if (row is null && remaining > 1 && !asked.Contains(id))
+            {
+                var key = (id, draft);
+                catalogReads[key] = Math.Max(remaining, catalogReads.GetValueOrDefault(key));
+            }
+            return row;
+        }
 
         public QualityDocument? FindLibraryDocument(Guid id)
         {
@@ -54,7 +66,7 @@ internal sealed class MaterialDocumentFields(
             await LoadAsync(objects.Values.ToArray(), MaxPreparedReferenceDepth, ct);
         }
 
-        // Поздно найденные ссылки дочитывает сам резолвер, в пределах оставшегося бюджета.
+        // Для поздних каталожных ссылок резолвер передаёт остаток бюджета каждой цепочки.
         public Task<bool> LoadMissingAsync(CancellationToken ct) => LoadAsync([], 0, ct);
 
         private async Task<bool> LoadAsync(IReadOnlyList<DomainObject> pending, int eagerReferenceDepth, CancellationToken ct)
@@ -63,6 +75,8 @@ internal sealed class MaterialDocumentFields(
             var loaded = false;
             while (pending.Count > 0 || pendingLibrary.Count > 0 || missing.Count > 0)
             {
+                var chains = catalogReads.ToArray();
+                catalogReads.Clear();
                 var followReferences = eagerReferenceDepth > 0;
                 if (followReferences) eagerReferenceDepth--;
                 var references = pending.SelectMany(row => SourcesIn(row.Data.RootElement, followReferences)
@@ -81,9 +95,22 @@ internal sealed class MaterialDocumentFields(
                 var linked = ids.Length == 0 ? [] : await objectRepo.FindAsync(row => ids.Contains(row.Id), ct);
                 pending = [.. documents, .. linked];
                 foreach (var row in pending) objects[row.Id] = row;
+                foreach (var ((id, draft), remaining) in chains) ReadCatalogTail(id, draft, remaining);
                 loaded |= pending.Count > 0 || pendingLibrary.Count > 0;
             }
             return loaded;
+        }
+
+        private void ReadCatalogTail(Guid id, bool draft, int remaining)
+        {
+            // Дочитываем известный хвост до следующего преобразования реквизитов, сохраняя бюджет резолвера.
+            for (; remaining > 0; remaining--)
+            {
+                if (FindCatalog(id, draft, remaining) is not { } row) break;
+                var data = draft ? replacements.GetValueOrDefault(id, row.Data.RootElement) : row.Data.RootElement;
+                if (BaseRefReader.GetBaseRefId(data) is not null || CatalogRefs.EntryId(data) is not { } next) break;
+                id = next;
+            }
         }
     }
 
@@ -147,7 +174,8 @@ internal sealed class MaterialDocumentFields(
                 provenance = null;
             if (refDepth >= MaxPreparedReferenceDepth) break;
             var pass = refDepth / RefReader.MaxReferenceDepth;
-            if (CatalogRefs.EntryId(value) is { } entryId && ResolveCatalog(entryId, scope) is { } catalog)
+            if (CatalogRefs.EntryId(value) is { } entryId
+                && ResolveCatalog(entryId, scope, MaxPreparedReferenceDepth - refDepth) is { } catalog)
             {
                 // Повторный проход ставит тип и UUID первой карточки, раскрытой в этом проходе.
                 if (catalogPass != pass)
@@ -226,7 +254,7 @@ internal sealed class MaterialDocumentFields(
         {
             (value, refDepth) = ResolveFields(value, scope, refDepth, limit);
             if (refDepth >= limit || CatalogRefs.EntryId(value) is not { } id
-                || ResolveCatalog(id, scope) is not { } catalog) break;
+                || ResolveCatalog(id, scope, limit - refDepth) is not { } catalog) break;
             value = catalog.Data;
             refDepth++;
         }
@@ -247,9 +275,9 @@ internal sealed class MaterialDocumentFields(
         return (value, refDepth);
     }
 
-    private (JsonElement Data, Guid TypeId)? ResolveCatalog(Guid id, ScopeAncestry scope)
+    private (JsonElement Data, Guid TypeId)? ResolveCatalog(Guid id, ScopeAncestry scope, int remaining)
     {
-        if (sources.FindObject(id) is not { } entry) return null;
+        if (sources.FindCatalog(id, replacements is not null, remaining) is not { } entry) return null;
         var data = EffectiveData(entry, scope, rejectMalformed: true);
         return data.ValueKind == JsonValueKind.Object ? (data, entry.CompositeTypeId) : null;
     }
