@@ -116,10 +116,16 @@ internal static class MaterialBindingDependencies
                     if (UsesChangedValues(inline.Fields, (oldField?.TypeId, oldMatching), (newField?.TypeId, newMatching),
                             rowDepth, depth + 1, onlyKeyFields)) return true;
                 }
-                else if (shapeChanged && depth < DataSetColumnCoercion.MaxInlineDepth && (!onlyKeyFields || keys.Contains(key))
-                    && DataSetColumnCoercion.ModeOf(oldField, primitives) != DataSetColumnCoercion.ModeOf(newField, primitives)
-                    && DataSetMappingValue.ParseRef(token) is null && DataSetMappingValue.ParseFile(token) is null)
-                    return true;
+                else if (shapeChanged && depth < DataSetColumnCoercion.MaxInlineDepth)
+                {
+                    var oldMode = DataSetColumnCoercion.ModeOf(oldField, primitives);
+                    var newMode = DataSetColumnCoercion.ModeOf(newField, primitives);
+                    // Документ из колонки может содержать строки материалов под неключевым полем.
+                    var documentLink = oldMode == DataSetColumnMode.DocumentReference || newMode == DataSetColumnMode.DocumentReference;
+                    if (oldMode != newMode && (documentLink || !onlyKeyFields || keys.Contains(key))
+                        && DataSetMappingValue.ParseRef(token) is null && DataSetMappingValue.ParseFile(token) is null)
+                        return true;
+                }
             }
             return false;
         }
