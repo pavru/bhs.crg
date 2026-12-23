@@ -523,7 +523,8 @@ public partial class QualityDocContextShapeTests
         row.GetProperty("Качество").GetProperty(QualityDocShape.DisplayNameKey).GetString();
 
     private static async Task BindAsync(IServiceScope scope, Guid owner, string? target, string csv,
-        Dictionary<string, string> mapping, Guid? materializedType = null, string? byIdColumn = null)
+        Dictionary<string, string> mapping, Guid? materializedType = null, string? byIdColumn = null,
+        MaterializeDiscriminatorConfig? discriminator = null)
     {
         var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
         var title = target ?? "Скалярные поля";
@@ -532,7 +533,7 @@ public partial class QualityDocContextShapeTests
         var detected = Assert.Single(await data.DetectSourceCandidatesAsync(upload.Id, TestAccess.All, default));
         var source = await data.CreateSourceAsync(upload.Id, new CreateSourceInput(title, detected.SheetOrPath, null), TestAccess.All, default);
         if (materializedType is { } type)
-            await data.SetMaterializationAsync(source.Id, type, mapping, null, byIdColumn, default);
+            await data.SetMaterializationAsync(source.Id, type, mapping, discriminator, byIdColumn, default);
         await data.CreateBindingAsync(new CreateBindingInput(owner, source.Id, target, materializedType is null ? mapping : null), default);
     }
 }

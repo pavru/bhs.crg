@@ -26,7 +26,8 @@ public partial class IdentityImpactHandlerTests
         DomainObject[] rows, DataSetBinding[]? bindings = null) =>
         new(new FakeRepo<DocumentType>(types), new FakeRepo<MaterialQualityLink>(links), new EmptyDocumentReader(rows),
             new FakeRepo<DocumentSet>([]), new FakeRepo<Section>([]), new BindingReader(bindings ?? []),
-            new FakeRepo<DomainObject>(rows), new FakeRepo<QualityDocument>([]));
+            new FakeRepo<DomainObject>(rows), new FakeRepo<QualityDocument>([]),
+            new FakeRepo<DataSetSource>([]), new FakeRepo<PrimitiveType>([]));
 
     private sealed class BindingReader(IReadOnlyList<DataSetBinding> bindings) : IEffectiveDataSetBindingReader
     {
@@ -73,7 +74,8 @@ public partial class IdentityImpactHandlerTests
         var link = MaterialQualityLink.Create(CatalogScope.Set, set, "муфта | 001", Guid.NewGuid());
         var handler = new MaterialIdentityImpactHandler(new FakeRepo<DocumentType>([material, act]),
             new FakeRepo<MaterialQualityLink>([link]), reader, new FakeRepo<DocumentSet>([]), new FakeRepo<Section>([]),
-            new BindingReader([]), objectRepo, new FakeRepo<QualityDocument>([]));
+            new BindingReader([]), objectRepo, new FakeRepo<QualityDocument>([]),
+            new FakeRepo<DataSetSource>([]), new FakeRepo<PrimitiveType>([]));
         using var replacement = JsonDocument.Parse("""{"Наименование":"Муфта","Артикул":"002"}""");
 
         var impact = await handler.Handle(new(material.Id, material.Schema, [new(leaf.Id, replacement.RootElement)]), default);

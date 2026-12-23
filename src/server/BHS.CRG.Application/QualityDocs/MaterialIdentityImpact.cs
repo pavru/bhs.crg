@@ -5,6 +5,7 @@ using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Domain.Schema;
@@ -31,7 +32,9 @@ public sealed class MaterialIdentityImpactHandler(
     IRepository<Section> sections,
     IEffectiveDataSetBindingReader bindingReader,
     IRepository<DomainObject> objectRepo,
-    IRepository<QualityDocument> qualityRepo
+    IRepository<QualityDocument> qualityRepo,
+    IRepository<DataSetSource> sourceRepo,
+    IRepository<PrimitiveType> primitiveRepo
 ) : IRequestHandler<MaterialIdentityImpactQuery, MaterialIdentityImpact>
 {
     public async ValueTask<MaterialIdentityImpact> Handle(MaterialIdentityImpactQuery query, CancellationToken ct)
@@ -44,13 +47,24 @@ public sealed class MaterialIdentityImpactHandler(
         var afterProfiles = LevelProfiles.ResolveTypes(proposed);
         var profilesChanged = !beforeProfiles.SequenceEqual(afterProfiles);
         var keyShapeChanged = !before.Fields.SequenceEqual(after.Fields) || before.QualityField != after.QualityField;
+        var materialPathsChanged = before.Schema.HasChangedMaterialPaths(after.Schema, before.Containers, after.Containers);
         var schemaChanged = keyShapeChanged || profilesChanged || HasChangedMaterialTypes(types, proposed)
-            || before.Schema.HasChangedMaterialPaths(after.Schema, before.Containers, after.Containers);
+            || materialPathsChanged;
         var untypedFieldsChanged = !before.Schema.SameUntypedReferenceFields(after.Schema);
         var untypedPathsChanged = before.Schema.HasChangedUntypedPaths(after.Schema);
+        var globalBindingImpact = keyShapeChanged || profilesChanged;
+        var bindingSets = globalBindingImpact ? [] : await MaterialBindingDependencies.ChangedTabularDocumentSetsAsync(
+            query.TypeId, types, proposed, before.Fields, before.QualityField, before.Schema, after.Schema,
+            materialPathsChanged || untypedPathsChanged || !before.Schema.SameReferenceMatching(after.Schema),
+            bindingReader, sourceReader, sourceRepo, primitiveRepo, ct);
+        var scopes = new MaterialScopes(sets, sections, ct);
         if (!schemaChanged && !untypedFieldsChanged && !untypedPathsChanged && query.Changes is not { Count: > 0 }
             && !HasChangedDocumentKeyAliases(query.TypeId, before, after))
-            return new(false, before.Fields, after.Fields, 0);
+        {
+            if (bindingSets.Count == 0) return new(false, before.Fields, after.Fields, 0);
+            var visibleLinks = await VisibleLinksAsync(bindingSets, await linkRepo.GetAllAsync(ct), scopes);
+            return new(true, before.Fields, after.Fields, visibleLinks.Count, UnverifiedLinks: visibleLinks.Count);
+        }
 
         var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
         var containers = before.Containers.Union(after.Containers).ToArray();
@@ -63,7 +77,6 @@ public sealed class MaterialIdentityImpactHandler(
         await sources.LoadInitialAsync(rows.Concat(profileRows), ct);
         var savedFields = new MaterialDocumentFields(sources, draft: false);
         var draftFields = new MaterialDocumentFields(sources, draft: true);
-        var scopes = new MaterialScopes(sets, sections, ct);
         var catalogMarker = RefProvenance.NewQualityReferenceKey();
         var profileData = new Dictionary<MaterialScope, (JsonElement Before, JsonElement After)>();
         var candidates = new List<KeyChange>();
@@ -86,12 +99,13 @@ public sealed class MaterialIdentityImpactHandler(
         }
         // Ссылки могут появиться после наложения базы, реквизитов и плагина.
         while (await sources.LoadMissingAsync(ct));
-        if (!schemaChanged && !untypedFieldsChanged && !candidates.Any(row => row.Before != row.After))
+        if (!schemaChanged && !untypedFieldsChanged && bindingSets.Count == 0 && !candidates.Any(row => row.Before != row.After))
             return new(false, before.Fields, after.Fields, 0);
 
         var links = await linkRepo.GetAllAsync(ct);
-        var unverified = links.Count > 0 && (keyShapeChanged || profilesChanged)
-            ? await UnverifiedLinksAsync(rows, links, scopes, ct) : [];
+        var unverified = links.Count == 0 ? [] : globalBindingImpact
+            ? await UnverifiedLinksAsync(rows, links, scopes, ct)
+            : await VisibleLinksAsync(bindingSets, links, scopes);
         var effects = await AssessAsync(links, candidates, keyShapeChanged, after.QualityField is not null, scopes, unverified);
         return new(true, before.Fields, after.Fields, effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
     }
@@ -104,9 +118,15 @@ public sealed class MaterialIdentityImpactHandler(
         if (bindings.Count == 0) return [];
         var owners = bindings.Select(binding => binding.OwnerId).ToHashSet();
         var boundSets = rows.Where(row => row.IsDocument && row.ScopeLevel == CatalogScope.Set && owners.Contains(row.Id))
-            .Select(row => row.ScopeId).OfType<Guid>().Distinct();
+            .Select(row => row.ScopeId).OfType<Guid>();
+        return await VisibleLinksAsync(boundSets, links, scopes);
+    }
+
+    private static async Task<HashSet<Guid>> VisibleLinksAsync(IEnumerable<Guid> sets,
+        IReadOnlyList<MaterialQualityLink> links, MaterialScopes scopes)
+    {
         var unverified = new HashSet<Guid>();
-        foreach (var set in boundSets)
+        foreach (var set in sets.Distinct())
             foreach (var link in links)
                 if (await scopes.VisibleAsync(MaterialScope.Of(link), new(CatalogScope.Set, set)))
                     unverified.Add(link.Id);

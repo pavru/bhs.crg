@@ -46,7 +46,9 @@ public sealed class MaterialKeySchema
 
     // Сохранённое назначение @@inline дополняет отсутствующий тип, пока это назначение существует.
     internal Guid? MappedTypeOf(JsonElement row, string? inlineTypeKey) => inlineTypeKey is not null
-        && ReadType(row, inlineTypeKey) is { } mapped && inline.ContainsKey(mapped) ? mapped : null;
+        && ReadType(row, inlineTypeKey) is { } mapped ? MappedTypeOf(mapped) : null;
+
+    internal Guid? MappedTypeOf(Guid mapped) => inline.ContainsKey(mapped) ? mapped : null;
 
     private static Guid? ReadType(JsonElement row, string key) => row.ValueKind == JsonValueKind.Object
         && row.TryGetProperty(key, out var stamp) && stamp.ValueKind == JsonValueKind.String
