@@ -1,0 +1,114 @@
+using System.Text.Json;
+using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.QualityDocs;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+public partial class QualityDocContextShapeTests
+{
+    [Theory]
+    [InlineData("removed-spelling", "N")]
+    [InlineData("inherited-alias", "N")]
+    [InlineData("schema-default", "N")]
+    [InlineData("saved-material", "@@ref:source")]
+    [InlineData("saved-material", "@@file:source")]
+    public async Task IdentityImpact_FindsMaterialMaskedByAScalarCsvValue(string fallback, string column)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        using var oldSchema = fallback switch
+        {
+            "removed-spelling" => J($$"""
+                {"fields":[{"key":"Material","type":"string"},{"key":"material","type":"complex","typeId":"{{seed.MaterialTypeId}}"}]}
+                """),
+            "schema-default" => J("""{"fields":[{"key":"Material","type":"number","defaultValue":{"Артикул":"17"}}]}"""),
+            _ => J("""{"fields":[{"key":"Material","type":"number"}]}"""),
+        };
+        using var draft = J(fallback == "schema-default"
+            ? """{"fields":[{"key":"Material","type":"string","defaultValue":{"Артикул":"17"}}]}"""
+            : """{"fields":[{"key":"Material","type":"string"}]}""");
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт скалярного CSV", "ScalarCsvMaskingAct",
+            DocumentTypeKind.Document, null, oldSchema));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        if (fallback == "removed-spelling")
+            await m.Send(new UpdateRequisitesCommand(act.Id, J("""{"material":{"Артикул":"17"}}""")));
+        if (fallback == "saved-material")
+            await m.Send(new UpdateRequisitesCommand(act.Id, J("""{"Material":{"Артикул":"17"}}""")));
+        if (fallback == "inherited-alias")
+        {
+            var basisType = await m.Send(new CreateDocumentTypeCommand("Основа для скалярного CSV", "ScalarCsvMaskingBasis",
+                DocumentTypeKind.Composite, null, J("""{"fields":[{"key":"Material","type":"string"},{"key":"material","type":"complex"}]}""")));
+            var basis = await m.Send(new CreateCommonDataEntryCommand("Основа", basisType.Id,
+                J("""{"Material":"база","material":{"Артикул":"17"}}"""), CatalogScope.System, null));
+            await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""
+                {"_baseRef":{"kind":"catalog","id":"{{basis.Id}}"},"Material":"своё"}
+                """)));
+        }
+        await BindAsync(scope, act.Id, null, $"{column},X\n,1\n", new() { ["Material"] = column });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-MASKED");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+        var before = await ReadPreparedScalarValueAsync(act.Id, fallback == "removed-spelling" ? "material" : "Material");
+        Assert.Equal("QA-SCALAR-MASKED", CertificateName(Assert.IsType<JsonElement>(before)));
+
+        var impact = await ReadCsvImpactAsync(actType.Id, draft);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(actType.Id, draft));
+        Assert.Equal("", Assert.IsType<string>(await ReadPreparedScalarValueAsync(act.Id, "Material")));
+
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(1, impact.UnverifiedLinks);
+        Assert.Equal(0, impact.LostLinks);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IdentityImpact_ChecksIfLaterScalarBindingWritesTheSameField(bool sameField)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var actType = await m.Send(new CreateDocumentTypeCommand("Акт с привязками одной колонки", "ScalarCsvWriteOrderAct",
+            DocumentTypeKind.Document, null, J($$"""
+                {"fields":[{"key":"Material","type":"complex","typeId":"{{seed.MaterialTypeId}}"},
+                  {"key":"Примечание","type":"string"},{"key":"Материалы","type":"array","typeId":"{{seed.MaterialTypeId}}"}]}
+                """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J("""{"Материалы":[{"Артикул":"17"}]}""")));
+        await BindAsync(scope, act.Id, null, "A,X\n17,1\n", new() { ["Material"] = ScalarInline(seed.MaterialTypeId, "Артикул", "A") });
+        var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
+        var earlier = Assert.Single(await data.ListBindingsAsync(act.Id, default));
+        Assert.NotNull(await data.CreateBindingAsync(new CreateBindingInput(act.Id, earlier.SourceId, null,
+            new() { [sameField ? "Material" : "Примечание"] = "A" }), default));
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-ORDER");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+
+        var before = await ReadPreparedScalarValueAsync(act.Id, "Material");
+        if (sameField) Assert.Equal("17", Assert.IsType<string>(before));
+        else Assert.Equal("QA-SCALAR-ORDER", CertificateName(Assert.IsType<JsonElement>(before)));
+
+        using var draft = J("""
+            {"fields":[{"key":"Артикул","type":"number","tags":["identity"]},{"key":"Качество","type":"complex","tags":["material.qualityDocLink"]}]}
+            """);
+        var impact = await ReadCsvImpactAsync(seed.MaterialTypeId, draft);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, draft));
+        var after = await ReadPreparedScalarValueAsync(act.Id, "Material");
+        if (sameField) Assert.Equal("17", Assert.IsType<string>(after));
+        else
+        {
+            var row = Assert.IsType<JsonElement>(after);
+            Assert.Equal(17, row.GetProperty("Артикул").GetInt32());
+            Assert.False(row.TryGetProperty("Качество", out _));
+        }
+        Assert.Equal("QA-SCALAR-ORDER", CertificateName(Assert.IsType<JsonElement>(
+            await ReadPreparedScalarValueAsync(act.Id, "Материалы"))[0]));
+
+        Assert.Equal(sameField ? 0 : 1, impact.AffectedLinks);
+        Assert.Equal(sameField ? 0 : 1, impact.UnverifiedLinks);
+    }
+}

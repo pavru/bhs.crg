@@ -105,80 +105,110 @@ internal static class MaterialBindingDependencies
             var ownerType = owner.CompositeTypeId;
             var old = FieldsOf(ownerType, oldTypes, oldFields);
             var next = FieldsOf(ownerType, newTypes, newFields);
+            if (!comparers.TryGetValue(ownerType, out var names))
+                comparers[ownerType] = names = (new(old.Keys), new(next.Keys));
             foreach (var (key, token) in mapping.Pairs)
             {
                 if (string.IsNullOrEmpty(token)) continue;
                 var oldField = old.GetValueOrDefault(key);
                 var nextField = next.GetValueOrDefault(key);
                 if (oldField is null && nextField is null) continue;
-                if (lookupTypes.Count > 0 && UsesChangedLookup(token)) return true;
+                if (ScalarFieldChanged(key, token, oldField, nextField)
+                    && !HasLaterTextWrite(binding, key, token, old, next, names)) return true;
+            }
+            return false;
 
-                var oldMode = DataSetColumnCoercion.ModeOf(oldField, primitives);
-                var nextMode = DataSetColumnCoercion.ModeOf(nextField, primitives);
+            bool ScalarFieldChanged(string key, string token, SchemaFieldInfo? oldField, SchemaFieldInfo? nextField)
+            {
+                if (lookupTypes.Count > 0 && UsesChangedLookup(token)) return true;
                 if (oldField is null || nextField is null)
-                {
-                    if (CanWriteObject(oldField ?? nextField!, token) || HasEarlierValue(binding, owner, mapping, key, old, next))
-                        return true;
-                    continue;
-                }
+                    return CanWriteObject(oldField ?? nextField!, token) || CanExposeMaterial(key);
+                if (names.Before.AllowsCaseAlias(key) != names.After.AllowsCaseAlias(key)
+                    && CanExposeMaterial(key, aliasOnly: true)) return true;
 
                 if (DataSetMappingValue.ParseInline(token) is { } inline)
                 {
                     var oldMatching = oldSchema.ContextFieldType(ownerType, key) ?? oldSchema.MappedTypeOf(inline.TypeId);
                     var nextMatching = nextSchema.ContextFieldType(ownerType, key) ?? nextSchema.MappedTypeOf(inline.TypeId);
-                    if ((shapeChanged || referenceMatchingChanged)
+                    return (shapeChanged || referenceMatchingChanged)
                         && (UsesChangedValues(inline.Fields, (oldField.TypeId, oldMatching), (nextField.TypeId, nextMatching),
                                 materialDepth: 0, coercionDepth: 1)
                             || shapeChanged && UsesChangedValues(inline.Fields, (oldField.TypeId, oldMatching),
                                 (nextField.TypeId, nextMatching), materialDepth: 0, coercionDepth: 1, identityOnly: false)
-                            && HasEarlierValue(binding, owner, mapping, key, old, next))) return true;
+                            && CanExposeMaterial(key));
                 }
-                else if (oldMode != nextMode && !DataSetMappingValue.IsRef(token) && !DataSetMappingValue.IsFile(token)
+
+                var oldMode = DataSetColumnCoercion.ModeOf(oldField, primitives);
+                var nextMode = DataSetColumnCoercion.ModeOf(nextField, primitives);
+                return oldMode != nextMode && DataSetMappingValue.ParseRef(token) is null && DataSetMappingValue.ParseFile(token) is null
                     && (oldMode == DataSetColumnMode.DocumentReference || nextMode == DataSetColumnMode.DocumentReference
-                        || HasEarlierValue(binding, owner, mapping, key, old, next))) return true;
+                        || CanExposeMaterial(key));
             }
-            return false;
+
+            bool CanExposeMaterial(string key, bool aliasOnly = false) =>
+                HasReplacementValue(binding, owner, mapping, key, old, names.Before, aliasOnly)
+                || HasReplacementValue(binding, owner, mapping, key, next, names.After, aliasOnly);
         }
 
-        bool HasEarlierValue(DataSetBinding binding, DomainObject owner, Mapping mapping, string key,
-            IReadOnlyDictionary<string, SchemaFieldInfo> old, IReadOnlyDictionary<string, SchemaFieldInfo> next)
+        bool HasReplacementValue(DataSetBinding binding, DomainObject owner, Mapping mapping, string key,
+            IReadOnlyDictionary<string, SchemaFieldInfo> fields, GenerationContext.SchemaKeyComparer comparer, bool aliasOnly)
         {
-            if (!comparers.TryGetValue(owner.CompositeTypeId, out var pair))
-                comparers[owner.CompositeTypeId] = pair = (new(old.Keys), new(next.Keys));
-            return CanRevealEarlierValue(old, pair.Before) || CanRevealEarlierValue(next, pair.After);
-
-            bool CanRevealEarlierValue(IReadOnlyDictionary<string, SchemaFieldInfo> fields, IEqualityComparer<string> comparer)
+            if (!fields.ContainsKey(key) || aliasOnly && !comparer.AllowsCaseAlias(key)) return false;
+            // Профили заменяют одноимённые реквизиты и плагин до записи привязок.
+            if (comparer.Equals(key, LevelProfiles.ContextKey))
             {
-                if (!fields.ContainsKey(key)) return false;
-                // Профили заменяют одноимённые реквизиты и плагин до записи привязок.
-                if (comparer.Equals(key, LevelProfiles.ContextKey))
-                {
-                    if (profileSets.Contains(owner.ScopeId!.Value)) return true;
-                }
-                else
-                {
-                    var kind = ContextValueKind(owner.Facet?.PluginData.RootElement ?? default, key, comparer)
-                        ?? ContextValueKind(owner.Data.RootElement, key, comparer);
-                    if (kind is JsonValueKind.Object or JsonValueKind.Array
-                        || kind is null && BaseRefReader.GetBaseRefId(owner.Data.RootElement) is not null) return true;
-                }
+                if (Matches(LevelProfiles.ContextKey) && profileSets.Contains(owner.ScopeId!.Value)) return true;
+            }
+            else if (HasStoredOrDefaultValue()) return true;
 
-                // Проверка поля в маппинге точная, перезапись соблюдает правила регистра контекста.
-                return mapping is { Discriminated: false } && HasMappedObject(mapping.Pairs.TakeWhile(entry => entry.Key != key))
-                    || orderedByOwner[binding.OwnerId].TakeWhile(prior => prior.Id != binding.Id).Any(prior =>
-                        prior.TargetFieldKey is { } target
-                            ? comparer.Equals(target, key) && fields.ContainsKey(target)
-                            : mappings[prior.Id] is { } earlier && HasMappedObject(earlier.Pairs));
+            // Проверка поля в маппинге точная, перезапись соблюдает правила регистра контекста.
+            return mapping is { Discriminated: false } && HasMappedObject(mapping.Pairs.TakeWhile(entry => entry.Key != key))
+                || orderedByOwner[binding.OwnerId].TakeWhile(prior => prior.Id != binding.Id).Any(prior =>
+                    prior.TargetFieldKey is { } target
+                        ? Matches(target) && fields.ContainsKey(target)
+                        : mappings[prior.Id] is { } earlier && HasMappedObject(earlier.Pairs));
 
-                bool HasMappedObject(IEnumerable<KeyValuePair<string, string>> pairs) => pairs.Any(entry =>
-                    comparer.Equals(entry.Key, key) && fields.TryGetValue(entry.Key, out var field)
-                    && CanWriteObject(field, entry.Value));
+            bool Matches(string name) => comparer.Equals(name, key) && (!aliasOnly || name != key);
+
+            bool HasMappedObject(IEnumerable<KeyValuePair<string, string>> pairs) => pairs.Any(entry =>
+                Matches(entry.Key) && fields.TryGetValue(entry.Key, out var field) && CanWriteObject(field, entry.Value));
+
+            bool HasStoredOrDefaultValue()
+            {
+                var plugin = ContextProperty(owner.Facet?.PluginData.RootElement ?? default, key, comparer);
+                if (plugin is { } property) return Matches(property.Name) && IsObjectOrArray(property.Value);
+                var own = ContextProperty(owner.Data.RootElement, key, comparer);
+                if (own is { } requisite && Matches(requisite.Name) && IsObjectOrArray(requisite.Value)) return true;
+                // Основа сливается по точному ключу, а контекст применяет регистр после слияния.
+                if ((own is null || comparer.AllowsCaseAlias(key)) && BaseRefReader.GetBaseRefId(owner.Data.RootElement) is not null)
+                    return true;
+                // Если привязка оставила ключ пустым, генерация применит умолчание после неё.
+                return own is null && !aliasOnly && fields[key] is { DefaultValue: { } value } field
+                    && SchemaFieldKinds.IsScalar(field.Type) && IsObjectOrArray(value);
             }
         }
 
         bool CanWriteObject(SchemaFieldInfo field, string token) => !string.IsNullOrEmpty(token)
             && (DataSetMappingValue.ParseInline(token) is not null || DataSetMappingValue.ParseRef(token) is not null
                 || DataSetColumnCoercion.ModeOf(field, primitives) == DataSetColumnMode.DocumentReference);
+
+        bool HasLaterTextWrite(DataSetBinding binding, string key, string token,
+            IReadOnlyDictionary<string, SchemaFieldInfo> old, IReadOnlyDictionary<string, SchemaFieldInfo> next,
+            (GenerationContext.SchemaKeyComparer Before, GenerationContext.SchemaKeyComparer After) names)
+        {
+            // Один источник и одна колонка: если ранний маппинг вообще записал значение,
+            // поздний текстовый маппинг тоже запишет его, даже для пустой ячейки.
+            if (SingleSourceColumn(token) is not { } column) return false;
+            return orderedByOwner[binding.OwnerId].SkipWhile(prior => prior.Id != binding.Id).Skip(1).Any(later =>
+                later.SourceId == binding.SourceId && later.TargetFieldKey is null
+                && mappings[later.Id] is { Discriminated: false } config
+                && config.Pairs.Any(pair => pair.Value == column && names.Before.Equals(key, pair.Key)
+                    && names.After.Equals(key, pair.Key) && AcceptsText(old.GetValueOrDefault(pair.Key))
+                    && AcceptsText(next.GetValueOrDefault(pair.Key))));
+
+            bool AcceptsText(SchemaFieldInfo? field) => field is not null
+                && DataSetColumnCoercion.ModeOf(field, primitives) == DataSetColumnMode.Text;
+        }
 
         // Глубокий @@ref может заполнить «Качество» у материала выше по дереву.
         bool UsesChangedLookup(string token) =>
@@ -226,14 +256,25 @@ internal static class MaterialBindingDependencies
         }
     }
 
-    private static JsonValueKind? ContextValueKind(JsonElement obj, string key, IEqualityComparer<string> comparer)
+    private static string? SingleSourceColumn(string token)
     {
-        JsonValueKind? kind = null;
+        if (string.IsNullOrEmpty(token) || DataSetMappingValue.ParseRef(token) is not null
+            || DataSetMappingValue.ParseFile(token) is not null) return null;
+        if (DataSetMappingValue.ParseInline(token) is not { } inline) return token;
+        var columns = inline.Fields.Values.Select(SingleSourceColumn).Distinct().Take(2).ToArray();
+        return columns.Length == 1 ? columns[0] : null;
+    }
+
+    private static JsonProperty? ContextProperty(JsonElement obj, string key, IEqualityComparer<string> comparer)
+    {
+        JsonProperty? result = null;
         if (obj.ValueKind == JsonValueKind.Object)
             foreach (var property in obj.EnumerateObject())
-                if (comparer.Equals(property.Name, key)) kind = property.Value.ValueKind;
-        return kind;
+                if (comparer.Equals(property.Name, key)) result = property;
+        return result;
     }
+
+    private static bool IsObjectOrArray(JsonElement value) => value.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
 
     private sealed record Mapping(Dictionary<string, string> Pairs, Guid? MaterializeType, bool Discriminated);
 
