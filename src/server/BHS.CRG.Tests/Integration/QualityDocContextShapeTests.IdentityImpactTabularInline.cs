@@ -10,9 +10,11 @@ namespace BHS.CRG.Tests.Integration;
 public partial class QualityDocContextShapeTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IdentityImpact_UsesSavedTabularInlineTypeForCertificateKey(bool sourceMapping)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task IdentityImpact_UsesSavedTabularInlineTypeForCertificateKey(bool sourceMapping, bool assignNeutralType)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -46,37 +48,54 @@ public partial class QualityDocContextShapeTests
         await m.Send(new UpdateDocumentTypeSchemaCommand(row.Id, J("{'fields':[{'key':'Материал','type':'complex'}]}")));
         Assert.Equal("QA-SAVED-INLINE", CertificateName((await ReadPreparedCsvRowAsync(act.Id, "Строки")).GetProperty("Материал")));
 
-        var impact = await ReadTabularImpactAsync(seed.MaterialTypeId, textUnit);
+        var neutral = assignNeutralType ? await m.Send(new CreateDocumentTypeCommand("Нейтральный тип строки CSV",
+            "TabularInlineNeutral", DocumentTypeKind.Composite, null, J("{'fields':[]}"))) : null;
+        using var typeChange = neutral is null ? null
+            : J($$"""{"fields":[{"key":"Материал","type":"complex","typeId":"{{neutral.Id}}"}]}""");
+        var changedType = neutral is null ? seed.MaterialTypeId : row.Id;
+        var draft = typeChange ?? textUnit;
+        var impact = await ReadTabularImpactAsync(changedType, draft);
         Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
         Assert.Equal(1, impact.UnverifiedLinks);
         Assert.Equal(1, impact.AffectedLinks);
-        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, textUnit));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(changedType, draft));
         Assert.False((await ReadPreparedCsvRowAsync(act.Id, "Строки")).GetProperty("Материал").TryGetProperty("Качество", out _));
     }
 
-    [Fact]
-    public async Task IdentityImpact_ChecksCatalogLookupAfterSixTabularInlineLevels()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentityImpact_ChecksCatalogLookupAfterSixTabularInlineLevels(bool explicitQuality)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
-        var units = await DefineUnitsAsync(scope);
-        var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
-        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(units.Id, unitInKey: true)));
+        var units = await m.Send(new CreateDocumentTypeCommand("Единицы глубокой строки CSV", "DeepTabularInlineUnits",
+            DocumentTypeKind.Composite, null,
+            J("{'fields':[{'key':'Наименование','type':'string','tags':['identity']},{'key':'Код','type':'string'}]}")));
+        var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука','Код':'1'}"));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(units.Id, unitInKey: !explicitQuality)));
         var actType = await m.Send(new CreateDocumentTypeCommand("Акт с глубокой строкой CSV", "DeepTabularInlineAct",
             DocumentTypeKind.Document, null, J("{'fields':[{'key':'Строки','type':'array'}]}")));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
         const int levels = 6;
-        var nested = TabularInlineValue(seed.MaterialTypeId, new()
-        {
-            ["Артикул"] = "A",
-            ["Единица"] = $$"""@@ref:{"strategy":"Identity","identityColumns":{"Наименование":"U"},"typeId":"{{units.Id}}"}""",
-        });
+        var lookupKey = explicitQuality ? "Код" : "Наименование";
+        var lookup = $$"""@@ref:{"strategy":"Identity","identityColumns":{"{{lookupKey}}":"U"},"typeId":"{{units.Id}}"}""";
+        var material = new Dictionary<string, string> { ["Артикул"] = "A" };
+        if (explicitQuality)
+            material["Качество"] = TabularInlineValue(Guid.Empty, new()
+            {
+                ["Доп"] = TabularInlineValue(Guid.Empty, new() { ["Карточка"] = lookup }),
+            });
+        else
+            material["Единица"] = lookup;
+        var nested = TabularInlineValue(seed.MaterialTypeId, material);
         for (var i = 1; i < levels; i++)
             nested = TabularInlineValue(Guid.Empty, new() { ["Узел"] = nested });
-        await BindAsync(scope, act.Id, "Строки", "A,U\nМуфта,Штука\n", new() { ["Узел"] = nested });
+        await BindAsync(scope, act.Id, "Строки", $"A,U\nМуфта,{(explicitQuality ? "1" : "Штука")}\n", new() { ["Узел"] = nested });
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-DEEP-INLINE");
-        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"муфта | {unit.Id}")], cert.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
+            [new(explicitQuality ? "муфта" : $"муфта | {unit.Id}")], cert.Id));
         Assert.Equal("QA-DEEP-INLINE", CertificateName(await ReadMaterialAsync()));
 
         using var draft = J("{'fields':[{'key':'Наименование','type':'string'},{'key':'Код','type':'string','tags':['identity']}]}");
@@ -85,7 +104,11 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(1, impact.UnverifiedLinks);
         Assert.Equal(1, impact.AffectedLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(units.Id, draft));
-        Assert.False((await ReadMaterialAsync()).TryGetProperty("Качество", out _));
+        var result = await ReadMaterialAsync();
+        if (explicitQuality)
+            Assert.True(result.GetProperty("Качество").GetProperty("Доп").TryGetProperty("Карточка", out _));
+        else
+            Assert.False(result.TryGetProperty("Качество", out _));
 
         async Task<JsonElement> ReadMaterialAsync()
         {

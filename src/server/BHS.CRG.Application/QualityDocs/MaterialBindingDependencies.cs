@@ -78,21 +78,23 @@ internal static class MaterialBindingDependencies
             if (rowType != (config.MaterializeType ?? next.TypeId)) return true;
             if (lookupTypes.Count > 0 && UsesChangedLookup(config.Pairs)) return true;
 
-            return UsesChangedValues(config.Pairs, (rowType, rowType), (rowType, rowType))
+            var rowDepth = DocumentTypeSchemaReader.IsSingleComposite(old.Type) ? 0 : 1;
+            return (shapeChanged || referenceMatchingChanged)
+                    && UsesChangedValues(config.Pairs, (rowType, rowType), (rowType, rowType), rowDepth)
                 || rowType is { } id && !config.Discriminated && defaultsByType.TryGetValue(id, out var defaults)
                     && defaults.Any(field => !config.Pairs.ContainsKey(field));
         }
 
-        bool UsesChangedLookup(IReadOnlyDictionary<string, string> mapping, int depth = 0) =>
-            depth < MaterialKeySchema.MaxDepth && mapping.Values.Any(token =>
-                DataSetMappingValue.ParseRef(token) is { IsIdentity: true } lookup && lookupTypes.Contains(lookup.TypeId)
-                || DataSetMappingValue.ParseInline(token) is { } inline && UsesChangedLookup(inline.Fields, depth + 1));
+        // Глубокий @@ref может заполнить «Качество» у материала выше по дереву.
+        bool UsesChangedLookup(IReadOnlyDictionary<string, string> mapping) => mapping.Values.Any(token =>
+            DataSetMappingValue.ParseRef(token) is { IsIdentity: true } lookup && lookupTypes.Contains(lookup.TypeId)
+            || DataSetMappingValue.ParseInline(token) is { } inline && UsesChangedLookup(inline.Fields));
 
         bool UsesChangedValues(IReadOnlyDictionary<string, string> mapping,
             (Guid? Declared, Guid? Matching) oldType, (Guid? Declared, Guid? Matching) newType,
-            int depth = 0, bool identityOnly = true)
+            int rowDepth, int depth = 0, bool identityOnly = true)
         {
-            if (depth >= MaterialKeySchema.MaxDepth) return false;
+            if (rowDepth + depth >= MaterialKeySchema.MaxDepth) return false;
             var old = FieldsOf(oldType.Declared, oldTypes, oldFields);
             var next = FieldsOf(newType.Declared, newTypes, newFields);
             var oldReferences = oldSchema.ReferenceFields(oldType.Matching);
@@ -100,7 +102,7 @@ internal static class MaterialBindingDependencies
             foreach (var (key, token) in mapping)
             {
                 if (string.IsNullOrEmpty(token)) continue;
-                if (referenceMatchingChanged && (oldReferences?.Contains(key) == true) != (newReferences?.Contains(key) == true))
+                if ((oldReferences?.Contains(key) == true) != (newReferences?.Contains(key) == true))
                     return true;
 
                 var onlyKeyFields = identityOnly && key != qualityField;
@@ -112,7 +114,7 @@ internal static class MaterialBindingDependencies
                     var oldMatching = oldSchema.FieldType(oldType.Matching, key) ?? oldSchema.MappedTypeOf(inline.TypeId);
                     var newMatching = nextSchema.FieldType(newType.Matching, key) ?? nextSchema.MappedTypeOf(inline.TypeId);
                     if (UsesChangedValues(inline.Fields, (oldField?.TypeId, oldMatching), (newField?.TypeId, newMatching),
-                            depth + 1, onlyKeyFields)) return true;
+                            rowDepth, depth + 1, onlyKeyFields)) return true;
                 }
                 else if (shapeChanged && depth < DataSetColumnCoercion.MaxInlineDepth && (!onlyKeyFields || keys.Contains(key))
                     && DataSetColumnCoercion.ModeOf(oldField, primitives) != DataSetColumnCoercion.ModeOf(newField, primitives)
