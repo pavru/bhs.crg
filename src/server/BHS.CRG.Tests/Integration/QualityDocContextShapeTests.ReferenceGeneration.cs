@@ -483,12 +483,12 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(new[] { "QA-LEGACY", "QA-LEGACY" }, ordinaryRows.EnumerateArray().Select(CertificateName));
     }
 
-    private static async Task<GenerationContext> BuildPreparedAsync(IServiceScope scope, Guid id)
+    private static async Task<GenerationContext> BuildPreparedAsync(IServiceScope scope, Guid id, IDataSetResolver? dataSets = null)
     {
         var view = DocumentView.From((await M(scope).Send(new GetDocumentInstanceQuery(id)))!);
         var entity = scope.ServiceProvider.GetRequiredService<IEntityResolver>();
         var ctx = await entity.ResolveForQualityLinksAsync(view);
-        await scope.ServiceProvider.GetRequiredService<IDataSetResolver>().InjectAsync(ctx, view, TestAccess.All);
+        await (dataSets ?? scope.ServiceProvider.GetRequiredService<IDataSetResolver>()).InjectAsync(ctx, view, TestAccess.All);
         await entity.ApplyDefaultsAsync(ctx, view);
         await entity.ResolveEnumLabelsAsync(ctx, view);
         var quality = Assert.IsType<QualityLinkResolver>(scope.ServiceProvider.GetRequiredService<IQualityLinkResolver>());

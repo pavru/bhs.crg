@@ -3,7 +3,10 @@ using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.DataSets;
+using BHS.CRG.Infrastructure.Generation;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -66,9 +69,10 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task IdentityImpact_ChecksIfLaterScalarBindingWritesTheSameField(bool sameField)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task IdentityImpact_ChecksIfLaterScalarBindingWritesTheSameField(bool sameField, bool computedNull)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -80,16 +84,23 @@ public partial class QualityDocContextShapeTests
                 """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
         await m.Send(new UpdateRequisitesCommand(act.Id, J("""{"Материалы":[{"Артикул":"17"}]}""")));
-        await BindAsync(scope, act.Id, null, "A,X\n17,1\n", new() { ["Material"] = ScalarInline(seed.MaterialTypeId, "Артикул", "A") });
+        var column = computedNull ? "R" : "A";
+        await BindAsync(scope, act.Id, null, "A,X\n17,1\n", new() { ["Material"] = ScalarInline(seed.MaterialTypeId, "Артикул", column) });
         var data = scope.ServiceProvider.GetRequiredService<IDataSetService>();
         var earlier = Assert.Single(await data.ListBindingsAsync(act.Id, default));
+        if (computedNull)
+            Assert.NotNull(await data.SetSourceProcessingAsync(earlier.SourceId, new SetSourceProcessingInput
+            {
+                ComputedColumns = ProcessingPart.Of(new[] { new { alias = column, expr = "A === '17' ? A : null" } }),
+            }, TestAccess.All, default));
         Assert.NotNull(await data.CreateBindingAsync(new CreateBindingInput(act.Id, earlier.SourceId, null,
-            new() { [sameField ? "Material" : "Примечание"] = "A" }), default));
+            new() { [sameField ? "Material" : "Примечание"] = column }), default));
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-ORDER");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
 
-        var before = await ReadPreparedScalarValueAsync(act.Id, "Material");
-        if (sameField) Assert.Equal("17", Assert.IsType<string>(before));
+        var overwritten = sameField && !computedNull;
+        var before = await ReadBoundMaterialAsync();
+        if (overwritten) Assert.Equal("17", Assert.IsType<string>(before));
         else Assert.Equal("QA-SCALAR-ORDER", CertificateName(Assert.IsType<JsonElement>(before)));
 
         using var draft = J("""
@@ -97,8 +108,8 @@ public partial class QualityDocContextShapeTests
             """);
         var impact = await ReadCsvImpactAsync(seed.MaterialTypeId, draft);
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, draft));
-        var after = await ReadPreparedScalarValueAsync(act.Id, "Material");
-        if (sameField) Assert.Equal("17", Assert.IsType<string>(after));
+        var after = await ReadBoundMaterialAsync();
+        if (overwritten) Assert.Equal("17", Assert.IsType<string>(after));
         else
         {
             var row = Assert.IsType<JsonElement>(after);
@@ -108,7 +119,66 @@ public partial class QualityDocContextShapeTests
         Assert.Equal("QA-SCALAR-ORDER", CertificateName(Assert.IsType<JsonElement>(
             await ReadPreparedScalarValueAsync(act.Id, "Материалы"))[0]));
 
-        Assert.Equal(sameField ? 0 : 1, impact.AffectedLinks);
-        Assert.Equal(sameField ? 0 : 1, impact.UnverifiedLinks);
+        Assert.Equal(overwritten ? 0 : 1, impact.AffectedLinks);
+        Assert.Equal(overwritten ? 0 : 1, impact.UnverifiedLinks);
+
+        async Task<object?> ReadBoundMaterialAsync()
+        {
+            if (!computedNull) return await ReadPreparedScalarValueAsync(act.Id, "Material");
+            using var read = fixture.Services.CreateScope();
+            var loader = new RepeatedComputedRows();
+            var resolver = ActivatorUtilities.CreateInstance<DataSetResolver>(read.ServiceProvider, loader);
+            var context = await BuildPreparedAsync(read, act.Id, resolver);
+            Assert.Equal(new string?[] { "17", null }, loader.Values);
+            return context.Data["Material"];
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentityImpact_ChecksObjectDefaultEditsWithTheSameScalarType(bool savedMaterial)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        using var oldSchema = Schema("17");
+        using var draft = Schema("18");
+        var type = await m.Send(new CreateDocumentTypeCommand("Акт с умолчанием", "ScalarCsvDefaultEditAct",
+            DocumentTypeKind.Document, null, oldSchema));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, type.Id));
+        if (savedMaterial) await m.Send(new UpdateRequisitesCommand(act.Id, J("""{"Material":{"Артикул":"17"}}""")));
+        await BindAsync(scope, act.Id, null, "N,X\n,1\n", new() { ["Material"] = "N" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-DEFAULT-EDIT");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+        Assert.Equal("QA-SCALAR-DEFAULT-EDIT", CertificateName(Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material"))));
+
+        await AssertScalarImpactAsync(type.Id, draft, affected: !savedMaterial);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(type.Id, draft));
+        var after = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material"));
+        Assert.Equal(savedMaterial ? "17" : "18", after.GetProperty("Артикул").GetString());
+        if (savedMaterial) Assert.Equal("QA-SCALAR-DEFAULT-EDIT", CertificateName(after));
+        else Assert.False(after.TryGetProperty("Качество", out _));
+
+        static JsonDocument Schema(string article) => J($$"""
+            {"fields":[{"key":"Material","type":"number","defaultValue":{"Артикул":"{{article}}"} }]}
+            """);
+    }
+
+    private sealed class RepeatedComputedRows : IDataSetRowLoader
+    {
+        public List<string?> Values { get; } = [];
+
+        public Task<LoadedRows> LoadAsync(DataSetSource source, DataAccess access, CancellationToken ct)
+        {
+            // Обработчик запускается на каждую привязку. Вторая оценка даёт null.
+            var rows = DataSetComputedColumnExecutor.Apply(source.ComputedColumns,
+                [new Dictionary<string, string?> { ["A"] = Values.Count == 0 ? "17" : null }]);
+            Values.Add(Assert.Single(rows)["R"]);
+            return Task.FromResult(new LoadedRows(rows, 1));
+        }
+
+        public async Task<List<IReadOnlyDictionary<string, string?>>> LoadRowsAsync(DataSetSource source, DataAccess access, CancellationToken ct)
+            => [.. (await LoadAsync(source, access, ct)).Rows];
     }
 }

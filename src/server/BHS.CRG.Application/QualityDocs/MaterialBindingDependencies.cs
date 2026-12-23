@@ -33,6 +33,7 @@ internal static class MaterialBindingDependencies
         var newFields = new Dictionary<Guid, Dictionary<string, SchemaFieldInfo>>();
         var lookupTypes = new HashSet<Guid>();
         var defaultsByType = new Dictionary<Guid, HashSet<string>>();
+        var objectDefaultsByDocument = new Dictionary<Guid, HashSet<string>>();
         var shapeChanged = false;
         foreach (var type in before.Where(type => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, changedType, oldTypes)))
         {
@@ -45,14 +46,21 @@ internal static class MaterialBindingDependencies
             }
             var old = FieldsOf(type.Id, oldTypes, oldFields);
             var next = FieldsOf(type.Id, newTypes, newFields);
-            shapeChanged |= old.Keys.Union(next.Keys).Any(key => ShapeOf(old.GetValueOrDefault(key)) != ShapeOf(next.GetValueOrDefault(key)));
+            var fieldKeys = old.Keys.Union(next.Keys);
+            shapeChanged |= fieldKeys.Any(key => ShapeOf(old.GetValueOrDefault(key)) != ShapeOf(next.GetValueOrDefault(key)));
+            if (type.Kind == DocumentTypeKind.Document)
+            {
+                var objectDefaults = fieldKeys.Where(key => ObjectDefaultChanged(old.GetValueOrDefault(key), next.GetValueOrDefault(key))).ToHashSet();
+                if (objectDefaults.Count > 0) objectDefaultsByDocument.Add(type.Id, objectDefaults);
+            }
             var defaults = identityFields.Where(key => DefaultKeyValue(old.GetValueOrDefault(key))
                 != DefaultKeyValue(next.GetValueOrDefault(key))).ToHashSet();
             if (qualityField is not null && HasQualityDefault(old.GetValueOrDefault(qualityField))
                 != HasQualityDefault(next.GetValueOrDefault(qualityField))) defaults.Add(qualityField);
             if (defaults.Count > 0) defaultsByType.Add(type.Id, defaults);
         }
-        if (!shapeChanged && !referenceMatchingChanged && lookupTypes.Count == 0 && defaultsByType.Count == 0) return [];
+        if (!shapeChanged && !referenceMatchingChanged && lookupTypes.Count == 0 && defaultsByType.Count == 0
+            && objectDefaultsByDocument.Count == 0) return [];
 
         var bindings = await bindingReader.ReadAsync(ct);
         if (bindings.Count == 0) return [];
@@ -113,6 +121,8 @@ internal static class MaterialBindingDependencies
                 var oldField = old.GetValueOrDefault(key);
                 var nextField = next.GetValueOrDefault(key);
                 if (oldField is null && nextField is null) continue;
+                if (objectDefaultsByDocument.GetValueOrDefault(ownerType)?.Contains(key) == true
+                    && (CanApplyObjectDefault(key, oldField, names.Before) || CanApplyObjectDefault(key, nextField, names.After))) return true;
                 if (ScalarFieldChanged(key, token, oldField, nextField)
                     && !HasLaterTextWrite(binding, key, token, old, next, names)) return true;
             }
@@ -148,6 +158,13 @@ internal static class MaterialBindingDependencies
             bool CanExposeMaterial(string key, bool aliasOnly = false) =>
                 HasReplacementValue(binding, owner, mapping, key, old, names.Before, aliasOnly)
                 || HasReplacementValue(binding, owner, mapping, key, next, names.After, aliasOnly);
+
+            // Умолчание применяется после CSV, если ключ остался без значения. Реквизиты, плагин
+            // и служебный профиль уже заполняют ключ до привязок.
+            bool CanApplyObjectDefault(string key, SchemaFieldInfo? field, GenerationContext.SchemaKeyComparer comparer) =>
+                ObjectDefault(field) is not null && !comparer.Equals(key, LevelProfiles.ContextKey)
+                && ContextProperty(owner.Data.RootElement, key, comparer) is null
+                && ContextProperty(owner.Facet?.PluginData.RootElement ?? default, key, comparer) is null;
         }
 
         bool HasReplacementValue(DataSetBinding binding, DomainObject owner, Mapping mapping, string key,
@@ -182,9 +199,8 @@ internal static class MaterialBindingDependencies
                 // Основа сливается по точному ключу, а контекст применяет регистр после слияния.
                 if ((own is null || comparer.AllowsCaseAlias(key)) && BaseRefReader.GetBaseRefId(owner.Data.RootElement) is not null)
                     return true;
-                // Если привязка оставила ключ пустым, генерация применит умолчание после неё.
-                return own is null && !aliasOnly && fields[key] is { DefaultValue: { } value } field
-                    && SchemaFieldKinds.IsScalar(field.Type) && IsObjectOrArray(value);
+                // Если привязка не записала ключ, генерация применит умолчание после неё.
+                return own is null && !aliasOnly && ObjectDefault(fields[key]) is not null;
             }
         }
 
@@ -196,9 +212,11 @@ internal static class MaterialBindingDependencies
             IReadOnlyDictionary<string, SchemaFieldInfo> old, IReadOnlyDictionary<string, SchemaFieldInfo> next,
             (GenerationContext.SchemaKeyComparer Before, GenerationContext.SchemaKeyComparer After) names)
         {
-            // Один источник и одна колонка: если ранний маппинг вообще записал значение,
-            // поздний текстовый маппинг тоже запишет его, даже для пустой ячейки.
-            if (SingleSourceColumn(token) is not { } column) return false;
+            // Генерация читает источник для каждой привязки. Вычисляемые колонки и живые
+            // системные наборы могут дать другую строку при повторном чтении.
+            var source = sources[binding.SourceId];
+            if (source.Origin == DataOrigin.System || !string.IsNullOrWhiteSpace(source.ComputedColumns)
+                && source.ComputedColumns != "[]" || SingleSourceColumn(token) is not { } column) return false;
             return orderedByOwner[binding.OwnerId].SkipWhile(prior => prior.Id != binding.Id).Skip(1).Any(later =>
                 later.SourceId == binding.SourceId && later.TargetFieldKey is null
                 && mappings[later.Id] is { Discriminated: false } config
@@ -275,6 +293,12 @@ internal static class MaterialBindingDependencies
     }
 
     private static bool IsObjectOrArray(JsonElement value) => value.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
+
+    private static JsonElement? ObjectDefault(SchemaFieldInfo? field) => field is { DefaultValue: { } value }
+        && SchemaFieldKinds.IsScalar(field.Type) && IsObjectOrArray(value) ? value : null;
+
+    private static bool ObjectDefaultChanged(SchemaFieldInfo? old, SchemaFieldInfo? next) => ObjectDefault(old) is { } previous
+        ? ObjectDefault(next) is not { } proposed || !JsonElement.DeepEquals(previous, proposed) : ObjectDefault(next) is not null;
 
     private sealed record Mapping(Dictionary<string, string> Pairs, Guid? MaterializeType, bool Discriminated);
 
