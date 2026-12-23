@@ -56,10 +56,11 @@ public sealed class MaterialIdentityImpactHandler(
         var scopes = new MaterialScopes(sets, sections, ct);
         var profileTypes = beforeProfiles.Concat(afterProfiles).Select(profile => profile.TypeId).OfType<Guid>().Distinct().ToArray();
         IReadOnlyList<DomainObject>? loadedProfiles = null;
+        var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
         var bindingSets = globalBindingImpact ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
             query.TypeId, types, proposed, before.Fields, before.QualityField, before.Schema, after.Schema,
             materialPathsChanged || untypedPathsChanged || !before.Schema.SameReferenceMatching(after.Schema),
-            bindingReader, sourceReader, sourceRepo, primitiveRepo, ReadSetsWithProfilesAsync, ct);
+            replacements, bindingReader, sourceReader, sourceRepo, primitiveRepo, ReadSetsWithProfilesAsync, ct);
         if (!schemaChanged && !untypedFieldsChanged && !untypedPathsChanged && query.Changes is not { Count: > 0 }
             && !HasChangedDocumentKeyAliases(query.TypeId, before, after))
         {
@@ -68,7 +69,6 @@ public sealed class MaterialIdentityImpactHandler(
             return new(true, before.Fields, after.Fields, visibleLinks.Count, UnverifiedLinks: visibleLinks.Count);
         }
 
-        var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
         var containers = before.Containers.Union(after.Containers).ToArray();
         var rows = await sourceReader.ReadIdentityImpactSourcesAsync(containers, ct);
         var profileRows = profileTypes.Length == 0 || !rows.Any(row => row.IsDocument) ? [] : await ReadProfilesAsync();

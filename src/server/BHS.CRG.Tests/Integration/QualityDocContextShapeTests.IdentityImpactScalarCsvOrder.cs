@@ -135,33 +135,54 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IdentityImpact_ChecksObjectDefaultEditsWithTheSameScalarType(bool savedMaterial)
+    [InlineData("N", true, false, false)]
+    [InlineData("N", true, true, false)]
+    [InlineData("", true, false, false)]
+    [InlineData(null, true, false, false)]
+    [InlineData(null, false, false, false)]
+    [InlineData("N", true, true, true)]
+    public async Task IdentityImpact_ChecksObjectDefaultEditsWithTheSameScalarType(string? column,
+        bool mapOther, bool savedMaterial, bool removeRequisite)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
-        using var oldSchema = Schema("17");
-        using var draft = Schema("18");
+        using var oldSchema = Schema(removeRequisite ? "18" : "17");
+        using var draft = Schema(removeRequisite ? "17" : "18");
         var type = await m.Send(new CreateDocumentTypeCommand("Акт с умолчанием", "ScalarCsvDefaultEditAct",
             DocumentTypeKind.Document, null, oldSchema));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, type.Id));
-        if (savedMaterial) await m.Send(new UpdateRequisitesCommand(act.Id, J("""{"Material":{"Артикул":"17"}}""")));
-        await BindAsync(scope, act.Id, null, "N,X\n,1\n", new() { ["Material"] = "N" });
+        if (savedMaterial) await m.Send(new UpdateRequisitesCommand(act.Id, removeRequisite
+            ? J("""{"Material":"вручную"}""") : J("""{"Material":{"Артикул":"17"}}""")));
+        var mapping = new Dictionary<string, string>();
+        if (mapOther) mapping["Other"] = "X";
+        if (column is not null) mapping["Material"] = column;
+        await BindAsync(scope, act.Id, null, "N,X\n,1\n", mapping);
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-DEFAULT-EDIT");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
-        Assert.Equal("QA-SCALAR-DEFAULT-EDIT", CertificateName(Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material"))));
+        var before = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material"));
+        if (removeRequisite) Assert.Equal("вручную", before.GetString());
+        else Assert.Equal("QA-SCALAR-DEFAULT-EDIT", CertificateName(before));
 
-        await AssertScalarImpactAsync(type.Id, draft, affected: !savedMaterial);
+        using var replacement = J("{}");
+        var impact = await m.Send(new MaterialIdentityImpactQuery(type.Id, draft,
+            removeRequisite ? [new(act.Id, replacement.RootElement)] : null));
+        var affected = !savedMaterial || removeRequisite;
+        Assert.Equal(affected, impact.Changed);
+        Assert.Equal(affected ? 1 : 0, impact.AffectedLinks);
+        Assert.Equal(affected ? 1 : 0, impact.UnverifiedLinks);
+        Assert.Equal(0, impact.LostLinks);
+
         await m.Send(new UpdateDocumentTypeSchemaCommand(type.Id, draft));
+        if (removeRequisite) await m.Send(new UpdateRequisitesCommand(act.Id, replacement));
         var after = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material"));
         Assert.Equal(savedMaterial ? "17" : "18", after.GetProperty("Артикул").GetString());
         if (savedMaterial) Assert.Equal("QA-SCALAR-DEFAULT-EDIT", CertificateName(after));
         else Assert.False(after.TryGetProperty("Качество", out _));
 
         static JsonDocument Schema(string article) => J($$"""
-            {"fields":[{"key":"Material","type":"number","defaultValue":{"Артикул":"{{article}}"} }]}
+            {"fields":[{"key":"Material","type":"number","defaultValue":{"Артикул":"{{article}}"} },
+              {"key":"Other","type":"string"}]}
             """);
     }
 
