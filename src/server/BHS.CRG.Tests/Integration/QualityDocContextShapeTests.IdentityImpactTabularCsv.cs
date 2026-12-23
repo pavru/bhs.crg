@@ -43,14 +43,14 @@ public partial class QualityDocContextShapeTests
         Assert.False(original.TryGetProperty("Disabled", out _));
 
         using var draft = PartSchema("number");
-        var forDisabled = await ReadTabularImpactAsync(disabled.Id, draft);
+        var forDisabled = await ReadCsvImpactAsync(disabled.Id, draft);
         Assert.Equal(materialVariants, forDisabled.Changed);
         Assert.Equal(0, forDisabled.AffectedLinks);
         Assert.Equal(0, forDisabled.UnverifiedLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(disabled.Id, draft));
         Assert.True(JsonElement.DeepEquals(original, await ReadPreparedCsvRowAsync(act.Id, "Строки")));
 
-        var forActive = await ReadTabularImpactAsync(active.Id, draft);
+        var forActive = await ReadCsvImpactAsync(active.Id, draft);
         Assert.Equal(1, forActive.UnverifiedLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(active.Id, draft));
         var changed = (await ReadPreparedCsvRowAsync(act.Id, "Строки")).GetProperty("Active");
@@ -67,9 +67,10 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IdentityImpact_WarnsWhenCsvCanNoLongerResolveCatalogIdentity(bool useSourceMapping)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task IdentityImpact_WarnsWhenCsvCanNoLongerResolveCatalogIdentity(bool scalar, bool useSourceMapping)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -85,12 +86,22 @@ public partial class QualityDocContextShapeTests
               {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """)));
-        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
-        await BindAsync(scope, act.Id, "Материалы", "A,U\nflange,pc\n", new()
+        var actType = scalar ? (await m.Send(new CreateDocumentTypeCommand("Акт со ссылкой из CSV", "CsvScalarLookupAct",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Материал','type':'complex','typeId':'{{seed.MaterialTypeId}}'}]}
+                """)))).Id : seed.ActTypeId;
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType));
+        var mapping = new Dictionary<string, string>
         {
             ["Артикул"] = "A",
             ["Единица"] = $$"""@@ref:{"strategy":"Identity","identityColumns":{"Uom":"U"},"typeId":"{{units.Id}}"}""",
-        }, useSourceMapping ? seed.MaterialTypeId : null);
+        };
+        if (scalar) mapping = new()
+        {
+            ["Материал"] = "@@inline:" + JsonSerializer.Serialize(new { typeId = seed.MaterialTypeId, fields = mapping }),
+        };
+        await BindAsync(scope, act.Id, scalar ? null : "Материалы", "A,U\nflange,pc\n", mapping,
+            useSourceMapping ? seed.MaterialTypeId : null);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-CSV-LOOKUP");
         var set = (await m.Send(new GetDocumentSetQuery(seed.SetId)))!;
         var unrelatedSet = await m.Send(new CreateDocumentSetCommand(set.SectionId, "Другой комплект"));
@@ -108,9 +119,9 @@ public partial class QualityDocContextShapeTests
         using var sameLookup = J("""
             {'fields':[{'key':'Uom','type':'string','title':'Обозначение','tags':['identity']},{'key':'Code','type':'string'}]}
             """);
-        Assert.False((await ReadTabularImpactAsync(units.Id, sameLookup)).Changed);
+        Assert.False((await ReadCsvImpactAsync(units.Id, sameLookup)).Changed);
         using var newLookup = J("{'fields':[{'key':'Uom','type':'string'},{'key':'Code','type':'string','tags':['identity']}]}");
-        var impact = await ReadTabularImpactAsync(units.Id, newLookup);
+        var impact = await ReadCsvImpactAsync(units.Id, newLookup);
         Assert.True(impact.Changed);
         Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
         Assert.Equal(1, impact.AffectedLinks);
@@ -121,8 +132,12 @@ public partial class QualityDocContextShapeTests
         Assert.False(await HasCertificateAsync());
         Assert.True((await ReadPreparedCsvRowAsync(unrelatedAct.Id, "Материалы")).TryGetProperty("Качество", out _));
 
-        async Task<bool> HasCertificateAsync() =>
-            (await ReadPreparedCsvRowAsync(act.Id, "Материалы")).TryGetProperty("Качество", out _);
+        async Task<bool> HasCertificateAsync()
+        {
+            var material = scalar ? Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Материал"))
+                : await ReadPreparedCsvRowAsync(act.Id, "Материалы");
+            return material.TryGetProperty("Качество", out _);
+        }
     }
 
     [Fact]
@@ -140,7 +155,7 @@ public partial class QualityDocContextShapeTests
         Assert.True((await ReadPreparedCsvRowAsync(act.Id, "Строки")).TryGetProperty("Качество", out _));
 
         using var draft = J("{'fields':[{'key':'СтрокиАкта','type':'array'}]}");
-        var impact = await ReadTabularImpactAsync(actType.Id, draft);
+        var impact = await ReadCsvImpactAsync(actType.Id, draft);
         Assert.True(impact.Changed);
         Assert.Equal(1, impact.AffectedLinks);
         Assert.Equal(1, impact.UnverifiedLinks);
@@ -179,17 +194,17 @@ public partial class QualityDocContextShapeTests
         if (useSourceMapping)
         {
             using var declaredSubtype = J($$"""{'fields':[{'key':'Строки','type':'array','typeId':'{{row.Id}}'}]}""");
-            Assert.False((await ReadTabularImpactAsync(actType.Id, declaredSubtype)).Changed);
+            Assert.False((await ReadCsvImpactAsync(actType.Id, declaredSubtype)).Changed);
         }
         using var text = Schema("text", "old-lot");
-        Assert.False((await ReadTabularImpactAsync(row.Id, text)).Changed);
+        Assert.False((await ReadCsvImpactAsync(row.Id, text)).Changed);
         await m.Send(new UpdateDocumentTypeSchemaCommand(row.Id, text));
         Assert.True(JsonElement.DeepEquals(original, await ReadPreparedCsvRowAsync(act.Id, "Строки")));
 
         using var sameKey = Schema("text", "OLD-LOT.");
-        Assert.False((await ReadTabularImpactAsync(row.Id, sameKey)).Changed);
+        Assert.False((await ReadCsvImpactAsync(row.Id, sameKey)).Changed);
         using var draft = changeType ? Schema("number", "old-lot") : Schema("string", "new-lot");
-        var impact = await ReadTabularImpactAsync(row.Id, draft);
+        var impact = await ReadCsvImpactAsync(row.Id, draft);
         Assert.True(impact.Changed);
         Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
         Assert.Equal(1, impact.AffectedLinks);
@@ -209,9 +224,10 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IdentityImpact_WarnsWhenInlineCsvChangesKeyValues(bool useSourceMapping)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task IdentityImpact_WarnsWhenInlineCsvChangesKeyValues(bool scalar, bool useSourceMapping)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -235,7 +251,7 @@ public partial class QualityDocContextShapeTests
             typeId = part.Id,
             fields = new Dictionary<string, string> { ["Артикул"] = "A", ["Партия"] = "P" },
         });
-        await BindAsync(scope, act.Id, "Строки", "A,P\n17,old-lot\n", new() { ["Материал"] = token },
+        await BindAsync(scope, act.Id, scalar ? null : "Строки", "A,P\n17,old-lot\n", new() { ["Материал"] = token },
             useSourceMapping ? row.Id : null);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-CSV-INLINE");
         var set = (await m.Send(new GetDocumentSetQuery(seed.SetId)))!;
@@ -245,9 +261,9 @@ public partial class QualityDocContextShapeTests
         Assert.True((await ReadPartAsync()).TryGetProperty("Качество", out _));
 
         using var unrelatedDraft = PartSchema("string", "number");
-        Assert.False((await ReadTabularImpactAsync(part.Id, unrelatedDraft)).Changed);
+        Assert.False((await ReadCsvImpactAsync(part.Id, unrelatedDraft)).Changed);
         using var draft = PartSchema("number");
-        var impact = await ReadTabularImpactAsync(part.Id, draft);
+        var impact = await ReadCsvImpactAsync(part.Id, draft);
         Assert.True(impact.Changed);
         Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
         Assert.Equal(1, impact.AffectedLinks);
@@ -258,7 +274,8 @@ public partial class QualityDocContextShapeTests
         Assert.False(after.TryGetProperty("Качество", out _));
 
         async Task<JsonElement> ReadPartAsync() =>
-            (await ReadPreparedCsvRowAsync(act.Id, "Строки")).GetProperty("Материал");
+            scalar ? Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Материал"))
+                : (await ReadPreparedCsvRowAsync(act.Id, "Строки")).GetProperty("Материал");
 
         static JsonDocument PartSchema(string sku, string extra = "string") => J($$"""
             {'fields':[{'key':'Артикул','type':'{{sku}}'},{'key':'Партия','type':'string'},
@@ -296,7 +313,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal("QA-LEGACY", await CertificateAsync());
 
         using var draft = UnitSchema(true);
-        Assert.Equal(2, (await ReadTabularImpactAsync(units.Id, draft)).UnverifiedLinks);
+        Assert.Equal(2, (await ReadCsvImpactAsync(units.Id, draft)).UnverifiedLinks);
 
         async Task<string?> CertificateAsync() => (await ReadPreparedCsvRowAsync(act.Id, "Материалы"))
             .GetProperty("Качество").GetProperty("displayName").GetString();
@@ -335,7 +352,7 @@ public partial class QualityDocContextShapeTests
             {'fields':[{'key':'Артикул','type':'string'},
               {'key':'Качество','type':'string','defaultValue':{{serializedDefault}} }]}
             """);
-        var impact = await ReadTabularImpactAsync(rowType.Id, draft);
+        var impact = await ReadCsvImpactAsync(rowType.Id, draft);
         Assert.Equal(affected, impact.Changed);
         Assert.Equal(affected ? 1 : 0, impact.UnverifiedLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(rowType.Id, draft));
@@ -371,7 +388,7 @@ public partial class QualityDocContextShapeTests
             .GetProperty("Качество").GetProperty("displayName").GetString());
 
         using var draft = Schema("string");
-        var impact = await ReadTabularImpactAsync(certificateFields.Id, draft);
+        var impact = await ReadCsvImpactAsync(certificateFields.Id, draft);
         Assert.True(impact.Changed);
         Assert.Equal(1, impact.UnverifiedLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(certificateFields.Id, draft));
@@ -425,7 +442,7 @@ public partial class QualityDocContextShapeTests
             {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']},{'key':'Единица','type':'string'}]}
             """);
-        var impact = await ReadTabularImpactAsync(secondary.Id, draft);
+        var impact = await ReadCsvImpactAsync(secondary.Id, draft);
         Assert.True(impact.Changed);
         Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
         Assert.Equal(1, impact.AffectedLinks);
@@ -437,44 +454,50 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IdentityImpact_ChecksDocumentReferenceInNonKeyCsvField(bool sourceMapping)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task IdentityImpact_ChecksDocumentReferenceInNonKeyCsvField(bool scalar, bool sourceMapping)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
         var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
         await m.Send(new UpdateRequisitesCommand(source.Id, J("{'Материалы':[{'Артикул':'Муфта'}]}")));
-        var rowType = await m.Send(new CreateDocumentTypeCommand("Строка CSV со ссылкой", "TabularDocumentReferenceRow",
-            DocumentTypeKind.Composite, null,
-            J($$"""{"fields":[{"key":"Документ","type":"doc-ref","typeId":"{{seed.ActTypeId}}"}]}""")));
+        using var referenceSchema = J($$"""{"fields":[{"key":"Документ","type":"doc-ref","typeId":"{{seed.ActTypeId}}"}]}""");
+        var rowType = scalar ? null : await m.Send(new CreateDocumentTypeCommand("Строка CSV со ссылкой", "TabularDocumentReferenceRow",
+            DocumentTypeKind.Composite, null, referenceSchema));
         var docType = await m.Send(new CreateDocumentTypeCommand("Реестр CSV со ссылкой", "TabularDocumentReferenceRegistry",
-            DocumentTypeKind.Document, null, J($$"""{"fields":[{"key":"Строки","type":"array","typeId":"{{rowType.Id}}"}]}""")));
+            DocumentTypeKind.Document, null, scalar ? referenceSchema
+                : J($$"""{"fields":[{"key":"Строки","type":"array","typeId":"{{rowType!.Id}}"}]}""")));
         var document = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
-        await BindAsync(scope, document.Id, "Строки", $"D\n{source.Id}\n", new() { ["Документ"] = "D" },
-            sourceMapping ? rowType.Id : null);
+        await BindAsync(scope, document.Id, scalar ? null : "Строки", $"D\n{source.Id}\n", new() { ["Документ"] = "D" },
+            sourceMapping ? rowType!.Id : null);
         var cert = await AddCertAsync(scope, seed.CertTypeId, "QA-TABULAR-DOC-REF");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("муфта")], cert.Id));
 
-        var before = await ReadPreparedCsvRowAsync(document.Id, "Строки");
-        var material = Assert.Single(before.GetProperty("Документ").GetProperty("Материалы").EnumerateArray());
+        var before = Assert.IsType<JsonElement>(await ReadBoundDocumentAsync());
+        var material = Assert.Single(before.GetProperty("Материалы").EnumerateArray());
         Assert.Equal("QA-TABULAR-DOC-REF", CertificateName(material));
 
         using var draft = J("{'fields':[{'key':'Документ','type':'string'}]}");
-        var impact = await ReadTabularImpactAsync(rowType.Id, draft);
+        var changedType = rowType?.Id ?? docType.Id;
+        var impact = await ReadCsvImpactAsync(changedType, draft);
         Assert.True(impact.Changed);
         Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
         Assert.Equal(1, impact.AffectedLinks);
         Assert.Equal(1, impact.UnverifiedLinks);
         Assert.Equal(0, impact.LostLinks);
-        await m.Send(new UpdateDocumentTypeSchemaCommand(rowType.Id, draft));
-        var after = await ReadPreparedCsvRowAsync(document.Id, "Строки");
-        Assert.Equal(source.Id.ToString(), after.GetProperty("Документ").GetString());
+        await m.Send(new UpdateDocumentTypeSchemaCommand(changedType, draft));
+        var after = await ReadBoundDocumentAsync();
+        Assert.Equal(source.Id.ToString(), scalar ? Assert.IsType<string>(after) : Assert.IsType<JsonElement>(after).GetString());
         Assert.Equal("QA-TABULAR-DOC-REF", CertificateName(await ReadPreparedCsvRowAsync(source.Id, "Материалы")));
+
+        async Task<object?> ReadBoundDocumentAsync() => scalar ? await ReadPreparedScalarValueAsync(document.Id, "Документ")
+            : (await ReadPreparedCsvRowAsync(document.Id, "Строки")).GetProperty("Документ");
     }
 
-    private async Task<MaterialIdentityImpact> ReadTabularImpactAsync(Guid type, JsonDocument draft)
+    private async Task<MaterialIdentityImpact> ReadCsvImpactAsync(Guid type, JsonDocument draft)
     {
         using var scope = fixture.Services.CreateScope();
         return await M(scope).Send(new MaterialIdentityImpactQuery(type, draft));

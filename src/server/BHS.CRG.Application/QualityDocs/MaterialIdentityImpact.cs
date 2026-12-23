@@ -53,11 +53,13 @@ public sealed class MaterialIdentityImpactHandler(
         var untypedFieldsChanged = !before.Schema.SameUntypedReferenceFields(after.Schema);
         var untypedPathsChanged = before.Schema.HasChangedUntypedPaths(after.Schema);
         var globalBindingImpact = keyShapeChanged || profilesChanged;
-        var bindingSets = globalBindingImpact ? [] : await MaterialBindingDependencies.ChangedTabularDocumentSetsAsync(
+        var scopes = new MaterialScopes(sets, sections, ct);
+        var profileTypes = beforeProfiles.Concat(afterProfiles).Select(profile => profile.TypeId).OfType<Guid>().Distinct().ToArray();
+        IReadOnlyList<DomainObject>? loadedProfiles = null;
+        var bindingSets = globalBindingImpact ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
             query.TypeId, types, proposed, before.Fields, before.QualityField, before.Schema, after.Schema,
             materialPathsChanged || untypedPathsChanged || !before.Schema.SameReferenceMatching(after.Schema),
-            bindingReader, sourceReader, sourceRepo, primitiveRepo, ct);
-        var scopes = new MaterialScopes(sets, sections, ct);
+            bindingReader, sourceReader, sourceRepo, primitiveRepo, ReadSetsWithProfilesAsync, ct);
         if (!schemaChanged && !untypedFieldsChanged && !untypedPathsChanged && query.Changes is not { Count: > 0 }
             && !HasChangedDocumentKeyAliases(query.TypeId, before, after))
         {
@@ -69,9 +71,7 @@ public sealed class MaterialIdentityImpactHandler(
         var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
         var containers = before.Containers.Union(after.Containers).ToArray();
         var rows = await sourceReader.ReadIdentityImpactSourcesAsync(containers, ct);
-        var profileTypes = beforeProfiles.Concat(afterProfiles).Select(profile => profile.TypeId).OfType<Guid>().Distinct().ToArray();
-        var profileRows = profileTypes.Length == 0 || !rows.Any(row => row.IsDocument) ? []
-            : await objectRepo.FindAsync(row => profileTypes.Contains(row.CompositeTypeId) && row.ScopeId != null, ct);
+        var profileRows = profileTypes.Length == 0 || !rows.Any(row => row.IsDocument) ? [] : await ReadProfilesAsync();
         var profiles = profileRows.ToLookup(row => (row.ScopeLevel, row.ScopeId, row.CompositeTypeId));
         var sources = new MaterialDocumentFields.Sources(replacements, objectRepo, sourceReader, qualityRepo);
         await sources.LoadInitialAsync(rows.Concat(profileRows), ct);
@@ -108,6 +108,35 @@ public sealed class MaterialIdentityImpactHandler(
             : await VisibleLinksAsync(bindingSets, links, scopes);
         var effects = await AssessAsync(links, candidates, keyShapeChanged, after.QualityField is not null, scopes, unverified);
         return new(true, before.Fields, after.Fields, effects.Affected, effects.Lost, effects.Conflicting, unverified.Count);
+
+        async Task<IReadOnlyList<DomainObject>> ReadProfilesAsync()
+        {
+            if (loadedProfiles is not null) return loadedProfiles;
+            return loadedProfiles = profileTypes.Length == 0 ? []
+                : await objectRepo.FindAsync(row => profileTypes.Contains(row.CompositeTypeId) && row.ScopeId != null, ct);
+        }
+
+        async Task<HashSet<Guid>> ReadSetsWithProfilesAsync(IEnumerable<Guid> setIds)
+        {
+            var ids = setIds.Distinct().ToArray();
+            if (ids.Length == 0) return [];
+            var profileTypes = beforeProfiles.Where(profile => profile.TypeId is not null)
+                .ToDictionary(profile => profile.Level, profile => profile.TypeId);
+            if (profileTypes.Count == 0) return [];
+            var profileScopes = (await ReadProfilesAsync()).Where(row =>
+                    profileTypes.GetValueOrDefault(row.ScopeLevel) == row.CompositeTypeId)
+                .Select(row => (row.ScopeLevel, row.ScopeId)).ToHashSet();
+            if (profileScopes.Count == 0) return [];
+            var result = new HashSet<Guid>();
+            foreach (var setId in ids)
+            {
+                var ancestry = await scopes.AncestorsAsync(new(CatalogScope.Set, setId));
+                if (profileScopes.Contains((CatalogScope.Set, ancestry.SetId))
+                    || profileScopes.Contains((CatalogScope.Section, ancestry.SectionId))
+                    || profileScopes.Contains((CatalogScope.Construction, ancestry.ConstructionId))) result.Add(setId);
+            }
+            return result;
+        }
     }
 
     private async Task<HashSet<Guid>> UnverifiedLinksAsync(IReadOnlyList<DomainObject> rows,
