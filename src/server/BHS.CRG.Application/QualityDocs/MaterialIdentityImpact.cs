@@ -57,10 +57,12 @@ public sealed class MaterialIdentityImpactHandler(
         var profileTypes = beforeProfiles.Concat(afterProfiles).Select(profile => profile.TypeId).OfType<Guid>().Distinct().ToArray();
         IReadOnlyList<DomainObject>? loadedProfiles = null;
         var replacements = (query.Changes ?? []).ToDictionary(change => change.RecordId, change => change.Data);
+        var sources = new MaterialDocumentFields.Sources(replacements, objectRepo, sourceReader, qualityRepo);
         var bindingSets = globalBindingImpact ? [] : await MaterialBindingDependencies.ChangedDocumentSetsAsync(
             query.TypeId, types, proposed, before.Fields, before.QualityField, before.Schema, after.Schema,
             materialPathsChanged || untypedPathsChanged || !before.Schema.SameReferenceMatching(after.Schema),
-            replacements, bindingReader, sourceReader, sourceRepo, primitiveRepo, ReadSetsWithProfilesAsync, ct);
+            replacements, sources, bindingReader, sourceReader, sourceRepo, primitiveRepo,
+            setId => scopes.AncestorsAsync(new(CatalogScope.Set, setId)), ReadSetsWithProfilesAsync, ct);
         if (!schemaChanged && !untypedFieldsChanged && !untypedPathsChanged && query.Changes is not { Count: > 0 }
             && !HasChangedDocumentKeyAliases(query.TypeId, before, after))
         {
@@ -73,7 +75,6 @@ public sealed class MaterialIdentityImpactHandler(
         var rows = await sourceReader.ReadIdentityImpactSourcesAsync(containers, ct);
         var profileRows = profileTypes.Length == 0 || !rows.Any(row => row.IsDocument) ? [] : await ReadProfilesAsync();
         var profiles = profileRows.ToLookup(row => (row.ScopeLevel, row.ScopeId, row.CompositeTypeId));
-        var sources = new MaterialDocumentFields.Sources(replacements, objectRepo, sourceReader, qualityRepo);
         await sources.LoadInitialAsync(rows.Concat(profileRows), ct);
         var savedFields = new MaterialDocumentFields(sources, draft: false);
         var draftFields = new MaterialDocumentFields(sources, draft: true);

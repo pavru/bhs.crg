@@ -7,6 +7,7 @@ using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.DataSets;
 using BHS.CRG.Infrastructure.Generation;
+using BHS.CRG.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -184,6 +185,84 @@ public partial class QualityDocContextShapeTests
             {"fields":[{"key":"Material","type":"number","defaultValue":{"Артикул":"{{article}}"} },
               {"key":"Other","type":"string"}]}
             """);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IdentityImpact_ChecksUnchangedObjectDefaultWhenFieldCasingChanges(bool distinctSpellings)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        using var beforeSchema = Schema("material", distinctSpellings);
+        using var draft = Schema(distinctSpellings ? "material" : "Material", separateField: false);
+        var type = await m.Send(new CreateDocumentTypeCommand("Регистр умолчания", "ScalarCsvDefaultCase",
+            DocumentTypeKind.Document, null, beforeSchema));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, type.Id));
+        if (distinctSpellings) await m.Send(new UpdateRequisitesCommand(act.Id, J("""{"Material":"вручную"}""")));
+        await BindAsync(scope, act.Id, null, "X\n1\n", new() { ["Other"] = "X" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-DEFAULT-CASE");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+
+        Assert.Equal("QA-SCALAR-DEFAULT-CASE", CertificateName(Assert.IsType<JsonElement>(
+            await ReadPreparedScalarValueAsync(act.Id, "material"))));
+        await AssertScalarImpactAsync(type.Id, draft, affected: distinctSpellings);
+        await m.Send(new UpdateDocumentTypeSchemaCommand(type.Id, draft));
+        var after = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "material"));
+        if (distinctSpellings) Assert.Equal("вручную", after.GetString());
+        else Assert.Equal("QA-SCALAR-DEFAULT-CASE", CertificateName(after));
+
+        static JsonDocument Schema(string key, bool separateField)
+        {
+            var separate = separateField ? """{"key":"Material","type":"string"},""" : "";
+            return J($$"""
+                {"fields":[{{separate}} {"key":"{{key}}","type":"number","defaultValue":{"Артикул":"17"} },
+                  {"key":"Other","type":"string"}]}
+                """);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentityImpact_ChecksObjectDefaultAfterReplacingTheBaseReference(bool replaceBasis)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        using var schema = J("""{"fields":[{"key":"Material","type":"number","defaultValue":{"Артикул":"17"}}]}""");
+        var type = await m.Send(new CreateDocumentTypeCommand("Умолчание после основы", "ScalarCsvBaseDefaultAct",
+            DocumentTypeKind.Document, null, schema));
+        var basisType = await m.Send(new CreateDocumentTypeCommand("Реквизиты основы", "ScalarCsvBaseDefaultType",
+            DocumentTypeKind.Composite, null, J("""{"fields":[{"key":"Material","type":"string"}]}""")));
+        var basis = await m.Send(new CreateCommonDataEntryCommand("Основа", basisType.Id,
+            J("""{"Material":"вручную"}"""), CatalogScope.System, null));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, type.Id));
+        await m.Send(new UpdateRequisitesCommand(act.Id, J($$"""{"_baseRef":{"kind":"catalog","id":"{{basis.Id}}"} }""")));
+        await BindAsync(scope, act.Id, null, "N,X\n,1\n", new() { ["Material"] = "N" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-DEFAULT-BASE");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+
+        Assert.Equal("вручную", Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material")).GetString());
+        using var replacement = J("{}");
+        var impact = await m.Send(new MaterialIdentityImpactQuery(type.Id, schema,
+            [new(replaceBasis ? basis.Id : act.Id, replacement.RootElement)]));
+        if (replaceBasis)
+        {
+            using var editScope = fixture.Services.CreateScope();
+            var editor = M(editScope);
+            var current = (await editor.Send(new GetCommonDataEntryQuery(basis.Id)))!;
+            await editor.Send(new UpdateCommonDataEntryCommand(basis.Id, "Основа", replacement, TestAccess.All, current.Version));
+        }
+        else await m.Send(new UpdateRequisitesCommand(act.Id, replacement));
+
+        var after = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material"));
+        Assert.Equal("QA-SCALAR-DEFAULT-BASE", CertificateName(after));
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(1, impact.UnverifiedLinks);
+        Assert.Equal(0, impact.LostLinks);
     }
 
     private sealed class RepeatedComputedRows : IDataSetRowLoader

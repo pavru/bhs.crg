@@ -77,7 +77,7 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
         {
             foreach (var row in rows.DistinctBy(row => row.Id))
             {
-                objects.Add(row.Id, row);
+                objects[row.Id] = row;
                 asked.Add(row.Id);
                 if (row.Facet is not null) askedWhole.Add(row.Id);
             }
