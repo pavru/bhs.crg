@@ -113,6 +113,7 @@ internal static class MaterialBindingDependencies
         async Task<HashSet<Guid>> ReadChangedObjectDefaultsAsync()
         {
             var result = new HashSet<Guid>();
+            var references = new Dictionary<Guid, HashSet<JsonElement>>();
             var pending = new List<(DomainObject Owner, ScopeAncestry Scope, HashSet<string> Keys)>();
             var scalarOwners = documentBindings.Where(binding => binding.TargetFieldKey is null)
                 .Select(binding => binding.OwnerId).Distinct().Select(id => owners[id]);
@@ -123,7 +124,7 @@ internal static class MaterialBindingDependencies
                 var draft = fields.DataOf(owner, draft: true);
                 if (BaseRefReader.GetBaseRefId(saved) is not null || BaseRefReader.GetBaseRefId(draft) is not null)
                     pending.Add((owner, await readScope(owner.ScopeId!.Value), keys));
-                else if (ObjectDefaultsDiffer(owner, keys, saved, draft)) result.Add(owner.ScopeId!.Value);
+                else if (ObjectDefaultsDiffer(owner, keys, saved, draft, references)) result.Add(owner.ScopeId!.Value);
             }
 
             while (pending.Count > 0)
@@ -136,15 +137,43 @@ internal static class MaterialBindingDependencies
                     var draft = fields.EffectiveData(owner, scope, draft: true, rejectMalformed: false,
                         out var draftComplete, requireComplete: true);
                     if (!savedComplete || !draftComplete) continue;
-                    if (ObjectDefaultsDiffer(owner, keys, saved, draft)) result.Add(owner.ScopeId!.Value);
+                    if (ObjectDefaultsDiffer(owner, keys, saved, draft, references)) result.Add(owner.ScopeId!.Value);
                     pending.RemoveAt(index);
                 }
                 if (pending.Count > 0) await fields.LoadMissingAsync(ct);
             }
+
+            var referencedDefaults = new List<(Guid SetId, ScopeAncestry Scope, HashSet<JsonElement> Values)>();
+            foreach (var (set, values) in references)
+                if (!result.Contains(set)) referencedDefaults.Add((set, await readScope(set), values));
+            if (referencedDefaults.Count == 0) return result;
+
+            var savedFields = new MaterialDocumentFields(fields, draft: false);
+            var draftFields = new MaterialDocumentFields(fields, draft: true);
+            Func<Guid, GenerationContext.SchemaKeyComparer> savedComparer = id => ComparerOf(id, draft: false);
+            Func<Guid, GenerationContext.SchemaKeyComparer> draftComparer = id => ComparerOf(id, draft: true);
+            var marker = RefProvenance.NewQualityReferenceKey();
+            var changedReferences = new HashSet<Guid>();
+            do
+            {
+                changedReferences.Clear();
+                foreach (var (set, scope, values) in referencedDefaults)
+                    if (values.Any(value => MaterialDocumentFields.ReferencedValueDiffers(value, scope, savedFields, draftFields,
+                        savedComparer, draftComparer, marker))) changedReferences.Add(set);
+            }
+            while (await fields.LoadMissingAsync(ct));
+            result.UnionWith(changedReferences);
             return result;
+
+            GenerationContext.SchemaKeyComparer ComparerOf(Guid id, bool draft)
+            {
+                var names = ComparersOf(id, FieldsOf(id, oldTypes, oldFields), FieldsOf(id, newTypes, newFields));
+                return draft ? names.After : names.Before;
+            }
         }
 
-        bool ObjectDefaultsDiffer(DomainObject owner, HashSet<string> keys, JsonElement saved, JsonElement draft)
+        bool ObjectDefaultsDiffer(DomainObject owner, HashSet<string> keys, JsonElement saved, JsonElement draft,
+            Dictionary<Guid, HashSet<JsonElement>> references)
         {
             var typeId = owner.CompositeTypeId;
             var old = FieldsOf(typeId, oldTypes, oldFields);
@@ -154,8 +183,19 @@ internal static class MaterialBindingDependencies
             // Умолчания записываются после CSV, в том числе для полей вне маппинга.
             var previous = AvailableDefaults(old, saved, names.Before);
             var proposed = AvailableDefaults(next, draft, names.After);
-            return previous.Count != proposed.Count || previous.Any(pair => !proposed.TryGetValue(pair.Key, out var other)
-                || !names.Before.Equals(pair.Key, other.Key) || !JsonElement.DeepEquals(pair.Value.Value, other.Value));
+            if (previous.Count != proposed.Count || previous.Any(pair => !proposed.TryGetValue(pair.Key, out var other)
+                || !names.Before.Equals(pair.Key, other.Key) || !JsonElement.DeepEquals(pair.Value.Value, other.Value))) return true;
+
+            // Одинаковое умолчание может раскрыться по-разному, если Changes меняет цель ссылки.
+            if (replacements.Count > 0)
+                foreach (var (_, value) in previous.Values)
+                {
+                    if (!MaterialDocumentFields.ContainsReference(value)) continue;
+                    var set = owner.ScopeId!.Value;
+                    if (!references.TryGetValue(set, out var values)) references[set] = values = [];
+                    values.Add(value);
+                }
+            return false;
 
             Dictionary<string, (string Key, JsonElement Value)> AvailableDefaults(IReadOnlyDictionary<string, SchemaFieldInfo> schema,
                 JsonElement data, GenerationContext.SchemaKeyComparer comparer)

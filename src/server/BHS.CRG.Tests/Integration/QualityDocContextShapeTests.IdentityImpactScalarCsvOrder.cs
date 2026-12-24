@@ -265,6 +265,61 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(0, impact.LostLinks);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentityImpact_ChecksChangesBehindAnUnchangedObjectDefault(bool nestedReference)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var refType = await m.Send(new CreateDocumentTypeCommand("Нейтральный справочник", "ScalarCsvDefaultRefType",
+            DocumentTypeKind.Composite, null, J("""{"fields":[{"key":"Артикул","type":"string"}]}""")));
+        var card = await m.Send(new CreateCommonDataEntryCommand("Запись", refType.Id,
+            J("""{"Артикул":"17"}"""), CatalogScope.System, null));
+        var reference = $$"""{"$ref":"catalog","entryId":"{{card.Id}}"}""";
+        var defaultValue = nestedReference ? $"[{reference}]" : reference;
+        using var schema = J($$"""
+            {"fields":[{"key":"Material","type":"number","defaultValue":{{defaultValue}} },
+                {"key":"Other","type":"string"}]}
+            """);
+        var docType = await m.Send(new CreateDocumentTypeCommand("Умолчание-ссылка", "ScalarCsvDefaultRefDoc",
+            DocumentTypeKind.Document, null, schema));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
+        await BindAsync(scope, act.Id, null, "N,X\n,1\n", new() { ["Material"] = "N", ["Other"] = "X" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-DEFAULT-REF");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+        var before = await ReadMaterialAsync();
+        Assert.Equal("QA-SCALAR-DEFAULT-REF", CertificateName(before));
+        using var replacement = J("""{"Артикул":"18"}""");
+        var other = await m.Send(new CreateCommonDataEntryCommand("Другая запись", refType.Id,
+            J("""{"Артикул":"21"}"""), CatalogScope.System, null));
+        var unrelated = await m.Send(new MaterialIdentityImpactQuery(docType.Id, schema,
+            [new(other.Id, replacement.RootElement)]));
+        Assert.False(unrelated.Changed);
+        Assert.Equal(0, unrelated.UnverifiedLinks);
+
+        var impact = await m.Send(new MaterialIdentityImpactQuery(docType.Id, schema,
+            [new(card.Id, replacement.RootElement)]));
+        using var editScope = fixture.Services.CreateScope();
+        var editor = M(editScope);
+        var current = (await editor.Send(new GetCommonDataEntryQuery(card.Id)))!;
+        await editor.Send(new UpdateCommonDataEntryCommand(card.Id, "Запись", replacement, TestAccess.All, current.Version));
+        var after = await ReadMaterialAsync();
+        Assert.Equal("18", after.GetProperty("Артикул").GetString());
+        Assert.False(after.TryGetProperty("Качество", out _));
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(1, impact.UnverifiedLinks);
+        Assert.Equal(0, impact.LostLinks);
+
+        async Task<JsonElement> ReadMaterialAsync()
+        {
+            var value = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material"));
+            return nestedReference ? Assert.Single(value.EnumerateArray()) : value;
+        }
+    }
+
     private sealed class RepeatedComputedRows : IDataSetRowLoader
     {
         public List<string?> Values { get; } = [];
