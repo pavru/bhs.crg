@@ -54,7 +54,7 @@ public partial class QualityDocContextShapeTests
             : J($$"""{"fields":[{"key":"Материал","type":"complex","typeId":"{{neutral.Id}}"}]}""");
         var changedType = neutral is null ? seed.MaterialTypeId : row.Id;
         var draft = typeChange ?? textUnit;
-        var impact = await ReadTabularImpactAsync(changedType, draft);
+        var impact = await ReadCsvImpactAsync(changedType, draft);
         Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
         Assert.Equal(1, impact.UnverifiedLinks);
         Assert.Equal(1, impact.AffectedLinks);
@@ -99,7 +99,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal("QA-DEEP-INLINE", CertificateName(await ReadMaterialAsync()));
 
         using var draft = J("{'fields':[{'key':'Наименование','type':'string'},{'key':'Код','type':'string','tags':['identity']}]}");
-        var impact = await ReadTabularImpactAsync(units.Id, draft);
+        var impact = await ReadCsvImpactAsync(units.Id, draft);
         Assert.Equal(impact.Before.ToArray(), impact.After.ToArray());
         Assert.Equal(1, impact.UnverifiedLinks);
         Assert.Equal(1, impact.AffectedLinks);
