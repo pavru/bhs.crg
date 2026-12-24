@@ -229,13 +229,14 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
     public readonly record struct DefaultReferenceContext(MaterialDocumentFields Fields, MaterialKeySchema Schema,
         Func<Guid, GenerationContext.SchemaKeyComparer> Comparer);
 
-    public static bool ReferencedValueDiffers(JsonElement value, ScopeAncestry scope, DefaultReferenceContext saved,
-        DefaultReferenceContext draft, string catalogMarker, IReadOnlyList<string> identityFields, string? qualityField)
+    public static bool DefaultSelectionDiffers(JsonElement savedValue, JsonElement draftValue, ScopeAncestry scope,
+        DefaultReferenceContext saved, DefaultReferenceContext draft, string catalogMarker,
+        IReadOnlyList<string> identityFields, string? qualityField)
     {
         // Генерация подставляет умолчания после первого прохода раскрытия реквизитов.
         var start = (RefReader.MaxReferenceDepth, (int?)null, (Guid?)null);
         var documentSourceKey = RefProvenance.DocumentSourceKey(catalogMarker);
-        return Differs(value, value, depth: 0, start, start);
+        return Differs(savedValue, draftValue, depth: 0, start, start);
 
         bool Differs(JsonElement oldNode, JsonElement nextNode, int depth, (int RefDepth, int? InstancePass, Guid? Type) old,
             (int RefDepth, int? InstancePass, Guid? Type) next)

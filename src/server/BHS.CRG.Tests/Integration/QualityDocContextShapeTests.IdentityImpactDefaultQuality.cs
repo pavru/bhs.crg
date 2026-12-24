@@ -11,12 +11,16 @@ namespace BHS.CRG.Tests.Integration;
 public partial class QualityDocContextShapeTests
 {
     [Theory]
-    [InlineData("beside", false)]
-    [InlineData("inside", false)]
-    [InlineData("sibling", true)]
-    [InlineData("removed", true)]
-    public async Task IdentityImpact_ChecksManualQualityWhenChangingCardBehindAnUnchangedDefault(
-        string change, bool affectsSelection)
+    [InlineData("beside", false, false)]
+    [InlineData("inside", false, false)]
+    [InlineData("sibling", false, true)]
+    [InlineData("removed", false, true)]
+    [InlineData("beside", true, false)]
+    [InlineData("inside", true, false)]
+    [InlineData("sibling", true, true)]
+    [InlineData("removed", true, true)]
+    public async Task IdentityImpact_ChecksManualQualityWhenChangingDefaultOrReferencedCard(
+        string change, bool editDefault, bool affectsSelection)
     {
         var (saved, draft) = change switch
         {
@@ -31,16 +35,20 @@ public partial class QualityDocContextShapeTests
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
         var seed = await SeedAsync(scope);
-        var cardType = await m.Send(new CreateDocumentTypeCommand("Нейтральный справочник", "ScalarDefaultManualQualityCard",
-            DocumentTypeKind.Composite, null, J("""
-            {"fields":[{"key":"Артикул","type":"string"},{"key":"Качество","type":"complex"},
-                {"key":"Сосед","type":"complex"}]}
-            """)));
-        var card = await m.Send(new CreateCommonDataEntryCommand("Запись", cardType.Id, J(saved), CatalogScope.System, null));
-        using var schema = J($$"""
-            {"fields":[{"key":"Material","type":"number","defaultValue":{"$ref":"catalog","entryId":"{{card.Id}}"} },
-                {"key":"Other","type":"string"}]}
-            """);
+        Guid? cardId = null;
+        if (!editDefault)
+        {
+            var cardType = await m.Send(new CreateDocumentTypeCommand("Нейтральный справочник", "ScalarDefaultManualQualityCard",
+                DocumentTypeKind.Composite, null, J("""
+                {"fields":[{"key":"Артикул","type":"string"},{"key":"Качество","type":"complex"},
+                    {"key":"Сосед","type":"complex"}]}
+                """)));
+            var card = await m.Send(new CreateCommonDataEntryCommand("Запись", cardType.Id, J(saved), CatalogScope.System, null));
+            cardId = card.Id;
+        }
+        var reference = cardId is { } id ? $$"""{"$ref":"catalog","entryId":"{{id}}"}""" : null;
+        using var schema = Schema(reference ?? saved);
+        using var proposal = Schema(reference ?? draft);
         var type = await m.Send(new CreateDocumentTypeCommand("Умолчание с ручным качеством", "ScalarDefaultManualQualityDoc",
             DocumentTypeKind.Document, null, schema));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, type.Id));
@@ -54,11 +62,16 @@ public partial class QualityDocContextShapeTests
         if (change == "sibling") Assert.Equal(certificateName, CertificateName(before.GetProperty("Сосед")));
 
         using var replacement = J(draft);
-        var impact = await m.Send(new MaterialIdentityImpactQuery(type.Id, schema, [new(card.Id, replacement.RootElement)]));
-        using var editScope = fixture.Services.CreateScope();
-        var editor = M(editScope);
-        var current = (await editor.Send(new GetCommonDataEntryQuery(card.Id)))!;
-        await editor.Send(new UpdateCommonDataEntryCommand(card.Id, "Запись", replacement, TestAccess.All, current.Version));
+        var impact = await m.Send(new MaterialIdentityImpactQuery(type.Id, proposal,
+            cardId is { } sourceId ? [new(sourceId, replacement.RootElement)] : null));
+        if (cardId is { } entryId)
+        {
+            using var editScope = fixture.Services.CreateScope();
+            var editor = M(editScope);
+            var current = (await editor.Send(new GetCommonDataEntryQuery(entryId)))!;
+            await editor.Send(new UpdateCommonDataEntryCommand(entryId, "Запись", replacement, TestAccess.All, current.Version));
+        }
+        else await m.Send(new UpdateDocumentTypeSchemaCommand(type.Id, proposal));
 
         var after = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Material"));
         if (change == "removed") Assert.Equal(certificateName, CertificateName(after));
@@ -75,5 +88,10 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(affectsSelection ? 1 : 0, impact.AffectedLinks);
         Assert.Equal(affectsSelection ? 1 : 0, impact.UnverifiedLinks);
         Assert.Equal(0, impact.LostLinks);
+
+        static JsonDocument Schema(string value) => J($$"""
+            {"fields":[{"key":"Material","type":"number","defaultValue":{{value}} },
+                {"key":"Other","type":"string"}]}
+            """);
     }
 }
