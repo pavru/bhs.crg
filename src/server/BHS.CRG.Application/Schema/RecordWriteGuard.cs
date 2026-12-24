@@ -141,24 +141,33 @@ public static class RecordWriteGuard
         IReadOnlyDictionary<Guid, DocumentType> byId, string basePath, List<AuditIssue> refusals, string? onlyKey = null)
     {
         if (stored is not JsonObject && incoming is not JsonObject) return;
+        if (onlyKey is { } protectedKey && byId.TryGetValue(typeId, out var type)
+            && !JsonNode.DeepEquals(Child(stored, protectedKey), Child(incoming, protectedKey))
+            && TypeOwnershipRules.ProtectedInheritedFieldKeys(type, byId).Contains(protectedKey))
+        {
+            // Ключ может отсутствовать в эффективной схеме старого подтипа и оставаться в данных карточки.
+            RefuseLocked(protectedKey, protectedKey);
+            return;
+        }
         foreach (var f in DocumentTypeSchemaReader.EffectiveFields(typeId, byId))
         {
-            var path = basePath.Length == 0 ? f.Key : $"{basePath}.{f.Key}";
             var was = Child(stored, f.Key);
             var now = Child(incoming, f.Key);
 
             if (f.Locked)
             {
                 if ((onlyKey is null || f.Key == onlyKey) && !JsonNode.DeepEquals(was, now))
-                    refusals.Add(new AuditIssue(LockedField, AuditSeverity.Error, path,
-                        $"Поле «{f.Title ?? f.Key}» заперто: его значение кладёт код модуля. " +
-                        Changed(was, now)));
+                    RefuseLocked(f.Key, f.Title ?? f.Key);
                 continue;
             }
 
             if (!f.ReferenceOnly && f.Type == "complex" && f.TypeId is { } tid && byId.ContainsKey(tid))
-                CheckLocks(was, now, tid, byId, path, refusals, onlyKey);
+                CheckLocks(was, now, tid, byId, PathFor(f.Key), refusals, onlyKey);
         }
+
+        string PathFor(string key) => basePath.Length == 0 ? key : $"{basePath}.{key}";
+        void RefuseLocked(string key, string title) => refusals.Add(new AuditIssue(LockedField, AuditSeverity.Error, PathFor(key),
+            $"Поле «{title}» заперто: его значение кладёт код модуля. " + Changed(Child(stored, key), Child(incoming, key))));
     }
 
     /// <summary>

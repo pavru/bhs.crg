@@ -46,23 +46,33 @@ function openEditor(child: DocumentType, ancestors: DocumentType[]) {
     await act(async () => { await registration?.[2](); });
     const [url, body] = vi.mocked(apiClient.put).mock.lastCall ?? [];
     expect(url).toBe(`/document-types/${child.id}/schema`);
-    return JSON.parse((body as { schema: string }).schema) as { excludedFields?: string[] };
+    return JSON.parse((body as { schema: string }).schema) as { excludedFields?: string[]; tags?: string[] };
   };
 }
 
 const inclusion = (key: string) => screen.getByRole<HTMLButtonElement>('switch', { name: `Поле ${key}: включено` });
 
-it('сохраняет возврат защищённого поля и исключение обычного через редактор подтипа', async () => {
+it('сохраняет возврат защищённого поля на двух уровнях и исключение обычного поля', async () => {
   const root = type('Справочник', { fields: [
     { key: 'КлючВ1С', type: 'string', locked: true, origin: 'module' },
     { key: 'Артикул', type: 'string', origin: 'module' },
     { key: 'Заметка', type: 'string' },
   ] });
-  const parent = type('Родитель', { fields: [] }, { parentId: root.id });
-  const child = type('Подтип', { fields: [], excludedFields: ['КлючВ1С'] }, {
-    parentId: parent.id, protectedInheritedFieldKeys: ['КлючВ1С', 'Артикул'],
+  const protectedInheritedFieldKeys = ['КлючВ1С', 'Артикул'];
+  const parent = type('Родитель', { fields: [], excludedFields: ['КлючВ1С'] }, {
+    parentId: root.id, protectedInheritedFieldKeys,
   });
-  const save = openEditor(child, [root, parent]);
+  const child = type('Подтип', { fields: [], excludedFields: ['КлючВ1С'] }, {
+    parentId: parent.id, protectedInheritedFieldKeys,
+  });
+  const saveParent = openEditor(parent, [root]);
+  expect(inclusion('КлючВ1С').getAttribute('aria-disabled')).toBeNull();
+  fireEvent.click(inclusion('КлючВ1С'));
+  const restored = await saveParent();
+  expect(restored.excludedFields ?? []).toEqual([]);
+  cleanup();
+
+  const save = openEditor(child, [root, { ...parent, schema: restored }]);
   expect(inclusion('Артикул').getAttribute('aria-disabled')).toBe('true');
   fireEvent.click(inclusion('Артикул'));
   expect(inclusion('Артикул').getAttribute('aria-checked')).toBe('true');
@@ -85,14 +95,30 @@ it('сохраняет исключение и возврат запертой �
   expect((await save()).excludedFields ?? []).toEqual([]);
 });
 
-it.each(['role.nomenclature', 'role.nomenclature:1'])('не даёт снять сохранённую роль %s', async savedTag => {
+function mockNomenclatureRole() {
   const tag = 'role.nomenclature';
   vi.mocked(apiClient.get).mockImplementation(async url => ({ data: url === '/tags'
     ? [{ code: tag, label: 'Номенклатура', scope: 'Type', appliesTo: ['Composite'] }]
     : [] }));
+  return tag;
+}
+
+it.each(['role.nomenclature', 'role.nomenclature:1'])('не даёт снять сохранённую роль %s', async savedTag => {
+  const tag = mockNomenclatureRole();
   openEditor(type('Справочник', { fields: [], tags: [savedTag] }, { protectedTypeTags: [tag] }), []);
   fireEvent.click(await screen.findByRole('button', { name: /Функциональные тэги типа/ }));
   const role = await screen.findByRole('button', { name: 'Номенклатура' });
   expect(role.getAttribute('aria-disabled')).toBe('true');
   expect(role.getAttribute('aria-pressed')).toBe('true');
+});
+
+it.each(['role.nomenclature', 'role.nomenclature:1'])('снимает ошибочную роль %s у сотрудника', async savedTag => {
+  mockNomenclatureRole();
+  const save = openEditor(type('Сотрудник', { fields: [], tags: [savedTag] }, { editLevel: 'Extendable' }), []);
+  fireEvent.click(await screen.findByRole('button', { name: /Функциональные тэги типа/ }));
+  const role = await screen.findByRole('button', { name: 'Номенклатура' });
+  expect(role.getAttribute('aria-disabled')).toBeNull();
+  expect(role.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(role);
+  expect((await save()).tags ?? []).toEqual([]);
 });

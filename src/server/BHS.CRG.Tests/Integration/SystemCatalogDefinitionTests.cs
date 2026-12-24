@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
@@ -17,6 +19,8 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture) : IAsyncLifetime
 {
+    private const string EmptySchema = """{"fields":[]}""";
+    private const string LegacyExclusion = """{"fields":[],"excludedFields":["КлючВ1С"]}""";
     private const string CatalogSchema = """
         {"tags":["role.nomenclature"],"fields":[
           {"key":"КлючВ1С","title":"Ключ в 1С","type":"string","origin":"module","locked":true},
@@ -55,8 +59,8 @@ public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture)
     public async Task DefinitionMetadataAndSchemaWritesAgreeAcrossAncestors()
     {
         var root = await SeedCatalogAsync();
-        var parent = await SeedTypeAsync("CatalogParent", """{"fields":[]}""", root.Id);
-        var child = await SeedTypeAsync("CatalogChild", """{"fields":[],"excludedFields":["КлючВ1С"]}""", parent.Id);
+        var parent = await SeedTypeAsync("CatalogParent", EmptySchema, root.Id);
+        var child = await SeedTypeAsync("CatalogChild", LegacyExclusion, parent.Id);
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
         var url = $"/api/document-types/{child.Id}";
         var rootUrl = $"/api/document-types/{root.Id}";
@@ -104,6 +108,63 @@ public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture)
             field => field.GetProperty("key").GetString() == "Примечание");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LegacyExclusionsCanBeRestoredOnBothLevels(bool parentFirst)
+    {
+        var root = await SeedCatalogAsync();
+        var parent = await SeedTypeAsync("CatalogParent", LegacyExclusion, root.Id);
+        var child = await SeedTypeAsync("CatalogChild", LegacyExclusion, parent.Id);
+        var other = await SeedTypeAsync("OtherSubtype", EmptySchema, parent.Id);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+
+        // Отсутствие поля из-за прежней схемы родителя не разрешает добавить ещё одно исключение.
+        using var newExclusion = await editor.PutAsJsonAsync($"/api/document-types/{other.Id}/schema", new { schema = LegacyExclusion });
+        Assert.Equal(HttpStatusCode.Conflict, newExclusion.StatusCode);
+
+        foreach (var type in parentFirst ? new[] { parent, child } : [child, parent])
+        {
+            var route = $"/api/document-types/{type.Id}";
+            using var response = await editor.PutAsJsonAsync(route + "/schema", new { schema = EmptySchema });
+            response.EnsureSuccessStatusCode();
+            var saved = await editor.GetFromJsonAsync<JsonElement>(route);
+            Assert.False(saved.GetProperty("schema").TryGetProperty("excludedFields", out _));
+        }
+        using var scope = fixture.Services.CreateScope();
+        var all = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
+        var byId = all.ToDictionary(type => type.Id);
+        Assert.True(DocumentTypeSchemaReader.Field(parent.Id, CoreRecordTypes.OnecKey, byId)?.Locked);
+        Assert.True(DocumentTypeSchemaReader.Field(child.Id, CoreRecordTypes.OnecKey, byId)?.Locked);
+    }
+
+    [Theory]
+    [InlineData("role.nomenclature")]
+    [InlineData("role.nomenclature:1")]
+    public async Task EmployeeCanReleaseAnIncorrectlyAssignedNomenclatureRole(string tag)
+    {
+        var employee = await SeedEmployeeAsync();
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var route = $"/api/document-types/{employee.Id}";
+        var original = employee.Schema.RootElement.GetRawText();
+        var mistaken = JsonNode.Parse(original)!.AsObject();
+        mistaken["tags"] = new JsonArray(tag);
+        using var assigned = await editor.PutAsJsonAsync(route + "/schema", new { schema = mistaken.ToJsonString() });
+        assigned.EnsureSuccessStatusCode();
+        var view = await editor.GetFromJsonAsync<JsonElement>(route);
+        Assert.Empty(Keys(view, "protectedTypeTags"));
+        Assert.Contains(tag, Keys(view.GetProperty("schema"), "tags"));
+
+        using var released = await editor.PutAsJsonAsync(route + "/schema", new { schema = original });
+        released.EnsureSuccessStatusCode();
+        var catalog = await SeedTypeAsync(CoreRecordTypes.NomenclatureCode,
+            CatalogSchema.Replace("\"role.nomenclature\"", "", StringComparison.Ordinal), level: SchemaEditLevel.Extendable);
+        using var reassigned = await editor.PutAsJsonAsync($"/api/document-types/{catalog.Id}/schema", new { schema = CatalogSchema });
+        reassigned.EnsureSuccessStatusCode();
+        var catalogView = await reassigned.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(FunctionalTag.RoleNomenclature, Assert.Single(Keys(catalogView, "protectedTypeTags")));
+    }
+
     [Fact]
     public async Task OpenEmployeeSubtypeCanExcludeAndRestoreTheLockedAccountField()
     {
@@ -124,23 +185,29 @@ public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture)
     }
 
     [Theory]
-    [InlineData("remove", false)]
-    [InlineData("rename", false)]
-    [InlineData("coerce", false)]
-    [InlineData("remove", true)]
-    [InlineData("rename", true)]
-    [InlineData("coerce", true)]
-    public async Task AuditProtectsOnecKeyWhileApplyingOtherFixes(string action, bool subtype)
+    [InlineData("remove", false, false)]
+    [InlineData("rename", false, false)]
+    [InlineData("coerce", false, false)]
+    [InlineData("remove", true, false)]
+    [InlineData("rename", true, false)]
+    [InlineData("coerce", true, false)]
+    [InlineData("remove", true, true)]
+    [InlineData("rename", true, true)]
+    [InlineData("coerce", true, true)]
+    public async Task AuditProtectsOnecKeyWhileApplyingOtherFixes(string action, bool subtype, bool legacyExcluded)
     {
         var root = await SeedCatalogAsync();
-        var type = subtype ? await SeedTypeAsync("AuditSubtype", """{"fields":[]}""", root.Id) : root;
+        var type = subtype ? await SeedTypeAsync("AuditSubtype", legacyExcluded ? LegacyExclusion : EmptySchema, root.Id) : root;
         var record = await SeedRecordAsync(type, """{"КлючВ1С":42,"Устарело":"можно убрать"}""");
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        var report = (await editor.GetFromJsonAsync<DocumentTypeAuditReport>($"/api/document-types/{type.Id}/audit"))!;
+        Assert.Contains(report.Findings, finding => finding.InstanceId == record.Id && finding.Path == CoreRecordTypes.OnecKey
+            && finding.Code == (legacyExcluded ? SchemaDataAuditor.OrphanKey : SchemaDataAuditor.ValueType));
         var result = await ApplyAuditAsync(editor, type, new(record.Id, action, CoreRecordTypes.OnecKey, "ПрежнийКлюч"),
             new(record.Id, "remove", "Устарело"));
         Assert.Equal(1, result.Applied);
         Assert.Equal(1, result.Skipped);
-        Assert.Contains("заперто", result.Outcomes[0].Reason);
+        Assert.Contains(legacyExcluded && action == "coerce" ? "не найдено" : "заперто", result.Outcomes[0].Reason);
         var saved = await ReadRecordAsync(record.Id);
         Assert.Equal(42, saved.GetProperty(CoreRecordTypes.OnecKey).GetInt32());
         Assert.False(saved.TryGetProperty("Устарело", out _));

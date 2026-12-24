@@ -245,8 +245,8 @@ public static class SchemaEditPolicy
     public static bool CanEditTypeTags(DocumentType type) => type.EditLevel != SchemaEditLevel.Closed;
 
     public static bool ProtectsNomenclatureRole(DocumentType type) =>
-        TypeOwner.IsCore(type.Module) && type.EditLevel == SchemaEditLevel.Extendable
-        && RoleResolution.IsDirectory(type) && SchemaTags.SchemaHasTypeTag(type.Schema, FunctionalTag.RoleNomenclature);
+        RoleResolution.IsDirectory(type) && SchemaTags.SchemaHasTypeTag(type.Schema, FunctionalTag.RoleNomenclature)
+        && TypeOwnershipRules.DeclaresSystemOnecKey(type);
 
     public static bool CanEditFieldTags(DocumentType type, string key) =>
         type.EditLevel == SchemaEditLevel.Open

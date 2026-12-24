@@ -373,13 +373,16 @@ public class DocumentTypeHandlers(
             await DirectoryRoleRelease.EnsureMayLeaveAsync(tags, objectRepo, holders, dt, cmd.ParentId, all, ct);
         }
 
-        dt.Rename(cmd.Name.Trim(), cmd.Code.Trim());
-        dt.SetParent(cmd.ParentId);
+        var draft = dt.WithSchema(dt.Schema);
+        draft.Rename(cmd.Name.Trim(), cmd.Code.Trim());
+        draft.SetParent(cmd.ParentId);
         // Смена родителя — ВТОРАЯ дверь к тому же нарушению кратности (issue #959, ревью PR #1012):
         // схема не менялась, но набор унаследованных полей стал другим, и одиночный тэг мог
         // оказаться сразу у двух полей. Проверка после SetParent: считать надо по НОВОЙ цепочке.
-        ValidateTagRestrictions(dt, all);
-        EnsureOwnershipHolds(dt, all);
+        ValidateTagRestrictions(draft, all);
+        EnsureOwnershipHolds(draft, all);
+        dt.Rename(draft.Name, draft.Code);
+        dt.SetParent(draft.ParentId);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
         return dt;

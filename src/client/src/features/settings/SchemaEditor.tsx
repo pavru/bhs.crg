@@ -23,7 +23,7 @@ import { TypstRendersEditor } from './TypstRendersEditor';
 import { TypstBlocksPanel } from './TypstBlocksCheck';
 import { useTypstBlocksCheck, blocksCheckProblemsByFn } from './useTypstBlocksCheck';
 import { schemaToJson, validateFields } from './schemaConstants';
-import { useTagRegistry, typeTags as typeTagDefs, unknownTagCodes, hasTag, roleCodes, FUNCTIONAL_TAG } from '@/shared/api/tags';
+import { useTagRegistry, typeTags as typeTagDefs, unknownTagCodes, hasTag, tagCode, roleCodes, FUNCTIONAL_TAG } from '@/shared/api/tags';
 import { GroupedFieldsEditor } from './GroupedFieldsEditor';
 import { JsonPreview } from './FieldBuilder';
 import type { FieldRegistries } from './fieldTypeOptions';
@@ -364,12 +364,12 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
           <div className="flex flex-wrap gap-x-1.5 gap-y-2 pt-2">
             {applicableTypeTags.map(t => {
               const protectedTag = docType.protectedTypeTags?.includes(t.code) === true;
-              const on = protectedTag ? hasTag(docTypeTags, t.code) : docTypeTags.includes(t.code);
+              const on = hasTag(docTypeTags, t.code);
               // Ограничение носителей (issue #258): тэг занят другими типами сверх лимита и текущий тип
               // его не несёт → дизейбл + тултип с занятыми типами.
               const max = t.restriction?.maxBearers ?? null;
               const otherBearers = max == null ? [] : allDocTypes.filter(dt => dt.id !== docType.id
-                && (((dt.schema as { tags?: string[] }).tags) ?? []).includes(t.code));
+                && hasTag((dt.schema as { tags?: string[] }).tags, t.code));
               const blocked = max != null && !on && otherBearers.length >= max;
               const title = blocked
                 ? `Тэг уже назначен: ${otherBearers.map(b => `«${b.name}»`).join(', ')}. Допустимо не более ${max}.`
@@ -378,7 +378,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
                 // Подсказка — `title` самого чипа: у неактивного она и говорит, почему нельзя (ревью #1704).
                 <Chip key={t.code} selected={on} disabled={blocked || protectedTag || !canEditSchema}
                   title={protectedTag ? 'Роль системного справочника нельзя снять' : title}
-                  onClick={() => { setDocTypeTags(prev => on ? prev.filter(c => c !== t.code) : [...prev, t.code]); setDirty(true); }}>
+                  onClick={() => { setDocTypeTags(prev => on ? prev.filter(c => tagCode(c) !== t.code) : [...prev, t.code]); setDirty(true); }}>
                   {t.label}
                 </Chip>
               );
