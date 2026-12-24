@@ -141,7 +141,10 @@ public class DocumentTypeHandlers(
             }
             var root = System.Text.Json.Nodes.JsonNode.Parse(inst.Data.RootElement.GetRawText()) as System.Text.Json.Nodes.JsonObject
                 ?? new System.Text.Json.Nodes.JsonObject();
-            var guarded = RecordWriteGuard.EffectiveLevel(inst.CompositeTypeId, typesById) != SchemaEditLevel.Open;
+            // Эффективная схема ограничивает глубину. Защита ключа 1С следует всей цепочке родителей.
+            var guarded = RecordWriteGuard.EffectiveLevel(inst.CompositeTypeId, typesById) != SchemaEditLevel.Open
+                || typesById.TryGetValue(inst.CompositeTypeId, out var type)
+                    && TypeOwnershipRules.ProtectedInheritedFieldKeys(type, typesById).Contains(CoreRecordTypes.OnecKey);
             var changed = false;
             foreach (var f in grp)
             {

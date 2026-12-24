@@ -138,6 +138,43 @@ public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture)
         Assert.True(DocumentTypeSchemaReader.Field(child.Id, CoreRecordTypes.OnecKey, byId)?.Locked);
     }
 
+    [Fact]
+    public async Task LegacyLocalArticleCanBeKeptOrRemovedButItsTypeCannotChange()
+    {
+        var root = await SeedCatalogAsync();
+        var parent = await SeedTypeAsync("LegacyArticle", """
+            {"fields":[{"key":"Артикул","type":"string","title":"Старый артикул"}],"excludedFields":["КлючВ1С"]}
+            """, root.Id);
+        var child = await SeedTypeAsync("ArticleSubtype", EmptySchema, parent.Id);
+        var record = await SeedRecordAsync(child, """{"Артикул":"A-7"}""");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var route = $"/api/document-types/{parent.Id}/schema";
+
+        using var change = await editor.PutAsJsonAsync(route, new { schema = """
+            {"fields":[{"key":"Артикул","type":"number","title":"Старый артикул"}],"excludedFields":["КлючВ1С"]}
+            """ });
+        Assert.Equal(HttpStatusCode.Conflict, change.StatusCode);
+        var error = await change.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("Артикул", error.GetProperty("error").GetString());
+        var audit = (await editor.GetFromJsonAsync<DocumentTypeAuditReport>($"/api/document-types/{child.Id}/audit"))!;
+        Assert.DoesNotContain(audit.Findings, finding => finding.InstanceId == record.Id && finding.Path == "Артикул");
+
+        // Снимаем другое старое исключение без правки артикула. Порядок свойств в JSON может отличаться.
+        using var keep = await editor.PutAsJsonAsync(route, new { schema = """
+            {"fields":[{"type":"string","title":"Старый артикул","key":"Артикул"}]}
+            """ });
+        keep.EnsureSuccessStatusCode();
+        using var restore = await editor.PutAsJsonAsync(route, new { schema = EmptySchema });
+        restore.EnsureSuccessStatusCode();
+
+        using var scope = fixture.Services.CreateScope();
+        var types = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
+        var byId = types.ToDictionary(type => type.Id);
+        Assert.Empty(DocumentTypeSchemaReader.OwnFields(byId[parent.Id].Schema));
+        Assert.Equal("string", DocumentTypeSchemaReader.Field(child.Id, "Артикул", byId)?.Type);
+        Assert.True(DocumentTypeSchemaReader.Field(child.Id, CoreRecordTypes.OnecKey, byId)?.Locked);
+    }
+
     [Theory]
     [InlineData("role.nomenclature")]
     [InlineData("role.nomenclature:1")]
@@ -212,6 +249,36 @@ public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture)
         Assert.Equal(42, saved.GetProperty(CoreRecordTypes.OnecKey).GetInt32());
         Assert.False(saved.TryGetProperty("Устарело", out _));
         Assert.False(saved.TryGetProperty("ПрежнийКлюч", out _));
+    }
+
+    [Theory]
+    [InlineData(31, "remove")]
+    [InlineData(31, "rename")]
+    [InlineData(32, "remove")]
+    [InlineData(32, "rename")]
+    public async Task AuditProtectsExcludedOnecKeyAcrossTheSchemaDepthLimit(int depth, string action)
+    {
+        var type = await SeedCatalogAsync();
+        for (var level = 1; level <= depth; level++)
+            type = await SeedTypeAsync($"CatalogSubtype{level}", level == depth ? LegacyExclusion : EmptySchema, type.Id);
+        var record = await SeedRecordAsync(type, """{"КлючВ1С":"external-key","Устарело":1}""");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var route = $"/api/document-types/{type.Id}";
+        var view = await editor.GetFromJsonAsync<JsonElement>(route);
+        Assert.Contains(CoreRecordTypes.OnecKey, Keys(view, "protectedInheritedFieldKeys"));
+        var report = (await editor.GetFromJsonAsync<DocumentTypeAuditReport>(route + "/audit"))!;
+        Assert.Contains(report.Findings, finding => finding.InstanceId == record.Id && finding.Path == CoreRecordTypes.OnecKey
+            && finding.Code == SchemaDataAuditor.OrphanKey);
+
+        var result = await ApplyAuditAsync(editor, type, new(record.Id, action, CoreRecordTypes.OnecKey, "ПрежнийКлюч"),
+            new(record.Id, "remove", "Устарело"));
+        Assert.Equal(1, result.Applied);
+        Assert.Equal(1, result.Skipped);
+        Assert.Contains("заперто", result.Outcomes[0].Reason);
+        var saved = await ReadRecordAsync(record.Id);
+        Assert.Equal("external-key", saved.GetProperty(CoreRecordTypes.OnecKey).GetString());
+        Assert.False(saved.TryGetProperty("ПрежнийКлюч", out _));
+        Assert.False(saved.TryGetProperty("Устарело", out _));
     }
 
     [Theory]

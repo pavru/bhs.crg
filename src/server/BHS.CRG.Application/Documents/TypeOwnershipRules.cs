@@ -77,22 +77,28 @@ public static class TypeOwnershipRules
         {
             var problems = FieldProblems(member, after).ToArray();
             if (problems.Length == 0) continue;
-            var previous = before.TryGetValue(member.Id, out var saved) ? FieldProblems(saved, before) : [];
-            // Старые исключения могут лежать на нескольких уровнях. Каждое можно снять своим сохранением.
-            foreach (var key in problems.Except(previous).Select(problem => problem.Key).Distinct())
+            var savedProblems = before.TryGetValue(member.Id, out var saved) ? FieldProblems(saved, before) : [];
+            var previous = savedProblems.ToDictionary(problem => (problem.Key, problem.Kind), problem => problem.Declarations);
+            // Старые нарушения можно устранять по одному. Прежнее локальное объявление должно остаться тем же.
+            var changed = problems.Where(problem => !previous.TryGetValue((problem.Key, problem.Kind), out var declarations)
+                || !SameDeclarations(declarations, problem.Declarations));
+            foreach (var key in changed.Select(problem => problem.Key).Distinct())
                 yield return $"Подтип «{member.Name}» не может переопределять или исключать системное поле «{key}».";
         }
     }
 
     private enum InheritanceProblem { DeclaredLocally, ExcludedLocally, Missing }
 
-    private static IEnumerable<(string Key, InheritanceProblem Kind)> FieldProblems(
+    private static bool SameDeclarations(JsonElement[] before, JsonElement[] after) =>
+        before.Length == after.Length && before.Zip(after, JsonElement.DeepEquals).All(equal => equal);
+
+    private static IEnumerable<(string Key, InheritanceProblem Kind, JsonElement[] Declarations)> FieldProblems(
         DocumentType type, IReadOnlyDictionary<Guid, DocumentType> byId)
     {
         var protectedKeys = ProtectedInheritedFieldKeys(type, byId);
         if (protectedKeys.Count == 0) yield break;
         var schema = type.Schema.RootElement;
-        var own = LocalFields(schema).Select(field => field.GetProperty("key").GetString()!).ToHashSet();
+        var own = LocalFields(schema).ToLookup(field => field.GetProperty("key").GetString()!, StringComparer.Ordinal);
         var excluded = schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("excludedFields", out var entries)
             && entries.ValueKind == JsonValueKind.Array
             ? entries.EnumerateArray().Where(entry => entry.ValueKind == JsonValueKind.String)
@@ -101,9 +107,9 @@ public static class TypeOwnershipRules
         var effective = DocumentTypeSchemaReader.EffectiveFields(type.Id, byId).Select(field => field.Key).ToHashSet();
         foreach (var key in protectedKeys)
         {
-            if (own.Contains(key)) yield return (key, InheritanceProblem.DeclaredLocally);
-            if (excluded.Contains(key)) yield return (key, InheritanceProblem.ExcludedLocally);
-            if (!effective.Contains(key)) yield return (key, InheritanceProblem.Missing);
+            if (own.Contains(key)) yield return (key, InheritanceProblem.DeclaredLocally, own[key].ToArray());
+            if (excluded.Contains(key)) yield return (key, InheritanceProblem.ExcludedLocally, []);
+            if (!effective.Contains(key)) yield return (key, InheritanceProblem.Missing, []);
         }
     }
 
