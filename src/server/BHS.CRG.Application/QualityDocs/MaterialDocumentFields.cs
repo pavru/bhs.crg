@@ -231,10 +231,11 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
 
     public static bool ReferencedValueDiffers(JsonElement value, ScopeAncestry scope, DefaultReferenceContext saved,
         DefaultReferenceContext draft, string catalogMarker, IReadOnlySet<string> materialFields,
-        IReadOnlyList<string> identityFields, bool referenceMatchingChanged)
+        IReadOnlyList<string> identityFields, string? qualityField, bool referenceMatchingChanged)
     {
         // Генерация подставляет умолчания после первого прохода раскрытия реквизитов.
         var start = (RefReader.MaxReferenceDepth, (int?)null, (Guid?)null);
+        var documentSourceKey = RefProvenance.DocumentSourceKey(catalogMarker);
         return Differs(value, depth: 0, start, start);
 
         bool Differs(JsonElement node, int depth, (int RefDepth, int? InstancePass, Guid? Type) old,
@@ -248,12 +249,21 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
 
             var oldType = saved.Schema.TypeOf(row, old.Type);
             var nextType = draft.Schema.TypeOf(proposed.Value, next.Type);
-            if (referenceMatchingChanged && row.ValueKind == JsonValueKind.Object && KeysDiffer()) return true;
+            if (row.ValueKind == JsonValueKind.Object)
+            {
+                var hadQuality = HasQuality(saved, previous);
+                var hasQuality = HasQuality(draft, proposed);
+                if (hadQuality != hasQuality || !hadQuality && referenceMatchingChanged && KeysDiffer()) return true;
+            }
 
             return ReferenceChildren(row, materialFields, depth).Any(child =>
-                Differs(child.Value, depth + 1,
+                (child.Key is null || child.Key != qualityField) && Differs(child.Value, depth + 1,
                     (previous.RefDepth, previous.InstancePass, ChildType(saved.Schema, oldType, child.Key)),
                     (proposed.RefDepth, proposed.InstancePass, ChildType(draft.Schema, nextType, child.Key))));
+
+            bool HasQuality(DefaultReferenceContext context, ResolvedValue resolved) =>
+                qualityField is not null && resolved.Value.TryGetProperty(qualityField, out var quality)
+                    && MaterialIdentity.HasQualityValue(ResolvePart(context, resolved, quality), documentSourceKey);
 
             bool KeysDiffer()
             {
@@ -263,12 +273,15 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
                     : nextRoles is not null && oldRoles.SetEquals(nextRoles)) return false;
 
                 var oldKeys = MaterialIdentity.MatchKeysOf(row, identityFields, oldRoles, catalogMarker,
-                    part => saved.Fields.ResolveValue(part, scope, saved.Comparer, previous.RefDepth, previous.InstancePass, catalogMarker).Value);
+                    part => ResolvePart(saved, previous, part));
                 var nextKeys = MaterialIdentity.MatchKeysOf(proposed.Value, identityFields, nextRoles, catalogMarker,
-                    part => draft.Fields.ResolveValue(part, scope, draft.Comparer, proposed.RefDepth, proposed.InstancePass, catalogMarker).Value);
+                    part => ResolvePart(draft, proposed, part));
                 return oldKeys != nextKeys;
             }
         }
+
+        JsonElement ResolvePart(DefaultReferenceContext context, ResolvedValue resolved, JsonElement part) =>
+            context.Fields.ResolveValue(part, scope, context.Comparer, resolved.RefDepth, resolved.InstancePass, catalogMarker).Value;
 
         static Guid? ChildType(MaterialKeySchema schema, Guid? parent, string? key) =>
             key is null ? parent : schema.FieldType(parent, key);

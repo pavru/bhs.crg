@@ -409,10 +409,14 @@ public partial class QualityDocContextShapeTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public async Task IdentityImpact_ChecksKeyRoleChangeInUnchangedDefault(bool referenceUnit, bool nested)
+    [InlineData("reference", false, true)]
+    [InlineData("reference", true, true)]
+    [InlineData("text", false, false)]
+    [InlineData("manual-quality", false, false)]
+    [InlineData("inside-quality", false, false)]
+    [InlineData("beside-quality", false, true)]
+    [InlineData("empty-quality", false, true)]
+    public async Task IdentityImpact_ChecksKeyRoleChangeInUnchangedDefault(string mode, bool nested, bool losesCertificate)
     {
         using var scope = fixture.Services.CreateScope();
         var m = M(scope);
@@ -420,9 +424,17 @@ public partial class QualityDocContextShapeTests
         var units = await DefineUnitsAsync(scope);
         var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(units.Id, true)));
-        var material = referenceUnit ? MaterialRow(unit.Id) : $$"""
-            {"Артикул":"Муфта","Единица":"Штука","СправочнаяЕдиница":{"$ref":"catalog","entryId":"{{unit.Id}}"} }
-            """;
+        var referenceRow = MaterialRow(unit.Id);
+        const string manualQuality = """{"НомерДок":"ручной"}""";
+        var material = mode switch
+        {
+            "text" => $$"""{"Артикул":"Муфта","Единица":"Штука","СправочнаяЕдиница":{"$ref":"catalog","entryId":"{{unit.Id}}"} }""",
+            "manual-quality" => referenceRow.Insert(referenceRow.LastIndexOf('}'), $$""","Качество":{{manualQuality}} """),
+            "inside-quality" => $$"""{"Качество":{{referenceRow}} }""",
+            "beside-quality" => $$"""{"Качество":{{manualQuality}},"Позиция":{{referenceRow}} }""",
+            "empty-quality" => referenceRow.Insert(referenceRow.LastIndexOf('}'), ""","Качество":{} """),
+            _ => referenceRow,
+        };
         var defaultValue = nested ? $"[{material}]" : material;
         using var schema = J($$"""
             {"fields":[{"key":"Material","type":"number","defaultValue":{{defaultValue}} },
@@ -433,10 +445,9 @@ public partial class QualityDocContextShapeTests
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, docType.Id));
         await BindAsync(scope, act.Id, null, "N,X\n,1\n", new() { ["Other"] = "X" });
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-SCALAR-DEFAULT-REFERENCE-MODE");
-        var key = referenceUnit ? $"муфта | {unit.Id}" : "муфта | штука";
+        var key = mode == "text" ? "муфта | штука" : $"муфта | {unit.Id}";
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key)], certificate.Id));
         var before = await ReadMaterialAsync();
-        Assert.Equal("QA-SCALAR-DEFAULT-REFERENCE-MODE", CertificateName(before));
         using var draft = J("""
             {"fields":[{"key":"Артикул","type":"string","tags":["identity:1"]},
                 {"key":"Единица","type":"string","tags":["identity:2"]},
@@ -445,11 +456,28 @@ public partial class QualityDocContextShapeTests
         var impact = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, draft));
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, draft));
         var after = await ReadMaterialAsync();
-        Assert.Equal(before.GetProperty("Артикул").GetString(), after.GetProperty("Артикул").GetString());
-        if (referenceUnit) Assert.False(after.TryGetProperty("Качество", out _));
-        else Assert.Equal("QA-SCALAR-DEFAULT-REFERENCE-MODE", CertificateName(after));
-        Assert.Equal(referenceUnit ? 1 : 0, impact.AffectedLinks);
-        Assert.Equal(referenceUnit ? 1 : 0, impact.UnverifiedLinks);
+        if (mode is "manual-quality" or "inside-quality" or "beside-quality")
+        {
+            var priorQuality = before.GetProperty("Качество");
+            var nextQuality = after.GetProperty("Качество");
+            Assert.True(JsonElement.DeepEquals(priorQuality, nextQuality));
+            if (mode == "inside-quality")
+            {
+                Assert.Equal("Муфта", nextQuality.GetProperty("Артикул").GetString());
+                Assert.False(nextQuality.TryGetProperty("Качество", out _));
+            }
+            else Assert.Equal("ручной", nextQuality.GetProperty("НомерДок").GetString());
+        }
+        if (mode is not ("manual-quality" or "inside-quality"))
+        {
+            var beforeRow = mode == "beside-quality" ? before.GetProperty("Позиция") : before;
+            var afterRow = mode == "beside-quality" ? after.GetProperty("Позиция") : after;
+            Assert.Equal("QA-SCALAR-DEFAULT-REFERENCE-MODE", CertificateName(beforeRow));
+            if (losesCertificate) Assert.False(MaterialIdentity.HasQualityDoc(afterRow, "Качество"));
+            else Assert.Equal("QA-SCALAR-DEFAULT-REFERENCE-MODE", CertificateName(afterRow));
+        }
+        Assert.Equal(losesCertificate ? 1 : 0, impact.AffectedLinks);
+        Assert.Equal(losesCertificate ? 1 : 0, impact.UnverifiedLinks);
         Assert.Equal(0, impact.LostLinks);
 
         async Task<JsonElement> ReadMaterialAsync()
