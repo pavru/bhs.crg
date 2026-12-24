@@ -77,9 +77,10 @@ export function nextSavedKey(
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
-export function validateFields(fields: SchemaField[]): string | null {
+export function validateFields(fields: SchemaField[], keepAsSaved?: (field: SchemaField) => boolean): string | null {
   for (let i = 0; i < fields.length; i++) {
     const f = fields[i];
+    if (keepAsSaved?.(f)) continue;
     if (!f.key.trim()) return `Поле #${i + 1}: ключ не может быть пустым`;
     if (!/^[A-Za-zА-Яа-яЁё0-9_]+$/.test(f.key.trim()))
       return `Поле #${i + 1}: ключ может содержать только буквы, цифры и _`;

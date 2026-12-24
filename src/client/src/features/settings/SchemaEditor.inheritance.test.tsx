@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
+import type { SchemaDefinition } from '@/shared/api/schema';
 import type { DocumentType } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
 import { SchemaEditor } from './SchemaEditor';
@@ -46,7 +47,7 @@ function openEditor(child: DocumentType, ancestors: DocumentType[]) {
     await act(async () => { await registration?.[2](); });
     const [url, body] = vi.mocked(apiClient.put).mock.lastCall ?? [];
     expect(url).toBe(`/document-types/${child.id}/schema`);
-    return JSON.parse((body as { schema: string }).schema) as { excludedFields?: string[]; tags?: string[] };
+    return JSON.parse((body as { schema: string }).schema) as SchemaDefinition;
   };
 }
 
@@ -72,7 +73,7 @@ it('сохраняет возврат защищённого поля на дв�
   expect(restored.excludedFields ?? []).toEqual([]);
   cleanup();
 
-  const save = openEditor(child, [root, { ...parent, schema: restored }]);
+  const save = openEditor(child, [root, { ...parent, schema: { ...restored } }]);
   expect(inclusion('Артикул').getAttribute('aria-disabled')).toBe('true');
   fireEvent.click(inclusion('Артикул'));
   expect(inclusion('Артикул').getAttribute('aria-checked')).toBe('true');
@@ -94,6 +95,35 @@ it('сохраняет исключение и возврат запертой �
   fireEvent.click(account);
   expect((await save()).excludedFields ?? []).toEqual([]);
 });
+
+it.each([false, true])('сохраняет прежний локальный артикул при возврате ключа 1С, если родитель исключил артикул: %s',
+  async parentExcludedArticle => {
+    const root = type('Справочник', { fields: [
+      { key: 'КлючВ1С', type: 'string', locked: true, origin: 'module' },
+      { key: 'Артикул', type: 'string', origin: 'module' },
+    ] });
+    const protectedInheritedFieldKeys = ['КлючВ1С', 'Артикул'];
+    const parent = type('Родитель', { fields: [], excludedFields: parentExcludedArticle ? ['Артикул'] : [] }, {
+      parentId: root.id, protectedInheritedFieldKeys,
+    });
+    const article = { key: 'Артикул', type: 'string', title: 'Старый артикул', legacySetting: 'сохранить' };
+    const child = type('Подтип', { fields: [article], excludedFields: ['КлючВ1С'] }, {
+      parentId: parent.id, protectedInheritedFieldKeys,
+    });
+    const save = openEditor(child, [root, parent]);
+    fireEvent.click(inclusion('КлючВ1С'));
+    const saved = await save();
+    expect(saved.fields).toEqual([article]);
+    expect(saved.excludedFields ?? []).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: /Старый артикул/ }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Название' }), { target: { value: 'Другой артикул' } });
+    await expect(save()).rejects.toThrow(/Артикул.*родительском типе/);
+    expect(apiClient.put).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить поле «Другой артикул»' }));
+    expect((await save()).fields).toEqual([]);
+  });
 
 function mockNomenclatureRole() {
   const tag = 'role.nomenclature';

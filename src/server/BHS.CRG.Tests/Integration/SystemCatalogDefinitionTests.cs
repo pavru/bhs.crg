@@ -13,6 +13,7 @@ using BHS.CRG.Domain.Schema;
 using BHS.CRG.Tests.Support;
 using Mediator;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace BHS.CRG.Tests.Integration;
 
@@ -278,6 +279,76 @@ public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture)
         var saved = await ReadRecordAsync(record.Id);
         Assert.Equal("external-key", saved.GetProperty(CoreRecordTypes.OnecKey).GetString());
         Assert.False(saved.TryGetProperty("ПрежнийКлюч", out _));
+        Assert.False(saved.TryGetProperty("Устарело", out _));
+    }
+
+    [Fact]
+    public async Task AuditUsesParentSavedWhileWaitingForTheRecord()
+    {
+        var root = await SeedCatalogAsync();
+        var parent = await SeedTypeAsync("MovableParent", EmptySchema);
+        var type = await SeedTypeAsync("MovedSubtype", EmptySchema, parent.Id);
+        var record = await SeedRecordAsync(type, """{"КлючВ1С":"external-key","Устарело":1}""");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        using var otherEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var locker = new NpgsqlConnection(IntegrationTestFixture.TestConnectionString);
+        await locker.OpenAsync(deadline.Token);
+        await using var tx = await locker.BeginTransactionAsync(deadline.Token);
+        await using var lockRecord = new NpgsqlCommand(
+            """SELECT "Id" FROM domain_objects WHERE "Id" = @id FOR NO KEY UPDATE""", locker, tx);
+        lockRecord.Parameters.AddWithValue("id", record.Id);
+        Assert.Equal(record.Id, await lockRecord.ExecuteScalarAsync(deadline.Token));
+        var audit = ApplyAuditAsync(editor, type, new(record.Id, "remove", CoreRecordTypes.OnecKey),
+            new(record.Id, "remove", "Устарело"));
+
+        await using var observer = new NpgsqlConnection(IntegrationTestFixture.TestConnectionString);
+        await observer.OpenAsync(deadline.Token);
+        await using var isWaiting = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @blocker = ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR NO KEY UPDATE%')",
+            observer);
+        isWaiting.Parameters.AddWithValue("blocker", locker.ProcessID);
+        while (!((bool)(await isWaiting.ExecuteScalarAsync(deadline.Token))!))
+            await Task.Delay(TimeSpan.FromMilliseconds(25), deadline.Token);
+
+        using var reparent = await otherEditor.PutAsJsonAsync($"/api/document-types/{parent.Id}",
+            new { parent.Name, parent.Code, parentId = root.Id }, deadline.Token);
+        reparent.EnsureSuccessStatusCode();
+        await tx.CommitAsync(deadline.Token);
+
+        var result = await audit.WaitAsync(deadline.Token);
+        Assert.Equal(1, result.Applied);
+        Assert.Equal(1, result.Skipped);
+        Assert.Contains("заперто", result.Outcomes[0].Reason);
+        var saved = await ReadRecordAsync(record.Id);
+        Assert.Equal("external-key", saved.GetProperty(CoreRecordTypes.OnecKey).GetString());
+        Assert.False(saved.TryGetProperty("Устарело", out _));
+    }
+
+    [Fact]
+    public async Task AuditCanRetryAfterAConcurrentDefinitionWrite()
+    {
+        var type = await SeedCatalogAsync();
+        var record = await SeedRecordAsync(type, """{"КлючВ1С":"external-key","Устарело":1}""");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        var fixes = new AuditFix[] { new(record.Id, "remove", CoreRecordTypes.OnecKey), new(record.Id, "remove", "Устарело") };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var writer = new NpgsqlConnection(IntegrationTestFixture.TestConnectionString);
+        await writer.OpenAsync(deadline.Token);
+        await using var tx = await writer.BeginTransactionAsync(deadline.Token);
+        await using var writing = new NpgsqlCommand("LOCK TABLE document_types IN ROW EXCLUSIVE MODE", writer, tx);
+        await writing.ExecuteNonQueryAsync(deadline.Token);
+
+        using var response = await editor.PostAsJsonAsync($"/api/document-types/{type.Id}/audit/apply",
+            new { fixes }, deadline.Token);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.True((await ReadRecordAsync(record.Id)).TryGetProperty("Устарело", out _));
+        await tx.CommitAsync(deadline.Token);
+
+        var result = await ApplyAuditAsync(editor, type, fixes);
+        Assert.Equal(1, result.Applied);
+        var saved = await ReadRecordAsync(record.Id);
+        Assert.Equal("external-key", saved.GetProperty(CoreRecordTypes.OnecKey).GetString());
         Assert.False(saved.TryGetProperty("Устарело", out _));
     }
 

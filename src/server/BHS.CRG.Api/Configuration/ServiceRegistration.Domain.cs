@@ -1,5 +1,6 @@
 using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Templates;
 using BHS.CRG.Infrastructure.Templates;
@@ -48,7 +49,8 @@ internal static class DomainRegistration
     builder.Services.AddScoped<IRepository<PrimitiveType>, Repository<PrimitiveType>>();
     builder.Services.AddScoped<IRepository<EnumType>, Repository<EnumType>>();
     builder.Services.AddScoped<IRepository<BHS.CRG.Domain.Recognition.RecognitionProfile>, Repository<BHS.CRG.Domain.Recognition.RecognitionProfile>>();
-    builder.Services.AddScoped<IRepository<DocumentType>, Repository<DocumentType>>();
+    builder.Services.AddScoped<IDocumentTypeRepository, DocumentTypeRepository>();
+    builder.Services.AddScoped<IRepository<DocumentType>>(sp => sp.GetRequiredService<IDocumentTypeRepository>());
     builder.Services.AddScoped<IRepository<Construction>, ConstructionRepository>();
     builder.Services.AddScoped<IRepository<Section>, Repository<Section>>();
     builder.Services.AddScoped<IRepository<WorkPlanItem>, Repository<WorkPlanItem>>();

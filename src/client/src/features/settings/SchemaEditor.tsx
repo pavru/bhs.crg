@@ -36,7 +36,7 @@ import { StatusText } from '@/shared/ui/StatusText';
 import { Card } from '@/shared/ui/Card';
 import { TextAreaField } from '@/shared/ui/TextAreaField';
 import { EditFieldTitleDialog } from './EditFieldTitleDialog';
-import { withProtectedSchemaEdits } from './protectedSchemaEdits';
+import { unchangedLocalProtectedFields, withProtectedSchemaEdits } from './protectedSchemaEdits';
 
 /** Единственное членство (issue #197 Фаза C): каждый ключ поля остаётся только в первой группе,
  *  где встречается. Легаси-схемы могли класть поле в несколько групп — нормализуем при загрузке. */
@@ -168,9 +168,12 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     if (!dirty) return;
     if (!canEditSchema && !canEditTitles && !canEditPrint) throw new Error('Настройка типа недоступна');
     setError('');
-    const fieldError = canEditSchema ? validateFields(fields) : undefined;
+    const protectedKeys = new Set(docType.protectedInheritedFieldKeys);
+    const keptFields = unchangedLocalProtectedFields(fields, persistedFields, schemaDef.fields, protectedKeys);
+    const fieldError = canEditSchema ? validateFields(fields, field => keptFields.has(field)) : undefined;
     if (fieldError) { setError(fieldError); throw new Error(fieldError); }
-    const conflict = canEditSchema ? fields.find(f => inheritedKeys.has(f.key.trim())) : undefined;
+    const conflict = canEditSchema ? fields.find(f => !keptFields.has(f)
+      && (inheritedKeys.has(f.key.trim()) || protectedKeys.has(f.key.trim()))) : undefined;
     if (conflict) { const m = `Ключ "${conflict.key}" уже есть в родительском типе`; setError(m); throw new Error(m); }
 
     // Имена Typst-блоков уникальны В ПРЕДЕЛАХ ТИПА (issue #773): каждый тип — свой модуль со своей
@@ -182,7 +185,8 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     if (localDup) { const m = `Имя функции "${localDup}" задано дважды в этом типе`; setError(m); throw new Error(m); }
 
     const schemaJson = canEditSchema
-      ? schemaToJson(fields, excludedFields, fieldOverrides, groups, typstRenders, docTypeTags, ungroupedOrder, help)
+      ? schemaToJson(fields.map(field => keptFields.get(field) ?? field), excludedFields, fieldOverrides,
+        groups, typstRenders, docTypeTags, ungroupedOrder, help)
       : JSON.stringify(withProtectedSchemaEdits(
         docType.schema, canEditTitles ? titles : new Map(), canEditPrint && printChanged ? typstRenders : undefined,
       ));

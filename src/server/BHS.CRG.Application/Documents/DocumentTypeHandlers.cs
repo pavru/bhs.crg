@@ -13,7 +13,7 @@ using Mediator;
 namespace BHS.CRG.Application.Documents;
 
 public class DocumentTypeHandlers(
-    IRepository<DocumentType> repo,
+    IDocumentTypeRepository repo,
     IDomainObjectRepository objectRepo,
     IRepository<Template> templateRepo,
     IRepository<QualityDocument> qualityDocRepo,
@@ -121,14 +121,15 @@ public class DocumentTypeHandlers(
     {
         var outcomes = new List<AuditFixOutcome>();
         var touched = false;
-        var typesById = (await repo.GetAllAsync(ct)).ToDictionary(t => t.Id);
-        Dictionary<Guid, PrimitiveType>? primitivesById = null;
         // Под блокировкой строк (issue #1232): починка правит данные преобразованием, и лечь оно
         // обязано на то, что лежит в базе сейчас, а не на снимок, снятый до чужого сохранения.
         await using var rows = await objectRepo.ReadForUpdateAsync(
             cmd.Fixes.Select(f => f.InstanceId).Distinct().ToList(), ct);
         var locked = rows.Objects.ToDictionary(o => o.Id);
         foreach (var row in rows.Objects) TypeStorageRules.EnsureClassificationPath(row.CompositeTypeId);
+        Dictionary<Guid, DocumentType> typesById = locked.Count == 0
+            ? [] : (await repo.ReadForAuditAsync(ct)).ToDictionary(t => t.Id);
+        Dictionary<Guid, PrimitiveType>? primitivesById = null;
         // Группируем по инстансу — одну мутацию Data на инстанс. Осиротевшие пути — ключи
         // объектов (не индексы массива), поэтому порядок применения внутри инстанса не сдвигает пути.
         foreach (var grp in cmd.Fixes.GroupBy(f => f.InstanceId))
