@@ -230,61 +230,92 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
         Func<Guid, GenerationContext.SchemaKeyComparer> Comparer);
 
     public static bool ReferencedValueDiffers(JsonElement value, ScopeAncestry scope, DefaultReferenceContext saved,
-        DefaultReferenceContext draft, string catalogMarker, IReadOnlySet<string> materialFields,
-        IReadOnlyList<string> identityFields, string? qualityField, bool referenceMatchingChanged)
+        DefaultReferenceContext draft, string catalogMarker, IReadOnlyList<string> identityFields, string? qualityField)
     {
         // Генерация подставляет умолчания после первого прохода раскрытия реквизитов.
         var start = (RefReader.MaxReferenceDepth, (int?)null, (Guid?)null);
         var documentSourceKey = RefProvenance.DocumentSourceKey(catalogMarker);
-        return Differs(value, depth: 0, start, start);
+        return Differs(value, value, depth: 0, start, start);
 
-        bool Differs(JsonElement node, int depth, (int RefDepth, int? InstancePass, Guid? Type) old,
+        bool Differs(JsonElement oldNode, JsonElement nextNode, int depth, (int RefDepth, int? InstancePass, Guid? Type) old,
             (int RefDepth, int? InstancePass, Guid? Type) next)
         {
-            var previous = saved.Fields.ResolveValue(node, scope, saved.Comparer, old.RefDepth, old.InstancePass, catalogMarker);
-            var proposed = draft.Fields.ResolveValue(node, scope, draft.Comparer, next.RefDepth, next.InstancePass, catalogMarker);
-            if (!JsonElement.DeepEquals(previous.Value, proposed.Value)) return true;
-            var row = previous.Value;
-            if (depth >= MaterialKeySchema.MaxDepth || IsReference(row)) return false;
+            var previous = saved.Fields.ResolveValue(oldNode, scope, saved.Comparer, old.RefDepth, old.InstancePass, catalogMarker);
+            var proposed = draft.Fields.ResolveValue(nextNode, scope, draft.Comparer, next.RefDepth, next.InstancePass, catalogMarker);
+            var before = IsReference(previous.Value) ? default : previous.Value;
+            var after = IsReference(proposed.Value) ? default : proposed.Value;
+            var oldType = saved.Schema.TypeOf(before, old.Type);
+            var nextType = draft.Schema.TypeOf(after, next.Type);
+            if (Keys(saved, previous, before, oldType) != Keys(draft, proposed, after, nextType)) return true;
+            if (depth + 1 >= MaterialKeySchema.MaxDepth) return false;
 
-            var oldType = saved.Schema.TypeOf(row, old.Type);
-            var nextType = draft.Schema.TypeOf(proposed.Value, next.Type);
-            if (row.ValueKind == JsonValueKind.Object)
-            {
-                var hadQuality = HasQuality(saved, previous);
-                var hasQuality = HasQuality(draft, proposed);
-                if (hadQuality != hasQuality || !hadQuality && referenceMatchingChanged && KeysDiffer()) return true;
-            }
+            // Как при генерации, пропускаем реквизиты «Качества», но проверяем соседние строки.
+            return PairedObjectFields(before, after, qualityField).Any(field => CheckChild(field.Before, field.After, field.Key))
+                || PairedArrayItems(before, after).Any(item => CheckChild(item.Before, item.After, null));
 
-            return ReferenceChildren(row, materialFields, depth).Any(child =>
-                (child.Key is null || child.Key != qualityField) && Differs(child.Value, depth + 1,
-                    (previous.RefDepth, previous.InstancePass, ChildType(saved.Schema, oldType, child.Key)),
-                    (proposed.RefDepth, proposed.InstancePass, ChildType(draft.Schema, nextType, child.Key))));
+            bool CheckChild(JsonElement oldChild, JsonElement nextChild, string? key) =>
+                (IsContainer(oldChild) || IsContainer(nextChild)) && Differs(oldChild, nextChild, depth + 1,
+                    (previous.RefDepth, previous.InstancePass, ChildType(saved.Schema, oldType, key)),
+                    (proposed.RefDepth, proposed.InstancePass, ChildType(draft.Schema, nextType, key)));
+        }
 
-            bool HasQuality(DefaultReferenceContext context, ResolvedValue resolved) =>
-                qualityField is not null && resolved.Value.TryGetProperty(qualityField, out var quality)
-                    && MaterialIdentity.HasQualityValue(ResolvePart(context, resolved, quality), documentSourceKey);
+        MaterialMatchKeys Keys(DefaultReferenceContext context, ResolvedValue resolved, JsonElement row, Guid? type)
+        {
+            if (row.ValueKind != JsonValueKind.Object || !identityFields.Any(field => row.TryGetProperty(field, out _)))
+                return default;
+            if (qualityField is not null && row.TryGetProperty(qualityField, out var quality)
+                && MaterialIdentity.HasQualityValue(ResolvePart(context, resolved, quality), documentSourceKey)) return default;
 
-            bool KeysDiffer()
-            {
-                var oldRoles = saved.Schema.ReferenceFields(oldType);
-                var nextRoles = draft.Schema.ReferenceFields(nextType);
-                if (oldRoles is null or { Count: 0 } ? nextRoles is null or { Count: 0 }
-                    : nextRoles is not null && oldRoles.SetEquals(nextRoles)) return false;
-
-                var oldKeys = MaterialIdentity.MatchKeysOf(row, identityFields, oldRoles, catalogMarker,
-                    part => ResolvePart(saved, previous, part));
-                var nextKeys = MaterialIdentity.MatchKeysOf(proposed.Value, identityFields, nextRoles, catalogMarker,
-                    part => ResolvePart(draft, proposed, part));
-                return oldKeys != nextKeys;
-            }
+            var keys = MaterialIdentity.MatchKeysOf(row, identityFields, context.Schema.ReferenceFields(type), catalogMarker,
+                part => ResolvePart(context, resolved, part));
+            if (IdentityKey.IsEmpty(keys.Current)) return default;
+            return keys.Legacy == keys.Current || IdentityKey.IsEmpty(keys.Legacy) ? new(keys.Current, "") : keys;
         }
 
         JsonElement ResolvePart(DefaultReferenceContext context, ResolvedValue resolved, JsonElement part) =>
             context.Fields.ResolveValue(part, scope, context.Comparer, resolved.RefDepth, resolved.InstancePass, catalogMarker).Value;
 
+        static bool IsContainer(JsonElement node) => node.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
+
         static Guid? ChildType(MaterialKeySchema schema, Guid? parent, string? key) =>
             key is null ? parent : schema.FieldType(parent, key);
+    }
+
+    private static IEnumerable<(string Key, JsonElement Before, JsonElement After)> PairedObjectFields(
+        JsonElement before, JsonElement after, string? excluded)
+    {
+        var sameValue = before.Equals(after);
+        if (before.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var field in before.EnumerateObject())
+            {
+                var key = field.Name;
+                if (key != excluded) yield return (key, field.Value, sameValue ? field.Value : Property(after, key));
+            }
+        }
+        if (after.ValueKind != JsonValueKind.Object || sameValue) yield break;
+
+        foreach (var field in after.EnumerateObject())
+        {
+            var key = field.Name;
+            if (key != excluded && Property(before, key).ValueKind == JsonValueKind.Undefined)
+                yield return (key, default, field.Value);
+        }
+
+        static JsonElement Property(JsonElement row, string key) =>
+            row.ValueKind == JsonValueKind.Object && row.TryGetProperty(key, out var value) ? value : default;
+    }
+
+    private static IEnumerable<(JsonElement Before, JsonElement After)> PairedArrayItems(JsonElement before, JsonElement after)
+    {
+        var beforeArray = before.ValueKind == JsonValueKind.Array;
+        var afterArray = after.ValueKind == JsonValueKind.Array;
+        var left = beforeArray ? before.EnumerateArray() : default;
+        var right = afterArray ? after.EnumerateArray() : default;
+        while (beforeArray && left.MoveNext())
+            yield return (left.Current, afterArray && right.MoveNext() ? right.Current : default);
+        while (afterArray && right.MoveNext())
+            yield return (default, right.Current);
     }
 
     private static bool IsReference(JsonElement value) =>

@@ -171,7 +171,7 @@ internal static class MaterialBindingDependencies
                 changedReferences.Clear();
                 foreach (var (set, scope, values) in referencedDefaults)
                     if (values.Any(value => MaterialDocumentFields.ReferencedValueDiffers(value, scope, savedFields, draftFields,
-                        marker, defaultMaterialFields, identityFields, qualityField, referenceMatchingChanged))) changedReferences.Add(set);
+                        marker, identityFields, qualityField))) changedReferences.Add(set);
             }
             while (await fields.LoadMissingAsync(ct));
             result.UnionWith(changedReferences);
