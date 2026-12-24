@@ -37,7 +37,10 @@ internal static class MaterialBindingDependencies
         var defaultsByType = new Dictionary<Guid, HashSet<string>>();
         var objectDefaultsByDocument = new Dictionary<Guid, HashSet<string>>();
         var comparers = new Dictionary<Guid, (GenerationContext.SchemaKeyComparer Before, GenerationContext.SchemaKeyComparer After)>();
+        var defaultMaterialFields = identityFields.ToHashSet(StringComparer.Ordinal);
+        if (qualityField is not null) defaultMaterialFields.Add(qualityField);
         var shapeChanged = false;
+        var caseRulesChanged = false;
         var changedTypes = before.Where(type => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, changedType, oldTypes)).ToArray();
         foreach (var type in changedTypes)
         {
@@ -50,6 +53,11 @@ internal static class MaterialBindingDependencies
             }
             var old = FieldsOf(type.Id, oldTypes, oldFields);
             var next = FieldsOf(type.Id, newTypes, newFields);
+            if (type.Kind == DocumentTypeKind.Document)
+            {
+                var names = ComparersOf(type.Id, old, next);
+                caseRulesChanged |= !names.Before.HasSameCaseRules(names.After);
+            }
             var fieldKeys = old.Keys.Union(next.Keys);
             shapeChanged |= fieldKeys.Any(key => ShapeOf(old.GetValueOrDefault(key)) != ShapeOf(next.GetValueOrDefault(key)));
             var defaults = identityFields.Where(key => DefaultKeyValue(old.GetValueOrDefault(key))
@@ -58,8 +66,9 @@ internal static class MaterialBindingDependencies
                 != HasQualityDefault(next.GetValueOrDefault(qualityField))) defaults.Add(qualityField);
             if (defaults.Count > 0) defaultsByType.Add(type.Id, defaults);
         }
-        // Черновая правка основы может открыть умолчание у другого документа и типа.
-        foreach (var type in (replacements.Count == 0 ? changedTypes : before).Where(type => type.Kind == DocumentTypeKind.Document))
+        // Умолчание может зависеть от реквизитов или правил регистра другого документа.
+        var compareDefaultReferences = replacements.Count > 0 || caseRulesChanged;
+        foreach (var type in (compareDefaultReferences ? before : changedTypes).Where(type => type.Kind == DocumentTypeKind.Document))
         {
             var old = FieldsOf(type.Id, oldTypes, oldFields);
             var next = FieldsOf(type.Id, newTypes, newFields);
@@ -68,8 +77,10 @@ internal static class MaterialBindingDependencies
             {
                 var saved = ObjectDefault(old.GetValueOrDefault(key));
                 var draft = ObjectDefault(next.GetValueOrDefault(key));
-                return (saved is not null || draft is not null) && (replacements.Count > 0 || DefaultsDiffer(saved, draft)
-                    || names.Before.AllowsCaseAlias(key) != names.After.AllowsCaseAlias(key));
+                if (saved is null && draft is null) return false;
+                return replacements.Count > 0 || DefaultsDiffer(saved, draft)
+                    || names.Before.AllowsCaseAlias(key) != names.After.AllowsCaseAlias(key)
+                    || caseRulesChanged && saved is { } value && MaterialDocumentFields.ContainsReference(value, defaultMaterialFields);
             }).ToHashSet();
             if (changedDefaults.Count > 0) objectDefaultsByDocument.Add(type.Id, changedDefaults);
         }
@@ -159,7 +170,7 @@ internal static class MaterialBindingDependencies
                 changedReferences.Clear();
                 foreach (var (set, scope, values) in referencedDefaults)
                     if (values.Any(value => MaterialDocumentFields.ReferencedValueDiffers(value, scope, savedFields, draftFields,
-                        savedComparer, draftComparer, marker))) changedReferences.Add(set);
+                        savedComparer, draftComparer, marker, defaultMaterialFields))) changedReferences.Add(set);
             }
             while (await fields.LoadMissingAsync(ct));
             result.UnionWith(changedReferences);
@@ -186,11 +197,10 @@ internal static class MaterialBindingDependencies
             if (previous.Count != proposed.Count || previous.Any(pair => !proposed.TryGetValue(pair.Key, out var other)
                 || !names.Before.Equals(pair.Key, other.Key) || !JsonElement.DeepEquals(pair.Value.Value, other.Value))) return true;
 
-            // Одинаковое умолчание может раскрыться по-разному, если Changes меняет цель ссылки.
-            if (replacements.Count > 0)
+            if (compareDefaultReferences)
                 foreach (var (_, value) in previous.Values)
                 {
-                    if (!MaterialDocumentFields.ContainsReference(value)) continue;
+                    if (!MaterialDocumentFields.ContainsReference(value, defaultMaterialFields)) continue;
                     var set = owner.ScopeId!.Value;
                     if (!references.TryGetValue(set, out var values)) references[set] = values = [];
                     values.Add(value);

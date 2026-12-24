@@ -222,40 +222,47 @@ internal sealed class MaterialDocumentFields(MaterialDocumentFields.Sources sour
         return context;
     }
 
-    public static bool ContainsReference(JsonElement value, int depth = 0) =>
-        depth < MaterialKeySchema.MaxDepth && value.ValueKind switch
-        {
-            JsonValueKind.Object => value.TryGetProperty("$ref", out _)
-                || value.EnumerateObject().Any(property => ContainsReference(property.Value, depth + 1)),
-            JsonValueKind.Array => value.EnumerateArray().Any(item => ContainsReference(item, depth + 1)),
-            _ => false,
-        };
+    public static bool ContainsReference(JsonElement value, IReadOnlySet<string> materialFields, int depth = 0) =>
+        IsReference(value) || ReferenceChildren(value, materialFields, depth)
+            .Any(child => ContainsReference(child, materialFields, depth + 1));
 
     public static bool ReferencedValueDiffers(JsonElement value, ScopeAncestry scope, MaterialDocumentFields saved,
         MaterialDocumentFields draft, Func<Guid, GenerationContext.SchemaKeyComparer> savedComparer,
-        Func<Guid, GenerationContext.SchemaKeyComparer> draftComparer, string catalogMarker)
+        Func<Guid, GenerationContext.SchemaKeyComparer> draftComparer, string catalogMarker, IReadOnlySet<string> materialFields)
     {
         // Генерация подставляет умолчания после первого прохода раскрытия реквизитов.
         return Differs(value, depth: 0, RefReader.MaxReferenceDepth, RefReader.MaxReferenceDepth, null, null);
 
         bool Differs(JsonElement node, int depth, int savedDepth, int draftDepth, int? savedPass, int? draftPass)
         {
-            if (depth >= MaterialKeySchema.MaxDepth) return false;
             var previous = saved.ResolveValue(node, scope, savedComparer, savedDepth, savedPass, catalogMarker);
             var proposed = draft.ResolveValue(node, scope, draftComparer, draftDepth, draftPass, catalogMarker);
             if (!JsonElement.DeepEquals(previous.Value, proposed.Value)) return true;
 
-            return previous.Value.ValueKind switch
+            return !IsReference(previous.Value) && ReferenceChildren(previous.Value, materialFields, depth).Any(child =>
+                Differs(child, depth + 1, previous.RefDepth, proposed.RefDepth, previous.InstancePass, proposed.InstancePass));
+        }
+    }
+
+    private static bool IsReference(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty("$ref", out _);
+
+    private static IEnumerable<JsonElement> ReferenceChildren(JsonElement value, IReadOnlySet<string> materialFields, int depth)
+    {
+        if (depth >= MaterialKeySchema.MaxDepth) return [];
+        if (depth + 1 < MaterialKeySchema.MaxDepth)
+            return value.ValueKind switch
             {
-                JsonValueKind.Object => !previous.Value.TryGetProperty("$ref", out _)
-                    && previous.Value.EnumerateObject().Any(property => ChildDiffers(property.Value)),
-                JsonValueKind.Array => previous.Value.EnumerateArray().Any(ChildDiffers),
-                _ => false,
+                JsonValueKind.Object => value.EnumerateObject().Select(property => property.Value),
+                JsonValueKind.Array => value.EnumerateArray(),
+                _ => [],
             };
 
-            bool ChildDiffers(JsonElement child) =>
-                Differs(child, depth + 1, previous.RefDepth, proposed.RefDepth, previous.InstancePass, proposed.InstancePass);
-        }
+        // Последняя строка ещё участвует в подборе. Её ключ и «Качество» могут быть ссылками.
+        return value.ValueKind == JsonValueKind.Object
+            ? value.EnumerateObject().Where(property => materialFields.Contains(property.Name) && IsReference(property.Value))
+                .Select(property => property.Value)
+            : [];
     }
 
     public ResolvedValue ResolveValue(JsonElement value, ScopeAncestry scope,

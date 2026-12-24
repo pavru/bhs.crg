@@ -320,6 +320,94 @@ public partial class QualityDocContextShapeTests
         }
     }
 
+    [Theory]
+    [InlineData(7)]
+    [InlineData(8)]
+    public async Task IdentityImpact_ChecksDefaultArticleReferenceAtMaterialDepthLimit(int arrays)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник артикула", "ScalarCsvDepthSource",
+            DocumentTypeKind.Document, null, J("""{"fields":[{"key":"Article","type":"string"}]}""")));
+        var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+        await m.Send(new UpdateRequisitesCommand(source.Id, J("""{"Article":"17"}""")));
+        var defaultValue = $$"""{"Артикул":{"$ref":"document","instanceId":"{{source.Id}}","fieldKey":"Article"} }""";
+        for (var i = 0; i < arrays; i++) defaultValue = "[" + defaultValue + "]";
+        using var schema = J($$"""
+            {"fields":[{"key":"Material","type":"number","defaultValue":{{defaultValue}} },
+                {"key":"Other","type":"string"}]}
+            """);
+        var consumerType = await m.Send(new CreateDocumentTypeCommand("Материал на максимальной глубине", "ScalarCsvDepthConsumer",
+            DocumentTypeKind.Document, null, schema));
+        var consumer = await m.Send(new AddDocumentToSetCommand(seed.SetId, consumerType.Id));
+        await BindAsync(scope, consumer.Id, null, "N,X\n,1\n", new() { ["Material"] = "N", ["Other"] = "X" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-DEFAULT-DEPTH");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+
+        var before = await ReadMaterialAsync();
+        Assert.Equal("17", before.GetProperty("Артикул").GetString());
+        var canAttachCertificate = arrays == 7;
+        if (canAttachCertificate) Assert.Equal("QA-DEFAULT-DEPTH", CertificateName(before));
+        else Assert.False(before.TryGetProperty("Качество", out _));
+        using var replacement = J("""{"Article":"18"}""");
+        var impact = await m.Send(new MaterialIdentityImpactQuery(consumerType.Id, schema,
+            [new(source.Id, replacement.RootElement)]));
+        await m.Send(new UpdateRequisitesCommand(source.Id, replacement));
+        var after = await ReadMaterialAsync();
+        Assert.Equal("18", after.GetProperty("Артикул").GetString());
+        Assert.False(after.TryGetProperty("Качество", out _));
+        Assert.Equal(canAttachCertificate, impact.Changed);
+        Assert.Equal(canAttachCertificate ? 1 : 0, impact.AffectedLinks);
+        Assert.Equal(canAttachCertificate ? 1 : 0, impact.UnverifiedLinks);
+        Assert.Equal(0, impact.LostLinks);
+
+        async Task<JsonElement> ReadMaterialAsync()
+        {
+            var value = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(consumer.Id, "Material"));
+            for (var i = 0; i < arrays; i++) value = Assert.Single(value.EnumerateArray());
+            return value;
+        }
+    }
+
+    [Fact]
+    public async Task IdentityImpact_ChecksDefaultInstanceReferenceAfterSourceCaseRulesChange()
+    {
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        using var beforeSchema = J("""{"fields":[{"key":"Артикул","type":"string"},{"key":"артикул","type":"string"}]}""");
+        using var proposedSchema = J("""{"fields":[{"key":"Артикул","type":"string"}]}""");
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник артикула", "ScalarCsvDefaultCaseSource",
+            DocumentTypeKind.Document, null, beforeSchema));
+        var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+        await m.Send(new UpdateRequisitesCommand(source.Id, J("""{"Артикул":"17"}""")));
+        await m.Send(new UpdatePluginDataCommand(source.Id, J("""{"артикул":"18"}""")));
+        using var schema = J($$"""
+            {"fields":[{"key":"Material","type":"number","defaultValue":{"$ref":"instance","instanceId":"{{source.Id}}"} },
+                {"key":"Other","type":"string"}]}
+            """);
+        var consumerType = await m.Send(new CreateDocumentTypeCommand("Документ с умолчанием", "ScalarCsvDefaultCaseConsumer",
+            DocumentTypeKind.Document, null, schema));
+        var consumer = await m.Send(new AddDocumentToSetCommand(seed.SetId, consumerType.Id));
+        await BindAsync(scope, consumer.Id, null, "N,X\n,1\n", new() { ["Material"] = "N", ["Other"] = "X" });
+        var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-DEFAULT-REFERENCED-CASE");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
+
+        var before = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(consumer.Id, "Material"));
+        Assert.Equal("17", before.GetProperty("Артикул").GetString());
+        Assert.Equal("QA-DEFAULT-REFERENCED-CASE", CertificateName(before));
+        var impact = await m.Send(new MaterialIdentityImpactQuery(sourceType.Id, proposedSchema));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(sourceType.Id, proposedSchema));
+        var after = Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(consumer.Id, "Material"));
+        Assert.Equal("18", after.GetProperty("Артикул").GetString());
+        Assert.False(after.TryGetProperty("Качество", out _));
+        Assert.True(impact.Changed);
+        Assert.Equal(1, impact.AffectedLinks);
+        Assert.Equal(1, impact.UnverifiedLinks);
+        Assert.Equal(0, impact.LostLinks);
+    }
+
     private sealed class RepeatedComputedRows : IDataSetRowLoader
     {
         public List<string?> Values { get; } = [];
