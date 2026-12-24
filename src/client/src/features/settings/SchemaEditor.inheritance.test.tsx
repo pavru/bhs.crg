@@ -1,0 +1,98 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { apiClient } from '@/shared/api/client';
+import type { DocumentType } from '@/shared/api/types';
+import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
+import { SchemaEditor } from './SchemaEditor';
+import { TypeEditorProvider } from './typeEditorRegistry';
+
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn(), post: vi.fn() } }));
+
+beforeEach(() => {
+  vi.mocked(apiClient.get).mockResolvedValue({ data: [] });
+  vi.mocked(apiClient.post).mockResolvedValue({ data: { changed: false } });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: {} });
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+function type(id: string, schema: DocumentType['schema'], extra: Partial<DocumentType> = {}): DocumentType {
+  return {
+    id, code: id, name: id, schema, kind: 'Composite', parentId: null, isAbstract: false, allowsProxy: false,
+    module: 'core', storage: 'SharedObject', editLevel: 'Open', visibility: 'Shared', readChannels: [],
+    pluginBindings: {}, group: null, createdAt: '', updatedAt: '',
+    definitionActions: { editMetadata: true, editSchema: true, editFieldTitles: true, editPrint: true, duplicate: true, delete: true },
+    ...extra,
+  };
+}
+
+function openEditor(child: DocumentType, ancestors: DocumentType[]) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const publish = vi.fn<(key: string, dirty: boolean, save: () => Promise<void>) => void>();
+  render(<QueryClientProvider client={queryClient}>
+    <SnackbarProvider>
+      <TypeEditorProvider value={{ publish, unpublish: vi.fn() }}>
+        <SchemaEditor docType={child} allDocTypes={[...ancestors, child]} onSelectType={vi.fn()} />
+      </TypeEditorProvider>
+    </SnackbarProvider>
+  </QueryClientProvider>);
+  return async () => {
+    const registration = publish.mock.lastCall;
+    expect(registration?.[1]).toBe(true);
+    await act(async () => { await registration?.[2](); });
+    const [url, body] = vi.mocked(apiClient.put).mock.lastCall ?? [];
+    expect(url).toBe(`/document-types/${child.id}/schema`);
+    return JSON.parse((body as { schema: string }).schema) as { excludedFields?: string[] };
+  };
+}
+
+const inclusion = (key: string) => screen.getByRole<HTMLButtonElement>('switch', { name: `Поле ${key}: включено` });
+
+it('сохраняет возврат защищённого поля и исключение обычного через редактор подтипа', async () => {
+  const root = type('Справочник', { fields: [
+    { key: 'КлючВ1С', type: 'string', locked: true, origin: 'module' },
+    { key: 'Артикул', type: 'string', origin: 'module' },
+    { key: 'Заметка', type: 'string' },
+  ] });
+  const parent = type('Родитель', { fields: [] }, { parentId: root.id });
+  const child = type('Подтип', { fields: [], excludedFields: ['КлючВ1С'] }, {
+    parentId: parent.id, protectedInheritedFieldKeys: ['КлючВ1С', 'Артикул'],
+  });
+  const save = openEditor(child, [root, parent]);
+  expect(inclusion('Артикул').getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(inclusion('Артикул'));
+  expect(inclusion('Артикул').getAttribute('aria-checked')).toBe('true');
+  expect(inclusion('КлючВ1С').getAttribute('aria-disabled')).toBeNull();
+  fireEvent.click(inclusion('КлючВ1С'));
+  expect(inclusion('КлючВ1С').getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(inclusion('Заметка'));
+  expect((await save()).excludedFields).toEqual(['Заметка']);
+});
+
+it('сохраняет исключение и возврат запертой учётной записи в подтипе сотрудника', async () => {
+  const employee = type('Сотрудник', { fields: [{ key: 'УчётнаяЗапись', type: 'string', locked: true, origin: 'module' }] });
+  const child = type('Подтип', { fields: [] }, { parentId: employee.id, protectedInheritedFieldKeys: [] });
+  const save = openEditor(child, [employee]);
+  const account = inclusion('УчётнаяЗапись');
+  expect(account.getAttribute('aria-disabled')).toBeNull();
+  fireEvent.click(account);
+  expect((await save()).excludedFields).toEqual(['УчётнаяЗапись']);
+  fireEvent.click(account);
+  expect((await save()).excludedFields ?? []).toEqual([]);
+});
+
+it.each(['role.nomenclature', 'role.nomenclature:1'])('не даёт снять сохранённую роль %s', async savedTag => {
+  const tag = 'role.nomenclature';
+  vi.mocked(apiClient.get).mockImplementation(async url => ({ data: url === '/tags'
+    ? [{ code: tag, label: 'Номенклатура', scope: 'Type', appliesTo: ['Composite'] }]
+    : [] }));
+  openEditor(type('Справочник', { fields: [], tags: [savedTag] }, { protectedTypeTags: [tag] }), []);
+  fireEvent.click(await screen.findByRole('button', { name: /Функциональные тэги типа/ }));
+  const role = await screen.findByRole('button', { name: 'Номенклатура' });
+  expect(role.getAttribute('aria-disabled')).toBe('true');
+  expect(role.getAttribute('aria-pressed')).toBe('true');
+});

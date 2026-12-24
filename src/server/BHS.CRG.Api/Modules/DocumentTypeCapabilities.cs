@@ -8,6 +8,8 @@ public sealed class DocumentTypeCapabilities(ModuleRegistry modules) : IDocument
 {
     public bool IsSystemManaged(DocumentType type)
     {
+        if (SchemaEditPolicy.ProtectsNomenclatureRole(type)) return true;
+
         if (CoreRecordTypes.All.Any(spec => (spec.CanonicalId is null || spec.CanonicalId == type.Id)
             && Matches(type, spec.Module, spec.Code, spec.Kind, spec.Storage, spec.Level)))
             return true;

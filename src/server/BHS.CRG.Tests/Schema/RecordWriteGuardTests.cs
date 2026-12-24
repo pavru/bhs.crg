@@ -58,6 +58,15 @@ public class RecordWriteGuardTests
         SchemaEditLevel level = SchemaEditLevel.Extendable, Guid? typeId = null, Guid? parent = null)
         => RecordWriteGuard.Refusals(J(stored), J(incoming), typeId ?? RecId, Types(level, parent), Prims());
 
+    [Fact]
+    public void Пустое_рекурсивное_поле_не_мешает_изменить_карточку()
+    {
+        var type = T(RecId, "REC", null, $$"""[{"key":"Вложение","type":"complex","typeId":"{{RecId}}"}]""",
+            SchemaEditLevel.Extendable);
+        Assert.Empty(RecordWriteGuard.Refusals(J("{}"), J("{}"), RecId,
+            new Dictionary<Guid, DocumentType> { [RecId] = type }, Prims()));
+    }
+
     // ── Вид значения ──────────────────────────────────────────────────────────
 
     [Fact]
@@ -88,6 +97,17 @@ public class RecordWriteGuardTests
         var refusals = Guard("""{"Кол":"12,5","Табельный":"7"}""", """{"Кол":"12,5","Табельный":"8"}""");
 
         Assert.Empty(refusals);
+    }
+
+    [Theory]
+    [InlineData("{\"старое\":1}", "{\"старое\":2}")]
+    [InlineData("[1,2]", "[1,3]")]
+    public void Прежнее_составное_значение_не_мешает_изменить_соседнее_поле(string oldValue, string newValue)
+    {
+        var stored = $$"""{"Табельный":{{oldValue}},"Кол":1}""";
+        Assert.Empty(Guard(stored, $$"""{"Табельный":{{oldValue}},"Кол":2}"""));
+        Assert.Contains(Guard(stored, $$"""{"Табельный":{{newValue}},"Кол":2}"""),
+            issue => issue.Code == SchemaDataAuditor.TypeMismatch && issue.Path == "Табельный");
     }
 
     /// <summary>

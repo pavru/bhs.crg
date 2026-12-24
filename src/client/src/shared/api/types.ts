@@ -112,6 +112,8 @@ export interface DocumentType {
    */
   editLevel: 'Open' | 'Extendable' | 'Closed';
   isSystemManaged?: boolean;
+  protectedInheritedFieldKeys?: string[];
+  protectedTypeTags?: string[];
   definitionActions?: DocumentTypeDefinitionActions;
   acceptanceFields?: boolean;
   systemFields?: ClassificationMembershipField[];

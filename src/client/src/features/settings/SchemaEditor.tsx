@@ -265,6 +265,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
             enumTypes={enumTypes}
             allowInclusion={canEditSchema && docType.editLevel === 'Open'}
             allowOverrides={canEditSchema}
+            protectedFieldKeys={docType.protectedInheritedFieldKeys}
             onExclude={handleExclude}
             onInclude={handleInclude}
             onOverrideRequired={handleOverrideRequired}
@@ -362,19 +363,21 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
           open={showTypeTags} onToggle={() => setShowTypeTags(v => !v)}>
           <div className="flex flex-wrap gap-x-1.5 gap-y-2 pt-2">
             {applicableTypeTags.map(t => {
-              const on = docTypeTags.includes(t.code);
+              const protectedTag = docType.protectedTypeTags?.includes(t.code) === true;
+              const on = protectedTag ? hasTag(docTypeTags, t.code) : docTypeTags.includes(t.code);
               // Ограничение носителей (issue #258): тэг занят другими типами сверх лимита и текущий тип
               // его не несёт → дизейбл + тултип с занятыми типами.
               const max = t.restriction?.maxBearers ?? null;
               const otherBearers = max == null ? [] : allDocTypes.filter(dt => dt.id !== docType.id
                 && (((dt.schema as { tags?: string[] }).tags) ?? []).includes(t.code));
               const blocked = max != null && !on && otherBearers.length >= max;
+              const title = blocked
+                ? `Тэг уже назначен: ${otherBearers.map(b => `«${b.name}»`).join(', ')}. Допустимо не более ${max}.`
+                : t.description;
               return (
                 // Подсказка — `title` самого чипа: у неактивного она и говорит, почему нельзя (ревью #1704).
-                <Chip key={t.code} selected={on} disabled={blocked || !canEditSchema}
-                  title={blocked
-                    ? `Тэг уже назначен: ${otherBearers.map(b => `«${b.name}»`).join(', ')}. Допустимо не более ${max}.`
-                    : t.description}
+                <Chip key={t.code} selected={on} disabled={blocked || protectedTag || !canEditSchema}
+                  title={protectedTag ? 'Роль системного справочника нельзя снять' : title}
                   onClick={() => { setDocTypeTags(prev => on ? prev.filter(c => c !== t.code) : [...prev, t.code]); setDirty(true); }}>
                   {t.label}
                 </Chip>

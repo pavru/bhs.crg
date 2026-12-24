@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 
 namespace BHS.CRG.Application.Documents;
@@ -40,6 +41,48 @@ public static class TypeOwnershipRules
         CollectEmbedded(type.Schema.RootElement, supports);
         return supports;
     }
+
+    // Один расчёт для редактора, проверки сохранения и переноса ключа по данным подтипов.
+    public static IReadOnlySet<string> ProtectedInheritedFieldKeys(
+        DocumentType type, IReadOnlyDictionary<Guid, DocumentType> byId)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<Guid> { type.Id };
+        for (var current = type.ParentId; current is { } id && visited.Add(id) && byId.TryGetValue(id, out var ancestor);
+             current = ancestor.ParentId)
+        {
+            if (!TypeOwner.IsCore(ancestor.Module) || ancestor.EditLevel != SchemaEditLevel.Extendable) continue;
+            var declared = LocalFields(ancestor.Schema.RootElement)
+                .Where(field => field.TryGetProperty(SchemaFieldOrigin.Property, out var origin)
+                    && origin.ValueKind == JsonValueKind.String && origin.GetString() == SchemaFieldOrigin.Module)
+                .Select(field => field.GetProperty("key").GetString()!).ToArray();
+            if (declared.Contains(CoreRecordTypes.OnecKey)) keys.UnionWith(declared);
+        }
+        return keys;
+    }
+
+    internal static IEnumerable<string> InheritanceProblems(DocumentType saving, IReadOnlyList<DocumentType> all)
+    {
+        var byId = all.ToDictionary(type => type.Id);
+        byId[saving.Id] = saving;
+        var family = byId.Values.Where(type => DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, saving.Id, byId));
+        foreach (var member in family)
+        {
+            var protectedKeys = ProtectedInheritedFieldKeys(member, byId);
+            if (protectedKeys.Count == 0) continue;
+            var own = LocalFields(member.Schema.RootElement).Select(field => field.GetProperty("key").GetString()!).ToHashSet();
+            var effective = DocumentTypeSchemaReader.EffectiveFields(member.Id, byId).Select(field => field.Key).ToHashSet();
+            foreach (var key in protectedKeys.Where(key => own.Contains(key) || !effective.Contains(key)))
+                yield return $"Подтип «{member.Name}» не может переопределять или исключать системное поле «{key}».";
+        }
+    }
+
+    private static IEnumerable<JsonElement> LocalFields(JsonElement schema) =>
+        schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("fields", out var fields)
+            && fields.ValueKind == JsonValueKind.Array
+            ? fields.EnumerateArray().Where(field => field.ValueKind == JsonValueKind.Object
+                && field.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String)
+            : [];
 
     /// <summary>
     /// Чем нарушено правило — словами, готовыми к показу человеку. Пусто — нарушений нет.

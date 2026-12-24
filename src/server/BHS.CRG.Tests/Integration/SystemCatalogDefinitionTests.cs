@@ -1,0 +1,194 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Catalog;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Objects;
+using BHS.CRG.Domain.Schema;
+using BHS.CRG.Tests.Support;
+using Mediator;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace BHS.CRG.Tests.Integration;
+
+[Collection("Integration")]
+public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture) : IAsyncLifetime
+{
+    private const string CatalogSchema = """
+        {"tags":["role.nomenclature"],"fields":[
+          {"key":"КлючВ1С","title":"Ключ в 1С","type":"string","origin":"module","locked":true},
+          {"key":"Артикул","type":"string","origin":"module"},
+          {"key":"Заметка","type":"string"}
+        ]}
+        """;
+
+    public Task InitializeAsync() => fixture.ResetDatabaseAsync();
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    private async Task<DocumentType> SeedTypeAsync(string code, string schema, Guid? parentId = null,
+        SchemaEditLevel level = SchemaEditLevel.Open)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var type = DocumentType.Create(code, code, DocumentTypeKind.Composite, parentId,
+            JsonDocument.Parse(schema), TypeOwner.Core, TypeVisibility.Shared, editLevel: level);
+        await types.AddAsync(type);
+        await types.SaveChangesAsync();
+        return type;
+    }
+
+    private Task<DocumentType> SeedCatalogAsync() =>
+        SeedTypeAsync(CoreRecordTypes.NomenclatureCode, CatalogSchema, level: SchemaEditLevel.Extendable);
+
+    private async Task<DocumentType> SeedEmployeeAsync()
+    {
+        await SeedTypeAsync(CoreRecordTypes.PersonCode, """{"fields":[]}""");
+        using var scope = fixture.Services.CreateScope();
+        return (await scope.ServiceProvider.GetRequiredService<IMediator>().Send(
+            new ProjectModuleTypeCommand(CoreRecordTypes.Employee)))!;
+    }
+
+    [Fact]
+    public async Task DefinitionMetadataAndSchemaWritesAgreeAcrossAncestors()
+    {
+        var root = await SeedCatalogAsync();
+        var parent = await SeedTypeAsync("CatalogParent", """{"fields":[]}""", root.Id);
+        var child = await SeedTypeAsync("CatalogChild", """{"fields":[],"excludedFields":["КлючВ1С"]}""", parent.Id);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var url = $"/api/document-types/{child.Id}";
+        var rootUrl = $"/api/document-types/{root.Id}";
+        var rootView = await editor.GetFromJsonAsync<JsonElement>(rootUrl);
+        Assert.True(rootView.GetProperty("isSystemManaged").GetBoolean());
+        Assert.Equal(FunctionalTag.RoleNomenclature, Assert.Single(Keys(rootView, "protectedTypeTags")));
+        var all = await editor.GetFromJsonAsync<JsonElement[]>("/api/document-types?kind=Composite");
+        var childView = Assert.Single(all!, type => type.GetProperty("id").GetGuid() == child.Id);
+        Assert.Equal(new[] { "Артикул", CoreRecordTypes.OnecKey },
+            Keys(childView, "protectedInheritedFieldKeys").Order(StringComparer.Ordinal).ToArray());
+
+        // Старое исключение можно снять, одновременно скрыв обычное поле.
+        using var restored = await editor.PutAsJsonAsync(url + "/schema", new { schema = """{"fields":[],"excludedFields":["Заметка"]}""" });
+        restored.EnsureSuccessStatusCode();
+        var saved = await restored.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(Keys(childView, "protectedInheritedFieldKeys"), Keys(saved, "protectedInheritedFieldKeys"));
+        Assert.Equal("Заметка", Assert.Single(Keys(saved.GetProperty("schema"), "excludedFields")));
+        using var hidden = await editor.PutAsJsonAsync(url + "/schema", new { schema = """{"fields":[],"excludedFields":["Артикул"]}""" });
+        Assert.Equal(HttpStatusCode.Conflict, hidden.StatusCode);
+        using var shadow = await editor.PutAsJsonAsync(url + "/schema", new { schema = """{"fields":[{"key":"Артикул","type":"string"}]}""" });
+        Assert.Equal(HttpStatusCode.Conflict, shadow.StatusCode);
+
+        using var removeRole = await editor.PutAsJsonAsync(rootUrl + "/schema",
+            new { schema = CatalogSchema.Replace("\"role.nomenclature\"", "", StringComparison.Ordinal) });
+        Assert.Equal(HttpStatusCode.Conflict, removeRole.StatusCode);
+        var roleError = await removeRole.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("Роль системного справочника", roleError.GetProperty("error").GetString());
+        using var removeKey = await editor.PutAsJsonAsync(rootUrl + "/schema", new { schema = """{"tags":["role.nomenclature"],"fields":[]}""" });
+        Assert.Equal(HttpStatusCode.Conflict, removeKey.StatusCode);
+        foreach (var protectedKey in new[] { CoreRecordTypes.OnecKey, "Артикул" })
+        {
+            using var migrate = await editor.PostAsJsonAsync(url + "/migrate-field-key", new { oldKey = protectedKey, newKey = "МойКлюч" });
+            Assert.Equal(HttpStatusCode.Conflict, migrate.StatusCode);
+        }
+        var extended = JsonSerializer.Serialize(new
+        {
+            tags = new[] { FunctionalTag.RoleNomenclature },
+            fields = root.Schema.RootElement.GetProperty("fields").EnumerateArray()
+                .Append(JsonSerializer.SerializeToElement(new { key = "Примечание", type = "string" })),
+        });
+        using var extension = await editor.PutAsJsonAsync(rootUrl + "/schema", new { schema = extended });
+        extension.EnsureSuccessStatusCode();
+        var persisted = await editor.GetFromJsonAsync<JsonElement>(rootUrl);
+        Assert.Contains(persisted.GetProperty("schema").GetProperty("fields").EnumerateArray(),
+            field => field.GetProperty("key").GetString() == "Примечание");
+    }
+
+    [Fact]
+    public async Task OpenEmployeeSubtypeCanExcludeAndRestoreTheLockedAccountField()
+    {
+        var employee = await SeedEmployeeAsync();
+        var child = await SeedTypeAsync("EmployeeSubtype", """{"fields":[]}""", employee.Id);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var url = $"/api/document-types/{child.Id}";
+        var view = await editor.GetFromJsonAsync<JsonElement>(url);
+        Assert.Empty(Keys(view, "protectedInheritedFieldKeys"));
+        foreach (var excluded in new[] { new[] { "УчётнаяЗапись" }, Array.Empty<string>() })
+        {
+            var schema = JsonSerializer.Serialize(new { fields = Array.Empty<object>(), excludedFields = excluded });
+            using var response = await editor.PutAsJsonAsync(url + "/schema", new { schema });
+            response.EnsureSuccessStatusCode();
+            var saved = await editor.GetFromJsonAsync<JsonElement>(url);
+            Assert.Equal(excluded, Keys(saved.GetProperty("schema"), "excludedFields"));
+        }
+    }
+
+    [Theory]
+    [InlineData("remove", false)]
+    [InlineData("rename", false)]
+    [InlineData("coerce", false)]
+    [InlineData("remove", true)]
+    [InlineData("rename", true)]
+    [InlineData("coerce", true)]
+    public async Task AuditProtectsOnecKeyWhileApplyingOtherFixes(string action, bool subtype)
+    {
+        var root = await SeedCatalogAsync();
+        var type = subtype ? await SeedTypeAsync("AuditSubtype", """{"fields":[]}""", root.Id) : root;
+        var record = await SeedRecordAsync(type, """{"КлючВ1С":42,"Устарело":"можно убрать"}""");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        var result = await ApplyAuditAsync(editor, type, new(record.Id, action, CoreRecordTypes.OnecKey, "ПрежнийКлюч"),
+            new(record.Id, "remove", "Устарело"));
+        Assert.Equal(1, result.Applied);
+        Assert.Equal(1, result.Skipped);
+        Assert.Contains("заперто", result.Outcomes[0].Reason);
+        var saved = await ReadRecordAsync(record.Id);
+        Assert.Equal(42, saved.GetProperty(CoreRecordTypes.OnecKey).GetInt32());
+        Assert.False(saved.TryGetProperty("Устарело", out _));
+        Assert.False(saved.TryGetProperty("ПрежнийКлюч", out _));
+    }
+
+    [Theory]
+    [InlineData("coerce", "42")]
+    [InlineData("remove", null)]
+    public async Task AuditCanRepairOldLockedEmployeeField(string action, string? expected)
+    {
+        var type = await SeedEmployeeAsync();
+        var employee = await SeedRecordAsync(type, """{"ТабельныйНомер":"0421","УчётнаяЗапись":42}""");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        var report = (await editor.GetFromJsonAsync<DocumentTypeAuditReport>($"/api/document-types/{type.Id}/audit"))!;
+        var finding = Assert.Single(report.Findings, item => item.InstanceId == employee.Id && item.Path == "УчётнаяЗапись");
+        Assert.Equal("value-type", finding.Code);
+        var result = await ApplyAuditAsync(editor, type, [new(employee.Id, action, finding.Path)]);
+        Assert.Equal(1, result.Applied);
+        Assert.Equal(0, result.Skipped);
+        var saved = await ReadRecordAsync(employee.Id);
+        Assert.Equal(expected, saved.TryGetProperty(finding.Path, out var value) ? value.GetString() : null);
+    }
+
+    private static string[] Keys(JsonElement view, string property) =>
+        view.GetProperty(property).EnumerateArray().Select(key => key.GetString()!).ToArray();
+
+    private async Task<DomainObject> SeedRecordAsync(DocumentType type, string data)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var records = scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>();
+        var record = DomainObject.Create(type.Id, "Карточка старой копии", JsonDocument.Parse(data), CatalogScope.System, null);
+        await records.AddAsync(record);
+        await records.SaveChangesAsync();
+        return record;
+    }
+
+    private async Task<JsonElement> ReadRecordAsync(Guid id)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var saved = (await scope.ServiceProvider.GetRequiredService<IRepository<DomainObject>>().GetByIdAsync(id))!;
+        return saved.Data.RootElement.Clone();
+    }
+
+    private static async Task<ApplyAuditFixesResult> ApplyAuditAsync(HttpClient editor, DocumentType type, params AuditFix[] fixes)
+    {
+        using var response = await editor.PostAsJsonAsync($"/api/document-types/{type.Id}/audit/apply", new { fixes });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<ApplyAuditFixesResult>())!;
+    }
+}

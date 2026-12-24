@@ -439,7 +439,9 @@ CSV-запрос со старым UUID в фигурных скобках, од
 
 После 2N. Оценка 360–610 строк, 11–19 файлов. Серверный запрет и редактируемость одного и того же поля должны совпадать.
 
-- [ ] 2.33 [CORE-19] Перенести SchemaEditPolicy вместе с обновлёнными вызовами EnsureCanMigrateFieldKey и EnsureCanChangeFieldKeys в DocumentTypeHandlers, TypeOwnershipRules и RecordWriteGuard с константами из 2C. Включить возможности типов и подсказки SchemaEditor. Перенести проверку InheritanceProblems с Family и LocalFields и её вызов из DocumentTypeHandlers при проверке наследования. Проверить ManagedFieldTypeTests, RecordWriteGuardTests, блокировку ключа и роли и запись разрешённого расширения на фикстуре. В обработчик ApplyAuditFixesCommand перенести вызов RecordWriteGuard.AuditOnecKeyChange. Через audit/apply проверить защиту КлючВ1С при удалении, переименовании и приведении значения, включая подтип. Перенести AuditCanRepairOldLockedEmployeeField из CoreCatalogProjectionTests.Audit для проверки починки прежних данных сотрудника. Замки замены типа в DocumentTypeHandlers относятся к 2S.
+Шаг 2N слит в [#2381](https://github.com/pavru/bhs.crg/pull/2381). Начальная база 2O — `e9b1337cb`, версия 3.6.35.
+
+- [x] 2.33 [CORE-19] Перенести SchemaEditPolicy вместе с обновлёнными вызовами EnsureCanMigrateFieldKey и EnsureCanChangeFieldKeys в DocumentTypeHandlers, TypeOwnershipRules и RecordWriteGuard с константами из 2C. Включить возможности типов и подсказки SchemaEditor. Перенести проверку InheritanceProblems с Family и LocalFields и её вызов из DocumentTypeHandlers при проверке наследования. Проверить ManagedFieldTypeTests, RecordWriteGuardTests, блокировку ключа и роли и запись разрешённого расширения на фикстуре. В обработчик ApplyAuditFixesCommand перенести вызов RecordWriteGuard.AuditOnecKeyChange. Через audit/apply проверить защиту КлючВ1С при удалении, переименовании и приведении значения, включая подтип. Перенести AuditCanRepairOldLockedEmployeeField из CoreCatalogProjectionTests.Audit для проверки починки прежних данных сотрудника. Замки замены типа в DocumentTypeHandlers относятся к 2S.
 
 В 2O адаптировать ограничение переключателя из #2332 в `InheritedFieldsPanel.tsx`. Вычислять
 на сервере по всей цепочке наследования ключи полей, исключение которых запрещает
@@ -451,7 +453,12 @@ CSV-запрос со старым UUID в фигурных скобках, од
 обычного поля. На открытом подтипе `Сотрудник` исключить и вернуть запертую `УчётнаяЗапись`
 через редактор, сверить сохранённую схему и результат прямого API. Изменение предупреждения
 предпросчёта в `SchemaEditor.tsx` относится к 2U.
-- [ ] 2.34 [CORE-19] До ревью 2O сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+- [x] 2.34 [CORE-19] До ревью 2O сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+
+Фактический размер — 485 строк в 13 файлах. Сервер, редактор и аудит входят в один PR.
+Раздельное слияние оставило бы доступный переключатель с отказом при сохранении или путь аудита,
+на котором защищённый ключ ещё можно изменить. Порядок ревью — политика схемы и метаданные,
+переключатель и роль в редакторе, защита при миграции ключа и при аудите, затем регрессионные тесты.
 
 ### PR 2P. Потребители старых справочников
 
