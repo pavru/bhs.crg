@@ -66,8 +66,8 @@ internal static class MaterialBindingDependencies
                 != HasQualityDefault(next.GetValueOrDefault(qualityField))) defaults.Add(qualityField);
             if (defaults.Count > 0) defaultsByType.Add(type.Id, defaults);
         }
-        // Умолчание может зависеть от реквизитов или правил регистра другого документа.
-        var compareDefaultReferences = replacements.Count > 0 || caseRulesChanged;
+        // Умолчание может зависеть от реквизитов другого документа и от схемы сопоставления ключей.
+        var compareDefaultReferences = replacements.Count > 0 || caseRulesChanged || referenceMatchingChanged;
         foreach (var type in (compareDefaultReferences ? before : changedTypes).Where(type => type.Kind == DocumentTypeKind.Document))
         {
             var old = FieldsOf(type.Id, oldTypes, oldFields);
@@ -80,7 +80,8 @@ internal static class MaterialBindingDependencies
                 if (saved is null && draft is null) return false;
                 return replacements.Count > 0 || DefaultsDiffer(saved, draft)
                     || names.Before.AllowsCaseAlias(key) != names.After.AllowsCaseAlias(key)
-                    || caseRulesChanged && saved is { } value && MaterialDocumentFields.ContainsReference(value, defaultMaterialFields);
+                    || compareDefaultReferences && saved is { } value
+                        && MaterialDocumentFields.ContainsReference(value, defaultMaterialFields);
             }).ToHashSet();
             if (changedDefaults.Count > 0) objectDefaultsByDocument.Add(type.Id, changedDefaults);
         }
@@ -159,10 +160,10 @@ internal static class MaterialBindingDependencies
                 if (!result.Contains(set)) referencedDefaults.Add((set, await readScope(set), values));
             if (referencedDefaults.Count == 0) return result;
 
-            var savedFields = new MaterialDocumentFields(fields, draft: false);
-            var draftFields = new MaterialDocumentFields(fields, draft: true);
-            Func<Guid, GenerationContext.SchemaKeyComparer> savedComparer = id => ComparerOf(id, draft: false);
-            Func<Guid, GenerationContext.SchemaKeyComparer> draftComparer = id => ComparerOf(id, draft: true);
+            var savedFields = new MaterialDocumentFields.DefaultReferenceContext(new(fields, draft: false),
+                oldSchema, id => ComparerOf(id, draft: false));
+            var draftFields = new MaterialDocumentFields.DefaultReferenceContext(new(fields, draft: true),
+                nextSchema, id => ComparerOf(id, draft: true));
             var marker = RefProvenance.NewQualityReferenceKey();
             var changedReferences = new HashSet<Guid>();
             do
@@ -170,7 +171,7 @@ internal static class MaterialBindingDependencies
                 changedReferences.Clear();
                 foreach (var (set, scope, values) in referencedDefaults)
                     if (values.Any(value => MaterialDocumentFields.ReferencedValueDiffers(value, scope, savedFields, draftFields,
-                        savedComparer, draftComparer, marker, defaultMaterialFields))) changedReferences.Add(set);
+                        marker, defaultMaterialFields, identityFields, referenceMatchingChanged))) changedReferences.Add(set);
             }
             while (await fields.LoadMissingAsync(ct));
             result.UnionWith(changedReferences);
