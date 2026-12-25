@@ -164,6 +164,7 @@ public static class DocumentTypeEndpoints
         bool canEdit, IReadOnlyList<ClassificationMembershipField> systemFields, IReadOnlyDictionary<Guid, DocumentType> byId)
     {
         var managed = capabilities.IsSystemManaged(dt);
+        var protectedKeys = TypeOwnershipRules.ProtectedInheritedFieldKeys(dt, byId);
         return new
         {
             dt.Id, dt.Name, dt.Code, dt.Kind, dt.ParentId, dt.IsAbstract, dt.AllowsProxy, dt.Group,
@@ -172,10 +173,25 @@ public static class DocumentTypeEndpoints
             IsSystemManaged = managed,
             DefinitionActions = DocumentTypeDefinitionActions.For(dt, managed, canEdit),
             SystemFields = systemFields,
-            ProtectedInheritedFieldKeys = TypeOwnershipRules.ProtectedInheritedFieldKeys(dt, byId),
+            ProtectedInheritedFieldKeys = protectedKeys,
+            ProtectedLocalFieldJson = canEdit ? ProtectedLocalFieldJson(dt.Schema.RootElement, protectedKeys) : null,
             ProtectedTypeTags = SchemaEditPolicy.ProtectsNomenclatureRole(dt)
                 ? new[] { FunctionalTag.RoleNomenclature } : Array.Empty<string>(),
         };
+    }
+
+    private static Dictionary<int, string>? ProtectedLocalFieldJson(JsonElement schema, IReadOnlySet<string> protectedKeys)
+    {
+        if (protectedKeys.Count == 0 || schema.ValueKind != JsonValueKind.Object
+            || !schema.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Array)
+            return null;
+
+        // В браузере разбор чисел может менять старое объявление ещё до открытия редактора.
+        var declarations = fields.EnumerateArray().Select((field, index) => (Field: field, Index: index))
+            .Where(entry => entry.Field.ValueKind == JsonValueKind.Object && entry.Field.TryGetProperty("key", out var key)
+                && key.ValueKind == JsonValueKind.String && protectedKeys.Contains(key.GetString()!))
+            .ToDictionary(entry => entry.Index, entry => entry.Field.GetRawText());
+        return declarations.Count == 0 ? null : declarations;
     }
 
     private static async Task<object> WrittenTypeViewAsync(

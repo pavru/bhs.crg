@@ -1,5 +1,5 @@
 import type { FieldTypePolicy } from './fieldTypePolicy';
-import type { ClassificationMembershipField } from './schema';
+import type { ClassificationMembershipField, DocumentTypeSchemaProtection } from './schema';
 
 // ─── Common Data Catalog ──────────────────────────────────────────────────────
 
@@ -92,7 +92,7 @@ export interface DocumentTypeDefinitionActions {
   delete: boolean;
 }
 
-export interface DocumentType {
+export interface DocumentType extends DocumentTypeSchemaProtection {
   id: string;
   name: string;
   code: string;
@@ -112,8 +112,6 @@ export interface DocumentType {
    */
   editLevel: 'Open' | 'Extendable' | 'Closed';
   isSystemManaged?: boolean;
-  protectedInheritedFieldKeys?: string[];
-  protectedTypeTags?: string[];
   definitionActions?: DocumentTypeDefinitionActions;
   acceptanceFields?: boolean;
   systemFields?: ClassificationMembershipField[];

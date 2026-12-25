@@ -176,6 +176,42 @@ public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture)
         Assert.True(DocumentTypeSchemaReader.Field(child.Id, CoreRecordTypes.OnecKey, byId)?.Locked);
     }
 
+    [Fact]
+    public async Task EditorCanRestoreOnecKeyWithExactProtectedLocalArticleJson()
+    {
+        const string local = """{"key":"Комментарий","type":"string","title":"Комментарий","required":false}""";
+        var root = await SeedCatalogAsync();
+        var child = await SeedTypeAsync("LegacyNumericArticle", $$"""
+            {"fields":[{{local}},{"key":"Артикул","type":"number","title":"Старый артикул","defaultValue":9007199254740993}],
+            "excludedFields":["КлючВ1С"]}
+            """, root.Id);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead, CorePermissions.TypesEdit);
+        var route = $"/api/document-types/{child.Id}";
+        var view = await editor.GetFromJsonAsync<JsonElement>(route);
+        var types = await editor.GetFromJsonAsync<JsonElement>("/api/document-types");
+        var listed = Assert.Single(types.EnumerateArray(), type => type.GetProperty("id").GetGuid() == child.Id);
+        var declarations = view.GetProperty("protectedLocalFieldJson");
+        Assert.False(declarations.TryGetProperty("0", out _));
+        var article = declarations.GetProperty("1").GetString()!;
+        Assert.Equal(article, listed.GetProperty("protectedLocalFieldJson").GetProperty("1").GetString());
+        Assert.Contains("9007199254740993", article);
+
+        var changed = article.Replace("\"number\"", "\"string\"", StringComparison.Ordinal);
+        using var changedType = await editor.PutAsJsonAsync(route + "/schema", new { schema = $$"""{"fields":[{{local}},{{changed}}]}""" });
+        Assert.Equal(HttpStatusCode.Conflict, changedType.StatusCode);
+
+        var rounded = article.Replace("9007199254740993", "9007199254740992", StringComparison.Ordinal);
+        using var roundedValue = await editor.PutAsJsonAsync(route + "/schema", new { schema = $$"""{"fields":[{{local}},{{rounded}}]}""" });
+        Assert.Equal(HttpStatusCode.Conflict, roundedValue.StatusCode);
+
+        using var keep = await editor.PutAsJsonAsync(route + "/schema", new { schema = $$"""{"fields":[{{local}},{{article}}]}""" });
+        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
+        var saved = await keep.Content.ReadFromJsonAsync<JsonElement>();
+        var schema = saved.GetProperty("schema");
+        Assert.False(schema.TryGetProperty("excludedFields", out _));
+        Assert.Equal(9007199254740993L, schema.GetProperty("fields")[1].GetProperty("defaultValue").GetInt64());
+    }
+
     [Theory]
     [InlineData("role.nomenclature")]
     [InlineData("role.nomenclature:1")]

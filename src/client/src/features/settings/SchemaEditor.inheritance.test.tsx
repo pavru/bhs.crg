@@ -125,6 +125,28 @@ it.each([false, true])('сохраняет прежний локальный а�
     expect((await save()).fields).toEqual([]);
   });
 
+it('сохраняет точное числовое умолчание старого артикула при возврате ключа 1С', async () => {
+  const root = type('Справочник', { fields: [
+    { key: 'КлючВ1С', type: 'string', locked: true, origin: 'module' },
+    { key: 'Артикул', type: 'string', origin: 'module' },
+  ] });
+  const article = '{"key":"Артикул","type":"number","title":"Старый артикул","defaultValue":9007199254740993}';
+  const local = '{"key":"Комментарий","title":"Комментарий","type":"string","required":false}';
+  const wireSchema = `{"fields":[${local},${article}],"excludedFields":["КлючВ1С"]}`;
+  const child = type('Подтип', JSON.parse(wireSchema), {
+    parentId: root.id,
+    protectedInheritedFieldKeys: ['КлючВ1С', 'Артикул'],
+    protectedLocalFieldJson: { 1: article },
+  });
+  const save = openEditor(child, [root]);
+  fireEvent.click(inclusion('КлючВ1С'));
+  expect((await save()).excludedFields ?? []).toEqual([]);
+
+  const exact = `{"fields":[${local},${article}]}`;
+  expect(apiClient.post).toHaveBeenCalledWith('/document-types/Подтип/identity-impact', { schema: exact });
+  expect(apiClient.put).toHaveBeenCalledWith('/document-types/Подтип/schema', { schema: exact, fieldKeyRenames: undefined });
+});
+
 function mockNomenclatureRole() {
   const tag = 'role.nomenclature';
   vi.mocked(apiClient.get).mockImplementation(async url => ({ data: url === '/tags'

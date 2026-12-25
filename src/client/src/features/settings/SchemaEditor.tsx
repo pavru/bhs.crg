@@ -36,7 +36,7 @@ import { StatusText } from '@/shared/ui/StatusText';
 import { Card } from '@/shared/ui/Card';
 import { TextAreaField } from '@/shared/ui/TextAreaField';
 import { EditFieldTitleDialog } from './EditFieldTitleDialog';
-import { unchangedLocalProtectedFields, withProtectedSchemaEdits } from './protectedSchemaEdits';
+import { serializeSchemaWithFieldJson, unchangedLocalProtectedFields, withProtectedSchemaEdits } from './protectedSchemaEdits';
 
 /** Единственное членство (issue #197 Фаза C): каждый ключ поля остаётся только в первой группе,
  *  где встречается. Легаси-схемы могли класть поле в несколько групп — нормализуем при загрузке. */
@@ -169,7 +169,9 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     if (!canEditSchema && !canEditTitles && !canEditPrint) throw new Error('Настройка типа недоступна');
     setError('');
     const protectedKeys = new Set(docType.protectedInheritedFieldKeys);
-    const keptFields = unchangedLocalProtectedFields(fields, persistedFields, schemaDef.fields, protectedKeys);
+    const keptFields = unchangedLocalProtectedFields(
+      fields, persistedFields, schemaDef.fields, protectedKeys, docType.protectedLocalFieldJson,
+    );
     const fieldError = canEditSchema ? validateFields(fields, field => keptFields.has(field)) : undefined;
     if (fieldError) { setError(fieldError); throw new Error(fieldError); }
     const conflict = canEditSchema ? fields.find(f => !keptFields.has(f)
@@ -187,8 +189,9 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     const schemaJson = canEditSchema
       ? schemaToJson(fields.map(field => keptFields.get(field) ?? field), excludedFields, fieldOverrides,
         groups, typstRenders, docTypeTags, ungroupedOrder, help)
-      : JSON.stringify(withProtectedSchemaEdits(
+      : serializeSchemaWithFieldJson(withProtectedSchemaEdits(
         docType.schema, canEditTitles ? titles : new Map(), canEditPrint && printChanged ? typstRenders : undefined,
+        docType.protectedLocalFieldJson,
       ));
     const renames = [...renamesRef.current]
       .filter(([from, to]) => from !== to && persistedKeys.has(from) && fields.some(field => field.key === to))

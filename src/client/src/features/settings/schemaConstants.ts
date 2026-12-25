@@ -1,6 +1,7 @@
 import type { SchemaField, SchemaDefinition, FieldGroup, TypstRender } from '@/shared/api/schema';
+import { serializeSchemaWithFieldJson, type StoredField } from './protectedSchemaEdits';
 export function schemaToJson(
-  fields: SchemaField[],
+  fields: (SchemaField | StoredField)[],
   excludedFields: string[],
   fieldOverrides: Record<string, { required?: boolean; defaultValue?: unknown }>,
   groups: FieldGroup[] = [],
@@ -9,7 +10,7 @@ export function schemaToJson(
   ungroupedOrder: string[] = [],
   help = '',
 ): string {
-  const def: SchemaDefinition = { fields };
+  const def: Omit<SchemaDefinition, 'fields'> = {};
   if (groups.length) def.groups = groups;
   if (excludedFields.length) def.excludedFields = excludedFields;
   if (Object.keys(fieldOverrides).length) def.fieldOverrides = fieldOverrides;
@@ -17,7 +18,7 @@ export function schemaToJson(
   if (typeTags.length) def.tags = typeTags;
   if (ungroupedOrder.length) def.ungroupedOrder = ungroupedOrder;
   if (help.trim()) def.help = help.trim();
-  return JSON.stringify(def);
+  return serializeSchemaWithFieldJson({ fields, ...def });
 }
 
 // ─── Автогенерация ключа/кода из названия (CamelCase, без транслитерации) ──────
