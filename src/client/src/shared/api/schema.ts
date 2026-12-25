@@ -121,6 +121,13 @@ export interface TypstRender {
   block: string;
 }
 
+export interface DocumentTypeSchemaProtection {
+  protectedInheritedFieldKeys?: string[];
+  /** Исходный JSON сохранённых локальных объявлений по индексу в schema.fields. */
+  protectedLocalFieldJson?: Record<number, string> | null;
+  protectedTypeTags?: string[];
+}
+
 export interface SchemaDefinition {
   fields: SchemaField[];
   groups?: FieldGroup[];

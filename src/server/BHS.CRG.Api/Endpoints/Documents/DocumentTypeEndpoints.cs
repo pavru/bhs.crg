@@ -6,6 +6,7 @@ using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 using Mediator;
 
 namespace BHS.CRG.Api.Endpoints.Documents;
@@ -28,9 +29,10 @@ public static class DocumentTypeEndpoints
             };
             var types = await m.Send(new ListDocumentTypesQuery());
             var fields = ClassificationMembershipField.ForTypes(types);
+            var byId = types.ToDictionary(type => type.Id);
             var canEdit = (await permissions.ForAsync(user, ct)).Contains(CorePermissions.TypesEdit);
             return Results.Ok(types.Where(dt => filter is null || dt.Kind == filter)
-                .Select(dt => TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? [])));
+                .Select(dt => TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? [], byId)));
         });
 
         g.MapGet("/{id:guid}", async (Guid id, IMediator m, IDocumentTypeCapabilities capabilities,
@@ -41,7 +43,8 @@ public static class DocumentTypeEndpoints
             var types = await m.Send(new ListDocumentTypesQuery());
             var fields = ClassificationMembershipField.ForTypes(types);
             var canEdit = (await permissions.ForAsync(user, ct)).Contains(CorePermissions.TypesEdit);
-            return Results.Ok(TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? []));
+            return Results.Ok(TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? [],
+                types.ToDictionary(type => type.Id)));
         });
 
         admin.MapPost("/", async (CreateTypeRequest req, ModuleRegistry modules, IMediator m, IDocumentTypeCapabilities capabilities) =>
@@ -158,9 +161,10 @@ public static class DocumentTypeEndpoints
     /// слово «недопустимо».
     /// </summary>
     private static object TypeView(DocumentType dt, IDocumentTypeCapabilities capabilities,
-        bool canEdit, IReadOnlyList<ClassificationMembershipField> systemFields)
+        bool canEdit, IReadOnlyList<ClassificationMembershipField> systemFields, IReadOnlyDictionary<Guid, DocumentType> byId)
     {
         var managed = capabilities.IsSystemManaged(dt);
+        var protectedKeys = TypeOwnershipRules.ProtectedInheritedFieldKeys(dt, byId);
         return new
         {
             dt.Id, dt.Name, dt.Code, dt.Kind, dt.ParentId, dt.IsAbstract, dt.AllowsProxy, dt.Group,
@@ -169,7 +173,25 @@ public static class DocumentTypeEndpoints
             IsSystemManaged = managed,
             DefinitionActions = DocumentTypeDefinitionActions.For(dt, managed, canEdit),
             SystemFields = systemFields,
+            ProtectedInheritedFieldKeys = protectedKeys,
+            ProtectedLocalFieldJson = canEdit ? ProtectedLocalFieldJson(dt.Schema.RootElement, protectedKeys) : null,
+            ProtectedTypeTags = SchemaEditPolicy.ProtectsNomenclatureRole(dt)
+                ? new[] { FunctionalTag.RoleNomenclature } : Array.Empty<string>(),
         };
+    }
+
+    private static Dictionary<int, string>? ProtectedLocalFieldJson(JsonElement schema, IReadOnlySet<string> protectedKeys)
+    {
+        if (protectedKeys.Count == 0 || schema.ValueKind != JsonValueKind.Object
+            || !schema.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Array)
+            return null;
+
+        // В браузере разбор чисел может менять старое объявление ещё до открытия редактора.
+        var declarations = fields.EnumerateArray().Select((field, index) => (Field: field, Index: index))
+            .Where(entry => entry.Field.ValueKind == JsonValueKind.Object && entry.Field.TryGetProperty("key", out var key)
+                && key.ValueKind == JsonValueKind.String && protectedKeys.Contains(key.GetString()!))
+            .ToDictionary(entry => entry.Index, entry => entry.Field.GetRawText());
+        return declarations.Count == 0 ? null : declarations;
     }
 
     private static async Task<object> WrittenTypeViewAsync(
@@ -177,7 +199,8 @@ public static class DocumentTypeEndpoints
     {
         var types = await mediator.Send(new ListDocumentTypesQuery());
         var fields = ClassificationMembershipField.ForTypes(types);
-        return TypeView(type, capabilities, true, fields.GetValueOrDefault(type.Id) ?? []);
+        return TypeView(type, capabilities, true, fields.GetValueOrDefault(type.Id) ?? [],
+            types.ToDictionary(candidate => candidate.Id));
     }
 
     private static bool TryOwner(string? module, ModuleRegistry modules,

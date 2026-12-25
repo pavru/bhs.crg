@@ -18,7 +18,7 @@ import { Chip } from '@/shared/ui/Chip';
 
 export function InheritedFieldsPanel({
   parentEffectiveFields, excludedFields, fieldOverrides, compositeTypes, enumTypes,
-  allowInclusion = true, allowOverrides = true,
+  allowInclusion = true, allowOverrides = true, protectedFieldKeys,
   onExclude, onInclude, onOverrideRequired, onOverrideDefaultValue, onResetOverride,
 }: {
   parentEffectiveFields: SchemaField[];
@@ -28,6 +28,7 @@ export function InheritedFieldsPanel({
   enumTypes: EnumTypeDef[];
   allowInclusion?: boolean;
   allowOverrides?: boolean;
+  protectedFieldKeys?: readonly string[];
   onExclude: (key: string) => void;
   onInclude: (key: string) => void;
   onOverrideRequired: (key: string, required: boolean) => void;
@@ -35,6 +36,7 @@ export function InheritedFieldsPanel({
   onResetOverride: (key: string) => void;
 }) {
   const excludedSet = new Set(excludedFields);
+  const protectedKeys = new Set(protectedFieldKeys);
 
   if (parentEffectiveFields.length === 0) {
     return <p className="text-body-small text-on-surface-variant py-1">Родительский тип не содержит полей.</p>;
@@ -61,6 +63,7 @@ export function InheritedFieldsPanel({
       </div>
       {parentEffectiveFields.map(field => {
         const isExcluded = excludedSet.has(field.key);
+        const cannotExclude = !isExcluded && protectedKeys.has(field.key);
         const override = fieldOverrides[field.key];
         return (
           <div key={field.key} className={`${cols} rounded-sm px-2 py-2 state-layer ${isExcluded ? 'opacity-55' : ''}`}>
@@ -82,9 +85,10 @@ export function InheritedFieldsPanel({
                 ? <span className="text-body-small truncate">{String(override?.defaultValue ?? field.defaultValue ?? '—')}</span>
                 : <DefaultValueCell field={field} override={override} enumTypes={enumTypes} onOverrideDefaultValue={onOverrideDefaultValue} />}
             <div className="flex justify-center">
-              <Switch checked={!isExcluded} disabled={!allowInclusion}
+              <Switch checked={!isExcluded} disabled={!allowInclusion || cannotExclude}
                 onChange={on => on ? onInclude(field.key) : onExclude(field.key)}
-                title={isExcluded ? 'Включить поле' : 'Исключить поле'} label={`Поле ${field.key}: включено`} />
+                title={cannotExclude ? 'Системное поле нельзя исключить' : isExcluded ? 'Включить поле' : 'Исключить поле'}
+                label={`Поле ${field.key}: включено`} />
             </div>
           </div>
         );

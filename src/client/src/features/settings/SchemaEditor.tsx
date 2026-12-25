@@ -23,7 +23,7 @@ import { TypstRendersEditor } from './TypstRendersEditor';
 import { TypstBlocksPanel } from './TypstBlocksCheck';
 import { useTypstBlocksCheck, blocksCheckProblemsByFn } from './useTypstBlocksCheck';
 import { schemaToJson, validateFields } from './schemaConstants';
-import { useTagRegistry, typeTags as typeTagDefs, unknownTagCodes, hasTag, roleCodes, FUNCTIONAL_TAG } from '@/shared/api/tags';
+import { useTagRegistry, typeTags as typeTagDefs, unknownTagCodes, hasTag, tagCode, roleCodes, FUNCTIONAL_TAG } from '@/shared/api/tags';
 import { GroupedFieldsEditor } from './GroupedFieldsEditor';
 import { JsonPreview } from './FieldBuilder';
 import type { FieldRegistries } from './fieldTypeOptions';
@@ -36,7 +36,7 @@ import { StatusText } from '@/shared/ui/StatusText';
 import { Card } from '@/shared/ui/Card';
 import { TextAreaField } from '@/shared/ui/TextAreaField';
 import { EditFieldTitleDialog } from './EditFieldTitleDialog';
-import { withProtectedSchemaEdits } from './protectedSchemaEdits';
+import { serializeSchemaWithFieldJson, unchangedLocalProtectedFields, withProtectedSchemaEdits } from './protectedSchemaEdits';
 
 /** Единственное членство (issue #197 Фаза C): каждый ключ поля остаётся только в первой группе,
  *  где встречается. Легаси-схемы могли класть поле в несколько групп — нормализуем при загрузке. */
@@ -168,9 +168,14 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     if (!dirty) return;
     if (!canEditSchema && !canEditTitles && !canEditPrint) throw new Error('Настройка типа недоступна');
     setError('');
-    const fieldError = canEditSchema ? validateFields(fields) : undefined;
+    const protectedKeys = new Set(docType.protectedInheritedFieldKeys);
+    const keptFields = unchangedLocalProtectedFields(
+      fields, persistedFields, schemaDef.fields, protectedKeys, docType.protectedLocalFieldJson,
+    );
+    const fieldError = canEditSchema ? validateFields(fields, field => keptFields.has(field)) : undefined;
     if (fieldError) { setError(fieldError); throw new Error(fieldError); }
-    const conflict = canEditSchema ? fields.find(f => inheritedKeys.has(f.key.trim())) : undefined;
+    const conflict = canEditSchema ? fields.find(f => !keptFields.has(f)
+      && (inheritedKeys.has(f.key.trim()) || protectedKeys.has(f.key.trim()))) : undefined;
     if (conflict) { const m = `Ключ "${conflict.key}" уже есть в родительском типе`; setError(m); throw new Error(m); }
 
     // Имена Typst-блоков уникальны В ПРЕДЕЛАХ ТИПА (issue #773): каждый тип — свой модуль со своей
@@ -182,9 +187,11 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
     if (localDup) { const m = `Имя функции "${localDup}" задано дважды в этом типе`; setError(m); throw new Error(m); }
 
     const schemaJson = canEditSchema
-      ? schemaToJson(fields, excludedFields, fieldOverrides, groups, typstRenders, docTypeTags, ungroupedOrder, help)
-      : JSON.stringify(withProtectedSchemaEdits(
+      ? schemaToJson(fields.map(field => keptFields.get(field) ?? field), excludedFields, fieldOverrides,
+        groups, typstRenders, docTypeTags, ungroupedOrder, help)
+      : serializeSchemaWithFieldJson(withProtectedSchemaEdits(
         docType.schema, canEditTitles ? titles : new Map(), canEditPrint && printChanged ? typstRenders : undefined,
+        docType.protectedLocalFieldJson,
       ));
     const renames = [...renamesRef.current]
       .filter(([from, to]) => from !== to && persistedKeys.has(from) && fields.some(field => field.key === to))
@@ -265,6 +272,7 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
             enumTypes={enumTypes}
             allowInclusion={canEditSchema && docType.editLevel === 'Open'}
             allowOverrides={canEditSchema}
+            protectedFieldKeys={docType.protectedInheritedFieldKeys}
             onExclude={handleExclude}
             onInclude={handleInclude}
             onOverrideRequired={handleOverrideRequired}
@@ -362,20 +370,22 @@ export function SchemaEditor({ docType, allDocTypes, onSelectType }: {
           open={showTypeTags} onToggle={() => setShowTypeTags(v => !v)}>
           <div className="flex flex-wrap gap-x-1.5 gap-y-2 pt-2">
             {applicableTypeTags.map(t => {
-              const on = docTypeTags.includes(t.code);
+              const protectedTag = docType.protectedTypeTags?.includes(t.code) === true;
+              const on = hasTag(docTypeTags, t.code);
               // Ограничение носителей (issue #258): тэг занят другими типами сверх лимита и текущий тип
               // его не несёт → дизейбл + тултип с занятыми типами.
               const max = t.restriction?.maxBearers ?? null;
               const otherBearers = max == null ? [] : allDocTypes.filter(dt => dt.id !== docType.id
-                && (((dt.schema as { tags?: string[] }).tags) ?? []).includes(t.code));
+                && hasTag((dt.schema as { tags?: string[] }).tags, t.code));
               const blocked = max != null && !on && otherBearers.length >= max;
+              const title = blocked
+                ? `Тэг уже назначен: ${otherBearers.map(b => `«${b.name}»`).join(', ')}. Допустимо не более ${max}.`
+                : t.description;
               return (
                 // Подсказка — `title` самого чипа: у неактивного она и говорит, почему нельзя (ревью #1704).
-                <Chip key={t.code} selected={on} disabled={blocked || !canEditSchema}
-                  title={blocked
-                    ? `Тэг уже назначен: ${otherBearers.map(b => `«${b.name}»`).join(', ')}. Допустимо не более ${max}.`
-                    : t.description}
-                  onClick={() => { setDocTypeTags(prev => on ? prev.filter(c => c !== t.code) : [...prev, t.code]); setDirty(true); }}>
+                <Chip key={t.code} selected={on} disabled={blocked || protectedTag || !canEditSchema}
+                  title={protectedTag ? 'Роль системного справочника нельзя снять' : title}
+                  onClick={() => { setDocTypeTags(prev => on ? prev.filter(c => tagCode(c) !== t.code) : [...prev, t.code]); setDirty(true); }}>
                   {t.label}
                 </Chip>
               );
