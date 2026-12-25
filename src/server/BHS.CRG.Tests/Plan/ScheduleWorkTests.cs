@@ -20,6 +20,32 @@ namespace BHS.CRG.Tests.Plan;
 [Collection(PlanOnlyCollection.Name)]
 public class ScheduleWorkTests(PlanOnlyHost host)
 {
+    [Fact]
+    public async Task Ручная_работа_берёт_единицу_подтипа_из_старого_поля()
+    {
+        var scene = await CreateAsync(host);
+        var classifier = await EstimateSeed.ClassifierAsync(host);
+        var seed = new WorkTypeSeed(host);
+        var unitRoot = (await seed.SendAsync(new GetCommonDataEntryQuery(classifier.Unit)))!.CompositeTypeId;
+        var okei = await seed.TypeAsync("ОКЕИГрафика", "ОКЕИ графика", parentId: unitRoot);
+        var unit = await seed.RecordAsync(okei.Id, "компл.");
+        var workType = await seed.TypeAsync("СтарыйВидГрафика", "Старый вид графика", $$"""
+            {"fields":[{"key":"ЕдУчёта","type":"complex","typeId":"{{okei.Id}}"}],
+              "excludedFields":["ЕдиницаИзмерения"]}
+            """, classifier.WorkTypeClass);
+        var work = await seed.RecordAsync(workType.Id, "Сборка", JsonSerializer.Serialize(new
+        {
+            Код = "GR-2", Наименование = "Сборка", ЕдУчёта = WorkTypeSeed.Ref(unit),
+        }));
+        var schedule = await scene.BuildAsync();
+        await ReadAsync(scene.Editor.PostAsJsonAsync($"{ScheduleUrl(schedule)}/works",
+            new { workTypeId = work.Id, sectionId = scene.Site.Section, work = new { volume = 1m } }));
+
+        var saved = Assert.Single(Works(await ReadAsync(scene.Editor.GetAsync(ScheduleUrl(schedule)))));
+        Assert.Equal(unit.Id, saved.GetProperty("unitId").GetGuid());
+        Assert.Equal("компл.", saved.GetProperty("unitName").GetString());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

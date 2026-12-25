@@ -124,6 +124,11 @@ public static class CoreDirectories
 public sealed record WorkTypeKeys(
     string? Code, string? Name, string? Unit, string? RequiresLocation, string? RequiresMaterials, string? ProducesId)
 {
+    private string? LegacyUnit { get; init; }
+
+    public string? ReadUnitKey(JsonElement data) =>
+        LegacyUnit is { } legacy && CoreDirectories.Reference(data, legacy) is not null ? legacy : Unit;
+
     /// <param name="unitTypes">Тип единиц и его подтипы: цель поля сверяется с ними.</param>
     public static WorkTypeKeys Of(DocumentType type, IReadOnlyList<DocumentType> all, IReadOnlyCollection<Guid> unitTypes)
     {
@@ -131,14 +136,40 @@ public sealed record WorkTypeKeys(
         // Состав с тэгами — один на три признака: каждый вызов TaggedKey разбирал бы цепочку заново.
         var tagged = SchemaTags.TaggedFieldsInSchemaOrder(type, all);
         string? Tagged(string tag) => tagged.Where(f => f.Tag.Code == tag).Select(f => f.Key).FirstOrDefault();
-        // Единица — по цели, а не по тэгу: тэга у поля нет, а цель ядро объявило само и заказчик её не
-        // меняет (поле от ядра). По ключу искать нельзя — его переименуют.
-        var unit = DocumentTypeSchemaReader.EffectiveFields(type.Id, all.ToDictionary(t => t.Id))
-            .FirstOrDefault(f => DocumentTypeSchemaReader.IsSingleComposite(f.Type)
-                && f.TypeId is { } target && unitTypes.Contains(target))?.Key;
-        return new(
-            identity.ElementAtOrDefault(0), identity.ElementAtOrDefault(1), unit,
+        var fields = DocumentTypeSchemaReader.EffectiveFields(type.Id, all.ToDictionary(t => t.Id));
+        string? CanonicalText(string key) => fields.FirstOrDefault(field => field.Key == key
+            && field.Type is "string" or "text" && !field.Computed && !field.Locked)?.Key;
+        var legacyCode = CanonicalText("Код");
+        var legacyName = CanonicalText("Наименование");
+        var code = identity.FirstOrDefault();
+        var name = identity.ElementAtOrDefault(1);
+        if (identity.Count == 0) (code, name) = (legacyCode, legacyName);
+        if (identity.Count == 1)
+        {
+            var order = tagged.First(field => field.Key == code && field.Tag.Code == FunctionalTag.Identity).Tag.Order;
+            var hasLegacyPair = legacyCode is not null && legacyName is not null;
+            if (order == 2 || order != 1 && hasLegacyPair && code == legacyName)
+                (code, name) = (legacyCode == code ? null : legacyCode, code);
+            else if (hasLegacyPair && code != legacyName)
+                name = legacyName;
+        }
+
+        var readableUnits = fields.Where(field => DocumentTypeSchemaReader.IsSingleComposite(field.Type)
+            && field.TypeId is { } target && unitTypes.Contains(target)).ToArray();
+        var units = readableUnits.Where(field => field.Type == "complex" && !field.Computed && !field.Locked).ToArray();
+        // Системное поле сохраняет назначение при расширении схемы. В старой схеме с несколькими
+        // ссылками короткая форма писала в каноническое поле.
+        var projectedUnits = units.Where(field => field.ReferenceOnly).ToArray();
+        var unit = projectedUnits.Length == 1 ? projectedUnits[0].Key
+            : readableUnits.FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode
+                && !field.Computed && !field.Locked)?.Key ?? (units.Length == 1 ? units[0].Key : null);
+        return new WorkTypeKeys(code, name, unit,
             Tagged(FunctionalTag.WorkRequiresLocation), Tagged(FunctionalTag.WorkRequiresMaterials),
-            Tagged(FunctionalTag.WorkProducesId));
+            Tagged(FunctionalTag.WorkProducesId))
+        {
+            // Старые записи могли хранить выбранную единицу в первом поле с этой целью.
+            LegacyUnit = projectedUnits.Length == 0 && readableUnits.FirstOrDefault() is { } previous
+                && previous.Key != unit ? previous.Key : null,
+        };
     }
 }

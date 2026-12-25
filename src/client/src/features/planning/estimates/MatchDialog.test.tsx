@@ -161,12 +161,17 @@ describe('новый вид работы — только с правом на �
 
   it('с правом — шаг окна, заведённый вид сразу выбран', async () => {
     permissions = ['plan.estimate.edit', 'core.worktypes.edit'];
+    const newWork = {
+      id: 'w3', displayName: '03 Монтаж розеток', workTypeFields: { code: 'Шифр', name: 'Работа', unit: 'Ед' },
+      data: { Шифр: '03', Работа: 'Монтаж розеток', Ед: { entryId: 'u-sht', displayName: 'шт' } },
+    };
+    let created = false;
     vi.mocked(apiClient.get).mockImplementation(async (url: string) => {
-      if (url === '/work-types') return { data: WORK_TYPES } as never;
+      if (url === '/work-types') return { data: created ? [...WORK_TYPES, newWork] : WORK_TYPES } as never;
       if (url === '/work-types/groups') return { data: [] } as never;
       if (url === '/document-types') return { data: [{ id: 't-unit', code: 'ЕдиницаИзмерения' }] } as never;
       if (url === '/common-data') return { data: [{ id: 'u-sht', displayName: 'шт' }, { id: 'u-m', displayName: 'м' }] } as never;
-      if (url === '/plan/unit-factor') return { data: { factor: 100, sourceUnit: '100 шт', unitId: 'u-new', unit: 'шт', reason: null } } as never;
+      if (url === '/plan/unit-factor') return { data: { factor: 100, sourceUnit: '100 шт', unitId: 'u-sht', unit: 'шт', reason: null } } as never;
       throw new Error(`неожиданный адрес ${url}`);
     });
     mount({ kind: 'section', code: '9' });
@@ -176,16 +181,17 @@ describe('новый вид работы — только с правом на �
     // Единица предложена по единице расценки: «100 шт» → «шт».
     await waitFor(() => expect(screen.getByRole('combobox', { name: /Единица измерения/ }).textContent).toContain('шт'));
 
-    vi.mocked(apiClient.post).mockResolvedValueOnce({ data: {
-      id: 'w3', displayName: '03 Монтаж розеток', data: { Код: '03', ЕдиницаИзмерения: { entryId: 'u-sht', displayName: 'шт' } },
-    } } as never);
+    vi.mocked(apiClient.post).mockImplementationOnce(async () => {
+      created = true;
+      return { data: newWork } as never;
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Завести и выбрать' }));
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/work-types', expect.objectContaining({
       displayName: '03 Монтаж розеток',
+      workType: { code: '03', name: 'Монтаж розеток', unitId: 'u-sht', unitName: 'шт' },
     })));
-    const body = JSON.parse((vi.mocked(apiClient.post).mock.calls[0][1] as { data: string }).data);
-    expect(body).toEqual({ Код: '03', Наименование: 'Монтаж розеток', ЕдиницаИзмерения: { $ref: 'catalog', entryId: 'u-sht', displayName: 'шт' } });
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Монтаж розеток'));
   });
 });
 
