@@ -130,20 +130,15 @@ public sealed record WorkTypeKeys(
     public string? WriteCode { get; private init; }
     public string? WriteName { get; private init; }
 
-    private string? LegacyUnit { get; init; }
-    private bool PreferLegacyUnit { get; init; }
+    private string?[] UnitReadOrder { get; init; } = [];
 
     // Прежняя короткая форма писала «Код» даже там, где схема называла это поле иначе.
     public string? ReadCodeKey(JsonElement data) =>
         CoreDirectories.Text(data, Code) is null && CoreDirectories.Text(data, CanonicalCode) is not null
             ? CanonicalCode : Code;
 
-    public string? ReadUnitKey(JsonElement data)
-    {
-        if (CoreDirectories.Reference(data, LegacyUnit) is null) return Unit;
-        if (PreferLegacyUnit || CoreDirectories.Reference(data, Unit) is null) return LegacyUnit;
-        return Unit;
-    }
+    public string? ReadUnitKey(JsonElement data) => UnitReadOrder.FirstOrDefault(key =>
+        CoreDirectories.Reference(data, key) is { } id && id != Guid.Empty);
 
     /// <param name="unitTypes">Тип единиц и его подтипы: цель поля сверяется с ними.</param>
     public static WorkTypeKeys Of(DocumentType type, IReadOnlyList<DocumentType> all, IReadOnlyCollection<Guid> unitTypes)
@@ -156,7 +151,7 @@ public sealed record WorkTypeKeys(
         var legacyCode = writableText.Contains(CanonicalCode) ? CanonicalCode : null;
         var legacyName = writableText.Contains(CanonicalName) ? CanonicalName : null;
         var (code, name) = IdentityKeys(tagged, legacyCode, legacyName);
-        var (unit, legacyUnit, preferLegacyUnit) = UnitKeys(fields, unitTypes);
+        var (unit, unitReadOrder) = UnitKeys(fields, unitTypes);
 
         return new WorkTypeKeys(code, name, unit,
             Tagged(FunctionalTag.WorkRequiresLocation), Tagged(FunctionalTag.WorkRequiresMaterials),
@@ -164,8 +159,7 @@ public sealed record WorkTypeKeys(
         {
             WriteCode = code is not null && writableText.Contains(code) ? code : legacyCode,
             WriteName = name is not null && writableText.Contains(name) ? name : legacyName,
-            LegacyUnit = legacyUnit,
-            PreferLegacyUnit = preferLegacyUnit,
+            UnitReadOrder = unitReadOrder,
         };
     }
 
@@ -183,24 +177,23 @@ public sealed record WorkTypeKeys(
         return (key, legacyName == key ? null : legacyName);
     }
 
-    private static (string? Unit, string? LegacyUnit, bool PreferLegacy) UnitKeys(
+    private static (string? WriteKey, string?[] ReadOrder) UnitKeys(
         IReadOnlyList<SchemaFieldInfo> fields, IReadOnlyCollection<Guid> unitTypes)
     {
         var readable = fields.Where(field => DocumentTypeSchemaReader.IsSingleComposite(field.Type)
             && field.TypeId is { } target && unitTypes.Contains(target)).ToArray();
         var complex = readable.Where(field => field.Type == "complex" && CanWrite(field)).ToArray();
-        var projected = complex.Where(field => field.ReferenceOnly).ToArray();
-        var previous = readable.FirstOrDefault()?.Key;
-        // Поле проекции получает новые ссылки. Если у старой карточки это поле ещё пустое,
-        // при чтении остаётся доступной ссылка, сохранённая в прежнем поле.
-        if (projected is [{ Key: var projectedKey }])
-            return (projectedKey, previous == projectedKey ? null : previous, false);
+        var projected = complex.Where(field => field.ReferenceOnly).Select(field => field.Key).ToArray();
+        var previous = readable.FirstOrDefault(field => !projected.Contains(field.Key))?.Key;
+        var canonical = readable.FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode);
+        // Старая короткая форма писала в каноническое поле, а порт читал первое поле с этой целью.
+        // Однозначная проекция имеет приоритет, пока в её поле есть ссылка.
+        if (projected is [var projectedKey])
+            return (projectedKey, [projectedKey, previous, canonical?.Key]);
 
-        var canonical = readable.FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode && CanWrite(field));
-        var unit = canonical?.Key;
+        var unit = canonical is not null && CanWrite(canonical) ? canonical.Key : null;
         if (unit is null && complex is [{ Key: var soleKey }]) unit = soleKey;
-        var legacy = projected.Length == 0 && previous != unit ? previous : null;
-        return (unit, legacy, true);
+        return (unit, [previous, canonical?.Key, unit]);
     }
 
     private static bool CanWrite(SchemaFieldInfo field) => !field.Computed && !field.Locked;

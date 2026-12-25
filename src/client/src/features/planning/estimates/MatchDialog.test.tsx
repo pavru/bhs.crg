@@ -67,6 +67,21 @@ async function pickWorkType(name: string) {
 }
 
 describe('сопоставление раздела ЛСР', () => {
+  it('в выборе вида работы числовой шифр отображается с точностью ответа сервера', async () => {
+    const codeText = '9007199254740993';
+    const choice = {
+      ...WORK_TYPES[1],
+      workTypeFields: { code: 'Шифр', name: null, unit: 'ЕдиницаИзмерения', codeText },
+      data: { ...WORK_TYPES[1].data, Шифр: Number(codeText) },
+    };
+    const get = vi.mocked(apiClient.get).getMockImplementation()!;
+    vi.mocked(apiClient.get).mockImplementation((url, config) => (
+      url === '/work-types' ? Promise.resolve({ data: [choice] } as never) : get(url, config)
+    ));
+    mount({ kind: 'section', code: '9' });
+    await pickWorkType(`${codeText} ${choice.displayName}`);
+  });
+
   it('клавиатура открывает отбор по полному пути или список видов без группы', async () => {
     mount({ kind: 'section', code: '9' });
     const groups = await screen.findByRole('combobox', { name: 'Группа видов работ' });

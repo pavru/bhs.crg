@@ -95,4 +95,4 @@ public record CommonDataEntryDto(
         o.ScopeLevel, o.ScopeId, o.CreatedAt, o.UpdatedAt, o.IsArchived, o.Version);
 }
 
-public record WorkTypeFieldKeysDto(string? Code, string? Name, string? Unit);
+public record WorkTypeFieldKeysDto(string? Code, string? Name, string? Unit, string? CodeText);

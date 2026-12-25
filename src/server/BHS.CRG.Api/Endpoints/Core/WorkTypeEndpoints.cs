@@ -197,7 +197,11 @@ public static class WorkTypeEndpoints
     internal static CommonDataEntryDto WithFields(DomainObject entry, WorkTypeKeys keys)
     {
         var data = entry.Data.RootElement;
-        return CommonDataEntryDto.From(entry) with { WorkTypeFields = new(keys.ReadCodeKey(data), keys.Name, keys.ReadUnitKey(data)) };
+        var codeKey = keys.ReadCodeKey(data);
+        return CommonDataEntryDto.From(entry) with
+        {
+            WorkTypeFields = new(codeKey, keys.Name, keys.ReadUnitKey(data), CoreDirectories.Text(data, codeKey)),
+        };
     }
 
     /// <summary>Совпадает ли вид работы с поиском: код, наименование, название записи, псевдонимы.</summary>

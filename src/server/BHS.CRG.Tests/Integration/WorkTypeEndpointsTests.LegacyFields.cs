@@ -84,6 +84,80 @@ public partial class WorkTypeEndpointsTests
         Assert.Equal(piece.Id, Assert.Single((await port.GetAsync([body.GetProperty("id").GetGuid()]))!).UnitId);
     }
 
+    [Theory]
+    [InlineData("ЕдиницаИзмерения", false, true, false)]
+    [InlineData("ЕдиницаУчёта", true, true, false)]
+    [InlineData("ЕдиницаУчёта", true, false, false)]
+    [InlineData("ЕдиницаИзмерения", false, true, true)]
+    public async Task DeferredWorkType_KeepsStoredUnitWhenProjectionDoesNotSupplyOne(
+        string storedKey, bool twoProjectedFields, bool hasCanonicalField, bool hasEmptyId)
+    {
+        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
+        var canonical = hasCanonicalField
+            ? $$""",{"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{units.Id}}"}"""
+            : "";
+        var fields = $$"""
+            {"key":"Код","type":"string","tags":["identity:1"]},{"key":"Наименование","type":"string","tags":["identity:2"]},
+            {"key":"ЕдиницаУчёта","type":"complex","typeId":"{{units.Id}}"}{{canonical}}
+            """;
+        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый вид", $$"""{"fields":[{{fields}}]}""");
+        var metre = await seed.RecordAsync(units.Id, "м");
+        var data = new Dictionary<string, object>
+        {
+            ["Код"] = "01", ["Наименование"] = "Монтаж", [storedKey] = WorkTypeSeed.Ref(metre),
+        };
+        if (hasEmptyId)
+            data["Ед"] = new Dictionary<string, object> { ["$ref"] = "catalog", ["entryId"] = Guid.Empty };
+        var old = await seed.RecordAsync(type.Id, "Монтаж", JsonSerializer.Serialize(data));
+        using var admin = await AccessProbe.SignInAsync(fixture, "Admin", "schema");
+        var extra = twoProjectedFields
+            ? $$""",{"key":"Ед2","type":"complex","typeId":"{{units.Id}}","origin":"module","referenceOnly":true}"""
+            : "";
+        using var updated = await admin.PutAsJsonAsync($"/api/document-types/{type.Id}/schema", new
+        {
+            schema = $$"""
+                {"fields":[{{fields}},{"key":"Ед","type":"complex","typeId":"{{units.Id}}",
+                    "origin":"module","referenceOnly":true}{{extra}}]}
+                """,
+        });
+        updated.EnsureSuccessStatusCode();
+
+        using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
+        var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice"))
+            .EnumerateArray());
+        Assert.Equal(storedKey, choice.GetProperty("workTypeFields").GetProperty("unit").GetString());
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        var read = Assert.Single((await port.GetAsync([old.Id]))!);
+        Assert.Equal(((Guid?)metre.Id, "м"), (read.UnitId, read.UnitName));
+    }
+
+    [Theory]
+    [InlineData("17")]
+    [InlineData("9007199254740993")]
+    public async Task DeferredWorkType_PreservesNumericCipherText(string cipher)
+    {
+        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
+        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый вид", $$"""
+            {"fields":[{"key":"Шифр","type":"string","tags":["identity:1"]},{"key":"Код","type":"string"},
+                {"key":"Наименование","type":"string"},{"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{units.Id}}"}]}
+            """);
+        var old = await seed.RecordAsync(type.Id, "Монтаж", $$"""{"Шифр":{{cipher}},"Код":"{{cipher}}","Наименование":"Монтаж"}""");
+        using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
+        var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>($"/api/work-types?purpose=choice&q={cipher}"))
+            .EnumerateArray());
+        var catalog = await estimator.GetFromJsonAsync<JsonElement>("/api/common-data/system-catalog");
+        var catalogEntry = Assert.Single(catalog.GetProperty("entries").EnumerateArray(),
+            entry => entry.GetProperty("id").GetGuid() == old.Id);
+        foreach (var answer in new[] { choice, catalogEntry })
+        {
+            var keys = answer.GetProperty("workTypeFields");
+            Assert.Equal("Шифр", keys.GetProperty("code").GetString());
+            Assert.Equal(cipher, keys.GetProperty("codeText").GetString());
+            Assert.Equal(cipher, answer.GetProperty("data").GetProperty("Шифр").GetRawText());
+        }
+    }
+
     [Fact]
     public async Task DeferredWorkType_ReadsCodeSavedByTheOldEstimateForm()
     {

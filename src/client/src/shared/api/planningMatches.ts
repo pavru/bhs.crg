@@ -109,7 +109,7 @@ interface RecordRef { entryId?: string; displayName?: string }
 export function workTypeChoice(entry: CommonDataEntry): WorkTypeChoice {
   const keys = entry.workTypeFields ?? { code: 'Код', unit: 'ЕдиницаИзмерения' };
   const unit = keys.unit ? entry.data[keys.unit] as RecordRef | undefined : undefined;
-  const code = keys.code ? entry.data[keys.code] : undefined;
+  const code = entry.workTypeFields?.codeText ?? (keys.code ? entry.data[keys.code] : undefined);
   return {
     id: entry.id,
     name: entry.displayName,

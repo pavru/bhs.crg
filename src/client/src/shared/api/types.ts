@@ -20,7 +20,7 @@ export interface CommonDataEntry {
   aliases: string[];
   compositeTypeId: string;
   data: Record<string, unknown>;
-  workTypeFields?: { code: string | null; name: string | null; unit: string | null };
+  workTypeFields?: { code: string | null; name: string | null; unit: string | null; codeText?: string | null };
   scope: CatalogScope;
   scopeId: string | null;
   createdAt: string;
