@@ -193,7 +193,8 @@ public sealed record WorkTypeKeys(
 
         var unit = canonical is not null && CanWrite(canonical) ? canonical.Key : null;
         if (unit is null && complex is [{ Key: var soleKey }]) unit = soleKey;
-        return (unit, [previous, canonical?.Key, unit]);
+        // Несколько полей проекции не мешают читать уже сохранённую в одном из них ссылку.
+        return (unit, [previous, canonical?.Key, unit, .. projected]);
     }
 
     private static bool CanWrite(SchemaFieldInfo field) => !field.Computed && !field.Locked;
