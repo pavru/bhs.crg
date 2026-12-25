@@ -18,7 +18,7 @@ using Npgsql;
 namespace BHS.CRG.Tests.Integration;
 
 [Collection("Integration")]
-public sealed class SystemCatalogDefinitionTests(IntegrationTestFixture fixture) : IAsyncLifetime
+public sealed partial class SystemCatalogDefinitionTests(IntegrationTestFixture fixture) : IAsyncLifetime
 {
     private const string EmptySchema = """{"fields":[]}""";
     private const string LegacyExclusion = """{"fields":[],"excludedFields":["КлючВ1С"]}""";

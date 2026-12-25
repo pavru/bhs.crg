@@ -58,19 +58,24 @@ public class DocumentTypeHandlers(
             return new MigrateFieldKeyResult(0, 0, 0);
         var all = await repo.GetAllAsync(ct);
         var byId = all.ToDictionary(t => t.Id);
-        var affectedTypes = all.Where(t => Schema.DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, cmd.TypeId, byId)).ToArray();
-        foreach (var type in affectedTypes)
-            SchemaEditPolicy.EnsureCanMigrateFieldKey(type, cmd.OldKey, cmd.NewKey, byId);
-        var typeIds = affectedTypes.Select(t => t.Id).ToList();
-        var migrated = 0;
-        List<Guid> instanceIds;
+        var typeIds = byId.Keys.Where(id => DocumentTypeSchemaReader.IsSameOrDescendant(id, cmd.TypeId, byId)).ToHashSet();
         // Под блокировкой строк (issue #1232): перенос читал все объекты типа и клал их одним
         // сохранением — правка формы, пришедшая в этот промежуток, стиралась снимком, снятым до неё.
-        // Блок закрывается ДО второй половины: держать строки под службой наборов незачем.
         await using (var rows = await objectRepo.ReadForUpdateAsync(o => typeIds.Contains(o.CompositeTypeId), ct))
         {
-            instanceIds = rows.Objects.Select(i => i.Id).ToList();
-            foreach (var inst in rows.Objects)
+            // После ожидания карточек проверяем действующее наследование. Если состав семьи другой,
+            // набор заблокированных карточек уже не соответствует операции.
+            var current = (await repo.ReadStableDefinitionsAsync(ct)).ToDictionary(type => type.Id);
+            var affectedTypes = current.Values.Where(type =>
+                DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, cmd.TypeId, current)).ToArray();
+            if (!typeIds.SetEquals(affectedTypes.Select(type => type.Id)))
+                throw new ConflictException("Состав подтипов изменился. Повторите перенос ключа.");
+            foreach (var type in affectedTypes)
+                SchemaEditPolicy.EnsureCanMigrateFieldKey(type, cmd.OldKey, cmd.NewKey, current);
+
+            var instances = rows.Objects.Where(instance => typeIds.Contains(instance.CompositeTypeId)).ToArray();
+            var migrated = 0;
+            foreach (var inst in instances)
             {
                 var root = System.Text.Json.Nodes.JsonNode.Parse(inst.Data.RootElement.GetRawText()) as System.Text.Json.Nodes.JsonObject;
                 if (root is null) continue;
@@ -80,22 +85,13 @@ public class DocumentTypeHandlers(
                     migrated++;
                 }
             }
-            // Реквизиты — одним сохранением: либо все инстансы переехали, либо ни один.
-            if (migrated > 0) await rows.SaveAsync(ct);
+            // Служба наборов использует тот же контекст и транзакцию. Фиксируем реквизиты,
+            // привязки и шаблоны вместе, пока действующая схема остаётся заблокированной.
+            var holders = await dataSetService.MigrateFieldKeyAsync(
+                instances.Select(instance => instance.Id).ToArray(), typeIds, cmd.OldKey, cmd.NewKey, ct);
+            if (migrated > 0 || holders.Bindings > 0 || holders.Templates > 0) await rows.SaveAsync(ct);
+            return new MigrateFieldKeyResult(migrated, holders.Bindings, holders.Templates);
         }
-
-        // Держатели ключа вне реквизитов. Владельцы привязок — те же инстансы; шаблоны принадлежат
-        // самому типу и его подтипам (ключ мог быть объявлен выше по цепочке).
-        //
-        // Второе сохранение, а не общая транзакция: обе половины идут через один контекст, но
-        // делить транзакцию между слоями значило бы протащить её в контракт службы наборов.
-        // Расхождение между половинами не тупик — операция ИДЕМПОТЕНТНА: повторный вызов не тронет
-        // уже переехавшие реквизиты (старого ключа в них больше нет) и доделает привязки. А самое
-        // вероятное исключение здесь — неразбираемый маппинг — обезврежено в RenameMappingKey.
-        var holders = await dataSetService.MigrateFieldKeyAsync(
-            instanceIds, typeIds, cmd.OldKey, cmd.NewKey, ct);
-
-        return new MigrateFieldKeyResult(migrated, holders.Bindings, holders.Templates);
     }
 
     public async ValueTask<IReadOnlyList<AuditFinding>> Handle(AuditInstanceQuery q, CancellationToken ct)
@@ -128,7 +124,7 @@ public class DocumentTypeHandlers(
         var locked = rows.Objects.ToDictionary(o => o.Id);
         foreach (var row in rows.Objects) TypeStorageRules.EnsureClassificationPath(row.CompositeTypeId);
         Dictionary<Guid, DocumentType> typesById = locked.Count == 0
-            ? [] : (await repo.ReadForAuditAsync(ct)).ToDictionary(t => t.Id);
+            ? [] : (await repo.ReadStableDefinitionsAsync(ct)).ToDictionary(t => t.Id);
         Dictionary<Guid, PrimitiveType>? primitivesById = null;
         // Группируем по инстансу — одну мутацию Data на инстанс. Осиротевшие пути — ключи
         // объектов (не индексы массива), поэтому порядок применения внутри инстанса не сдвигает пути.
@@ -260,6 +256,7 @@ public class DocumentTypeHandlers(
     public async ValueTask<DocumentType> Handle(CreateDocumentTypeCommand cmd, CancellationToken ct)
     {
         RefuseClassificationCode(cmd.Code);
+        await using var edit = await repo.BeginDefinitionEditAsync(ct);
         var all = await repo.GetAllAsync(ct);
         EnsureUnique(all, cmd.Name, cmd.Code, excludeId: null);
         EnsureParentAllowsDerived(cmd.ParentId, all);
@@ -282,6 +279,7 @@ public class DocumentTypeHandlers(
         EnsureOwnershipHolds(dt, [.. all, dt]);
         await repo.AddAsync(dt, ct);
         await repo.SaveChangesAsync(ct);
+        await edit.CommitAsync(ct);
         return dt;
     }
 
@@ -293,6 +291,7 @@ public class DocumentTypeHandlers(
     /// </summary>
     public async ValueTask<DocumentType> Handle(SetDocumentTypeOwnerCommand cmd, CancellationToken ct)
     {
+        await using var edit = await repo.BeginDefinitionEditAsync(ct);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         var all = await repo.GetAllAsync(ct);
@@ -305,6 +304,7 @@ public class DocumentTypeHandlers(
         EnsureOwnershipHolds(dt, all);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
+        await edit.CommitAsync(ct);
 
         await journal.RecordAsync(ActivityActions.TypeOwnerChanged,
             dt.Id.ToString(), dt.Name, before: was, after: dt.Module, ct: ct);
@@ -358,6 +358,7 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(UpdateDocumentTypeCommand cmd, CancellationToken ct)
     {
+        await using var edit = await repo.BeginDefinitionEditAsync(ct);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         var all = await repo.GetAllAsync(ct);
@@ -389,6 +390,7 @@ public class DocumentTypeHandlers(
         dt.SetParent(draft.ParentId);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
+        await edit.CommitAsync(ct);
         return dt;
     }
 
@@ -424,6 +426,7 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(UpdateDocumentTypeSchemaCommand cmd, CancellationToken ct)
     {
+        await using var edit = await repo.BeginDefinitionEditAsync(ct);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         // Ограничения тэгов (issue #258, #959): носителей считаем среди прочих типов + входящей
@@ -448,6 +451,7 @@ public class DocumentTypeHandlers(
         EnsureOwnershipHolds(dt, all);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
+        await edit.CommitAsync(ct);
 
         // Правка схемы — в журнал действий (ТЗ CORE-28). Пишем ПОСЛЕ сохранения: запись о том, чего
         // не случилось, хуже отсутствия записи.
@@ -509,34 +513,40 @@ public class DocumentTypeHandlers(
 
     public async ValueTask<DocumentType> Handle(SetDocumentTypeAbstractCommand cmd, CancellationToken ct)
     {
+        await using var edit = await repo.BeginDefinitionEditAsync(ct);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetAbstract(cmd.IsAbstract);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
+        await edit.CommitAsync(ct);
         return dt;
     }
 
     public async ValueTask<DocumentType> Handle(SetDocumentTypeAllowsProxyCommand cmd, CancellationToken ct)
     {
+        await using var edit = await repo.BeginDefinitionEditAsync(ct);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetAllowsProxy(cmd.AllowsProxy);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
+        await edit.CommitAsync(ct);
         return dt;
     }
 
     public async ValueTask<DocumentType> Handle(SetDocumentTypeGroupCommand cmd, CancellationToken ct)
     {
+        await using var edit = await repo.BeginDefinitionEditAsync(ct);
         var dt = await repo.GetByIdAsync(cmd.Id, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetGroup(cmd.Group);
         repo.Update(dt);
         await repo.SaveChangesAsync(ct);
+        await edit.CommitAsync(ct);
         return dt;
     }
 
@@ -544,6 +554,7 @@ public class DocumentTypeHandlers(
     // общий источник для guard'а удаления И проактивного показа (issue #275), чтобы не разъехались.
     public async ValueTask<Unit> Handle(DeleteDocumentTypeCommand cmd, CancellationToken ct)
     {
+        await using var edit = await repo.BeginDefinitionEditAsync(ct);
         var dt = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();
         var all = await repo.GetAllAsync(ct);
         EnsureMetadataEditable(dt);
@@ -554,6 +565,7 @@ public class DocumentTypeHandlers(
 
         repo.Remove(dt);
         await repo.SaveChangesAsync(ct);
+        await edit.CommitAsync(ct);
         return Unit.Value;
     }
 
