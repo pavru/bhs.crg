@@ -26,9 +26,10 @@ public sealed class DocumentTypeRepository(AppDbContext db) : Repository<Documen
         try
         {
             // Самостоятельная правка ещё не брала блокировок и может дождаться предыдущей.
-            await LockDefinitionsAsync(own is null
-                ? $"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE NOWAIT"
-                : $"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE", ct);
+            if (own is null)
+                await LockDefinitionsAsync($"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE NOWAIT", ct);
+            else
+                await LockDefinitionsAsync($"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE", ct);
             return new DefinitionEdit(own);
         }
         catch
