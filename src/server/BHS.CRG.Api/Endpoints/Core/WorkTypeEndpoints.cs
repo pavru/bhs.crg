@@ -100,7 +100,7 @@ public static class WorkTypeEndpoints
                 if (req.Data is not null || string.IsNullOrWhiteSpace(quick.Code)
                     || string.IsNullOrWhiteSpace(quick.Name) || quick.UnitId == Guid.Empty)
                     return Results.BadRequest(new { error = "Назовите код, наименование и единицу нового вида работы отдельными полями." });
-                if (keys is not { Code: { } code, Name: { } name, Unit: { } unit }
+                if (keys is not { WriteCode: { } code, WriteName: { } name, Unit: { } unit }
                     || code == name || code == unit || name == unit)
                     return Results.Conflict(new { error = "В схеме вида работы нужно сопоставить код, наименование и единицу." });
                 data = JsonSerializer.SerializeToDocument(new Dictionary<string, object>
@@ -194,14 +194,17 @@ public static class WorkTypeEndpoints
     internal static HashSet<Guid> UnitTypes(IReadOnlyList<DocumentType> all) =>
         CoreDirectories.Family(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
 
-    internal static CommonDataEntryDto WithFields(DomainObject entry, WorkTypeKeys keys) =>
-        CommonDataEntryDto.From(entry) with { WorkTypeFields = new(keys.Code, keys.Name, keys.ReadUnitKey(entry.Data.RootElement)) };
+    internal static CommonDataEntryDto WithFields(DomainObject entry, WorkTypeKeys keys)
+    {
+        var data = entry.Data.RootElement;
+        return CommonDataEntryDto.From(entry) with { WorkTypeFields = new(keys.ReadCodeKey(data), keys.Name, keys.ReadUnitKey(data)) };
+    }
 
     /// <summary>Совпадает ли вид работы с поиском: код, наименование, название записи, псевдонимы.</summary>
     private static bool Matches(DomainObject entry, string q, WorkTypeKeys keys)
     {
         var data = entry.Data.RootElement;
-        return new[] { CoreDirectories.Text(data, keys.Code), CoreDirectories.Text(data, keys.Name), entry.DisplayName }
+        return new[] { CoreDirectories.Text(data, keys.ReadCodeKey(data)), CoreDirectories.Text(data, keys.Name), entry.DisplayName }
             .Concat(entry.Aliases)
             .Any(text => text?.Contains(q, StringComparison.CurrentCultureIgnoreCase) == true);
     }
@@ -274,7 +277,7 @@ public static class WorkTypeEndpoints
         string DisplayName, string? Data, string[]? Aliases, bool? CreateAnyway = null, string? Scope = null, Guid? ScopeId = null,
         Guid? RefsStandIn = null, Guid? CompositeTypeId = null, QuickWorkType? WorkType = null);
 
-    private record QuickWorkType(string? Code, string? Name, Guid UnitId, string? UnitName);
+    private sealed record QuickWorkType(string? Code, string? Name, Guid UnitId, string? UnitName);
 
     private record UpdateWorkTypeRequest(string DisplayName, string? Data, string[]? Aliases);
 }

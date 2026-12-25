@@ -72,7 +72,7 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
             {
                 var data = r.Entry.Data.RootElement;
                 return (Item: new ModuleWorkType(
-                    r.Entry.Id, CoreDirectories.Text(data, r.Keys.Code), CoreDirectories.Text(data, r.Keys.Name),
+                    r.Entry.Id, CoreDirectories.Text(data, r.Keys.ReadCodeKey(data)), CoreDirectories.Text(data, r.Keys.Name),
                     r.Entry.DisplayName ?? "", r.Unit, r.Unit is { } u ? unitNames.GetValueOrDefault(u) : null,
                     CoreDirectories.Flag(data, r.Keys.RequiresLocation), CoreDirectories.Flag(data, r.Keys.RequiresMaterials),
                     CoreDirectories.Flag(data, r.Keys.ProducesId), r.Entry.IsArchived, [.. variants[r.Entry.Id]]),
