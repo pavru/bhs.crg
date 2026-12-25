@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BHS.CRG.Application.Common;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Application.Templates;
 using BHS.CRG.Domain.Templates;
@@ -62,7 +63,7 @@ public sealed class ModuleTemplateMigrationForbidden : Exception;
 /// недопустима — продолжить прерванную миграцию было бы уже нечем.</para>
 /// </summary>
 public class MigrateToPrefixedAddressingHandler(
-    IRepository<DocumentType> docTypeRepo,
+    IDocumentTypeRepository docTypeRepo,
     IRepository<Template> templateRepo,
     IDomainObjectRepository instanceRepo,
     IUserLibProvider userLib,
@@ -75,7 +76,7 @@ public class MigrateToPrefixedAddressingHandler(
     public async ValueTask<PrefixedAddressingReport> Handle(
         MigrateToPrefixedAddressingCommand cmd, CancellationToken ct)
     {
-        var types = (await docTypeRepo.GetAllAsync(ct))
+        var types = (await docTypeRepo.FindAsync(_ => true, ct))
             .OrderBy(t => t.Code, StringComparer.Ordinal).ToList();
         var templates = await templateRepo.GetAllAsync(ct);
 
@@ -227,12 +228,17 @@ public class MigrateToPrefixedAddressingHandler(
                 repin.Count, libChanges, blocked);
 
         // ── 4. Запись — одной транзакцией ────────────────────────────────────────────────────
-        foreach (var t in types)
+        // Компиляция шла по снимку без блокировки. Карта имён общая, поэтому проверяем все типы.
+        await using var edit = await docTypeRepo.BeginDefinitionEditAsync(ct);
+        var currentTypes = await docTypeRepo.GetAllAsync(ct);
+        var checkedTypes = types.ToDictionary(t => t.Id);
+        if (currentTypes.Count != checkedTypes.Count || currentTypes.Any(t =>
+            !checkedTypes.TryGetValue(t.Id, out var before) || DefinitionChanged(before, t)))
+            throw new ConflictException("Определения типов тем временем изменились. Запустите переход Typst заново.");
+
+        foreach (var t in currentTypes)
             if (newSchemas.TryGetValue(t.Id, out var schema))
-            {
                 t.UpdateSchema(schema);
-                docTypeRepo.Update(t);
-            }
 
         // Шаблоны прочитаны с отслеживанием (GetAllAsync): признаки, погашенные доменом, контекст
         // запишет сам, без Update — тот переписал бы каждую версию целиком, вместе с Content.
@@ -267,10 +273,16 @@ public class MigrateToPrefixedAddressingHandler(
         // отверг бы вставку, пришедшую раньше погашения (D4).
         await versionWriter.SaveRetiredThenInsertAsync(
             created, "Шаблоны тем временем изменили — запустите переход заново.", ct);
+        await edit.CommitAsync(ct);
 
         return new(true, renames, blockChanges, templateChanges, ambiguous, skipped,
             repin.Count, libChanges, blocked);
     }
+
+    private static bool DefinitionChanged(DocumentType before, DocumentType current) =>
+        before.UpdatedAt != current.UpdatedAt || before.ParentId != current.ParentId
+        || before.Code != current.Code || before.Module != current.Module
+        || !JsonElement.DeepEquals(before.Schema.RootElement, current.Schema.RootElement);
 
     /// <summary>Упоминает ли документ хоть одну из перечисленных версий шаблона.</summary>
     private static bool MentionsAny(string? templateIdsJson, IEnumerable<Guid> ids)

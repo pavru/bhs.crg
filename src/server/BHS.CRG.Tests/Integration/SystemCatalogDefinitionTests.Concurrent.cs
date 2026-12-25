@@ -6,10 +6,14 @@ using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Generation;
 using BHS.CRG.Tests.Support;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace BHS.CRG.Tests.Integration;
@@ -138,6 +142,89 @@ public sealed partial class SystemCatalogDefinitionTests
         var inherited = DocumentTypeSchemaReader.Field(child.Id, CoreRecordTypes.OnecKey, byId);
         if (reparentFirst) Assert.True(inherited?.Locked);
         else Assert.Null(inherited);
+    }
+
+    [Fact]
+    public async Task TypstMigrationDoesNotRestoreAnExclusionAfterReparenting()
+    {
+        const string renders = """
+            [{"name":"Длинный","fnName":"legacy-full","block":"[]"},
+             {"name":"Короткий","fnName":"legacy-short","block":"[]"}]
+            """;
+        var root = await SeedCatalogAsync();
+        var ordinary = await SeedTypeAsync("OrdinaryRoot", """{"fields":[{"key":"КлючВ1С","type":"string"}]}""");
+        var parent = await SeedTypeAsync("MovableParent", EmptySchema, ordinary.Id);
+        var child = await SeedTypeAsync("WithTypst",
+            $$"""{"fields":[],"excludedFields":["КлючВ1С"],"typstRenders":{{renders}}}""", parent.Id);
+        TypstRequired.Ensure();
+        await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<PausedTypstChecker>();
+            services.AddSingleton<ITypstSyntaxChecker>(sp => sp.GetRequiredService<PausedTypstChecker>());
+        }));
+        using var migrator = await GrantedSignIn.WithPermissionsAsync(host, "id.config.edit");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit, CorePermissions.TypesRead);
+        var checker = host.Services.GetRequiredService<PausedTypstChecker>();
+        const string migrationUrl = "/api/templates/migrate-prefixed-addressing?dryRun=false";
+        var childUrl = $"/api/document-types/{child.Id}";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var migration = migrator.PostAsync(migrationUrl, null, deadline.Token);
+        try
+        {
+            Assert.Empty(await checker.Checked.Task.WaitAsync(deadline.Token));
+            using var restored = await editor.PutAsJsonAsync(childUrl + "/schema",
+                new { schema = $$"""{"fields":[],"typstRenders":{{renders}}}""" }, deadline.Token);
+            restored.EnsureSuccessStatusCode();
+            using var moved = await editor.PutAsJsonAsync($"/api/document-types/{parent.Id}",
+                new { parent.Name, parent.Code, parentId = root.Id }, deadline.Token);
+            moved.EnsureSuccessStatusCode();
+        }
+        finally
+        {
+            checker.Resume.TrySetResult();
+        }
+
+        using var refused = await migration;
+        var saved = await editor.GetFromJsonAsync<JsonElement>(childUrl, deadline.Token);
+        Assert.Contains(CoreRecordTypes.OnecKey, Keys(saved, "protectedInheritedFieldKeys"));
+        var schema = saved.GetProperty("schema");
+        Assert.False(schema.TryGetProperty("excludedFields", out _),
+            $"Миграция Typst вернула исключение КлючВ1С. HTTP {(int)refused.StatusCode}.");
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        var error = await refused.Content.ReadFromJsonAsync<JsonElement>(deadline.Token);
+        Assert.Contains("Определения типов", error.GetProperty("error").GetString());
+        Assert.Equal("legacy-full", schema.GetProperty("typstRenders")[0].GetProperty("fnName").GetString());
+
+        using var retry = await migrator.PostAsync(migrationUrl, null, deadline.Token);
+        retry.EnsureSuccessStatusCode();
+        var applied = await retry.Content.ReadFromJsonAsync<PrefixedAddressingReport>(deadline.Token);
+        Assert.True(applied?.Applied);
+        Assert.Equal(2, applied!.Renames.Count);
+
+        var afterRetry = await editor.GetFromJsonAsync<JsonElement>(childUrl, deadline.Token);
+        var migratedSchema = afterRetry.GetProperty("schema");
+        Assert.False(migratedSchema.TryGetProperty("excludedFields", out _));
+        Assert.Equal("full", migratedSchema.GetProperty("typstRenders")[0].GetProperty("fnName").GetString());
+        using var scope = fixture.Services.CreateScope();
+        var types = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync(deadline.Token);
+        var byId = types.ToDictionary(type => type.Id);
+        Assert.Equal(root.Id, byId[parent.Id].ParentId);
+        Assert.True(DocumentTypeSchemaReader.Field(child.Id, CoreRecordTypes.OnecKey, byId)?.Locked);
+    }
+
+    private sealed class PausedTypstChecker(ILogger<TypstSyntaxChecker> logger) : ITypstSyntaxChecker
+    {
+        public TaskCompletionSource<IReadOnlyList<TypstSyntaxError>> Checked { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<IReadOnlyList<TypstSyntaxError>> CheckAsync(IReadOnlyList<TypstBlockFile> files, CancellationToken ct)
+        {
+            var errors = await new TypstSyntaxChecker(logger).CheckAsync(files, ct);
+            Checked.TrySetResult(errors);
+            await Resume.Task.WaitAsync(ct);
+            return errors;
+        }
     }
 
     private static async Task WaitForDefinitionOperationAsync(NpgsqlConnection observer, string query, int blocker, CancellationToken ct)
