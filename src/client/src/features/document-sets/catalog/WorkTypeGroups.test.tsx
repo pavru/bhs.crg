@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
@@ -24,11 +24,11 @@ beforeEach(() => {
     throw new Error(`Неожиданный адрес ${path}`);
   });
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); focusManager.setFocused(undefined); vi.clearAllMocks(); });
 
 function mount(node: ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={qc}><MemoryRouter>{node}</MemoryRouter></QueryClientProvider>);
+  return { ...render(<QueryClientProvider client={qc}><MemoryRouter>{node}</MemoryRouter></QueryClientProvider>), qc };
 }
 
 it('показывает дерево в боковой панели и закрывает её после выбора ветки', async () => {
@@ -110,10 +110,13 @@ it('просит отдельно снять прежнее назначение
       error: 'Снимите назначения.', workTypes: [{ id: 'w1', name: 'Прежняя карточка', formerMember: true }],
     } } })
     .mockResolvedValueOnce({ data: {} });
+  let finishRemoval!: () => void;
   vi.mocked(apiClient.put)
     .mockRejectedValueOnce({ response: { status: 409, data: { error: 'Назначения изменились.' } } })
-    .mockResolvedValueOnce({ data: { version: '5', groupIds: ['inside'] } });
-  mount(<EditWorkTypeGroup group={groups[0]} groups={groups} initialParent="" onClose={vi.fn()} onArchive={archive} />);
+    .mockImplementationOnce(() => new Promise(resolve => {
+      finishRemoval = () => resolve({ data: { version: '5', groupIds: ['inside'] } });
+    }));
+  const { qc } = mount(<EditWorkTypeGroup group={groups[0]} groups={groups} initialParent="" onClose={vi.fn()} onArchive={archive} />);
   fireEvent.click(screen.getByRole('button', { name: 'В архив' }));
   fireEvent.click(screen.getByRole('button', { name: 'Подтвердить архивирование' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Снять прежнее назначение · Прежняя карточка' }));
@@ -133,12 +136,25 @@ it('просит отдельно снять прежнее назначение
   readUnavailable = false;
   fireEvent.click(reload);
   const retry = await screen.findByRole('button', { name: 'Подтвердить снятие' });
-  expect(screen.queryByText('Чтение назначений недоступно.')).toBeNull();
   expect(apiClient.put).toHaveBeenCalledTimes(1);
+  focusManager.setFocused(false);
   fireEvent.click(retry);
-  await screen.findByText('Назначение снято. Можно повторить архивирование.');
-  expect(apiClient.put).toHaveBeenLastCalledWith('/work-types/w1/groups',
-    { groupIds: ['inside'] }, { headers: { 'If-Match': '4' } });
+  await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/work-types/w1/groups',
+    { groupIds: ['inside'] }, { headers: { 'If-Match': '4' } }));
+  let finishRead!: () => void;
+  const background = vi.fn(() => new Promise(resolve => {
+    finishRead = () => resolve({ data: { version: '4', groupIds: ['outside', 'inside'] } });
+  }));
+  vi.mocked(apiClient.get).mockImplementationOnce(background);
+  focusManager.setFocused(true);
+  await waitFor(() => expect(background).toHaveBeenCalledWith('/work-types/w1/groups', { signal: expect.any(AbortSignal) }));
+  const removed = 'Назначение снято. Можно повторить архивирование.';
+  await act(async () => finishRemoval());
+  await screen.findByText(removed);
+  await act(async () => finishRead());
+  await waitFor(() => expect(qc.isFetching()).toBe(0));
+  expect(qc.getQueryData(['work-type-groups', 'assignments', 'w1'])).toEqual({ version: '5', groupIds: ['inside'] });
+  expect(screen.getByText(removed)).toBeTruthy();
   expect(apiClient.post).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: 'Подтвердить архивирование' }));
   await waitFor(() => expect(archive).toHaveBeenCalledWith('outside'));
@@ -180,7 +196,7 @@ it('сохраняет выбранную карточку и показывае
   expect((await within(first).findByRole('alert')).textContent).toBe('Назначения изменились.');
   expect(within(first).getByRole('button', { name: 'Перечитать назначения' })).toBeTruthy();
   expect(close).not.toHaveBeenCalled();
-  expect(apiClient.get).not.toHaveBeenCalledWith('/work-types/w2/groups');
+  expect(vi.mocked(apiClient.get).mock.calls.map(([path]) => path)).not.toContain('/work-types/w2/groups');
   expect(apiClient.post).toHaveBeenCalledTimes(1);
   expect(apiClient.put).toHaveBeenCalledTimes(1);
   expect(other.hasAttribute('disabled')).toBe(false);

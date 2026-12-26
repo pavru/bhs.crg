@@ -34,6 +34,9 @@ const OWN_DOORS: Readonly<Record<string, { base: string; permission: string; scr
 
 const COMMON = { base: '/common-data', permission: 'core.catalog.edit' };
 
+/** Старые ответы не содержат этих полей, у общего редактора сервер возвращает null. */
+export type OwnDoorTypeFields = Partial<Record<'ownDoorCode' | 'ownDoorRootId', string | null>>;
+
 /**
  * Сервер сообщает дверь по типу записи. Только для ответа без метаданных ищем точный код по предкам.
  */

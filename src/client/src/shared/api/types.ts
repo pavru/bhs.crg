@@ -1,6 +1,6 @@
 import type { FieldTypePolicy } from './fieldTypePolicy';
 import type { ClassificationMembershipField, DocumentTypeSchemaProtection } from './schema';
-import type { OwnDoorTypeFields } from './documentTypes';
+import type { OwnDoorTypeFields } from './commonData';
 
 // ─── Common Data Catalog ──────────────────────────────────────────────────────
 
