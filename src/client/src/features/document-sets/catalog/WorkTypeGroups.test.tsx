@@ -99,8 +99,12 @@ it('просит отдельно снять прежнее назначение
   const archive = vi.fn();
   const original = vi.mocked(apiClient.get).getMockImplementation()!;
   let version = '3';
-  vi.mocked(apiClient.get).mockImplementation(async (path, config) =>
-    path === '/work-types/w1/groups' ? { data: { version, groupIds: ['outside', 'inside'] } } : original(path, config));
+  let readUnavailable = false;
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path !== '/work-types/w1/groups') return original(path, config);
+    if (readUnavailable) throw { response: { status: 503, data: { error: 'Чтение назначений недоступно.' } } };
+    return { data: { version, groupIds: ['outside', 'inside'] } };
+  });
   vi.mocked(apiClient.post)
     .mockRejectedValueOnce({ response: { status: 409, data: {
       error: 'Снимите назначения.', workTypes: [{ id: 'w1', name: 'Прежняя карточка', formerMember: true }],
@@ -117,11 +121,19 @@ it('просит отдельно снять прежнее назначение
   expect(apiClient.put).not.toHaveBeenCalled();
   fireEvent.click(detach);
   const reload = await screen.findByRole('button', { name: 'Перечитать назначения' });
+  expect(screen.getByText('Назначения изменились.').getAttribute('role')).toBe('alert');
   expect(apiClient.put).toHaveBeenLastCalledWith('/work-types/w1/groups',
     { groupIds: ['inside'] }, { headers: { 'If-Match': '3' } });
+  readUnavailable = true;
+  fireEvent.click(reload);
+  expect((await screen.findByText('Чтение назначений недоступно.')).getAttribute('role')).toBe('alert');
+  expect(screen.queryByText('Назначения изменились.')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Подтвердить снятие' })).toBeNull();
   version = '4';
+  readUnavailable = false;
   fireEvent.click(reload);
   const retry = await screen.findByRole('button', { name: 'Подтвердить снятие' });
+  expect(screen.queryByText('Чтение назначений недоступно.')).toBeNull();
   expect(apiClient.put).toHaveBeenCalledTimes(1);
   fireEvent.click(retry);
   await screen.findByText('Назначение снято. Можно повторить архивирование.');

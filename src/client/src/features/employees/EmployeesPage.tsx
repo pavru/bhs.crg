@@ -108,7 +108,7 @@ export function EmployeesPage() {
       {matching && <MatchAccountsDialog onClose={() => setMatching(false)} />}
       <Modal open={adding} onOpenChange={setAdding} title="Новый сотрудник" wide flushBody
         footer={typeQuery.isPending || typeLoadFailed ? <ModalExit /> : undefined}>
-        {typeQuery.isPending && <p role="status" className="p-6 text-body-medium">Загрузка типов сотрудников…</p>}
+        {typeQuery.isPending && <output className="block p-6 text-body-medium">Загрузка типов сотрудников…</output>}
         {typeLoadFailed && (
           <div className="p-6 space-y-2">
             <p role="alert" className="text-error">Не удалось загрузить типы сотрудников.</p>

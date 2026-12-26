@@ -80,9 +80,9 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   </Modal>;
 }
 
-function RemoveFormerAssignment({ id, groupId, onRemovingChange }: {
+function RemoveFormerAssignment({ id, groupId, onRemovingChange }: Readonly<{
   id: string; groupId: string; onRemovingChange: (removing: boolean) => void;
-}) {
+}>) {
   const assignments = useWorkTypeAssignments(id);
   const remove = useSaveWorkTypeAssignments(id);
   const current = assignments.data;
@@ -100,14 +100,16 @@ function RemoveFormerAssignment({ id, groupId, onRemovingChange }: {
     }
   }
 
-  if (assignments.isPending) return <p role="status">Читаем назначения…</p>;
+  if (assignments.isPending) return <output className="block">Читаем назначения…</output>;
   if (assignments.isError || remove.isError) return <div className="space-y-2">
-    <p role="alert">{apiError(remove.error ?? assignments.error, 'Не удалось снять назначение.')}</p>
+    <p role="alert">{assignments.isError
+      ? apiError(assignments.error, 'Не удалось прочитать назначения.')
+      : apiError(remove.error, 'Не удалось снять назначение.')}</p>
     <Button variant="text" loading={assignments.isFetching} disabled={remove.isPending} onClick={async () => {
       if ((await assignments.refetch()).isSuccess) remove.reset();
     }}>Перечитать назначения</Button>
   </div>;
-  if (!hasGroup) return <p role="status">Назначение снято. Можно повторить архивирование.</p>;
+  if (!hasGroup) return <output className="block">Назначение снято. Можно повторить архивирование.</output>;
 
   return <Button variant="text" loading={remove.isPending} disabled={assignments.isFetching}
     onClick={detach}>Подтвердить снятие</Button>;
