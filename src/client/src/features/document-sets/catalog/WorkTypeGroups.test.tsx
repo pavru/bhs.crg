@@ -162,7 +162,7 @@ it('просит отдельно снять прежнее назначение
     { headers: { 'If-Match': '1' } });
 });
 
-it('сохраняет выбранную карточку и показывает запоздалый 409 при снятии назначения', async () => {
+it.each([true, false])('блокирует выход и показывает 409 при фоновом 503 (GET первым: %s)', async (readFirst) => {
   const close = vi.fn();
   vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409, data: {
     error: 'Снимите назначения.', workTypes: [
@@ -178,6 +178,7 @@ it('сохраняет выбранную карточку и показывае
   fireEvent.click(within(dialog).getByRole('button', { name: 'В архив' }));
   fireEvent.click(within(dialog).getByRole('button', { name: 'Подтвердить архивирование' }));
   fireEvent.click(await within(dialog).findByRole('button', { name: 'Снять прежнее назначение · Первая карточка' }));
+  focusManager.setFocused(false);
   fireEvent.click(await within(dialog).findByRole('button', { name: 'Подтвердить снятие' }));
   await waitFor(() => expect(dialog.getAttribute('data-modal-state')).toBe('busy'));
   const other = within(dialog).getByRole('button', { name: 'Снять прежнее назначение · Вторая карточка' });
@@ -191,10 +192,25 @@ it('сохраняет выбранную карточку и показывае
   }
   fireEvent.keyDown(dialog, { key: 'Escape' });
 
-  rejectRemoval({ response: { status: 409, data: { error: 'Назначения изменились.' } } });
   const first = within(dialog).getByText('Первая карточка', { selector: 'li' });
-  expect((await within(first).findByRole('alert')).textContent).toBe('Назначения изменились.');
-  expect(within(first).getByRole('button', { name: 'Перечитать назначения' })).toBeTruthy();
+  let rejectRead!: (error: unknown) => void;
+  const background = vi.fn(() => new Promise((_, reject) => { rejectRead = reject; }));
+  vi.mocked(apiClient.get).mockImplementationOnce(background);
+  focusManager.setFocused(true);
+  await waitFor(() => expect(background).toHaveBeenCalledOnce());
+  const failRead = () => rejectRead({ response: { status: 503, data: { error: 'Чтение назначений недоступно.' } } });
+  if (readFirst) {
+    await act(async () => failRead());
+    await within(first).findByText('Чтение назначений недоступно.');
+  }
+  await act(async () => rejectRemoval({ response: { status: 409, data: { error: 'Назначения изменились.' } } }));
+  if (!readFirst) {
+    await within(first).findByText('Назначения изменились.');
+    await act(async () => failRead());
+  }
+  const reload = await within(first).findByRole('button', { name: 'Перечитать назначения' });
+  await waitFor(() => expect(reload.hasAttribute('disabled')).toBe(false));
+  expect(within(first).getByRole('alert').textContent).toBe('Назначения изменились.');
   expect(close).not.toHaveBeenCalled();
   expect(vi.mocked(apiClient.get).mock.calls.map(([path]) => path)).not.toContain('/work-types/w2/groups');
   expect(apiClient.post).toHaveBeenCalledTimes(1);

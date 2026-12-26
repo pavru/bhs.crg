@@ -85,8 +85,10 @@ function RemoveFormerAssignment({ id, groupId, onRemovingChange }: Readonly<{
 }>) {
   const assignments = useWorkTypeAssignments(id);
   const remove = useSaveWorkTypeAssignments(id);
+  const [retryError, setRetryError] = useState<Error | null>(null);
   const current = assignments.data;
   const hasGroup = current?.groupIds.includes(groupId);
+  const showReadError = assignments.isError && (!remove.isError || assignments.error === retryError);
 
   async function detach() {
     if (!current) return;
@@ -102,11 +104,14 @@ function RemoveFormerAssignment({ id, groupId, onRemovingChange }: Readonly<{
 
   if (assignments.isPending) return <output className="block">Читаем назначения…</output>;
   if (assignments.isError || remove.isError) return <div className="space-y-2">
-    <p role="alert">{assignments.isError
+    <p role="alert">{showReadError
       ? apiError(assignments.error, 'Не удалось прочитать назначения.')
       : apiError(remove.error, 'Не удалось снять назначение.')}</p>
     <Button variant="text" loading={assignments.isFetching} disabled={remove.isPending} onClick={async () => {
-      if ((await assignments.refetch()).isSuccess) remove.reset();
+      const result = await assignments.refetch();
+      // Только результат явного перечитывания может заменить отказ записи.
+      setRetryError(result.error);
+      if (result.isSuccess) remove.reset();
     }}>Перечитать назначения</Button>
   </div>;
   if (!hasGroup) return <output className="block">Назначение снято. Можно повторить архивирование.</output>;
