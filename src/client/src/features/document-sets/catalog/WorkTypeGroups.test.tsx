@@ -132,6 +132,20 @@ it('просит отдельно снять прежнее назначение
   expect((await screen.findByText('Чтение назначений недоступно.')).getAttribute('role')).toBe('alert');
   expect(screen.queryByText('Назначения изменились.')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Подтвердить снятие' })).toBeNull();
+
+  focusManager.setFocused(false);
+  let rejectBackgroundRead!: (error: unknown) => void;
+  const backgroundFailure = vi.fn(() => new Promise((_, reject) => { rejectBackgroundRead = reject; }));
+  vi.mocked(apiClient.get).mockImplementationOnce(backgroundFailure);
+  focusManager.setFocused(true);
+  await waitFor(() => expect(backgroundFailure).toHaveBeenCalledOnce());
+  await waitFor(() => expect(reload.hasAttribute('disabled')).toBe(true));
+  await act(async () => rejectBackgroundRead({ response: { status: 503, data: { error: 'Фоновое чтение недоступно.' } } }));
+  await waitFor(() => expect(reload.hasAttribute('disabled')).toBe(false));
+  expect(screen.getByText('Чтение назначений недоступно.').getAttribute('role')).toBe('alert');
+  expect(screen.queryByText('Назначения изменились.')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Подтвердить снятие' })).toBeNull();
+
   version = '4';
   readUnavailable = false;
   fireEvent.click(reload);
