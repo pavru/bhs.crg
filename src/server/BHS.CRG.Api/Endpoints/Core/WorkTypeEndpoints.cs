@@ -55,8 +55,9 @@ public static class WorkTypeEndpoints
             var all = await types.GetAllAsync(ct);
             // Справочник проверяется ПОСЛЕ права и назначения: неправильный запрос — 400 и без справочника,
             // а состояние справочника не открывается тому, кому он не виден (ворота группы — 403 раньше).
-            if (CoreDirectories.Family(all, CoreRecordTypes.WorkTypeCode) is not { } family)
+            if (OwnDoorTypes.FindFamily(all, CoreRecordTypes.WorkTypeCode) is not { } directory)
                 return DirectoryMissingResult(all);
+            var family = directory.Types;
 
             // Поиск и короткая форма используют ключи фактического типа записи.
             var units = UnitTypes(all);
@@ -86,12 +87,12 @@ public static class WorkTypeEndpoints
         edit.MapPost("/", async (CreateWorkTypeRequest req, IMediator m, IRepository<DocumentType> types, CancellationToken ct) =>
         {
             var all = await types.GetAllAsync(ct);
-            if (CoreDirectories.Family(all, CoreRecordTypes.WorkTypeCode) is not { } family)
+            if (OwnDoorTypes.FindFamily(all, CoreRecordTypes.WorkTypeCode) is not { } directory)
                 return DirectoryMissingResult(all);
             // Тип — сам классификатор либо его подтип; иной тип дверь не заводит, иначе право на
             // классификатор открывало бы заведение записей любого справочника.
-            var typeId = req.CompositeTypeId ?? family.Values.First(t => t.Code == CoreRecordTypes.WorkTypeCode).Id;
-            if (!family.TryGetValue(typeId, out var type)) return Results.BadRequest(new { error = NotAWorkType });
+            var typeId = req.CompositeTypeId ?? directory.RootId;
+            if (!directory.Types.TryGetValue(typeId, out var type)) return Results.BadRequest(new { error = NotAWorkType });
             var keys = WorkTypeKeys.Of(type, all, UnitTypes(all));
             var data = req.WorkType is null ? RecordRequests.ParseData(req.Data) : null;
             var displayName = req.DisplayName;
@@ -183,8 +184,8 @@ public static class WorkTypeEndpoints
     {
         var entry = await m.Send(new GetCommonDataEntryQuery(id), ct);
         if (entry is null || entry.IsDocument) return null;
-        var family = CoreDirectories.Family(await types.GetAllAsync(ct), CoreRecordTypes.WorkTypeCode);
-        return family is not null && family.ContainsKey(entry.CompositeTypeId) ? entry : null;
+        var family = OwnDoorTypes.FindFamily(await types.GetAllAsync(ct), CoreRecordTypes.WorkTypeCode);
+        return family?.Types.ContainsKey(entry.CompositeTypeId) == true ? entry : null;
     }
 
     /// <summary>Версия из <c>If-Match</c> — общим помощником дверей, отказ — словами вида работы.</summary>

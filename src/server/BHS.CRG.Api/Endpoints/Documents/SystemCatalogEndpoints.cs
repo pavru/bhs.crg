@@ -27,7 +27,7 @@ internal static class SystemCatalogEndpoints
         var allTypes = await types.GetAllAsync(ct);
         var displayTypes = allTypes.Where(t => t.Kind == DocumentTypeKind.Composite || !t.IsAbstract)
             .ToDictionary(t => t.Id);
-        var permissions = WritePermissions(allTypes);
+        var doors = OwnDoorTypes.Select(allTypes);
         var records = await mediator.Send(new ListCommonDataEntriesQuery(
             RecordsFor.Display, CatalogScope.System), ct);
         var visible = records.Where(r => r.ScopeId == null && displayTypes.ContainsKey(r.CompositeTypeId)).ToArray();
@@ -52,12 +52,12 @@ internal static class SystemCatalogEndpoints
 
         var moduleEditors = ModuleCatalogEditors.For(modules, allTypes);
         var editors = displayTypes.Values.ToDictionary(t => t.Id, type =>
-            Editor(type, access, permissions.GetValueOrDefault(type.Id), moduleEditors.GetValueOrDefault(type.Id)));
+            Editor(type, access, doors.ByType.GetValueOrDefault(type.Id)?.Door, moduleEditors.GetValueOrDefault(type.Id)));
         var summaries = visible.Select(r => r.CompositeTypeId).Distinct().Select(id =>
         {
             var type = displayTypes[id];
             var managed = type.Id == ClassificationTrees.GroupTypeId || moduleEditors.ContainsKey(id);
-            var recordEditor = managed ? null : CommonEditor(access, permissions.GetValueOrDefault(id));
+            var recordEditor = managed ? null : CommonEditor(access, doors.ByType.GetValueOrDefault(id)?.Door);
             var archiveEditor = TypeOwner.IsCore(type.Module) ? recordEditor : null;
             // Общий возврат работает и для записей со своей дверью, даже если доступен только core.catalog.edit.
             var unarchiveEditor = !managed && access.Allows(CorePermissions.CatalogEdit)
@@ -68,7 +68,8 @@ internal static class SystemCatalogEndpoints
         var createTypeIds = access.Allows(CorePermissions.TypesRead)
             ? editors.Where(row => row.Value is not null && !moduleEditors.ContainsKey(row.Key)).Select(row => row.Key).ToArray()
             : [];
-        var workTypeFamily = CoreDirectories.Family(allTypes, CoreRecordTypes.WorkTypeCode);
+        var workType = doors.ByCode.GetValueOrDefault(CoreRecordTypes.WorkTypeCode);
+        var workTypeFamily = workType?.Types;
         var units = WorkTypeEndpoints.UnitTypes(allTypes);
         var workTypeFields = workTypeFamily?.ToDictionary(pair => pair.Key,
             pair => WorkTypeKeys.Of(pair.Value, allTypes, units)) ?? [];
@@ -78,7 +79,7 @@ internal static class SystemCatalogEndpoints
                 ? WorkTypeEndpoints.WithFields(entry, fields) : CommonDataEntryDto.From(entry)).Select(RecordRequests.Elide),
             createTypeIds,
             types = summaries,
-            workTypeRootId = workTypeFamily?.Values.FirstOrDefault(type => type.Code == CoreRecordTypes.WorkTypeCode)?.Id,
+            workTypeRootId = workType?.RootId,
             workTypeTypeIds = workTypeFamily?.Keys.ToArray() ?? [],
             groups,
             trees,
@@ -97,16 +98,6 @@ internal static class SystemCatalogEndpoints
 
     private static string? CommonEditor(DataAccess access, OwnDoorTypes.OwnDoor? ownDoor) =>
         access.Allows(ownDoor?.Permission ?? CorePermissions.CatalogEdit) ? ownDoor?.TypeCode ?? DefaultEditor : null;
-
-    private static Dictionary<Guid, OwnDoorTypes.OwnDoor> WritePermissions(IReadOnlyList<DocumentType> types)
-    {
-        var permissions = new Dictionary<Guid, OwnDoorTypes.OwnDoor>();
-        foreach (var door in OwnDoorTypes.All)
-            if (CoreDirectories.Family(types, door.TypeCode) is { } family)
-                foreach (var id in family.Keys)
-                    permissions.TryAdd(id, door);
-        return permissions;
-    }
 
     private static string GroupPermission(string tree) => tree switch
     {

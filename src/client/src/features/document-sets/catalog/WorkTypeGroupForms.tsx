@@ -18,7 +18,10 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   const [name, setName] = useState(group?.name ?? '');
   const [parent, setParent] = useState(group ? group.parentId ?? '' : initialParent);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [selectedFormer, setSelectedFormer] = useState<string>();
+  const [removing, setRemoving] = useState(false);
   const write = useWriteWorkTypeGroup();
+  const busy = write.isPending || removing;
   const groupById = new Map(groups.map(item => [item.id, item]));
   const allowedParents = groups.filter(item => {
     for (let ancestor: WorkTypeGroup | undefined = item; ancestor;
@@ -30,7 +33,7 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   const dirty = group ? name !== group.name || parent !== (group.parentId ?? '') : !!name.trim();
   const stale = group && groups.find(item => item.id === group.id)?.version !== group.version;
   const blockers = (write.error as { response?: { data?: {
-    children?: { id: string; name: string }[]; workTypes?: { id: string; name: string }[];
+    children?: { id: string; name: string }[]; workTypes?: { id: string; name: string; formerMember?: boolean }[];
   } } })?.response?.data;
   function save() {
     const body = { name: name.trim(), parentId: parent || null };
@@ -43,7 +46,7 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   }
 
   return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={group ? 'Редактировать группу' : 'Новая группа'}
-    busy={write.isPending} isDirty={dirty} footer={<>
+    busy={busy} isDirty={dirty} footer={<>
       {group && <ModalAction disabled={!!stale} onClick={archive}>{confirmArchive ? 'Подтвердить архивирование' : 'В архив'}</ModalAction>}
       <ModalExit>Отмена</ModalExit>
       <ModalPrimary disabled={!name.trim() || !!stale} onClick={save}>Сохранить</ModalPrimary>
@@ -65,10 +68,56 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
       </div>}
       {!!blockers?.workTypes?.length && <div>
         <h3 className="text-title-small">Назначенные виды работ</h3>
-        <ul className="text-body-medium">{blockers.workTypes.map(item => <li key={item.id}>{item.name}</li>)}</ul>
+        <ul className="space-y-2 text-body-medium">{blockers.workTypes.map(item => <li key={item.id}>
+          {item.name}
+          {group && item.formerMember && (selectedFormer === item.id
+            ? <RemoveFormerAssignment id={item.id} groupId={group.id} onRemovingChange={setRemoving} />
+            : <Button variant="text" disabled={busy} aria-label={`Снять прежнее назначение · ${item.name}`}
+              onClick={() => setSelectedFormer(item.id)}>Снять прежнее назначение</Button>)}
+        </li>)}</ul>
       </div>}
     </div>
   </Modal>;
+}
+
+function RemoveFormerAssignment({ id, groupId, onRemovingChange }: Readonly<{
+  id: string; groupId: string; onRemovingChange: (removing: boolean) => void;
+}>) {
+  const assignments = useWorkTypeAssignments(id);
+  const remove = useSaveWorkTypeAssignments(id);
+  const [explicitReadError, setExplicitReadError] = useState<Error | null>(null);
+  const current = assignments.data;
+  const hasGroup = current?.groupIds.includes(groupId);
+  const readError = explicitReadError ?? (remove.isError ? null : assignments.error);
+
+  async function detach() {
+    if (!current) return;
+    onRemovingChange(true);
+    try {
+      await remove.mutateAsync({ version: current.version, groupIds: current.groupIds.filter(group => group !== groupId) });
+    } catch {
+      // Ошибку показывает строка назначения.
+    } finally {
+      onRemovingChange(false);
+    }
+  }
+
+  if (assignments.isPending) return <output className="block">Читаем назначения…</output>;
+  if (readError || remove.isError) return <div className="space-y-2">
+    <p role="alert">{readError
+      ? apiError(readError, 'Не удалось прочитать назначения.')
+      : apiError(remove.error, 'Не удалось снять назначение.')}</p>
+    <Button variant="text" loading={assignments.isFetching} disabled={remove.isPending} onClick={async () => {
+      const result = await assignments.refetch();
+      // Только результат явного перечитывания может заменить отказ записи.
+      setExplicitReadError(result.error);
+      if (result.isSuccess) remove.reset();
+    }}>Перечитать назначения</Button>
+  </div>;
+  if (!hasGroup) return <output className="block">Назначение снято. Можно повторить архивирование.</output>;
+
+  return <Button variant="text" loading={remove.isPending} disabled={assignments.isFetching}
+    onClick={detach}>Подтвердить снятие</Button>;
 }
 
 export function WorkTypeMemberships({ id, name, canEdit }: { id: string; name: string; canEdit: boolean }) {

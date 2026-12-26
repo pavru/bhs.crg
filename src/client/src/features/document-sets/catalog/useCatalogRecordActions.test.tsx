@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WORK_TYPE_CODE } from '@/shared/api/commonData';
+import { EMPLOYEE_CODE, WORK_TYPE_CODE } from '@/shared/api/commonData';
 import type { SystemCatalogType } from '@/shared/api/systemCatalog';
-import type { CommonDataEntry } from '@/shared/api/types';
+import type { CommonDataEntry, DocumentType } from '@/shared/api/types';
 import { useCatalogRecordActions } from './useCatalogRecordActions';
 
 const mocks = vi.hoisted(() => ({ remove: vi.fn(), archive: vi.fn(), success: vi.fn(), apiError: vi.fn() }));
@@ -31,6 +31,19 @@ const withType = (summary: SystemCatalogType) => renderHook(() => useCatalogReco
 afterEach(() => vi.resetAllMocks());
 
 describe('Разрешения на операции с записью системного каталога', () => {
+  it.each([EMPLOYEE_CODE, null])('разрешает форму при совпадении редактора с метаданными типа %s', ownDoorCode => {
+    const schema = { id: type.id, code: 'Подтип', parentId: 'absent', ownDoorCode } as DocumentType;
+    const editor = ownDoorCode ?? 'default';
+    const summary = new Map([[type.id, { ...type, editEditor: editor }]]);
+    const { result, rerender } = renderHook(({ types }) => useCatalogRecordActions(types, summary), {
+      initialProps: { types: [schema] },
+    });
+    expect(result.current.doorOf(entry)).toBe(ownDoorCode ?? undefined);
+    expect(result.current.canEdit(entry)).toBe(true);
+    rerender({ types: [] });
+    expect(result.current.canEdit(entry)).toBe(false);
+  });
+
   it('использует отдельные двери и версию даже без схемы и права на правку', async () => {
     mocks.archive.mockResolvedValue({ version: '18' });
     const { result } = withType(type);

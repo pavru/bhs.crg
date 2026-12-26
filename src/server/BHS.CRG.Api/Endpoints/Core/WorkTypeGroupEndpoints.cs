@@ -37,7 +37,7 @@ internal static class WorkTypeGroupEndpoints
     private static async Task<IResult> ListMembershipsAsync(CatalogScope scope, Guid? scopeId,
         IRepository<DocumentType> types, AppDbContext db, CancellationToken ct)
     {
-        var family = CoreDirectories.Family(await types.GetAllAsync(ct), CoreRecordTypes.WorkTypeCode);
+        var family = OwnDoorTypes.FindFamily(await types.GetAllAsync(ct), CoreRecordTypes.WorkTypeCode)?.Types;
         var typeIds = family?.Keys.ToArray() ?? [];
         var pairs = await (from membership in db.WorkTypeGroupMemberships
                            join card in db.DomainObjects on membership.WorkTypeId equals card.Id
@@ -100,7 +100,8 @@ internal static class WorkTypeGroupEndpoints
         }, ct);
     }
 
-    private static Task<IResult> ArchiveAsync(Guid id, HttpRequest http, AppDbContext db, CancellationToken ct)
+    private static Task<IResult> ArchiveAsync(
+        Guid id, HttpRequest http, IDocumentTypeRepository types, AppDbContext db, CancellationToken ct)
     {
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
@@ -112,12 +113,24 @@ internal static class WorkTypeGroupEndpoints
             var active = await ActiveGroups(db, ct);
             var children = active.Values.Where(child => ClassificationTrees.ParentId(child) == id)
                 .Select(child => new { child.Id, Name = child.DisplayName }).OrderBy(child => child.Name).ToList();
-            var workTypes = await (from membership in db.WorkTypeGroupMemberships
-                                  join workType in db.DomainObjects on membership.WorkTypeId equals workType.Id
-                                  where membership.GroupId == id
-                                  orderby workType.DisplayName
-                                  select new { workType.Id, Name = workType.DisplayName }).ToListAsync(ct);
-            if (children.Count > 0 || workTypes.Count > 0)
+            var assignments = await (from membership in db.WorkTypeGroupMemberships
+                                     join workType in db.DomainObjects on membership.WorkTypeId equals workType.Id
+                                     where membership.GroupId == id
+                                     orderby workType.DisplayName
+                                     select new
+                                     {
+                                         workType.Id, workType.CompositeTypeId, workType.DisplayName,
+                                         IsDocument = workType.Facet != null,
+                                     })
+                .ToListAsync(ct);
+            var definitions = assignments.Count == 0 ? null : await types.ReadStableDefinitionsAsync(ct);
+            var family = definitions is null ? null : OwnDoorTypes.FindFamily(definitions, CoreRecordTypes.WorkTypeCode)?.Types;
+            var workTypes = assignments.Select(x => new
+            {
+                x.Id, Name = x.DisplayName,
+                FormerMember = !x.IsDocument && family?.ContainsKey(x.CompositeTypeId) != true,
+            }).ToArray();
+            if (children.Count > 0 || workTypes.Length > 0)
                 return Results.Conflict(new
                 {
                     error = "Перед архивированием перенесите дочерние группы и снимите назначения.",
@@ -132,43 +145,51 @@ internal static class WorkTypeGroupEndpoints
     private static async Task<IResult> AssignmentsAsync(
         Guid id, IMediator mediator, IRepository<DocumentType> types, AppDbContext db, CancellationToken ct)
     {
-        if (await WorkTypeEndpoints.WorkTypeAsync(id, mediator, types, ct) is null)
-            return Results.NotFound();
         // Набор и его версия — одним чтением. Без записи у нового набора версия 0.
-        var saved = await db.WorkTypeGroupSets.AsNoTracking().Where(x => x.WorkTypeId == id)
+        var saved = await db.WorkTypeGroupSets.AsNoTracking()
+            .Where(x => x.WorkTypeId == id && db.DomainObjects.Any(card => card.Id == id && card.Facet == null))
             .Select(x => new
             {
                 x.Version,
                 GroupIds = db.WorkTypeGroupMemberships.Where(m => m.WorkTypeId == x.WorkTypeId)
                     .OrderBy(m => m.GroupId).Select(m => m.GroupId).ToArray(),
             }).SingleOrDefaultAsync(ct);
+        if (saved is null && await WorkTypeEndpoints.WorkTypeAsync(id, mediator, types, ct) is null)
+            return Results.NotFound();
         return Results.Ok(new WorkTypeGroupAssignments(id, FormatVersion(saved?.Version), saved?.GroupIds ?? []));
     }
 
     private static Task<IResult> AssignAsync(
-        Guid id, AssignmentRequest request, HttpRequest http, IMediator mediator,
-        IRepository<DocumentType> types, IDomainObjectRepository objects, AppDbContext db, CancellationToken ct)
+        Guid id, AssignmentRequest request, HttpRequest http, IDocumentTypeRepository types,
+        IDomainObjectRepository objects, AppDbContext db, CancellationToken ct)
     {
         if (RecordIfMatch.Refuse(http, out var seen) is { } refusal) return Task.FromResult(refusal);
         return WriteAsync(db, async () =>
         {
             await using var locked = await objects.ReadForUpdateAsync([id], ct);
-            if (locked.Objects.SingleOrDefault() is not { } entry
-                || await WorkTypeEndpoints.WorkTypeAsync(id, mediator, types, ct) is null)
+            if (locked.Objects.SingleOrDefault() is not { IsDocument: false } entry)
                 return Results.NotFound();
-            if (entry.IsArchived)
-                return Results.Conflict(new { error = "Архивный вид работы сохраняет свои назначения. Верните его из архива для правки." });
+
+            var definitions = await types.ReadStableDefinitionsAsync(ct);
+            var current = OwnDoorTypes.FindFamily(definitions, CoreRecordTypes.WorkTypeCode)?.Types.ContainsKey(entry.CompositeTypeId) == true;
             var set = await db.WorkTypeGroupSets.SingleOrDefaultAsync(x => x.WorkTypeId == id, ct);
+            if (!current && set is null) return Results.NotFound();
+            if (current && entry.IsArchived)
+                return Results.Conflict(new { error = "Архивный вид работы сохраняет свои назначения. Верните его из архива для правки." });
             if (VersionRefusal(seen, set?.Version, "Назначения вида работ") is { } version) return version;
             if (request.GroupIds is null)
                 return Results.BadRequest(new { error = "Передайте список «groupIds». Пустой список снимает все назначения." });
             var wanted = request.GroupIds.ToHashSet();
-            var allowedCount = await db.InTree(ClassificationTrees.WorkType).CountAsync(x => x.ArchivedAt == null && wanted.Contains(x.Id), ct);
-            if (allowedCount != wanted.Count)
-                return Results.BadRequest(new { error = "Список содержит неизвестную или архивную группу. Перечитайте классификатор." });
-
             var before = await db.WorkTypeGroupMemberships.Where(x => x.WorkTypeId == id).ToListAsync(ct);
             var previous = before.Select(x => x.GroupId).ToHashSet();
+            if (!current && !wanted.IsSubsetOf(previous))
+                return Results.BadRequest(new { error = "У записи вне классификатора можно только снять прежние назначения." });
+            if (current)
+            {
+                var allowedCount = await db.InTree(ClassificationTrees.WorkType).CountAsync(x => x.ArchivedAt == null && wanted.Contains(x.Id), ct);
+                if (allowedCount != wanted.Count)
+                    return Results.BadRequest(new { error = "Список содержит неизвестную или архивную группу. Перечитайте классификатор." });
+            }
             if (!previous.SetEquals(wanted))
             {
                 if (set is null)

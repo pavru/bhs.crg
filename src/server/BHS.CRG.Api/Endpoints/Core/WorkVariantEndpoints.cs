@@ -232,7 +232,7 @@ public static class WorkVariantEndpoints
     }
 
     private static IReadOnlyDictionary<Guid, DocumentType>? Family(IReadOnlyList<DocumentType> all) =>
-        CoreDirectories.Family(all, CoreRecordTypes.WorkVariantCode);
+        OwnDoorTypes.FindFamily(all, CoreRecordTypes.WorkVariantCode)?.Types;
 
     /// <summary>Вид работы варианта — по ссылке в его данных; <c>null</c> — ссылки нет.</summary>
     internal static Guid? WorkTypeOf(DomainObject variant) => CoreDirectories.Reference(variant.Data.RootElement, WorkTypeKey);
@@ -253,7 +253,7 @@ public static class WorkVariantEndpoints
     {
         if (Malformed(data) is { } malformed) return malformed;
         var id = CoreDirectories.Reference(data, WorkTypeKey)!.Value;
-        var classifier = CoreDirectories.Family(all, CoreRecordTypes.WorkTypeCode);
+        var classifier = OwnDoorTypes.FindFamily(all, CoreRecordTypes.WorkTypeCode)?.Types;
         var workType = await m.Send(new GetCommonDataEntryQuery(id), ct);
         if (classifier is null || workType is null || workType.IsDocument || !classifier.ContainsKey(workType.CompositeTypeId))
             return Results.BadRequest(new { error = WorkTypeNotFound, field = WorkTypeKey });

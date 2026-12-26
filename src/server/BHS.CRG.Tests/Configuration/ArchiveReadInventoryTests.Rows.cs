@@ -32,7 +32,7 @@ public partial class ArchiveReadInventoryTests
             ByPurpose("дверь видов работ: назначение называет клиент параметром purpose; без него — отказ", nameof(WorkTypeEndpointsTests.Список_двери_по_назначению_и_поиску)),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|var entry = await m.Send(new GetCommonDataEntryQuery(id), ct);"] =
             Shown("вид работы по идентификатору: редактор и действия над ним, архивный — тоже"),
-        ["BHS.CRG.Api/Endpoints/Core/OwnDoorTypes.cs|&& (await m.Send(new CommonDataRefsByIdsQuery([.. family.Keys], [id]), ct)).Count > 0;"] =
+        ["BHS.CRG.Api/Endpoints/Core/OwnDoorTypes.cs|var matches = await m.Send(new CommonDataRefsByIdsQuery([.. families.Keys], [id]), ct);"] =
             Seen("из семьи ли со своей дверью запись для отказа общего адреса: архивный вид работы — тоже вид работы"),
         ["BHS.CRG.Api/Endpoints/Core/OwnDoorWrites.cs|var after = await fresh.ServiceProvider.GetRequiredService<IMediator>().Send(new GetCommonDataEntryQuery(id), ct);"] =
             Seen("новая версия записи после архива дверью видов работ или вариантов — той самой, что только что отправили"),

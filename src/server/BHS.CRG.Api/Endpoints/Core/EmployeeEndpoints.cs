@@ -248,7 +248,7 @@ public static class EmployeeEndpoints
     /// выводить из неё нечего.</para>
     /// </summary>
     internal static IReadOnlyDictionary<Guid, DocumentType>? Family(IReadOnlyList<DocumentType> all) =>
-        CoreDirectories.Family(all, CoreRecordTypes.EmployeeCode);
+        OwnDoorTypes.FindFamily(all, CoreRecordTypes.EmployeeCode)?.Types;
 
     internal static async Task<IReadOnlyDictionary<Guid, DocumentType>?> FamilyAsync(
         IRepository<DocumentType> types, CancellationToken ct = default) => Family(await types.GetAllAsync(ct));

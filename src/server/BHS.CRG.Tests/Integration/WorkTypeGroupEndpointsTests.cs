@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Objects;
@@ -144,6 +145,72 @@ public class WorkTypeGroupEndpointsTests(IntegrationTestFixture fixture) : IAsyn
         Assert.Equal(HttpStatusCode.Conflict, (await WriteAsync(editor, HttpMethod.Put, assignment, saved.Version, body)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await WriteAsync(editor, HttpMethod.Put, assignment, "0", body)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await editor.GetAsync($"{Types}?purpose=choice&groupId={group.Id}&ungrouped=true")).StatusCode);
+    }
+
+    [Fact]
+    public async Task SavedAssignmentsCanBeRemovedAfterCardBecomesAnEmployee()
+    {
+        var (regular, _) = await SeedTypesAsync();
+        var person = await seed.TypeAsync(CoreRecordTypes.PersonCode, "Персона", parentId: regular.CompositeTypeId);
+        var formerType = await seed.TypeAsync("Работник", "Работник", parentId: person.Id);
+        var former = await seed.RecordAsync(formerType.Id, "Бывший вид");
+        using var editor = await EditorAsync();
+        var first = await CreateAsync(editor, "Снять назначение");
+        var second = await CreateAsync(editor, "Архивировать с прежней связью");
+        var third = await CreateAsync(editor, "Оставить назначение");
+        var initial = await AssignAsync(editor, former.Id, "0", [first.Id, second.Id, third.Id]);
+        var regularSet = await AssignAsync(editor, regular.Id, "0", [second.Id]);
+
+        using var configurator = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        using var rename = await configurator.PutAsJsonAsync($"/api/document-types/{formerType.Id}",
+            new { code = CoreRecordTypes.EmployeeCode, name = "Сотрудник", parentId = person.Id });
+        rename.EnsureSuccessStatusCode();
+        using var record = await editor.GetAsync($"{Types}/{former.Id}");
+        Assert.Equal(HttpStatusCode.NotFound, record.StatusCode);
+
+        var path = $"{Types}/{former.Id}/groups";
+        var saved = (await editor.GetFromJsonAsync<Assignments>(path))!;
+        Assert.Equal(initial.Version, saved.Version);
+        Assert.Equal(initial.GroupIds, saved.GroupIds);
+        using var wrongRight = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.EmployeesEdit);
+        using var forbidden = await WriteAsync(wrongRight, HttpMethod.Put, path, saved.Version, new { groupIds = Array.Empty<Guid>() });
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        using var stale = await WriteAsync(editor, HttpMethod.Put, path, "0", new { groupIds = Array.Empty<Guid>() });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var extra = await CreateAsync(editor, "Новая группа для действующих видов");
+        using var add = await WriteAsync(editor, HttpMethod.Put, path, saved.Version, new { groupIds = new[] { extra.Id } });
+        Assert.Equal(HttpStatusCode.BadRequest, add.StatusCode);
+
+        var kept = await AssignAsync(editor, former.Id, saved.Version, [second.Id, third.Id]);
+        Assert.NotEqual(saved.Version, kept.Version);
+        using var archivedFirst = await WriteAsync(editor, HttpMethod.Post, $"{Groups}/{first.Id}/archive", first.Version);
+        Assert.Equal(HttpStatusCode.OK, archivedFirst.StatusCode);
+
+        using var blocked = await WriteAsync(editor, HttpMethod.Post, $"{Groups}/{second.Id}/archive", second.Version);
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
+        Assert.Equal(kept.GroupIds, (await editor.GetFromJsonAsync<Assignments>(path))!.GroupIds);
+        await AssignAsync(editor, regular.Id, regularSet.Version, []);
+
+        // Изменение набора не меняет версию группы. Прежнее подтверждение архива не может удалить связь.
+        var current = await AssignAsync(editor, former.Id, kept.Version, [second.Id]);
+        using var stillBlocked = await WriteAsync(editor, HttpMethod.Post, $"{Groups}/{second.Id}/archive", second.Version);
+        Assert.Equal(HttpStatusCode.Conflict, stillBlocked.StatusCode);
+        var details = await stillBlocked.Content.ReadFromJsonAsync<JsonElement>();
+        var formerMember = Assert.Single(details.GetProperty("workTypes").EnumerateArray());
+        Assert.Equal(former.Id, formerMember.GetProperty("id").GetGuid());
+        Assert.True(formerMember.GetProperty("formerMember").GetBoolean());
+        var unchanged = (await editor.GetFromJsonAsync<Assignments>(path))!;
+        Assert.Equal(current.Version, unchanged.Version);
+        Assert.Equal(current.GroupIds, unchanged.GroupIds);
+        using var staleRemove = await WriteAsync(editor, HttpMethod.Put, path, kept.Version, new { groupIds = Array.Empty<Guid>() });
+        Assert.Equal(HttpStatusCode.Conflict, staleRemove.StatusCode);
+
+        var cleared = await AssignAsync(editor, former.Id, current.Version, []);
+        using var archivedSecond = await WriteAsync(editor, HttpMethod.Post, $"{Groups}/{second.Id}/archive", second.Version);
+        Assert.Equal(HttpStatusCode.OK, archivedSecond.StatusCode);
+        var remaining = (await editor.GetFromJsonAsync<Assignments>(path))!;
+        Assert.Empty(remaining.GroupIds);
+        Assert.Equal(cleared.Version, remaining.Version);
     }
 
     private Task<HttpClient> EditorAsync() =>

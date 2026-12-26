@@ -59,7 +59,7 @@ export function useWorkTypeBranch(branch: string) {
 export function useWorkTypeAssignments(id: string) {
   return useQuery({
     queryKey: assignmentsKey(id),
-    queryFn: () => apiClient.get<Assignments>(assignmentsUrl(id)).then(r => r.data),
+    queryFn: ({ signal }) => apiClient.get<Assignments>(assignmentsUrl(id), { signal }).then(r => r.data),
   });
 }
 
@@ -81,7 +81,10 @@ export function useSaveWorkTypeAssignments(id: string) {
     mutationFn: ({ version, groupIds }: { version: string; groupIds: string[] }) =>
       apiClient.put<Assignments>(assignmentsUrl(id), { groupIds }, ifMatch(version)).then(r => r.data),
     onSuccess: async saved => {
-      qc.setQueryData(assignmentsKey(id), saved);
+      const key = assignmentsKey(id);
+      // Фоновое чтение могло взять снимок до записи.
+      await qc.cancelQueries({ queryKey: key, exact: true });
+      qc.setQueryData(key, saved);
       await invalidate();
     },
   });

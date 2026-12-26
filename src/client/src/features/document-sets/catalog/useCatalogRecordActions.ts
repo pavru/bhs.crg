@@ -18,10 +18,12 @@ export function useCatalogRecordActions(
   const doorOf = (entry: { compositeTypeId: string }) => ownDoorCode(entry.compositeTypeId, types);
   const typeOf = (entry: { compositeTypeId: string }) => systemTypes?.get(entry.compositeTypeId);
   const hasWritePermission = (entry: CommonDataEntry) => can.permission(recordWritePermission(doorOf(entry)));
-  const canEdit = (entry: CommonDataEntry) => systemTypes
-    ? ordinaryDoor(typeOf(entry)?.editEditor) === (doorOf(entry) ?? 'default')
-      && types.some(type => type.id === entry.compositeTypeId)
-    : hasWritePermission(entry);
+  const canEdit = (entry: CommonDataEntry) => {
+    if (!systemTypes) return hasWritePermission(entry);
+    const editor = ordinaryDoor(typeOf(entry)?.editEditor);
+    // Форма пишет по метаданным типа. Список каталога должен разрешать тот же редактор.
+    return types.some(type => type.id === entry.compositeTypeId) && editor === (doorOf(entry) ?? 'default');
+  };
   const deleteDoor = (entry: CommonDataEntry) => systemTypes
     ? ordinaryDoor(typeOf(entry)?.deleteEditor)
     : hasWritePermission(entry) ? doorOf(entry) ?? 'default' : null;
