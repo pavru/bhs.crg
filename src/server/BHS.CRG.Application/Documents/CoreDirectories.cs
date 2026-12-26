@@ -130,6 +130,7 @@ public sealed record WorkTypeKeys(
     public string? WriteCode { get; private init; }
     public string? WriteName { get; private init; }
 
+    private string[] ProjectedUnitKeys { get; init; } = [];
     private string?[] UnitReadOrder { get; init; } = [];
 
     // Прежняя короткая форма писала «Код» даже там, где схема называла это поле иначе.
@@ -137,8 +138,25 @@ public sealed record WorkTypeKeys(
         CoreDirectories.Text(data, Code) is null && CoreDirectories.Text(data, CanonicalCode) is not null
             ? CanonicalCode : Code;
 
-    public string? ReadUnitKey(JsonElement data) => UnitReadOrder.FirstOrDefault(key =>
-        CoreDirectories.Reference(data, key) is { } id && id != Guid.Empty);
+    public string? ReadUnitKey(JsonElement data) =>
+        ReadProjectedUnitKey(data) ?? UnitReadOrder.FirstOrDefault(key => UnitId(data, key) is not null);
+
+    private string? ReadProjectedUnitKey(JsonElement data)
+    {
+        string? projectedKey = null;
+        Guid? projectedId = null;
+        foreach (var key in ProjectedUnitKeys)
+        {
+            if (UnitId(data, key) is not { } id) continue;
+            if (projectedId is { } previous && previous != id) return null;
+            projectedKey ??= key;
+            projectedId = id;
+        }
+        return projectedKey;
+    }
+
+    private static Guid? UnitId(JsonElement data, string? key) =>
+        CoreDirectories.Reference(data, key) is { } id && id != Guid.Empty ? id : null;
 
     /// <param name="unitTypes">Тип единиц и его подтипы: цель поля сверяется с ними.</param>
     public static WorkTypeKeys Of(DocumentType type, IReadOnlyList<DocumentType> all, IReadOnlyCollection<Guid> unitTypes)
@@ -151,7 +169,7 @@ public sealed record WorkTypeKeys(
         var legacyCode = writableText.Contains(CanonicalCode) ? CanonicalCode : null;
         var legacyName = writableText.Contains(CanonicalName) ? CanonicalName : null;
         var (code, name) = IdentityKeys(tagged, legacyCode, legacyName);
-        var (unit, unitReadOrder) = UnitKeys(fields, unitTypes);
+        var (unit, projectedUnitKeys, unitReadOrder) = UnitKeys(fields, unitTypes);
 
         return new WorkTypeKeys(code, name, unit,
             Tagged(FunctionalTag.WorkRequiresLocation), Tagged(FunctionalTag.WorkRequiresMaterials),
@@ -159,6 +177,7 @@ public sealed record WorkTypeKeys(
         {
             WriteCode = code is not null && writableText.Contains(code) ? code : legacyCode,
             WriteName = name is not null && writableText.Contains(name) ? name : legacyName,
+            ProjectedUnitKeys = projectedUnitKeys,
             UnitReadOrder = unitReadOrder,
         };
     }
@@ -177,7 +196,7 @@ public sealed record WorkTypeKeys(
         return (key, legacyName == key ? null : legacyName);
     }
 
-    private static (string? WriteKey, string?[] ReadOrder) UnitKeys(
+    private static (string? WriteKey, string[] Projected, string?[] ReadOrder) UnitKeys(
         IReadOnlyList<SchemaFieldInfo> fields, IReadOnlyCollection<Guid> unitTypes)
     {
         var readable = fields.Where(field => DocumentTypeSchemaReader.IsSingleComposite(field.Type)
@@ -187,14 +206,13 @@ public sealed record WorkTypeKeys(
         var previous = readable.FirstOrDefault(field => !projected.Contains(field.Key))?.Key;
         var canonical = readable.FirstOrDefault(field => field.Key == CoreRecordTypes.UnitCode);
         // Старая короткая форма писала в каноническое поле, а порт читал первое поле с этой целью.
-        // Однозначная проекция имеет приоритет, пока в её поле есть ссылка.
+        // Для записи нужна однозначная схема. При чтении учитываются уже сохранённые ссылки.
         if (projected is [var projectedKey])
-            return (projectedKey, [projectedKey, previous, canonical?.Key]);
+            return (projectedKey, projected, [previous, canonical?.Key]);
 
         var unit = canonical is not null && CanWrite(canonical) ? canonical.Key : null;
         if (unit is null && complex is [{ Key: var soleKey }]) unit = soleKey;
-        // Несколько полей проекции не мешают читать уже сохранённую в одном из них ссылку.
-        return (unit, [previous, canonical?.Key, unit, .. projected]);
+        return (unit, projected, [previous, canonical?.Key, unit, .. projected]);
     }
 
     private static bool CanWrite(SchemaFieldInfo field) => !field.Computed && !field.Locked;

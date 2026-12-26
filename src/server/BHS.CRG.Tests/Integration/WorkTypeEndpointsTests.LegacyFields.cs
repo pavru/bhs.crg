@@ -85,9 +85,11 @@ public partial class WorkTypeEndpointsTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task EstimateQuickCreate_KeepsUnitWrittenBeforeAddingSecondProjectedField(bool insertBefore)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task EstimateQuickCreate_KeepsUnitWrittenBeforeAddingSecondProjectedField(bool insertBefore, bool fillAuxiliary)
     {
         var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
         var identity = """
@@ -97,8 +99,11 @@ public partial class WorkTypeEndpointsTests
             {"key":"{{key}}","type":"complex","typeId":"{{units.Id}}","origin":"module","referenceOnly":true}
             """;
         var first = ProjectedUnit("Ед");
-        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый вид", $$"""{"fields":[{{identity}},{{first}}]}""");
+        var auxiliary = $$"""{"key":"ЕдиницаТары","type":"complex","typeId":"{{units.Id}}"}""";
+        var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый вид",
+            $$"""{"fields":[{{identity}},{{first}},{{auxiliary}}]}""");
         var metre = await seed.RecordAsync(units.Id, "м");
+        var piece = await seed.RecordAsync(units.Id, "шт");
         using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
         var request = new { workType = new { code = "01", name = "Монтаж", unitId = metre.Id, unitName = "м" } };
         using var created = await estimator.PostAsJsonAsync("/api/work-types", request);
@@ -108,12 +113,25 @@ public partial class WorkTypeEndpointsTests
         Assert.Equal(metre.Id, body.GetProperty("data").GetProperty("Ед").GetProperty("entryId").GetGuid());
         Assert.Equal("Ед", body.GetProperty("workTypeFields").GetProperty("unit").GetString());
 
+        if (fillAuxiliary)
+        {
+            var data = body.GetProperty("data").Deserialize<Dictionary<string, JsonElement>>()!;
+            data["ЕдиницаТары"] = JsonSerializer.SerializeToElement(WorkTypeSeed.Ref(piece));
+            using var edit = new HttpRequestMessage(HttpMethod.Put, $"/api/work-types/{id}")
+            {
+                Content = JsonContent.Create(new { displayName = "01 Монтаж", data = JsonSerializer.Serialize(data) }),
+            };
+            edit.Headers.TryAddWithoutValidation("If-Match", body.GetProperty("version").GetString());
+            using var saved = await estimator.SendAsync(edit);
+            saved.EnsureSuccessStatusCode();
+        }
+
         var second = ProjectedUnit("Ед2");
         var fields = insertBefore ? $"{second},{first}" : $"{first},{second}";
         using var admin = await AccessProbe.SignInAsync(fixture, "Admin", "schema");
         using var updated = await admin.PutAsJsonAsync($"/api/document-types/{type.Id}/schema", new
         {
-            schema = $$"""{"fields":[{{identity}},{{fields}}]}""",
+            schema = $$"""{"fields":[{{identity}},{{fields}},{{auxiliary}}]}""",
         });
         updated.EnsureSuccessStatusCode();
 
@@ -121,7 +139,11 @@ public partial class WorkTypeEndpointsTests
         var choice = Assert.Single(list.EnumerateArray());
         Assert.Equal(id, choice.GetProperty("id").GetGuid());
         Assert.Equal("Ед", choice.GetProperty("workTypeFields").GetProperty("unit").GetString());
-        Assert.Equal(metre.Id, choice.GetProperty("data").GetProperty("Ед").GetProperty("entryId").GetGuid());
+        var stored = choice.GetProperty("data");
+        Assert.Equal(metre.Id, stored.GetProperty("Ед").GetProperty("entryId").GetGuid());
+        Assert.False(stored.TryGetProperty("Ед2", out _));
+        if (fillAuxiliary)
+            Assert.Equal(piece.Id, stored.GetProperty("ЕдиницаТары").GetProperty("entryId").GetGuid());
         using var scope = fixture.Services.CreateScope();
         var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
         var read = Assert.Single((await port.GetAsync([id]))!);
