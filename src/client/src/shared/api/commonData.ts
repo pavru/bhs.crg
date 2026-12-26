@@ -35,18 +35,23 @@ const OWN_DOORS: Readonly<Record<string, { base: string; permission: string; scr
 const COMMON = { base: '/common-data', permission: 'core.catalog.edit' };
 
 /**
- * Код семьи со своей дверью, к которой принадлежит тип, — по цепочке предков; `undefined` — запись
- * пишется общим адресом. Тип не найден — тоже общий адрес: дверь по догадке не выбирается.
+ * Сервер сообщает дверь по типу записи. Только для ответа без метаданных ищем точный код по предкам.
  */
 export function ownDoorCode(
-  typeId: string | null | undefined, types: readonly Pick<DocumentType, 'id' | 'code' | 'parentId'>[],
+  typeId: string | null | undefined, types: readonly Pick<DocumentType, 'id' | 'code' | 'parentId' | 'ownDoorCode'>[],
 ): string | undefined {
   const seen = new Set<string>();
   for (let t = types.find(x => x.id === typeId); t && !seen.has(t.id); t = types.find(x => x.id === t!.parentId)) {
+    if (t.ownDoorCode !== undefined) return t.ownDoorCode || undefined;
     if (Object.hasOwn(OWN_DOORS, t.code)) return t.code;
     seen.add(t.id);
   }
   return undefined;
+}
+
+export function ownDoorRoot(types: readonly DocumentType[], code: string) {
+  return types.find(type => type.ownDoorRootId === type.id && type.ownDoorCode === code)
+    ?? types.find(type => type.ownDoorRootId === undefined && type.ownDoorCode === undefined && type.code === code);
 }
 
 /**

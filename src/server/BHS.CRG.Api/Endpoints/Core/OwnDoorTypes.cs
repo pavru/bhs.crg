@@ -35,6 +35,26 @@ public static class OwnDoorTypes
             "Варианты вида работ", "вести классификатор видов работ"),
     ];
 
+    internal sealed record Family(OwnDoor Door, Guid RootId, IReadOnlyDictionary<Guid, DocumentType> Types);
+
+    internal sealed record Selection(IReadOnlyDictionary<Guid, Family> ByType, IReadOnlyDictionary<string, Family> ByCode);
+
+    internal static Selection Select(IReadOnlyList<DocumentType> types)
+    {
+        var byType = new Dictionary<Guid, Family>();
+        var byCode = new Dictionary<string, Family>(StringComparer.Ordinal);
+        foreach (var door in All)
+        {
+            if (CoreDirectories.Family(types, door.TypeCode) is not { } members) continue;
+            var root = members.Values.First(type => type.Code == door.TypeCode);
+            var family = new Family(door, root.Id, members);
+            byCode.Add(door.TypeCode, family);
+            foreach (var id in members.Keys)
+                byType.TryAdd(id, family);
+        }
+        return new Selection(byType, byCode);
+    }
+
     /// <summary>
     /// Отказ общего адреса записи справочника со своей дверью — или <c>null</c>, если запись не из
     /// него. Общий адрес зовёт его на заведении (по типу), правке, удалении и отправке в архив (по

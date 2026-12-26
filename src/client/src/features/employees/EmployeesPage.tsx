@@ -14,7 +14,7 @@ import { useListDetailView } from '@/shared/ui/listDetailView';
 import { useRememberedSelection } from '@/shared/hooks/useRememberedSelection';
 import { useCan } from '@/shared/api/access';
 import { useListDocumentTypes } from '@/shared/api/documentTypes';
-import { EMPLOYEE_CODE, ownDoorCode } from '@/shared/api/commonData';
+import { EMPLOYEE_CODE, ownDoorCode, ownDoorRoot } from '@/shared/api/commonData';
 import { resolveEffectiveFields } from '@/shared/api/schema';
 import { useCreateEmployeeDirectory, useEmployees, type DirectoryMissing, type Employee } from '@/shared/api/employees';
 import type { DocumentType } from '@/shared/api/types';
@@ -36,7 +36,7 @@ const LAST_KEY = 'employees-last';
  */
 export function EmployeesPage() {
   const { data, isLoading, isError } = useEmployees();
-  const { data: types = [] } = useListDocumentTypes();
+  const { data: types = [], isPending: typesPending } = useListDocumentTypes();
   const can = useCan();
   const canEdit = can.permission('core.employees.edit');
   const ld = useListDetailView();
@@ -105,9 +105,9 @@ export function EmployeesPage() {
 
       {matching && <MatchAccountsDialog onClose={() => setMatching(false)} />}
       <Modal open={adding} onOpenChange={setAdding} title="Новый сотрудник" wide flushBody>
-        {adding && (
+        {adding && !typesPending && (
           <CatalogEntryForm entry={null} compositeTypes={familyTypes} allDocTypes={types} scope="System" scopeId={null}
-            onClose={() => setAdding(false)} />
+            defaultType={ownDoorRoot(familyTypes, EMPLOYEE_CODE)} onClose={() => setAdding(false)} />
         )}
       </Modal>
     </>

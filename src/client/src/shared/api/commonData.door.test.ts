@@ -2,6 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { EMPLOYEE_CODE, WORK_TYPE_CODE, WORK_VARIANT_CODE, archiveRequest, ownDoorCode, recordWriteBase, recordWritePermission } from './commonData';
 
 describe('адрес записи по типу — дверь видов работ (WORK-59)', () => {
+  it.each([
+    [WORK_TYPE_CODE, '/work-types', 'core.worktypes.edit'],
+    [WORK_VARIANT_CODE, '/work-variants', 'core.worktypes.edit'],
+    [EMPLOYEE_CODE, '/employees', 'core.employees.edit'],
+  ])('использует серверное семейство %s для общей формы', (code, base, permission) => {
+    const types = [
+      { id: 'root', code, parentId: null, ownDoorCode: code },
+      { id: 'child', code: `${code}Подтип`, parentId: 'root', ownDoorCode: code },
+      { id: 'ordinary', code: 'ОбычныйТип', parentId: 'root', ownDoorCode: null },
+      { id: 'empty', code: 'ОбычныйТип2', parentId: 'root', ownDoorCode: '' },
+    ];
+    const door = ownDoorCode('child', types.slice(1));
+    expect(recordWriteBase(door)).toBe(base);
+    expect(recordWritePermission(door)).toBe(permission);
+    expect(recordWriteBase(ownDoorCode('ordinary', types))).toBe('/common-data');
+    expect(recordWriteBase(ownDoorCode('empty', types))).toBe('/common-data');
+  });
+
   it('вид работы пишется своей дверью, остальное — общим адресом', () => {
     expect(recordWriteBase(WORK_TYPE_CODE)).toBe('/work-types');
     expect(recordWriteBase('Организация')).toBe('/common-data');

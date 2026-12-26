@@ -15,7 +15,7 @@ import { WorkPlanItemPurgeDialog } from './WorkPlanItemPurgeDialog';
 import { PickRow } from './PickRow';
 import { usePurgeBatchControls } from './usePurgeBatchControls';
 import {
-  useListCommonData, useCommonDataForScope, archiveOffered, recordWritePermission, WORK_TYPE_CODE,
+  useListCommonData, useCommonDataForScope, archiveOffered, ownDoorRoot, recordWritePermission, WORK_TYPE_CODE,
 } from '@/shared/api/commonData';
 import { useCan } from '@/shared/api/access';
 import { CLASSIFICATION_GROUP_TYPE_ID } from '@/shared/api/classificationTrees';
@@ -185,8 +185,10 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
 
   const selectedType = filterTypeId && filterTypeId !== NO_TYPE
     ? visibleTypes.find(t => t.id === filterTypeId) : undefined;
-  const workTypeRoot = visibleTypes.find(t => t.code === WORK_TYPE_CODE) ?? compositeTypes.find(t => t.code === WORK_TYPE_CODE);
-  const workTypeRootId = system?.workTypeRootId ?? workTypeRoot?.id;
+  const workTypeRoot = system
+    ? typesById.get(system.workTypeRootId ?? '') ?? compositeTypes.find(t => t.id === system.workTypeRootId)
+    : ownDoorRoot(allDocTypes, WORK_TYPE_CODE);
+  const workTypeRootId = system ? system.workTypeRootId ?? undefined : workTypeRoot?.id;
   const workTypeIds = new Set(system?.workTypeTypeIds);
   const inWorkTypeFamily = (e: { compositeTypeId: string }) =>
     system ? workTypeIds.has(e.compositeTypeId) : doorOf(e) === WORK_TYPE_CODE;

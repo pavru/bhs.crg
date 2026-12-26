@@ -6,6 +6,12 @@ import type { TypstRender } from './schema';
 import { reportDetailsSchemaKey } from './workReports';
 import { invalidateQualityMaterials } from './qualityDocs';
 
+/** Старые ответы не содержат полей, у общего редактора сервер возвращает null. */
+export interface OwnDoorTypeFields {
+  ownDoorCode?: string | null;
+  ownDoorRootId?: string | null;
+}
+
 /** Проблема сборки Typst-блоков (issue #309, фаза 2). Глобальна: `typeId` — где живёт блок. */
 export interface TypstBlockProblem {
   severity: 'error' | 'warning';

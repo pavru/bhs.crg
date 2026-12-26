@@ -70,6 +70,42 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
     }
 
+    [Theory]
+    [InlineData(CoreRecordTypes.EmployeeCode, CorePermissions.EmployeesEdit)]
+    [InlineData(CoreRecordTypes.WorkTypeCode, CorePermissions.WorkTypesEdit)]
+    [InlineData(CoreRecordTypes.WorkVariantCode, CorePermissions.WorkTypesEdit)]
+    public async Task TypeReadsAndCatalogAgreeOnTheExactRootAndItsSubtype(string code, string permission)
+    {
+        var seed = new WorkTypeSeed(fixture);
+        var ordinary = await seed.TypeAsync(code.ToLowerInvariant(), "Одноимённый тип");
+        var root = await seed.TypeAsync(code, "Точный корень");
+        var subtype = await seed.TypeAsync(code + "Подтип", "Подтип", parentId: root.Id);
+        await seed.RecordAsync(subtype.Id, "Запись подтипа");
+        await seed.RecordAsync(ordinary.Id, "Обычная запись");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, permission);
+
+        const string path = "/api/document-types";
+        var types = (await editor.GetFromJsonAsync<JsonElement[]>(path + "?kind=Composite"))!;
+        foreach (var type in new[] { ordinary, root, subtype })
+        {
+            var selected = Assert.Single(types, item => item.GetProperty("id").GetGuid() == type.Id);
+            var individual = await editor.GetFromJsonAsync<JsonElement>($"{path}/{type.Id}");
+            var expectedCode = type == ordinary ? null : code;
+            foreach (var view in new[] { selected, individual })
+            {
+                Assert.Equal(expectedCode, view.GetProperty("ownDoorCode").GetString());
+                Assert.Equal(expectedCode is null ? null : root.Id.ToString(), view.GetProperty("ownDoorRootId").GetString());
+            }
+        }
+
+        var catalog = (await editor.GetFromJsonAsync<CatalogView>(Catalog))!;
+        Assert.Contains(catalog.Types, type => type.Id == subtype.Id && type.EditEditor == code);
+        Assert.Contains(catalog.Types, type => type.Id == ordinary.Id && type.EditEditor == "default");
+        Assert.Contains(subtype.Id, catalog.CreateTypeIds);
+        if (code == CoreRecordTypes.WorkTypeCode) Assert.Equal(root.Id, catalog.WorkTypeRootId);
+    }
+
     [Fact]
     public async Task GeneralWriterAndWorkEditorGetDifferentEditorCapabilities()
     {

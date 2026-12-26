@@ -57,7 +57,7 @@ import { Tooltip } from '@/shared/ui/Tooltip';
 // ─── Catalog entry form (create + edit, shared by CatalogResource) ───────────
 
 export function CatalogEntryForm({
-  entry, compositeTypes, documentTypes = [], allDocTypes, scope, scopeId, setId, onClose,
+  entry, compositeTypes, documentTypes = [], allDocTypes, scope, scopeId, setId, defaultType, onClose,
 }: {
   entry?: CommonDataEntry | null;
   compositeTypes: DocumentType[];
@@ -66,13 +66,15 @@ export function CatalogEntryForm({
   scope: CatalogScope;
   scopeId: string | null;
   setId?: string;
+  defaultType?: DocumentType;
   onClose: () => void;
 }) {
   const [displayName, setDisplayName] = useState(entry?.displayName ?? '');
   const [aliases, setAliases] = useState<string[]>(entry?.aliases ?? []);
-  const [typeId, setTypeId] = useState(entry?.compositeTypeId ?? '');
+  const [typeId, setTypeId] = useState(entry?.compositeTypeId ?? defaultType?.id ?? '');
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [values, setValues] = useState<Record<string, unknown>>(() => entry?.data ?? {});
+  const [values, setValues] = useState<Record<string, unknown>>(() => entry?.data
+    ?? (defaultType ? getDefaultValues(resolveEffectiveFields(defaultType, allDocTypes)) : {}));
   /**
    * Поля, заполненные распознаванием и ещё не тронутые человеком (issue #807): сразу после
    * подстановки распознанное неотличимо от набранного руками, а проверять надо именно его.
