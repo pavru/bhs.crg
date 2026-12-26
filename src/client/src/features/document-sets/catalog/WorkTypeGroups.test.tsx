@@ -134,6 +134,47 @@ it('просит отдельно снять прежнее назначение
     { headers: { 'If-Match': '1' } });
 });
 
+it('сохраняет выбранную карточку и показывает запоздалый 409 при снятии назначения', async () => {
+  const close = vi.fn();
+  vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409, data: {
+    error: 'Снимите назначения.', workTypes: [
+      { id: 'w1', name: 'Первая карточка', formerMember: true },
+      { id: 'w2', name: 'Вторая карточка', formerMember: true },
+    ],
+  } } });
+  let rejectRemoval!: (error: unknown) => void;
+  vi.mocked(apiClient.put).mockReturnValueOnce(new Promise((_, reject) => { rejectRemoval = reject; }));
+
+  mount(<EditWorkTypeGroup group={groups[0]} groups={groups} initialParent="" onClose={close} onArchive={vi.fn()} />);
+  const dialog = screen.getByRole('dialog', { name: 'Редактировать группу' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'В архив' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Подтвердить архивирование' }));
+  fireEvent.click(await within(dialog).findByRole('button', { name: 'Снять прежнее назначение · Первая карточка' }));
+  fireEvent.click(await within(dialog).findByRole('button', { name: 'Подтвердить снятие' }));
+  await waitFor(() => expect(dialog.getAttribute('data-modal-state')).toBe('busy'));
+  const other = within(dialog).getByRole('button', { name: 'Снять прежнее назначение · Вторая карточка' });
+  const cancel = within(dialog).getByRole('button', { name: 'Отмена' });
+  expect(cancel.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(cancel);
+  for (const button of [other, within(dialog).getByRole('button', { name: 'Сохранить' }),
+    within(dialog).getByRole('button', { name: 'Подтвердить архивирование' })]) {
+    expect(button.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(button);
+  }
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+
+  rejectRemoval({ response: { status: 409, data: { error: 'Назначения изменились.' } } });
+  const first = within(dialog).getByText('Первая карточка', { selector: 'li' });
+  expect((await within(first).findByRole('alert')).textContent).toBe('Назначения изменились.');
+  expect(within(first).getByRole('button', { name: 'Перечитать назначения' })).toBeTruthy();
+  expect(close).not.toHaveBeenCalled();
+  expect(apiClient.get).not.toHaveBeenCalledWith('/work-types/w2/groups');
+  expect(apiClient.post).toHaveBeenCalledTimes(1);
+  expect(apiClient.put).toHaveBeenCalledTimes(1);
+  expect(other.hasAttribute('disabled')).toBe(false);
+  expect(cancel.hasAttribute('aria-disabled')).toBe(false);
+});
+
 it('на уровне стройки показывает группы всех строк и выделяет открытую карточку', async () => {
   const original = vi.mocked(apiClient.get).getMockImplementation()!;
   vi.mocked(apiClient.get).mockImplementation(async (path, config) => {

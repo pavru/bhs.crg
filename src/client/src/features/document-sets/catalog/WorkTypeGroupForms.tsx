@@ -19,7 +19,9 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   const [parent, setParent] = useState(group ? group.parentId ?? '' : initialParent);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [selectedFormer, setSelectedFormer] = useState<string>();
+  const [removing, setRemoving] = useState(false);
   const write = useWriteWorkTypeGroup();
+  const busy = write.isPending || removing;
   const groupById = new Map(groups.map(item => [item.id, item]));
   const allowedParents = groups.filter(item => {
     for (let ancestor: WorkTypeGroup | undefined = item; ancestor;
@@ -44,7 +46,7 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   }
 
   return <Modal open onOpenChange={open => { if (!open) onClose(); }} title={group ? 'Редактировать группу' : 'Новая группа'}
-    busy={write.isPending} isDirty={dirty} footer={<>
+    busy={busy} isDirty={dirty} footer={<>
       {group && <ModalAction disabled={!!stale} onClick={archive}>{confirmArchive ? 'Подтвердить архивирование' : 'В архив'}</ModalAction>}
       <ModalExit>Отмена</ModalExit>
       <ModalPrimary disabled={!name.trim() || !!stale} onClick={save}>Сохранить</ModalPrimary>
@@ -69,8 +71,8 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
         <ul className="space-y-2 text-body-medium">{blockers.workTypes.map(item => <li key={item.id}>
           {item.name}
           {group && item.formerMember && (selectedFormer === item.id
-            ? <RemoveFormerAssignment id={item.id} groupId={group.id} />
-            : <Button variant="text" aria-label={`Снять прежнее назначение · ${item.name}`}
+            ? <RemoveFormerAssignment id={item.id} groupId={group.id} onRemovingChange={setRemoving} />
+            : <Button variant="text" disabled={busy} aria-label={`Снять прежнее назначение · ${item.name}`}
               onClick={() => setSelectedFormer(item.id)}>Снять прежнее назначение</Button>)}
         </li>)}</ul>
       </div>}
@@ -78,25 +80,37 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   </Modal>;
 }
 
-function RemoveFormerAssignment({ id, groupId }: { id: string; groupId: string }) {
+function RemoveFormerAssignment({ id, groupId, onRemovingChange }: {
+  id: string; groupId: string; onRemovingChange: (removing: boolean) => void;
+}) {
   const assignments = useWorkTypeAssignments(id);
   const remove = useSaveWorkTypeAssignments(id);
   const current = assignments.data;
   const hasGroup = current?.groupIds.includes(groupId);
 
+  async function detach() {
+    if (!current) return;
+    onRemovingChange(true);
+    try {
+      await remove.mutateAsync({ version: current.version, groupIds: current.groupIds.filter(group => group !== groupId) });
+    } catch {
+      // Ошибку показывает строка назначения.
+    } finally {
+      onRemovingChange(false);
+    }
+  }
+
   if (assignments.isPending) return <p role="status">Читаем назначения…</p>;
   if (assignments.isError || remove.isError) return <div className="space-y-2">
     <p role="alert">{apiError(remove.error ?? assignments.error, 'Не удалось снять назначение.')}</p>
-    <Button variant="text" loading={assignments.isFetching} onClick={async () => {
+    <Button variant="text" loading={assignments.isFetching} disabled={remove.isPending} onClick={async () => {
       if ((await assignments.refetch()).isSuccess) remove.reset();
     }}>Перечитать назначения</Button>
   </div>;
   if (!hasGroup) return <p role="status">Назначение снято. Можно повторить архивирование.</p>;
 
   return <Button variant="text" loading={remove.isPending} disabled={assignments.isFetching}
-    onClick={() => {
-      if (current) remove.mutate({ version: current.version, groupIds: current.groupIds.filter(group => group !== groupId) });
-    }}>Подтвердить снятие</Button>;
+    onClick={detach}>Подтвердить снятие</Button>;
 }
 
 export function WorkTypeMemberships({ id, name, canEdit }: { id: string; name: string; canEdit: boolean }) {
