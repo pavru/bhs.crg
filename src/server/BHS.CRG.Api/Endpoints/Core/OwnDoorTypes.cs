@@ -14,8 +14,8 @@ namespace BHS.CRG.Api.Endpoints.Core;
 /// отказа. Зеркало на клиенте — <c>OWN_DOORS</c> в
 /// <c>shared/api/commonData.ts</c>.
 ///
-/// <para>Справочник — по коду КОРНЯ, и закрыта вся его семья: запись подтипа вида работы — тоже вид
-/// работы (<see cref="CoreDirectories.Family" />).</para>
+/// <para>Дверь выбирает ближайший точный корень по цепочке предков, включая сам тип.
+/// Вложенный справочник вместе со своими подтипами сохраняет собственную дверь.</para>
 /// </summary>
 public static class OwnDoorTypes
 {
@@ -39,20 +39,37 @@ public static class OwnDoorTypes
 
     internal sealed record Selection(IReadOnlyDictionary<Guid, Family> ByType, IReadOnlyDictionary<string, Family> ByCode);
 
+    internal static Family? FindFamily(IReadOnlyList<DocumentType> types, string code) =>
+        Select(types).ByCode.GetValueOrDefault(code);
+
     internal static Selection Select(IReadOnlyList<DocumentType> types)
     {
+        var typesById = types.ToDictionary(type => type.Id);
+        var doorsByCode = All.ToDictionary(door => door.TypeCode, StringComparer.Ordinal);
         var byType = new Dictionary<Guid, Family>();
         var byCode = new Dictionary<string, Family>(StringComparer.Ordinal);
-        foreach (var door in All)
+        foreach (var group in types.GroupBy(type => NearestRoot(type, typesById, doorsByCode)))
         {
-            if (CoreDirectories.Family(types, door.TypeCode) is not { } members) continue;
-            var root = members.Values.First(type => type.Code == door.TypeCode);
-            var family = new Family(door, root.Id, members);
-            byCode.Add(door.TypeCode, family);
-            foreach (var id in members.Keys)
-                byType.TryAdd(id, family);
+            if (group.Key is not { } root) continue;
+            var family = new Family(doorsByCode[root.Code], root.Id, group.ToDictionary(type => type.Id));
+            byCode.Add(root.Code, family);
+            foreach (var id in family.Types.Keys)
+                byType.Add(id, family);
         }
         return new Selection(byType, byCode);
+    }
+
+    private static DocumentType? NearestRoot(DocumentType type, IReadOnlyDictionary<Guid, DocumentType> types,
+        IReadOnlyDictionary<string, OwnDoor> doors)
+    {
+        DocumentType? current = type;
+        // Та же граница глубины, что у CoreDirectories.Family.
+        for (var depth = 0; current is not null && depth < 32; depth++)
+        {
+            if (doors.ContainsKey(current.Code)) return current;
+            current = current.ParentId is { } parentId ? types.GetValueOrDefault(parentId) : null;
+        }
+        return null;
     }
 
     /// <summary>
@@ -75,23 +92,21 @@ public static class OwnDoorTypes
     internal static async Task<IResult?> RefuseCommonPathAsync(
         Guid? recordId, Guid? typeId, IMediator m, IRepository<DocumentType> types, CancellationToken ct)
     {
-        var all = await types.GetAllAsync(ct);
-        foreach (var door in All)
+        var families = Select(await types.GetAllAsync(ct)).ByType;
+        if (typeId is null && recordId is { } id && families.Count > 0)
         {
-            if (CoreDirectories.Family(all, door.TypeCode) is not { } family) continue;
-            var closed = typeId is { } type
-                ? family.ContainsKey(type)
-                : recordId is { } id
-                  && (await m.Send(new CommonDataRefsByIdsQuery([.. family.Keys], [id]), ct)).Count > 0;
-            if (closed)
-                return Results.Conflict(new
-                {
-                    error = $"{door.Plural} ведутся своим адресом — {door.Door}, под правом «{door.Right}» " +
-                            $"({door.Permission}). Общий адрес справочников их не заводит, не правит, не " +
-                            "удаляет и не отправляет в архив.",
-                    door = door.Door,
-                });
+            var matches = await m.Send(new CommonDataRefsByIdsQuery([.. families.Keys], [id]), ct);
+            typeId = matches.SingleOrDefault()?.CompositeTypeId;
         }
-        return null;
+        if (typeId is not { } type || !families.TryGetValue(type, out var family)) return null;
+
+        var door = family.Door;
+        return Results.Conflict(new
+        {
+            error = $"{door.Plural} ведутся своим адресом — {door.Door}, под правом «{door.Right}» " +
+                    $"({door.Permission}). Общий адрес справочников их не заводит, не правит, не " +
+                    "удаляет и не отправляет в архив.",
+            door = door.Door,
+        });
     }
 }

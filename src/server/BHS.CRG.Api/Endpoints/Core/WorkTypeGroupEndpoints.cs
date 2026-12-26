@@ -37,7 +37,7 @@ internal static class WorkTypeGroupEndpoints
     private static async Task<IResult> ListMembershipsAsync(CatalogScope scope, Guid? scopeId,
         IRepository<DocumentType> types, AppDbContext db, CancellationToken ct)
     {
-        var family = CoreDirectories.Family(await types.GetAllAsync(ct), CoreRecordTypes.WorkTypeCode);
+        var family = OwnDoorTypes.FindFamily(await types.GetAllAsync(ct), CoreRecordTypes.WorkTypeCode)?.Types;
         var typeIds = family?.Keys.ToArray() ?? [];
         var pairs = await (from membership in db.WorkTypeGroupMemberships
                            join card in db.DomainObjects on membership.WorkTypeId equals card.Id

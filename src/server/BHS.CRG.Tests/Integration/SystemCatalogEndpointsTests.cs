@@ -107,6 +107,98 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
     }
 
     [Fact]
+    public async Task EmployeeDirectoryUnderWorkTypesKeepsItsOwnEditorAndWritePermission()
+    {
+        var (_, workType) = await new WorkTypeSeed(fixture).ClassifierAsync();
+        using var configurator = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        using var employeeEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead,
+            CorePermissions.CatalogRead, CorePermissions.EmployeesRead, CorePermissions.EmployeesEdit);
+        using var workEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead,
+            CorePermissions.CatalogRead, CorePermissions.WorkTypesEdit);
+        using var generalEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogEdit);
+
+        var personId = await CreateSubtypeAsync(configurator, CoreRecordTypes.PersonCode, workType.Id);
+        using var directory = await employeeEditor.PostAsync("/api/employees/directory", null);
+        directory.EnsureSuccessStatusCode();
+        var types = (await employeeEditor.GetFromJsonAsync<JsonElement[]>("/api/document-types"))!;
+        var root = Assert.Single(types, type => type.GetProperty("code").GetString() == CoreRecordTypes.EmployeeCode);
+        var rootId = root.GetProperty("id").GetGuid();
+        var subtype = await CreateSubtypeAsync(configurator, "Монтажник", rootId);
+        Assert.Equal(personId, root.GetProperty("parentId").GetGuid());
+        var child = await employeeEditor.GetFromJsonAsync<JsonElement>($"/api/document-types/{subtype}");
+        foreach (var shape in new[] { root, child })
+        {
+            Assert.Equal(CoreRecordTypes.EmployeeCode, shape.GetProperty("ownDoorCode").GetString());
+            Assert.Equal(rootId, shape.GetProperty("ownDoorRootId").GetGuid());
+        }
+
+        const string card = """{"ТабельныйНомер":"2385"}""";
+        using var rootCreated = await employeeEditor.PostAsJsonAsync("/api/employees", new { displayName = "Павел", data = card });
+        using var childCreated = await employeeEditor.PostAsJsonAsync("/api/employees",
+            new { compositeTypeId = subtype, displayName = "Пётр", data = """{"ТабельныйНомер":"2386"}""" });
+        rootCreated.EnsureSuccessStatusCode();
+        childCreated.EnsureSuccessStatusCode();
+        var rootRecord = await rootCreated.Content.ReadFromJsonAsync<JsonElement>();
+        var childRecord = await childCreated.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(rootId, rootRecord.GetProperty("compositeTypeId").GetGuid());
+        Assert.Equal(subtype, childRecord.GetProperty("compositeTypeId").GetGuid());
+
+        var allowed = (await employeeEditor.GetFromJsonAsync<CatalogView>(Catalog))!;
+        var denied = (await workEditor.GetFromJsonAsync<CatalogView>(Catalog))!;
+        Assert.Equal(workType.Id, allowed.WorkTypeRootId);
+        foreach (var typeId in new[] { rootId, subtype })
+        {
+            Assert.Contains(typeId, allowed.CreateTypeIds);
+            Assert.DoesNotContain(typeId, denied.CreateTypeIds);
+            Assert.DoesNotContain(typeId, allowed.WorkTypeTypeIds);
+            var available = Assert.Single(allowed.Types, type => type.Id == typeId);
+            Assert.Equal(CoreRecordTypes.EmployeeCode, available.EditEditor);
+            Assert.Equal(CoreRecordTypes.EmployeeCode, available.DeleteEditor);
+            Assert.Equal(CoreRecordTypes.EmployeeCode, available.ArchiveEditor);
+            Assert.Equal(CoreRecordTypes.EmployeeCode, available.UnarchiveEditor);
+            var unavailable = Assert.Single(denied.Types, type => type.Id == typeId);
+            Assert.Null(unavailable.EditEditor);
+            Assert.Null(unavailable.DeleteEditor);
+            Assert.Null(unavailable.ArchiveEditor);
+            Assert.Null(unavailable.UnarchiveEditor);
+        }
+
+        var childId = childRecord.GetProperty("id").GetGuid();
+        var version = childRecord.GetProperty("version").GetString()!;
+        using var refused = await workEditor.PostAsJsonAsync("/api/work-types",
+            new { compositeTypeId = subtype, displayName = "Чужая карточка", data = card });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        using var refusedArchive = await generalEditor.PostAsync($"/api/common-data/{childId}/archive", null);
+        Assert.Equal(HttpStatusCode.Conflict, refusedArchive.StatusCode);
+        Assert.Equal("/api/employees", (await refusedArchive.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("door").GetString());
+        foreach (var (caller, path, status) in new[]
+        {
+            (workEditor, $"/api/work-types/{childId}", HttpStatusCode.NotFound),
+            (workEditor, $"/api/employees/{childId}", HttpStatusCode.Forbidden),
+            (employeeEditor, $"/api/employees/{childId}", HttpStatusCode.OK),
+        })
+        {
+            using var update = new HttpRequestMessage(HttpMethod.Put, path)
+            {
+                Content = JsonContent.Create(new { displayName = "Пётр Петров", data = """{"ТабельныйНомер":"2386"}""" }),
+            };
+            update.Headers.TryAddWithoutValidation("If-Match", version);
+            using var response = await caller.SendAsync(update);
+            Assert.Equal(status, response.StatusCode);
+        }
+    }
+
+    private static async Task<Guid> CreateSubtypeAsync(HttpClient client, string code, Guid parentId)
+    {
+        using var response = await client.PostAsJsonAsync("/api/document-types", new
+        {
+            name = code, code, parentId, kind = "Composite", schema = """{"fields":[]}""", module = "core",
+        });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+    }
+
+    [Fact]
     public async Task GeneralWriterAndWorkEditorGetDifferentEditorCapabilities()
     {
         var seed = new WorkVariantSeed(fixture);

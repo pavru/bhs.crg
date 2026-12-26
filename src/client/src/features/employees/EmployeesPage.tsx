@@ -36,7 +36,9 @@ const LAST_KEY = 'employees-last';
  */
 export function EmployeesPage() {
   const { data, isLoading, isError } = useEmployees();
-  const { data: types = [], isPending: typesPending } = useListDocumentTypes();
+  const typeQuery = useListDocumentTypes();
+  const { data: types = [] } = typeQuery;
+  const typeLoadFailed = typeQuery.isError && !typeQuery.data;
   const can = useCan();
   const canEdit = can.permission('core.employees.edit');
   const ld = useListDetailView();
@@ -105,7 +107,15 @@ export function EmployeesPage() {
 
       {matching && <MatchAccountsDialog onClose={() => setMatching(false)} />}
       <Modal open={adding} onOpenChange={setAdding} title="Новый сотрудник" wide flushBody>
-        {adding && !typesPending && (
+        {typeQuery.isPending && <p role="status" className="p-6 text-body-medium">Загрузка типов сотрудников…</p>}
+        {typeLoadFailed && (
+          <div className="p-6 space-y-2">
+            <p role="alert" className="text-error">Не удалось загрузить типы сотрудников.</p>
+            <Button variant="outlined" loading={typeQuery.isFetching}
+              onClick={() => void typeQuery.refetch()}>Повторить чтение</Button>
+          </div>
+        )}
+        {adding && !typeQuery.isPending && !typeLoadFailed && (
           <CatalogEntryForm entry={null} compositeTypes={familyTypes} allDocTypes={types} scope="System" scopeId={null}
             defaultType={ownDoorRoot(familyTypes, EMPLOYEE_CODE)} onClose={() => setAdding(false)} />
         )}
