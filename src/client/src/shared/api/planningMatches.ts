@@ -107,8 +107,9 @@ export interface WorkTypeChoice {
 interface RecordRef { entryId?: string; displayName?: string }
 
 export function workTypeChoice(entry: CommonDataEntry): WorkTypeChoice {
-  const unit = entry.data['ЕдиницаИзмерения'] as RecordRef | undefined;
-  const code = entry.data['Код'];
+  const keys = entry.workTypeFields ?? { code: 'Код', unit: 'ЕдиницаИзмерения' };
+  const unit = keys.unit ? entry.data[keys.unit] as RecordRef | undefined : undefined;
+  const code = entry.workTypeFields?.codeText ?? (keys.code ? entry.data[keys.code] : undefined);
   return {
     id: entry.id,
     name: entry.displayName,
@@ -214,11 +215,7 @@ export function useCreateWorkType() {
   return useMutation({
     mutationFn: (w: NewWorkType) => apiClient.post<CommonDataEntry>('/work-types', {
       displayName: `${w.code} ${w.name}`.trim(),
-      data: JSON.stringify({
-        Код: w.code,
-        Наименование: w.name,
-        ЕдиницаИзмерения: { $ref: 'catalog', entryId: w.unit.id, displayName: w.unit.name },
-      }),
+      workType: { code: w.code, name: w.name, unitId: w.unit.id, unitName: w.unit.name },
     }).then(r => workTypeChoice(r.data)),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: WORK_TYPE_CHOICES });

@@ -36,6 +36,45 @@ namespace BHS.CRG.Tests.Integration;
 public class InvoiceLineTests(InvoiceLineHost host) : InvoiceLineTestBase(host)
 {
     [Fact]
+    public async Task Создание_из_счёта_сохраняет_артикул_в_старом_ключе_номенклатуры()
+    {
+        var (client, _) = await SignInAsync("Admin");
+        var invoice = await CreateAsync(client);
+        var root = await TypeAsync(TestDirectories.NomenclatureCode, "Номенклатура");
+        var type = await TypeAsync("ПозицияИзСчёта", "Позиция из счёта", """
+            {"fields":[{"key":"Название","type":"string","tags":["identity:1"]},
+              {"key":"КодПоставщика","title":"Артикул поставщика","type":"string","tags":["identity:2","nomenclature.article"]}]}
+            """, root);
+        const string article = "BOX-19";
+        var line = Line(null, quantity: 1, price: 20, text: "Коробка монтажная");
+        line["supplierCode"] = article;
+        await LinesAsync(client, invoice, [line]);
+        var source = (await ReadAsync(client, invoice)).GetProperty("lines")[0];
+
+        using var created = await client.PostAsJsonAsync("/api/nomenclature", new
+        {
+            typeId = type,
+            values = new Dictionary<string, string?>
+            {
+                ["Название"] = source.GetProperty("supplierText").GetString(),
+                ["КодПоставщика"] = source.GetProperty("supplierCode").GetString(),
+            },
+            refs = new Dictionary<string, Guid>(),
+        });
+        await OkAsync(created);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        using var scope = host.Services.CreateScope();
+        var stored = await scope.ServiceProvider.GetRequiredService<IMediator>().Send(new GetCommonDataEntryQuery(id));
+        Assert.Equal(article, stored!.Data.RootElement.GetProperty("КодПоставщика").GetString());
+        Assert.False(stored.Data.RootElement.TryGetProperty("Артикул", out _));
+
+        line["id"] = source.GetProperty("id").GetString();
+        line["nomenclature"] = Reference(id);
+        var assigned = await LinesAsync(client, invoice, [line]);
+        Assert.Equal(id, assigned.GetProperty("lines")[0].GetProperty("nomenclatureId").GetGuid());
+    }
+
+    [Fact]
     public async Task Строки_сохраняются_набором_и_приезжают_со_счётом()
     {
         var (client, _) = await SignInAsync("Admin");

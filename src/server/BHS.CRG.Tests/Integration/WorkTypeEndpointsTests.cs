@@ -17,7 +17,7 @@ namespace BHS.CRG.Tests.Integration;
 /// Ради этого дверь и заведена: до неё право было у сметчика, а записать вид работы он не мог.</para>
 /// </summary>
 [Collection("Integration")]
-public class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLifetime
+public partial class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IAsyncLifetime
 {
     private readonly WorkTypeSeed seed = new(fixture);
 

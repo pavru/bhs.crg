@@ -53,7 +53,7 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
 
         var keys = family.ToDictionary(t => t.Key, t => WorkTypeKeys.Of(t.Value, all, [.. units.Keys]));
         var read = entries.Select(e => (Entry: e, Keys: keys[e.CompositeTypeId],
-            Unit: CoreDirectories.Reference(e.Data.RootElement, keys[e.CompositeTypeId].Unit))).ToList();
+            Unit: CoreDirectories.Reference(e.Data.RootElement, keys[e.CompositeTypeId].ReadUnitKey(e.Data.RootElement)))).ToList();
 
         // Название единицы — по самой записи единицы, а не по снимку в ссылке: единицу переименовывают,
         // а снимок в данных вида работы остаётся прежним.
@@ -72,7 +72,7 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
             {
                 var data = r.Entry.Data.RootElement;
                 return (Item: new ModuleWorkType(
-                    r.Entry.Id, CoreDirectories.Text(data, r.Keys.Code), CoreDirectories.Text(data, r.Keys.Name),
+                    r.Entry.Id, CoreDirectories.Text(data, r.Keys.ReadCodeKey(data)), CoreDirectories.Text(data, r.Keys.Name),
                     r.Entry.DisplayName ?? "", r.Unit, r.Unit is { } u ? unitNames.GetValueOrDefault(u) : null,
                     CoreDirectories.Flag(data, r.Keys.RequiresLocation), CoreDirectories.Flag(data, r.Keys.RequiresMaterials),
                     CoreDirectories.Flag(data, r.Keys.ProducesId), r.Entry.IsArchived, [.. variants[r.Entry.Id]]),

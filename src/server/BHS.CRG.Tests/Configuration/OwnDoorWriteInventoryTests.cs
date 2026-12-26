@@ -49,7 +49,7 @@ public class OwnDoorWriteInventoryTests
     /// <summary>Ключ — «файл|строка кода»; значение — <see cref="Door" />, <see cref="Refuses" /> или причина.</summary>
     private static readonly Dictionary<string, string> Sites = new(StringComparer.Ordinal)
     {
-        ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|return Results.Ok(CommonDataEntryDto.From(await m.Send(new CreateCommonDataEntryCommand("] = Door,
+        ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|return Results.Ok(WithFields(await m.Send(new CreateCommonDataEntryCommand("] = Door,
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|return Results.Ok(CommonDataEntryDto.From(await m.Send(new UpdateCommonDataEntryCommand("] = Door,
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|try { await m.Send(new DeleteCommonDataEntryCommand(id), ct); return Results.NoContent(); }"] = Door,
         ["BHS.CRG.Api/Endpoints/Core/OwnDoorWrites.cs|: (null, await m.Send(new SetRecordArchiveCommand(id, archived), ct));"] = Door,
