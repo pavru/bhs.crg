@@ -53,7 +53,9 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
       <Select label="Родительская группа" value={parent} onValueChange={setParent} emptyItem="Верхний уровень">
         {allowedParents.map(item => <SelectItem key={item.id} value={item.id}>{groupPath(item)}</SelectItem>)}
       </Select>
-      {confirmArchive && <p className="text-body-medium">Архивировать группу «{group?.name}»?</p>}
+      {confirmArchive && <p className="text-body-medium">
+        Архивировать группу «{group?.name}»? Прежние назначения записей вне классификатора будут сняты.
+      </p>}
       {(write.isError || stale) && <p role="alert" className="text-body-medium text-error">
         {stale ? 'Группа изменилась. Откройте её снова.' : apiError(write.error, 'Группа не сохранена')}
       </p>}

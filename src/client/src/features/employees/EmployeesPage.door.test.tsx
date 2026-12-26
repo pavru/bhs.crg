@@ -29,7 +29,7 @@ const ordinary = { ...root, id: 'ordinary', name: 'Подрядчик', code: '�
   ownDoorCode: null, ownDoorRootId: null };
 const directory = [workType, person, ordinary, subtype, root];
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 
 async function openEmployeeForm() {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -104,4 +104,20 @@ it('показывает отказ загрузки и открывает фо�
   failTypes = false;
   fireEvent.click(form.getByRole('button', { name: 'Повторить чтение' }));
   expect((await form.findByRole('button', { name: 'Тип' })).textContent).toContain(root.name);
+});
+
+it.each(['status', 'alert'])('на широком экране закрывает окно кнопкой «Отмена» в состоянии %s', async state => {
+  vi.stubGlobal('matchMedia', vi.fn().mockImplementation((query: string) => ({
+    matches: !query.includes('max-width'), addEventListener() {}, removeEventListener() {},
+  })));
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path !== '/document-types') return { data: [] };
+    if (state === 'alert') throw new Error('API недоступен');
+    return await new Promise(() => {});
+  });
+
+  const form = await openEmployeeForm();
+  await form.findByRole(state);
+  fireEvent.click(form.getByRole('button', { name: 'Отмена' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Новый сотрудник' })).toBeNull());
 });

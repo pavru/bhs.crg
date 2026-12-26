@@ -7,7 +7,7 @@ import { Chip } from '@/shared/ui/Chip';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { ListItem } from '@/shared/ui/ListItem';
 import { ListDetailShell } from '@/shared/ui/ListDetailShell';
-import { Modal } from '@/shared/ui/Modal';
+import { Modal, ModalExit } from '@/shared/ui/Modal';
 import { SearchInput } from '@/shared/ui/SearchInput';
 import { useSnackbar } from '@/shared/ui/Snackbar';
 import { useListDetailView } from '@/shared/ui/listDetailView';
@@ -106,7 +106,8 @@ export function EmployeesPage() {
           : <Centered>Выберите сотрудника</Centered>} />
 
       {matching && <MatchAccountsDialog onClose={() => setMatching(false)} />}
-      <Modal open={adding} onOpenChange={setAdding} title="Новый сотрудник" wide flushBody>
+      <Modal open={adding} onOpenChange={setAdding} title="Новый сотрудник" wide flushBody
+        footer={typeQuery.isPending || typeLoadFailed ? <ModalExit /> : undefined}>
         {typeQuery.isPending && <p role="status" className="p-6 text-body-medium">Загрузка типов сотрудников…</p>}
         {typeLoadFailed && (
           <div className="p-6 space-y-2">

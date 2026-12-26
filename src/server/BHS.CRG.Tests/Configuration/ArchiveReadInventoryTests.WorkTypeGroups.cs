@@ -13,9 +13,11 @@ public partial class ArchiveReadInventoryTests
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|join card in db.DomainObjects on membership.WorkTypeId equals card.Id"] =
             Seen("выдаёт только связи для показа групп существующих карточек, включая архивные записи каталога"),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|join workType in db.DomainObjects on membership.WorkTypeId equals workType.Id"] =
-            Seen("объясняет отказ архива группы всеми назначенными видами работ, включая архивные"),
+            Seen("подбирает назначения при архивировании группы: архивные виды работ блокируют операцию, связи вышедших из семьи можно снять"),
+        ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|.Where(x => x.WorkTypeId == id && db.DomainObjects.Any(card => card.Id == id && card.Facet == null))"] =
+            Seen("читает сохранённый набор назначений и его версию, в том числе для архивной карточки или записи вне семейства"),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|await using var locked = await objects.ReadForUpdateAsync([id], ct);"] =
-            Service("чтение под блокировкой: архивная карточка сохраняет набор до возврата из архива"),
+            Service("чтение под блокировкой: архивный вид сохраняет набор до возврата из архива, прежние назначения записей вне семьи можно снять"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.WorkTypeGroups.cs|var validRecords = db.DomainObjects.Where(x => x.Facet == null && typeIds.Contains(x.CompositeTypeId)).Select(x => x.Id);"] =
             Service("сохраняет назначения видов работ вместе с архивными карточками справочника"),
         ["BHS.CRG.Infrastructure/Backup/BackupService.WorkTypeGroups.cs|var cards = await db.DomainObjects.Where(x => incomingSets.Contains(x.Id))"] =
