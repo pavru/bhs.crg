@@ -18,6 +18,7 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   const [name, setName] = useState(group?.name ?? '');
   const [parent, setParent] = useState(group ? group.parentId ?? '' : initialParent);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [selectedFormer, setSelectedFormer] = useState<string>();
   const write = useWriteWorkTypeGroup();
   const groupById = new Map(groups.map(item => [item.id, item]));
   const allowedParents = groups.filter(item => {
@@ -30,7 +31,7 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
   const dirty = group ? name !== group.name || parent !== (group.parentId ?? '') : !!name.trim();
   const stale = group && groups.find(item => item.id === group.id)?.version !== group.version;
   const blockers = (write.error as { response?: { data?: {
-    children?: { id: string; name: string }[]; workTypes?: { id: string; name: string }[];
+    children?: { id: string; name: string }[]; workTypes?: { id: string; name: string; formerMember?: boolean }[];
   } } })?.response?.data;
   function save() {
     const body = { name: name.trim(), parentId: parent || null };
@@ -53,9 +54,7 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
       <Select label="Родительская группа" value={parent} onValueChange={setParent} emptyItem="Верхний уровень">
         {allowedParents.map(item => <SelectItem key={item.id} value={item.id}>{groupPath(item)}</SelectItem>)}
       </Select>
-      {confirmArchive && <p className="text-body-medium">
-        Архивировать группу «{group?.name}»? Прежние назначения записей вне классификатора будут сняты.
-      </p>}
+      {confirmArchive && <p className="text-body-medium">Архивировать группу «{group?.name}»?</p>}
       {(write.isError || stale) && <p role="alert" className="text-body-medium text-error">
         {stale ? 'Группа изменилась. Откройте её снова.' : apiError(write.error, 'Группа не сохранена')}
       </p>}
@@ -67,10 +66,37 @@ export function EditWorkTypeGroup({ group, groups, initialParent, onClose, onArc
       </div>}
       {!!blockers?.workTypes?.length && <div>
         <h3 className="text-title-small">Назначенные виды работ</h3>
-        <ul className="text-body-medium">{blockers.workTypes.map(item => <li key={item.id}>{item.name}</li>)}</ul>
+        <ul className="space-y-2 text-body-medium">{blockers.workTypes.map(item => <li key={item.id}>
+          {item.name}
+          {group && item.formerMember && (selectedFormer === item.id
+            ? <RemoveFormerAssignment id={item.id} groupId={group.id} />
+            : <Button variant="text" aria-label={`Снять прежнее назначение · ${item.name}`}
+              onClick={() => setSelectedFormer(item.id)}>Снять прежнее назначение</Button>)}
+        </li>)}</ul>
       </div>}
     </div>
   </Modal>;
+}
+
+function RemoveFormerAssignment({ id, groupId }: { id: string; groupId: string }) {
+  const assignments = useWorkTypeAssignments(id);
+  const remove = useSaveWorkTypeAssignments(id);
+  const current = assignments.data;
+  const hasGroup = current?.groupIds.includes(groupId);
+
+  if (assignments.isPending) return <p role="status">Читаем назначения…</p>;
+  if (assignments.isError || remove.isError) return <div className="space-y-2">
+    <p role="alert">{apiError(remove.error ?? assignments.error, 'Не удалось снять назначение.')}</p>
+    <Button variant="text" loading={assignments.isFetching} onClick={async () => {
+      if ((await assignments.refetch()).isSuccess) remove.reset();
+    }}>Перечитать назначения</Button>
+  </div>;
+  if (!hasGroup) return <p role="status">Назначение снято. Можно повторить архивирование.</p>;
+
+  return <Button variant="text" loading={remove.isPending} disabled={assignments.isFetching}
+    onClick={() => {
+      if (current) remove.mutate({ version: current.version, groupIds: current.groupIds.filter(group => group !== groupId) });
+    }}>Подтвердить снятие</Button>;
 }
 
 export function WorkTypeMemberships({ id, name, canEdit }: { id: string; name: string; canEdit: boolean }) {

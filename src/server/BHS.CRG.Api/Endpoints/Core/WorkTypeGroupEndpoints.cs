@@ -119,14 +119,17 @@ internal static class WorkTypeGroupEndpoints
                                      orderby workType.DisplayName
                                      select new
                                      {
-                                         Membership = membership, workType.CompositeTypeId, workType.DisplayName,
+                                         workType.Id, workType.CompositeTypeId, workType.DisplayName,
                                          IsDocument = workType.Facet != null,
                                      })
                 .ToListAsync(ct);
             var definitions = assignments.Count == 0 ? null : await types.ReadStableDefinitionsAsync(ct);
             var family = definitions is null ? null : OwnDoorTypes.FindFamily(definitions, CoreRecordTypes.WorkTypeCode)?.Types;
-            var workTypes = assignments.Where(x => !x.IsDocument && family?.ContainsKey(x.CompositeTypeId) == true)
-                .Select(x => new { Id = x.Membership.WorkTypeId, Name = x.DisplayName }).ToArray();
+            var workTypes = assignments.Select(x => new
+            {
+                x.Id, Name = x.DisplayName,
+                FormerMember = !x.IsDocument && family?.ContainsKey(x.CompositeTypeId) != true,
+            }).ToArray();
             if (children.Count > 0 || workTypes.Length > 0)
                 return Results.Conflict(new
                 {
@@ -134,16 +137,6 @@ internal static class WorkTypeGroupEndpoints
                     children, workTypes,
                 });
 
-            // Оставшиеся назначения принадлежат записям, вышедшим из классификатора.
-            // При архивировании удаляем только связи с этой группой и меняем версии затронутых наборов.
-            if (assignments.Count > 0)
-            {
-                var cardIds = assignments.Select(x => x.Membership.WorkTypeId).ToArray();
-                var sets = await db.WorkTypeGroupSets.Where(set => cardIds.Contains(set.WorkTypeId)).ToListAsync(ct);
-                foreach (var set in sets) set.Advance();
-                db.WorkTypeGroupMemberships.RemoveRange(assignments.Select(x => x.Membership));
-                await db.SaveChangesAsync(ct);
-            }
             var version = await ClassificationGroupRows.ArchiveAsync(db, group, ct);
             return Results.Ok(new { group.Id, Archived = true, Version = version });
         }, ct);

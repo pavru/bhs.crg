@@ -13,7 +13,7 @@ public partial class ArchiveReadInventoryTests
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|join card in db.DomainObjects on membership.WorkTypeId equals card.Id"] =
             Seen("выдаёт только связи для показа групп существующих карточек, включая архивные записи каталога"),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|join workType in db.DomainObjects on membership.WorkTypeId equals workType.Id"] =
-            Seen("подбирает назначения при архивировании группы: архивные виды работ блокируют операцию, связи вышедших из семьи можно снять"),
+            Seen("показывает держателей при отказе архива группы, включая архивные карточки и записи, вышедшие из семьи"),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|.Where(x => x.WorkTypeId == id && db.DomainObjects.Any(card => card.Id == id && card.Facet == null))"] =
             Seen("читает сохранённый набор назначений и его версию, в том числе для архивной карточки или записи вне семейства"),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeGroupEndpoints.cs|await using var locked = await objects.ReadForUpdateAsync([id], ct);"] =

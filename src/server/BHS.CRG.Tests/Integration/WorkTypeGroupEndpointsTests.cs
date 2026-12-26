@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Objects;
@@ -189,13 +190,27 @@ public class WorkTypeGroupEndpointsTests(IntegrationTestFixture fixture) : IAsyn
         Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
         Assert.Equal(kept.GroupIds, (await editor.GetFromJsonAsync<Assignments>(path))!.GroupIds);
         await AssignAsync(editor, regular.Id, regularSet.Version, []);
+
+        // Изменение набора не меняет версию группы. Прежнее подтверждение архива не может удалить связь.
+        var current = await AssignAsync(editor, former.Id, kept.Version, [second.Id]);
+        using var stillBlocked = await WriteAsync(editor, HttpMethod.Post, $"{Groups}/{second.Id}/archive", second.Version);
+        Assert.Equal(HttpStatusCode.Conflict, stillBlocked.StatusCode);
+        var details = await stillBlocked.Content.ReadFromJsonAsync<JsonElement>();
+        var formerMember = Assert.Single(details.GetProperty("workTypes").EnumerateArray());
+        Assert.Equal(former.Id, formerMember.GetProperty("id").GetGuid());
+        Assert.True(formerMember.GetProperty("formerMember").GetBoolean());
+        var unchanged = (await editor.GetFromJsonAsync<Assignments>(path))!;
+        Assert.Equal(current.Version, unchanged.Version);
+        Assert.Equal(current.GroupIds, unchanged.GroupIds);
+        using var staleRemove = await WriteAsync(editor, HttpMethod.Put, path, kept.Version, new { groupIds = Array.Empty<Guid>() });
+        Assert.Equal(HttpStatusCode.Conflict, staleRemove.StatusCode);
+
+        var cleared = await AssignAsync(editor, former.Id, current.Version, []);
         using var archivedSecond = await WriteAsync(editor, HttpMethod.Post, $"{Groups}/{second.Id}/archive", second.Version);
         Assert.Equal(HttpStatusCode.OK, archivedSecond.StatusCode);
         var remaining = (await editor.GetFromJsonAsync<Assignments>(path))!;
-        Assert.Equal([third.Id], remaining.GroupIds);
-        Assert.NotEqual(kept.Version, remaining.Version);
-        using var beforeArchiveVersion = await WriteAsync(editor, HttpMethod.Put, path, kept.Version, new { groupIds = Array.Empty<Guid>() });
-        Assert.Equal(HttpStatusCode.Conflict, beforeArchiveVersion.StatusCode);
+        Assert.Empty(remaining.GroupIds);
+        Assert.Equal(cleared.Version, remaining.Version);
     }
 
     private Task<HttpClient> EditorAsync() =>
