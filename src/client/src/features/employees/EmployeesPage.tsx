@@ -7,14 +7,14 @@ import { Chip } from '@/shared/ui/Chip';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { ListItem } from '@/shared/ui/ListItem';
 import { ListDetailShell } from '@/shared/ui/ListDetailShell';
-import { Modal } from '@/shared/ui/Modal';
+import { Modal, ModalExit } from '@/shared/ui/Modal';
 import { SearchInput } from '@/shared/ui/SearchInput';
 import { useSnackbar } from '@/shared/ui/Snackbar';
 import { useListDetailView } from '@/shared/ui/listDetailView';
 import { useRememberedSelection } from '@/shared/hooks/useRememberedSelection';
 import { useCan } from '@/shared/api/access';
 import { useListDocumentTypes } from '@/shared/api/documentTypes';
-import { EMPLOYEE_CODE, ownDoorCode } from '@/shared/api/commonData';
+import { EMPLOYEE_CODE, ownDoorCode, ownDoorRoot } from '@/shared/api/commonData';
 import { resolveEffectiveFields } from '@/shared/api/schema';
 import { useCreateEmployeeDirectory, useEmployees, type DirectoryMissing, type Employee } from '@/shared/api/employees';
 import type { DocumentType } from '@/shared/api/types';
@@ -36,7 +36,9 @@ const LAST_KEY = 'employees-last';
  */
 export function EmployeesPage() {
   const { data, isLoading, isError } = useEmployees();
-  const { data: types = [] } = useListDocumentTypes();
+  const typeQuery = useListDocumentTypes();
+  const { data: types = [] } = typeQuery;
+  const typeLoadFailed = typeQuery.isError && !typeQuery.data;
   const can = useCan();
   const canEdit = can.permission('core.employees.edit');
   const ld = useListDetailView();
@@ -104,10 +106,19 @@ export function EmployeesPage() {
           : <Centered>Выберите сотрудника</Centered>} />
 
       {matching && <MatchAccountsDialog onClose={() => setMatching(false)} />}
-      <Modal open={adding} onOpenChange={setAdding} title="Новый сотрудник" wide flushBody>
-        {adding && (
+      <Modal open={adding} onOpenChange={setAdding} title="Новый сотрудник" wide flushBody
+        footer={typeQuery.isPending || typeLoadFailed ? <ModalExit /> : undefined}>
+        {typeQuery.isPending && <p role="status" className="p-6 text-body-medium">Загрузка типов сотрудников…</p>}
+        {typeLoadFailed && (
+          <div className="p-6 space-y-2">
+            <p role="alert" className="text-error">Не удалось загрузить типы сотрудников.</p>
+            <Button variant="outlined" loading={typeQuery.isFetching}
+              onClick={() => void typeQuery.refetch()}>Повторить чтение</Button>
+          </div>
+        )}
+        {adding && !typeQuery.isPending && !typeLoadFailed && (
           <CatalogEntryForm entry={null} compositeTypes={familyTypes} allDocTypes={types} scope="System" scopeId={null}
-            onClose={() => setAdding(false)} />
+            defaultType={ownDoorRoot(familyTypes, EMPLOYEE_CODE)} onClose={() => setAdding(false)} />
         )}
       </Modal>
     </>

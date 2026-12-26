@@ -1,5 +1,6 @@
 import type { FieldTypePolicy } from './fieldTypePolicy';
 import type { ClassificationMembershipField, DocumentTypeSchemaProtection } from './schema';
+import type { OwnDoorTypeFields } from './documentTypes';
 
 // ─── Common Data Catalog ──────────────────────────────────────────────────────
 
@@ -93,7 +94,7 @@ export interface DocumentTypeDefinitionActions {
   delete: boolean;
 }
 
-export interface DocumentType extends DocumentTypeSchemaProtection {
+export interface DocumentType extends DocumentTypeSchemaProtection, OwnDoorTypeFields {
   id: string;
   name: string;
   code: string;

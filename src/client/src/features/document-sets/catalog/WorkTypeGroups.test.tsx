@@ -6,11 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import type { CommonDataEntry } from '@/shared/api/types';
 import { WorkTypeGroupFilter } from './WorkTypeGroupFilter';
-import { WorkTypeMemberships } from './WorkTypeGroupForms';
+import { EditWorkTypeGroup, WorkTypeMemberships } from './WorkTypeGroupForms';
 import { WorkTypeGroupTable } from './WorkTypeGroupTable';
 import type { ReactNode } from 'react';
 
-vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn() } }));
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn(), post: vi.fn() } }));
 
 const groups = [
   { id: 'outside', name: 'Кабели', parentId: 'exterior', path: ['Наружные сети', 'Кабели'], version: '1' },
@@ -93,6 +93,45 @@ it('после 409 повторно открывает группу с акту�
   fireEvent.click(within(current).getByRole('button', { name: 'Сохранить' }));
   await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/work-types/groups/outside',
     { name: 'Силовые кабели', parentId: null }, { headers: { 'If-Match': '4' } }));
+});
+
+it('просит отдельно снять прежнее назначение перед повтором архива', async () => {
+  const archive = vi.fn();
+  const original = vi.mocked(apiClient.get).getMockImplementation()!;
+  let version = '3';
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) =>
+    path === '/work-types/w1/groups' ? { data: { version, groupIds: ['outside', 'inside'] } } : original(path, config));
+  vi.mocked(apiClient.post)
+    .mockRejectedValueOnce({ response: { status: 409, data: {
+      error: 'Снимите назначения.', workTypes: [{ id: 'w1', name: 'Прежняя карточка', formerMember: true }],
+    } } })
+    .mockResolvedValueOnce({ data: {} });
+  vi.mocked(apiClient.put)
+    .mockRejectedValueOnce({ response: { status: 409, data: { error: 'Назначения изменились.' } } })
+    .mockResolvedValueOnce({ data: { version: '5', groupIds: ['inside'] } });
+  mount(<EditWorkTypeGroup group={groups[0]} groups={groups} initialParent="" onClose={vi.fn()} onArchive={archive} />);
+  fireEvent.click(screen.getByRole('button', { name: 'В архив' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Подтвердить архивирование' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Снять прежнее назначение · Прежняя карточка' }));
+  const detach = await screen.findByRole('button', { name: 'Подтвердить снятие' });
+  expect(apiClient.put).not.toHaveBeenCalled();
+  fireEvent.click(detach);
+  const reload = await screen.findByRole('button', { name: 'Перечитать назначения' });
+  expect(apiClient.put).toHaveBeenLastCalledWith('/work-types/w1/groups',
+    { groupIds: ['inside'] }, { headers: { 'If-Match': '3' } });
+  version = '4';
+  fireEvent.click(reload);
+  const retry = await screen.findByRole('button', { name: 'Подтвердить снятие' });
+  expect(apiClient.put).toHaveBeenCalledTimes(1);
+  fireEvent.click(retry);
+  await screen.findByText('Назначение снято. Можно повторить архивирование.');
+  expect(apiClient.put).toHaveBeenLastCalledWith('/work-types/w1/groups',
+    { groupIds: ['inside'] }, { headers: { 'If-Match': '4' } });
+  expect(apiClient.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Подтвердить архивирование' }));
+  await waitFor(() => expect(archive).toHaveBeenCalledWith('outside'));
+  expect(apiClient.post).toHaveBeenLastCalledWith('/work-types/groups/outside/archive', {},
+    { headers: { 'If-Match': '1' } });
 });
 
 it('на уровне стройки показывает группы всех строк и выделяет открытую карточку', async () => {
