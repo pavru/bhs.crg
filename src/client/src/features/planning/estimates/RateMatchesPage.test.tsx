@@ -137,7 +137,11 @@ describe('запомненные шифры', () => {
       { workTypeId: 'w1', unitId: 'u-m', factor: 2 }, { headers: { 'If-Match': '3' } }));
   });
 
-  it('после отказа и перечитывания убирает коэффициент, введённый для прежней единицы', async () => {
+  it.each([
+    { status: 400, error: 'Единица «км» в архиве.', updated: { issue: 'archived' }, nextVersion: '3' },
+    { status: 409, error: 'Запомненное сопоставление тем временем изменили.',
+      updated: { unitId: 'u-m', unitName: 'м', factor: 80 }, nextVersion: '4' },
+  ] as const)('после $status при смене единицы сохраняет показанный коэффициент', async ({ status, error, updated, nextVersion }) => {
     overrides = { unitId: 'u-alt', unitName: 'км' };
     mount();
     await rowAction('Перенацелить…');
@@ -148,23 +152,25 @@ describe('запомненные шифры', () => {
     expect(dialog.getByText('км')).toBeTruthy();
     fireEvent.change(factor, { target: { value: '7' } });
     vi.mocked(apiClient.put).mockImplementationOnce(async () => {
-      overrides = { ...overrides, issue: 'archived' };
-      throw { response: { status: 400, data: { error: 'Единица «км» в архиве.' } } };
+      overrides = { ...overrides, ...updated };
+      version = nextVersion;
+      throw { response: { status, data: { error } } };
     });
     fireEvent.click(save);
-    expect((await dialog.findByRole('alert')).textContent).toMatch(/в архиве/);
+    expect((await dialog.findByRole('alert')).textContent).toContain(error);
     expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
       { workTypeId: 'w1', unitId: 'u-alt', factor: 7 }, { headers: { 'If-Match': '3' } });
     await dialog.findByText('м');
     expect(factor).toHaveProperty('value', '');
     await dialog.findByText(/коэффициент предложен единицами/);
+    expect(factor.getAttribute('placeholder')).toBe('1');
 
     vi.mocked(apiClient.put).mockResolvedValueOnce({
       data: { ...match(), unitId: 'u-m', unitName: 'м', issue: null, factor: 1 },
     } as never);
     fireEvent.click(save);
     await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/plan/rate-matches/m1',
-      { workTypeId: 'w1', unitId: 'u-m', factor: undefined }, { headers: { 'If-Match': '3' } }));
+      { workTypeId: 'w1', unitId: 'u-m', factor: 1 }, { headers: { 'If-Match': nextVersion } }));
   });
 
   it.each([false, true])('редактирование состава после восстановления (прежняя карточка в архиве: %s)', async archived => {

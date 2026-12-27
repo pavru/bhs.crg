@@ -43,8 +43,9 @@ export function useRateChoice(initial: Pick<RateMatch, 'sourceUnit' | 'workTypeI
     : factor === null && suggestion.isPending ? 'Считаем коэффициент…'
     : factor === null ? suggestion.data?.reason ?? (suggestion.isError ? apiError(suggestion.error, 'Коэффициент не посчитался') : 'Назовите коэффициент.')
     : null;
+  // Без factor сервер может сохранить уже записанный коэффициент, даже когда форма показывает другой.
   const choice: RateChoice | null = missing === null && chosen
-    ? { workTypeId: chosen.id, unitId, factor: typed.trim() ? factor : undefined }
+    ? { workTypeId: chosen.id, unitId, factor }
     : null;
 
   function pick(id: string) {
