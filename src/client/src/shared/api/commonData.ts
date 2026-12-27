@@ -35,7 +35,13 @@ const OWN_DOORS: Readonly<Record<string, { base: string; permission: string; scr
 const COMMON = { base: '/common-data', permission: 'core.catalog.edit' };
 
 /** Старые ответы не содержат этих полей, у общего редактора сервер возвращает null. */
-export type OwnDoorTypeFields = Partial<Record<'ownDoorCode' | 'ownDoorRootId', string | null>>;
+export interface OwnDoorTypeFields {
+  ownDoorCode?: string | null;
+  ownDoorRootId?: string | null;
+  ownDoorPreferredRootId?: string | null;
+  workTypeUnitTypeId?: string | null;
+  workTypeUnitChoiceTypeIds?: string[] | null;
+}
 
 /**
  * Сервер сообщает дверь по типу записи. Только для ответа без метаданных ищем точный код по предкам.
@@ -52,8 +58,12 @@ export function ownDoorCode(
   return undefined;
 }
 
-export function ownDoorRoot(types: readonly DocumentType[], code: string) {
-  return types.find(type => type.ownDoorRootId === type.id && type.ownDoorCode === code)
+export function ownDoorRoot<T extends Pick<DocumentType, 'id' | 'code'> & OwnDoorTypeFields>(
+  types: readonly T[], code: string,
+) {
+  const roots = types.filter(type => type.ownDoorRootId === type.id && type.ownDoorCode === code);
+  return roots.find(type => type.ownDoorPreferredRootId === type.id)
+    ?? roots.find(type => type.ownDoorPreferredRootId === undefined)
     ?? types.find(type => type.ownDoorRootId === undefined && type.ownDoorCode === undefined && type.code === code);
 }
 

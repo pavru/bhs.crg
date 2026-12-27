@@ -80,6 +80,13 @@ public static class ModuleTypeProjector
         var all = await services.GetRequiredService<IRepository<DocumentType>>().GetAllAsync(ct);
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
 
+        if (TypeOwner.IsCore(spec.Module) && CoreDirectories.IsSystemDirectory(spec.Code)
+            && CoreDirectories.Root(all, spec.Code).Ambiguous)
+        {
+            log.LogWarning("Проекция «{Code}» отложена: найдено несколько вариантов написания кода корня.", spec.Code);
+            return;
+        }
+
         if (ModuleTypeProjectionHandler.ForeignCodeHolder(spec, all) is { } foreign)
         {
             log.LogWarning(

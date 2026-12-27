@@ -32,6 +32,9 @@ public partial class ArchiveReadInventoryTests
             ByPurpose("дверь видов работ: назначение называет клиент параметром purpose; без него — отказ", nameof(WorkTypeEndpointsTests.Список_двери_по_назначению_и_поиску)),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|var entry = await m.Send(new GetCommonDataEntryQuery(id), ct);"] =
             Shown("вид работы по идентификатору: редактор и действия над ним, архивный — тоже"),
+        ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|var unitRows = await m.Send(new ListCommonDataEntriesQuery(RecordsFor.Choice, CatalogScope.System,"] =
+            Choice("для нового вида принимаются только действующие единицы из цели поля",
+                nameof(BackupServiceTests.RestoredUnitRoots_KeepSavedReferencesAndTheQuickFormTarget)),
         ["BHS.CRG.Api/Endpoints/Core/OwnDoorTypes.cs|var matches = await m.Send(new CommonDataRefsByIdsQuery([.. families.Keys], [id]), ct);"] =
             Seen("из семьи ли со своей дверью запись для отказа общего адреса: архивный вид работы — тоже вид работы"),
         ["BHS.CRG.Api/Endpoints/Core/OwnDoorWrites.cs|var after = await fresh.ServiceProvider.GetRequiredService<IMediator>().Send(new GetCommonDataEntryQuery(id), ct);"] =
@@ -42,9 +45,7 @@ public partial class ArchiveReadInventoryTests
         ["BHS.CRG.Api/Endpoints/Core/WorkVariantEndpoints.cs|var entry = await m.Send(new GetCommonDataEntryQuery(id), ct);"] =
             Shown("вариант по идентификатору: редактор и действия над ним, архивный — тоже"),
         ["BHS.CRG.Api/Endpoints/Core/WorkVariantEndpoints.cs|var workType = await m.Send(new GetCommonDataEntryQuery(id), ct);"] =
-            Seen("вид работы заводимого варианта: архивный находится и даёт отказ с полем, а не «не найден» (CORE-34.4)"),
-        ["BHS.CRG.Api/Endpoints/Core/WorkVariantEndpoints.cs|if (await m.Send(new GetCommonDataEntryQuery(workTypeId), ct) is { IsArchived: true } workType)"] =
-            Seen("вид работы варианта, который возвращают из архива: архивный вид даёт отказ с полем (CORE-34.4)"),
+            Seen("вид при заведении и возврате варианта: архивный находится и даёт отказ с полем (CORE-34.4)"),
         ["BHS.CRG.Api/Endpoints/Core/WorkVariantEndpoints.cs|same.AddRange((await m.Send(new ListCommonDataEntriesQuery(RecordsFor.Display, CompositeTypeId: typeId), ct))"] =
             Shown("тёзки варианта в виде: живой — дубль, архивный — «есть в архиве», поэтому показом"),
         ["BHS.CRG.Api/Endpoints/Documents/SystemCatalogEndpoints.cs|var records = await mediator.Send(new ListCommonDataEntriesQuery("] =
@@ -86,11 +87,11 @@ public partial class ArchiveReadInventoryTests
             Shown("карточки указанных сотрудников, архивные сохраняются для проверки назначения и исторических ссылок"),
         ["BHS.CRG.Api/Modules/Ports/ModuleEmployeesPort.cs|var entries = byType?[typeId] ?? await mediator.Send(new ListCommonDataEntriesQuery(RecordsFor.Display, CompositeTypeId: typeId), ct);"] =
             Shown("весь справочник сотрудников показом, с признаком: выбор порт отделяет сам — живые в выдаче, архивные числом (ModuleEmployeesPortTests)"),
-        ["BHS.CRG.Api/Modules/Ports/ModuleUnitsPort.cs|return Units(await mediator.Send(new CommonDataRefsByIdsQuery(family, ids), ct));"] =
+        ["BHS.CRG.Api/Modules/Ports/ModuleUnitsPort.cs|return Units(await mediator.Send(new CommonDataRefsByIdsQuery([.. family.Keys], ids), ct));"] =
             Shown("единицы по идентификаторам: то, что у модуля уже стоит"),
         ["BHS.CRG.Api/Modules/Ports/ModuleUnitsPort.cs|var found = await mediator.Send(new SearchCommonDataForChoiceQuery(family, query, limit), ct);"] =
             Choice("поиск порта единиц — всегда выбор", nameof(ModuleWorkTypesPortTests.Порт_единиц_ищет_живые_а_архивную_помечает)),
-        ["BHS.CRG.Api/Modules/Ports/ModuleWorkTypesPort.cs|: (await mediator.Send(new CommonDataRefsByIdsQuery([.. units.Keys], unitIds), ct))"] =
+        ["BHS.CRG.Api/Modules/Ports/ModuleWorkTypesPort.cs|: (await mediator.Send(new CommonDataRefsByIdsQuery([.. units], unitIds), ct))"] =
             Shown("название единицы вида работы — ссылка уже стоит, архивная единица названа тоже"),
         ["BHS.CRG.Api/Modules/Ports/ModuleWorkTypesPort.cs|entries.AddRange(await mediator.Send(new ListCommonDataEntriesQuery(RecordsFor.Display, CompositeTypeId: typeId), ct));"] =
             Shown("весь классификатор и все варианты показом, с признаком: выбор порт отделяет сам — живые в выдаче, архивные числом; " +

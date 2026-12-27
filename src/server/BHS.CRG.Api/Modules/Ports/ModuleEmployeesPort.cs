@@ -40,9 +40,9 @@ public sealed class ModuleEmployeesPort(IMediator mediator, IRepository<Document
 
     public async Task<IReadOnlyList<ModuleEmployee>?> GetAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
     {
-        var records = _loaded ? _all : await LoadAsync(ids, ct);
-        if (records is null) return null;
         var wanted = ids.ToHashSet();
+        var records = _all is not null && wanted.IsSubsetOf(_all.Select(e => e.Id)) ? _all : await LoadAsync(ids, ct);
+        if (records is null) return null;
         return [.. records.Where(e => wanted.Contains(e.Id))];
     }
 
@@ -76,7 +76,10 @@ public sealed class ModuleEmployeesPort(IMediator mediator, IRepository<Document
     private async Task<List<ModuleEmployee>?> LoadAsync(IReadOnlyCollection<Guid>? ids, CancellationToken ct)
     {
         var all = await types.GetAllAsync(ct);
-        if (CoreDirectories.Family(all, CoreRecordTypes.EmployeeCode) is not { } family) return null;
+        var selection = OwnDoorTypes.Select(all);
+        var family = ids is null ? selection.ByCode.GetValueOrDefault(CoreRecordTypes.EmployeeCode)?.Types
+            : OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.EmployeeCode);
+        if (family is null) return null;
 
         if (ids is { Count: 0 }) return [];
         var accounts = await AccountsAsync(ids, ct);

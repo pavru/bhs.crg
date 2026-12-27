@@ -48,14 +48,11 @@ public sealed class CreateEmployeeDirectoryHandler(IRepository<DocumentType> typ
     public async ValueTask<EmployeeDirectoryOutcome> Handle(CreateEmployeeDirectoryCommand cmd, CancellationToken ct)
     {
         var all = await types.GetAllAsync(ct);
-        if (Find(all, CoreRecordTypes.EmployeeCode) is { } existing)
-            // «Уже заведён» — только тот тип, который видит дверь сотрудников: её код, буква в букву
-            // (EmployeeEndpoints.Family). Тип того же кода в другом регистре дверь не
-            // находит, и ответ «заведён» оставил бы экран пустым с отчётом об успехе. Проецировать
-            // поверх него тоже нельзя — это перепроекция существующего типа (F2), поэтому — отказ.
-            return existing.Code == CoreRecordTypes.EmployeeCode
-                ? new(existing.Id, Created: false, Refusal: null)
-                : new(null, Created: false, EmployeeDirectoryOutcome.Blocked);
+        if (CoreDirectories.Root(all, CoreRecordTypes.EmployeeCode).Type is { } existing)
+            return new(existing.Id, Created: false, Refusal: null);
+        // «Завести» не проецирует поверх уже записанного типа, в том числе несовместимого.
+        if (Find(all, CoreRecordTypes.EmployeeCode) is not null)
+            return new(null, Created: false, EmployeeDirectoryOutcome.Blocked);
         if (Find(all, CoreRecordTypes.PersonCode) is null)
             return new(null, Created: false, EmployeeDirectoryOutcome.PersonMissing);
 

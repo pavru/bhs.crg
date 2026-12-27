@@ -1,3 +1,4 @@
+using BHS.CRG.Api.Endpoints.Core;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Persistence;
@@ -189,8 +190,9 @@ public sealed class ModulePlanItemsPort(AppDbContext db, IMediator mediator) : I
         CancellationToken ct)
     {
         var types = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
-        return (CoreDirectories.Family(types, CoreRecordTypes.WorkTypeCode),
-            CoreDirectories.Family(types, CoreRecordTypes.UnitCode));
+        var selection = OwnDoorTypes.Select(types);
+        return (OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.WorkTypeCode),
+            CoreDirectories.ReferenceFamily(types, CoreRecordTypes.UnitCode));
     }
 
     /// <summary>

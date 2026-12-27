@@ -124,11 +124,12 @@ internal static class WorkTypeGroupEndpoints
                                      })
                 .ToListAsync(ct);
             var definitions = assignments.Count == 0 ? null : await types.ReadStableDefinitionsAsync(ct);
-            var family = definitions is null ? null : OwnDoorTypes.FindFamily(definitions, CoreRecordTypes.WorkTypeCode)?.Types;
+            var selection = definitions is null ? null : OwnDoorTypes.Select(definitions);
             var workTypes = assignments.Select(x => new
             {
                 x.Id, Name = x.DisplayName,
-                FormerMember = !x.IsDocument && family?.ContainsKey(x.CompositeTypeId) != true,
+                FormerMember = !x.IsDocument && (selection is null
+                    || !OwnDoorTypes.Contains(selection, CoreRecordTypes.WorkTypeCode, x.CompositeTypeId)),
             }).ToArray();
             if (children.Count > 0 || workTypes.Length > 0)
                 return Results.Conflict(new
@@ -171,7 +172,7 @@ internal static class WorkTypeGroupEndpoints
                 return Results.NotFound();
 
             var definitions = await types.ReadStableDefinitionsAsync(ct);
-            var current = OwnDoorTypes.FindFamily(definitions, CoreRecordTypes.WorkTypeCode)?.Types.ContainsKey(entry.CompositeTypeId) == true;
+            var current = OwnDoorTypes.Contains(OwnDoorTypes.Select(definitions), CoreRecordTypes.WorkTypeCode, entry.CompositeTypeId);
             var set = await db.WorkTypeGroupSets.SingleOrDefaultAsync(x => x.WorkTypeId == id, ct);
             if (!current && set is null) return Results.NotFound();
             if (current && entry.IsArchived)

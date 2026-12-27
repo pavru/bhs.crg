@@ -7,6 +7,7 @@ import type { NomenclatureSearchResult } from './invoices';
 import type { EstimateMaterial, EstimateRow, HiddenPart, PlanMark } from './planningEstimates';
 import type { CommonDataEntry } from './types';
 import { useListDocumentTypes } from './documentTypes';
+import { ownDoorRoot, WORK_TYPE_CODE } from './commonData';
 import { directoryMissingOf, type DirectoryMissingRefusal } from './directoryMissing';
 import { branchParams, WORK_TYPE_CHOICES } from './workTypeGroups';
 
@@ -179,28 +180,35 @@ export function useUnitFactor(sourceUnit: string | null, unitId: string | null) 
   return useQuery(unitFactorQuery(sourceUnit, unitId));
 }
 
-/** Код справочника единиц измерения — зеркало серверного `CoreRecordTypes.UnitCode`. */
-export const UNIT_TYPE_CODE = 'ЕдиницаИзмерения';
-
 /**
- * Единицы измерения на выбор — для нового вида работы. Справочник находится по коду типа: идентификатор у
- * каждой установки свой. Типы — общим запросом приложения (`useListDocumentTypes`), а не своим: тот же список
- * уже прочитан и сбрасывается правкой типов. Справочника нет — пустой список, и шаг говорит, что выбрать не из чего.
+ * Единицы для короткой формы — из эффективной цели поля нового вида работы.
+ * Состав семейства цели передаёт сервер вместе с типом.
  */
 export function useUnitChoices(enabled: boolean) {
   const types = useListDocumentTypes();
-  const unitTypeId = types.data ? types.data.find(t => t.code === UNIT_TYPE_CODE)?.id ?? null : undefined;
+  const workType = types.data && ownDoorRoot(types.data, WORK_TYPE_CODE);
+  const unitTypeId = workType?.workTypeUnitTypeId;
+  const choiceTypeIds = workType?.workTypeUnitChoiceTypeIds ?? [];
   const entries = useQuery({
-    queryKey: ['planning', 'unit-choices', unitTypeId],
-    queryFn: () => apiClient.get<CommonDataEntry[]>('/common-data', { params: { purpose: 'choice', typeId: unitTypeId } })
-      .then(r => r.data.map(e => ({ id: e.id, name: e.displayName })).sort((a, b) => a.name.localeCompare(b.name, 'ru'))),
-    enabled: enabled && !!unitTypeId,
+    queryKey: ['planning', 'unit-choices', unitTypeId, choiceTypeIds],
+    queryFn: async ({ signal }) => {
+      const results = await Promise.all(choiceTypeIds.map(typeId => apiClient.get<CommonDataEntry[]>('/common-data', {
+        params: { purpose: 'choice', scope: 'System', typeId },
+        signal,
+      })));
+      return results.flatMap(r => r.data.filter(e => e.scopeId == null).map(e => ({ id: e.id, name: e.displayName })))
+        .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    },
+    enabled: enabled && !!unitTypeId && choiceTypeIds.length > 0,
     staleTime: 60_000,
   });
-  if (types.isError) return { data: undefined, isError: true as const, error: types.error };
-  // Типы прочитаны, справочника единиц среди них нет — выбирать не из чего.
-  if (unitTypeId === null) return { data: [] as { id: string; name: string }[], isError: false as const, error: null };
-  return { data: entries.data, isError: entries.isError, error: entries.error };
+  return {
+    data: types.data && !choiceTypeIds.length ? [] : entries.data,
+    isError: types.isError || entries.isError,
+    error: types.error ?? entries.error,
+    target: workType && unitTypeId ? { workTypeId: workType.id, unitTypeId } : null,
+    reload: types.refetch,
+  };
 }
 
 /** Новый вид работы из окна сопоставления (CORE-8, WORK-59): своя дверь классификатора, право `core.worktypes.edit`. */
@@ -208,6 +216,7 @@ export interface NewWorkType {
   code: string;
   name: string;
   unit: { id: string; name: string };
+  target?: { workTypeId: string; unitTypeId: string };
 }
 
 export function useCreateWorkType() {
@@ -215,7 +224,7 @@ export function useCreateWorkType() {
   return useMutation({
     mutationFn: (w: NewWorkType) => apiClient.post<CommonDataEntry>('/work-types', {
       displayName: `${w.code} ${w.name}`.trim(),
-      workType: { code: w.code, name: w.name, unitId: w.unit.id, unitName: w.unit.name },
+      workType: { code: w.code, name: w.name, unitId: w.unit.id, unitName: w.unit.name, ...w.target },
     }).then(r => workTypeChoice(r.data)),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: WORK_TYPE_CHOICES });

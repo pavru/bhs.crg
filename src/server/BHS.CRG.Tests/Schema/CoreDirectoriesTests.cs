@@ -85,8 +85,10 @@ public class CoreDirectoriesTests
         var expected = exact || !duplicate ? new[] { chosen.Id, subtype.Id } : [];
         Assert.True(CoreDirectories.KnownUnitTypes(types).SetEquals(expected));
         var family = CoreDirectories.Family(types, CoreRecordTypes.UnitCode);
-        if (exact) Assert.Equal(2, Assert.IsAssignableFrom<IReadOnlyDictionary<Guid, DocumentType>>(family).Count);
+        if (exact || !duplicate) Assert.True(family!.Keys.ToHashSet().SetEquals(expected));
         else Assert.Null(family);
+        Assert.Contains(upper.Id, CoreDirectories.ReferenceFamily(types, CoreRecordTypes.UnitCode)!.Keys);
+        if (duplicate) Assert.Contains(lower.Id, CoreDirectories.ReferenceFamily(types, CoreRecordTypes.UnitCode)!.Keys);
     }
 
     [Fact]

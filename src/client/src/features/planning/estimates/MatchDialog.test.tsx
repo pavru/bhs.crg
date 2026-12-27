@@ -181,11 +181,16 @@ describe('новый вид работы — только с правом на �
       data: { Шифр: '03', Работа: 'Монтаж розеток', Ед: { entryId: 'u-sht', displayName: 'шт' } },
     };
     let created = false;
-    vi.mocked(apiClient.get).mockImplementation(async (url: string) => {
+    vi.mocked(apiClient.get).mockImplementation(async (url: string, config) => {
       if (url === '/work-types') return { data: created ? [...WORK_TYPES, newWork] : WORK_TYPES } as never;
       if (url === '/work-types/groups') return { data: [] } as never;
-      if (url === '/document-types') return { data: [{ id: 't-unit', code: 'ЕдиницаИзмерения' }] } as never;
-      if (url === '/common-data') return { data: [{ id: 'u-sht', displayName: 'шт' }, { id: 'u-m', displayName: 'м' }] } as never;
+      if (url === '/document-types') return { data: [
+        { id: 't-unit', code: 'ЕдиницаИзмерения' },
+        { id: 't-work', ownDoorCode: 'ВидРаботы', ownDoorRootId: 't-work', ownDoorPreferredRootId: 't-work',
+          workTypeUnitTypeId: 't-legacy', workTypeUnitChoiceTypeIds: ['t-legacy', 't-legacy-child'] },
+      ] } as never;
+      if (url === '/common-data') return { data: config?.params?.typeId === 't-legacy-child'
+        ? [{ id: 'u-sht', displayName: 'шт' }] : [{ id: 'u-m', displayName: 'м' }] } as never;
       if (url === '/plan/unit-factor') return { data: { factor: 100, sourceUnit: '100 шт', unitId: 'u-sht', unit: 'шт', reason: null } } as never;
       throw new Error(`неожиданный адрес ${url}`);
     });
@@ -204,9 +209,50 @@ describe('новый вид работы — только с правом на �
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/work-types', expect.objectContaining({
       displayName: '03 Монтаж розеток',
-      workType: { code: '03', name: 'Монтаж розеток', unitId: 'u-sht', unitName: 'шт' },
+      workType: { code: '03', name: 'Монтаж розеток', unitId: 'u-sht', unitName: 'шт',
+        workTypeId: 't-work', unitTypeId: 't-legacy' },
     })));
+    expect(apiClient.get).toHaveBeenCalledWith('/common-data', expect.objectContaining({
+      params: { purpose: 'choice', scope: 'System', typeId: 't-legacy-child' },
+    }));
+    expect(apiClient.get).not.toHaveBeenCalledWith('/common-data', { params: expect.objectContaining({ typeId: 't-unit' }) });
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Монтаж розеток'));
+  });
+
+  it('перечитывает изменившуюся цель и сохраняет заполненные код и название', async () => {
+    permissions = ['plan.estimate.edit', 'core.worktypes.edit'];
+    let target = 't-before';
+    vi.mocked(apiClient.get).mockImplementation(async (url: string, config) => {
+      if (url === '/work-types') return { data: WORK_TYPES } as never;
+      if (url === '/work-types/groups') return { data: [] } as never;
+      if (url === '/document-types') return { data: [
+        { id: 't-work', ownDoorCode: 'ВидРаботы', ownDoorRootId: 't-work', ownDoorPreferredRootId: 't-work',
+          workTypeUnitTypeId: target, workTypeUnitChoiceTypeIds: [target] },
+      ] } as never;
+      if (url === '/common-data') return { data: config?.params?.typeId === 't-before'
+        ? [{ id: 'u-sht', displayName: 'шт' }] : [{ id: 'u-m', displayName: 'м' }] } as never;
+      throw new Error(`неожиданный адрес ${url}`);
+    });
+    vi.mocked(apiClient.post).mockImplementationOnce(async () => {
+      target = 't-after';
+      throw { response: { status: 409, data: { code: 'unit-target-changed', error: 'Выберите единицу заново.' } } };
+    });
+    mount({ kind: 'section', code: '9' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Новый вид работы' }));
+    const code = await screen.findByLabelText<HTMLInputElement>(/^Код/);
+    const name = screen.getByLabelText<HTMLInputElement>(/^Наименование/);
+    fireEvent.change(code, { target: { value: '03' } });
+    fireEvent.change(name, { target: { value: 'Монтаж розеток' } });
+    const submit = screen.getByRole('button', { name: 'Завести и выбрать' });
+    await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(submit);
+    await screen.findByText('Выберите единицу заново.');
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/common-data', expect.objectContaining({
+      params: expect.objectContaining({ typeId: 't-after' }),
+    })));
+    expect(code.value).toBe('03');
+    expect(name.value).toBe('Монтаж розеток');
+    expect(submit.hasAttribute('disabled')).toBe(true);
   });
 });
 

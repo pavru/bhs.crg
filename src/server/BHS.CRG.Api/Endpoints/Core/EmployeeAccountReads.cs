@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Settings;
@@ -17,6 +18,10 @@ namespace BHS.CRG.Api.Endpoints.Core;
 /// </summary>
 public sealed class EmployeeAccountReads(AppDbContext db, IRepository<DocumentType> types, IAppSettingsStore settings)
 {
+    // PostgreSQL с локалью C не приводит кириллицу к нижнему регистру.
+    private static readonly string EmployeeCodePattern = "^" + string.Concat(CoreRecordTypes.EmployeeCode.Select(
+        letter => $"[{char.ToUpperInvariant(letter)}{char.ToLowerInvariant(letter)}]")) + "$";
+
     /// <summary>Сколько кандидатов отдаёт поиск за раз.</summary>
     public const int CandidatesMax = 50;
 
@@ -143,7 +148,15 @@ public sealed class EmployeeAccountReads(AppDbContext db, IRepository<DocumentTy
             .FirstOrDefaultAsync(ct);
         if (own is not null)
             return (new { id = own.Id, name = own.DisplayName ?? "", archived = own.ArchivedAt != null }, null);
-        var directory = await db.DocumentTypes.AsNoTracking().AnyAsync(t => t.Code == CoreRecordTypes.EmployeeCode, ct);
+        var candidates = await (from type in db.DocumentTypes.AsNoTracking()
+            where Regex.IsMatch(type.Code, EmployeeCodePattern)
+            join parent in db.DocumentTypes.AsNoTracking() on type.ParentId equals (Guid?)parent.Id into parents
+            from parent in parents.DefaultIfEmpty()
+            select new { type.Code, type.Kind, type.Module, type.Storage, type.Visibility, ParentCode = parent.Code })
+            .ToListAsync(ct);
+        var compatible = candidates.Where(type => CoreDirectories.IsEmployeeRoot(type.Code, type.Kind,
+            type.Module, type.Storage, type.Visibility, type.ParentCode));
+        var directory = CoreDirectories.ChooseRoot(compatible, CoreRecordTypes.EmployeeCode, type => type.Code).Type is not null;
         return (null, directory ? NotLinked : DirectoryMissing);
     }
 

@@ -88,11 +88,13 @@ public static class EmployeeEndpoints
             // ответом, но правило одно на весь слой — иначе «где отвечают, а где бросают» пришлось
             // бы выяснять по каждому файлу.
             var all = await types.GetAllAsync(ct);
-            if (Family(all) is not { } family) return DirectoryMissingResult(all);
+            var selection = OwnDoorTypes.Select(all);
             // Тип — сам справочник либо его подтип; иной тип дверь не заводит, иначе право на
             // сотрудников открывало бы заведение записей любого справочника.
-            var typeId = req.CompositeTypeId ?? family.Values.First(t => t.Code == CoreRecordTypes.EmployeeCode).Id;
-            if (!family.ContainsKey(typeId)) return Results.BadRequest(new { error = NotAnEmployee });
+            var chosenType = req.CompositeTypeId ?? selection.ByCode.GetValueOrDefault(CoreRecordTypes.EmployeeCode)?.RootId;
+            if (chosenType is not { } typeId) return DirectoryMissingResult(all);
+            if (!OwnDoorTypes.Contains(selection, CoreRecordTypes.EmployeeCode, typeId))
+                return Results.BadRequest(new { error = NotAnEmployee });
 
             // Новая карточка без данных осмысленна: реквизиты заполнят следом. Негодный JSON — нет:
             // это 400 с указанием поля, а не 500 «внутренняя ошибка» (см. RecordRequests.ParseData).
@@ -221,6 +223,8 @@ public static class EmployeeEndpoints
     /// </summary>
     internal static IResult DirectoryMissingResult(IReadOnlyList<DocumentType> all)
     {
+        if (CoreDirectories.Root(all, CoreRecordTypes.EmployeeCode).Ambiguous)
+            return WorkTypeEndpoints.AmbiguousDirectory(CoreRecordTypes.EmployeeCode);
         var person = all.Any(t => string.Equals(t.Code, CoreRecordTypes.PersonCode, StringComparison.OrdinalIgnoreCase));
         return Results.Conflict(new
         {
@@ -239,10 +243,8 @@ public static class EmployeeEndpoints
         "«Персону» в «Типах документов», затем — справочник кнопкой «Завести».";
 
     /// <summary>
-    /// Справочник с подтипами — по КОДУ корня (<see cref="CoreRecordTypes.EmployeeCode" />), буква в
-    /// букву. Код постоянен, а имя администратор переименовывает — тем же правилом живёт список типов
-    /// ядра. Подтип входит потому, что общий адрес закрыт для всей семьи (<see cref="OwnDoorTypes" />):
-    /// без него запись подтипа не писал бы никто.
+    /// Для списка используется выбранный корень с подтипами; сохранённую карточку собственная дверь
+    /// проверяет по фактическому семейству (<see cref="OwnDoorTypes" />).
     ///
     /// <para><c>null</c> — справочника в системе нет: на новой установке «Персоны» ещё не завели, и
     /// выводить из неё нечего.</para>
@@ -263,7 +265,8 @@ public static class EmployeeEndpoints
     /// дверью не подтверждается.</para>
     /// </summary>
     internal static async Task<bool> IsEmployeeAsync(DomainObject entry, IRepository<DocumentType> types)
-        => !entry.IsDocument && await FamilyAsync(types) is { } family && family.ContainsKey(entry.CompositeTypeId);
+        => !entry.IsDocument && OwnDoorTypes.Contains(OwnDoorTypes.Select(await types.GetAllAsync()),
+            CoreRecordTypes.EmployeeCode, entry.CompositeTypeId);
 
     /// <summary>
     /// Тип в запросе — только из семьи «Сотрудника» (по умолчанию — корень): иначе право на

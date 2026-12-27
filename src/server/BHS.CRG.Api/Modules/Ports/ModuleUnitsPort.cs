@@ -14,9 +14,10 @@ public sealed class ModuleUnitsPort(IMediator mediator, IRepository<DocumentType
 {
     public async Task<IReadOnlyList<ModuleUnit>?> GetAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
     {
-        if (await FamilyAsync(ct) is not { } family) return null;
+        var all = await types.GetAllAsync(ct);
+        if (CoreDirectories.ReferenceFamily(all, CoreRecordTypes.UnitCode) is not { } family) return null;
         if (ids.Count == 0) return [];
-        return Units(await mediator.Send(new CommonDataRefsByIdsQuery(family, ids), ct));
+        return Units(await mediator.Send(new CommonDataRefsByIdsQuery([.. family.Keys], ids), ct));
     }
 
     public async Task<ModuleChoice<ModuleUnit>?> SearchAsync(string? query, int limit, CancellationToken ct = default)

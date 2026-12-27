@@ -4,6 +4,7 @@ using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Endpoints.Documents;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
@@ -75,15 +76,18 @@ public static class WorkVariantEndpoints
         edit.MapPost("/", async (CreateWorkVariantRequest req, IMediator m, IRepository<DocumentType> types, AppDbContext db, CancellationToken ct) =>
         {
             var all = await types.GetAllAsync(ct);
-            if (Family(all) is not { } family) return DirectoryMissingResult(all);
+            var selection = OwnDoorTypes.Select(all);
             // Тип — сам справочник либо его подтип: иначе право на классификатор заводило бы записи любого
             // справочника.
-            var typeId = req.CompositeTypeId ?? family.Values.First(t => t.Code == CoreRecordTypes.WorkVariantCode).Id;
-            if (!family.ContainsKey(typeId)) return Results.BadRequest(new { error = NotAVariant });
+            var chosen = req.CompositeTypeId ?? selection.ByCode.GetValueOrDefault(CoreRecordTypes.WorkVariantCode)?.RootId;
+            if (chosen is not { } typeId) return DirectoryMissingResult(all);
+            if (!OwnDoorTypes.Contains(selection, CoreRecordTypes.WorkVariantCode, typeId))
+                return Results.BadRequest(new { error = NotAVariant });
             if (RecordRequests.ParseData(req.Data) is not { } data) return Results.BadRequest(new { error = RecordRequests.DataNotJson });
 
-            if (await WorkTypeRefusalAsync(data.RootElement, all, m, ct) is { } badWorkType) return badWorkType;
+            if (await WorkTypeRefusalAsync(data.RootElement, typeId, all, m, ct) is { } badWorkType) return badWorkType;
             var workTypeId = CoreDirectories.Reference(data.RootElement, WorkTypeKey)!.Value;
+            var family = OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.WorkVariantCode)!;
             if (NameOf(data.RootElement) is not { } name) return NameRequired();
             // Тёзка и запись — под замком (ревью PR #1966): иначе два одновременных «Создать» оба видят «нет».
             return await NameLock(db).RunAsync<IResult>(async () =>
@@ -127,13 +131,15 @@ public static class WorkVariantEndpoints
             var all = await types.GetAllAsync(ct);
             if (WorkTypeOf(entry) is null)
             {
-                if (await WorkTypeRefusalAsync(data.RootElement, all, m, ct) is { } badWorkType) return badWorkType;
+                if (await WorkTypeRefusalAsync(data.RootElement, entry.CompositeTypeId, all, m, ct) is { } badWorkType)
+                    return badWorkType;
             }
             else if (CoreDirectories.Reference(data.RootElement, WorkTypeKey) != WorkTypeOf(entry))
                 return Results.Conflict(new { error = MovedToOther, field = WorkTypeKey });
             if (NameOf(data.RootElement) is not { } name) return NameRequired();
             var workTypeId = CoreDirectories.Reference(data.RootElement, WorkTypeKey)!.Value;
-            var family = Family(all)!;
+            var family = OwnDoorTypes.ReferenceFamily(OwnDoorTypes.Select(all), CoreRecordTypes.WorkVariantCode);
+            if (family is null || !family.ContainsKey(entry.CompositeTypeId)) return Results.NotFound();
             var accessNow = await access.ForAsync(user, ct);
 
             return await NameLock(db).RunAsync<IResult>(async () =>
@@ -202,14 +208,11 @@ public static class WorkVariantEndpoints
         var id = entry.Id;
         if (WorkTypeOf(entry) is not { } workTypeId) return await OwnDoorWrites.SetArchiveAsync(id, false, m, scopes, ct);
 
-        if (await m.Send(new GetCommonDataEntryQuery(workTypeId), ct) is { IsArchived: true } workType)
-            return Results.Conflict(new
-            {
-                error = $"Вид работы «{workType.DisplayName}» в архиве: вариант к нему не возвращается. " +
-                        "Сначала верните из архива вид работы.",
-                field = WorkTypeKey,
-            });
-        var family = Family(await types.GetAllAsync(ct))!;
+        var all = await types.GetAllAsync(ct);
+        if (await WorkTypeRefusalAsync(entry.Data.RootElement, entry.CompositeTypeId, all, m, ct, returning: true)
+            is { } badWorkType) return badWorkType;
+        var family = OwnDoorTypes.ReferenceFamily(OwnDoorTypes.Select(all), CoreRecordTypes.WorkVariantCode);
+        if (family is null || !family.ContainsKey(entry.CompositeTypeId)) return Results.NotFound();
         return await OwnDoorWrites.SetArchiveAsync(id, false, m, scopes, ct,
             guard: async () => NameOf(entry.Data.RootElement) is { } name
                                && await TwinAsync(family, workTypeId, name, except: id, m, ct) is { IsArchived: false } twin
@@ -228,7 +231,8 @@ public static class WorkVariantEndpoints
     {
         var entry = await m.Send(new GetCommonDataEntryQuery(id), ct);
         if (entry is null || entry.IsDocument) return null;
-        return Family(await types.GetAllAsync(ct)) is { } family && family.ContainsKey(entry.CompositeTypeId) ? entry : null;
+        return OwnDoorTypes.Contains(OwnDoorTypes.Select(await types.GetAllAsync(ct)), CoreRecordTypes.WorkVariantCode,
+            entry.CompositeTypeId) ? entry : null;
     }
 
     private static IReadOnlyDictionary<Guid, DocumentType>? Family(IReadOnlyList<DocumentType> all) =>
@@ -249,17 +253,32 @@ public static class WorkVariantEndpoints
     /// и брать замок вариантов ради него на архиве вида незачем. То же — у возврата варианта из архива.</para>
     /// </summary>
     private static async Task<IResult?> WorkTypeRefusalAsync(
-        JsonElement data, IReadOnlyList<DocumentType> all, IMediator m, CancellationToken ct)
+        JsonElement data, Guid variantTypeId, IReadOnlyList<DocumentType> all, IMediator m, CancellationToken ct,
+        bool returning = false)
     {
         if (Malformed(data) is { } malformed) return malformed;
         var id = CoreDirectories.Reference(data, WorkTypeKey)!.Value;
-        var classifier = OwnDoorTypes.FindFamily(all, CoreRecordTypes.WorkTypeCode)?.Types;
+        var selection = OwnDoorTypes.Select(all);
+        var byId = all.ToDictionary(type => type.Id);
+        var field = DocumentTypeSchemaReader.EffectiveFields(variantTypeId, byId)
+            .FirstOrDefault(field => field.Key == WorkTypeKey);
         var workType = await m.Send(new GetCommonDataEntryQuery(id), ct);
-        if (classifier is null || workType is null || workType.IsDocument || !classifier.ContainsKey(workType.CompositeTypeId))
+        if (workType is null || workType.IsDocument || !(field?.TypeId is { } target
+                ? DocumentTypeSchemaReader.IsSingleComposite(field.Type)
+                    && OwnDoorTypes.Contains(selection, CoreRecordTypes.WorkTypeCode, target)
+                    && OwnDoorTypes.Contains(selection, CoreRecordTypes.WorkTypeCode, workType.CompositeTypeId)
+                    && DocumentTypeSchemaReader.IsSameOrDescendant(workType.CompositeTypeId, target, byId)
+                : selection.ByCode.GetValueOrDefault(CoreRecordTypes.WorkTypeCode)?.Types
+                    .ContainsKey(workType.CompositeTypeId) == true))
             return Results.BadRequest(new { error = WorkTypeNotFound, field = WorkTypeKey });
         if (workType.IsArchived)
-            return Results.Conflict(new { error = $"Вид работы «{workType.DisplayName}» в архиве: к нему вариант не заводится. " +
-                                                  "Верните вид из архива или выберите другой.", field = WorkTypeKey });
+            return Results.Conflict(new
+            {
+                error = returning
+                    ? $"Вид работы «{workType.DisplayName}» в архиве: вариант к нему не возвращается. Сначала верните из архива вид работы."
+                    : $"Вид работы «{workType.DisplayName}» в архиве: к нему вариант не заводится. Верните вид из архива или выберите другой.",
+                field = WorkTypeKey,
+            });
         return null;
     }
 
@@ -313,7 +332,9 @@ public static class WorkVariantEndpoints
     /// появятся при следующем запуске.
     /// </summary>
     private static IResult DirectoryMissingResult(IReadOnlyList<DocumentType> all) =>
-        CoreDirectories.Family(all, CoreRecordTypes.WorkTypeCode) is null
+        CoreDirectories.Root(all, CoreRecordTypes.WorkVariantCode).Ambiguous
+            ? WorkTypeEndpoints.AmbiguousDirectory(CoreRecordTypes.WorkVariantCode)
+            : CoreDirectories.Family(all, CoreRecordTypes.WorkTypeCode) is null
             ? WorkTypeEndpoints.DirectoryMissingResult(all)
             : Results.Conflict(new
             {

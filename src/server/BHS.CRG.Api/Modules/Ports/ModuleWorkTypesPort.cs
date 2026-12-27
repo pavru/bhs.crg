@@ -1,3 +1,4 @@
+using BHS.CRG.Api.Endpoints.Core;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Documents;
@@ -24,7 +25,7 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
 
     public async Task<IReadOnlyList<ModuleWorkType>?> GetAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
     {
-        if (await AllAsync(ct) is not { } all) return null;
+        if (await AllAsync(ct, saved: true) is not { } all) return null;
         var wanted = ids.ToHashSet();
         return [.. all.Where(w => wanted.Contains(w.Item.Id)).Select(w => w.Item)];
     }
@@ -41,17 +42,21 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
     }
 
     /// <summary>Весь классификатор по коду, с псевдонимами для поиска, — или <c>null</c>, если его нет.</summary>
-    private async Task<List<(ModuleWorkType Item, IReadOnlyList<string> Aliases)>?> AllAsync(CancellationToken ct)
+    private async Task<List<(ModuleWorkType Item, IReadOnlyList<string> Aliases)>?> AllAsync(
+        CancellationToken ct, bool saved = false)
     {
         var all = await types.GetAllAsync(ct);
-        if (CoreDirectories.Family(all, CoreRecordTypes.WorkTypeCode) is not { } family) return null;
-        var units = CoreDirectories.Family(all, CoreRecordTypes.UnitCode) ?? new Dictionary<Guid, DocumentType>();
+        var selection = OwnDoorTypes.Select(all);
+        var family = saved ? OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.WorkTypeCode)
+            : selection.ByCode.GetValueOrDefault(CoreRecordTypes.WorkTypeCode)?.Types;
+        if (family is null) return null;
+        var units = WorkTypeEndpoints.UnitTypes(all);
 
         var entries = new List<DomainObject>();
         foreach (var typeId in family.Keys)
             entries.AddRange(await mediator.Send(new ListCommonDataEntriesQuery(RecordsFor.Display, CompositeTypeId: typeId), ct));
 
-        var keys = family.ToDictionary(t => t.Key, t => WorkTypeKeys.Of(t.Value, all, [.. units.Keys]));
+        var keys = family.ToDictionary(t => t.Key, t => WorkTypeKeys.Of(t.Value, all, units));
         var read = entries.Select(e => (Entry: e, Keys: keys[e.CompositeTypeId],
             Unit: CoreDirectories.Reference(e.Data.RootElement, keys[e.CompositeTypeId].ReadUnitKey(e.Data.RootElement)))).ToList();
 
@@ -60,11 +65,11 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
         var unitIds = read.Select(r => r.Unit).OfType<Guid>().Distinct().ToList();
         var unitNames = unitIds.Count == 0 || units.Count == 0
             ? new Dictionary<Guid, string?>()
-            : (await mediator.Send(new CommonDataRefsByIdsQuery([.. units.Keys], unitIds), ct))
+            : (await mediator.Send(new CommonDataRefsByIdsQuery([.. units], unitIds), ct))
                 .ToDictionary(u => u.Id, u => u.DisplayName);
 
         // Варианты — одним чтением на весь классификатор; справочника вариантов нет — у каждого вида пусто.
-        var variants = (await VariantsAsync(all, ct) ?? []).ToLookup(v => v.WorkTypeId);
+        var variants = (await VariantsAsync(selection, ct, saved) ?? []).ToLookup(v => v.WorkTypeId);
 
         // Порядок — по коду: так классификатор читает сметчик. Сравнение культурное, как у списков ядра.
         return [.. read
@@ -85,8 +90,9 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
     public async Task<IReadOnlyList<ModuleWorkVariant>?> GetVariantsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
     {
         var all = await types.GetAllAsync(ct);
-        if (CoreDirectories.Family(all, CoreRecordTypes.WorkTypeCode) is null) return null;
-        if (await VariantsAsync(all, ct) is not { } variants) return null;
+        var selection = OwnDoorTypes.Select(all);
+        if (OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.WorkTypeCode) is null) return null;
+        if (await VariantsAsync(selection, ct, saved: true) is not { } variants) return null;
         var wanted = ids.ToHashSet();
         return [.. variants.Where(v => wanted.Contains(v.Id))];
     }
@@ -96,9 +102,12 @@ public sealed class ModuleWorkTypesPort(IMediator mediator, IRepository<Document
     /// вид (данные, положенные мимо двери) пропускается: принадлежать ему некому, и выдумывать владельца
     /// порт не вправе.
     /// </summary>
-    private async Task<List<ModuleWorkVariant>?> VariantsAsync(IReadOnlyList<DocumentType> all, CancellationToken ct)
+    private async Task<List<ModuleWorkVariant>?> VariantsAsync(
+        OwnDoorTypes.Selection selection, CancellationToken ct, bool saved)
     {
-        if (CoreDirectories.Family(all, CoreRecordTypes.WorkVariantCode) is not { } family) return null;
+        var family = saved ? OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.WorkVariantCode)
+            : selection.ByCode.GetValueOrDefault(CoreRecordTypes.WorkVariantCode)?.Types;
+        if (family is null) return null;
         var entries = new List<DomainObject>();
         foreach (var typeId in family.Keys)
             entries.AddRange(await mediator.Send(new ListCommonDataEntriesQuery(RecordsFor.Display, CompositeTypeId: typeId), ct));
