@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { Icon } from '@/shared/ui/Icon';
 import { Search } from '@/shared/ui/icons';
-import { planRefusal, type PlanRefusal } from '@/shared/api/planningEstimates';
+import { planRefusal, useWorkTypeNames, type PlanRefusal } from '@/shared/api/planningEstimates';
 import {
   usePlanNomenclature, usePointRateMatch, usePointResourceMatch, type RateMatch, type ResourceMatch,
 } from '@/shared/api/planningMatches';
@@ -29,7 +29,7 @@ export function PointRateDialog({ item, onClose }: { item: RateMatch; onClose: (
 function PointSingleRate({ item, onClose }: { item: RateMatch; onClose: () => void }) {
   const point = usePointRateMatch();
   const toast = useSnackbar();
-  const state = useRateChoice(item.sourceUnit, { workTypeId: item.workTypeId, factor: item.factor });
+  const state = useRateChoice(item);
   const [refusal, setRefusal] = useState<PlanRefusal | null>(null);
   // Версия — из перечитанного списка: строку окна держит вызывающий, и после отказа она уже новая.
   const submit = () => {
@@ -59,7 +59,8 @@ function PointSingleRate({ item, onClose }: { item: RateMatch; onClose: () => vo
 }
 
 function PointAssignmentTemplate({ item, onClose }: { item: RateMatch; onClose: () => void }) {
-  const state = useWorkAssignmentTable(item.sourceUnit, true, item);
+  const savedTypes = useWorkTypeNames();
+  const state = useWorkAssignmentTable(item.sourceUnit, true, item, savedTypes.data?.records);
   const point = usePointRateMatch();
   const toast = useSnackbar();
   const [refusal, setRefusal] = useState<PlanRefusal | null>(null);

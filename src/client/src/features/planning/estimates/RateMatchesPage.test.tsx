@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { apiClient } from '@/shared/api/client';
+import type { RateMatch } from '@/shared/api/planningMatches';
 import { RateMatchesPage } from './RateMatchesPage';
 import { WORK_TYPES } from './matchFixtures';
 
@@ -30,13 +31,20 @@ beforeAll(() => {
 });
 
 let version = '3';
-const match = () => ({
+let overrides: Partial<RateMatch>;
+let afterRestore: boolean;
+let oldArchived: boolean;
+const match = (): RateMatch => ({
   id: 'm1', version, rateCode: 'ГЭСНм08-03-591-02', normativeBase: null, workTypeId: 'w1', workTypeName: 'Прокладка кабеля до 1 кВ',
   unitId: 'u-m', unitName: 'м', factor: 100, sourceUnit: '100 м', issue: null, updatedAt: '2026-10-20T10:00:00Z', updatedBy: 'Смирнова А. В.',
+  ...overrides,
 });
 
 beforeEach(() => {
   version = '3';
+  overrides = {};
+  afterRestore = false;
+  oldArchived = false;
   permissions = ['plan.estimate.read', 'plan.estimate.edit'];
   vi.mocked(apiClient.get).mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
     if (url === '/plan/rate-matches') return { data: { items: [match()], total: 1 } } as never;
@@ -45,7 +53,13 @@ beforeEach(() => {
       legacyStatus: 'conflict', nomenclatureId: 'n1', nomenclatureName: 'Кабель', issue: null,
       updatedAt: '2026-10-20T10:00:00Z', updatedBy: null,
     }], total: 1 } } as never;
-    if (url === '/work-types') return { data: WORK_TYPES } as never;
+    if (url === '/work-types') {
+      if (!afterRestore) return { data: WORK_TYPES } as never;
+      const [previous, current] = WORK_TYPES;
+      const priorRecord = { ...previous, archived: oldArchived };
+      return { data: config?.params?.forSavedReferences ? [priorRecord, current] : [current] } as never;
+    }
+    if (url === '/common-data/u-alt') return { data: { displayName: 'км' } } as never;
     if (url === '/work-types/groups') return { data: [] } as never;
     if (url === '/plan/unit-factor')
       return { data: { factor: 1, sourceUnit: config?.params?.sourceUnit, unitId: config?.params?.unitId, unit: 'шт', reason: null } } as never;
@@ -77,6 +91,65 @@ it('показывает конфликт прежнего правила и с�
 });
 
 describe('запомненные шифры', () => {
+  it('после восстановления сохраняет коэффициент с прежними UUID вида и единицы', async () => {
+    afterRestore = true;
+    overrides = { unitId: 'u-alt', unitName: 'км' };
+    mount();
+    await rowAction('Перенацелить…');
+
+    const dialog = within(await screen.findByRole('dialog'));
+    const factor = dialog.getByRole('textbox', { name: 'Коэффициент пересчёта' });
+    await waitFor(() => expect(factor).toHaveProperty('disabled', false));
+    expect(dialog.getByText('км')).toBeTruthy();
+    const select = dialog.getByRole('combobox', { name: 'Вид работы' });
+    fireEvent.keyDown(select, { key: 'Enter' });
+    expect(await screen.findByRole('option', { name: '02 Монтаж электроустановочных изделий' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /Прокладка кабеля до 1 кВ/ }).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+
+    fireEvent.change(factor, { target: { value: '2' } });
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { ...match(), factor: 2 } } as never);
+    fireEvent.click(dialog.getByRole('button', { name: 'Перенацелить' }));
+    await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
+      { workTypeId: 'w1', unitId: 'u-alt', factor: 2 }, { headers: { 'If-Match': '3' } }));
+  });
+
+  it.each([false, true])('редактирование состава после восстановления (прежняя карточка в архиве: %s)', async archived => {
+    afterRestore = true;
+    oldArchived = archived;
+    overrides = {
+      issue: archived ? 'archived' : null,
+      assignments: [
+        { workTypeId: 'w1', unitId: 'u-alt', workTypeName: WORK_TYPES[0].displayName,
+          unitName: 'км', isPrimary: true, mode: 'factor', factor: 100 },
+        { workTypeId: 'w2', unitId: 'u-sht', workTypeName: WORK_TYPES[1].displayName,
+          unitName: 'шт', isPrimary: false, mode: 'factor', factor: 3 },
+      ],
+    };
+    mount();
+    await rowAction('Перенацелить…');
+
+    const dialog = within(await screen.findByRole('dialog'));
+    const [factor] = dialog.getAllByRole('textbox', { name: 'Коэффициент пересчёта' });
+    const save = dialog.getByRole('button', { name: 'Перенацелить' });
+    if (archived) {
+      await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/work-types',
+        { params: { purpose: 'display', forSavedReferences: true } }));
+      expect(factor).toHaveProperty('disabled', true);
+      expect(save).toHaveProperty('disabled', true);
+      return;
+    }
+
+    await waitFor(() => expect(factor).toHaveProperty('disabled', false));
+    fireEvent.change(factor, { target: { value: '2' } });
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: match() } as never);
+    fireEvent.click(save);
+    await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1', { assignments: [
+      { workTypeId: 'w1', unitId: 'u-alt', isPrimary: true, mode: 'factor', factor: 2 },
+      { workTypeId: 'w2', unitId: 'u-sht', isPrimary: false, mode: 'factor', factor: 3 },
+    ] }, { headers: { 'If-Match': '3' } }));
+  });
+
   it('перенацелить: 409 — причина словами сервера, окно открыто с выбором; повтор — по перечитанной версии', async () => {
     mount();
     expect(await screen.findByText('ГЭСНм08-03-591-02')).toBeTruthy();

@@ -25,7 +25,7 @@ export function RateChoiceFields({ state, sample }: { state: RateChoiceState; sa
   const choices = activeBranch ? filtered.data?.items : types.data?.items;
   const filteredError = activeBranch && filtered.isError
     ? apiError(filtered.error, 'Ветка классификатора не прочиталась') : undefined;
-  const unit = chosen?.unitName ?? '…';
+  const unit = state.unitName ?? '…';
   const result = sample?.volume != null && factor !== null ? sample.volume * factor : null;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
