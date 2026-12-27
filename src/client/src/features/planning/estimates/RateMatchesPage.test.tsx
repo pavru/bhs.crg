@@ -127,6 +127,7 @@ describe('запомненные шифры', () => {
     const factor = dialog.getByRole('textbox', { name: 'Коэффициент пересчёта' });
     await waitFor(() => expect(factor).toHaveProperty('disabled', false));
     expect(dialog.getByText('м')).toBeTruthy();
+    expect(factor).toHaveProperty('value', '');
     fireEvent.change(factor, { target: { value: '2' } });
     vi.mocked(apiClient.put).mockResolvedValueOnce({
       data: { ...match(), unitId: 'u-m', unitName: 'м', issue: null, factor: 2 },
@@ -134,6 +135,36 @@ describe('запомненные шифры', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Перенацелить' }));
     await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
       { workTypeId: 'w1', unitId: 'u-m', factor: 2 }, { headers: { 'If-Match': '3' } }));
+  });
+
+  it('после отказа и перечитывания убирает коэффициент, введённый для прежней единицы', async () => {
+    overrides = { unitId: 'u-alt', unitName: 'км' };
+    mount();
+    await rowAction('Перенацелить…');
+    const dialog = within(await screen.findByRole('dialog'));
+    const factor = dialog.getByRole('textbox', { name: 'Коэффициент пересчёта' });
+    const save = dialog.getByRole('button', { name: 'Перенацелить' });
+    await waitFor(() => expect(factor).toHaveProperty('disabled', false));
+    expect(dialog.getByText('км')).toBeTruthy();
+    fireEvent.change(factor, { target: { value: '7' } });
+    vi.mocked(apiClient.put).mockImplementationOnce(async () => {
+      overrides = { ...overrides, issue: 'archived' };
+      throw { response: { status: 400, data: { error: 'Единица «км» в архиве.' } } };
+    });
+    fireEvent.click(save);
+    expect((await dialog.findByRole('alert')).textContent).toMatch(/в архиве/);
+    expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
+      { workTypeId: 'w1', unitId: 'u-alt', factor: 7 }, { headers: { 'If-Match': '3' } });
+    await dialog.findByText('м');
+    expect(factor).toHaveProperty('value', '');
+    await dialog.findByText(/коэффициент предложен единицами/);
+
+    vi.mocked(apiClient.put).mockResolvedValueOnce({
+      data: { ...match(), unitId: 'u-m', unitName: 'м', issue: null, factor: 1 },
+    } as never);
+    fireEvent.click(save);
+    await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/plan/rate-matches/m1',
+      { workTypeId: 'w1', unitId: 'u-m', factor: undefined }, { headers: { 'If-Match': '3' } }));
   });
 
   it.each([false, true])('редактирование состава после восстановления (прежняя карточка в архиве: %s)', async archived => {
@@ -184,6 +215,8 @@ describe('запомненные шифры', () => {
     fireEvent.click(await screen.findByRole('option', { name: '02 Монтаж электроустановочных изделий' }));
     // Другой вид работы — коэффициент снова предлагает сервер; до ответа перенацеливать нечем.
     await within(dialog).findByText(/коэффициент предложен единицами/);
+    const factor = within(dialog).getByRole('textbox', { name: 'Коэффициент пересчёта' });
+    fireEvent.change(factor, { target: { value: '7' } });
 
     vi.mocked(apiClient.put).mockRejectedValueOnce({ response: { status: 409, data: {
       error: 'Запомненное сопоставление тем временем изменили — перечитайте список запомненного и повторите.',
@@ -192,16 +225,17 @@ describe('запомненные шифры', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Перенацелить' }));
 
     expect((await within(dialog).findByRole('alert')).textContent).toMatch(/тем временем изменили — перечитайте/);
-    expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1', expect.objectContaining({ workTypeId: 'w2' }),
+    expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1', { workTypeId: 'w2', unitId: 'u-sht', factor: 7 },
       { headers: { 'If-Match': '3' } });
     expect(within(dialog).getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Монтаж электроустановочных изделий');
 
     // Список перечитан — повтор называет новую версию записи.
     await waitFor(() => expect(vi.mocked(apiClient.get).mock.calls.filter(([u]) => u === '/plan/rate-matches').length).toBeGreaterThan(1));
+    expect(factor).toHaveProperty('value', '7');
     vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { ...match(), workTypeId: 'w2', workTypeName: 'Монтаж электроустановочных изделий' } } as never);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Перенацелить' }));
     await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/plan/rate-matches/m1',
-      expect.objectContaining({ workTypeId: 'w2' }), { headers: { 'If-Match': '4' } }));
+      { workTypeId: 'w2', unitId: 'u-sht', factor: 7 }, { headers: { 'If-Match': '4' } }));
   });
 
   it('забыть — с подтверждением и версией записи', async () => {

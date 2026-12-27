@@ -14,8 +14,9 @@ import { parseFactor } from './matchRows';
 export function useRateChoice(initial: Pick<RateMatch, 'sourceUnit' | 'workTypeId' | 'unitId' | 'unitName' | 'factor' | 'issue'>) {
   const types = useWorkTypeChoices();
   const [workTypeId, setWorkTypeId] = useState(initial.workTypeId);
-  // Пустая строка — коэффициент не набран: берётся предложенный сервером.
-  const [typed, setTyped] = useState(formatInput(initial.factor));
+  const [input, setInput] = useState<{ unitId: string | null; value: string }>(
+    () => ({ unitId: initial.unitId, value: formatInput(initial.factor) }),
+  );
   const savedChoice = workTypeId === initial.workTypeId;
   const listed = types.data?.items.find(t => t.id === workTypeId);
   // Сохранённый UUID может принадлежать прежнему корню, даже если варианты выбора идут из точного.
@@ -26,6 +27,11 @@ export function useRateChoice(initial: Pick<RateMatch, 'sourceUnit' | 'workTypeI
   const keepSavedUnit = savedChoice && initial.issue === null;
   const unitId = chosen && (keepSavedUnit ? initial.unitId : chosen.unitId);
   const unitName = chosen && (keepSavedUnit ? initial.unitName : chosen.unitName);
+  // При перечитывании списка единица может поменяться в открытой форме. Ввод относится к прежнему UUID.
+  if (unitId !== null && input.unitId !== unitId) {
+    setInput({ unitId, value: '' });
+  }
+  const typed = input.unitId === unitId ? input.value : '';
   const suggestion = useUnitFactor(initial.sourceUnit, unitId);
   const suggested = suggestion.data?.factor ?? null;
   const factor = typed.trim() ? parseFactor(typed) : suggested;
@@ -41,12 +47,17 @@ export function useRateChoice(initial: Pick<RateMatch, 'sourceUnit' | 'workTypeI
     ? { workTypeId: chosen.id, unitId, factor: typed.trim() ? factor : undefined }
     : null;
 
+  function pick(id: string) {
+    setWorkTypeId(id);
+    setInput({ unitId: null, value: '' });
+  }
+
   return {
     types, chosen, workTypeId, typed, suggested, factor, missing, choice, unitName, sourceUnit: initial.sourceUnit,
-    pick: (id: string) => { setWorkTypeId(id); setTyped(''); },
-    type: setTyped,
+    pick,
+    type: (value: string) => setInput({ unitId, value }),
     /** Новый вид работы заведён из окна — он и выбран. */
-    created: (made: WorkTypeChoice) => { setWorkTypeId(made.id); setTyped(''); },
+    created: (made: WorkTypeChoice) => pick(made.id),
   };
 }
 
