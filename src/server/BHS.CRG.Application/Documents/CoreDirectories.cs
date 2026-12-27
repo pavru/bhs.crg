@@ -33,6 +33,10 @@ public static class CoreDirectories
         return Members(all, code, [root.Id], system);
     }
 
+    internal static IReadOnlyDictionary<Guid, DocumentType> SystemFamily(
+        IReadOnlyList<DocumentType> all, string code, Guid rootId) =>
+        Members(all, code, [rootId], directoriesOnly: true);
+
     // Корень для выбора новых записей и семейства уже записанных ссылок решают разные задачи.
     public static IReadOnlyDictionary<Guid, DocumentType>? ReferenceFamily(IReadOnlyList<DocumentType> all, string code)
     {
@@ -52,7 +56,7 @@ public static class CoreDirectories
 
         var byId = all.ToDictionary(type => type.Id);
         var ownRoots = OwnDirectoryCodes.SelectMany(ownCode => CompatibleRoots(all, ownCode))
-            .Select(type => type.Id).ToHashSet();
+            .Select(type => type.Id).Concat(roots).ToHashSet();
         return all.Where(type => RoleResolution.IsDirectory(type)
                 && NearestRoot(type, byId, ownRoots) is { } root && roots.Contains(root))
             .ToDictionary(type => type.Id);

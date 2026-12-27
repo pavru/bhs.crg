@@ -374,12 +374,14 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// </summary>
     private static string MergedTitle(ModuleFieldSpec f, JsonObject node)
     {
-        if (node["title"]?.GetValue<string>() is not { Length: > 0 } shown) return f.Title;
+        if (node["title"] is not JsonValue title || !title.TryGetValue<string>(out var shown)
+            || string.IsNullOrEmpty(shown)) return f.Title;
 
         // Метки нет — поле легло до того, как она появилась. Отличить правку человека от прошлого
         // объявления уже нечем, и выбор здесь в пользу человека: его работа дороже одной подписи.
         // Метку ставим сейчас, и со следующего старта поле живёт по общему правилу.
-        if (node[SchemaFieldModuleTitle.Property]?.GetValue<string>() is not { } declared) return shown;
+        if (node[SchemaFieldModuleTitle.Property] is not JsonValue previous
+            || !previous.TryGetValue<string>(out var declared)) return shown;
 
         return string.Equals(shown, declared, StringComparison.Ordinal) ? f.Title : shown;
     }

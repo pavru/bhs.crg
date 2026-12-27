@@ -120,7 +120,8 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
     public async Task EmployeeDirectoryUnderWorkTypesKeepsItsOwnEditorAndWritePermission()
     {
         var (_, workType) = await new WorkTypeSeed(fixture).ClassifierAsync();
-        using var configurator = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        using var configurator = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.TypesEdit, CorePermissions.CatalogRead);
         using var employeeEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead,
             CorePermissions.CatalogRead, CorePermissions.EmployeesRead, CorePermissions.EmployeesEdit);
         using var workEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead,
@@ -156,11 +157,14 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         var allowed = (await employeeEditor.GetFromJsonAsync<CatalogView>(Catalog))!;
         var denied = (await workEditor.GetFromJsonAsync<CatalogView>(Catalog))!;
         Assert.Equal(workType.Id, allowed.WorkTypeRootId);
+        var inventory = await configurator.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory");
+        var workInventory = Assert.Single(inventory!, item => item.RootId == workType.Id);
         foreach (var typeId in new[] { rootId, subtype })
         {
             Assert.Contains(typeId, allowed.CreateTypeIds);
             Assert.DoesNotContain(typeId, denied.CreateTypeIds);
             Assert.DoesNotContain(typeId, allowed.WorkTypeTypeIds);
+            Assert.DoesNotContain(workInventory.Types, item => item.Id == typeId);
             var available = Assert.Single(allowed.Types, type => type.Id == typeId);
             Assert.Equal(CoreRecordTypes.EmployeeCode, available.EditEditor);
             Assert.Equal(CoreRecordTypes.EmployeeCode, available.DeleteEditor);

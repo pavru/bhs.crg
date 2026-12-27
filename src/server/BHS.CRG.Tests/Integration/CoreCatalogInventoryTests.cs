@@ -5,6 +5,7 @@ using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -24,10 +25,15 @@ public sealed class CoreCatalogInventoryTests(IntegrationTestFixture fixture) : 
     {
         var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
         var unit = await seed.RecordAsync(units.Id, "шт");
-        var holder = await seed.TypeAsync("InventoryHolder", "Потребитель единиц", $$"""
-            {"fields":[{"key":"Ед","type":"complex","typeId":"{{units.Id}}"}]}
-            """);
-        await seed.RecordAsync(holder.Id, "Ссылка",
+        var refFields = $$"""
+            {"fields":[{"key":"Ед","type":"complex","typeId":"{{units.Id}}"},
+                {"key":"ЕдУпаковки","type":"complex","typeId":"{{units.Id}}"}]}
+            """;
+        var holder = await seed.TypeAsync("InventoryHolder", "Потребитель единиц", refFields);
+        var subtype = await seed.TypeAsync("InventoryUnitWithReference", "Подтип единицы", refFields, units.Id);
+        await seed.RecordAsync(holder.Id, "Две ссылки",
+            JsonSerializer.Serialize(new { Ед = WorkTypeSeed.Ref(unit), ЕдУпаковки = WorkTypeSeed.Ref(unit) }));
+        await seed.RecordAsync(subtype.Id, "Внутренняя ссылка",
             JsonSerializer.Serialize(new { Ед = WorkTypeSeed.Ref(unit) }));
 
         using var schemaEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
@@ -42,7 +48,56 @@ public sealed class CoreCatalogInventoryTests(IntegrationTestFixture fixture) : 
         using var documentReader = await GrantedSignIn.WithPermissionsAsync(fixture,
             CorePermissions.TypesEdit, CorePermissions.CatalogRead, "id.document.read");
         var detailed = await documentReader.GetFromJsonAsync<CoreCatalogInventory[]>(Url);
-        Assert.Equal(1, Assert.Single(detailed!, item => item.RootId == units.Id).IncomingReferrers);
+        var inventory = Assert.Single(detailed!, item => item.RootId == units.Id);
+        Assert.Equal(1, inventory.IncomingReferrers);
+        Assert.Equal(1, inventory.OutgoingReferences);
+    }
+
+    [Theory]
+    [InlineData("title")]
+    [InlineData("moduleTitle")]
+    public async Task UnitInventory_ReadsNumericLabelWithoutChangingSchema(string field)
+    {
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.TypesEdit, CorePermissions.CatalogRead);
+        var schema = $$"""{"fields":[{"key":"Наименование","type":"string","{{field}}":42}]}""";
+        using var response = await editor.PostAsJsonAsync("/api/document-types", new
+        {
+            name = "Единицы со старой схемой", code = CoreRecordTypes.UnitCode, kind = "Composite", schema, module = TypeOwner.Core,
+        });
+        response.EnsureSuccessStatusCode();
+        var id = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var summary = await editor.GetFromJsonAsync<CoreCatalogInventory[]>(Url);
+        Assert.Null(Assert.Single(summary!, item => item.RootId == id).Reason);
+        using var scope = fixture.Services.CreateScope();
+        var stored = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(id);
+        Assert.Equal(42, stored!.Schema.RootElement.GetProperty("fields")[0].GetProperty(field).GetInt32());
+    }
+
+    [Fact]
+    public async Task UnitInventory_ExcludesNomenclatureBeforeAndAfterACompatibleRootAppears()
+    {
+        var code = CoreRecordTypes.UnitCode;
+        var materials = await seed.TypeAsync("LegacyMaterials", "Номенклатура", """{"tags":["role.nomenclature"]}""");
+        var incompatible = await seed.TypeAsync(code, "Подтип номенклатуры", parentId: materials.Id);
+        await seed.RecordAsync(incompatible.Id, "Карточка номенклатуры");
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleUnits>();
+        Assert.Null(await port.SearchAsync(null, 20));
+        var refused = await UnitsAsync();
+        Assert.Null(refused.RootId);
+        Assert.Contains("не подходит", refused.Reason);
+
+        var root = await seed.TypeAsync(code.ToLowerInvariant(), "Единицы измерения");
+        await seed.SendAsync(new UpdateDocumentTypeCommand(materials.Id, materials.Name, materials.Code, root.Id));
+        var unit = await seed.RecordAsync(root.Id, "шт");
+        Assert.Equal(unit.Id, Assert.Single((await port.SearchAsync(null, 20))!.Items).Id);
+        var inventory = await UnitsAsync();
+        Assert.Equal(root.Id, inventory.RootId);
+        Assert.Equal(root.Id, Assert.Single(inventory.Types).Id);
+
+        async Task<CoreCatalogInventory> UnitsAsync() =>
+            Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()), item => item.Catalog == code);
     }
 
     [Fact]

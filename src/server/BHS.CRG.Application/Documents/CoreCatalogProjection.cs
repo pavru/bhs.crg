@@ -30,7 +30,7 @@ public sealed class CoreCatalogProjectionHandler(
     IRepository<PrimitiveType> primitives,
     IRepository<DomainObject> objects,
     IRepository<QualityDocument> quality,
-    IRepository<MaterialQualityLink> links,
+    IMaterialQualityLinkPresence links,
     IReferenceIndex references,
     TagCatalog tags,
     IMediator mediator)
@@ -44,7 +44,7 @@ public sealed class CoreCatalogProjectionHandler(
         var knownUnitTypes = CoreDirectories.KnownUnitTypes(all);
         knownUnitTypes.UnionWith(unitTypes);
         var textPrimitives = await ReadTextPrimitivesAsync(ct);
-        var hasLinks = (await links.FindAsync(_ => true, ct)).Count > 0;
+        bool? hasLinks = null;
         foreach (var spec in CoreRecordTypes.CatalogInventory)
         {
             var (root, reason) = Locate(spec, all);
@@ -55,7 +55,8 @@ public sealed class CoreCatalogProjectionHandler(
                 continue;
             }
 
-            var family = Family(root, all);
+            var family = CoreDirectories.IsSystemDirectory(spec.Code)
+                ? CoreDirectories.SystemFamily(all, spec.Code, root.Id).Values.ToArray() : Family(root, all);
             var readableFamily = root.Visibility == TypeVisibility.Shared
                 ? family.Where(type => type.Visibility == TypeVisibility.Shared).ToArray() : [];
             var rows = await ReadRowsAsync(readableFamily, ct);
@@ -64,7 +65,10 @@ public sealed class CoreCatalogProjectionHandler(
             if (family.Length != readableFamily.Length)
                 problem ??= "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам.";
             else if (reason is null && problem is null && draft is not null)
-                problem = await CheckDataAsync(spec, root, draft, unitKey, all, rows, hasLinks, ct);
+            {
+                hasLinks ??= await links.AnyAsync(ct);
+                problem = await CheckDataAsync(spec, root, draft, unitKey, all, rows, hasLinks.Value, ct);
+            }
 
             var counts = rows.ToLookup(row => row.CompositeTypeId);
             var members = readableFamily.Select(type => new CoreCatalogFamilyMember(type.Id, type.Name, type.UpdatedAt,
@@ -104,10 +108,12 @@ public sealed class CoreCatalogProjectionHandler(
         var (root, ambiguous) = CoreDirectories.IsSystemDirectory(spec.Code)
             ? CoreDirectories.Root(all, spec.Code)
             : CoreDirectories.ChooseRoot(all, spec.Code, type => type.Code);
-        if (root is null && !ambiguous)
+        if (root is null && !ambiguous && spec.Code == CoreRecordTypes.WorkTypeCode)
             (root, ambiguous) = CoreDirectories.ChooseRoot(all, spec.Code, type => type.Code);
         if (ambiguous)
             return (null, $"Нет однозначного корня «{spec.Code}»: найдены варианты кода в разных регистрах.");
+        if (root is null && spec.Code == CoreRecordTypes.UnitCode && all.Any(type => Same(type.Code, spec.Code)))
+            return (null, "Тип с кодом единиц измерения не подходит для системного справочника.");
         if (root is null && all.FirstOrDefault(type => Same(type.Name, spec.Name)) is { } namesake)
             return (null, $"Имя справочника занято определением с кодом «{namesake.Code}».");
         return (root, null);
@@ -384,7 +390,7 @@ public sealed class CoreCatalogProjectionHandler(
         }
         var ids = rows.Select(row => CoreDirectories.Reference(row.Data.RootElement, unit.Key))
             .OfType<Guid>().Distinct().ToArray();
-        var unitIds = Family(units[unit.TypeId!.Value], all).Select(type => type.Id).ToArray();
+        var unitIds = CoreDirectories.SystemFamily(all, CoreRecordTypes.UnitCode, unit.TypeId!.Value).Keys.ToArray();
         var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && unitIds.Contains(row.CompositeTypeId)
             && row.ScopeLevel == CatalogScope.System && row.Facet == null, ct)).Select(row => row.Id).ToHashSet();
         var invalid = rows.Count(row => UnitKind(row.Data.RootElement, unit.Key) switch
