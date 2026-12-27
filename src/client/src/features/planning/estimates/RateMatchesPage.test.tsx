@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { apiClient } from '@/shared/api/client';
-import type { RateMatch } from '@/shared/api/planningMatches';
+import type { RateMatch, UnitFactor } from '@/shared/api/planningMatches';
 import { RateMatchesPage } from './RateMatchesPage';
 import { WORK_TYPES } from './matchFixtures';
 
@@ -34,6 +34,8 @@ let version = '3';
 let overrides: Partial<RateMatch>;
 let afterRestore: boolean;
 let oldArchived: boolean;
+let suggestion: Partial<UnitFactor>;
+const unitNames: Record<string, string> = { 'u-m': 'м', 'u-alt': 'км', 'u-sht': 'шт' };
 const match = (): RateMatch => ({
   id: 'm1', version, rateCode: 'ГЭСНм08-03-591-02', normativeBase: null, workTypeId: 'w1', workTypeName: 'Прокладка кабеля до 1 кВ',
   unitId: 'u-m', unitName: 'м', factor: 100, sourceUnit: '100 м', issue: null, updatedAt: '2026-10-20T10:00:00Z', updatedBy: 'Смирнова А. В.',
@@ -45,6 +47,7 @@ beforeEach(() => {
   overrides = {};
   afterRestore = false;
   oldArchived = false;
+  suggestion = {};
   permissions = ['plan.estimate.read', 'plan.estimate.edit'];
   vi.mocked(apiClient.get).mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
     if (url === '/plan/rate-matches') return { data: { items: [match()], total: 1 } } as never;
@@ -61,8 +64,11 @@ beforeEach(() => {
     }
     if (url === '/common-data/u-alt') return { data: { displayName: 'км' } } as never;
     if (url === '/work-types/groups') return { data: [] } as never;
-    if (url === '/plan/unit-factor')
-      return { data: { factor: 1, sourceUnit: config?.params?.sourceUnit, unitId: config?.params?.unitId, unit: 'шт', reason: null } } as never;
+    if (url === '/plan/unit-factor') {
+      const unitId = String(config?.params?.unitId);
+      return { data: { factor: 1, sourceUnit: config?.params?.sourceUnit, unitId, unit: unitNames[unitId], reason: null,
+        ...suggestion } } as never;
+    }
     throw new Error(`неожиданный адрес ${url}`);
   });
 });
@@ -111,7 +117,7 @@ describe('запомненные шифры', () => {
     vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { ...match(), factor: 2 } } as never);
     fireEvent.click(dialog.getByRole('button', { name: 'Перенацелить' }));
     await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
-      { workTypeId: 'w1', unitId: 'u-alt', factor: 2 }, { headers: { 'If-Match': '3' } }));
+      { workTypeId: 'w1', unitId: 'u-alt', factor: '2' }, { headers: { 'If-Match': '3' } }));
   });
 
   it.each([
@@ -134,7 +140,7 @@ describe('запомненные шифры', () => {
     } as never);
     fireEvent.click(dialog.getByRole('button', { name: 'Перенацелить' }));
     await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
-      { workTypeId: 'w1', unitId: 'u-m', factor: 2 }, { headers: { 'If-Match': '3' } }));
+      { workTypeId: 'w1', unitId: 'u-m', factor: '2' }, { headers: { 'If-Match': '3' } }));
   });
 
   it.each([
@@ -159,7 +165,7 @@ describe('запомненные шифры', () => {
     fireEvent.click(save);
     expect((await dialog.findByRole('alert')).textContent).toContain(error);
     expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
-      { workTypeId: 'w1', unitId: 'u-alt', factor: 7 }, { headers: { 'If-Match': '3' } });
+      { workTypeId: 'w1', unitId: 'u-alt', factor: '7' }, { headers: { 'If-Match': '3' } });
     await dialog.findByText('м');
     expect(factor).toHaveProperty('value', '');
     await dialog.findByText(/коэффициент предложен единицами/);
@@ -170,7 +176,40 @@ describe('запомненные шифры', () => {
     } as never);
     fireEvent.click(save);
     await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/plan/rate-matches/m1',
-      { workTypeId: 'w1', unitId: 'u-m', factor: 1 }, { headers: { 'If-Match': nextVersion } }));
+      { workTypeId: 'w1', unitId: 'u-m', suggestedForUnit: 'м' }, { headers: { 'If-Match': nextVersion } }));
+  });
+
+  it('показывает точную подсказку на верхней границе и запрашивает точный пересчёт', async () => {
+    overrides = { unitId: 'u-alt', unitName: 'км', issue: 'archived' };
+    suggestion = { factor: 1e12, factorExact: '999999999999.999999' };
+    mount();
+    await rowAction('Перенацелить…');
+    const dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByPlaceholderText('999999999999,999999');
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: match() } as never);
+    fireEvent.click(dialog.getByRole('button', { name: 'Перенацелить' }));
+    await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
+      { workTypeId: 'w1', unitId: 'u-m', suggestedForUnit: 'м' }, { headers: { 'If-Match': '3' } }));
+  });
+
+  it('после переименования обновляет единицу и требует ручной коэффициент, если подсказки больше нет', async () => {
+    overrides = { unitId: 'u-alt', unitName: 'км', issue: 'archived' };
+    mount();
+    await rowAction('Перенацелить…');
+    const dialog = within(await screen.findByRole('dialog'));
+    const save = dialog.getByRole('button', { name: 'Перенацелить' });
+    await dialog.findByPlaceholderText('1');
+    vi.mocked(apiClient.put).mockImplementationOnce(async () => {
+      suggestion = { unit: 'см', factor: null, factorExact: null, reason: 'Назовите коэффициент.' };
+      throw { response: { status: 409, data: { error: 'Название единицы измерения изменилось.' } } };
+    });
+    fireEvent.click(save);
+    expect((await dialog.findByRole('alert')).textContent).toContain('Название единицы измерения изменилось.');
+    expect(dialog.getByText('см')).toBeTruthy();
+    expect(dialog.getByText('Назовите коэффициент.')).toBeTruthy();
+    expect(save).toHaveProperty('disabled', true);
+    expect(apiClient.put).toHaveBeenCalledExactlyOnceWith('/plan/rate-matches/m1',
+      { workTypeId: 'w1', unitId: 'u-m', suggestedForUnit: 'м' }, { headers: { 'If-Match': '3' } });
   });
 
   it.each([false, true])('редактирование состава после восстановления (прежняя карточка в архиве: %s)', async archived => {
@@ -231,7 +270,7 @@ describe('запомненные шифры', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Перенацелить' }));
 
     expect((await within(dialog).findByRole('alert')).textContent).toMatch(/тем временем изменили — перечитайте/);
-    expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1', { workTypeId: 'w2', unitId: 'u-sht', factor: 7 },
+    expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1', { workTypeId: 'w2', unitId: 'u-sht', factor: '7' },
       { headers: { 'If-Match': '3' } });
     expect(within(dialog).getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Монтаж электроустановочных изделий');
 
@@ -241,7 +280,7 @@ describe('запомненные шифры', () => {
     vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { ...match(), workTypeId: 'w2', workTypeName: 'Монтаж электроустановочных изделий' } } as never);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Перенацелить' }));
     await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/plan/rate-matches/m1',
-      { workTypeId: 'w2', unitId: 'u-sht', factor: 7 }, { headers: { 'If-Match': '4' } }));
+      { workTypeId: 'w2', unitId: 'u-sht', factor: '7' }, { headers: { 'If-Match': '4' } }));
   });
 
   it('забыть — с подтверждением и версией записи', async () => {

@@ -76,6 +76,7 @@ export type WorkMatchChoice = RateChoice | { assignments: WorkAssignmentChoice[]
 type ExactRateChoice = Omit<RateChoice, 'factor'> & { factor?: string };
 type ExactWorkAssignment = Omit<WorkAssignmentChoice, 'factor' | 'volume'> & { factor?: string; volume?: string };
 export type ExactWorkMatchChoice = ExactRateChoice | { assignments: ExactWorkAssignment[] };
+export type PointRateChoice = ExactRateChoice | { workTypeId: string; unitId: string; suggestedForUnit: string };
 
 export interface RowAssignmentPreview {
   workTypeId: string;
@@ -468,6 +469,7 @@ export interface RateMatch {
   unitId: string;
   unitName: string | null;
   factor: number;
+  factorExact?: string | null;
   sourceUnit: string | null;
   issue: MatchIssue;
   updatedAt: string;
@@ -533,10 +535,16 @@ function useListsChanged() {
 
 /** Перенацелить запомненный шифр: другой вид работы, единица или коэффициент. */
 export function usePointRateMatch() {
+  const qc = useQueryClient();
   const changed = useListsChanged();
   return useMutation({
-    mutationFn: ({ item, choice }: { item: RateMatch; choice: WorkMatchChoice }) =>
+    mutationFn: ({ item, choice }: { item: RateMatch; choice: PointRateChoice | { assignments: WorkAssignmentChoice[] } }) =>
       apiClient.put<RateMatch>(`${LIST_PATH.rate}/${item.id}`, choice, ifMatch(item.version)).then(r => r.data),
+    onError: (_, { item, choice }) => {
+      if ('suggestedForUnit' in choice) {
+        return qc.invalidateQueries({ queryKey: unitFactorQuery(item.sourceUnit, choice.unitId).queryKey });
+      }
+    },
     onSettled: changed,
   });
 }
