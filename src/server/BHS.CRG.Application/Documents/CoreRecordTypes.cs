@@ -45,6 +45,33 @@ public static class CoreRecordTypes
     public const string NomenclatureCode = "Номенклатура";
     public const string OnecKey = "КлючВ1С";
 
+    private static readonly ModuleFieldSpec OnecReferenceKey = new(OnecKey, "Ключ в 1С", "string");
+
+    public static ModuleTypeSpec Unit { get; } = new(
+        TypeOwner.Core, UnitCode, "Единица измерения", SchemaEditLevel.Extendable,
+        [
+            new("Наименование", "Наименование", "string", [FunctionalTag.Identity], Locked: false),
+            new("Код", "Код", "string", Locked: false),
+            new("ПолноеНаименование", "Полное наименование", "string", Locked: false),
+            new("МеждународноеОбозначение", "Международное обозначение", "string", Locked: false),
+            OnecReferenceKey,
+        ],
+        Kind: DocumentTypeKind.Composite, SkipWhenBlocked: true);
+
+    public static ModuleTypeSpec Nomenclature { get; } = new(
+        TypeOwner.Core, NomenclatureCode, "Номенклатура", SchemaEditLevel.Extendable,
+        [
+            new("Наименование", "Наименование", "string", [FunctionalTag.Identity], Locked: false),
+            new("Код", "Код", "string", Locked: false),
+            new("Артикул", "Артикул", "string", [FunctionalTag.NomenclatureArticle], Locked: false),
+            new(UnitCode, "Ед. изм.", "complex", [FunctionalTag.NomenclatureUnit], Locked: false,
+                Target: UnitCode, ReferenceOnly: true),
+            new("ПапкаВ1С", "Папка в 1С", "string", Locked: false),
+            new("КатегорияВ1С", "Категория в 1С", "string", Locked: false),
+            OnecReferenceKey,
+        ],
+        Kind: DocumentTypeKind.Composite, SkipWhenBlocked: true, TypeTags: [FunctionalTag.RoleNomenclature]);
+
     /// <summary>
     /// Справочник сотрудников (ТЗ CORE-7, TYPE-7.1, TYPE-9.1).
     ///
@@ -215,4 +242,18 @@ public static class CoreRecordTypes
     public static ClassificationMembershipField WorkTypeMembership { get; } = new(ClassificationTrees.WorkType);
 
     public static IReadOnlyList<ModuleTypeSpec> All { get; } = [Employee, ClassificationGroup, WorkType, WorkVariant];
+
+    public static ModuleTypeSpec TargetWorkType { get; } = WorkType with
+    {
+        Fields =
+        [
+            ..WorkType.Fields.Select(field => field.Target == UnitCode ? field with { ReferenceOnly = true } : field),
+            new("ПапкаВ1С", "Папка в 1С", "string", Locked: false),
+            new("КатегорияВ1С", "Категория в 1С", "string", Locked: false),
+            OnecReferenceKey,
+        ],
+    };
+
+    /// <summary>Целевые объявления для предварительной проверки. Рабочий проектор читает <see cref="All"/>.</summary>
+    public static IReadOnlyList<ModuleTypeSpec> CatalogInventory { get; } = [Unit, Nomenclature, TargetWorkType];
 }

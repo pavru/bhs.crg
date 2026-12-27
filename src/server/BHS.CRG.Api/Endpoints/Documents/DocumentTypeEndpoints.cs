@@ -101,6 +101,14 @@ public static class DocumentTypeEndpoints
         admin.MapPost("/{id:guid}/identity-impact", async (Guid id, UpdateSchemaRequest req, IMediator m)
             => Results.Ok(await m.Send(new IdentityImpactQuery(id, JsonDocument.Parse(req.Schema)))));
 
+        admin.MapGet("/core-catalog-inventory", async (IMediator m, IUserPermissions permissions,
+            ClaimsPrincipal user, ModuleRegistry modules, CancellationToken ct) =>
+        {
+            var canReadDocuments = modules.IsEnabled("id")
+                && (await permissions.ForAsync(user, ct)).Contains("id.document.read");
+            return Results.Ok(await m.Send(new CoreCatalogInventoryQuery(canReadDocuments), ct));
+        }).RequireAuthorization(AppPolicies.Permission(CorePermissions.CatalogRead));
+
         // Проверка сборки Typst-блоков (issue #309, фаза 2): глобально по всем типам, с draft-overlay
         // редактируемого типа (тело = его несохранённый массив typstRenders). Ловит циклы/дубликаты
         // (граф) + синтаксис (Typst CLI). Не мутирует — только диагностика.

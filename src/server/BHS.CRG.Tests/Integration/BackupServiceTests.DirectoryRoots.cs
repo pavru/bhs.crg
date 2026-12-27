@@ -40,6 +40,10 @@ public partial class BackupServiceTests
         Assert.Null(await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.WorkType)));
         Assert.Null(await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.WorkVariant)));
         Assert.Null(await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Employee)));
+        var inventory = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()),
+            item => item.Catalog == CoreRecordTypes.WorkTypeCode);
+        Assert.Null(inventory.RootId);
+        Assert.Contains("однозначного корня", inventory.Reason);
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.Empty(await db.DomainObjects.ToListAsync());
@@ -92,6 +96,8 @@ public partial class BackupServiceTests
         var all = await db.DocumentTypes.AsNoTracking().ToListAsync();
         var effective = DocumentTypeSchemaReader.EffectiveFields(classifier.Id, all.ToDictionary(type => type.Id));
         Assert.Equal(earlier.Id, Assert.Single(effective, field => field.Key == unitsCode).TypeId);
+        var inventory = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()), item => item.Catalog == unitsCode);
+        Assert.Equal(exactFirst ? earlier.Id : later.Id, inventory.RootId);
         var unitPort = services.GetRequiredService<IModuleUnits>();
         Assert.Equal(2, (await unitPort.GetAsync([metre.Id, piece.Id]))!.Count);
         Assert.Equal(exactFirst ? metre.Id : piece.Id, Assert.Single((await unitPort.SearchAsync(null, 20))!.Items).Id);

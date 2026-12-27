@@ -338,7 +338,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// класс ошибки стоил дефекта в #1004 и ещё одного в #1008; лечится он не памятью, а тем, что
     /// умолчание здесь — «сохранить», а не «забыть».</para>
     /// </summary>
-    private static JsonObject Field(
+    internal static JsonObject Field(
         ModuleFieldSpec f, JsonObject? existing, IReadOnlyDictionary<string, Guid> targets)
     {
         var node = existing ?? [];
