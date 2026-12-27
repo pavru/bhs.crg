@@ -401,8 +401,9 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// трогает — сверять его с объявлением значило бы запрещать переименование задним числом.</para>
     /// </summary>
     public static DocumentType? NameTakenBy(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
-        all.FirstOrDefault(
-            t => string.Equals(t.Name.Trim(), spec.Name.Trim(), StringComparison.OrdinalIgnoreCase));
+        ProjectionType(spec, all) is null
+            ? all.FirstOrDefault(t => string.Equals(t.Name.Trim(), spec.Name.Trim(), StringComparison.OrdinalIgnoreCase))
+            : null;
 
     private static ConflictException NameTakenRefusal(ModuleTypeSpec spec, DocumentType taken) =>
         new($"{WhoCapitalized(spec)} заводит тип «{spec.Name}» (код «{spec.Code}»), а тип с таким " +

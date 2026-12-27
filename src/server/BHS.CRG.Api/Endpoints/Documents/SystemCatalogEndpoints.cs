@@ -81,6 +81,7 @@ internal static class SystemCatalogEndpoints
             types = summaries,
             workTypeRootId = workType?.RootId,
             workTypeTypeIds = workTypeFamily?.Keys.ToArray() ?? [],
+            workTypeRecordTypeIds = workTypeFields.Keys.ToArray(),
             groups,
             trees,
         });

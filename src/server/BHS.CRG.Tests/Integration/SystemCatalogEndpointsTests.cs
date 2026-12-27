@@ -107,7 +107,13 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         Assert.Contains(catalog.Types, type => type.Id == ordinary.Id
             && type.EditEditor == (code == CoreRecordTypes.EmployeeCode ? "default" : code));
         Assert.Contains(subtype.Id, catalog.CreateTypeIds);
-        if (code == CoreRecordTypes.WorkTypeCode) Assert.Equal(root.Id, catalog.WorkTypeRootId);
+        if (code == CoreRecordTypes.WorkTypeCode)
+        {
+            Assert.Equal(root.Id, catalog.WorkTypeRootId);
+            Assert.DoesNotContain(ordinary.Id, catalog.WorkTypeTypeIds);
+            Assert.Contains(ordinary.Id, catalog.WorkTypeRecordTypeIds);
+            Assert.Contains(subtype.Id, catalog.WorkTypeRecordTypeIds);
+        }
     }
 
     [Fact]
@@ -353,7 +359,7 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
     }
 
     private sealed record CatalogView(Entry[] Entries, Guid[] CreateTypeIds, TypeView[] Types, Group[] Groups, Tree[] Trees,
-        Guid? WorkTypeRootId, Guid[] WorkTypeTypeIds);
+        Guid? WorkTypeRootId, Guid[] WorkTypeTypeIds, Guid[] WorkTypeRecordTypeIds);
     private sealed record Entry(Guid Id, bool Archived, Guid CompositeTypeId);
     private sealed record TypeView(Guid Id, string Name, bool Managed, string? EditEditor,
         string? DeleteEditor, string? ArchiveEditor, string? UnarchiveEditor);

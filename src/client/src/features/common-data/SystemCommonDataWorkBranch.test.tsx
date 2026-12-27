@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
@@ -9,10 +9,10 @@ import type { CommonDataEntry } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
 import { SystemCommonDataPage } from './SystemCommonDataPage';
 
-vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn() } }));
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn() } }));
 vi.mock('@/shared/api/access', async importOriginal => ({
   ...await importOriginal<typeof import('@/shared/api/access')>(),
-  useCan: () => ({ permission: (right: string) => right === 'core.catalog.read' }),
+  useCan: () => ({ permission: (right: string) => right === 'core.catalog.read' || right === 'core.worktypes.edit' }),
 }));
 
 const rootId = '93b1a04e-aa9a-4a2d-b897-6bc72d054e41';
@@ -43,14 +43,19 @@ const projection: SystemCatalog = {
   workTypeRootId: rootId, workTypeTypeIds: [rootId, subtypeId, siblingId], createTypeIds: [], groups: [], trees: [],
 };
 
-function openBranch(typeId: string) {
+function openBranch(typeId: string, catalog = projection) {
+  let assignment = { groupIds: [branchId], version: '1' };
+  vi.mocked(apiClient.put).mockImplementation(async () => {
+    assignment = { groupIds: [], version: '2' };
+    return { data: assignment };
+  });
   vi.mocked(apiClient.get).mockImplementation(async path => {
-    if (path === '/common-data/system-catalog') return { data: projection };
+    if (path === '/common-data/system-catalog') return { data: catalog };
     if (path === '/work-types') return { data: [assigned, sibling] };
     if (path === '/work-types/groups') return {
       data: [{ id: branchId, name: 'Этаж', parentId: null, version: '1', path: ['Этаж'] }],
     };
-    if (path === '/work-types/assigned/groups') return { data: { groupIds: [branchId], version: '1' } };
+    if (path === '/work-types/assigned/groups') return { data: assignment };
     if (path === '/nomenclature/groups/context') return { data: { status: 'role-unavailable', rootTypeId: null, types: [] } };
     return { data: [] };
   });
@@ -78,4 +83,23 @@ it('сохраняет точный отбор подтипа внутри ве�
   expect(await screen.findByRole('rowheader', { name: assignedName })).toBeTruthy();
   expect(screen.queryByText(siblingName)).toBeNull();
   expect(screen.queryByText(unassignedName)).toBeNull();
+});
+
+it('позволяет снять назначение явно выбранной карточки прежнего корня', async () => {
+  openBranch(subtypeId, {
+    ...projection,
+    workTypeTypeIds: [rootId, siblingId],
+    workTypeRecordTypeIds: [rootId, siblingId, subtypeId],
+  });
+  expect(await screen.findByRole('rowheader', { name: assignedName })).toBeTruthy();
+  const groups = screen.getByRole('region', { name: 'Группы вида работы' });
+  expect(await within(groups).findByText('Этаж')).toBeTruthy();
+  fireEvent.click(within(groups).getByRole('button', { name: 'Изменить назначения' }));
+  const dialog = await screen.findByRole('dialog', { name: `Группы · ${assignedName}` });
+  fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Этаж' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+  await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/work-types/assigned/groups', { groupIds: [] }, {
+    headers: { 'If-Match': '1' },
+  }));
+  expect(await within(groups).findByText('Без группы')).toBeTruthy();
 });

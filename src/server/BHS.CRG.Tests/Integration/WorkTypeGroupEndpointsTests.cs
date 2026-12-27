@@ -76,18 +76,24 @@ public class WorkTypeGroupEndpointsTests(IntegrationTestFixture fixture) : IAsyn
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         var local = (await created.Content.ReadFromJsonAsync<Entry>())!;
         var group = await CreateAsync(editor, "Электромонтаж");
+        var systemLegacy = await seed.RecordAsync(legacy.Id, "Прежняя системная запись");
         await AssignAsync(editor, work.Id, "0", [group.Id]);
         await AssignAsync(editor, local.Id, "0", [group.Id]);
+        var saved = await AssignAsync(editor, systemLegacy.Id, "0", [group.Id]);
 
         using var reader = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead);
         var system = await reader.GetFromJsonAsync<Membership[]>($"{Groups}/memberships?scope=System");
-        Assert.Equal(new Membership(work.Id, group.Id), Assert.Single(system!));
+        Assert.Equal(new[] { work.Id, systemLegacy.Id }.Order(), system!.Select(item => item.WorkTypeId).Order());
+        Assert.All(system!, item => Assert.Equal(group.Id, item.GroupId));
         var scoped = await reader.GetFromJsonAsync<Membership[]>($"{Groups}/memberships?scope=Construction&scopeId={construction.Id}");
         Assert.Equal(new Membership(local.Id, group.Id), Assert.Single(scoped!));
         var path = $"{Types}?purpose=display&scope=Construction&scopeId={construction.Id}";
         Assert.Equal(local.Id, Assert.Single((await reader.GetFromJsonAsync<Entry[]>($"{path}&groupId={group.Id}"))!).Id);
         Assert.Empty((await reader.GetFromJsonAsync<Entry[]>($"{path}&ungrouped=true"))!);
         Assert.Equal([work.Id], await ChoiceIdsAsync(reader, $"&groupId={group.Id}"));
+        Assert.Empty((await AssignAsync(editor, systemLegacy.Id, saved.Version, [])).GroupIds);
+        system = await reader.GetFromJsonAsync<Membership[]>($"{Groups}/memberships?scope=System");
+        Assert.Equal(new Membership(work.Id, group.Id), Assert.Single(system!));
         using var stranger = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogEdit);
         using var forbidden = await stranger.GetAsync($"{Groups}/memberships?scope=System");
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);

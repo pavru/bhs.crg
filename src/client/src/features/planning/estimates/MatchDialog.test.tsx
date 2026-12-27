@@ -219,9 +219,11 @@ describe('новый вид работы — только с правом на �
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Монтаж розеток'));
   });
 
-  it('после смены цели перечитывает даже свежий кэш единиц и сохраняет код и название', async () => {
+  it.each([false, true])('после смены цели перечитывает кэш единиц и сохраняет поля при первом отказе %s', async failsOnce => {
     permissions = ['plan.estimate.edit', 'core.worktypes.edit'];
     let target = 't-before';
+    let newReads = 0;
+    let available = !failsOnce;
     vi.mocked(apiClient.get).mockImplementation(async (url: string, config) => {
       if (url === '/work-types') return { data: WORK_TYPES } as never;
       if (url === '/work-types/groups') return { data: [] } as never;
@@ -229,14 +231,21 @@ describe('новый вид работы — только с правом на �
         { id: 't-work', ownDoorCode: 'ВидРаботы', ownDoorRootId: 't-work', ownDoorPreferredRootId: 't-work',
           workTypeUnitTypeId: target, workTypeUnitChoiceTypeIds: [target] },
       ] } as never;
-      if (url === '/common-data') return { data: config?.params?.typeId === 't-before'
-        ? [{ id: 'u-sht', displayName: 'шт' }] : [{ id: 'u-m', displayName: 'м' }] } as never;
+      if (url === '/common-data') {
+        if (config?.params?.typeId === 't-before') return { data: [{ id: 'u-sht', displayName: 'шт' }] } as never;
+        newReads += 1;
+        if (!available) {
+          throw { response: { status: 503, data: { error: 'Чтение единиц временно недоступно.' } } };
+        }
+        return { data: [{ id: 'u-m', displayName: 'м' }] } as never;
+      }
+      if (url === '/plan/unit-factor') return { data: { factor: 1, unit: 'м', reason: null } } as never;
       throw new Error(`неожиданный адрес ${url}`);
     });
     vi.mocked(apiClient.post).mockImplementationOnce(async () => {
       target = 't-after';
       throw { response: { status: 409, data: { code: 'unit-target-changed', error: 'Выберите единицу заново.' } } };
-    });
+    }).mockResolvedValueOnce({ data: WORK_TYPES[0] } as never);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['planning', 'unit-choices', 't-after', ['t-after']], [{ id: 'u-archived', name: 'архивная' }]);
     mount({ kind: 'section', code: '9' }, vi.fn(), qc);
@@ -255,13 +264,25 @@ describe('новый вид работы — только с правом на �
     expect(code.value).toBe('03');
     expect(name.value).toBe('Монтаж розеток');
     expect(submit.hasAttribute('disabled')).toBe(true);
-    const select = screen.getByRole('combobox', { name: 'Единица измерения' });
+    let readsBeforeRetry = 0;
+    if (failsOnce) {
+      expect(await screen.findByText('Чтение единиц временно недоступно.')).toBeTruthy();
+      readsBeforeRetry = newReads;
+      available = true;
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить чтение' }));
+    }
+    const select = await screen.findByRole('combobox', { name: 'Единица измерения' });
     await waitFor(() => expect(select.hasAttribute('disabled')).toBe(false));
     fireEvent.keyDown(select, { key: 'Enter' });
     const live = await screen.findByRole('option', { name: 'м' });
     expect(screen.queryByRole('option', { name: 'архивная' })).toBeNull();
     fireEvent.click(live);
     expect(submit.hasAttribute('disabled')).toBe(false);
+    expect(newReads).toBe(readsBeforeRetry + 1);
+    fireEvent.click(submit);
+    await waitFor(() => expect(apiClient.post).toHaveBeenLastCalledWith('/work-types', expect.objectContaining({
+      workType: { code: '03', name: 'Монтаж розеток', unitId: 'u-m', unitName: 'м', workTypeId: 't-work', unitTypeId: 't-after' },
+    })));
   });
 });
 

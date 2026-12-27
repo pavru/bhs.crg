@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useCreateWorkType, useUnitChoices, type WorkTypeChoice } from '@/shared/api/planningMatches';
+import { Button } from '@/shared/ui/Button';
 import { ModalExit, ModalNote, ModalPrimary } from '@/shared/ui/Modal';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
@@ -36,6 +37,11 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
   const missing = !code.trim() ? 'Назовите код вида работы.' : !name.trim() ? 'Назовите наименование.'
     : !unit ? 'Выберите единицу измерения.' : null;
 
+  function reloadUnits() {
+    setReloading(true);
+    void units.reload().finally(() => setReloading(false));
+  }
+
   const submit = () => {
     if (missing || !unit || !units.target || units.isError || reloading) return;
     setRefusal(null);
@@ -48,8 +54,7 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
         setRefusal(apiError(e, 'Вид работы не заведён'));
         if ((e as { response?: { data?: { code?: string } } }).response?.data?.code === 'unit-target-changed') {
           setPicked('');
-          setReloading(true);
-          void units.reload().finally(() => setReloading(false));
+          reloadUnits();
         }
       },
     });
@@ -70,7 +75,10 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
           <TextField label="Наименование" required value={name} onChange={e => setName(e.target.value)} />
         </div>
         {units.isError ? (
-          <p role="alert" className="text-body-medium text-error">{apiError(units.error, 'Единицы измерения не прочитались')}</p>
+          <div>
+            <p role="alert" className="text-body-medium text-error">{apiError(units.error, 'Единицы измерения не прочитались')}</p>
+            <Button variant="text" loading={reloading} onClick={reloadUnits}>Повторить чтение</Button>
+          </div>
         ) : (
           <Select label="Единица измерения" required value={unitId} onValueChange={setPicked} disabled={!units.data || reloading}
             hint={sourceUnit ? `Единица расценки — «${sourceUnit}»; коэффициент пересчёта предложит окно.` : undefined}
