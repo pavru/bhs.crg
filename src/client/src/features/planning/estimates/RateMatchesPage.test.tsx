@@ -114,6 +114,28 @@ describe('запомненные шифры', () => {
       { workTypeId: 'w1', unitId: 'u-alt', factor: 2 }, { headers: { 'If-Match': '3' } }));
   });
 
+  it.each([
+    { issue: 'archived', unitName: 'км', restored: false },
+    { issue: 'lost', unitName: null, restored: true },
+  ] as const)('берёт действующую единицу того же вида при проблеме $issue', async ({ issue, unitName, restored }) => {
+    afterRestore = restored;
+    overrides = { unitId: 'u-alt', unitName, issue };
+    mount();
+    await rowAction('Перенацелить…');
+
+    const dialog = within(await screen.findByRole('dialog'));
+    const factor = dialog.getByRole('textbox', { name: 'Коэффициент пересчёта' });
+    await waitFor(() => expect(factor).toHaveProperty('disabled', false));
+    expect(dialog.getByText('м')).toBeTruthy();
+    fireEvent.change(factor, { target: { value: '2' } });
+    vi.mocked(apiClient.put).mockResolvedValueOnce({
+      data: { ...match(), unitId: 'u-m', unitName: 'м', issue: null, factor: 2 },
+    } as never);
+    fireEvent.click(dialog.getByRole('button', { name: 'Перенацелить' }));
+    await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/plan/rate-matches/m1',
+      { workTypeId: 'w1', unitId: 'u-m', factor: 2 }, { headers: { 'If-Match': '3' } }));
+  });
+
   it.each([false, true])('редактирование состава после восстановления (прежняя карточка в архиве: %s)', async archived => {
     afterRestore = true;
     oldArchived = archived;

@@ -11,7 +11,7 @@ import { parseFactor } from './matchRows';
  * главнее. Не выводится — поле пустое, и причина сказана словами сервера: единица вместо неизвестного дала бы план
  * во сто раз меньше.
  */
-export function useRateChoice(initial: Pick<RateMatch, 'sourceUnit' | 'workTypeId' | 'unitId' | 'unitName' | 'factor'>) {
+export function useRateChoice(initial: Pick<RateMatch, 'sourceUnit' | 'workTypeId' | 'unitId' | 'unitName' | 'factor' | 'issue'>) {
   const types = useWorkTypeChoices();
   const [workTypeId, setWorkTypeId] = useState(initial.workTypeId);
   // Пустая строка — коэффициент не набран: берётся предложенный сервером.
@@ -22,8 +22,10 @@ export function useRateChoice(initial: Pick<RateMatch, 'sourceUnit' | 'workTypeI
   const savedTypes = useWorkTypeNames(savedChoice && !listed);
   const savedRecord = savedChoice ? savedTypes.data?.records.get(workTypeId) : undefined;
   const chosen = listed ?? (savedRecord && !savedRecord.archived ? workTypeChoice(savedRecord) : null);
-  const unitId = chosen && (savedChoice ? initial.unitId : chosen.unitId);
-  const unitName = chosen && (savedChoice ? initial.unitName : chosen.unitName);
+  // Список шаблонов проверяет вид и единицу. Сохраняем единицу только у действующей пары.
+  const keepSavedUnit = savedChoice && initial.issue === null;
+  const unitId = chosen && (keepSavedUnit ? initial.unitId : chosen.unitId);
+  const unitName = chosen && (keepSavedUnit ? initial.unitName : chosen.unitName);
   const suggestion = useUnitFactor(initial.sourceUnit, unitId);
   const suggested = suggestion.data?.factor ?? null;
   const factor = typed.trim() ? parseFactor(typed) : suggested;
