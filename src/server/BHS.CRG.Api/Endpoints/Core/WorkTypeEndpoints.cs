@@ -48,16 +48,18 @@ public static class WorkTypeEndpoints
 
         // Список — с обязательным назначением, как у общего адреса (issue #1185): классификатор кормит
         // и выбор вида работы (архивных нет), и страницу справочника (архивные на месте).
-        g.MapGet("/", async (string? purpose, string? q, Guid? groupId, bool? ungrouped,
+        g.MapGet("/", async (string? purpose, string? q, Guid? groupId, bool? ungrouped, CatalogScope? scope, Guid? scopeId,
             IMediator m, IRepository<DocumentType> types, AppDbContext db, CancellationToken ct) =>
         {
             if (CommonDataEndpoints.Purpose(purpose) is not { } records) return CommonDataEndpoints.PurposeRequired();
             var all = await types.GetAllAsync(ct);
             // Справочник проверяется ПОСЛЕ права и назначения: неправильный запрос — 400 и без справочника,
             // а состояние справочника не открывается тому, кому он не виден (ворота группы — 403 раньше).
-            if (OwnDoorTypes.FindFamily(all, CoreRecordTypes.WorkTypeCode) is not { } directory)
-                return DirectoryMissingResult(all);
-            var family = directory.Types;
+            var selection = OwnDoorTypes.Select(all);
+            var family = scope is not null && records == RecordsFor.Display
+                ? OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.WorkTypeCode)
+                : selection.ByCode.GetValueOrDefault(CoreRecordTypes.WorkTypeCode)?.Types;
+            if (family is null) return DirectoryMissingResult(all);
 
             // Поиск и короткая форма используют ключи фактического типа записи.
             var units = UnitTypes(all);
@@ -65,7 +67,7 @@ public static class WorkTypeEndpoints
             var entries = new List<DomainObject>();
             foreach (var typeId in family.Keys)
             {
-                var found = await m.Send(new ListCommonDataEntriesQuery(records, CompositeTypeId: typeId), ct);
+                var found = await m.Send(new ListCommonDataEntriesQuery(records, scope, scopeId, typeId), ct);
                 if (string.IsNullOrWhiteSpace(q)) { entries.AddRange(found); continue; }
                 entries.AddRange(found.Where(e => Matches(e, q.Trim(), keys[typeId])));
             }

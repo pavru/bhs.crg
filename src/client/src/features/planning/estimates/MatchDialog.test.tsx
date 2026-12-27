@@ -47,8 +47,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-function mount(target: MatchTarget, onClose = vi.fn()) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function mount(target: MatchTarget, onClose = vi.fn(),
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   render(
     <QueryClientProvider client={qc}>
       <MatchDialog revision={REVISION} rows={ROWS} sections={SECTIONS} target={target} onClose={onClose} />
@@ -219,7 +219,7 @@ describe('новый вид работы — только с правом на �
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Монтаж розеток'));
   });
 
-  it('перечитывает изменившуюся цель и сохраняет заполненные код и название', async () => {
+  it('после смены цели перечитывает даже свежий кэш единиц и сохраняет код и название', async () => {
     permissions = ['plan.estimate.edit', 'core.worktypes.edit'];
     let target = 't-before';
     vi.mocked(apiClient.get).mockImplementation(async (url: string, config) => {
@@ -237,7 +237,9 @@ describe('новый вид работы — только с правом на �
       target = 't-after';
       throw { response: { status: 409, data: { code: 'unit-target-changed', error: 'Выберите единицу заново.' } } };
     });
-    mount({ kind: 'section', code: '9' });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(['planning', 'unit-choices', 't-after', ['t-after']], [{ id: 'u-archived', name: 'архивная' }]);
+    mount({ kind: 'section', code: '9' }, vi.fn(), qc);
     fireEvent.click(await screen.findByRole('button', { name: 'Новый вид работы' }));
     const code = await screen.findByLabelText<HTMLInputElement>(/^Код/);
     const name = screen.getByLabelText<HTMLInputElement>(/^Наименование/);
@@ -253,6 +255,13 @@ describe('новый вид работы — только с правом на �
     expect(code.value).toBe('03');
     expect(name.value).toBe('Монтаж розеток');
     expect(submit.hasAttribute('disabled')).toBe(true);
+    const select = screen.getByRole('combobox', { name: 'Единица измерения' });
+    await waitFor(() => expect(select.hasAttribute('disabled')).toBe(false));
+    fireEvent.keyDown(select, { key: 'Enter' });
+    const live = await screen.findByRole('option', { name: 'м' });
+    expect(screen.queryByRole('option', { name: 'архивная' })).toBeNull();
+    fireEvent.click(live);
+    expect(submit.hasAttribute('disabled')).toBe(false);
   });
 });
 

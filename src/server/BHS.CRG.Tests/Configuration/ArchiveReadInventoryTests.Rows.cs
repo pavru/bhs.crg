@@ -28,7 +28,7 @@ public partial class ArchiveReadInventoryTests
         ["BHS.CRG.Api/Endpoints/Core/EmployeeAccountReads.cs|var employees = await db.DomainObjects.AsNoTracking()"] =
             Choice("строки режима «Сопоставить» — выбор, кого связывать: архивных нет",
                 nameof(EmployeeAccountLinkTests.Предложение_по_ФИО_одно_совпадение_два_и_только_занятое)),
-        ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|var found = await m.Send(new ListCommonDataEntriesQuery(records, CompositeTypeId: typeId), ct);"] =
+        ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|var found = await m.Send(new ListCommonDataEntriesQuery(records, scope, scopeId, typeId), ct);"] =
             ByPurpose("дверь видов работ: назначение называет клиент параметром purpose; без него — отказ", nameof(WorkTypeEndpointsTests.Список_двери_по_назначению_и_поиску)),
         ["BHS.CRG.Api/Endpoints/Core/WorkTypeEndpoints.cs|var entry = await m.Send(new GetCommonDataEntryQuery(id), ct);"] =
             Shown("вид работы по идентификатору: редактор и действия над ним, архивный — тоже"),

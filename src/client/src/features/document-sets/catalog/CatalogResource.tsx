@@ -198,7 +198,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
   const wholeWorkTypeFamily = filterTypeId === WORK_TYPE_DIRECTORY || filterTypeId === workTypeRootId;
   const workTypeDirectory = wholeWorkTypeFamily || (!!selectedType && inWorkTypeFamily({ compositeTypeId: selectedType.id }));
   const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
-  const branchRows = useWorkTypeBranch(branch);
+  const branchRows = useWorkTypeBranch(branch, scope, scopeId);
   const batch = usePurgeBatchControls({ scope, scopeId, type: groupDirectory ? undefined : selectedType, enabled: !projectionUnavailable });
 
   // Записи справа: фильтр по тексту + выбранному типу.

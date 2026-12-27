@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Settings;
@@ -18,10 +17,6 @@ namespace BHS.CRG.Api.Endpoints.Core;
 /// </summary>
 public sealed class EmployeeAccountReads(AppDbContext db, IRepository<DocumentType> types, IAppSettingsStore settings)
 {
-    // PostgreSQL с локалью C не приводит кириллицу к нижнему регистру.
-    private static readonly string EmployeeCodePattern = "^" + string.Concat(CoreRecordTypes.EmployeeCode.Select(
-        letter => $"[{char.ToUpperInvariant(letter)}{char.ToLowerInvariant(letter)}]")) + "$";
-
     /// <summary>Сколько кандидатов отдаёт поиск за раз.</summary>
     public const int CandidatesMax = 50;
 
@@ -148,8 +143,13 @@ public sealed class EmployeeAccountReads(AppDbContext db, IRepository<DocumentTy
             .FirstOrDefaultAsync(ct);
         if (own is not null)
             return (new { id = own.Id, name = own.DisplayName ?? "", archived = own.ArchivedAt != null }, null);
+        // PostgreSQL с локалью C не приводит кириллицу к нижнему регистру. Для этого
+        // фиксированного кода явно заменяем прописные буквы на строчные в предикате SQL.
+        var employeeCode = CoreRecordTypes.EmployeeCode.ToLowerInvariant();
         var candidates = await (from type in db.DocumentTypes.AsNoTracking()
-            where Regex.IsMatch(type.Code, EmployeeCodePattern)
+            where type.Code.Replace("С", "с").Replace("О", "о").Replace("Т", "т")
+                .Replace("Р", "р").Replace("У", "у").Replace("Д", "д")
+                .Replace("Н", "н").Replace("И", "и").Replace("К", "к") == employeeCode
             join parent in db.DocumentTypes.AsNoTracking() on type.ParentId equals (Guid?)parent.Id into parents
             from parent in parents.DefaultIfEmpty()
             select new { type.Code, type.Kind, type.Module, type.Storage, type.Visibility, ParentCode = parent.Code })

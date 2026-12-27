@@ -37,7 +37,7 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
     : !unit ? 'Выберите единицу измерения.' : null;
 
   const submit = () => {
-    if (missing || !unit || !units.target || reloading) return;
+    if (missing || !unit || !units.target || units.isError || reloading) return;
     setRefusal(null);
     create.mutate({ code: code.trim(), name: name.trim(), unit, target: units.target }, {
       onSuccess: made => {
@@ -60,7 +60,8 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
       footer={<>
         {missing && <ModalNote>{missing}</ModalNote>}
         <ModalExit>Назад</ModalExit>
-        <ModalPrimary disabled={missing !== null || reloading} loading={create.isPending} onClick={submit}>Завести и выбрать</ModalPrimary>
+        <ModalPrimary disabled={missing !== null || units.isError || reloading}
+          loading={create.isPending} onClick={submit}>Завести и выбрать</ModalPrimary>
       </>}>
       <div className="space-y-3">
         <p className="text-body-medium text-on-surface-variant">Вид работы появится в классификаторе для всех смет и учёта работ.</p>

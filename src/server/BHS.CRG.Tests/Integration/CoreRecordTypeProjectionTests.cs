@@ -463,8 +463,10 @@ public class CoreRecordTypeProjectionTests(IntegrationTestFixture fixture) : IAs
 
         // И причину пропуска проекция называет — ею живёт предупреждение в журнале запуска.
         var all = await after.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
-        Assert.Equal($"типа «{CoreRecordTypes.UnitCode}»",
-            ModuleTypeProjectionHandler.MissingTargetOf(CoreRecordTypes.WorkType, all));
+        var reason = ModuleTypeProjectionHandler.MissingTargetOf(CoreRecordTypes.WorkType, all);
+        Assert.NotNull(reason);
+        Assert.Contains($"сохранённой цели «{CoreRecordTypes.UnitCode}» ({unit.Id})", reason);
+        Assert.Contains("которой нет", reason);
     }
 
     /// <summary>

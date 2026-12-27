@@ -67,7 +67,9 @@ it.each([rootId, '__work-type__'])('читает общую ветку %s без
   expect(await screen.findByRole('rowheader', { name: assignedName })).toBeTruthy();
   expect(screen.getByRole('rowheader', { name: siblingName })).toBeTruthy();
   expect(screen.queryByText(unassignedName)).toBeNull();
-  expect(apiClient.get).toHaveBeenCalledWith('/work-types', { params: { purpose: 'display', groupId: branchId } });
+  expect(apiClient.get).toHaveBeenCalledWith('/work-types', {
+    params: { purpose: 'display', scope: 'System', scopeId: null, groupId: branchId },
+  });
   expect(vi.mocked(apiClient.get).mock.calls.some(([path]) => path === '/document-types')).toBe(false);
 });
 

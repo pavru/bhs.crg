@@ -1,4 +1,4 @@
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { invalidateConstructionProgress } from './progress';
 import { invalidateQualityMaterials } from './qualityDocs';
@@ -180,17 +180,11 @@ export function useUnitFactor(sourceUnit: string | null, unitId: string | null) 
   return useQuery(unitFactorQuery(sourceUnit, unitId));
 }
 
-/**
- * Единицы для короткой формы — из эффективной цели поля нового вида работы.
- * Состав семейства цели передаёт сервер вместе с типом.
- */
-export function useUnitChoices(enabled: boolean) {
-  const types = useListDocumentTypes();
-  const workType = types.data && ownDoorRoot(types.data, WORK_TYPE_CODE);
-  const unitTypeId = workType?.workTypeUnitTypeId;
-  const choiceTypeIds = workType?.workTypeUnitChoiceTypeIds ?? [];
-  const entries = useQuery({
-    queryKey: ['planning', 'unit-choices', unitTypeId, choiceTypeIds],
+const UNIT_CHOICES = ['planning', 'unit-choices'] as const;
+
+function unitChoiceQuery(unitTypeId: string | null | undefined, choiceTypeIds: readonly string[]) {
+  return queryOptions({
+    queryKey: [...UNIT_CHOICES, unitTypeId, choiceTypeIds],
     queryFn: async ({ signal }) => {
       const results = await Promise.all(choiceTypeIds.map(typeId => apiClient.get<CommonDataEntry[]>('/common-data', {
         params: { purpose: 'choice', scope: 'System', typeId },
@@ -199,15 +193,41 @@ export function useUnitChoices(enabled: boolean) {
       return results.flatMap(r => r.data.filter(e => e.scopeId == null).map(e => ({ id: e.id, name: e.displayName })))
         .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
     },
-    enabled: enabled && !!unitTypeId && choiceTypeIds.length > 0,
     staleTime: 60_000,
+  });
+}
+
+/**
+ * Единицы для короткой формы — из эффективной цели поля нового вида работы.
+ * Состав семейства цели передаёт сервер вместе с типом.
+ */
+export function useUnitChoices(enabled: boolean) {
+  const qc = useQueryClient();
+  const types = useListDocumentTypes();
+  const workType = types.data && ownDoorRoot(types.data, WORK_TYPE_CODE);
+  const unitTypeId = workType?.workTypeUnitTypeId;
+  const choiceTypeIds = workType?.workTypeUnitChoiceTypeIds ?? [];
+  const entries = useQuery({
+    ...unitChoiceQuery(unitTypeId, choiceTypeIds),
+    enabled: enabled && !!unitTypeId && choiceTypeIds.length > 0,
   });
   return {
     data: types.data && !choiceTypeIds.length ? [] : entries.data,
     isError: types.isError || entries.isError,
     error: types.error ?? entries.error,
     target: workType && unitTypeId ? { workTypeId: workType.id, unitTypeId } : null,
-    reload: types.refetch,
+    reload: async () => {
+      await qc.cancelQueries({ queryKey: UNIT_CHOICES });
+      await qc.invalidateQueries({ queryKey: UNIT_CHOICES, refetchType: 'none' });
+      const fresh = await types.refetch();
+      if (!fresh.isSuccess) return;
+      const current = ownDoorRoot(fresh.data, WORK_TYPE_CODE);
+      const choices = current?.workTypeUnitChoiceTypeIds;
+      if (current?.workTypeUnitTypeId && choices?.length) {
+        // useQuery показывает ошибку перечитывания в форме, включая отказ при старом кэше.
+        await qc.prefetchQuery(unitChoiceQuery(current.workTypeUnitTypeId, choices));
+      }
+    },
   };
 }
 

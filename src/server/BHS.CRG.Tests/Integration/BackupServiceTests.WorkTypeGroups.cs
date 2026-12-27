@@ -1,8 +1,12 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Tests.Support;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -84,6 +88,56 @@ public partial class BackupServiceTests
         Assert.Equal(new[] { first.Id, second.Id, later.Id }.Order(), (await restored.WorkTypeGroupMemberships
             .Where(item => item.WorkTypeId == card.Id).Select(item => item.GroupId).ToArrayAsync()).Order());
         Assert.True(await restored.DomainObjects.AnyAsync(entry => entry.Id == card.Id));
+    }
+
+    [Fact]
+    public async Task BackupManifest_WorkTypeGroups_PreservesAssignmentsOfAnEmployeeStillInTheWorkBranch()
+    {
+        await ClassificationSeed.ProjectAsync(fixture);
+        var seed = new WorkTypeSeed(fixture);
+        var (_, workType) = await seed.ClassifierAsync();
+        var person = await seed.TypeAsync(CoreRecordTypes.PersonCode, "Персона", parentId: workType.Id);
+        var formerlyWork = await seed.TypeAsync("Работник", "Работник", parentId: person.Id);
+        var card = await seed.RecordAsync(formerlyWork.Id, "Работник");
+        var group = ClassificationGroupRows.Create(ClassificationTrees.WorkType, "Монтаж", null);
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DomainObjects.Add(group);
+            db.WorkTypeGroupSets.Add(WorkTypeGroupSet.Create(card.Id));
+            db.WorkTypeGroupMemberships.Add(WorkTypeGroupMembership.Create(card.Id, group.Id));
+            await db.SaveChangesAsync();
+        }
+
+        using var configurator = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        using var rename = await configurator.PutAsJsonAsync($"/api/document-types/{formerlyWork.Id}",
+            new { code = CoreRecordTypes.EmployeeCode, name = "Сотрудник", parentId = person.Id });
+        rename.EnsureSuccessStatusCode();
+        var full = (await ExportTestManifestAsync(BackupScope.Full)).Deserialize<BackupManifest>()!;
+        var saved = Assert.IsType<BackupWorkTypeGroups>(full.WorkTypeGroups);
+        Assert.Equal(card.Id, Assert.Single(saved.Sets).WorkTypeId);
+        Assert.Equal(new BackupWorkTypeGroupMembership(card.Id, group.Id), Assert.Single(saved.Memberships));
+
+        await fixture.ResetDatabaseAsync();
+        var restored = await ImportManifestZipAsync(full);
+        Assert.True(restored.Success, string.Join("\n", restored.Warnings));
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.CatalogRead, CorePermissions.WorkTypesEdit);
+        const string types = "/api/work-types";
+        var path = $"{types}/{card.Id}/groups";
+        var assignment = await editor.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(group.Id, Assert.Single(assignment.GetProperty("groupIds").EnumerateArray()).GetGuid());
+        var groups = (await editor.GetFromJsonAsync<JsonElement[]>($"{types}/groups"))!;
+        editor.DefaultRequestHeaders.TryAddWithoutValidation("If-Match", Assert.Single(groups).GetProperty("version").GetString());
+        using var blocked = await editor.PostAsync($"{types}/groups/{group.Id}/archive", null);
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
+        editor.DefaultRequestHeaders.Remove("If-Match");
+        editor.DefaultRequestHeaders.TryAddWithoutValidation("If-Match", assignment.GetProperty("version").GetString());
+        using var cleared = await editor.PutAsJsonAsync(path, new { groupIds = Array.Empty<Guid>() });
+        cleared.EnsureSuccessStatusCode();
+        editor.DefaultRequestHeaders.Remove("If-Match");
+        editor.DefaultRequestHeaders.TryAddWithoutValidation("If-Match", Assert.Single(groups).GetProperty("version").GetString());
+        using var archived = await editor.PostAsync($"{types}/groups/{group.Id}/archive", null);
+        archived.EnsureSuccessStatusCode();
     }
 
     [Fact]
