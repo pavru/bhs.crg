@@ -36,6 +36,8 @@ public sealed class CoreCatalogProjectionHandler(
     IMediator mediator)
     : IRequestHandler<CoreCatalogInventoryQuery, IReadOnlyList<CoreCatalogInventory>>
 {
+    private const string FieldsProperty = "fields";
+
     public async ValueTask<IReadOnlyList<CoreCatalogInventory>> Handle(CoreCatalogInventoryQuery query, CancellationToken ct)
     {
         var all = await types.GetAllAsync(ct);
@@ -55,23 +57,33 @@ public sealed class CoreCatalogProjectionHandler(
                 continue;
             }
 
-            var family = CoreDirectories.IsSystemDirectory(spec.Code)
-                ? CoreDirectories.SystemFamily(all, spec.Code, root.Id).Values.ToArray() : Family(root, all);
-            var readableFamily = root.Visibility == TypeVisibility.Shared
-                ? family.Where(type => type.Visibility == TypeVisibility.Shared).ToArray() : [];
-            var rows = await ReadRowsAsync(readableFamily, ct);
-            var (draft, unitKey, problem) = Plan(spec, root, all, textPrimitives);
+            var affectedTypes = Family(root, all);
+            var catalogTypes = CoreDirectories.IsSystemDirectory(spec.Code)
+                ? CoreDirectories.SystemFamily(all, spec.Code, root.Id).Values.ToArray() : affectedTypes;
+            var readableTypes = root.Visibility == TypeVisibility.Shared
+                ? catalogTypes.Where(type => type.Visibility == TypeVisibility.Shared).ToArray() : [];
+            var (draft, unitKey, problem) = Plan(spec, root, all, affectedTypes, textPrimitives);
             using var plannedSchema = draft;
-            if (family.Length != readableFamily.Length)
+            // Наследуемые поля могут меняться у типов, чьи карточки обслуживает другой справочник.
+            var dataCheckTypes = spec == CoreRecordTypes.Unit ? catalogTypes : affectedTypes;
+            if (dataCheckTypes.Any(type => type.Visibility != TypeVisibility.Shared))
                 problem ??= "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам.";
-            else if (reason is null && problem is null && draft is not null)
+            var schemaToCheck = reason is null && problem is null ? draft : null;
+            var typesToRead = schemaToCheck is not null ? dataCheckTypes : readableTypes;
+            var rows = await ReadRowsAsync(typesToRead, ct);
+            if (schemaToCheck is not null)
             {
                 hasLinks ??= await links.AnyAsync(ct);
-                problem = await CheckDataAsync(spec, root, draft, unitKey, all, rows, hasLinks.Value, ct);
+                problem = await CheckDataAsync(spec, root, schemaToCheck, unitKey, all, rows, hasLinks.Value, ct);
             }
 
+            if (typesToRead.Length != readableTypes.Length)
+            {
+                var readableIds = readableTypes.Select(type => type.Id).ToHashSet();
+                rows = rows.Where(row => readableIds.Contains(row.CompositeTypeId)).ToArray();
+            }
             var counts = rows.ToLookup(row => row.CompositeTypeId);
-            var members = readableFamily.Select(type => new CoreCatalogFamilyMember(type.Id, type.Name, type.UpdatedAt,
+            var members = readableTypes.Select(type => new CoreCatalogFamilyMember(type.Id, type.Name, type.UpdatedAt,
                 [.. LocalFields(type.Schema.RootElement).Where(field =>
                         !field.TryGetProperty(SchemaFieldOrigin.Property, out var origin)
                         || origin.ValueKind != JsonValueKind.String || origin.GetString() != SchemaFieldOrigin.Module)
@@ -79,8 +91,8 @@ public sealed class CoreCatalogProjectionHandler(
                 counts[type.Id].Count(row => !row.IsArchived), counts[type.Id].Count(row => row.IsArchived))).ToArray();
             var schemaTypes = all.ToDictionary(type => type.Id);
             var workKeys = spec.Code == CoreRecordTypes.WorkTypeCode
-                ? readableFamily.ToDictionary(type => type.Id, type => WorkTypeKeys.Of(type, all, unitTypes)) : [];
-            var unitKeys = readableFamily.ToDictionary(type => type.Id,
+                ? readableTypes.ToDictionary(type => type.Id, type => WorkTypeKeys.Of(type, all, unitTypes)) : [];
+            var unitKeys = readableTypes.ToDictionary(type => type.Id,
                 type => InventoryUnitKey(spec, type, unitKey, all, schemaTypes, knownUnitTypes, textPrimitives));
             var unitValues = spec == CoreRecordTypes.Unit ? [] : rows
                 .GroupBy(row => (workKeys.GetValueOrDefault(row.CompositeTypeId)?.ReadUnitKey(row.Data.RootElement)
@@ -120,7 +132,8 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private (JsonDocument? Schema, string? UnitKey, string? Reason) Plan(
-        ModuleTypeSpec spec, DocumentType root, IReadOnlyList<DocumentType> all, IReadOnlySet<Guid> textPrimitives)
+        ModuleTypeSpec spec, DocumentType root, IReadOnlyList<DocumentType> all, IReadOnlyList<DocumentType> family,
+        IReadOnlySet<Guid> textPrimitives)
     {
         if (!RoleResolution.IsDirectory(root) || root.Visibility != TypeVisibility.Shared)
             return (null, null, $"Тип «{root.Code}» не является действующим общим справочником.");
@@ -129,21 +142,20 @@ public sealed class CoreCatalogProjectionHandler(
             && (!Same(root.Module, "id") || root.EditLevel != SchemaEditLevel.Open))
             return (null, null, $"Тип «{root.Code}» принадлежит модулю «{root.Module}».");
         if (JsonNode.Parse(root.Schema.RootElement.GetRawText()) is not JsonObject schema
-            || schema["fields"] is { } member && member is not JsonArray)
+            || schema[FieldsProperty] is { } member && member is not JsonArray)
             return (null, null, $"Определение «{root.Code}» не содержит корректную схему полей.");
 
         var target = CoreDirectories.Root(all, CoreRecordTypes.UnitCode).Type;
         var byId = all.ToDictionary(type => type.Id);
         var targetFamily = CoreDirectories.ReferenceFamily(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
-        var family = Family(root, all);
         var effective = DocumentTypeSchemaReader.EffectiveFields(root.Id, byId);
         var tagged = SchemaTags.TaggedFieldsInSchemaOrder(root, all);
         var local = LocalFields(root.Schema.RootElement).GroupBy(field => field.GetProperty("key").GetString()!).ToArray();
         if (local.Any(group => group.Skip(1).Any()))
             return (null, null, $"Определение «{root.Code}» содержит повторяющиеся ключи полей.");
         var fields = local.ToDictionary(group => group.Key, group => group.Single());
-        var projectedFields = schema["fields"] as JsonArray ?? [];
-        if (schema["fields"] is null) schema["fields"] = projectedFields;
+        var projectedFields = schema[FieldsProperty] as JsonArray ?? [];
+        if (schema[FieldsProperty] is null) schema[FieldsProperty] = projectedFields;
         var claimed = new HashSet<string>();
         string? unitKey = null;
         var workIdentity = spec.Code == CoreRecordTypes.WorkTypeCode
@@ -155,10 +167,10 @@ public sealed class CoreCatalogProjectionHandler(
             var workKey = spec.Code == CoreRecordTypes.WorkTypeCode ? declared.Key switch
             {
                 "Код" => workIdentity.ElementAtOrDefault(0),
-                "Наименование" => workIdentity.ElementAtOrDefault(1),
+                CoreRecordTypes.NameField => workIdentity.ElementAtOrDefault(1),
                 _ => null,
             } : null;
-            var fallbackName = declared.Key == "Наименование" && spec.Code != CoreRecordTypes.WorkTypeCode
+            var fallbackName = declared.Key == CoreRecordTypes.NameField && spec.Code != CoreRecordTypes.WorkTypeCode
                 && !effective.Any(field => field.Key == declared.Key)
                 ? tagged.Where(tag => tag.Tag.Code == FunctionalTag.Identity).Select(tag => tag.Key)
                     .Distinct().Take(2).ToArray() : [];
@@ -189,7 +201,7 @@ public sealed class CoreCatalogProjectionHandler(
                 return (null, unitKey, $"Поле «{key}» унаследовано или используется в нескольких назначениях.");
             if (declared.Target is not null && existing is null && target is null)
                 return (null, unitKey, TargetProblem(spec, all));
-            if (declared.Target == CoreRecordTypes.UnitCode && existing?.Type is "string" or "text" or "primitive")
+            if (declared.Target == CoreRecordTypes.UnitCode && existing?.Type is CoreRecordTypes.StringFieldType or "text" or "primitive")
                 return (null, unitKey, $"Поле «{key}» хранит текстовые единицы. Требуется сверка со справочником.");
             if (existing is not null && (existing.Computed || !Compatible(existing, declared, targetFamily)))
                 return (null, unitKey, $"Поле «{key}» имеет несовместимый вид или цель ссылки.");
@@ -344,11 +356,12 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private async Task<HashSet<Guid>> ReadTextPrimitivesAsync(CancellationToken ct) =>
-        (await primitives.FindAsync(primitive => primitive.BaseType == "string", ct)).Select(primitive => primitive.Id).ToHashSet();
+        (await primitives.FindAsync(primitive => primitive.BaseType == CoreRecordTypes.StringFieldType, ct))
+        .Select(primitive => primitive.Id).ToHashSet();
 
     private static IEnumerable<SchemaFieldInfo> LegacyTextUnits(IReadOnlyList<SchemaFieldInfo> fields,
         IReadOnlySet<Guid> textPrimitives, string? mapped = null) =>
-        fields.Where(field => !field.Computed && (field.Type is "string" or "text"
+        fields.Where(field => !field.Computed && (field.Type is CoreRecordTypes.StringFieldType or "text"
                 || field.Type == "primitive" && field.TypeId is { } id && textPrimitives.Contains(id))
             && (mapped is not null ? field.Key == mapped
                 : CoreDirectories.IsLegacyUnitIdentityName(field.Key) || CoreDirectories.IsLegacyUnitIdentityName(field.Title)));
@@ -357,7 +370,7 @@ public sealed class CoreCatalogProjectionHandler(
         field.TargetTypeId is { } target && (knownUnitTypes.Contains(target)
             || CoreDirectories.IsUnitFieldName(field.Key) || CoreDirectories.IsUnitFieldName(field.Title));
 
-    private static bool LooksLikeArticle(SchemaFieldInfo field) => field.Type is "string" or "text"
+    private static bool LooksLikeArticle(SchemaFieldInfo field) => field.Type is CoreRecordTypes.StringFieldType or "text"
         && !field.Locked && !field.Computed && CoreDirectories.IsLegacyArticleField(field.Key, field.Title);
 
     private async Task<string?> CheckDataAsync(ModuleTypeSpec spec, DocumentType root, JsonDocument draft, string? unitKey,
@@ -404,7 +417,7 @@ public sealed class CoreCatalogProjectionHandler(
 
     private static bool Compatible(SchemaFieldInfo current, ModuleFieldSpec declared, IReadOnlySet<Guid> units) =>
         declared.Target is not null ? current.Type == declared.Type && current.TypeId is { } target && units.Contains(target)
-            : current.Type == declared.Type || declared.Type == "string" && current.Type == "text";
+            : current.Type == declared.Type || declared.Type == CoreRecordTypes.StringFieldType && current.Type == "text";
 
     private static string UnitKind(JsonElement data, string? key) =>
         key is null || data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(key, out var value)
@@ -437,7 +450,7 @@ public sealed class CoreCatalogProjectionHandler(
     }
 
     private static IEnumerable<JsonElement> LocalFields(JsonElement schema) =>
-        schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("fields", out var fields)
+        schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty(FieldsProperty, out var fields)
             && fields.ValueKind == JsonValueKind.Array
             ? fields.EnumerateArray().Where(field => field.ValueKind == JsonValueKind.Object
                 && field.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String)

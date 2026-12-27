@@ -116,10 +116,14 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         }
     }
 
-    [Fact]
-    public async Task EmployeeDirectoryUnderWorkTypesKeepsItsOwnEditorAndWritePermission()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmployeeDirectoryUnderWorkTypesKeepsItsOwnEditorAndWritePermission(bool inlineUnit)
     {
-        var (_, workType) = await new WorkTypeSeed(fixture).ClassifierAsync();
+        var seed = new WorkTypeSeed(fixture);
+        var (unitType, workType) = await seed.ClassifierAsync();
+        var metre = await seed.RecordAsync(unitType.Id, "м");
         using var configurator = await GrantedSignIn.WithPermissionsAsync(fixture,
             CorePermissions.TypesEdit, CorePermissions.CatalogRead);
         using var employeeEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead,
@@ -143,10 +147,16 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
             Assert.Equal(rootId, shape.GetProperty("ownDoorRootId").GetGuid());
         }
 
-        const string card = """{"ТабельныйНомер":"2385"}""";
+        var unitReference = WorkTypeSeed.Ref(metre);
+        var savedUnit = inlineUnit ? new Dictionary<string, object?>() : unitReference;
+        var card = JsonSerializer.Serialize(new
+        {
+            ТабельныйНомер = "2385", ЕдиницаИзмерения = savedUnit,
+        });
+        var childData = JsonSerializer.Serialize(new { ТабельныйНомер = "2386", ЕдиницаИзмерения = unitReference });
         using var rootCreated = await employeeEditor.PostAsJsonAsync("/api/employees", new { displayName = "Павел", data = card });
         using var childCreated = await employeeEditor.PostAsJsonAsync("/api/employees",
-            new { compositeTypeId = subtype, displayName = "Пётр", data = """{"ТабельныйНомер":"2386"}""" });
+            new { compositeTypeId = subtype, displayName = "Пётр", data = childData });
         rootCreated.EnsureSuccessStatusCode();
         childCreated.EnsureSuccessStatusCode();
         var rootRecord = await rootCreated.Content.ReadFromJsonAsync<JsonElement>();
@@ -159,6 +169,10 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         Assert.Equal(workType.Id, allowed.WorkTypeRootId);
         var inventory = await configurator.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory");
         var workInventory = Assert.Single(inventory!, item => item.RootId == workType.Id);
+        Assert.Equal(0, workInventory.OutgoingReferences);
+        Assert.Empty(workInventory.Units);
+        Assert.Equal(inlineUnit ? "Поле «ЕдиницаИзмерения»: карточек без допустимой ссылки на единицу — 1." : null,
+            workInventory.Reason);
         foreach (var typeId in new[] { rootId, subtype })
         {
             Assert.Contains(typeId, allowed.CreateTypeIds);
@@ -194,7 +208,7 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         {
             using var update = new HttpRequestMessage(HttpMethod.Put, path)
             {
-                Content = JsonContent.Create(new { displayName = "Пётр Петров", data = """{"ТабельныйНомер":"2386"}""" }),
+                Content = JsonContent.Create(new { displayName = "Пётр Петров", data = childData }),
             };
             update.Headers.TryAddWithoutValidation("If-Match", version);
             using var response = await caller.SendAsync(update);

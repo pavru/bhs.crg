@@ -54,13 +54,13 @@ public sealed class CoreCatalogInventoryTests(IntegrationTestFixture fixture) : 
     }
 
     [Theory]
-    [InlineData("title")]
-    [InlineData("moduleTitle")]
-    public async Task UnitInventory_ReadsNumericLabelWithoutChangingSchema(string field)
+    [InlineData("\"title\":42")]
+    [InlineData("\"title\":\"Старая подпись\",\"moduleTitle\":42")]
+    public async Task UnitInventory_ReadsNumericLabelWithoutChangingSchema(string labels)
     {
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture,
             CorePermissions.TypesEdit, CorePermissions.CatalogRead);
-        var schema = $$"""{"fields":[{"key":"Наименование","type":"string","{{field}}":42}]}""";
+        var schema = $$"""{"fields":[{"key":"Наименование","type":"string",{{labels}}}]}""";
         using var response = await editor.PostAsJsonAsync("/api/document-types", new
         {
             name = "Единицы со старой схемой", code = CoreRecordTypes.UnitCode, kind = "Composite", schema, module = TypeOwner.Core,
@@ -71,7 +71,8 @@ public sealed class CoreCatalogInventoryTests(IntegrationTestFixture fixture) : 
         Assert.Null(Assert.Single(summary!, item => item.RootId == id).Reason);
         using var scope = fixture.Services.CreateScope();
         var stored = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(id);
-        Assert.Equal(42, stored!.Schema.RootElement.GetProperty("fields")[0].GetProperty(field).GetInt32());
+        using var expected = JsonDocument.Parse(schema);
+        Assert.True(JsonElement.DeepEquals(expected.RootElement, stored!.Schema.RootElement));
     }
 
     [Fact]
