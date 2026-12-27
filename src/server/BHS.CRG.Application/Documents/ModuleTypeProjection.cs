@@ -544,11 +544,11 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     }
 
     /// <summary>
-    /// Код цели, которой в системе нет, — для журнала запуска (см. <c>ModuleTypeProjector</c>).
+    /// Недоступная для проекции цель — для журнала запуска (см. <c>ModuleTypeProjector</c>).
     /// Спрашивается ЗАНОВО по базе: причину пропуска называют фактами, а не памятью о том, почему
     /// команда вернула «не завёл».
     /// </summary>
-    /// <returns>Чего нет — словами в родительном падеже: «типа «ЕдиницаИзмерения»» либо
+    /// <returns>Какая цель недоступна — словами в родительном падеже: «типа «ЕдиницаИзмерения»» либо
     /// «справочника с ролью «role.organization»…». Журнал подставляет их в готовую фразу.</returns>
     public static string? MissingTargetOf(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
     {
@@ -568,7 +568,12 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     {
         if (!CoreDirectories.IsSystemDirectory(field.Target)) return $"типа «{field.Target}»";
         if (previous is { } id)
-            return $"сохранённой цели «{field.Key}» ({id}), которой нет или которая несовместима со справочником «{field.Target}»";
+        {
+            var reason = all.Any(type => type.Id == id)
+                ? $"которая существует, но несовместима со справочником «{field.Target}»"
+                : "которой нет в системе";
+            return $"сохранённой цели «{field.Key}» ({id}), {reason}";
+        }
         return CoreDirectories.Root(all, field.Target!).Ambiguous
             ? $"однозначного корня «{field.Target}» (есть варианты кода в разных регистрах)"
             : $"типа «{field.Target}»";

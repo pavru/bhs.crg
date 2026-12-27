@@ -1,7 +1,11 @@
 using System.Collections.Concurrent;
 using BHS.CRG.Api.Modules;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Documents;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -10,13 +14,23 @@ namespace BHS.CRG.Tests.Integration;
 [Collection("Integration")]
 public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
 {
-    [Fact]
-    public async Task StartupReportsTheStoredUnitTargetWhenTheClassifierAlreadyHasItsFactoryName()
+    [Theory]
+    [InlineData(false, "которой нет в системе")]
+    [InlineData(true, "которая существует, но несовместима со справочником «ЕдиницаИзмерения»")]
+    public async Task StartupReportsWhyTheStoredUnitTargetBlocksProjection(bool targetExists, string reason)
     {
         await fixture.ResetDatabaseAsync();
         var seed = new WorkTypeSeed(fixture);
         var (unit, work) = await seed.ClassifierAsync();
-        await seed.SendAsync(new UpdateDocumentTypeCommand(unit.Id, unit.Name, "ПрежниеЕдиницы", unit.ParentId));
+        if (targetExists)
+            await seed.SendAsync(new UpdateDocumentTypeCommand(unit.Id, unit.Name, "ПрежниеЕдиницы", unit.ParentId));
+        else
+        {
+            using var scope = fixture.Services.CreateScope();
+            var types = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+            types.Remove((await types.GetByIdAsync(unit.Id))!);
+            await types.SaveChangesAsync();
+        }
         var exact = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Другие единицы");
         Assert.NotEqual(unit.Id, exact.Id);
 
@@ -25,8 +39,15 @@ public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
         _ = restarted.Services;
 
         var warning = Assert.Single(log.Messages, message => message.Contains($"Тип «{work.Code}»"));
-        Assert.Contains($"сохранённой цели «{CoreRecordTypes.UnitCode}» ({unit.Id})", warning);
-        Assert.DoesNotContain("занято", warning);
+        Assert.Contains($"Тип «{work.Code}»: проекция отложена", warning);
+        Assert.Contains($"сохранённой цели «{CoreRecordTypes.UnitCode}» ({unit.Id}), {reason}", warning);
+        Assert.Contains("Сохранённая схема остаётся в силе.", warning);
+
+        using var afterStartup = restarted.Services.CreateScope();
+        var saved = await afterStartup.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(work.Id);
+        Assert.NotNull(saved);
+        var unitField = Assert.Single(DocumentTypeSchemaReader.OwnFields(saved.Schema), field => field.Key == CoreRecordTypes.UnitCode);
+        Assert.Equal(unit.Id, unitField.TypeId);
     }
 
     private sealed class ProjectionWarnings : ILoggerProvider, ILogger
