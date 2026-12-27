@@ -548,8 +548,8 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// Спрашивается ЗАНОВО по базе: причину пропуска называют фактами, а не памятью о том, почему
     /// команда вернула «не завёл».
     /// </summary>
-    /// <returns>Какая цель недоступна — словами в родительном падеже: «типа «ЕдиницаИзмерения»» либо
-    /// «справочника с ролью «role.organization»…». Журнал подставляет их в готовую фразу.</returns>
+    /// <returns>Почему цель недоступна, например «нет совместимого корня «ЕдиницаИзмерения»».
+    /// Журнал подставляет причину целиком.</returns>
     public static string? MissingTargetOf(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
     {
         var previous = SystemTargetsOf(ProjectionType(spec, all), all);
@@ -558,7 +558,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
             .Where(f => f.Target is { Length: > 0 } || f.TargetRole is { Length: > 0 })
             .Where(f => TargetOf(f, all, previous.GetValueOrDefault(f.Key)) is null)
             .Select(f => f.TargetRole is { Length: > 0 } role
-                ? $"справочника с ролью «{role}» (роль не назначена ни одному типу, назначена нескольким " +
+                ? $"нет справочника с ролью «{role}» (роль не назначена ни одному типу, назначена нескольким " +
                   "либо типу, который справочником быть не может)"
                 : MissingTypeTarget(f, all, previous.GetValueOrDefault(f.Key)))
             .FirstOrDefault();
@@ -566,17 +566,17 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
 
     private static string MissingTypeTarget(ModuleFieldSpec field, IReadOnlyList<DocumentType> all, Guid? previous)
     {
-        if (!CoreDirectories.IsSystemDirectory(field.Target)) return $"типа «{field.Target}»";
+        if (!CoreDirectories.IsSystemDirectory(field.Target)) return $"нет типа «{field.Target}»";
         if (previous is { } id)
         {
             var reason = all.Any(type => type.Id == id)
-                ? $"которая существует, но несовместима со справочником «{field.Target}»"
-                : "которой нет в системе";
-            return $"сохранённой цели «{field.Key}» ({id}), {reason}";
+                ? $"существует, но несовместима со справочником «{field.Target}»"
+                : "отсутствует в системе";
+            return $"сохранённая цель «{field.Key}» ({id}) {reason}";
         }
         return CoreDirectories.Root(all, field.Target!).Ambiguous
-            ? $"однозначного корня «{field.Target}» (есть варианты кода в разных регистрах)"
-            : $"типа «{field.Target}»";
+            ? $"нет однозначного корня «{field.Target}» (есть варианты кода в разных регистрах)"
+            : $"нет совместимого корня «{field.Target}»";
     }
 
     /// <summary>

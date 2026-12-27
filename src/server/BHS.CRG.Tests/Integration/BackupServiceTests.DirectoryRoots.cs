@@ -229,6 +229,9 @@ public partial class BackupServiceTests
         var previous = await createdWork.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(formerWork.Id, previous.GetProperty("compositeTypeId").GetGuid());
         var formerRecord = (await seed.SendAsync(new GetCommonDataEntryQuery(previous.GetProperty("id").GetGuid())))!;
+        const string savedNames = "/api/work-types?purpose=display&forSavedReferences=true";
+        var before = await editor.GetFromJsonAsync<JsonElement[]>(savedNames);
+        Assert.Equal(formerRecord.Id, Assert.Single(before!).GetProperty("id").GetGuid());
         var earlierData = WorkVariantSeed.Data(formerRecord, "В лотке");
         using var createdVariant = await editor.PostAsJsonAsync("/api/work-variants", new { data = earlierData });
         createdVariant.EnsureSuccessStatusCode();
@@ -243,6 +246,15 @@ public partial class BackupServiceTests
         defaultWork.EnsureSuccessStatusCode();
         var chosen = await defaultWork.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(exactWork.Id, chosen.GetProperty("compositeTypeId").GetGuid());
+        var names = (await editor.GetFromJsonAsync<JsonElement[]>(savedNames))!
+            .ToDictionary(row => row.GetProperty("id").GetGuid(), row => row.GetProperty("displayName").GetString());
+        Assert.Equal("Прежний вид", names[formerRecord.Id]);
+        Assert.Equal("Точный вид", names[chosen.GetProperty("id").GetGuid()]);
+        foreach (var query in new[] { "purpose=display", "purpose=choice&forSavedReferences=true" })
+        {
+            var offered = await editor.GetFromJsonAsync<JsonElement[]>($"/api/work-types?{query}");
+            Assert.Equal(chosen.GetProperty("id").GetGuid(), Assert.Single(offered!).GetProperty("id").GetGuid());
+        }
         using var duplicate = await editor.PostAsJsonAsync("/api/work-variants", new { data = earlierData });
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
         var exactRecord = (await seed.SendAsync(new GetCommonDataEntryQuery(chosen.GetProperty("id").GetGuid())))!;
@@ -272,6 +284,9 @@ public partial class BackupServiceTests
         Assert.Equal(HttpStatusCode.Conflict, restore.StatusCode);
 
         await seed.ArchiveAsync(formerRecord.Id);
+        var afterArchive = await editor.GetFromJsonAsync<JsonElement[]>(savedNames);
+        var archivedName = Assert.Single(afterArchive!, row => row.GetProperty("id").GetGuid() == formerRecord.Id);
+        Assert.Equal("Прежний вид", archivedName.GetProperty("displayName").GetString());
         using var archived = await editor.PostAsJsonAsync("/api/work-variants",
             new { data = WorkVariantSeed.Data(formerRecord, "По полу") });
         Assert.Equal(HttpStatusCode.Conflict, archived.StatusCode);

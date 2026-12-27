@@ -49,14 +49,14 @@ public static class WorkTypeEndpoints
         // Список — с обязательным назначением, как у общего адреса (issue #1185): классификатор кормит
         // и выбор вида работы (архивных нет), и страницу справочника (архивные на месте).
         g.MapGet("/", async (string? purpose, string? q, Guid? groupId, bool? ungrouped, CatalogScope? scope, Guid? scopeId,
-            IMediator m, IRepository<DocumentType> types, AppDbContext db, CancellationToken ct) =>
+            bool? forSavedReferences, IMediator m, IRepository<DocumentType> types, AppDbContext db, CancellationToken ct) =>
         {
             if (CommonDataEndpoints.Purpose(purpose) is not { } records) return CommonDataEndpoints.PurposeRequired();
             var all = await types.GetAllAsync(ct);
             // Справочник проверяется ПОСЛЕ права и назначения: неправильный запрос — 400 и без справочника,
             // а состояние справочника не открывается тому, кому он не виден (ворота группы — 403 раньше).
             var selection = OwnDoorTypes.Select(all);
-            var family = scope is not null && records == RecordsFor.Display
+            var family = records == RecordsFor.Display && (scope is not null || forSavedReferences == true)
                 ? OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.WorkTypeCode)
                 : selection.ByCode.GetValueOrDefault(CoreRecordTypes.WorkTypeCode)?.Types;
             if (family is null) return DirectoryMissingResult(all);

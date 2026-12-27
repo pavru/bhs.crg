@@ -358,7 +358,9 @@ export function useWorkTypeNames(enabled = true) {
     // работы у такого экземпляра нет, и показывать нечего. Значением — чтобы отказ не повторялся по `retry`.
     queryFn: async (): Promise<WorkTypeNames> => {
       try {
-        const r = await apiClient.get<CommonDataEntry[]>('/work-types', { params: { purpose: 'display' } });
+        const r = await apiClient.get<CommonDataEntry[]>('/work-types', {
+          params: { purpose: 'display', forSavedReferences: true },
+        });
         return { names: new Map(r.data.map(e => [e.id, e.displayName])), missing: null };
       } catch (e) {
         const missing = directoryMissingOf(e);

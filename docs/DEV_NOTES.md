@@ -6908,7 +6908,9 @@ DELETE /api/common-data/{id}                409 несёт { error, canArchive, 
                                     DELETE /api/work-types/{id} несёт те же поля отказа.
 GET    /api/work-types?purpose=choice|display&q=  — классификатор видов работ (WORK-59, plan-03): дверь
                                     ядра, чтение под core.catalog.read; q — часть кода, наименования,
-                                    названия или псевдонима. GET /{id} — запись целиком (без
+                                    названия или псевдонима. При display параметр forSavedReferences=true
+                                    включает оба семейства для чтения названий сохранённых работ, в том
+                                    числе архивных. GET /{id} — запись целиком (без
                                     классификатора — 404). Классификатор не заведён (нет типа
                                     ВидРаботы) — 409 { code: "directory-missing", reason: "unit-missing"
                                     | "not-created", error } (#1936, CORE-20.4): unit-missing — нет

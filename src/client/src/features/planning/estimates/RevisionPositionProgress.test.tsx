@@ -15,7 +15,6 @@ vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn() 
 vi.mock('./useEstimateEdit', () => ({ useEstimateEdit: () => true }));
 vi.mock('@/shared/api/planningEstimates', async importOriginal => ({
   ...(await importOriginal<typeof import('@/shared/api/planningEstimates')>()),
-  useWorkTypeNames: () => ({ data: { names: new Map([['w1', 'Монтаж профиля']]) } }),
   useUnitNames: () => new Map([['metre', 'м'], ['piece', 'шт.']]),
 }));
 
@@ -45,6 +44,7 @@ let state: 'ok' | 'hidden';
 let canAllocate: boolean;
 let firstUnit: string;
 let factGone: boolean;
+let exactRootRestored: boolean;
 
 function progressRow(row: typeof targets[number]): PositionProgressRow {
   const actual = state === 'hidden' || view.fact.state === 'stale' ? null
@@ -101,7 +101,15 @@ beforeEach(() => {
   canAllocate = true;
   firstUnit = 'metre';
   factGone = false;
-  vi.mocked(apiClient.get).mockImplementation(async url => {
+  exactRootRestored = false;
+  vi.mocked(apiClient.get).mockImplementation(async (url, config) => {
+    if (url === '/work-types') {
+      const previous = { id: 'w1', displayName: 'Монтаж профиля' };
+      const exact = { id: 'w2', displayName: 'Вид точного корня' };
+      if (!exactRootRestored) return { data: [previous] } as never;
+      const data = config?.params?.forSavedReferences === true ? [previous, exact] : [exact];
+      return { data } as never;
+    }
     if (url === path) {
       if (factGone) throw { isAxiosError: true, response: { status: 404 } };
       return { data: view } as never;
@@ -119,6 +127,22 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); setFormatLocale(SYSTEM_LOCALE); vi.clearAllMocks(); });
+
+it('показывает название сохранённого вида работы после восстановления точного корня', async () => {
+  const client = mount();
+  await openSection();
+  const row = await screen.findByRole('row', { name: /Рамы/ });
+  expect(await within(row).findByText('Монтаж профиля')).toBeTruthy();
+
+  await act(async () => {
+    exactRootRestored = true;
+    await client.invalidateQueries({ queryKey: ['planning', 'work-type-names'] });
+  });
+  expect(within(row).getByText('Монтаж профиля')).toBeTruthy();
+  expect(apiClient.get).toHaveBeenCalledWith('/work-types', {
+    params: { purpose: 'display', forSavedReferences: true },
+  });
+});
 
 it('показывает в строке 50%, 0% и превышение плана отдельно от исходного объёма', async () => {
   view = { ...view, previous: [{ assignmentId: 'aa', revisionId: revision.id, rowId: 'a', volume: 21 }],

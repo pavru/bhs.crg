@@ -117,19 +117,18 @@ public static class ModuleTypeProjector
             return;
         }
 
-        if (ModuleTypeProjectionHandler.MissingTargetOf(spec, all) is { } target)
+        if (ModuleTypeProjectionHandler.MissingTargetOf(spec, all) is { } reason)
         {
             // Для существующего типа пропуск проекции оставляет в силе сохранённую схему.
             if (all.Any(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase)))
                 log.LogWarning(
-                    "Тип «{Code}»: проекция отложена из-за {Target}. Сохранённая схема остаётся в силе.",
-                    spec.Code, target);
+                    "Тип «{Code}»: проекция отложена, так как {Reason}. Сохранённая схема остаётся в силе.",
+                    spec.Code, reason);
             else
                 log.LogInformation(
-                    "Тип «{Code}» не заведён: нет {Target}, на который ссылается его " +
-                    "поле. Так и должно быть на новой установке — тип появится, как только " +
-                    "появится тип-цель.",
-                    spec.Code, target);
+                    "Тип «{Code}» не заведён, так как {Reason}. На новой установке тип появится, " +
+                    "как только будет доступна цель поля.",
+                    spec.Code, reason);
             return;
         }
 

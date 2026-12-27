@@ -465,8 +465,7 @@ public class CoreRecordTypeProjectionTests(IntegrationTestFixture fixture) : IAs
         var all = await after.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
         var reason = ModuleTypeProjectionHandler.MissingTargetOf(CoreRecordTypes.WorkType, all);
         Assert.NotNull(reason);
-        Assert.Contains($"сохранённой цели «{CoreRecordTypes.UnitCode}» ({unit.Id})", reason);
-        Assert.Contains("которой нет", reason);
+        Assert.Contains($"сохранённая цель «{CoreRecordTypes.UnitCode}» ({unit.Id}) отсутствует в системе", reason);
     }
 
     /// <summary>

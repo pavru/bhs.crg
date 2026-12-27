@@ -15,8 +15,8 @@ namespace BHS.CRG.Tests.Integration;
 public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
 {
     [Theory]
-    [InlineData(false, "которой нет в системе")]
-    [InlineData(true, "которая существует, но несовместима со справочником «ЕдиницаИзмерения»")]
+    [InlineData(false, "отсутствует в системе")]
+    [InlineData(true, "существует, но несовместима со справочником «ЕдиницаИзмерения»")]
     public async Task StartupReportsWhyTheStoredUnitTargetBlocksProjection(bool targetExists, string reason)
     {
         await fixture.ResetDatabaseAsync();
@@ -40,7 +40,7 @@ public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
 
         var warning = Assert.Single(log.Messages, message => message.Contains($"Тип «{work.Code}»"));
         Assert.Contains($"Тип «{work.Code}»: проекция отложена", warning);
-        Assert.Contains($"сохранённой цели «{CoreRecordTypes.UnitCode}» ({unit.Id}), {reason}", warning);
+        Assert.Contains($"сохранённая цель «{CoreRecordTypes.UnitCode}» ({unit.Id}) {reason}", warning);
         Assert.Contains("Сохранённая схема остаётся в силе.", warning);
 
         using var afterStartup = restarted.Services.CreateScope();
@@ -48,6 +48,28 @@ public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
         Assert.NotNull(saved);
         var unitField = Assert.Single(DocumentTypeSchemaReader.OwnFields(saved.Schema), field => field.Key == CoreRecordTypes.UnitCode);
         Assert.Equal(unit.Id, unitField.TypeId);
+    }
+
+    [Fact]
+    public async Task StartupReportsTheMissingUnitRootForALegacySchemaWithoutAStoredTarget()
+    {
+        await fixture.ResetDatabaseAsync();
+        var seed = new WorkTypeSeed(fixture);
+        var work = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Прежний классификатор",
+            """{"fields":[{"key":"Комментарий","type":"string"}]}""");
+
+        using var log = new ProjectionWarnings();
+        await using var restarted = fixture.WithWebHostBuilder(builder => builder.ConfigureLogging(logging => logging.AddProvider(log)));
+        _ = restarted.Services;
+
+        var warning = Assert.Single(log.Messages, message => message.Contains($"Тип «{work.Code}»"));
+        Assert.Contains($"нет совместимого корня «{CoreRecordTypes.UnitCode}»", warning);
+        Assert.Contains("Сохранённая схема остаётся в силе.", warning);
+
+        using var scope = restarted.Services.CreateScope();
+        var saved = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(work.Id);
+        Assert.NotNull(saved);
+        Assert.Equal("Комментарий", Assert.Single(DocumentTypeSchemaReader.OwnFields(saved.Schema)).Key);
     }
 
     private sealed class ProjectionWarnings : ILoggerProvider, ILogger
