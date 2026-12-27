@@ -322,6 +322,62 @@ describe('построчное сопоставление', () => {
     } } as never);
   }
 
+  function restoreExactRoot(saved: 'active' | 'archived' | 'missing') {
+    const previous = {
+      ...WORK_TYPES[0], archived: saved === 'archived',
+      workTypeFields: { code: 'Код', name: null, unit: 'УнаследованнаяЕдиница' },
+      data: { Код: '01', УнаследованнаяЕдиница: WORK_TYPES[0].data.ЕдиницаИзмерения },
+    };
+    const get = vi.mocked(apiClient.get).getMockImplementation()!;
+    vi.mocked(apiClient.get).mockImplementation((url, config) => {
+      if (url !== '/work-types') return get(url, config);
+      const data = config?.params?.forSavedReferences && saved !== 'missing'
+        ? [previous, WORK_TYPES[1]] : [WORK_TYPES[1]];
+      return Promise.resolve({ data } as never);
+    });
+  }
+
+  it('сохраняет коэффициент прежнего вида работ и предлагает для замены только точный корень', async () => {
+    restoreExactRoot('active');
+    vi.mocked(apiClient.post).mockReset();
+    preview('1240');
+    const onClose = mount({ kind: 'row', rowId: 'r4' });
+    const factor = await screen.findByRole('textbox', { name: 'Коэффициент' });
+    await waitFor(() => expect(factor.hasAttribute('disabled')).toBe(false));
+
+    const select = screen.getByRole('combobox', { name: 'Заменить вид работы' });
+    fireEvent.keyDown(select, { key: 'Enter' });
+    const exact = await screen.findByRole('option', { name: WORK_TYPES[1].displayName });
+    expect(screen.queryByRole('option', { name: WORK_TYPES[0].displayName })).toBeNull();
+    fireEvent.keyDown(exact, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+
+    const save = screen.getByRole('button', { name: 'Сопоставить' });
+    await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
+    preview('24.8');
+    fireEvent.change(factor, { target: { value: '2' } });
+    await waitFor(() => expect(apiClient.post).toHaveBeenLastCalledWith('/plan/revisions/rev3/lines/r4/match-preview',
+      JSON.stringify({ workTypeId: 'w1', unitId: 'u-m', factor: '2' }), expect.anything()));
+    await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: {
+      row: { ...ROWS[3], factor: 2 }, version: '6', units: { unit: 'м' },
+      memory: { remembered: 0, replaced: 0, failed: false },
+    } } as never);
+    fireEvent.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(apiClient.put).toHaveBeenCalledWith('/plan/revisions/rev3/lines/r4/match', {
+      workTypeId: 'w1', unitId: 'u-m', factor: '2', remember: true, previewFingerprint: 'verified-result',
+    }, { headers: { 'If-Match': '5' } });
+  });
+
+  it.each(['archived', 'missing'] as const)('не подтверждает недоступный прежний вид (%s)', async saved => {
+    restoreExactRoot(saved);
+    mount({ kind: 'row', rowId: 'r4' });
+    expect(await screen.findByText('Проверьте доступность выбранного вида и его единицы.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Сопоставить' }).hasAttribute('disabled')).toBe(true);
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
   it('просит подтверждение при выходе после правки назначения', async () => {
     const onClose = mount({ kind: 'row', rowId: 'r4' });
     const factor = await screen.findByRole('textbox', { name: 'Коэффициент' });
