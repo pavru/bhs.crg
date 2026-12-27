@@ -1,6 +1,7 @@
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Modules;
 using Mediator;
@@ -14,7 +15,7 @@ namespace BHS.CRG.Api.Endpoints.Core;
 /// отказа. Зеркало на клиенте — <c>OWN_DOORS</c> в
 /// <c>shared/api/commonData.ts</c>.
 ///
-/// <para>Дверь выбирает ближайший точный корень по цепочке предков, включая сам тип.
+/// <para>Дверь выбирает ближайший совместимый корень по цепочке предков, включая сам тип.
 /// Вложенный справочник вместе со своими подтипами сохраняет собственную дверь.</para>
 /// </summary>
 public static class OwnDoorTypes
@@ -42,34 +43,39 @@ public static class OwnDoorTypes
     internal static Family? FindFamily(IReadOnlyList<DocumentType> types, string code) =>
         Select(types).ByCode.GetValueOrDefault(code);
 
+    internal static IReadOnlyDictionary<Guid, DocumentType>? ReferenceFamily(Selection selection, string code)
+    {
+        var members = selection.ByType.Where(pair => pair.Value.Door.TypeCode == code)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Types[pair.Key]);
+        return members.Count == 0 ? null : members;
+    }
+
+    internal static bool Contains(Selection selection, string code, Guid typeId) =>
+        selection.ByType.GetValueOrDefault(typeId)?.Door.TypeCode == code;
+
     internal static Selection Select(IReadOnlyList<DocumentType> types)
     {
         var typesById = types.ToDictionary(type => type.Id);
-        var doorsByCode = All.ToDictionary(door => door.TypeCode, StringComparer.Ordinal);
+        var roots = All.SelectMany(door => CoreDirectories.CompatibleRoots(types, door.TypeCode)
+            .Select(type => (Type: type, Door: door))).ToDictionary(root => root.Type.Id, root => root.Door);
+        var rootIds = roots.Keys.ToHashSet();
+        var families = new Dictionary<Guid, Family>();
         var byType = new Dictionary<Guid, Family>();
         var byCode = new Dictionary<string, Family>(StringComparer.Ordinal);
-        foreach (var group in types.GroupBy(type => NearestRoot(type, typesById, doorsByCode)))
+        foreach (var group in types.Where(RoleResolution.IsDirectory)
+            .GroupBy(type => CoreDirectories.NearestRoot(type, typesById, rootIds)))
         {
             if (group.Key is not { } root) continue;
-            var family = new Family(doorsByCode[root.Code], root.Id, group.ToDictionary(type => type.Id));
-            byCode.Add(root.Code, family);
+            var family = new Family(roots[root], root, group.ToDictionary(type => type.Id));
+            families.Add(root, family);
             foreach (var id in family.Types.Keys)
                 byType.Add(id, family);
         }
+        foreach (var door in All)
+            if (CoreDirectories.ChooseRoot(families.Values.Where(family => family.Door == door),
+                door.TypeCode, family => typesById[family.RootId].Code).Type is { } preferred)
+                byCode.Add(door.TypeCode, preferred);
         return new Selection(byType, byCode);
-    }
-
-    private static DocumentType? NearestRoot(DocumentType type, IReadOnlyDictionary<Guid, DocumentType> types,
-        IReadOnlyDictionary<string, OwnDoor> doors)
-    {
-        DocumentType? current = type;
-        // Та же граница глубины, что у CoreDirectories.Family.
-        for (var depth = 0; current is not null && depth < 32; depth++)
-        {
-            if (doors.ContainsKey(current.Code)) return current;
-            current = current.ParentId is { } parentId ? types.GetValueOrDefault(parentId) : null;
-        }
-        return null;
     }
 
     /// <summary>

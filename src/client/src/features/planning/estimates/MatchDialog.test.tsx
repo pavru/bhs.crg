@@ -47,8 +47,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-function mount(target: MatchTarget, onClose = vi.fn()) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function mount(target: MatchTarget, onClose = vi.fn(),
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   render(
     <QueryClientProvider client={qc}>
       <MatchDialog revision={REVISION} rows={ROWS} sections={SECTIONS} target={target} onClose={onClose} />
@@ -181,11 +181,16 @@ describe('новый вид работы — только с правом на �
       data: { Шифр: '03', Работа: 'Монтаж розеток', Ед: { entryId: 'u-sht', displayName: 'шт' } },
     };
     let created = false;
-    vi.mocked(apiClient.get).mockImplementation(async (url: string) => {
+    vi.mocked(apiClient.get).mockImplementation(async (url: string, config) => {
       if (url === '/work-types') return { data: created ? [...WORK_TYPES, newWork] : WORK_TYPES } as never;
       if (url === '/work-types/groups') return { data: [] } as never;
-      if (url === '/document-types') return { data: [{ id: 't-unit', code: 'ЕдиницаИзмерения' }] } as never;
-      if (url === '/common-data') return { data: [{ id: 'u-sht', displayName: 'шт' }, { id: 'u-m', displayName: 'м' }] } as never;
+      if (url === '/document-types') return { data: [
+        { id: 't-unit', code: 'ЕдиницаИзмерения' },
+        { id: 't-work', ownDoorCode: 'ВидРаботы', ownDoorRootId: 't-work', ownDoorPreferredRootId: 't-work',
+          workTypeUnitTypeId: 't-legacy', workTypeUnitChoiceTypeIds: ['t-legacy', 't-legacy-child'] },
+      ] } as never;
+      if (url === '/common-data') return { data: config?.params?.typeId === 't-legacy-child'
+        ? [{ id: 'u-sht', displayName: 'шт' }] : [{ id: 'u-m', displayName: 'м' }] } as never;
       if (url === '/plan/unit-factor') return { data: { factor: 100, sourceUnit: '100 шт', unitId: 'u-sht', unit: 'шт', reason: null } } as never;
       throw new Error(`неожиданный адрес ${url}`);
     });
@@ -204,9 +209,80 @@ describe('новый вид работы — только с правом на �
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/work-types', expect.objectContaining({
       displayName: '03 Монтаж розеток',
-      workType: { code: '03', name: 'Монтаж розеток', unitId: 'u-sht', unitName: 'шт' },
+      workType: { code: '03', name: 'Монтаж розеток', unitId: 'u-sht', unitName: 'шт',
+        workTypeId: 't-work', unitTypeId: 't-legacy' },
     })));
+    expect(apiClient.get).toHaveBeenCalledWith('/common-data', expect.objectContaining({
+      params: { purpose: 'choice', scope: 'System', typeId: 't-legacy-child' },
+    }));
+    expect(apiClient.get).not.toHaveBeenCalledWith('/common-data', { params: expect.objectContaining({ typeId: 't-unit' }) });
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Вид работы' }).textContent).toContain('Монтаж розеток'));
+  });
+
+  it.each([false, true])('после смены цели перечитывает кэш единиц и сохраняет поля при первом отказе %s', async failsOnce => {
+    permissions = ['plan.estimate.edit', 'core.worktypes.edit'];
+    let target = 't-before';
+    let newReads = 0;
+    let available = !failsOnce;
+    vi.mocked(apiClient.get).mockImplementation(async (url: string, config) => {
+      if (url === '/work-types') return { data: WORK_TYPES } as never;
+      if (url === '/work-types/groups') return { data: [] } as never;
+      if (url === '/document-types') return { data: [
+        { id: 't-work', ownDoorCode: 'ВидРаботы', ownDoorRootId: 't-work', ownDoorPreferredRootId: 't-work',
+          workTypeUnitTypeId: target, workTypeUnitChoiceTypeIds: [target] },
+      ] } as never;
+      if (url === '/common-data') {
+        if (config?.params?.typeId === 't-before') return { data: [{ id: 'u-sht', displayName: 'шт' }] } as never;
+        newReads += 1;
+        if (!available) {
+          throw { response: { status: 503, data: { error: 'Чтение единиц временно недоступно.' } } };
+        }
+        return { data: [{ id: 'u-m', displayName: 'м' }] } as never;
+      }
+      if (url === '/plan/unit-factor') return { data: { factor: 1, unit: 'м', reason: null } } as never;
+      throw new Error(`неожиданный адрес ${url}`);
+    });
+    vi.mocked(apiClient.post).mockImplementationOnce(async () => {
+      target = 't-after';
+      throw { response: { status: 409, data: { code: 'unit-target-changed', error: 'Выберите единицу заново.' } } };
+    }).mockResolvedValueOnce({ data: WORK_TYPES[0] } as never);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(['planning', 'unit-choices', 't-after', ['t-after']], [{ id: 'u-archived', name: 'архивная' }]);
+    mount({ kind: 'section', code: '9' }, vi.fn(), qc);
+    fireEvent.click(await screen.findByRole('button', { name: 'Новый вид работы' }));
+    const code = await screen.findByLabelText<HTMLInputElement>(/^Код/);
+    const name = screen.getByLabelText<HTMLInputElement>(/^Наименование/);
+    fireEvent.change(code, { target: { value: '03' } });
+    fireEvent.change(name, { target: { value: 'Монтаж розеток' } });
+    const submit = screen.getByRole('button', { name: 'Завести и выбрать' });
+    await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(submit);
+    await screen.findByText('Выберите единицу заново.');
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/common-data', expect.objectContaining({
+      params: expect.objectContaining({ typeId: 't-after' }),
+    })));
+    expect(code.value).toBe('03');
+    expect(name.value).toBe('Монтаж розеток');
+    expect(submit.hasAttribute('disabled')).toBe(true);
+    let readsBeforeRetry = 0;
+    if (failsOnce) {
+      expect(await screen.findByText('Чтение единиц временно недоступно.')).toBeTruthy();
+      readsBeforeRetry = newReads;
+      available = true;
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить чтение' }));
+    }
+    const select = await screen.findByRole('combobox', { name: 'Единица измерения' });
+    await waitFor(() => expect(select.hasAttribute('disabled')).toBe(false));
+    fireEvent.keyDown(select, { key: 'Enter' });
+    const live = await screen.findByRole('option', { name: 'м' });
+    expect(screen.queryByRole('option', { name: 'архивная' })).toBeNull();
+    fireEvent.click(live);
+    expect(submit.hasAttribute('disabled')).toBe(false);
+    expect(newReads).toBe(readsBeforeRetry + 1);
+    fireEvent.click(submit);
+    await waitFor(() => expect(apiClient.post).toHaveBeenLastCalledWith('/work-types', expect.objectContaining({
+      workType: { code: '03', name: 'Монтаж розеток', unitId: 'u-m', unitName: 'м', workTypeId: 't-work', unitTypeId: 't-after' },
+    })));
   });
 });
 
@@ -245,6 +321,62 @@ describe('построчное сопоставление', () => {
         reason: volume === null ? 'В смете не указан исходный объём.' : null }],
     } } as never);
   }
+
+  function restoreExactRoot(saved: 'active' | 'archived' | 'missing') {
+    const previous = {
+      ...WORK_TYPES[0], archived: saved === 'archived',
+      workTypeFields: { code: 'Код', name: null, unit: 'УнаследованнаяЕдиница' },
+      data: { Код: '01', УнаследованнаяЕдиница: WORK_TYPES[0].data.ЕдиницаИзмерения },
+    };
+    const get = vi.mocked(apiClient.get).getMockImplementation()!;
+    vi.mocked(apiClient.get).mockImplementation((url, config) => {
+      if (url !== '/work-types') return get(url, config);
+      const data = config?.params?.forSavedReferences && saved !== 'missing'
+        ? [previous, WORK_TYPES[1]] : [WORK_TYPES[1]];
+      return Promise.resolve({ data } as never);
+    });
+  }
+
+  it('сохраняет коэффициент прежнего вида работ и предлагает для замены только точный корень', async () => {
+    restoreExactRoot('active');
+    vi.mocked(apiClient.post).mockReset();
+    preview('1240');
+    const onClose = mount({ kind: 'row', rowId: 'r4' });
+    const factor = await screen.findByRole('textbox', { name: 'Коэффициент' });
+    await waitFor(() => expect(factor.hasAttribute('disabled')).toBe(false));
+
+    const select = screen.getByRole('combobox', { name: 'Заменить вид работы' });
+    fireEvent.keyDown(select, { key: 'Enter' });
+    const exact = await screen.findByRole('option', { name: WORK_TYPES[1].displayName });
+    expect(screen.queryByRole('option', { name: WORK_TYPES[0].displayName })).toBeNull();
+    fireEvent.keyDown(exact, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+
+    const save = screen.getByRole('button', { name: 'Сопоставить' });
+    await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
+    preview('24.8');
+    fireEvent.change(factor, { target: { value: '2' } });
+    await waitFor(() => expect(apiClient.post).toHaveBeenLastCalledWith('/plan/revisions/rev3/lines/r4/match-preview',
+      JSON.stringify({ workTypeId: 'w1', unitId: 'u-m', factor: '2' }), expect.anything()));
+    await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: {
+      row: { ...ROWS[3], factor: 2 }, version: '6', units: { unit: 'м' },
+      memory: { remembered: 0, replaced: 0, failed: false },
+    } } as never);
+    fireEvent.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(apiClient.put).toHaveBeenCalledWith('/plan/revisions/rev3/lines/r4/match', {
+      workTypeId: 'w1', unitId: 'u-m', factor: '2', remember: true, previewFingerprint: 'verified-result',
+    }, { headers: { 'If-Match': '5' } });
+  });
+
+  it.each(['archived', 'missing'] as const)('не подтверждает недоступный прежний вид (%s)', async saved => {
+    restoreExactRoot(saved);
+    mount({ kind: 'row', rowId: 'r4' });
+    expect(await screen.findByText('Проверьте доступность выбранного вида и его единицы.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Сопоставить' }).hasAttribute('disabled')).toBe(true);
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
 
   it('просит подтверждение при выходе после правки назначения', async () => {
     const onClose = mount({ kind: 'row', rowId: 'r4' });

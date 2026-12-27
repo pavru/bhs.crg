@@ -48,16 +48,18 @@ public static class WorkTypeEndpoints
 
         // Список — с обязательным назначением, как у общего адреса (issue #1185): классификатор кормит
         // и выбор вида работы (архивных нет), и страницу справочника (архивные на месте).
-        g.MapGet("/", async (string? purpose, string? q, Guid? groupId, bool? ungrouped,
-            IMediator m, IRepository<DocumentType> types, AppDbContext db, CancellationToken ct) =>
+        g.MapGet("/", async (string? purpose, string? q, Guid? groupId, bool? ungrouped, CatalogScope? scope, Guid? scopeId,
+            bool? forSavedReferences, IMediator m, IRepository<DocumentType> types, AppDbContext db, CancellationToken ct) =>
         {
             if (CommonDataEndpoints.Purpose(purpose) is not { } records) return CommonDataEndpoints.PurposeRequired();
             var all = await types.GetAllAsync(ct);
             // Справочник проверяется ПОСЛЕ права и назначения: неправильный запрос — 400 и без справочника,
             // а состояние справочника не открывается тому, кому он не виден (ворота группы — 403 раньше).
-            if (OwnDoorTypes.FindFamily(all, CoreRecordTypes.WorkTypeCode) is not { } directory)
-                return DirectoryMissingResult(all);
-            var family = directory.Types;
+            var selection = OwnDoorTypes.Select(all);
+            var family = records == RecordsFor.Display && (scope is not null || forSavedReferences == true)
+                ? OwnDoorTypes.ReferenceFamily(selection, CoreRecordTypes.WorkTypeCode)
+                : selection.ByCode.GetValueOrDefault(CoreRecordTypes.WorkTypeCode)?.Types;
+            if (family is null) return DirectoryMissingResult(all);
 
             // Поиск и короткая форма используют ключи фактического типа записи.
             var units = UnitTypes(all);
@@ -65,7 +67,7 @@ public static class WorkTypeEndpoints
             var entries = new List<DomainObject>();
             foreach (var typeId in family.Keys)
             {
-                var found = await m.Send(new ListCommonDataEntriesQuery(records, CompositeTypeId: typeId), ct);
+                var found = await m.Send(new ListCommonDataEntriesQuery(records, scope, scopeId, typeId), ct);
                 if (string.IsNullOrWhiteSpace(q)) { entries.AddRange(found); continue; }
                 entries.AddRange(found.Where(e => Matches(e, q.Trim(), keys[typeId])));
             }
@@ -87,13 +89,17 @@ public static class WorkTypeEndpoints
         edit.MapPost("/", async (CreateWorkTypeRequest req, IMediator m, IRepository<DocumentType> types, CancellationToken ct) =>
         {
             var all = await types.GetAllAsync(ct);
-            if (OwnDoorTypes.FindFamily(all, CoreRecordTypes.WorkTypeCode) is not { } directory)
-                return DirectoryMissingResult(all);
+            var selection = OwnDoorTypes.Select(all);
             // Тип — сам классификатор либо его подтип; иной тип дверь не заводит, иначе право на
             // классификатор открывало бы заведение записей любого справочника.
-            var typeId = req.CompositeTypeId ?? directory.RootId;
-            if (!directory.Types.TryGetValue(typeId, out var type)) return Results.BadRequest(new { error = NotAWorkType });
-            var keys = WorkTypeKeys.Of(type, all, UnitTypes(all));
+            var chosenType = req.CompositeTypeId ?? selection.ByCode.GetValueOrDefault(CoreRecordTypes.WorkTypeCode)?.RootId;
+            if (req.WorkType?.WorkTypeId is { } expectedType && expectedType != chosenType) return QuickTargetChanged();
+            if (chosenType is not { } typeId) return DirectoryMissingResult(all);
+            if (!OwnDoorTypes.Contains(selection, CoreRecordTypes.WorkTypeCode, typeId))
+                return Results.BadRequest(new { error = NotAWorkType });
+            var type = selection.ByType[typeId].Types[typeId];
+            var unitTypes = UnitTypes(all);
+            var keys = WorkTypeKeys.Of(type, all, unitTypes);
             var data = req.WorkType is null ? RecordRequests.ParseData(req.Data) : null;
             var displayName = req.DisplayName;
             if (req.WorkType is { } quick)
@@ -101,9 +107,17 @@ public static class WorkTypeEndpoints
                 if (req.Data is not null || string.IsNullOrWhiteSpace(quick.Code)
                     || string.IsNullOrWhiteSpace(quick.Name) || quick.UnitId == Guid.Empty)
                     return Results.BadRequest(new { error = "Назовите код, наименование и единицу нового вида работы отдельными полями." });
-                if (keys is not { WriteCode: { } code, WriteName: { } name, Unit: { } unit }
+                if (quick.UnitTypeId is { } expectedTarget && expectedTarget != keys.UnitTypeId)
+                    return QuickTargetChanged();
+                if (keys is not { WriteCode: { } code, WriteName: { } name, Unit: { } unit, UnitTypeId: { } target }
                     || code == name || code == unit || name == unit)
                     return Results.Conflict(new { error = "В схеме вида работы нужно сопоставить код, наименование и единицу." });
+                var targetFamily = CoreDirectories.Descendants(all, [target]);
+                var unitRows = await m.Send(new ListCommonDataEntriesQuery(RecordsFor.Choice, CatalogScope.System,
+                    Ids: [quick.UnitId]), ct);
+                if (!unitRows.Any(row => row.ScopeId is null && targetFamily.ContainsKey(row.CompositeTypeId)
+                    && unitTypes.Contains(row.CompositeTypeId)))
+                    return Results.BadRequest(new { error = "Выберите действующую единицу измерения из справочника этого поля." });
                 data = JsonSerializer.SerializeToDocument(new Dictionary<string, object>
                 {
                     [code] = quick.Code.Trim(),
@@ -184,8 +198,8 @@ public static class WorkTypeEndpoints
     {
         var entry = await m.Send(new GetCommonDataEntryQuery(id), ct);
         if (entry is null || entry.IsDocument) return null;
-        var family = OwnDoorTypes.FindFamily(await types.GetAllAsync(ct), CoreRecordTypes.WorkTypeCode);
-        return family?.Types.ContainsKey(entry.CompositeTypeId) == true ? entry : null;
+        var selection = OwnDoorTypes.Select(await types.GetAllAsync(ct));
+        return OwnDoorTypes.Contains(selection, CoreRecordTypes.WorkTypeCode, entry.CompositeTypeId) ? entry : null;
     }
 
     /// <summary>Версия из <c>If-Match</c> — общим помощником дверей, отказ — словами вида работы.</summary>
@@ -193,7 +207,7 @@ public static class WorkTypeEndpoints
         OwnDoorWrites.Seen(http, entry, Moved, out seen);
 
     internal static HashSet<Guid> UnitTypes(IReadOnlyList<DocumentType> all) =>
-        CoreDirectories.Family(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
+        CoreDirectories.ReferenceFamily(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
 
     internal static CommonDataEntryDto WithFields(DomainObject entry, WorkTypeKeys keys)
     {
@@ -249,6 +263,8 @@ public static class WorkTypeEndpoints
     /// </summary>
     internal static IResult DirectoryMissingResult(IReadOnlyList<DocumentType> all)
     {
+        foreach (var code in new[] { CoreRecordTypes.WorkTypeCode, CoreRecordTypes.UnitCode })
+            if (CoreDirectories.Root(all, code).Ambiguous) return AmbiguousDirectory(code);
         var units = CoreDirectories.Family(all, CoreRecordTypes.UnitCode) is not null;
         return Results.Conflict(new
         {
@@ -257,6 +273,19 @@ public static class WorkTypeEndpoints
             error = units ? NotCreatedText : UnitMissingText,
         });
     }
+
+    internal static IResult AmbiguousDirectory(string typeCode) => Results.Conflict(new
+    {
+        code = "directory-missing",
+        reason = "ambiguous-root",
+        error = $"Нельзя выбрать корень «{typeCode}»: найдено несколько вариантов написания кода.",
+    });
+
+    private static IResult QuickTargetChanged() => Results.Conflict(new
+    {
+        code = "unit-target-changed",
+        error = "Цель поля единицы измерения изменилась. Выберите единицу заново.",
+    });
 
     private const string UnitMissingText =
         "Классификатор видов работ ещё не заведён: нет справочника единиц измерения, на который ссылается " +
@@ -282,7 +311,8 @@ public static class WorkTypeEndpoints
         string DisplayName, string? Data, string[]? Aliases, bool? CreateAnyway = null, string? Scope = null, Guid? ScopeId = null,
         Guid? RefsStandIn = null, Guid? CompositeTypeId = null, QuickWorkType? WorkType = null);
 
-    private sealed record QuickWorkType(string? Code, string? Name, Guid UnitId, string? UnitName);
+    private sealed record QuickWorkType(string? Code, string? Name, Guid UnitId, string? UnitName,
+        Guid? WorkTypeId, Guid? UnitTypeId);
 
     private record UpdateWorkTypeRequest(string DisplayName, string? Data, string[]? Aliases);
 }

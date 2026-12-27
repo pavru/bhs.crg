@@ -31,11 +31,12 @@ public static class DocumentTypeEndpoints
             var types = await m.Send(new ListDocumentTypesQuery());
             var fields = ClassificationMembershipField.ForTypes(types);
             var byId = types.ToDictionary(type => type.Id);
-            var doors = OwnDoorTypes.Select(types).ByType;
+            var doors = OwnDoorTypes.Select(types);
+            var units = WorkTypeEndpoints.UnitTypes(types);
             var canEdit = (await permissions.ForAsync(user, ct)).Contains(CorePermissions.TypesEdit);
             return Results.Ok(types.Where(dt => filter is null || dt.Kind == filter)
                 .Select(dt => TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? [], byId,
-                    doors.GetValueOrDefault(dt.Id))));
+                    doors, types, units)));
         });
 
         g.MapGet("/{id:guid}", async (Guid id, IMediator m, IDocumentTypeCapabilities capabilities,
@@ -47,7 +48,7 @@ public static class DocumentTypeEndpoints
             var fields = ClassificationMembershipField.ForTypes(types);
             var canEdit = (await permissions.ForAsync(user, ct)).Contains(CorePermissions.TypesEdit);
             return Results.Ok(TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? [],
-                types.ToDictionary(type => type.Id), OwnDoorTypes.Select(types).ByType.GetValueOrDefault(dt.Id)));
+                types.ToDictionary(type => type.Id), OwnDoorTypes.Select(types), types, WorkTypeEndpoints.UnitTypes(types)));
         });
 
         admin.MapPost("/", async (CreateTypeRequest req, ModuleRegistry modules, IMediator m, IDocumentTypeCapabilities capabilities) =>
@@ -165,10 +166,14 @@ public static class DocumentTypeEndpoints
     /// </summary>
     private static object TypeView(DocumentType dt, IDocumentTypeCapabilities capabilities,
         bool canEdit, IReadOnlyList<ClassificationMembershipField> systemFields,
-        IReadOnlyDictionary<Guid, DocumentType> byId, OwnDoorTypes.Family? family)
+        IReadOnlyDictionary<Guid, DocumentType> byId, OwnDoorTypes.Selection doors,
+        IReadOnlyList<DocumentType> types, IReadOnlyCollection<Guid> units)
     {
         var managed = capabilities.IsSystemManaged(dt);
         var protectedKeys = TypeOwnershipRules.ProtectedInheritedFieldKeys(dt, byId);
+        var family = doors.ByType.GetValueOrDefault(dt.Id);
+        var unitTarget = family?.Door.TypeCode == CoreRecordTypes.WorkTypeCode
+            ? WorkTypeKeys.Of(dt, types, units).UnitTypeId : null;
         return new
         {
             dt.Id, dt.Name, dt.Code, dt.Kind, dt.ParentId, dt.IsAbstract, dt.AllowsProxy, dt.Group,
@@ -177,6 +182,10 @@ public static class DocumentTypeEndpoints
             IsSystemManaged = managed,
             OwnDoorCode = family?.Door.TypeCode,
             OwnDoorRootId = family?.RootId,
+            OwnDoorPreferredRootId = family is null ? null : doors.ByCode.GetValueOrDefault(family.Door.TypeCode)?.RootId,
+            WorkTypeUnitTypeId = unitTarget,
+            WorkTypeUnitChoiceTypeIds = unitTarget is { } target
+                ? CoreDirectories.Descendants(types, [target]).Keys.Where(units.Contains).Order().ToArray() : null,
             DefinitionActions = DocumentTypeDefinitionActions.For(dt, managed, canEdit),
             SystemFields = systemFields,
             ProtectedInheritedFieldKeys = protectedKeys,
@@ -206,7 +215,7 @@ public static class DocumentTypeEndpoints
         var types = await mediator.Send(new ListDocumentTypesQuery());
         var fields = ClassificationMembershipField.ForTypes(types);
         return TypeView(type, capabilities, true, fields.GetValueOrDefault(type.Id) ?? [],
-            types.ToDictionary(candidate => candidate.Id), OwnDoorTypes.Select(types).ByType.GetValueOrDefault(type.Id));
+            types.ToDictionary(candidate => candidate.Id), OwnDoorTypes.Select(types), types, WorkTypeEndpoints.UnitTypes(types));
     }
 
     private static bool TryOwner(string? module, ModuleRegistry modules,

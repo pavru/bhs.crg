@@ -1,5 +1,7 @@
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Plan.Data;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Tests.Integration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -83,6 +85,28 @@ public class EstimateRowReferencesTests(PlanOnlyHost host)
 
         Assert.Contains("Строка 1, позиция номенклатуры материала: запись в архиве", refusal.Message);
         Assert.False(await AnyRevisionAsync(estimate));
+    }
+
+    [Fact]
+    public async Task NewEstimateRevisionAcceptsSavedUnitsFromEitherRoot()
+    {
+        var c = await EstimateSeed.ClassifierAsync(host);
+        var site = await EstimateSeed.SiteAsync(host);
+        var estimate = await EstimateSeed.EstimateAsync(host, site.Construction);
+        var seed = new WorkTypeSeed(host);
+        var legacy = await seed.TypeAsync(CoreRecordTypes.UnitCode.ToLowerInvariant(), "Прежние единицы");
+        var unit = await seed.RecordAsync(legacy.Id, "прежние метры");
+        using var scope = host.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModulePlanItems>();
+        var legacyItem = await port.FindOrCreateAsync(new(c.WorkType, site.Construction, site.Section, unit.Id));
+        var exact = await EstimateSeed.MatchedRowAsync(host, site, 10m);
+        var saved = exact with { UnitId = unit.Id, PlanItemId = legacyItem.Item!.Id };
+        var revision = await EstimateSeed.RevisionAsync(host, estimate, exact, saved);
+        var db = scope.ServiceProvider.GetRequiredService<PlanDbContext>();
+        var units = await db.EstimateRows.Where(row => row.RevisionId == revision.Id)
+            .Select(row => row.UnitId).ToListAsync();
+        Assert.Contains(c.Unit, units);
+        Assert.Contains(unit.Id, units);
     }
 
     private async Task<bool> AnyRevisionAsync(Guid estimate)

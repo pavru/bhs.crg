@@ -71,7 +71,7 @@ internal static class SystemCatalogEndpoints
         var workType = doors.ByCode.GetValueOrDefault(CoreRecordTypes.WorkTypeCode);
         var workTypeFamily = workType?.Types;
         var units = WorkTypeEndpoints.UnitTypes(allTypes);
-        var workTypeFields = workTypeFamily?.ToDictionary(pair => pair.Key,
+        var workTypeFields = OwnDoorTypes.ReferenceFamily(doors, CoreRecordTypes.WorkTypeCode)?.ToDictionary(pair => pair.Key,
             pair => WorkTypeKeys.Of(pair.Value, allTypes, units)) ?? [];
         return Results.Ok(new
         {
@@ -81,6 +81,7 @@ internal static class SystemCatalogEndpoints
             types = summaries,
             workTypeRootId = workType?.RootId,
             workTypeTypeIds = workTypeFamily?.Keys.ToArray() ?? [],
+            workTypeRecordTypeIds = workTypeFields.Keys.ToArray(),
             groups,
             trees,
         });

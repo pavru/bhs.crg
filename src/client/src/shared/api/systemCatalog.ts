@@ -26,6 +26,7 @@ export interface SystemCatalog {
   createTypeIds: string[];
   workTypeRootId: string | null;
   workTypeTypeIds: string[];
+  workTypeRecordTypeIds?: string[];
   types: SystemCatalogType[];
   groups: CatalogGroup[];
   trees: CatalogTree[];

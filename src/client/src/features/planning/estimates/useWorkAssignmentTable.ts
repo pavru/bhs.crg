@@ -2,12 +2,13 @@ import { useQueries } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useUnitNames, type EstimateRow } from '@/shared/api/planningEstimates';
 import {
-  unitFactorQuery, useWorkTypeChoices, type ExactWorkMatchChoice, type WorkAssignmentChoice, type WorkMatchChoice, type WorkTypeChoice,
+  unitFactorQuery, useWorkTypeChoices, workTypeChoice,
+  type ExactWorkMatchChoice, type WorkAssignmentChoice, type WorkMatchChoice, type WorkTypeChoice,
 } from '@/shared/api/planningMatches';
+import type { CommonDataEntry } from '@/shared/api/types';
 import { useWorkTypeGroups } from '@/shared/api/workTypeGroups';
-import { formatInput } from '@/shared/format/format';
 import { apiError } from '@/shared/utils/apiError';
-import { parseFactor } from './matchRows';
+import { exactInput, exactValue, parseFactor } from './matchRows';
 
 type Mode = WorkAssignmentChoice['mode'];
 interface Draft {
@@ -28,22 +29,6 @@ type InitialRow = Pick<EstimateRow, 'workTypeId' | 'unitId' | 'factor' | 'factor
   assignments?: readonly (WorkAssignmentChoice & { factorExact?: string | null; volumeExact?: string | null })[] | null;
 };
 
-function exactInput(exact: string | null | undefined, previous: number | null | undefined) {
-  return exact === undefined ? formatInput(previous) : exact?.replace('.', ',') ?? '';
-}
-
-function exactValue(input: string, factor: boolean): string | null {
-  const clean = (factor ? input.replace(/\s/g, '') : input.trim()).replace(',', '.');
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(clean);
-  if (!match) return null;
-  const whole = match[1].replace(/^0+(?=\d)/, '');
-  const rawFraction = match[2] ?? '';
-  const fraction = rawFraction.replace(/0+$/, '');
-  if (whole.length > 12 || (factor ? fraction : rawFraction).length > 6) return null;
-  if (factor && whole === '0' && !fraction) return null;
-  return fraction ? `${whole}.${fraction}` : whole;
-}
-
 function initial(row?: InitialRow): Draft[] {
   if (row?.assignments?.length) return row.assignments.map((a, key) => ({
     key, workTypeId: a.workTypeId, unitId: a.unitId ?? null, primary: a.isPrimary, mode: a.mode,
@@ -61,7 +46,8 @@ function explicit(text: string) {
   return amount < 1e12 ? amount : null;
 }
 
-export function useWorkAssignmentTable(sourceUnit: string | null, batch: boolean, row?: InitialRow) {
+export function useWorkAssignmentTable(sourceUnit: string | null, batch: boolean, row?: InitialRow,
+  savedRecords?: ReadonlyMap<string, CommonDataEntry>) {
   const types = useWorkTypeChoices();
   const groups = useWorkTypeGroups(!!types.data && !types.data.missing);
   const [branch, setBranch] = useState('');
@@ -71,7 +57,11 @@ export function useWorkAssignmentTable(sourceUnit: string | null, batch: boolean
   const filtered = useWorkTypeChoices(!!branch, branch);
   const choices = branch ? filtered.data?.items : types.data?.items;
   const targets = drafts.map(draft => {
-    const target = types.data?.items.find(type => type.id === draft.workTypeId);
+    // Карточка прежнего корня доступна для правки сохранённого назначения по UUID.
+    const savedRecord = saved.some(item => item.key === draft.key && item.workTypeId === draft.workTypeId)
+      ? savedRecords?.get(draft.workTypeId) : undefined;
+    const target = types.data?.items.find(type => type.id === draft.workTypeId)
+      ?? (savedRecord && !savedRecord.archived ? workTypeChoice(savedRecord) : undefined);
     const unitId = draft.mode === 'explicit' ? target?.unitId : draft.unitId ?? target?.unitId;
     return { target, unitId: unitId ?? null };
   });

@@ -80,6 +80,13 @@ public static class ModuleTypeProjector
         var all = await services.GetRequiredService<IRepository<DocumentType>>().GetAllAsync(ct);
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
 
+        if (TypeOwner.IsCore(spec.Module) && CoreDirectories.IsSystemDirectory(spec.Code)
+            && CoreDirectories.Root(all, spec.Code).Ambiguous)
+        {
+            log.LogWarning("Проекция «{Code}» отложена: найдено несколько вариантов написания кода корня.", spec.Code);
+            return;
+        }
+
         if (ModuleTypeProjectionHandler.ForeignCodeHolder(spec, all) is { } foreign)
         {
             log.LogWarning(
@@ -110,23 +117,18 @@ public static class ModuleTypeProjector
             return;
         }
 
-        if (ModuleTypeProjectionHandler.MissingTargetOf(spec, all) is { } target)
+        if (ModuleTypeProjectionHandler.MissingTargetOf(spec, all) is { } reason)
         {
-            // Тип есть, а цели нет — это уже не «новая установка», а потеря: кто-то удалил тип, на
-            // который ссылается поле этого типа. Поле осталось без цели: в форме оно не
-            // нарисуется. Поэтому предупреждение, а не строчка в журнале наравне с прочими.
+            // Для существующего типа пропуск проекции оставляет в силе сохранённую схему.
             if (all.Any(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase)))
                 log.LogWarning(
-                    "Тип «{Code}» остался без {Target}, на который ссылается его поле: " +
-                    "поле не нарисуется и не заполнится. Заведите тип-цель заново или укажите полю " +
-                    "другую цель — до тех пор тип работает без этого поля.",
-                    spec.Code, target);
+                    "Тип «{Code}»: проекция отложена, так как {Reason}. Сохранённая схема остаётся в силе.",
+                    spec.Code, reason);
             else
                 log.LogInformation(
-                    "Тип «{Code}» не заведён: нет {Target}, на который ссылается его " +
-                    "поле. Так и должно быть на новой установке — тип появится, как только " +
-                    "появится тип-цель.",
-                    spec.Code, target);
+                    "Тип «{Code}» не заведён, так как {Reason}. На новой установке тип появится, " +
+                    "как только будет доступна цель поля.",
+                    spec.Code, reason);
             return;
         }
 

@@ -46,11 +46,11 @@ export function useWorkTypeGroupMemberships(scope: CatalogScope, scopeId: string
   });
 }
 
-export function useWorkTypeBranch(branch: string) {
+export function useWorkTypeBranch(branch: string, scope: CatalogScope, scopeId: string | null) {
   return useQuery({
-    queryKey: ['common-data', 'work-type-branch', branch],
+    queryKey: ['common-data', 'work-type-branch', branch, scope, scopeId],
     queryFn: () => apiClient.get<CommonDataEntry[]>('/work-types', {
-      params: { purpose: 'display', ...branchParams(branch) },
+      params: { purpose: 'display', scope, scopeId, ...branchParams(branch) },
     }).then(r => new Set(r.data.map(row => row.id))),
     enabled: Boolean(branch),
   });

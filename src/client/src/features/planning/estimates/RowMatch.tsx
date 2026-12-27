@@ -32,7 +32,7 @@ export function RowMatch({ row, match, title, revision, seen, setVersion, busy, 
 }) {
   const toast = useSnackbar();
   const names = useWorkTypeNames();
-  const state = useWorkAssignmentTable(row.sourceUnit, false, row);
+  const state = useWorkAssignmentTable(row.sourceUnit, false, row, names.data?.records);
   const refresh = useRefreshMatchRow();
   const [remember, setRemember] = useState(true);
   const [refusal, setRefusal] = useState<PlanRefusal | null>(null);

@@ -91,19 +91,29 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         {
             var selected = Assert.Single(types, item => item.GetProperty("id").GetGuid() == type.Id);
             var individual = await editor.GetFromJsonAsync<JsonElement>($"{path}/{type.Id}");
-            var expectedCode = type == ordinary ? null : code;
+            var expectedCode = type == ordinary && code == CoreRecordTypes.EmployeeCode ? null : code;
             foreach (var view in new[] { selected, individual })
             {
                 Assert.Equal(expectedCode, view.GetProperty("ownDoorCode").GetString());
-                Assert.Equal(expectedCode is null ? null : root.Id.ToString(), view.GetProperty("ownDoorRootId").GetString());
+                Assert.Equal(expectedCode is null ? null : (type == ordinary ? ordinary.Id : root.Id).ToString(),
+                    view.GetProperty("ownDoorRootId").GetString());
+                Assert.Equal(expectedCode is null ? null : root.Id.ToString(),
+                    view.GetProperty("ownDoorPreferredRootId").GetString());
             }
         }
 
         var catalog = (await editor.GetFromJsonAsync<CatalogView>(Catalog))!;
         Assert.Contains(catalog.Types, type => type.Id == subtype.Id && type.EditEditor == code);
-        Assert.Contains(catalog.Types, type => type.Id == ordinary.Id && type.EditEditor == "default");
+        Assert.Contains(catalog.Types, type => type.Id == ordinary.Id
+            && type.EditEditor == (code == CoreRecordTypes.EmployeeCode ? "default" : code));
         Assert.Contains(subtype.Id, catalog.CreateTypeIds);
-        if (code == CoreRecordTypes.WorkTypeCode) Assert.Equal(root.Id, catalog.WorkTypeRootId);
+        if (code == CoreRecordTypes.WorkTypeCode)
+        {
+            Assert.Equal(root.Id, catalog.WorkTypeRootId);
+            Assert.DoesNotContain(ordinary.Id, catalog.WorkTypeTypeIds);
+            Assert.Contains(ordinary.Id, catalog.WorkTypeRecordTypeIds);
+            Assert.Contains(subtype.Id, catalog.WorkTypeRecordTypeIds);
+        }
     }
 
     [Fact]
@@ -349,7 +359,7 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
     }
 
     private sealed record CatalogView(Entry[] Entries, Guid[] CreateTypeIds, TypeView[] Types, Group[] Groups, Tree[] Trees,
-        Guid? WorkTypeRootId, Guid[] WorkTypeTypeIds);
+        Guid? WorkTypeRootId, Guid[] WorkTypeTypeIds, Guid[] WorkTypeRecordTypeIds);
     private sealed record Entry(Guid Id, bool Archived, Guid CompositeTypeId);
     private sealed record TypeView(Guid Id, string Name, bool Managed, string? EditEditor,
         string? DeleteEditor, string? ArchiveEditor, string? UnarchiveEditor);

@@ -20,7 +20,7 @@ public sealed record ClassificationMembershipField(string Tree)
     public static Dictionary<Guid, ClassificationMembershipField[]> ForTypes(IReadOnlyList<DocumentType> types)
     {
         if (!types.Any(type => type.Id == ClassificationTrees.GroupTypeId)) return [];
-        var work = CoreDirectories.Family(types, CoreRecordTypes.WorkTypeCode);
+        var work = CoreDirectories.ReferenceFamily(types, CoreRecordTypes.WorkTypeCode);
         var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, types);
         var result = new Dictionary<Guid, ClassificationMembershipField[]>();
         foreach (var type in types.Where(RoleResolution.IsDirectory))

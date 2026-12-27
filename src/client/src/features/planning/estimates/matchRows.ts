@@ -1,6 +1,6 @@
 import type { EstimateRow, RevisionSection } from '@/shared/api/planningEstimates';
 import type { MatchMemory } from '@/shared/api/planningMatches';
-import { formatCount } from '@/shared/format/format';
+import { formatCount, formatInput } from '@/shared/format/format';
 import { sectionKey } from './estimateRows';
 
 /**
@@ -35,6 +35,22 @@ export function parseFactor(text: string): number | null {
   if (!/^\d+(\.\d+)?$/.test(normalized)) return null;
   const value = Number(normalized);
   return value > 0 ? value : null;
+}
+
+export function exactInput(exact: string | null | undefined, previous: number | null | undefined) {
+  return exact === undefined ? formatInput(previous) : exact?.replace('.', ',') ?? '';
+}
+
+export function exactValue(input: string, factor: boolean): string | null {
+  const clean = (factor ? input.replace(/\s/g, '') : input.trim()).replace(',', '.');
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(clean);
+  if (!match) return null;
+  const whole = match[1].replace(/^0+(?=\d)/, '');
+  const rawFraction = match[2] ?? '';
+  const fraction = rawFraction.replace(/0+$/, '');
+  if (whole.length > 12 || (factor ? fraction : rawFraction).length > 6) return null;
+  if (factor && whole === '0' && !fraction) return null;
+  return fraction ? `${whole}.${fraction}` : whole;
 }
 
 /** Объём в плане: объём расценки × коэффициент. Объёма у строки нет — и в плане его не будет. */

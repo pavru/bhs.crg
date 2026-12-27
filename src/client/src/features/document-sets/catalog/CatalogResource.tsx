@@ -196,9 +196,10 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
   const showEmptyWorkTypes = workTypeRoot && !rail.groups.some(g => g.type.id === workTypeRoot.id)
     && (scope === 'System' || liveWorkTypeCount > 0) && workTypeRoot.name.toLowerCase().includes(tq);
   const wholeWorkTypeFamily = filterTypeId === WORK_TYPE_DIRECTORY || filterTypeId === workTypeRootId;
-  const workTypeDirectory = wholeWorkTypeFamily || (!!selectedType && inWorkTypeFamily({ compositeTypeId: selectedType.id }));
+  const workTypeDirectory = wholeWorkTypeFamily || (!!selectedType && (system?.workTypeRecordTypeIds
+    ? system.workTypeRecordTypeIds.includes(selectedType.id) : inWorkTypeFamily({ compositeTypeId: selectedType.id })));
   const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
-  const branchRows = useWorkTypeBranch(branch);
+  const branchRows = useWorkTypeBranch(branch, scope, scopeId);
   const batch = usePurgeBatchControls({ scope, scopeId, type: groupDirectory ? undefined : selectedType, enabled: !projectionUnavailable });
 
   // Записи справа: фильтр по тексту + выбранному типу.

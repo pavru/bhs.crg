@@ -17,6 +17,9 @@ namespace BHS.CRG.Application.Documents;
 /// </summary>
 public static class CoreDirectories
 {
+    private static readonly string[] OwnDirectoryCodes =
+        [CoreRecordTypes.WorkTypeCode, CoreRecordTypes.WorkVariantCode, CoreRecordTypes.EmployeeCode];
+
     /// <summary>
     /// Тип справочника по коду и его подтипы — запись подтипа остаётся записью справочника, как у
     /// ролей (<see cref="RoleResolution" />). <c>null</c> — справочника на экземпляре нет: «не заведён»
@@ -24,12 +27,96 @@ public static class CoreDirectories
     /// </summary>
     public static IReadOnlyDictionary<Guid, DocumentType>? Family(IReadOnlyList<DocumentType> all, string code)
     {
-        var root = all.FirstOrDefault(t => t.Code == code);
+        var system = IsSystemDirectory(code);
+        var root = system ? Root(all, code).Type : all.FirstOrDefault(t => t.Code == code);
         if (root is null) return null;
+        return Members(all, code, [root.Id], system);
+    }
+
+    // Корень для выбора новых записей и семейства уже записанных ссылок решают разные задачи.
+    public static IReadOnlyDictionary<Guid, DocumentType>? ReferenceFamily(IReadOnlyList<DocumentType> all, string code)
+    {
+        var roots = CompatibleRoots(all, code).Select(type => type.Id).ToArray();
+        return roots.Length == 0 ? null : Members(all, code, roots, directoriesOnly: true);
+    }
+
+    private static IReadOnlyDictionary<Guid, DocumentType> Members(
+        IReadOnlyList<DocumentType> all, string code, IReadOnlyCollection<Guid> roots, bool directoriesOnly)
+    {
+        if (code == CoreRecordTypes.UnitCode)
+        {
+            var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Family;
+            return Descendants(all, roots).Where(pair => !nomenclature.ContainsKey(pair.Key)).ToDictionary();
+        }
+        if (!directoriesOnly) return Descendants(all, roots, directoriesOnly: false);
+
+        var byId = all.ToDictionary(type => type.Id);
+        var ownRoots = OwnDirectoryCodes.SelectMany(ownCode => CompatibleRoots(all, ownCode))
+            .Select(type => type.Id).ToHashSet();
+        return all.Where(type => RoleResolution.IsDirectory(type)
+                && NearestRoot(type, byId, ownRoots) is { } root && roots.Contains(root))
+            .ToDictionary(type => type.Id);
+    }
+
+    public static Guid? NearestRoot(DocumentType type, IReadOnlyDictionary<Guid, DocumentType> all, IReadOnlySet<Guid> roots)
+    {
+        DocumentType? current = type;
+        for (var depth = 0; current is not null && depth < 32; depth++)
+        {
+            if (roots.Contains(current.Id)) return current.Id;
+            current = current.ParentId is { } parent ? all.GetValueOrDefault(parent) : null;
+        }
+        return null;
+    }
+
+    public static IReadOnlyDictionary<Guid, DocumentType> Descendants(
+        IReadOnlyList<DocumentType> all, IReadOnlyCollection<Guid> roots, bool directoriesOnly = true)
+    {
         var byId = all.ToDictionary(t => t.Id);
-        return all.Where(t => DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, root.Id, byId))
+        return all.Where(t => (!directoriesOnly || RoleResolution.IsDirectory(t))
+            && roots.Any(root => DocumentTypeSchemaReader.IsSameOrDescendant(t.Id, root, byId)))
             .ToDictionary(t => t.Id);
     }
+
+    public static (DocumentType? Type, bool Ambiguous) Root(IReadOnlyList<DocumentType> all, string code) =>
+        ChooseRoot(CompatibleRoots(all, code), code, type => type.Code);
+
+    public static bool IsSystemDirectory(string? code) => code is CoreRecordTypes.UnitCode
+        or CoreRecordTypes.WorkTypeCode or CoreRecordTypes.WorkVariantCode or CoreRecordTypes.EmployeeCode;
+
+    public static IEnumerable<DocumentType> CompatibleRoots(IReadOnlyList<DocumentType> all, string code)
+    {
+        var nomenclature = code == CoreRecordTypes.UnitCode
+            ? RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Family : null;
+        return all.Where(type => string.Equals(type.Code, code, StringComparison.OrdinalIgnoreCase)
+            && (code == CoreRecordTypes.UnitCode ? RoleResolution.IsDirectory(type) && !nomenclature!.ContainsKey(type.Id)
+                : code == CoreRecordTypes.EmployeeCode
+                    ? IsEmployeeRoot(type.Code, type.Kind, type.Module, type.Storage, type.Visibility,
+                        all.FirstOrDefault(parent => parent.Id == type.ParentId)?.Code)
+                    : RoleResolution.IsDirectory(type) && TypeOwner.IsCore(type.Module)));
+    }
+
+    public static (T? Type, bool Ambiguous) ChooseRoot<T>(
+        IEnumerable<T> candidates, string code, Func<T, string> getCode) where T : class
+    {
+        T? fallback = null;
+        var ambiguous = false;
+        foreach (var candidate in candidates)
+        {
+            var candidateCode = getCode(candidate);
+            if (candidateCode == code) return (candidate, false);
+            if (!string.Equals(candidateCode, code, StringComparison.OrdinalIgnoreCase)) continue;
+            ambiguous |= fallback is not null;
+            fallback ??= candidate;
+        }
+        return (ambiguous ? null : fallback, ambiguous);
+    }
+
+    public static bool IsEmployeeRoot(string code, DocumentTypeKind kind, string owner, TypeStorage storage,
+        TypeVisibility visibility, string? parentCode) =>
+        kind == DocumentTypeKind.Composite && TypeOwner.IsCore(owner) && storage == TypeStorage.SharedObject
+        && (code == CoreRecordTypes.EmployeeCode || visibility == TypeVisibility.Shared
+            && string.Equals(parentCode, CoreRecordTypes.PersonCode, StringComparison.OrdinalIgnoreCase));
 
     internal static bool IsLegacyArticleField(string key, string? title) =>
         key.Contains("артикул", StringComparison.OrdinalIgnoreCase)
@@ -55,10 +142,7 @@ public static class CoreDirectories
     {
         var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all).Family;
         var directories = all.Where(type => RoleResolution.IsDirectory(type) && !nomenclature.ContainsKey(type.Id)).ToArray();
-        var candidates = directories.Where(type => type.Code.Equals(CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        var system = candidates.FirstOrDefault(type => type.Code == CoreRecordTypes.UnitCode)
-            ?? (candidates.Length == 1 ? candidates[0] : null);
+        var system = ChooseRoot(directories, CoreRecordTypes.UnitCode, type => type.Code).Type;
         var roots = directories.Where(type => !type.Code.Equals(CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase)
             && (IsUnitFieldName(type.Code) || IsUnitFieldName(type.Name)
                 || type.Code.Equals("ОКЕИ", StringComparison.OrdinalIgnoreCase)
@@ -129,6 +213,7 @@ public sealed record WorkTypeKeys(
 
     public string? WriteCode { get; private init; }
     public string? WriteName { get; private init; }
+    public Guid? UnitTypeId { get; private init; }
 
     private string[] ProjectedUnitKeys { get; init; } = [];
     private string?[] UnitReadOrder { get; init; } = [];
@@ -177,6 +262,7 @@ public sealed record WorkTypeKeys(
         {
             WriteCode = code is not null && writableText.Contains(code) ? code : legacyCode,
             WriteName = name is not null && writableText.Contains(name) ? name : legacyName,
+            UnitTypeId = fields.FirstOrDefault(field => field.Key == unit)?.TypeId,
             ProjectedUnitKeys = projectedUnitKeys,
             UnitReadOrder = unitReadOrder,
         };

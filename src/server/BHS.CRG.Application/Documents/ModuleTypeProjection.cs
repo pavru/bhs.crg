@@ -141,7 +141,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
         // (EnsureUnique). Сверяй мы посимвольно, «work» в базе и «WORK» в объявлении разошлись бы:
         // проекция завела бы второй тип, а администратор после этого не сохранил бы ни одного из
         // двух — уникальность кода запрещала бы оба.
-        var type = all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase));
+        var type = ProjectionType(spec, all);
         // Код занят ЧУЖИМ типом. Для модуля это отказ старта: администратор выключит модуль и
         // разнимет совпадение. Для ядра — ПРОПУСК (нашло ревью PR #1055): ядро не выключить, а
         // совет «переименуйте код» требует работающего приложения — то есть на базе, где тип с
@@ -153,6 +153,10 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
             throw ForeignCodeRefusal(foreign, spec);
         }
 
+        if (type is null && TypeOwner.IsCore(spec.Module) && CoreDirectories.IsSystemDirectory(spec.Code)
+            && all.Any(candidate => string.Equals(candidate.Code, spec.Code, StringComparison.OrdinalIgnoreCase)))
+            return null;
+
         if (spec.CanonicalId is { } id && (type is not null && type.Id != id
             || all.Any(existing => existing.Id == id && existing != type)))
             throw new ConflictException($"Код или идентификатор системного типа «{spec.Code}» занят чужим определением.");
@@ -163,7 +167,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
 
         // Цели полей — тем же порядком и с тем же послаблением: нет типа единицы измерения, нет и
         // классификатора, который её требует.
-        if (await ResolveTargetsAsync(spec, all, ct) is not { } targets) return null;
+        if (await ResolveTargetsAsync(spec, type, all, ct) is not { } targets) return null;
 
         if (type is null)
         {
@@ -397,8 +401,9 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// трогает — сверять его с объявлением значило бы запрещать переименование задним числом.</para>
     /// </summary>
     public static DocumentType? NameTakenBy(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
-        all.FirstOrDefault(
-            t => string.Equals(t.Name.Trim(), spec.Name.Trim(), StringComparison.OrdinalIgnoreCase));
+        ProjectionType(spec, all) is null
+            ? all.FirstOrDefault(t => string.Equals(t.Name.Trim(), spec.Name.Trim(), StringComparison.OrdinalIgnoreCase))
+            : null;
 
     private static ConflictException NameTakenRefusal(ModuleTypeSpec spec, DocumentType taken) =>
         new($"{WhoCapitalized(spec)} заводит тип «{spec.Name}» (код «{spec.Code}»), а тип с таким " +
@@ -471,9 +476,11 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// один и удаляет прежний тип. Теперь справочник остаётся как есть, а причина уходит в журнал
     /// запуска предупреждением — приложение живо, и цель можно вернуть.</para>
     /// </summary>
-    private async Task<Dictionary<string, Guid>?> ResolveTargetsAsync(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all, CancellationToken ct)
+    private async Task<Dictionary<string, Guid>?> ResolveTargetsAsync(
+        ModuleTypeSpec spec, DocumentType? type, IReadOnlyList<DocumentType> all, CancellationToken ct)
     {
         var resolved = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        var previous = SystemTargetsOf(type, all);
 
         foreach (var f in spec.Fields)
         {
@@ -490,7 +497,7 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
             }
             if (f.Target is not { Length: > 0 } && f.TargetRole is not { Length: > 0 }) continue;
 
-            var target = TargetOf(f, all);
+            var target = TargetOf(f, all, previous.GetValueOrDefault(f.Key));
 
             // Цели нет — пропуск, а не отказ, и для уже заведённого типа тоже (см. ниже).
             if (target is null && spec.SkipWhenBlocked) return null;
@@ -537,32 +544,63 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     }
 
     /// <summary>
-    /// Код цели, которой в системе нет, — для журнала запуска (см. <c>ModuleTypeProjector</c>).
+    /// Недоступная для проекции цель — для журнала запуска (см. <c>ModuleTypeProjector</c>).
     /// Спрашивается ЗАНОВО по базе: причину пропуска называют фактами, а не памятью о том, почему
     /// команда вернула «не завёл».
     /// </summary>
-    /// <returns>Чего нет — словами в родительном падеже: «типа «ЕдиницаИзмерения»» либо
-    /// «справочника с ролью «role.organization»…». Журнал подставляет их в готовую фразу.</returns>
-    public static string? MissingTargetOf(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
-        spec.Fields
+    /// <returns>Почему цель недоступна, например «нет совместимого корня «ЕдиницаИзмерения»».
+    /// Журнал подставляет причину целиком.</returns>
+    public static string? MissingTargetOf(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
+    {
+        var previous = SystemTargetsOf(ProjectionType(spec, all), all);
+        return spec.Fields
             .Where(f => f.Type is not ("enum" or "primitive"))
             .Where(f => f.Target is { Length: > 0 } || f.TargetRole is { Length: > 0 })
-            .Where(f => TargetOf(f, all) is null)
+            .Where(f => TargetOf(f, all, previous.GetValueOrDefault(f.Key)) is null)
             .Select(f => f.TargetRole is { Length: > 0 } role
-                ? $"справочника с ролью «{role}» (роль не назначена ни одному типу, назначена нескольким " +
+                ? $"нет справочника с ролью «{role}» (роль не назначена ни одному типу, назначена нескольким " +
                   "либо типу, который справочником быть не может)"
-                : $"типа «{f.Target}»")
+                : MissingTypeTarget(f, all, previous.GetValueOrDefault(f.Key)))
             .FirstOrDefault();
+    }
+
+    private static string MissingTypeTarget(ModuleFieldSpec field, IReadOnlyList<DocumentType> all, Guid? previous)
+    {
+        if (!CoreDirectories.IsSystemDirectory(field.Target)) return $"нет типа «{field.Target}»";
+        if (previous is { } id)
+        {
+            var reason = all.Any(type => type.Id == id)
+                ? $"существует, но несовместима со справочником «{field.Target}»"
+                : "отсутствует в системе";
+            return $"сохранённая цель «{field.Key}» ({id}) {reason}";
+        }
+        return CoreDirectories.Root(all, field.Target!).Ambiguous
+            ? $"нет однозначного корня «{field.Target}» (есть варианты кода в разных регистрах)"
+            : $"нет совместимого корня «{field.Target}»";
+    }
 
     /// <summary>
     /// Цель поля: по коду типа либо по роли (issue #1101). Роль разрешает тот же расчёт, которым
     /// справочник находит порт модулей, — иначе поле счёта и список организаций в его форме могли бы
     /// смотреть на разные типы.
     /// </summary>
-    private static DocumentType? TargetOf(ModuleFieldSpec f, IReadOnlyList<DocumentType> all) =>
-        f.TargetRole is { Length: > 0 } role
-            ? RoleResolution.Role(role, all).Root
-            : all.FirstOrDefault(t => string.Equals(t.Code, f.Target, StringComparison.OrdinalIgnoreCase));
+    private static DocumentType? TargetOf(ModuleFieldSpec f, IReadOnlyList<DocumentType> all, Guid? previous)
+    {
+        if (f.TargetRole is { Length: > 0 } role) return RoleResolution.Role(role, all).Root;
+        if (!CoreDirectories.IsSystemDirectory(f.Target))
+            return all.FirstOrDefault(t => string.Equals(t.Code, f.Target, StringComparison.OrdinalIgnoreCase));
+        return previous is { } id ? CoreDirectories.ReferenceFamily(all, f.Target!)?.GetValueOrDefault(id)
+            : CoreDirectories.Root(all, f.Target!).Type;
+    }
+
+    private static Dictionary<string, Guid?> SystemTargetsOf(DocumentType? type, IReadOnlyList<DocumentType> all) =>
+        type is null ? [] : DocumentTypeSchemaReader.EffectiveFields(type.Id, all.ToDictionary(t => t.Id))
+            .ToDictionary(field => field.Key, field => field.TypeId, StringComparer.Ordinal);
+
+    private static DocumentType? ProjectionType(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
+        TypeOwner.IsCore(spec.Module) && CoreDirectories.IsSystemDirectory(spec.Code)
+            ? CoreDirectories.Root(all, spec.Code).Type
+            : all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Кто объявил — словами. У ядра модуля нет, и «модуль «core»» было бы неправдой: с issue #962
@@ -598,7 +636,8 @@ public sealed class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, 
     /// когда-то завёл тип с таким же кодом сам.</para>
     /// </summary>
     public static DocumentType? ForeignCodeHolder(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all) =>
-        all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase)
+        TypeOwner.IsCore(spec.Module) && CoreDirectories.IsSystemDirectory(spec.Code) && ProjectionType(spec, all) is not null
+            ? null : all.FirstOrDefault(t => string.Equals(t.Code, spec.Code, StringComparison.OrdinalIgnoreCase)
                                 && !string.Equals(t.Module, spec.Module, StringComparison.OrdinalIgnoreCase));
 
     private static ConflictException ForeignCodeRefusal(DocumentType type, ModuleTypeSpec spec) =>

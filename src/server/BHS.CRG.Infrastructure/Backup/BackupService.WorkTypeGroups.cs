@@ -25,7 +25,9 @@ public partial class BackupService
     private async Task<Guid[]> WorkTypeFamilyIdsAsync(CancellationToken ct)
     {
         var types = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
-        return CoreDirectories.Family(types, CoreRecordTypes.WorkTypeCode)?.Keys.ToArray() ?? [];
+        var roots = CoreDirectories.CompatibleRoots(types, CoreRecordTypes.WorkTypeCode).Select(type => type.Id).ToArray();
+        // Вложенный сотрудник может хранить прежний набор, доступный для явного снятия.
+        return CoreDirectories.Descendants(types, roots, directoriesOnly: false).Keys.ToArray();
     }
 
     private Task LockWorkTypeGroupsAsync(CancellationToken ct) =>

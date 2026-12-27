@@ -344,11 +344,12 @@ export function planRefusal(e: unknown): PlanRefusal {
 /** Названия видов работ по идентификаторам; `missing` — классификатор не заведён, и карта пуста. */
 export interface WorkTypeNames {
   names: ReadonlyMap<string, string>;
+  records: ReadonlyMap<string, CommonDataEntry>;
   missing: DirectoryMissingRefusal | null;
 }
 
 /**
- * Названия видов работ классификатора — для показа того, что у строки уже стоит (архивные на месте).
+ * Виды работ классификатора — для показа и проверки того, что у строки уже стоит (архивные на месте).
  * Классификатор читается целиком: видов в одной смете десятки, и запрос на каждый был бы дороже.
  */
 export function useWorkTypeNames(enabled = true) {
@@ -358,11 +359,17 @@ export function useWorkTypeNames(enabled = true) {
     // работы у такого экземпляра нет, и показывать нечего. Значением — чтобы отказ не повторялся по `retry`.
     queryFn: async (): Promise<WorkTypeNames> => {
       try {
-        const r = await apiClient.get<CommonDataEntry[]>('/work-types', { params: { purpose: 'display' } });
-        return { names: new Map(r.data.map(e => [e.id, e.displayName])), missing: null };
+        const r = await apiClient.get<CommonDataEntry[]>('/work-types', {
+          params: { purpose: 'display', forSavedReferences: true },
+        });
+        return {
+          names: new Map(r.data.map(e => [e.id, e.displayName])),
+          records: new Map(r.data.map(e => [e.id, e])),
+          missing: null,
+        };
       } catch (e) {
         const missing = directoryMissingOf(e);
-        if (missing) return { names: new Map(), missing };
+        if (missing) return { names: new Map(), records: new Map(), missing };
         throw e;
       }
     },

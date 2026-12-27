@@ -15,7 +15,7 @@ import { StatusText } from '@/shared/ui/StatusText';
 import { TabPanel, Tabs } from '@/shared/ui/Tabs';
 import { useSnackbar } from '@/shared/ui/Snackbar';
 import { apiError } from '@/shared/utils/apiError';
-import { formatCount, formatDate, formatQuantity } from '@/shared/format/format';
+import { formatCount, formatDate, formatExactDecimal, formatQuantity } from '@/shared/format/format';
 import { useMedia, WIDE } from '@/shared/hooks/useMedia';
 import { PointRateDialog, PointResourceDialog } from './PointMatchDialogs';
 
@@ -90,7 +90,9 @@ function RateList() {
           {a.mode === 'explicit' ? `Явный объём, ${a.unitName ?? '?'}`
             : `${m.sourceUnit ?? 'без единицы'} → ${a.unitName ?? '?'} × ${formatQuantity(a.factor ?? 0)}`}
         </p>)}</div>
-        : <span className="text-body-small text-on-surface-variant tabular-nums">{m.sourceUnit ?? 'без единицы'} → {m.unitName ?? '?'} × {formatQuantity(m.factor)}</span>,
+        : <span className="text-body-small text-on-surface-variant tabular-nums">
+          {m.sourceUnit ?? 'без единицы'} → {m.unitName ?? '?'} × {m.factorExact ? formatExactDecimal(m.factorExact) : formatQuantity(m.factor)}
+        </span>,
     },
     { key: 'updated', label: 'Изменено', width: 'w-36', cell: m => <Updated at={m.updatedAt} by={m.updatedBy} /> },
     ...(editable ? [actionsColumn<RateMatch>(m => setPointing(m.id), m => setForgetting(m.id))] : []),

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Modules.Plan.Data;
 using BHS.CRG.Modules.Plan.Matching;
@@ -63,9 +64,16 @@ public static class RateMatchListEndpoints
     /// <summary>Перенацелить: другой вид работы, единица или коэффициент. Единица расценки остаётся — она слово файла.</summary>
     private static async Task<IResult> PointAsync(
         Guid id, RateMatchPointRequest body, HttpRequest request, PlanDbContext db, RowMatching matching,
-        IModuleWorkTypes workTypes, IModuleUnits units, IModuleUser user, IModuleActivityLog log, CancellationToken ct)
+        IModuleWorkTypes workTypes, IModuleUnits units, IModuleCatalogReferenceGuard guard,
+        IModuleUser user, IModuleActivityLog log, CancellationToken ct)
     {
         var match = await SeenAsync(db, id, request, ct);
+        if (body.SuggestedForUnit is not null && (body.UnitId is null || body.Factor is not null || body.Assignments is not null))
+            throw new InvalidRequestException("Для предложенного коэффициента передайте единицу и её название из подсказки.");
+        await using var heldUnit = body.SuggestedForUnit is not null && body.UnitId is { } unitId
+            ? await guard.HoldActiveAsync([unitId], ct)
+                ?? throw new ConflictException("Единица измерения больше недоступна. Перечитайте подсказку.")
+            : null;
         var before = await NamesAsync(workTypes, units, [match], ct);
         var value = await PointedValueAsync(body, match, matching, ct);
 
@@ -98,8 +106,13 @@ public static class RateMatchListEndpoints
         var workTypeId = body.WorkTypeId
             ?? throw new InvalidRequestException("Вид работы не назван («workTypeId»): перенацелить запомненное некуда.");
         var (workType, unit) = await matching.ResolveAsync(new RateChoice(workTypeId, body.UnitId, body.Factor), ct);
-        var factor = body.Factor is null && unit.Id == match.UnitId ? match.Factor
+        if (body.SuggestedForUnit is { } shownUnit && !string.Equals(shownUnit, unit.Name, StringComparison.Ordinal))
+            throw new ConflictException("Название единицы измерения изменилось. Проверьте новую подсказку.");
+
+        var factor = body.Factor is null && body.SuggestedForUnit is null && unit.Id == match.UnitId ? match.Factor
             : RateMatching.FactorOf(body.Factor, match.SourceUnit, unit);
+        if (body.SuggestedForUnit is not null)
+            WorkAssignmentSet.Precise(factor, "Коэффициент");
         return new(workType.Id, unit.Id, factor, match.SourceUnit);
     }
 
@@ -166,9 +179,11 @@ public static class RateMatchListEndpoints
 }
 
 /// <summary>Куда перенацелить: вид работы, единица (не названа — единица вида работы) и коэффициент (не назван —
-/// прежний при той же единице, иначе предложенный единицами).</summary>
-public sealed record RateMatchPointRequest(Guid? WorkTypeId, Guid? UnitId, decimal? Factor,
-    IReadOnlyList<WorkAssignmentChoice>? Assignments = null);
+/// прежний при той же единице, иначе предложенный единицами). Название из подсказки запрашивает пересчёт
+/// даже при той же единице и проверяется перед записью.</summary>
+public sealed record RateMatchPointRequest(Guid? WorkTypeId, Guid? UnitId,
+    [property: JsonConverter(typeof(RowMatchDecimalConverter))] decimal? Factor,
+    IReadOnlyList<WorkAssignmentChoice>? Assignments = null, string? SuggestedForUnit = null);
 
 public sealed record RateMatchAssignmentDto(Guid WorkTypeId, string? WorkTypeName, Guid UnitId, string? UnitName,
     bool IsPrimary, string Mode, decimal? Factor);
@@ -179,7 +194,10 @@ public sealed record RateMatchAssignmentDto(Guid WorkTypeId, string? WorkTypeNam
 public sealed record RateMatchDto(
     Guid Id, string Version, string RateCode, string? NormativeBase, Guid WorkTypeId, string? WorkTypeName,
     Guid UnitId, string? UnitName, decimal Factor, string? SourceUnit, string? Issue, DateTimeOffset UpdatedAt,
-    string? UpdatedBy, IReadOnlyList<RateMatchAssignmentDto>? Assignments = null);
+    string? UpdatedBy, IReadOnlyList<RateMatchAssignmentDto>? Assignments = null)
+{
+    public string? FactorExact => RowMatchPreview.Exact(Factor);
+}
 
 /// <param name="Total">Сколько запомненного под отбором всего: без числа порция читалась бы как весь список.</param>
 public sealed record RateMatchListDto(IReadOnlyList<RateMatchDto> Items, int Total);

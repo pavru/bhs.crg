@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useCreateWorkType, useUnitChoices, type WorkTypeChoice } from '@/shared/api/planningMatches';
+import { Button } from '@/shared/ui/Button';
 import { ModalExit, ModalNote, ModalPrimary } from '@/shared/ui/Modal';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { TextField } from '@/shared/ui/TextField';
@@ -28,6 +29,7 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [reloading, setReloading] = useState(false);
 
   const guessed = units.data?.find(u => u.name === unitWord(sourceUnit))?.id ?? '';
   const unitId = picked ?? guessed;
@@ -35,15 +37,26 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
   const missing = !code.trim() ? 'Назовите код вида работы.' : !name.trim() ? 'Назовите наименование.'
     : !unit ? 'Выберите единицу измерения.' : null;
 
+  function reloadUnits() {
+    setReloading(true);
+    void units.reload().finally(() => setReloading(false));
+  }
+
   const submit = () => {
-    if (missing || !unit) return;
+    if (missing || !unit || !units.target || units.isError || reloading) return;
     setRefusal(null);
-    create.mutate({ code: code.trim(), name: name.trim(), unit }, {
+    create.mutate({ code: code.trim(), name: name.trim(), unit, target: units.target }, {
       onSuccess: made => {
         toast.success(`Вид работы заведён: ${made.name}. Остальные признаки дополните в классификаторе.`);
         onCreated(made);
       },
-      onError: e => setRefusal(apiError(e, 'Вид работы не заведён')),
+      onError: e => {
+        setRefusal(apiError(e, 'Вид работы не заведён'));
+        if ((e as { response?: { data?: { code?: string } } }).response?.data?.code === 'unit-target-changed') {
+          setPicked('');
+          reloadUnits();
+        }
+      },
     });
   };
 
@@ -52,7 +65,8 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
       footer={<>
         {missing && <ModalNote>{missing}</ModalNote>}
         <ModalExit>Назад</ModalExit>
-        <ModalPrimary disabled={missing !== null} loading={create.isPending} onClick={submit}>Завести и выбрать</ModalPrimary>
+        <ModalPrimary disabled={missing !== null || units.isError || reloading}
+          loading={create.isPending} onClick={submit}>Завести и выбрать</ModalPrimary>
       </>}>
       <div className="space-y-3">
         <p className="text-body-medium text-on-surface-variant">Вид работы появится в классификаторе для всех смет и учёта работ.</p>
@@ -61,9 +75,12 @@ export function NewWorkTypeStep({ sourceUnit, onBack, onCreated }: {
           <TextField label="Наименование" required value={name} onChange={e => setName(e.target.value)} />
         </div>
         {units.isError ? (
-          <p role="alert" className="text-body-medium text-error">{apiError(units.error, 'Единицы измерения не прочитались')}</p>
+          <div>
+            <p role="alert" className="text-body-medium text-error">{apiError(units.error, 'Единицы измерения не прочитались')}</p>
+            <Button variant="text" loading={reloading} onClick={reloadUnits}>Повторить чтение</Button>
+          </div>
         ) : (
-          <Select label="Единица измерения" required value={unitId} onValueChange={setPicked} disabled={!units.data}
+          <Select label="Единица измерения" required value={unitId} onValueChange={setPicked} disabled={!units.data || reloading}
             hint={sourceUnit ? `Единица расценки — «${sourceUnit}»; коэффициент пересчёта предложит окно.` : undefined}
             placeholder={units.data ? (units.data.length ? 'Выберите единицу' : 'Справочник единиц пуст') : 'Читаем единицы…'}>
             {units.data?.map(u => <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>)}

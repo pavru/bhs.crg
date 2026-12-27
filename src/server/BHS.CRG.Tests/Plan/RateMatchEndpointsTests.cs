@@ -83,8 +83,37 @@ public class RateMatchEndpointsTests(PlanOnlyHost host)
         Assert.Equal(JsonValueKind.Null, view.GetProperty("issue").ValueKind);
     }
 
+    [Fact]
+    public async Task Подсказка_проверяет_название_и_сохраняет_точный_коэффициент_для_той_же_единицы()
+    {
+        var (_, _, _, match) = await SetupAsync("999999999999,999999 м");
+        var c = await EstimateSeed.ClassifierAsync(host);
+        var editor = await EstimateImportFlow.EditorAsync(host);
+        var path = $"/api/plan/rate-matches/{match}";
+        var version = await MatchVersionAsync(editor, match);
+
+        var legacy = await editor.SendAsync(RateMatchFlow.With(HttpMethod.Put, path,
+            version, new { workTypeId = c.WorkType, unitId = c.Unit }));
+        Assert.Equal(HttpStatusCode.OK, legacy.StatusCode);
+        Assert.Equal(100m, (await legacy.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("factor").GetDecimal());
+
+        var stale = await editor.SendAsync(RateMatchFlow.With(HttpMethod.Put, path,
+            version, new { workTypeId = c.WorkType, unitId = c.Unit, suggestedForUnit = "см" }));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal(version, await MatchVersionAsync(editor, match));
+
+        var current = await editor.SendAsync(RateMatchFlow.With(HttpMethod.Put, path,
+            version, new { workTypeId = c.WorkType, unitId = c.Unit, suggestedForUnit = "м" }));
+        Assert.True(current.StatusCode == HttpStatusCode.OK, await current.Content.ReadAsStringAsync());
+        var view = await current.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("999999999999.999999", view.GetProperty("factorExact").GetString());
+        using var scope = host.Services.CreateScope();
+        Assert.Equal(999999999999.999999m,
+            scope.ServiceProvider.GetRequiredService<PlanDbContext>().RateMatches.Single(m => m.Id == match).Factor);
+    }
+
     /// <summary>Редакция со строкой раздела «1» и запомненным шифром другой строки.</summary>
-    private async Task<(Guid Estimate, Guid Revision, Guid Row, Guid Match)> SetupAsync()
+    private async Task<(Guid Estimate, Guid Revision, Guid Row, Guid Match)> SetupAsync(string sourceUnit = "100 м")
     {
         var site = await EstimateSeed.SiteAsync(host);
         var estimate = await EstimateSeed.EstimateAsync(host, site.Construction);
@@ -98,7 +127,7 @@ public class RateMatchEndpointsTests(PlanOnlyHost host)
         var code = RateMatchFlow.UniqueCode();
         using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<PlanDbContext>();
-        var match = RateMatch.Create(RateMatchKey.Of(code, null)!, new RateMatchValue(c.WorkType, c.Unit, 100m, "100 м"), null, null);
+        var match = RateMatch.Create(RateMatchKey.Of(code, null)!, new RateMatchValue(c.WorkType, c.Unit, 100m, sourceUnit), null, null);
         db.RateMatches.Add(match);
         await db.SaveChangesAsync();
         return (estimate, revision, rows[0].GetProperty("id").GetGuid(), match.Id);

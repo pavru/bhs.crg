@@ -4,7 +4,7 @@ import { ArrowForward } from '@/shared/ui/icons';
 import { NumberInput } from '@/shared/ui/NumberInput';
 import { Select, SelectItem } from '@/shared/ui/Select';
 import { apiError } from '@/shared/utils/apiError';
-import { formatInput, formatQuantity } from '@/shared/format/format';
+import { formatQuantity } from '@/shared/format/format';
 import type { RateChoiceState } from './useRateChoice';
 import { groupPath, UNGROUPED, useWorkTypeGroups } from '@/shared/api/workTypeGroups';
 import { useWorkTypeChoices } from '@/shared/api/planningMatches';
@@ -25,7 +25,7 @@ export function RateChoiceFields({ state, sample }: { state: RateChoiceState; sa
   const choices = activeBranch ? filtered.data?.items : types.data?.items;
   const filteredError = activeBranch && filtered.isError
     ? apiError(filtered.error, 'Ветка классификатора не прочиталась') : undefined;
-  const unit = chosen?.unitName ?? '…';
+  const unit = state.unitName ?? '…';
   const result = sample?.volume != null && factor !== null ? sample.volume * factor : null;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -68,7 +68,7 @@ export function RateChoiceFields({ state, sample }: { state: RateChoiceState; sa
           <span>{unit}</span>
           <span className="text-on-surface-variant">×</span>
           <NumberInput value={state.typed} onChange={state.type} label="Коэффициент пересчёта" className="w-24"
-            placeholder={suggested !== null ? formatInput(suggested) : '?'} disabled={!chosen} />
+            placeholder={suggested || '?'} disabled={!chosen} />
         </div>
         {chosen && (
           <p className="text-body-small text-on-surface-variant">

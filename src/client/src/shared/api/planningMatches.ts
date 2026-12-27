@@ -1,4 +1,4 @@
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { invalidateConstructionProgress } from './progress';
 import { invalidateQualityMaterials } from './qualityDocs';
@@ -7,6 +7,7 @@ import type { NomenclatureSearchResult } from './invoices';
 import type { EstimateMaterial, EstimateRow, HiddenPart, PlanMark } from './planningEstimates';
 import type { CommonDataEntry } from './types';
 import { useListDocumentTypes } from './documentTypes';
+import { ownDoorRoot, WORK_TYPE_CODE } from './commonData';
 import { directoryMissingOf, type DirectoryMissingRefusal } from './directoryMissing';
 import { branchParams, WORK_TYPE_CHOICES } from './workTypeGroups';
 
@@ -75,6 +76,7 @@ export type WorkMatchChoice = RateChoice | { assignments: WorkAssignmentChoice[]
 type ExactRateChoice = Omit<RateChoice, 'factor'> & { factor?: string };
 type ExactWorkAssignment = Omit<WorkAssignmentChoice, 'factor' | 'volume'> & { factor?: string; volume?: string };
 export type ExactWorkMatchChoice = ExactRateChoice | { assignments: ExactWorkAssignment[] };
+export type PointRateChoice = ExactRateChoice | { workTypeId: string; unitId: string; suggestedForUnit: string };
 
 export interface RowAssignmentPreview {
   workTypeId: string;
@@ -179,28 +181,55 @@ export function useUnitFactor(sourceUnit: string | null, unitId: string | null) 
   return useQuery(unitFactorQuery(sourceUnit, unitId));
 }
 
-/** Код справочника единиц измерения — зеркало серверного `CoreRecordTypes.UnitCode`. */
-export const UNIT_TYPE_CODE = 'ЕдиницаИзмерения';
+const UNIT_CHOICES = ['planning', 'unit-choices'] as const;
 
-/**
- * Единицы измерения на выбор — для нового вида работы. Справочник находится по коду типа: идентификатор у
- * каждой установки свой. Типы — общим запросом приложения (`useListDocumentTypes`), а не своим: тот же список
- * уже прочитан и сбрасывается правкой типов. Справочника нет — пустой список, и шаг говорит, что выбрать не из чего.
- */
-export function useUnitChoices(enabled: boolean) {
-  const types = useListDocumentTypes();
-  const unitTypeId = types.data ? types.data.find(t => t.code === UNIT_TYPE_CODE)?.id ?? null : undefined;
-  const entries = useQuery({
-    queryKey: ['planning', 'unit-choices', unitTypeId],
-    queryFn: () => apiClient.get<CommonDataEntry[]>('/common-data', { params: { purpose: 'choice', typeId: unitTypeId } })
-      .then(r => r.data.map(e => ({ id: e.id, name: e.displayName })).sort((a, b) => a.name.localeCompare(b.name, 'ru'))),
-    enabled: enabled && !!unitTypeId,
+function unitChoiceQuery(unitTypeId: string | null | undefined, choiceTypeIds: readonly string[]) {
+  return queryOptions({
+    queryKey: [...UNIT_CHOICES, unitTypeId, choiceTypeIds],
+    queryFn: async ({ signal }) => {
+      const results = await Promise.all(choiceTypeIds.map(typeId => apiClient.get<CommonDataEntry[]>('/common-data', {
+        params: { purpose: 'choice', scope: 'System', typeId },
+        signal,
+      })));
+      return results.flatMap(r => r.data.filter(e => e.scopeId == null).map(e => ({ id: e.id, name: e.displayName })))
+        .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    },
     staleTime: 60_000,
   });
-  if (types.isError) return { data: undefined, isError: true as const, error: types.error };
-  // Типы прочитаны, справочника единиц среди них нет — выбирать не из чего.
-  if (unitTypeId === null) return { data: [] as { id: string; name: string }[], isError: false as const, error: null };
-  return { data: entries.data, isError: entries.isError, error: entries.error };
+}
+
+/**
+ * Единицы для короткой формы — из эффективной цели поля нового вида работы.
+ * Состав семейства цели передаёт сервер вместе с типом.
+ */
+export function useUnitChoices(enabled: boolean) {
+  const qc = useQueryClient();
+  const types = useListDocumentTypes();
+  const workType = types.data && ownDoorRoot(types.data, WORK_TYPE_CODE);
+  const unitTypeId = workType?.workTypeUnitTypeId;
+  const choiceTypeIds = workType?.workTypeUnitChoiceTypeIds ?? [];
+  const entries = useQuery({
+    ...unitChoiceQuery(unitTypeId, choiceTypeIds),
+    enabled: enabled && !!unitTypeId && choiceTypeIds.length > 0,
+  });
+  return {
+    data: types.data && !choiceTypeIds.length ? [] : entries.data,
+    isError: types.isError || entries.isError,
+    error: types.error ?? entries.error,
+    target: workType && unitTypeId ? { workTypeId: workType.id, unitTypeId } : null,
+    reload: async () => {
+      await qc.cancelQueries({ queryKey: UNIT_CHOICES });
+      await qc.invalidateQueries({ queryKey: UNIT_CHOICES, refetchType: 'none' });
+      const fresh = await types.refetch();
+      if (!fresh.isSuccess) return;
+      const current = ownDoorRoot(fresh.data, WORK_TYPE_CODE);
+      const choices = current?.workTypeUnitChoiceTypeIds;
+      if (current?.workTypeUnitTypeId && choices?.length) {
+        // useQuery показывает ошибку перечитывания в форме, включая отказ при старом кэше.
+        await qc.prefetchQuery(unitChoiceQuery(current.workTypeUnitTypeId, choices));
+      }
+    },
+  };
 }
 
 /** Новый вид работы из окна сопоставления (CORE-8, WORK-59): своя дверь классификатора, право `core.worktypes.edit`. */
@@ -208,6 +237,7 @@ export interface NewWorkType {
   code: string;
   name: string;
   unit: { id: string; name: string };
+  target?: { workTypeId: string; unitTypeId: string };
 }
 
 export function useCreateWorkType() {
@@ -215,7 +245,7 @@ export function useCreateWorkType() {
   return useMutation({
     mutationFn: (w: NewWorkType) => apiClient.post<CommonDataEntry>('/work-types', {
       displayName: `${w.code} ${w.name}`.trim(),
-      workType: { code: w.code, name: w.name, unitId: w.unit.id, unitName: w.unit.name },
+      workType: { code: w.code, name: w.name, unitId: w.unit.id, unitName: w.unit.name, ...w.target },
     }).then(r => workTypeChoice(r.data)),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: WORK_TYPE_CHOICES });
@@ -439,6 +469,7 @@ export interface RateMatch {
   unitId: string;
   unitName: string | null;
   factor: number;
+  factorExact?: string | null;
   sourceUnit: string | null;
   issue: MatchIssue;
   updatedAt: string;
@@ -504,10 +535,16 @@ function useListsChanged() {
 
 /** Перенацелить запомненный шифр: другой вид работы, единица или коэффициент. */
 export function usePointRateMatch() {
+  const qc = useQueryClient();
   const changed = useListsChanged();
   return useMutation({
-    mutationFn: ({ item, choice }: { item: RateMatch; choice: WorkMatchChoice }) =>
+    mutationFn: ({ item, choice }: { item: RateMatch; choice: PointRateChoice | { assignments: WorkAssignmentChoice[] } }) =>
       apiClient.put<RateMatch>(`${LIST_PATH.rate}/${item.id}`, choice, ifMatch(item.version)).then(r => r.data),
+    onError: (_, { item, choice }) => {
+      if ('suggestedForUnit' in choice) {
+        return qc.invalidateQueries({ queryKey: unitFactorQuery(item.sourceUnit, choice.unitId).queryKey });
+      }
+    },
     onSettled: changed,
   });
 }
