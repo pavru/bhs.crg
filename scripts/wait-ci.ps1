@@ -61,14 +61,8 @@ function Format-RunEvent {
     }
 }
 
-function Publish-CiEvent {
-    param($CiEvent)
-    $json = $CiEvent | ConvertTo-Json -Depth 5 -Compress
-    if ($ResumeThreadId -eq [guid]::Empty) {
-        $json
-        return
-    }
-
+function Resume-CiThread {
+    param([string]$Json)
     $prompt = @"
 Локальный наблюдатель BHS.CRG получил событие GitHub Actions.
 $json
@@ -78,6 +72,40 @@ $json
 "@
     $prompt | codex --sandbox read-only --ask-for-approval never exec resume $ResumeThreadId.ToString() '-'
     if ($LASTEXITCODE -ne 0) { throw "Codex could not deliver the CI event: $json" }
+}
+
+function Publish-CiEvent {
+    param($CiEvent)
+    $json = $CiEvent | ConvertTo-Json -Depth 5 -Compress
+    if ($ResumeThreadId -eq [guid]::Empty) {
+        $json
+        return
+    }
+
+    $key = switch ($CiEvent.event) {
+        'run' { "run-$($CiEvent.run_id)-$($CiEvent.state.Replace('/', '-'))" }
+        'log_unavailable' { "job-$($CiEvent.job_id)-$($CiEvent.attempt)-$($CiEvent.conclusion)-$($CiEvent.reason)" }
+    }
+    if (-not $key) {
+        # log_ready tracks delivery in the receipt beside the saved log.
+        Resume-CiThread $json
+        return
+    }
+
+    $stateRoot = $env:LOCALAPPDATA
+    if (-not $stateRoot) { $stateRoot = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local/state' }
+    $deliveryDirectory = Join-Path $stateRoot "BHS.CRG/wait-ci/$ResumeThreadId"
+    [void][IO.Directory]::CreateDirectory($deliveryDirectory)
+    $receiptPath = Join-Path $deliveryDirectory "$key.delivered"
+    # Keep the receipt locked during delivery. An empty receipt is safe to retry.
+    $receipt = [IO.FileStream]::new($receiptPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
+        [IO.FileShare]::None)
+    try {
+        if ($receipt.Length -gt 0) { return }
+        Resume-CiThread $json
+        $receipt.WriteByte(1)
+    }
+    finally { $receipt.Dispose() }
 }
 
 function Get-CandidateRuns {

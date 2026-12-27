@@ -3,6 +3,8 @@ $watcher = Join-Path $PSScriptRoot 'wait-ci.ps1'
 $watcherOptions = @{ PollSeconds = 1 }
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('bhs-ci-' + [guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $scratch)
+$previousLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = $scratch
 
 function Assert-Equal($Expected, $Actual) {
     if ($Expected -ne $Actual) { throw "Expected <$Expected>, got <$Actual>" }
@@ -54,6 +56,7 @@ $api = 'repos/pavru/bhs.crg'
 $runPath = "$api/actions/runs/101"
 $pending = '{"id":101,"run_attempt":1,"status":"in_progress","conclusion":null,"pull_requests":[]}'
 $complete = '{"id":101,"run_attempt":1,"status":"completed","conclusion":"success","pull_requests":[]}'
+$skippedJob = '{"id":202,"run_id":101,"run_attempt":2,"status":"completed","conclusion":"skipped","steps":[]}'
 
 try {
     Reset-Fixture
@@ -118,7 +121,7 @@ try {
     Assert-Equal 'line one|line two' ((Get-Content -LiteralPath $log) -join '|')
 
     Reset-Fixture
-    Add-Response $jobPath '{"id":202,"run_id":101,"run_attempt":2,"status":"completed","conclusion":"skipped","steps":[]}'
+    Add-Response $jobPath $skippedJob
     $result = & $watcher @watcherOptions -JobId 202 -LogPath (Join-Path $scratch 'skipped.log') | ConvertFrom-Json
     Assert-Equal 'log_unavailable' $result.event
     Assert-Equal 'job_skipped' $result.reason
@@ -168,9 +171,74 @@ try {
     Assert-Equal 1 $fixture.modelCalls
     Assert-Equal $thread $fixture.modelArgs[-2]
     Assert-Equal $true $fixture.prompt.Contains('"state":"1/completed/success"')
-    'wait-ci: 10 cases passed'
+
+    Reset-Fixture
+    $runOptions = @{ RunId = 101; AfterState = '1/in_progress'; ResumeThreadId = $thread }
+    Add-Response $runPath $complete
+    Assert-Equal 0 @(& $watcher @watcherOptions @runOptions).Count
+    Add-Response $runPath ($complete.Replace('[]', '[{"number":42}]'))
+    Assert-Equal 0 @(& $watcher @watcherOptions @runOptions).Count
+    Assert-Equal 0 $fixture.modelCalls
+
+    Add-Response $runPath $complete
+    $result = @(& $watcher @watcherOptions -RunId 101 -AfterState '1/in_progress')
+    Assert-Equal 1 $result.Count
+    Assert-Equal '1/completed/success' ($result[0] | ConvertFrom-Json).state
+
+    $nextRun = $complete.Replace('"run_attempt":1', '"run_attempt":2')
+    $fixture.modelExit = 1
+    Add-Response $runPath $nextRun
+    Assert-Throws 'Codex could not deliver the CI event*' { & $watcher @watcherOptions @runOptions }
+    $fixture.modelExit = 0
+    Add-Response $runPath $nextRun
+    Assert-Equal 'delivered' (& $watcher @watcherOptions @runOptions)
+    Assert-Equal $true $fixture.prompt.Contains('"state":"2/completed/success"')
+    Add-Response $runPath $nextRun
+    Assert-Equal 0 @(& $watcher @watcherOptions @runOptions).Count
+    Assert-Equal 2 $fixture.modelCalls
+
+    Add-Response $runPath $nextRun
+    $runOptions.ResumeThreadId = [guid]::NewGuid()
+    Assert-Equal 'delivered' (& $watcher @watcherOptions @runOptions)
+    Assert-Equal 3 $fixture.modelCalls
+
+    Reset-Fixture
+    $logOptions = @{ JobId = 202; LogPath = (Join-Path $scratch 'unavailable.log'); ResumeThreadId = $thread }
+    $fixture.modelExit = 1
+    Add-Response $jobPath $skippedJob
+    Assert-Throws 'Codex could not deliver the CI event*' { & $watcher @watcherOptions @logOptions }
+    $fixture.modelExit = 0
+    Add-Response $jobPath $skippedJob
+    Assert-Equal 'delivered' (& $watcher @watcherOptions @logOptions)
+    Assert-Equal $true $fixture.prompt.Contains('"reason":"job_skipped"')
+    Add-Response $jobPath $skippedJob
+    Assert-Equal 0 @(& $watcher @watcherOptions @logOptions).Count
+    Assert-Equal 2 $fixture.modelCalls
+
+    Add-Response $jobPath $skippedJob
+    $result = @(& $watcher @watcherOptions -JobId 202 -LogPath $logOptions.LogPath)
+    Assert-Equal 1 $result.Count
+    Assert-Equal 'job_skipped' ($result[0] | ConvertFrom-Json).reason
+    Assert-Equal $false (Test-Path -LiteralPath $logOptions.LogPath)
+
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+        Add-Response $jobPath $job
+        Add-Response "$jobPath/logs" 'gh: HTTP 404' 1
+    }
+    Assert-Equal 'delivered' (& $watcher @watcherOptions @logOptions)
+    Assert-Equal $true $fixture.prompt.Contains('"reason":"publication_timeout"')
+
+    Add-Response $jobPath $job
+    Add-Response "$jobPath/logs" 'available after publication timeout'
+    Assert-Equal 'delivered' (& $watcher @watcherOptions @logOptions)
+    Assert-Equal $true $fixture.prompt.Contains('"event":"log_ready"')
+    Assert-Equal 0 @(& $watcher @watcherOptions @logOptions).Count
+    Assert-Equal 4 $fixture.modelCalls
+    'wait-ci: all cases passed'
 }
 finally {
-    Get-ChildItem -LiteralPath $scratch -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
-    Remove-Item -LiteralPath $scratch
+    $env:LOCALAPPDATA = $previousLocalAppData
+    $resolvedScratch = (Resolve-Path -LiteralPath $scratch).ProviderPath
+    if ($resolvedScratch -ne $scratch) { throw "Unexpected test directory: $resolvedScratch" }
+    Remove-Item -LiteralPath $resolvedScratch -Recurse
 }
