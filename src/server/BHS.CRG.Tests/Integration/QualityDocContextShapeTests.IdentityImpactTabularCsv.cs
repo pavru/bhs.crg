@@ -314,6 +314,9 @@ public partial class QualityDocContextShapeTests
 
         using var draft = UnitSchema(true);
         Assert.Equal(2, (await ReadCsvImpactAsync(units.Id, draft)).UnverifiedLinks);
+        var catalog = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()), item => item.RootId == units.Id);
+        Assert.Contains("подбора документов качества", catalog.Reason);
+        Assert.Equal("QA-LEGACY", await CertificateAsync());
 
         async Task<string?> CertificateAsync() => (await ReadPreparedCsvRowAsync(act.Id, "Материалы"))
             .GetProperty("Качество").GetProperty("displayName").GetString();

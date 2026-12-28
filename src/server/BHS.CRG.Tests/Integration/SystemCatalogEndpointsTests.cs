@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
@@ -9,6 +10,7 @@ using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using BHS.CRG.Modules.Costs;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Tests.Support;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
@@ -116,11 +118,23 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         }
     }
 
-    [Fact]
-    public async Task EmployeeDirectoryUnderWorkTypesKeepsItsOwnEditorAndWritePermission()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmployeeDirectoryUnderWorkTypesKeepsItsOwnEditorAndWritePermission(bool inlineUnit)
     {
-        var (_, workType) = await new WorkTypeSeed(fixture).ClassifierAsync();
-        using var configurator = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        var seed = new WorkTypeSeed(fixture);
+        var (unitType, workType) = await seed.ClassifierAsync();
+        var metre = await seed.RecordAsync(unitType.Id, "м");
+        var piece = await seed.RecordAsync(unitType.Id, "шт");
+        var schema = JsonNode.Parse(workType.Schema.RootElement.GetRawText())!;
+        schema["fields"]!.AsArray().Insert(0, new JsonObject
+        {
+            ["key"] = "ЕдиницаУчёта", ["type"] = "complex", ["typeId"] = unitType.Id.ToString(),
+        });
+        await seed.SendAsync(new UpdateDocumentTypeSchemaCommand(workType.Id, JsonDocument.Parse(schema.ToJsonString())));
+        using var configurator = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.TypesEdit, CorePermissions.CatalogRead);
         using var employeeEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead,
             CorePermissions.CatalogRead, CorePermissions.EmployeesRead, CorePermissions.EmployeesEdit);
         using var workEditor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesRead,
@@ -142,10 +156,16 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
             Assert.Equal(rootId, shape.GetProperty("ownDoorRootId").GetGuid());
         }
 
-        const string card = """{"ТабельныйНомер":"2385"}""";
+        var unitReference = WorkTypeSeed.Ref(metre);
+        var savedUnit = inlineUnit ? new Dictionary<string, object?>() : unitReference;
+        var card = JsonSerializer.Serialize(new
+        {
+            ТабельныйНомер = "2385", ЕдиницаИзмерения = savedUnit, ЕдиницаУчёта = WorkTypeSeed.Ref(piece),
+        });
+        var childData = JsonSerializer.Serialize(new { ТабельныйНомер = "2386", ЕдиницаИзмерения = unitReference });
         using var rootCreated = await employeeEditor.PostAsJsonAsync("/api/employees", new { displayName = "Павел", data = card });
         using var childCreated = await employeeEditor.PostAsJsonAsync("/api/employees",
-            new { compositeTypeId = subtype, displayName = "Пётр", data = """{"ТабельныйНомер":"2386"}""" });
+            new { compositeTypeId = subtype, displayName = "Пётр", data = childData });
         rootCreated.EnsureSuccessStatusCode();
         childCreated.EnsureSuccessStatusCode();
         var rootRecord = await rootCreated.Content.ReadFromJsonAsync<JsonElement>();
@@ -156,11 +176,18 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         var allowed = (await employeeEditor.GetFromJsonAsync<CatalogView>(Catalog))!;
         var denied = (await workEditor.GetFromJsonAsync<CatalogView>(Catalog))!;
         Assert.Equal(workType.Id, allowed.WorkTypeRootId);
+        var inventory = await configurator.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory");
+        var workInventory = Assert.Single(inventory!, item => item.RootId == workType.Id);
+        Assert.Equal(0, workInventory.OutgoingReferences);
+        Assert.Empty(workInventory.Units);
+        Assert.Equal(inlineUnit ? "Поле «ЕдиницаИзмерения»: карточек без допустимой ссылки на единицу — 1." : null,
+            workInventory.Reason);
         foreach (var typeId in new[] { rootId, subtype })
         {
             Assert.Contains(typeId, allowed.CreateTypeIds);
             Assert.DoesNotContain(typeId, denied.CreateTypeIds);
             Assert.DoesNotContain(typeId, allowed.WorkTypeTypeIds);
+            Assert.DoesNotContain(workInventory.Types, item => item.Id == typeId);
             var available = Assert.Single(allowed.Types, type => type.Id == typeId);
             Assert.Equal(CoreRecordTypes.EmployeeCode, available.EditEditor);
             Assert.Equal(CoreRecordTypes.EmployeeCode, available.DeleteEditor);
@@ -190,12 +217,30 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
         {
             using var update = new HttpRequestMessage(HttpMethod.Put, path)
             {
-                Content = JsonContent.Create(new { displayName = "Пётр Петров", data = """{"ТабельныйНомер":"2386"}""" }),
+                Content = JsonContent.Create(new { displayName = "Пётр Петров", data = childData }),
             };
             update.Headers.TryAddWithoutValidation("If-Match", version);
             using var response = await caller.SendAsync(update);
             Assert.Equal(status, response.StatusCode);
         }
+
+        if (inlineUnit) return;
+
+        var previousRoot = await seed.TypeAsync(workType.Code.ToLowerInvariant(), "Прежний корень", parentId: workType.Id);
+        var previousWork = await seed.RecordAsync(previousRoot.Id, "Монтаж", JsonSerializer.Serialize(new
+        {
+            Код = "01", Наименование = "Монтаж",
+            ЕдиницаИзмерения = unitReference, ЕдиницаУчёта = WorkTypeSeed.Ref(piece),
+        }));
+        using var scope = fixture.Services.CreateScope();
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        Assert.Equal(piece.Id, Assert.Single((await port.GetAsync([previousWork.Id]))!).UnitId);
+        var deferred = await configurator.GetFromJsonAsync<CoreCatalogInventory[]>("/api/document-types/core-catalog-inventory");
+        var deferredWork = Assert.Single(deferred!, item => item.RootId == workType.Id);
+        Assert.DoesNotContain(deferredWork.Types, item => item.Id == previousRoot.Id);
+        Assert.Equal("Проекция изменила бы действующую единицу вида работы. Требуется предварительная сверка.",
+            deferredWork.Reason);
+        Assert.Equal(piece.Id, Assert.Single((await port.GetAsync([previousWork.Id]))!).UnitId);
     }
 
     private static async Task<Guid> CreateSubtypeAsync(HttpClient client, string code, Guid parentId)

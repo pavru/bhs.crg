@@ -24,6 +24,10 @@ namespace BHS.CRG.Application.Documents;
 /// </summary>
 public static class CoreRecordTypes
 {
+    internal const string StringFieldType = "string";
+    internal const string NameField = "Наименование";
+    private const string ComplexFieldType = "complex";
+
     /// <summary>Код справочника сотрудников. По нему ядро находит тип — см. <see cref="Employee" />.</summary>
     public const string EmployeeCode = "Сотрудник";
 
@@ -44,6 +48,33 @@ public static class CoreRecordTypes
 
     public const string NomenclatureCode = "Номенклатура";
     public const string OnecKey = "КлючВ1С";
+
+    private static readonly ModuleFieldSpec OnecReferenceKey = new(OnecKey, "Ключ в 1С", StringFieldType);
+
+    public static ModuleTypeSpec Unit { get; } = new(
+        TypeOwner.Core, UnitCode, "Единица измерения", SchemaEditLevel.Extendable,
+        [
+            new(NameField, NameField, StringFieldType, [FunctionalTag.Identity], Locked: false),
+            new("Код", "Код", StringFieldType, Locked: false),
+            new("ПолноеНаименование", "Полное наименование", StringFieldType, Locked: false),
+            new("МеждународноеОбозначение", "Международное обозначение", StringFieldType, Locked: false),
+            OnecReferenceKey,
+        ],
+        Kind: DocumentTypeKind.Composite, SkipWhenBlocked: true);
+
+    public static ModuleTypeSpec Nomenclature { get; } = new(
+        TypeOwner.Core, NomenclatureCode, "Номенклатура", SchemaEditLevel.Extendable,
+        [
+            new(NameField, NameField, StringFieldType, [FunctionalTag.Identity], Locked: false),
+            new("Код", "Код", StringFieldType, Locked: false),
+            new("Артикул", "Артикул", StringFieldType, [FunctionalTag.NomenclatureArticle], Locked: false),
+            new(UnitCode, "Ед. изм.", ComplexFieldType, [FunctionalTag.NomenclatureUnit], Locked: false,
+                Target: UnitCode, ReferenceOnly: true),
+            new("ПапкаВ1С", "Папка в 1С", StringFieldType, Locked: false),
+            new("КатегорияВ1С", "Категория в 1С", StringFieldType, Locked: false),
+            OnecReferenceKey,
+        ],
+        Kind: DocumentTypeKind.Composite, SkipWhenBlocked: true, TypeTags: [FunctionalTag.RoleNomenclature]);
 
     /// <summary>
     /// Справочник сотрудников (ТЗ CORE-7, TYPE-7.1, TYPE-9.1).
@@ -76,14 +107,14 @@ public static class CoreRecordTypes
             // не заполнился бы никогда: кода, который его кладёт, нет и не будет.
             // «identity:1» — номер компонента составного ключа: табельный номер идёт первым, ФИО
             // от «Персоны» следом. Запись «код:параметр» разбирает TagCode; так её пишет и ТЗ.
-            new("ТабельныйНомер", "Табельный номер", "string",
+            new("ТабельныйНомер", "Табельный номер", StringFieldType,
                 [FunctionalTag.Identity + ":1", FunctionalTag.EmployeePersonnelNumber],
                 Required: true, Locked: false),
 
             new("ПринятС", "Принят с", "date", [FunctionalTag.EmployeeEmployedFrom], Locked: false),
             new("УволенС", "Уволен с", "date", [FunctionalTag.EmployeeEmployedTo], Locked: false),
 
-            new("УчётнаяЗапись", "Учётная запись", "string", [FunctionalTag.EmployeeAccount],
+            new("УчётнаяЗапись", "Учётная запись", StringFieldType, [FunctionalTag.EmployeeAccount],
                 Locked: true),
         ],
         Group: null,
@@ -126,11 +157,11 @@ public static class CoreRecordTypes
             // Код и наименование — составной ключ классификатора: по ним позиция сметы и строка
             // отчёта находят вид работы, а не склеиваются по совпадению названия (ТЗ CORE-13 —
             // главная ошибка старой системы, только теперь она была бы в деньгах и сроках).
-            new("Код", "Код", "string", [FunctionalTag.Identity + ":1"], Required: true, Locked: false),
-            new("Наименование", "Наименование", "string", [FunctionalTag.Identity + ":2"],
+            new("Код", "Код", StringFieldType, [FunctionalTag.Identity + ":1"], Required: true, Locked: false),
+            new(NameField, NameField, StringFieldType, [FunctionalTag.Identity + ":2"],
                 Required: true, Locked: false),
 
-            new("ЕдиницаИзмерения", "Ед. изм.", "complex", Required: true, Locked: false,
+            new("ЕдиницаИзмерения", "Ед. изм.", ComplexFieldType, Required: true, Locked: false,
                 Target: UnitCode),
 
             new("ТребуетМесто", "Требует указания места", "boolean",
@@ -157,7 +188,7 @@ public static class CoreRecordTypes
     public const string WorkVariantWorkTypeKey = "ВидРаботы";
 
     /// <summary>Ключ наименования варианта.</summary>
-    public const string WorkVariantNameKey = "Наименование";
+    public const string WorkVariantNameKey = NameField;
 
     /// <summary>
     /// Варианты вида работ (ТЗ WORK-49, CORE-8, TYPE-9; change <c>work-06-work-type-variants</c>):
@@ -185,9 +216,9 @@ public static class CoreRecordTypes
         "Вариант работы",
         SchemaEditLevel.Extendable,
         [
-            new(WorkVariantWorkTypeKey, "Вид работы", "complex", Required: true, Locked: false,
+            new(WorkVariantWorkTypeKey, "Вид работы", ComplexFieldType, Required: true, Locked: false,
                 Target: WorkTypeCode),
-            new(WorkVariantNameKey, "Наименование", "string", [FunctionalTag.Identity + ":1"],
+            new(WorkVariantNameKey, NameField, StringFieldType, [FunctionalTag.Identity + ":1"],
                 Required: true, Locked: false),
         ],
         Group: null,
@@ -206,7 +237,7 @@ public static class CoreRecordTypes
         TypeOwner.Core, ClassificationTrees.GroupTypeCode, "Группа", SchemaEditLevel.Closed,
         [
             new(ClassificationTrees.TreeKey, "Дерево", "enum", Required: true, EnumTargetId: ClassificationTrees.EnumId),
-            new(ClassificationTrees.ParentKey, "Родитель", "complex", Target: ClassificationTrees.GroupTypeCode,
+            new(ClassificationTrees.ParentKey, "Родитель", ComplexFieldType, Target: ClassificationTrees.GroupTypeCode,
                 ReferenceOnly: true),
         ],
         Kind: DocumentTypeKind.Composite, CanonicalId: ClassificationTrees.GroupTypeId,
@@ -215,4 +246,18 @@ public static class CoreRecordTypes
     public static ClassificationMembershipField WorkTypeMembership { get; } = new(ClassificationTrees.WorkType);
 
     public static IReadOnlyList<ModuleTypeSpec> All { get; } = [Employee, ClassificationGroup, WorkType, WorkVariant];
+
+    public static ModuleTypeSpec TargetWorkType { get; } = WorkType with
+    {
+        Fields =
+        [
+            ..WorkType.Fields.Select(field => field.Target == UnitCode ? field with { ReferenceOnly = true } : field),
+            new("ПапкаВ1С", "Папка в 1С", StringFieldType, Locked: false),
+            new("КатегорияВ1С", "Категория в 1С", StringFieldType, Locked: false),
+            OnecReferenceKey,
+        ],
+    };
+
+    /// <summary>Целевые объявления для предварительной проверки. Рабочий проектор читает <see cref="All"/>.</summary>
+    public static IReadOnlyList<ModuleTypeSpec> CatalogInventory { get; } = [Unit, Nomenclature, TargetWorkType];
 }

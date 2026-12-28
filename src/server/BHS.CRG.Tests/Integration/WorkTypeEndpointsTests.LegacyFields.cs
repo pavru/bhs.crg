@@ -398,6 +398,9 @@ public partial class WorkTypeEndpointsTests
         using var scope = fixture.Services.CreateScope();
         var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
         Assert.Equal(known ? (Guid?)metre.Id : null, Assert.Single((await port.GetAsync([old.Id]))!).UnitId);
+        var catalog = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()), item => item.RootId == type.Id);
+        Assert.Contains("несколько полей", catalog.Reason);
+        Assert.Equal(new CoreCatalogUnitValue(known ? "reference" : "unknown", 1, 0), Assert.Single(catalog.Units));
         using var created = await estimator.PostAsJsonAsync("/api/work-types", new
         {
             workType = new { code = "02", name = "Прокладка кабеля", unitId = metre.Id, unitName = "м" },

@@ -7,6 +7,12 @@ public partial class ArchiveReadInventoryTests
     private static Dictionary<string, Row> WithOnecReads(Dictionary<string, Row> reads)
     {
         reads.Add(
+            "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|return objects.FindAsync(row => ids.Contains(row.CompositeTypeId) && row.Facet == null, ct);",
+            Service("инвентаризация считает действующие и архивные карточки раздельно"));
+        reads.Add(
+            "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && unitIds.Contains(row.CompositeTypeId)",
+            Shown("инвентаризация сверяет сохранённую ссылку на единицу, включая архивную цель"));
+        reads.Add(
             "BHS.CRG.Api/Endpoints/Onec/OnecMatchEndpoints.cs|await using var targetLock = targetId is { } id ? await records.ReadForUpdateAsync([id], ct) : null;",
             Service("блокировка цели, пригодность проверяется под замком выборкой RecordsFor.Choice"));
         reads.Add(
