@@ -392,11 +392,13 @@ public sealed class CoreCatalogProjectionHandler(
         if (unit is null) return "Поле системной единицы не найдено.";
         if (spec.Code == CoreRecordTypes.WorkTypeCode)
         {
-            var byId = all.ToDictionary(type => type.Id);
+            var workFamily = CoreDirectories.ReferenceFamily(all, spec.Code)
+                ?? CoreDirectories.SystemFamily(all, spec.Code, root.Id);
+            var workRows = rows.Where(row => workFamily.ContainsKey(row.CompositeTypeId)).ToArray();
             var unitTypes = units.Keys.ToHashSet();
-            var previous = rows.Select(row => row.CompositeTypeId).Distinct()
-                .ToDictionary(id => id, id => WorkTypeKeys.Of(byId[id], all, unitTypes));
-            if (rows.Any(row => CoreDirectories.Reference(row.Data.RootElement,
+            var previous = workRows.Select(row => row.CompositeTypeId).Distinct()
+                .ToDictionary(id => id, id => WorkTypeKeys.Of(workFamily[id], all, unitTypes));
+            if (workRows.Any(row => CoreDirectories.Reference(row.Data.RootElement,
                 previous[row.CompositeTypeId].ReadUnitKey(row.Data.RootElement)) is { } old
                 && old != CoreDirectories.Reference(row.Data.RootElement, unit.Key)))
                 return "Проекция изменила бы действующую единицу вида работы. Требуется предварительная сверка.";
