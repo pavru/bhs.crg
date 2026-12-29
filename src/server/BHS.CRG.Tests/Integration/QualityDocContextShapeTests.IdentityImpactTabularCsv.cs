@@ -316,7 +316,18 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(2, (await ReadCsvImpactAsync(units.Id, draft)).UnverifiedLinks);
         var catalog = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()), item => item.RootId == units.Id);
         Assert.Contains("подбора документов качества", catalog.Reason);
+        var projection = await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit));
+        Assert.Equal(new CoreCatalogProjectionResult(false, catalog.Reason), projection);
         Assert.Equal("QA-LEGACY", await CertificateAsync());
+        using var read = fixture.Services.CreateScope();
+        var stored = await read.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(units.Id);
+        using var unchanged = UnitSchema(false);
+        Assert.True(JsonElement.DeepEquals(unchanged.RootElement, stored!.Schema.RootElement));
+        var row = await read.ServiceProvider.GetRequiredService<IRepository<DomainObject>>().GetByIdAsync(piece.Id);
+        Assert.Equal((units.Id, "шт"), (row!.CompositeTypeId, row.Data.RootElement.GetProperty("Наименование").GetString()));
+        var links = await read.ServiceProvider.GetRequiredService<IRepository<MaterialQualityLink>>().GetAllAsync();
+        Assert.Equal(legacy.Id, Assert.Single(links, link => link.MaterialKey == "17 | ").QualityDocumentId);
+        Assert.Equal(exact.Id, Assert.Single(links, link => link.MaterialKey == $"17 | {piece.Id}").QualityDocumentId);
 
         async Task<string?> CertificateAsync() => (await ReadPreparedCsvRowAsync(act.Id, "Материалы"))
             .GetProperty("Качество").GetProperty("displayName").GetString();
