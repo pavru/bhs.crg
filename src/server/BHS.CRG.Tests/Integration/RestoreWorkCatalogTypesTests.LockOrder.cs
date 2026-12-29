@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -7,7 +8,9 @@ using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.DataSets;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Recognition;
+using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Tests.Support;
 using Microsoft.EntityFrameworkCore;
@@ -17,17 +20,21 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class RestoreWorkCatalogTypesTests
 {
+    private const string DuplicateCode = "DuplicateArchiveTypeCode";
+
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task RestoreProfileNamesakeAndMaterializationUseTheSameLockOrder(bool writeFirst)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task RestoreProfileNamesakeAndMaterializationUseTheSameLockOrder(bool writeFirst, bool renameInPlace)
     {
         await host.ResetDatabaseAsync();
         using var setup = host.Services.CreateScope();
         var target = await CreateTypeAsync(setup, "PdfSourceNamesake");
         var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
         using var fields = JsonDocument.Parse("[]");
-        var profile = RecognitionProfile.CreateBuiltIn($"namesake-invoice-{writeFirst}", "Профиль", RecognitionProfileKind.Invoice,
+        var profile = RecognitionProfile.CreateBuiltIn($"namesake-invoice-{writeFirst}-{renameInPlace}", "Профиль", RecognitionProfileKind.Invoice,
             "costs", fields, null, null, "fixture");
         var file = DataSetFile.Create("PDF", DataSetFormat.Pdf, "profile-rebind.pdf", CatalogScope.System, null);
         file.SetRecognitionProfiles(JsonSerializer.Serialize(new Dictionary<string, Guid> { [profile.Kind.ToString()] = profile.Id }));
@@ -36,15 +43,14 @@ public sealed partial class RestoreWorkCatalogTypesTests
         db.DataSetFiles.Add(file);
         await db.SaveChangesAsync();
 
-        var copiedId = Guid.NewGuid();
         var copiedProfile = new BackupRecognitionProfile(Guid.NewGuid(), profile.Name, profile.Code, profile.Kind.ToString(),
             fields.RootElement, null, true, true, profile.CreatedAt, profile.UpdatedAt, Module: profile.Module);
-        var manifest = ReplacementManifest(target, copiedId, target.Schema.RootElement) with
+        var manifest = CopyWithTypeUpdate(target, renameInPlace) with
         {
             RecognitionProfiles = [copiedProfile],
         };
 
-        ArrangeWrite(target.Id, writeFirst, async ct =>
+        ArrangeWriteAtRestoreGate(target.Id, writeFirst, "UPDATE dataset_files", async ct =>
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(10));
@@ -59,23 +65,25 @@ public sealed partial class RestoreWorkCatalogTypesTests
         });
 
         using var importing = host.Services.CreateScope();
-        var report = await RestoreManifestAsync(importing, manifest);
-        Assert.True(report.Success == !writeFirst, string.Join(" | ", report.Warnings));
-        if (writeFirst) Assert.Contains(report.Warnings, warning => warning.Contains("dataset_sources.MaterializeTypeId"));
-        Assert.Equal(writeFirst ? target.Id : copiedId,
-            await db.DocumentTypes.Where(type => type.Code == target.Code).Select(type => type.Id).SingleAsync());
+        var report = await RestoreAfterRacingWriteAsync(importing, manifest);
+        var restoreWins = renameInPlace || !writeFirst;
+        Assert.True(report.Success == restoreWins, string.Join(" | ", report.Warnings));
+        if (!restoreWins) Assert.Contains(report.Warnings, warning => warning.Contains("dataset_sources.MaterializeTypeId"));
+        await AssertRestoredCodeAsync(db, target, manifest.DocumentTypes[0], restoreWins);
         Assert.Equal(writeFirst ? target.Id : null,
             await db.DataSetSources.Where(row => row.Id == source.Id).Select(row => row.MaterializeTypeId).SingleAsync());
         var map = await db.DataSetFiles.Where(item => item.Id == file.Id).Select(item => item.RecognitionProfiles).SingleAsync();
-        var profileId = writeFirst ? profile.Id : copiedProfile.Id;
+        var profileId = restoreWins ? copiedProfile.Id : profile.Id;
         Assert.Contains(profileId.ToString(), map);
         Assert.True(await db.RecognitionProfiles.AnyAsync(item => item.Id == profileId));
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ContinueSourceAndCatalogInsertUseTheSameLockOrder(bool writeFirst)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ContinueSourceAndCatalogInsertUseTheSameLockOrder(bool writeFirst, bool renameInPlace)
     {
         await host.ResetDatabaseAsync();
         using var setup = host.Services.CreateScope();
@@ -83,16 +91,9 @@ public sealed partial class RestoreWorkCatalogTypesTests
         var identity = setup.ServiceProvider.GetRequiredService<InstanceIdentityStore>();
         var before = await identity.ReadAsync(default);
         var next = Guid.NewGuid();
-        var copiedId = Guid.NewGuid();
-        var manifest = ReplacementManifest(target, copiedId, target.Schema.RootElement) with
-        {
-            IncludesProjectData = true, InstanceId = next, ModuleData = [],
-            Constructions = [], Sections = [], DocumentSets = [], Documents = [], DocumentSetPlans = [], WorkPlanItems = [],
-            DataSetFiles = [], DataSetSources = [], DataSetBindings = [], Reconciliations = [], MaterialQualityLinks = [],
-            PeriodClosures = [],
-        };
+        var manifest = WithProjectSections(CopyWithTypeUpdate(target, renameInPlace), next);
         using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit);
-        ArrangeWrite(target.Id, writeFirst, async ct =>
+        ArrangeWriteAtRestoreGate(target.Id, writeFirst, "LOCK TABLE constructions", async ct =>
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(10));
@@ -104,11 +105,105 @@ public sealed partial class RestoreWorkCatalogTypesTests
         });
 
         using var importing = host.Services.CreateScope();
-        var report = await RestoreManifestAsync(importing, manifest, before.Version);
-        await AssertResultAsync(setup, report, target.Id, copiedId, writeFirst ? "уже занят" : null);
-        Assert.Equal(writeFirst ? before.InstanceId : next, (await identity.ReadAsync(default)).InstanceId);
+        var report = await RestoreAfterRacingWriteAsync(importing, manifest, before.Version);
+        var restoreWins = renameInPlace || !writeFirst;
+        Assert.True(report.Success == restoreWins, string.Join(" | ", report.Warnings));
+        if (!restoreWins) Assert.Contains(report.Warnings, warning => warning.Contains("уже занят"));
+        Assert.Equal(restoreWins ? next : before.InstanceId, (await identity.ReadAsync(default)).InstanceId);
         var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        await AssertRestoredCodeAsync(db, target, manifest.DocumentTypes[0], restoreWins);
         Assert.Equal(writeFirst ? 1 : 0, await db.DomainObjects.CountAsync(row => row.DisplayName == CardName));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestoreReportsDuplicateTypeCodeWithoutApplyingCopy(bool continueSource)
+    {
+        await host.ResetDatabaseAsync();
+        using var setup = host.Services.CreateScope();
+        var target = await CreateTypeAsync(setup, DuplicateCode);
+        var identity = setup.ServiceProvider.GetRequiredService<InstanceIdentityStore>();
+        var before = await identity.ReadAsync(default);
+        var manifest = ReplacementManifest(target, Guid.NewGuid(), target.Schema.RootElement);
+        var duplicate = manifest.DocumentTypes[0] with { Id = Guid.NewGuid() };
+        manifest = WithProjectSections(manifest with { DocumentTypes = [manifest.DocumentTypes[0], duplicate] }, Guid.NewGuid());
+
+        using var archive = new MemoryStream();
+        await PackManifestAsync(archive, manifest);
+        var store = setup.ServiceProvider.GetRequiredService<BackupFileStore>();
+        var file = await store.AcceptUploadAsync(archive, $"duplicate-type-{Guid.NewGuid():N}.zip", default);
+        try
+        {
+            using var admin = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.SystemManage);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/backup/restore")
+            {
+                Content = JsonContent.Create(new { file.FileName, identityMode = continueSource ? "continue-source" : "preserve-target" }),
+            };
+            if (continueSource)
+                request.Headers.TryAddWithoutValidation("If-Match", before.Version.ToString(CultureInfo.InvariantCulture));
+            using var response = await admin.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var report = await response.Content.ReadFromJsonAsync<RestoreReport>();
+            Assert.NotNull(report);
+            Assert.False(report.Success);
+            Assert.Contains(report.Warnings, warning => warning.Contains("повторяется код типа") && warning.Contains(DuplicateCode));
+        }
+        finally
+        {
+            store.Delete(file.FileName);
+        }
+
+        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(target.Id, await db.DocumentTypes.Where(type => type.Code == DuplicateCode).Select(type => type.Id).SingleAsync());
+        Assert.Equal(before, await identity.ReadAsync(default));
+    }
+
+    private static BackupManifest CopyWithTypeUpdate(DocumentType target, bool renameInPlace)
+    {
+        var manifest = ReplacementManifest(target, renameInPlace ? target.Id : Guid.NewGuid(), target.Schema.RootElement);
+        return renameInPlace
+            ? manifest with { DocumentTypes = [manifest.DocumentTypes[0] with { Code = target.Code + "Renamed" }] }
+            : manifest;
+    }
+
+    private static BackupManifest WithProjectSections(BackupManifest manifest, Guid instanceId) => manifest with
+    {
+        IncludesProjectData = true, InstanceId = instanceId, ModuleData = [],
+        Constructions = [], Sections = [], DocumentSets = [], Documents = [], DocumentSetPlans = [], WorkPlanItems = [],
+        DataSetFiles = [], DataSetSources = [], DataSetBindings = [], Reconciliations = [], MaterialQualityLinks = [],
+        PeriodClosures = [],
+    };
+
+    private static async Task AssertRestoredCodeAsync(AppDbContext db, DocumentType local, BackupDocumentType copy, bool applied)
+    {
+        var code = applied ? copy.Code : local.Code;
+        var id = applied ? copy.Id : local.Id;
+        Assert.Equal(id, await db.DocumentTypes.Where(type => type.Code == code).Select(type => type.Id).SingleAsync());
+        if (code != local.Code) Assert.False(await db.DocumentTypes.AnyAsync(type => type.Code == local.Code));
+    }
+
+    private void ArrangeWriteAtRestoreGate(Guid typeId, bool writeFirst, string gate, Func<CancellationToken, Task> write)
+    {
+        host.BeforeTypeDelete.TypeId = typeId;
+        host.BeforeTypeDelete.BeforeLock = writeFirst ? write : null;
+        host.BeforeTypeDelete.AfterRestoreGate = writeFirst ? null : (gate, write);
+    }
+
+    private async Task<RestoreReport> RestoreAfterRacingWriteAsync(IServiceScope importing, BackupManifest manifest, long? version = null)
+    {
+        try
+        {
+            var report = await RestoreManifestAsync(importing, manifest, version);
+            Assert.Null(host.BeforeTypeDelete.BeforeLock);
+            Assert.Null(host.BeforeTypeDelete.AfterRestoreGate);
+            return report;
+        }
+        finally
+        {
+            host.BeforeTypeDelete.BeforeLock = null;
+            host.BeforeTypeDelete.AfterRestoreGate = null;
+        }
     }
 
     [Fact]

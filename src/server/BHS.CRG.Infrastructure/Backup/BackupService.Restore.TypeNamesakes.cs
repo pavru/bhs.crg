@@ -26,13 +26,15 @@ public partial class BackupService
 {
     private sealed record TypeNamesake(BackupDocumentType Copy, DocumentType Local);
 
-    private async Task<Dictionary<Guid, TypeNamesake>> LockTypeNamesakesAsync(
+    private async Task<Dictionary<Guid, TypeNamesake>> LockImportedTypesAsync(
         BackupDocumentType[] items, CancellationToken ct)
     {
         var namesakes = await ReadTypeNamesakesAsync(items, ct);
         // Запись ссылок сначала блокирует типы, затем наборы, источники и карточки.
+        // Смена уникального кода под тем же UUID тоже ждёт FOR KEY SHARE. Включаем все UUID копии:
+        // тип с таким UUID мог появиться или сменить код после чтения тёзок.
         // Параллельные импорты берут замки в порядке ключей PostgreSQL, включая совпадения хешей.
-        var ids = namesakes.Keys.ToArray();
+        var ids = items.Select(item => item.Id).Concat(namesakes.Keys).Distinct().ToArray();
         var order = ids.Length < 2 ? ids : await db.Database.SqlQuery<Guid>($"""
             SELECT id AS "Value" FROM unnest({ids}) AS types(id)
             ORDER BY hashtext(CAST(id AS text)), id
@@ -40,6 +42,14 @@ public partial class BackupService
         foreach (var id in order)
             await CatalogTypeReplacementLock.LockForRemovalAsync(db, id, ct);
         return namesakes;
+    }
+
+    private static void ValidateImportedTypeCodes(BackupDocumentType[] items)
+    {
+        var codes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in items)
+            if (!codes.Add(item.Code))
+                throw new ConflictException($"В резервной копии повторяется код типа «{item.Code}».");
     }
 
     private async Task<Dictionary<Guid, TypeNamesake>> ReadTypeNamesakesAsync(

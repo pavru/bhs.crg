@@ -29,6 +29,7 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         public Func<CancellationToken, Task>? BeforeLock { get; set; }
         public Func<CancellationToken, Task>? AfterHolderCheck { get; set; }
         public Func<CancellationToken, Task>? BeforeReferenceLock { get; set; }
+        public (string SqlPrefix, Func<CancellationToken, Task> Write)? AfterRestoreGate { get; set; }
 
         public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
@@ -58,6 +59,17 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
             {
                 AfterHolderCheck = null;
                 await edit(cancellationToken);
+            }
+            return result;
+        }
+
+        public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
+            int result, CancellationToken cancellationToken = default)
+        {
+            if (AfterRestoreGate is { } gate && command.CommandText.StartsWith(gate.SqlPrefix, StringComparison.Ordinal))
+            {
+                AfterRestoreGate = null;
+                await gate.Write(cancellationToken);
             }
             return result;
         }

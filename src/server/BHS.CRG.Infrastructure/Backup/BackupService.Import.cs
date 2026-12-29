@@ -41,6 +41,7 @@ public partial class BackupService
 
         string? conversionNotice = null;
         var warnings = new List<string>();
+        const string restoreErrorPrefix = "Ошибка восстановления БД: ";
 
         if (manifest.SchemaVersion > CurrentSchemaVersion)
             warnings.Add($"Резервная копия создана в более новой версии системы (schema v{manifest.SchemaVersion}). Часть данных могла быть пропущена.");
@@ -57,8 +58,18 @@ public partial class BackupService
         var lockManagedEnums = ImportsManagedEnums(manifest);
         await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null || lockManagedEnums
             ? await db.Database.BeginTransactionAsync(ct) : null;
-        var replacedTypes = earlyTransaction is null
-            ? null : await LockTypeNamesakesAsync(manifest.DocumentTypes, ct);
+        Dictionary<Guid, TypeNamesake>? replacedTypes = null;
+        try
+        {
+            ValidateImportedTypeCodes(manifest.DocumentTypes);
+            if (earlyTransaction is not null)
+                replacedTypes = await LockImportedTypesAsync(manifest.DocumentTypes, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            warnings.Insert(0, restoreErrorPrefix + ex.Message);
+            return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
         var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
         var source = plan?.Source;
         if (source is null && manifest.IncludesProjectData == true && (manifest.InstanceId is null || manifest.InstanceId == Guid.Empty))
@@ -76,7 +87,7 @@ public partial class BackupService
             }
             catch (ConflictException ex)
             {
-                warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+                warnings.Insert(0, restoreErrorPrefix + ex.Message);
                 return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
             }
         }
@@ -99,7 +110,7 @@ public partial class BackupService
         }
         catch (ConflictException ex)
         {
-            warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+            warnings.Insert(0, restoreErrorPrefix + ex.Message);
             return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
         }
 
@@ -151,7 +162,7 @@ public partial class BackupService
         var tx = earlyTransaction ?? ordinaryImport!;
         try
         {
-            replacedTypes ??= await LockTypeNamesakesAsync(manifest.DocumentTypes, ct);
+            replacedTypes ??= await LockImportedTypesAsync(manifest.DocumentTypes, ct);
             if (onec is not null && legacyOnec is null && !lockManagedEnums)
                 await OnecRefreshState.LockSettingsAsync(db, ct);
             var workTypeGroups = manifest.IncludesProjectData == true ? manifest.WorkTypeGroups : null;
@@ -277,7 +288,7 @@ public partial class BackupService
         catch (Exception ex)
         {
             await tx.RollbackAsync(CancellationToken.None);
-            warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+            warnings.Insert(0, restoreErrorPrefix + ex.Message);
             // Записи объектов в хранилище не участвуют в транзакции БД. Удалять
             // их при откате нельзя: путь мог совпасть с уже существующим файлом.
             if (blobsRestored > 0)

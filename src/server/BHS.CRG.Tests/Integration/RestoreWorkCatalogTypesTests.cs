@@ -222,13 +222,18 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         IServiceScope scope, BackupManifest manifest, long? continueAtVersion = null)
     {
         using var stream = new MemoryStream();
+        await PackManifestAsync(stream, manifest);
+        return await scope.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(stream, continueAtVersion: continueAtVersion);
+    }
+
+    private static async Task PackManifestAsync(MemoryStream stream, BackupManifest manifest)
+    {
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
         {
             await using var entry = zip.CreateEntry("manifest.json").Open();
             await JsonSerializer.SerializeAsync(entry, manifest);
         }
         stream.Position = 0;
-        return await scope.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(stream, continueAtVersion: continueAtVersion);
     }
 
     private async Task AssertResultAsync(IServiceScope scope, RestoreReport report, Guid localId, Guid copyId, string? conflict)
