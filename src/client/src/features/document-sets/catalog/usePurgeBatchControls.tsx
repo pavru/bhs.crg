@@ -17,13 +17,14 @@ import { PurgeBatchDialog } from './PurgeBatchDialog';
  * невыполнимое действие на экране не стоит. ⚠️ Не удалось узнать (запрос упал) — действия ПОКАЗАНЫ:
  * спрятать их значило бы выдать сбой за «чистить нечего».
  */
-export function usePurgeBatchControls({ scope, scopeId, type, enabled = true }: {
+export function usePurgeBatchControls({ scope, scopeId, type, enabled, permissionsPending }: {
   scope: CatalogScope; scopeId: string | null; type: Pick<DocumentType, 'id' | 'name'> | undefined;
-  enabled?: boolean;
+  enabled: boolean; permissionsPending: boolean;
 }) {
   const allowed = useCan().permission('core.catalog.purge');
-  const dormant = usePurgeBatchAvailable(enabled && allowed);
-  const offered = enabled && allowed && !!type && (dormant.data?.available ?? dormant.isError);
+  const dormant = usePurgeBatchAvailable(!permissionsPending && enabled && allowed);
+  const available = enabled && allowed && !!type && (dormant.data?.available ?? dormant.isError);
+  const offered = !permissionsPending && available;
   // Предел пакета — серверный. Не узнали — панель не ограничивает: откажет сам сервер, словами.
   const limit = dormant.data?.limit ?? Infinity;
 
@@ -33,8 +34,8 @@ export function usePurgeBatchControls({ scope, scopeId, type, enabled = true }: 
   const where = `${scope}|${scopeId ?? ''}|${type?.id ?? ''}`;
   const [picking, setPicking] = useState<{ where: string; ids: Set<string> } | null>(null);
   const [dialog, setDialog] = useState<PurgeBatchSource | null>(null);
-  if (picking && (picking.where !== where || !offered)) setPicking(null);
-  if (!enabled && dialog) setDialog(null);
+  if (picking && (picking.where !== where || (!permissionsPending && !available))) setPicking(null);
+  if (!permissionsPending && (!enabled || !allowed) && dialog) setDialog(null);
   const picked = picking?.where === where && offered ? picking.ids : null;
 
   const toggle = (id: string) => setPicking(p => p && { ...p, ids: toggleInSet(p.ids, id) });
@@ -72,7 +73,7 @@ export function usePurgeBatchControls({ scope, scopeId, type, enabled = true }: 
   );
 
   const dialogNode: ReactNode = dialog && (
-    <PurgeBatchDialog source={dialog} typeName={type?.name}
+    <PurgeBatchDialog source={dialog} typeName={type?.name} permissionsPending={permissionsPending}
       onClose={done => { setDialog(null); if (done) setPicking(null); }} />
   );
 

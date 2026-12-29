@@ -1,4 +1,5 @@
-import { useQuery, type QueryClient, type QueryFilters } from '@tanstack/react-query';
+import { useCallback, useSyncExternalStore } from 'react';
+import { useQuery, useQueryClient, type QueryClient, type QueryFilters } from '@tanstack/react-query';
 import { apiClient } from './client';
 import type { DocumentTypeListItem } from './documentTypes';
 import type { CommonDataEntry } from './types';
@@ -45,15 +46,22 @@ export async function refreshCatalogTypeViews(cache: QueryClient) {
   await Promise.all(views.map(view => cache.cancelQueries(view)));
   for (const view of views) cache.removeQueries({ ...view, type: 'inactive' });
 
-  // Активные экраны сохраняют строки и схемы, а очистка ждёт нового подтверждения сервера.
-  cache.setQueriesData<SystemCatalog>(system, catalog =>
-    catalog && { ...catalog, types: withoutBatchPurge(catalog.types) });
-  cache.setQueriesData<DocumentTypeListItem[]>(definitions, types => types && withoutBatchPurge(types));
   return Promise.all(views.map(view => cache.invalidateQueries(view)));
 }
 
-function withoutBatchPurge<T extends CatalogType>(types: T[]): T[] {
-  return types.map(type => type.canPurgeBatch === false ? type : { ...type, canPurgeBatch: false });
+const ALL_DOCUMENT_TYPES_KEY = ['document-types', 'all'] as const;
+
+export function useCatalogBatchPermission(system: boolean, type: CatalogType | undefined) {
+  const cache = useQueryClient();
+  const key = system ? SYSTEM_CATALOG_KEY : ALL_DOCUMENT_TYPES_KEY;
+  const subscribe = useCallback((notify: () => void) => cache.getQueryCache().subscribe(notify), [cache]);
+  const snapshot = () => cache.getQueryState<SystemCatalog | DocumentTypeListItem[]>(key);
+  const state = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const types = Array.isArray(state?.data) ? state.data : state?.data?.types;
+  // Признак инвалидации и права читаем из одного снимка, включая первый рендер после ответа.
+  const currentType = types ? types.find(item => item.id === type?.id) : type;
+  // Инвалидация остаётся после ошибки чтения и снимается успешным ответом.
+  return { enabled: !!currentType && currentType.canPurgeBatch !== false, pending: state?.isInvalidated ?? false };
 }
 
 export function useSystemCatalog(enabled: boolean) {

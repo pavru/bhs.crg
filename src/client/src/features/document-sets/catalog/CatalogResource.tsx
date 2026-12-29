@@ -45,7 +45,7 @@ import { WorkTypeGroupTable } from './WorkTypeGroupTable';
 import { NOMENCLATURE_DIRECTORY, useNomenclatureBranch, useNomenclatureContext } from '@/shared/api/nomenclatureGroups';
 import { NomenclatureGroupSheet } from '../../common-data/NomenclatureGroupSheet';
 import { CatalogClassificationGroupEditor } from '../../common-data/CatalogClassificationGroupEditor';
-import type { CatalogType, SystemCatalog } from '@/shared/api/systemCatalog';
+import { useCatalogBatchPermission, type CatalogType, type SystemCatalog } from '@/shared/api/systemCatalog';
 import { CatalogGroupCard, CatalogGroupRows, CatalogGroupTreeFilter, GroupCatalogAdd } from './CatalogGroupView';
 import { CatalogRecordReadView } from './CatalogRecordReadView';
 import { catalogEditor } from './catalogInstanceEditors';
@@ -201,9 +201,11 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
     ? system.workTypeRecordTypeIds.includes(selectedType.id) : inWorkTypeFamily({ compositeTypeId: selectedType.id })));
   const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
   const branchRows = useWorkTypeBranch(branch, scope, scopeId);
+  const batchPermission = useCatalogBatchPermission(scope === 'System', selectedType);
   const batch = usePurgeBatchControls({
     scope, scopeId, type: groupDirectory ? undefined : selectedType,
-    enabled: !projectionUnavailable && selectedType?.canPurgeBatch !== false,
+    enabled: batchPermission.enabled,
+    permissionsPending: projectionUnavailable || batchPermission.pending,
   });
 
   // Записи справа: фильтр по тексту + выбранному типу.
@@ -517,7 +519,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
         title={`Удалить «${deleteTarget?.displayName ?? ''}»?`} confirmLabel="Удалить"
         onConfirm={() => deleteTarget ? removeEntry(deleteTarget) : undefined}
         onRefused={e => (deleteTarget ? refusalExit(e, deleteTarget) : null)} />
-      {!projectionUnavailable && batch.dialog}
+      {batch.dialog}
       {!projectionUnavailable && purging && (
         <PurgeRecordDialog target={purging.target} offer={purging.offer} onClose={() => setPurging(null)} />
       )}

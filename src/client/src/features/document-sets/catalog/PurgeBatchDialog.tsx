@@ -30,9 +30,10 @@ import { PurgeCountField } from './PurgeCountField';
  * показанный список или ничего. Изменилось что-то, пока диалог был открыт, — сервер присылает
  * свежий список, и он показывается заново с пустым полем.
  */
-export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
+export function PurgeBatchDialog({ source: opened, typeName, permissionsPending, onClose }: {
   source: PurgeBatchSource;
   typeName?: string;
+  permissionsPending?: boolean;
   /** `done` — пакет удалён: вызывающий выходит из режима выбора. */
   onClose: (done: boolean) => void;
 }) {
@@ -54,6 +55,7 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   const asked = useQuery({
     queryKey: ['purge-batch-preview', source, attempt],
     queryFn: () => previewPurgeBatch(source),
+    enabled: !permissionsPending,
     gcTime: 0, staleTime: Infinity, retry: false, refetchOnWindowFocus: false,
   });
   const preview = fresh?.now ?? asked.data;
@@ -91,8 +93,9 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   const matches = !!offer && countMatches(input, offer);
   const mismatch = !!offer && mismatchShown(input, offer, settled);
   const busy = purge.isPending;
+  const visible = !permissionsPending || busy;
   // «Назад» на телефоне (issue #1418) — «Закрыть»; пока идёт удаление, окно не закрывается ничем.
-  useHistoryLayer(true, () => {
+  useHistoryLayer(visible, () => {
     if (busy) return false;
     onClose(false);
     return true;
@@ -101,7 +104,7 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   async function submit(e: FormEvent) {
     e.preventDefault();
     setSettled(true);
-    if (!preview || !matches || busy) return;
+    if (!preview || !matches || busy || permissionsPending) return;
     try {
       const done = await purge.mutateAsync(preview);
       toast.success(batchToast(done, leftOut(preview)));
@@ -209,7 +212,7 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   }
 
   return (
-    <Dialog.Root open onOpenChange={o => { if (!o && !busy) onClose(false); }}>
+    <Dialog.Root open={visible} onOpenChange={o => { if (!o && !busy) onClose(false); }}>
       <Dialog.Portal>
         <Dialog.Overlay className={DIALOG_SCRIM} />
         <Dialog.Content
