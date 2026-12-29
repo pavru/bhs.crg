@@ -116,15 +116,25 @@ public sealed partial class RestoreWorkCatalogTypesTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RestoreReportsDuplicateTypeCodeWithoutApplyingCopy(bool continueSource)
+    [InlineData("preserve-target", 0, false, null)]
+    [InlineData("continue-source", 0, false, null)]
+    [InlineData("continue-source", -1, false, "Идентичность экземпляра уже изменилась")]
+    [InlineData("continue-source", 0, true, "только на чистом назначении")]
+    public async Task RestoreChecksContinuationBeforeReportingDuplicateTypeCode(
+        string identityMode, int versionOffset, bool occupied, string? conflict)
     {
         await host.ResetDatabaseAsync();
         using var setup = host.Services.CreateScope();
         var target = await CreateTypeAsync(setup, DuplicateCode);
         var identity = setup.ServiceProvider.GetRequiredService<InstanceIdentityStore>();
         var before = await identity.ReadAsync(default);
+        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        var construction = Construction.Create("Занятая стройка", Guid.NewGuid());
+        if (occupied)
+        {
+            db.Constructions.Add(construction);
+            await db.SaveChangesAsync();
+        }
         var manifest = ReplacementManifest(target, Guid.NewGuid(), target.Schema.RootElement);
         var duplicate = manifest.DocumentTypes[0] with { Id = Guid.NewGuid() };
         manifest = WithProjectSections(manifest with { DocumentTypes = [manifest.DocumentTypes[0], duplicate] }, Guid.NewGuid());
@@ -138,25 +148,34 @@ public sealed partial class RestoreWorkCatalogTypesTests
             using var admin = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.SystemManage);
             using var request = new HttpRequestMessage(HttpMethod.Post, "/api/backup/restore")
             {
-                Content = JsonContent.Create(new { file.FileName, identityMode = continueSource ? "continue-source" : "preserve-target" }),
+                Content = JsonContent.Create(new { file.FileName, identityMode }),
             };
-            if (continueSource)
-                request.Headers.TryAddWithoutValidation("If-Match", before.Version.ToString(CultureInfo.InvariantCulture));
+            if (identityMode == "continue-source")
+                request.Headers.TryAddWithoutValidation("If-Match", (before.Version + versionOffset).ToString(CultureInfo.InvariantCulture));
             using var response = await admin.SendAsync(request);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var report = await response.Content.ReadFromJsonAsync<RestoreReport>();
-            Assert.NotNull(report);
-            Assert.False(report.Success);
-            Assert.Contains(report.Warnings, warning => warning.Contains("повторяется код типа") && warning.Contains(DuplicateCode));
+            if (conflict is not null)
+            {
+                Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+                var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Contains(conflict, error.GetProperty("error").GetString());
+            }
+            else
+            {
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                var report = await response.Content.ReadFromJsonAsync<RestoreReport>();
+                Assert.NotNull(report);
+                Assert.False(report.Success);
+                Assert.Contains(report.Warnings, warning => warning.Contains("повторяется код типа") && warning.Contains(DuplicateCode));
+            }
         }
         finally
         {
             store.Delete(file.FileName);
         }
 
-        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.Equal(target.Id, await db.DocumentTypes.Where(type => type.Code == DuplicateCode).Select(type => type.Id).SingleAsync());
         Assert.Equal(before, await identity.ReadAsync(default));
+        Assert.Equal(occupied, await db.Constructions.AnyAsync(item => item.Id == construction.Id));
     }
 
     private static BackupManifest CopyWithTypeUpdate(DocumentType target, bool renameInPlace)

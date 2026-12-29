@@ -58,11 +58,13 @@ public partial class BackupService
         var lockManagedEnums = ImportsManagedEnums(manifest);
         await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null || lockManagedEnums
             ? await db.Database.BeginTransactionAsync(ct) : null;
+        var duplicateType = FindDuplicateImportedType(manifest.DocumentTypes);
         Dictionary<Guid, TypeNamesake>? replacedTypes = null;
         try
         {
-            ValidateImportedTypeCodes(manifest.DocumentTypes);
-            if (earlyTransaction is not null)
+            // Для применимой копии замки типов предшествуют блокировке таблиц продолжения.
+            // Копия с дублем остановится после проверки условий продолжения, до записи типов.
+            if (earlyTransaction is not null && duplicateType is null)
                 replacedTypes = await LockImportedTypesAsync(manifest.DocumentTypes, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -71,6 +73,11 @@ public partial class BackupService
             return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
         }
         var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
+        if (duplicateType is not null)
+        {
+            warnings.Insert(0, restoreErrorPrefix + $"В резервной копии повторяется код типа «{duplicateType.Code}».");
+            return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
         var source = plan?.Source;
         if (source is null && manifest.IncludesProjectData == true && (manifest.InstanceId is null || manifest.InstanceId == Guid.Empty))
             warnings.Add("В полной копии нет UUID источника. Прежние полевые подключения из неё продолжить нельзя.");

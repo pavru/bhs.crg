@@ -44,12 +44,13 @@ public partial class BackupService
         return namesakes;
     }
 
-    private static void ValidateImportedTypeCodes(BackupDocumentType[] items)
+    private static BackupDocumentType? FindDuplicateImportedType(BackupDocumentType[] items)
     {
         var codes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in items)
             if (!codes.Add(item.Code))
-                throw new ConflictException($"В резервной копии повторяется код типа «{item.Code}».");
+                return item;
+        return null;
     }
 
     private async Task<Dictionary<Guid, TypeNamesake>> ReadTypeNamesakesAsync(
