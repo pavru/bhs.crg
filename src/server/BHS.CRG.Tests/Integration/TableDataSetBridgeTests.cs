@@ -4,10 +4,16 @@ using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules.Tables;
 using BHS.CRG.Application.DataSets;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.DataSets;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Costs.Data;
 using BHS.CRG.Modules.Costs.Tables;
+using Mediator;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -61,6 +67,48 @@ public sealed class TableDataSetBridgeTests(InvoiceLineHost host) : ModuleTableS
         Assert.All(numbers, n => Assert.StartsWith(seed.Tag, n));
         Assert.Equal($"{seed.Tag}-8", numbers[0]);
         Assert.Equal($"{seed.Tag}-1", numbers[^1]);
+    }
+
+    [Fact]
+    public async Task Обычная_копия_таблицы_сохраняется_во_время_замены_независимого_типа()
+    {
+        var (admin, _) = await SignInAsync("Admin");
+        await SeedAsync(admin);
+        var seed = await SeedAsync(admin);
+        using var setup = host.Services.CreateScope();
+        var mediator = setup.ServiceProvider.GetRequiredService<IMediator>();
+        var code = $"Independent{Guid.NewGuid():N}";
+        var type = await mediator.Send(new CreateDocumentTypeCommand(code, code, DocumentTypeKind.Composite, null,
+            JsonDocument.Parse("""{"fields":[]}""")));
+        Guid copy = default;
+        var hook = new WorkCatalogRestoreHost.EditBeforeTypeDelete
+        {
+            TypeId = type.Id,
+            AfterHolderCheck = async ct =>
+            {
+                var created = await CreatedAsync(await admin.PostAsJsonAsync(Bridge, new
+                {
+                    name = Name(),
+                    columns = new[] { InvoiceRequisites.NumberKey, InvoiceRequisites.TotalKey },
+                    filter = Mine(seed),
+                    sort = new[] { new { column = InvoiceRequisites.NumberKey, descending = true } },
+                }, ct));
+                copy = created.GetProperty("sourceId").GetGuid();
+            },
+        };
+        await using var restoreHost = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(hook))));
+        using var restoring = restoreHost.Services.CreateScope();
+        var report = await RestoreWorkCatalogTypesTests.RestoreTypeAsync(
+            restoring, type, Guid.NewGuid(), type.Schema.RootElement);
+        Assert.True(report.Success, string.Join(" | ", report.Warnings));
+        Assert.Null(hook.AfterHolderCheck);
+        Assert.NotEqual(Guid.Empty, copy);
+        var preview = await PreviewAsync(admin, copy);
+        Assert.Equal([InvoiceRequisites.NumberKey, InvoiceRequisites.TotalKey],
+            preview.GetProperty("columns").EnumerateArray().Select(c => c.GetString()));
+        Assert.Equal(Enumerable.Range(1, 8).Reverse().Select(i => $"{seed.Tag}-{i}"),
+            preview.GetProperty("rows").EnumerateArray().Select(row => row[0].GetString()));
     }
 
     /// <summary>

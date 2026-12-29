@@ -50,7 +50,6 @@ internal static class DomainRegistration
     builder.Services.AddScoped<IRepository<EnumType>, Repository<EnumType>>();
     builder.Services.AddScoped<IRepository<BHS.CRG.Domain.Recognition.RecognitionProfile>, Repository<BHS.CRG.Domain.Recognition.RecognitionProfile>>();
     builder.Services.AddScoped<IDocumentTypeRepository, DocumentTypeRepository>();
-    builder.Services.AddScoped<CatalogTypeReplacementLock>();
     builder.Services.AddScoped<IRepository<DocumentType>>(sp => sp.GetRequiredService<IDocumentTypeRepository>());
     builder.Services.AddScoped<IRepository<Construction>, ConstructionRepository>();
     builder.Services.AddScoped<IRepository<Section>, Repository<Section>>();

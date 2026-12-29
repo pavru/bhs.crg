@@ -503,7 +503,7 @@ public partial class DataSetSourceService(
         if (string.IsNullOrEmpty(group.TableData))
             throw new InvalidRequestException("Таблица ещё не распознана — распознайте её в редакторе разбиения.");
 
-        var source = file.AddSource(name, marker, group.TableColumns ?? "[]", RowCountOf(group.TableData), null, group.TableData);
+        var settings = new DataSetSourceTypeSettings(marker, SystemFile: false);
         // Материализация в целевой тип по табличному тэгу (issue #29/#19): строки распознаны прямо в ключи
         // полей типа, поэтому маппинг тождественный (колонка→одноимённое поле).
         var tag = (group.Tags ?? []).FirstOrDefault(profiles.IsTableTag);
@@ -514,11 +514,18 @@ public partial class DataSetSourceService(
             if (targetType is not null)
             {
                 var cols = JsonSerializer.Deserialize<CachedColumnInfo[]>(group.TableColumns ?? "[]", CachedSchemaJson) ?? [];
-                source.SetMaterialization(targetType.Id, JsonSerializer.Serialize(cols.ToDictionary(c => c.Name, c => c.Name)));
+                settings = settings with
+                {
+                    TypeId = targetType.Id, Mapping = JsonSerializer.Serialize(cols.ToDictionary(c => c.Name, c => c.Name)),
+                };
             }
         }
-        db.DataSetSources.Add(source);
-        await db.SaveChangesAsync(ct);
+        var source = await SaveNewSourceWithTypeReferencesAsync(settings, () =>
+        {
+            var projection = file.AddSource(name, marker, group.TableColumns ?? "[]", RowCountOf(group.TableData), null, group.TableData);
+            if (settings.TypeId is { } targetId) projection.SetMaterialization(targetId, settings.Mapping);
+            return projection;
+        }, ct);
         return DataSetDtoMapper.MapSource(source);
     }
 
@@ -603,39 +610,6 @@ public partial class DataSetSourceService(
             else usages.Add($"запись каталога «{label}»");
         }
         return usages;
-    }
-
-    // Копия источника на том же файле — тот же locator/колонки/обработка (Filter/Transformation/Sort),
-    // но независимая: правки одной копии не затрагивают другую. Позволяет получить несколько
-    // наборов на основе одного файла без переопределения extraction с нуля (актуально и для
-    // форматов без ручного builder'а — CSV/XLSX — где нужно только разное Filter/Transformation/Sort
-    // поверх одинаковых данных).
-    //
-    // Материализация копируется вместе с остальным (issue #717): копия — «тот же источник, другой
-    // фильтр», и настраивать тип, маппинг и правило выбора варианта заново значит потерять работу,
-    // ради которой копию и делают. Имя задаёт вызывающий (диалог), иначе берём ближайшее свободное.
-    public async Task<DataSetSourceDto?> DuplicateSourceAsync(Guid sourceId, string? name, CancellationToken ct)
-    {
-        // Набор — вместе с источниками: копия обязана встать после ВСЕХ, а не только после оригинала
-        // (см. DataSetFile.AddSource — о незагруженных источниках набор не знает).
-        var source = await db.DataSetSources.Include(s => s.File).ThenInclude(f => f.Sources)
-            .FirstOrDefaultAsync(s => s.Id == sourceId, ct);
-        if (source == null) return null;
-
-        var copyName = string.IsNullOrWhiteSpace(name)
-            ? SourceNaming.Next(await SiblingNamesAsync(source.FileId, null, ct), source.Name)
-            : name.Trim();
-        await EnsureNameFreeAsync(source.FileId, copyName, null, ct);
-
-        var copy = CopySource(source, copyName);
-        copy.SetProcessing(source.RowFilter, source.ComputedColumns, source.SortSpec);
-        copy.SetTags(source.Tags);
-        copy.SetMaterialization(source.MaterializeTypeId, source.MaterializeMapping, source.MaterializeDiscriminator,
-            source.MaterializeByIdColumn);
-        // file уже отслеживается — см. пояснение в CreateSourceAsync (иначе Modified вместо Added).
-        db.DataSetSources.Add(copy);
-        await db.SaveChangesAsync(ct);
-        return DataSetDtoMapper.MapSource(copy);
     }
 
     private Task<List<string>> SiblingNamesAsync(Guid fileId, Guid? exceptSourceId, CancellationToken ct) =>

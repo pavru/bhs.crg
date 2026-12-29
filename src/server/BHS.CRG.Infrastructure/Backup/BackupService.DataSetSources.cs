@@ -1,4 +1,5 @@
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.DataSets;
 using BHS.CRG.Infrastructure.DataSets;
 using Microsoft.EntityFrameworkCore;
@@ -7,6 +8,25 @@ namespace BHS.CRG.Infrastructure.Backup;
 
 public partial class BackupService
 {
+    private async Task CheckDataSetSourceTargetsAsync(
+        Dictionary<Guid, BackupDocumentType> replaced, CancellationToken ct)
+    {
+        if (replaced.Count == 0) return;
+
+        // Включает источники из копии. Прежние оборванные ссылки вне заменяемых типов допустимы.
+        var configured = db.DataSetSources
+            .Where(source => source.File.Format == DataSetFormat.System || source.MaterializeTypeId != null
+                || source.MaterializeMapping != null || source.MaterializeDiscriminator != null)
+            .Select(source => new DataSetSourceTypeSettings(source.SheetOrPath, source.File.Format == DataSetFormat.System,
+                source.MaterializeTypeId, source.MaterializeMapping, source.MaterializeDiscriminator,
+                source.MaterializeByIdColumn));
+
+        await foreach (var source in configured.AsAsyncEnumerable().WithCancellation(ct))
+            foreach (var target in source.Targets())
+                if (replaced.TryGetValue(target.TypeId, out var type))
+                    throw new ConflictException(Occupied(type, $"public.dataset_sources.{target.Location}"));
+    }
+
     private static BackupDataSetSource StructuralTableSource(BackupDataSetSource source, HashSet<Guid> systemFileIds)
     {
         if (!systemFileIds.Contains(source.FileId) || !TableSourceMetadata.IsTableMarker(source.SheetOrPath))

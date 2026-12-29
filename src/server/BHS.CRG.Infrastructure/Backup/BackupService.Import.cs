@@ -171,7 +171,7 @@ public partial class BackupService
             // идентификатором, и вставка одноимённого из копии упала бы на уникальности кода.
             // Снимок удалённой старой версией связи не удерживает тёзку типа.
             await MaterialLinkHistory.RemoveOrphansAsync(db, ct);
-            await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, warnings, ct);
+            var replacedTypes = await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, warnings, ct);
             await RestoreDocumentTypesAsync(manifest.DocumentTypes, stats, warnings, ct);
             await AssignDirectoryRolesAsync(manifest, warnings, ct);
             await RestoreTemplatesAsync(manifest.Templates, stats, warnings, ct);
@@ -221,6 +221,7 @@ public partial class BackupService
             // владельца, поэтому идёт последней из трёх и после документов с общими данными.
             await RestoreDataSetFilesAsync(manifest.DataSetFiles ?? [], stats, warnings, ct);
             await RestoreDataSetSourcesAsync(manifest.DataSetSources ?? [], stats, warnings, ct);
+            await CheckDataSetSourceTargetsAsync(replacedTypes, ct);
             await RestoreDataSetBindingsAsync(manifest.DataSetBindings ?? [], stats, warnings, ct);
             // Определение сверки адресует источники по идентификатору — только после них.
             await RestoreReconciliationsAsync(manifest.Reconciliations ?? [], stats, warnings, ct);

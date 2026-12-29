@@ -24,9 +24,10 @@ namespace BHS.CRG.Infrastructure.Backup;
 /// </summary>
 public partial class BackupService
 {
-    private async Task ReplaceTypeNamesakesAsync(
+    private async Task<Dictionary<Guid, BackupDocumentType>> ReplaceTypeNamesakesAsync(
         BackupDocumentType[] items, List<string> warnings, CancellationToken ct)
     {
+        var replaced = new Dictionary<Guid, BackupDocumentType>();
         var copyIds = items.Select(i => i.Id).ToHashSet();
         var here = await db.DocumentTypes.AsNoTracking()
             .Select(t => new { t.Id, t.Code, t.Name })
@@ -40,26 +41,21 @@ public partial class BackupService
             // восстановление обновит само.
             if (namesake is null || copyIds.Contains(namesake.Id)) continue;
 
-            DocumentType? snapshot = null;
-            if (catalogTypeReplacement?.ProtectRestoreNamesakes == true)
-            {
-                snapshot = await db.DocumentTypes.AsNoTracking()
-                    .SingleOrDefaultAsync(type => type.Id == namesake.Id && type.Code == namesake.Code, ct)
-                    ?? throw TypeChangedDuringRestore(namesake.Name);
-                await CatalogTypeReplacementLock.LockForRemovalAsync(db, namesake.Id, ct);
-            }
+            var snapshot = await db.DocumentTypes.AsNoTracking()
+                .SingleOrDefaultAsync(type => type.Id == namesake.Id && type.Code == namesake.Code, ct)
+                ?? throw TypeChangedDuringRestore(namesake.Name);
+            await CatalogTypeReplacementLock.LockForRemovalAsync(db, namesake.Id, ct);
 
             await RemoveUnusedFactoryTemplateAsync(namesake.Id, ct);
-            if (await HolderOfAsync(holders, namesake.Id, snapshot is not null, ct) is { } holder)
+            if (await HolderOfAsync(holders, namesake.Id, ct) is { } holder)
                 throw new ConflictException(Occupied(item, holder));
 
-            if (snapshot is not null)
-                await RemoveUnchangedTypeAsync(snapshot, ct);
-            else
-                await db.DocumentTypes.Where(t => t.Id == namesake.Id).ExecuteDeleteAsync(ct);
+            await RemoveUnchangedTypeAsync(snapshot, ct);
+            replaced.Add(namesake.Id, item);
             warnings.Add($"Тип «{namesake.Name}» этой системы заменён одноимённым из копии (код {item.Code}): " +
                          "данных у здешнего не было.");
         }
+        return replaced;
     }
 
     private async Task RemoveUnchangedTypeAsync(DocumentType snapshot, CancellationToken ct)
@@ -107,20 +103,17 @@ public partial class BackupService
     /// записи ядра: данные модулей — в том числе выключенного — он находит по схеме модулей и называет
     /// словами. Не ответил — удалять нельзя: «проверить не удалось» не значит «никто не держит».</para>
     /// </summary>
-    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, bool checkSchemaReferences, CancellationToken ct)
+    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, CancellationToken ct)
     {
         var held = await modules.FindAsync([id], ct);
         if (held.Any) return held.IsUnverified ? "проверить не удалось: " + held.Lines[0] : held.Lines[0];
-        if (checkSchemaReferences)
+        // Строковый поиск UUID с дефисами пропускает другие допустимые написания typeId.
+        await foreach (var schema in db.DocumentTypes.AsNoTracking().Select(type => type.Schema)
+            .AsAsyncEnumerable().WithCancellation(ct))
         {
-            // Строковый поиск UUID с дефисами пропускает другие допустимые написания typeId.
-            await foreach (var schema in db.DocumentTypes.AsNoTracking().Select(type => type.Schema)
-                .AsAsyncEnumerable().WithCancellation(ct))
-            {
-                using var current = schema;
-                if (TypeOwnershipRules.ReferencedTypeIds(current.RootElement).Contains(id))
-                    return "public.document_types.Schema";
-            }
+            using var current = schema;
+            if (TypeOwnershipRules.ReferencedTypeIds(current.RootElement).Contains(id))
+                return "public.document_types.Schema";
         }
         return (await CoreHolderOfAsync([id], TypeIdColumn, history: [], ct))?.Address;
     }

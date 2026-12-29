@@ -17,7 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace BHS.CRG.Tests.Integration;
 
 [Collection("Integration")]
-public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : IClassFixture<WorkCatalogRestoreHost>
+public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : IClassFixture<WorkCatalogRestoreHost>
 {
     private const string CardName = "Параллельная единица";
     private const string GroupName = "Параллельно сохранённая группа";
@@ -189,11 +189,12 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
             : JsonSerializer.Serialize(new { fields });
     }
 
-    private static async Task<DocumentType> CreateTypeAsync(IServiceScope scope, string code)
+    private static async Task<DocumentType> CreateTypeAsync(IServiceScope scope, string code,
+        DocumentTypeKind kind = DocumentTypeKind.Composite, string schema = """{"fields":[]}""")
     {
         var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
         return await mediator.Send(new CreateDocumentTypeCommand(
-            code, code, DocumentTypeKind.Composite, null, JsonDocument.Parse("""{"fields":[]}""")));
+            code, code, kind, null, JsonDocument.Parse(schema)));
     }
 
     private static async Task<(RestoreReport Report, Guid CopyId)> RestoreNamesakeAsync(
@@ -204,15 +205,16 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
         return (report, copyId);
     }
 
-    private static async Task<RestoreReport> RestoreTypeAsync(
-        IServiceScope scope, DocumentType current, Guid copyId, JsonElement schema)
+    internal static async Task<RestoreReport> RestoreTypeAsync(
+        IServiceScope scope, DocumentType current, Guid copyId, JsonElement schema, BackupDataSetSource[]? sources = null)
     {
         var now = DateTimeOffset.UtcNow;
         using var options = JsonDocument.Parse("{}");
-        var type = new BackupDocumentType(copyId, current.Code, current.Name, nameof(DocumentTypeKind.Composite),
+        var type = new BackupDocumentType(copyId, current.Code, current.Name, current.Kind.ToString(),
             null, false, schema, options.RootElement, now, now, Module: "core");
         var manifest = new BackupManifest(BackupService.CurrentSchemaVersion, BackupService.CurrentAppVersion, now,
-            DocumentTypes: [type], Templates: [], CatalogEntities: [], CommonDataEntries: [], KnowsDirectoryRoles: true);
+            DocumentTypes: [type], Templates: [], CatalogEntities: [], CommonDataEntries: [], KnowsDirectoryRoles: true,
+            DataSetSources: sources);
         using var stream = new MemoryStream();
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
         {
