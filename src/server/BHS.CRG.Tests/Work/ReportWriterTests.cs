@@ -1,9 +1,11 @@
+using System.Text.Json;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Modules.Ports;
+using BHS.CRG.Modules.Work;
 using BHS.CRG.Modules.Work.Data;
 using BHS.CRG.Tests.Integration;
 using Mediator;
@@ -110,7 +112,50 @@ public class ReportWriterTests(AssignmentHost fixture) : IAsyncLifetime
             w.CreateAsync(Guid.NewGuid(), s.Employee, Header(s.SiteA), [Line(s) with { Details = "{}" }], 1, Now, default));
     }
 
-    /// <summary>Классификатора видов работ нет — отказ «справочник не заведён» с кодом, а не «вид не найден» (ТЗ CORE-20.4).</summary>
+    [Theory]
+    [InlineData(TypeOwner.Core)]
+    [InlineData(WorkModule.ModuleCode)]
+    public async Task Незаведённая_схема_сохраняет_прежние_сведения_при_правке_отчёта(string owner)
+    {
+        var s = await SeedAsync();
+        using var oldSchema = JsonDocument.Parse("""{"fields":[{"key":"Сведение","type":"string"}]}""");
+        await SendAsync(new CreateDocumentTypeCommand("Старые сведения строки", WorkRecordTypes.LineDetailsCode,
+            DocumentTypeKind.Composite, null, oldSchema, owner));
+        using var types = fixture.Services.CreateScope();
+        Assert.Null(await types.ServiceProvider.GetRequiredService<IModuleTypes>().FindAsync(WorkRecordTypes.LineDetailsCode));
+
+        var id = Guid.NewGuid();
+        var line = Line(s) with { Details = "{ }" };
+        await WriteAsync((w, _) => w.CreateAsync(id, s.Employee, Header(s.SiteA), [line], 1, Now, default));
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<WorkDbContext>();
+            var stored = Assert.Single((await LoadAsync(db, id)).Lines);
+            stored.ApplyLine(0, line with { Details = """{"Сведение":"Прежнее"}""" }, stored.WorkPlanItemId!.Value);
+            await db.SaveChangesAsync();
+        }
+
+        var preserved = line with { Details = """{ "Сведение": "Прежнее" }""", Volume = 300m };
+        await ChangeLinesAsync(id, s, [preserved], 2);
+        await Assert.ThrowsAsync<ConflictException>(() => ChangeLinesAsync(id, s,
+            [preserved with { Details = """{"Сведение":"Другое"}""" }], 3));
+        var refused = await Assert.ThrowsAsync<ConflictException>(() => ChangeLinesAsync(id, s,
+            [preserved, preserved with { Id = Guid.NewGuid() }], 3));
+        Assert.Contains("Строка 2", refused.Message);
+
+        var empty = line with { Id = Guid.NewGuid() };
+        await ChangeLinesAsync(id, s, [preserved, empty], 3);
+        using var read = fixture.Services.CreateScope();
+        var result = await LoadAsync(read.ServiceProvider.GetRequiredService<WorkDbContext>(), id);
+        var persisted = Assert.Single(result.Lines, row => row.Id == line.Id);
+        using var details = JsonDocument.Parse(persisted.Details);
+        Assert.Equal("Прежнее", details.RootElement.GetProperty("Сведение").GetString());
+        Assert.Equal(300m, persisted.Volume);
+        using var blank = JsonDocument.Parse(Assert.Single(result.Lines, row => row.Id == empty.Id).Details);
+        Assert.Empty(blank.RootElement.EnumerateObject());
+    }
+
+    /// <summary>Классификатора видов работ нет — справочник указан в отказе (ТЗ CORE-20.4).</summary>
     [Fact]
     public async Task Без_классификатора_видов_работ_отказ_справочник_не_заведён()
     {
