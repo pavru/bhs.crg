@@ -44,7 +44,7 @@ public partial class BackupService
         // под блокировками записи, чтобы учесть данные, добавленные за время ожидания.
         var hasHistory = lockTables
             ? await periods.HasHistoryForContinuationAsync(ct)
-            : await db.PeriodClosures.AnyAsync(ct);
+            : await periods.HasHistoryAsync(ct);
         if (hasHistory) throw new ConflictException(OccupiedContinuationTarget);
 
         if (lockTables)
