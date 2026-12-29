@@ -27,6 +27,15 @@ namespace BHS.CRG.Api.Modules;
 /// </summary>
 public static class ModuleTypeProjector
 {
+    private const string PreviousWorkLineCode = "СтрокаРаботыСведения";
+
+    /// <summary>Порядок зависимых объявлений, который выполнялся в 3.6.16.</summary>
+    public static IReadOnlyList<ModuleTypeSpec> PreviousCatalogSpecs(ModuleRegistry registry) =>
+        [CoreRecordTypes.WorkType, CoreRecordTypes.WorkVariant,
+            .. registry.Enabled.Where(module => module.Code == "work").SelectMany(module => module.RecordTypes
+                .Where(type => type.Code == PreviousWorkLineCode)
+                .Select(type => Translate(module.Code, type)))];
+
     public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default)
     {
         var db = services.GetRequiredService<AppDbContext>();
@@ -97,6 +106,14 @@ public static class ModuleTypeProjector
             return;
         }
 
+        if (ModuleTypeProjectionHandler.IncompatibleOpenType(spec, all) is { } existing)
+        {
+            log.LogWarning("Проекция типа «{Code}» отложена: код занят пользовательским типом «{Name}» " +
+                "(вид {Kind}, носитель {Storage}). Сохранённая схема остаётся в силе.",
+                spec.Code, existing.Name, existing.Kind, existing.Storage);
+            return;
+        }
+
         if (ModuleTypeProjectionHandler.NameTakenBy(spec, all) is { } taken)
         {
             log.LogWarning(
@@ -114,6 +131,13 @@ public static class ModuleTypeProjector
                 "Тип «{Code}» не заведён: нет типа-родителя «{Parent}». Так и должно быть на " +
                 "новой установке — тип появится, как только появится родитель.",
                 spec.Code, parent);
+            return;
+        }
+
+        if (ModuleTypeProjectionHandler.IncompatibleTargetOf(spec, all) is { } incompatible)
+        {
+            log.LogWarning("Проекция типа «{Code}» отложена: цель «{Name}» имеет несовместимый вид или владельца.",
+                spec.Code, incompatible);
             return;
         }
 
