@@ -16,7 +16,7 @@ namespace BHS.CRG.Modules.Plan.Data;
 /// который молча мигрирует не ту базу, что настроена у приложения, и отвечает успехом. Генерации
 /// миграций база не нужна.</para>
 ///
-/// <para>Команда — в <c>CLAUDE.md</c> и <c>AGENTS.md</c>: у модуля свой <c>--context</c> и свой
+/// <para>Команда — в <c>src/server/AGENTS.md</c>: у модуля свой <c>--context</c> и свой
 /// <c>--project</c>.</para>
 /// </summary>
 public sealed class PlanDbContextFactory : IDesignTimeDbContextFactory<PlanDbContext>

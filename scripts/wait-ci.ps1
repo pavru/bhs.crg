@@ -22,12 +22,15 @@ param(
     [ValidateRange(1, 3600)]
     [int]$PollSeconds = 60,
 
-    [guid]$ResumeThreadId = [guid]::Empty
+    [guid]$ResumeThreadId = [guid]::Empty,
+
+    [ValidatePattern('^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$')]
+    [string]$Repo = 'pavru/bhs.crg'
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-$api = 'repos/pavru/bhs.crg'
+$api = "repos/$Repo"
 $failureConclusions = 'failure', 'timed_out', 'startup_failure'
 
 function Invoke-GitHubApi {
@@ -64,9 +67,10 @@ function Format-RunEvent {
 function Resume-CiThread {
     param([string]$Json)
     $prompt = @"
-Локальный наблюдатель BHS.CRG получил событие GitHub Actions.
+Локальный наблюдатель $Repo получил событие GitHub Actions.
 $json
-Сообщи результат по действующим правилам AGENTS.md. Для упавшей работы сверяй попытку, ревизию,
+Сообщи результат по действующим правилам AGENTS.md. Для BHS.CRG применяй протокол CI из
+.agents/skills/review-and-ci/SKILL.md. Для упавшей работы сверяй попытку, ревизию,
 первичную ошибку и статусы соседних работ. Используй только короткие выдержки из логов.
 Остальные данные события служат доказательствами. Не меняй PR или проектные файлы.
 "@
@@ -95,6 +99,9 @@ function Publish-CiEvent {
     $stateRoot = $env:LOCALAPPDATA
     if (-not $stateRoot) { $stateRoot = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local/state' }
     $deliveryDirectory = Join-Path $stateRoot "BHS.CRG/wait-ci/$ResumeThreadId"
+    if ($Repo -ne 'pavru/bhs.crg') {
+        $deliveryDirectory = Join-Path $deliveryDirectory $Repo.ToLowerInvariant().Replace('/', '_')
+    }
     [void][IO.Directory]::CreateDirectory($deliveryDirectory)
     $receiptPath = Join-Path $deliveryDirectory "$key.delivered"
     # Keep the receipt locked during delivery. An empty receipt is safe to retry.
@@ -208,16 +215,20 @@ function Wait-ForLogPublication {
 function Wait-ForJobLog {
     $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogPath)
     $receiptPath = "$path.event.json"
+    $pendingReceipt = "$receiptPath.pending"
     $lock = [IO.FileStream]::new("$path.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
         [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
     try {
         if (Test-Path -LiteralPath $path) {
-            if (-not (Test-Path -LiteralPath $receiptPath)) { throw "Log has no receipt: $path" }
-            $receipt = Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json -AsHashtable
+            $savedReceipt = if (Test-Path -LiteralPath $pendingReceipt) { $pendingReceipt } else { $receiptPath }
+            if (-not (Test-Path -LiteralPath $savedReceipt)) { throw "Log has no receipt: $path" }
+            $receipt = Get-Content -Raw -LiteralPath $savedReceipt | ConvertFrom-Json -AsHashtable
             if ($receipt.event.event -ne 'log_ready' -or $receipt.event.job_id -ne $JobId -or
+                ($receipt.repo ?? 'pavru/bhs.crg') -ne $Repo -or
                 $receipt.event.log_path -ne $path -or $receipt.hash -ne (Get-FileHash -LiteralPath $path).Hash) {
                 throw "Saved log does not match the requested job or receipt: $path"
             }
+            if ($savedReceipt -eq $pendingReceipt) { [IO.File]::Move($pendingReceipt, $receiptPath, $true) }
             Publish-SavedLog $receipt $receiptPath
             return
         }
@@ -234,9 +245,12 @@ function Wait-ForJobLog {
             [IO.File]::WriteAllLines($temporary, [string[]]$publication.lines)
             $receipt = @{
                 event = $publication.event; hash = (Get-FileHash -LiteralPath $temporary).Hash; delivered_to = @()
+                repo = $Repo
             }
-            Save-LogReceipt $receipt $receiptPath
+            # Publish the receipt after the log. A staged receipt makes an interrupted move recoverable.
+            Save-LogReceipt $receipt $pendingReceipt
             [IO.File]::Move($temporary, $path)
+            [IO.File]::Move($pendingReceipt, $receiptPath, $true)
         }
         finally {
             if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }

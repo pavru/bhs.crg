@@ -81,5 +81,11 @@ dev-tls/
 # Ключ лицензии Six Labors для локальной сборки Release (в репозиторий не кладём)
 sixlabors.lic
 
-# Навыки OpenSpec для агентов (`openspec init`): ставятся локально у каждого, в репозиторий не едут
+# Оперативная память и локальные навыки агента.
 .agents/
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/review-and-ci/
+!/.agents/skills/ui-mockups/

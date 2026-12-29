@@ -3215,8 +3215,8 @@ SHALL быть именем из словаря темы MD3: роль цвет�
 - **THEN** `npm run ui:ratchet` красный правилом `legacy-token`
 
 #### Scenario: Перечень правил
-- **WHEN** открыт перечень правил храповика в `CLAUDE.md`
-- **THEN** в нём нет `legacy-class`, `palette` и `text-size`, а `AGENTS.md` совпадает с ним
+- **WHEN** открыт перечень правил храповика в `src/client/AGENTS.md`
+- **THEN** в нём нет `legacy-class`, `palette` и `text-size`
 
 ### Requirement: [UI-82] Отступления от MD3 названы
 `docs/UI.md` SHALL иметь раздел «Где мы отступаем от MD3 и почему». В нём перечислены все отступления
@@ -3229,7 +3229,7 @@ SHALL быть именем из словаря темы MD3: роль цвет�
 - **THEN** он назван в разделе отступлений с причиной; не названный — ошибка ревью финала
 
 #### Scenario: Гибрида в документах нет
-- **WHEN** в `docs/UI.md`, `CLAUDE.md` и `AGENTS.md` ищут «Fluent» и `--f-`
+- **WHEN** в `docs/UI.md` и `src/client/AGENTS.md` ищут «Fluent» и `--f-`
 - **THEN** находятся только история перехода и правило `legacy-token`
 
 ### Requirement: [UI-84] Строка списка list-detail

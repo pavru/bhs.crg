@@ -30,7 +30,7 @@ public class CoreOwnedTypesMigrationTests
     [Fact]
     public void Реестр_и_миграция_называют_один_список()
     {
-        var sql = File.ReadAllText(Path.Combine(RepoRoot, MigrationFile));
+        var sql = File.ReadAllText(Path.Combine(RepoPaths.Root, MigrationFile));
 
         // Положительный якорь: если разбор файла сломается, сравнение двух пустых списков
         // прошло бы молча, ничего не проверив.
@@ -63,17 +63,5 @@ public class CoreOwnedTypesMigrationTests
             Assert.DoesNotContain(' ', code);
         });
         Assert.Equal(CoreOwnedTypes.Codes.Count, CoreOwnedTypes.Codes.Distinct(StringComparer.Ordinal).Count());
-    }
-
-    private static string RepoRoot { get; } = FindRepoRoot();
-
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "CLAUDE.md")))
-            dir = dir.Parent;
-        return dir?.FullName
-            ?? throw new InvalidOperationException(
-                "Не найден корень репозитория (CLAUDE.md) выше " + AppContext.BaseDirectory);
     }
 }

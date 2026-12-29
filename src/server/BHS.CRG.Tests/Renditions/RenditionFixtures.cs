@@ -214,13 +214,7 @@ internal static class RenditionFixtures
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==");
 
     /// <summary>Файл из репозитория — пара эталонов конвертера лежит в <c>deploy/</c>.</summary>
-    public static byte[] RepoFile(params string[] path)
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "CLAUDE.md"))) dir = dir.Parent;
-        if (dir is null) throw new InvalidOperationException("Не найден корень репозитория выше " + AppContext.BaseDirectory);
-        return File.ReadAllBytes(Path.Combine([dir.FullName, .. path]));
-    }
+    public static byte[] RepoFile(params string[] path) => File.ReadAllBytes(RepoPaths.File(path));
 
     /// <summary>Поток заданной длины из нулей, который считает, сколько из него прочли.</summary>
     public sealed class Counted(long length) : Stream
