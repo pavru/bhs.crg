@@ -60,6 +60,10 @@ public partial class BackupService
             ? await db.Database.BeginTransactionAsync(ct) : null;
         // Версию проверяем под замком экземпляра до работы с типами и сохраняем снимок до commit.
         var continuationTarget = continueAtVersion is { } version ? await _identity.LockAsync(version, ct) : null;
+        var plan = continuationTarget is not null ? ValidateContinuation(manifest, continuationTarget) : null;
+        if (plan is { ChangesInstance: true })
+            await EnsureEmptyContinuationTargetAsync(lockTables: false, ct);
+
         var typeError = ImportedTypeError(manifest.DocumentTypes);
         Dictionary<Guid, TypeNamesake>? replacedTypes = null;
         try
@@ -73,7 +77,9 @@ public partial class BackupService
             warnings.Insert(0, restoreErrorPrefix + ex.Message);
             return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
         }
-        var plan = continuationTarget is not null ? await CheckContinuationAsync(manifest, continuationTarget, ct) : null;
+        if (plan is { ChangesInstance: true })
+            await EnsureEmptyContinuationTargetAsync(lockTables: true, ct);
+
         if (typeError is not null)
         {
             warnings.Insert(0, restoreErrorPrefix + typeError);

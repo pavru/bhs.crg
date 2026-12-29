@@ -51,7 +51,7 @@ public partial class BackupService
         var codes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in items)
         {
-            if (item is null || string.IsNullOrWhiteSpace(item.Code))
+            if (item is null || item.Code is null)
                 return "В резервной копии есть пустое определение типа или тип без кода.";
             if (!codes.Add(item.Code))
                 return $"В резервной копии повторяется код типа «{item.Code}».";

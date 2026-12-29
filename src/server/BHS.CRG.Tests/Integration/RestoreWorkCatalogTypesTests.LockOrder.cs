@@ -23,6 +23,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
     private const string DuplicateCode = "DuplicateArchiveTypeCode";
     private const string ContinueSourceMode = "continue-source";
     private const string StaleIdentityMessage = "Идентичность экземпляра уже изменилась";
+    private const string OccupiedTargetMessage = "только на чистом назначении";
 
     [Theory]
     [InlineData(true, false)]
@@ -121,7 +122,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
     [InlineData("preserve-target", 0, false, null)]
     [InlineData(ContinueSourceMode, 0, false, null)]
     [InlineData(ContinueSourceMode, -1, false, StaleIdentityMessage)]
-    [InlineData(ContinueSourceMode, 0, true, "только на чистом назначении")]
+    [InlineData(ContinueSourceMode, 0, true, OccupiedTargetMessage)]
     public async Task RestoreChecksContinuationBeforeReportingDuplicateTypeCode(
         string identityMode, int versionOffset, bool occupied, string? conflict)
     {
@@ -181,8 +182,11 @@ public sealed partial class RestoreWorkCatalogTypesTests
         Assert.Equal(before, await identity.ReadAsync(default));
     }
 
-    [Fact]
-    public async Task ContinueSourceRejectsStaleVersionWhileTypeLockIsHeld()
+    [Theory]
+    [InlineData(false, -1, StaleIdentityMessage)]
+    [InlineData(true, 0, OccupiedTargetMessage)]
+    public async Task ContinueSourceRejectsStaleVersionOrOccupiedTargetWhileTypeLockIsHeld(
+        bool occupied, int versionOffset, string conflict)
     {
         await host.ResetDatabaseAsync();
         using var setup = host.Services.CreateScope();
@@ -191,14 +195,86 @@ public sealed partial class RestoreWorkCatalogTypesTests
         var before = await identity.ReadAsync(default);
         var manifest = WithProjectSections(CopyWithTypeUpdate(target, renameInPlace: true), Guid.NewGuid());
         var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        var construction = Construction.Create("Занятая стройка", Guid.NewGuid());
+        if (occupied)
+        {
+            db.Constructions.Add(construction);
+            await db.SaveChangesAsync();
+        }
         await using var holding = await db.Database.BeginTransactionAsync();
         await db.Database.ExecuteSqlAsync($"""
             SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CatalogTypeReplacement}, hashtext(CAST({target.Id} AS text)))
             """);
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await RestoreOverHttpAsync(setup, manifest, ContinueSourceMode, before.Version - 1, StaleIdentityMessage, deadline.Token);
+        await RestoreOverHttpAsync(setup, manifest, ContinueSourceMode, before.Version + versionOffset, conflict, deadline.Token);
         Assert.Equal(before, await identity.ReadAsync(default));
+        Assert.Equal(occupied, await db.Constructions.AnyAsync(item => item.Id == construction.Id));
+    }
+
+    [Fact]
+    public async Task ContinueSourceRechecksDestinationAfterWaitingForTypes()
+    {
+        await host.ResetDatabaseAsync();
+        using var setup = host.Services.CreateScope();
+        var target = await CreateTypeAsync(setup, "TypeBeforeDestinationWasOccupied");
+        var identity = setup.ServiceProvider.GetRequiredService<InstanceIdentityStore>();
+        var before = await identity.ReadAsync(default);
+        var manifest = WithProjectSections(CopyWithTypeUpdate(target, renameInPlace: true), Guid.NewGuid());
+        var construction = Construction.Create("Стройка до взятия замка", Guid.NewGuid());
+        ArrangeWrite(target.Id, writeFirst: true, async ct =>
+        {
+            using var editor = host.Services.CreateScope();
+            var db = editor.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Constructions.Add(construction);
+            await db.SaveChangesAsync(ct);
+        });
+
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await RestoreOverHttpAsync(setup, manifest, ContinueSourceMode, before.Version, OccupiedTargetMessage, deadline.Token);
+            Assert.Null(host.BeforeTypeDelete.BeforeLock);
+        }
+        finally
+        {
+            host.BeforeTypeDelete.BeforeLock = null;
+        }
+
+        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.True(await db.Constructions.AnyAsync(item => item.Id == construction.Id));
+        await AssertRestoredCodeAsync(db, target, manifest.DocumentTypes[0], applied: false);
+        Assert.Equal(before, await identity.ReadAsync(default));
+    }
+
+    [Fact]
+    public async Task RestoreRecreatesTypeWithEmptyCodeFromStandardExport()
+    {
+        await host.ResetDatabaseAsync();
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit);
+        using var response = await editor.PostAsJsonAsync("/api/document-types/", new
+        {
+            name = "Тип с пустым кодом",
+            code = string.Empty,
+            kind = "Composite",
+            schema = """{"fields":[]}""",
+            module = "core",
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        using var setup = host.Services.CreateScope();
+        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        var emptyCode = db.DocumentTypes.AsNoTracking().Where(type => type.Code == string.Empty);
+        var originalId = await emptyCode.Select(type => type.Id).SingleAsync();
+        var (stream, _) = await setup.ServiceProvider.GetRequiredService<BackupService>().ExportAsync(BackupScope.Configuration);
+        using var archive = stream;
+        Assert.Equal(1, await emptyCode.ExecuteDeleteAsync());
+
+        archive.Position = 0;
+        using var importing = host.Services.CreateScope();
+        var report = await importing.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(archive);
+        Assert.True(report.Success, string.Join(" | ", report.Warnings));
+        Assert.Equal(originalId, await emptyCode.Select(type => type.Id).SingleAsync());
     }
 
     private async Task<RestoreReport?> RestoreOverHttpAsync(IServiceScope setup, BackupManifest manifest,
