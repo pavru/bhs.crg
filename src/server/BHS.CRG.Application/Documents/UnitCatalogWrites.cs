@@ -1,5 +1,4 @@
 using System.Text.Json;
-using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
@@ -12,21 +11,31 @@ public interface IUnitCatalogWritePermission
 }
 
 /// <summary>Предметная правка относится к типу самой записи, включая прежний корень единиц.</summary>
-public sealed class UnitCatalogWrites(IUnitCatalogWritePermission permission, IRepository<DocumentType> types)
+public sealed class UnitCatalogWrites(IUnitCatalogWritePermission permission, IDocumentTypeRepository types)
 {
     private const string KeyChangeRefusal = "Для переноса ключей системных единиц измерения требуется предметное право.";
 
     public static IReadOnlyDictionary<Guid, DocumentType>? Family(IReadOnlyList<DocumentType> definitions) =>
         CoreDirectories.ReferenceFamily(definitions, CoreRecordTypes.UnitCode);
 
-    public async Task EnsureAllowedAsync(IEnumerable<Guid> typeIds, CancellationToken ct,
-        IReadOnlyList<DocumentType>? definitions = null)
+    public Task EnsureAllowedAsync(IEnumerable<Guid> typeIds, CancellationToken ct,
+        IReadOnlyList<DocumentType>? definitions = null) =>
+        EnsureAllowedAsync(typeIds, ct, definitions, forObjectWrite: false);
+
+    public Task EnsureStableAllowedAsync(IEnumerable<Guid> typeIds, CancellationToken ct) =>
+        EnsureAllowedAsync(typeIds, ct, definitions: null, forObjectWrite: true);
+
+    private async Task EnsureAllowedAsync(IEnumerable<Guid> typeIds, CancellationToken ct,
+        IReadOnlyList<DocumentType>? definitions, bool forObjectWrite)
     {
         // Обычные ворота маршрута остаются обязательными. Эта проверка ограничивает только семейство.
         if (await permission.IsGrantedAsync(ct)) return;
         var targets = typeIds.ToHashSet();
         if (targets.Count == 0) return;
-        var family = Family(definitions ?? await types.GetAllAsync(ct));
+        definitions ??= forObjectWrite
+            ? await types.ReadStableDefinitionsForObjectWriteAsync(ct)
+            : await types.GetAllAsync(ct);
+        var family = Family(definitions);
         if (family is not null && targets.Overlaps(family.Keys))
             throw new ForbiddenException("Для изменения системных единиц измерения требуется предметное право.");
     }

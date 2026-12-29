@@ -56,7 +56,7 @@ public partial class CommonDataHandlers(
         if (!cmd.CreateAnyway) await EnsureNoArchivedTwinAsync(cmd, ct);
 
         var entry = DomainObject.Create(cmd.CompositeTypeId, cmd.DisplayName, cmd.Data, cmd.Scope, cmd.ScopeId, cmd.Aliases);
-        await objects.CreateCatalogEntryAsync(entry, ct);
+        await objects.CreateCatalogEntryAsync(entry, ct, token => unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], token));
         return entry;
     }
 
@@ -115,9 +115,15 @@ public partial class CommonDataHandlers(
         // пронесла бы мимо охраны что угодно (issue #957).
         await Schema.WriteGuard.EnsureAllowedAsync(
             entry.Data, data, entry.CompositeTypeId, typeRepo, primitiveRepo, objects, ct);
-        entry.Update(cmd.DisplayName, data, cmd.Aliases);
-        repo.Update(entry);
-        await objects.SaveSeenAsync(entry, cmd.Seen, ct);
+
+        async Task ApplyAsync(CancellationToken token)
+        {
+            await unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], token);
+            entry.Update(cmd.DisplayName, data, cmd.Aliases);
+            repo.Update(entry);
+        }
+
+        await objects.SaveSeenAsync(entry, cmd.Seen, ct, ApplyAsync);
         return entry;
     }
 
@@ -184,6 +190,7 @@ public partial class CommonDataHandlers(
         // ⚠️ ПОСЛЕДНИМ из отказов: по нему адрес предлагает принудительное удаление, а предлагать
         // его записи, которую держит ещё и ядро, нельзя.
         var release = moduleGate(await holders.FindAsync([id], ct));
+        await unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], ct);
         repo.Remove(entry);
         await locked.SaveAsync(ct);
         return (entry, release);

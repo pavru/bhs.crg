@@ -16,10 +16,12 @@ namespace BHS.CRG.Infrastructure.Persistence;
 public partial class DomainObjectRepository(AppDbContext db) : Repository<DomainObject>(db), IDomainObjectRepository,
     IDocumentReferenceSourceReader
 {
-    public async Task CreateCatalogEntryAsync(DomainObject entry, CancellationToken ct = default)
+    public async Task CreateCatalogEntryAsync(DomainObject entry, CancellationToken ct = default,
+        Func<CancellationToken, Task>? beforeSave = null)
     {
         await using var own = await OwnTransactionAsync(ct);
         await CatalogTypeReplacementLock.EnsureReferenceAsync(Db, entry.CompositeTypeId, ct);
+        if (beforeSave is not null) await beforeSave(ct);
         await AddAsync(entry, ct);
         await SaveChangesAsync(ct);
         if (own is not null) await own.CommitAsync(ct);
@@ -49,7 +51,8 @@ public partial class DomainObjectRepository(AppDbContext db) : Repository<Domain
             .ThenInclude(f => f!.GeneratedFiles)
             .FirstOrDefaultAsync(o => o.Id == id, ct);
 
-    public async Task SaveSeenAsync(DomainObject entry, string seen, CancellationToken ct = default)
+    public async Task SaveSeenAsync(DomainObject entry, string seen, CancellationToken ct = default,
+        Func<CancellationToken, Task>? beforeSave = null)
     {
         // Своя транзакция — если вызывающий не открыл её сам: блокировка строки живёт до фиксации.
         await using var own = Db.Database.CurrentTransaction is null
@@ -62,6 +65,7 @@ public partial class DomainObjectRepository(AppDbContext db) : Repository<Domain
             .ToListAsync(ct);
         if (stored.Count == 0) throw new BHS.CRG.Domain.Common.NotFoundException();
         RecordSeen.Ensure(stored[0].ToString(System.Globalization.CultureInfo.InvariantCulture), seen);
+        if (beforeSave is not null) await beforeSave(ct);
 
         await Db.SaveChangesAsync(ct);
         if (own is not null) await own.CommitAsync(ct);

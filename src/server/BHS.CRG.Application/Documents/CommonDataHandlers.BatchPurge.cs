@@ -89,6 +89,7 @@ public partial class CommonDataHandlers :
                 "Ничего не удалено. Сверьте число и подтвердите заново.", now);
 
         // Одно сохранение — одна транзакция: отказ базы на любой записи оставляет на месте все.
+        await unitWrites.EnsureStableAllowedAsync(entries.Select(entry => entry.CompositeTypeId), ct);
         foreach (var entry in entries) repo.Remove(entry);
         await locked.SaveAsync(ct);
         return (entries, now);

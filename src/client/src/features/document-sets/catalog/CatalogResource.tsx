@@ -200,7 +200,10 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
     ? system.workTypeRecordTypeIds.includes(selectedType.id) : inWorkTypeFamily({ compositeTypeId: selectedType.id })));
   const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
   const branchRows = useWorkTypeBranch(branch, scope, scopeId);
-  const batch = usePurgeBatchControls({ scope, scopeId, type: groupDirectory ? undefined : selectedType, enabled: !projectionUnavailable });
+  const canPurgeBatch = !selectedType || typesById.get(selectedType.id)?.canPurgeBatch !== false;
+  const batch = usePurgeBatchControls({
+    scope, scopeId, type: groupDirectory ? undefined : selectedType, enabled: !projectionUnavailable && canPurgeBatch,
+  });
 
   // Записи справа: фильтр по тексту + выбранному типу.
   const matchType = (e: CommonDataEntry) =>

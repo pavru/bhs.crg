@@ -22,7 +22,7 @@ export function usePurgeBatchControls({ scope, scopeId, type, enabled = true }: 
   enabled?: boolean;
 }) {
   const allowed = useCan().permission('core.catalog.purge');
-  const dormant = usePurgeBatchAvailable(allowed);
+  const dormant = usePurgeBatchAvailable(enabled && allowed);
   const offered = enabled && allowed && !!type && (dormant.data?.available ?? dormant.isError);
   // Предел пакета — серверный. Не узнали — панель не ограничивает: откажет сам сервер, словами.
   const limit = dormant.data?.limit ?? Infinity;

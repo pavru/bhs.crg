@@ -9,6 +9,7 @@ export type SystemCatalogType = CatalogType & {
   deleteEditor: string | null;
   archiveEditor: string | null;
   unarchiveEditor: string | null;
+  canPurgeBatch?: boolean;
 };
 export type CatalogTree = { code: string; label: string; createEditor: string | null };
 export type CatalogGroup = {

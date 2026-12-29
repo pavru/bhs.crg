@@ -52,7 +52,9 @@ public class RecordArchiveHandlers(
         // нечем вернуть, осталась бы в архиве навсегда. Снять признак — всегда благо.
         if (cmd.Archived) EnsureCoreType(type);
 
-        switch (await archive.SetAsync(cmd.Id, cmd.Archived, ct))
+        var outcome = await archive.SetAsync(cmd.Id, cmd.Archived, ct,
+            (typeId, token) => unitWrites.EnsureStableAllowedAsync([typeId], token));
+        switch (outcome)
         {
             case ArchiveOutcome.Changed:
                 // Журнал — после действия и только когда оно что-то изменило (см. IActivityLog). Это

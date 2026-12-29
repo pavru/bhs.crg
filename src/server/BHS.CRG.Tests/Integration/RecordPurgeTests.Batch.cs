@@ -3,9 +3,12 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using BHS.CRG.Modules.Costs;
 using BHS.CRG.Tests.Support;
+using Mediator;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
 
@@ -31,6 +34,8 @@ public partial class RecordPurgeTests
         using var allowed = await GrantedSignIn.WithPermissionsAsync(host,
             CorePermissions.CatalogRead, CorePermissions.CatalogPurge, CorePermissions.UnitsEdit);
         using var subjectOnly = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.UnitsEdit);
+        await AssertPurgeBatchActionsAsync(purge, false);
+        await AssertPurgeBatchActionsAsync(allowed, true);
         var singleRequest = new { references = 1 };
         var batchRequest = new { records = new[] { Seen(other, 1), Seen(child, 2) }, references = 3 };
         Assert.Equal(HttpStatusCode.Forbidden, (await purge.PostAsJsonAsync($"{common}/{single}/purge", singleRequest)).StatusCode);
@@ -51,6 +56,55 @@ public partial class RecordPurgeTests
         (await allowed.PostAsJsonAsync(batch, batchRequest)).EnsureSuccessStatusCode();
         foreach (var id in new[] { single, child, other })
             Assert.Equal(HttpStatusCode.NotFound, (await allowed.GetAsync($"{common}/{id}")).StatusCode);
+
+        async Task AssertPurgeBatchActionsAsync(HttpClient client, bool offered)
+        {
+            var catalog = await client.GetFromJsonAsync<JsonElement>(common + "/system-catalog");
+            var types = catalog.GetProperty("types").EnumerateArray().ToDictionary(type => type.GetProperty("id").GetGuid());
+            Assert.Equal(offered, types[unitType].GetProperty("canPurgeBatch").GetBoolean());
+            Assert.Equal(offered, types[subtype].GetProperty("canPurgeBatch").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public async Task SingleAndBatchPurgeRequireAStableUnitFamily()
+    {
+        const string common = "/api/common-data";
+        const string batch = common + "/purge-batch";
+        var root = await TypeAsync(CoreRecordTypes.UnitCode, "Единицы измерения");
+        var changing = await TypeAsync("ChangingPurgeFamily", "Параллельная смена семейства");
+        var unit = await EntryAsync(changing, "Единица из прежнего справочника");
+        var ordinary = await OwnPositionAsync();
+        await using var probe = await HeldTogetherAsync((unit, 1), (ordinary, 1));
+        using var purge = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogRead, CorePermissions.CatalogPurge);
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = deadline.Token;
+        var request = new { records = new[] { Seen(ordinary, 1), Seen(unit, 1) }, references = 2 };
+
+        await using (var definition = await db.Database.BeginTransactionAsync(ct))
+        {
+            await mediator.Send(new UpdateDocumentTypeCommand(changing, "Параллельная смена семейства", "ChangingPurgeFamily", root), ct);
+            await AssertPurgeAsync(HttpStatusCode.Conflict);
+            await definition.CommitAsync(ct);
+        }
+
+        await AssertPurgeAsync(HttpStatusCode.Forbidden);
+        foreach (var id in new[] { unit, ordinary })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await purge.GetAsync($"{common}/{id}", ct)).StatusCode);
+            Assert.Empty(await PurgedAsync(id));
+        }
+
+        async Task AssertPurgeAsync(HttpStatusCode expected)
+        {
+            using var single = await purge.PostAsJsonAsync($"{common}/{unit}/purge", new { references = 1 }, ct);
+            Assert.Equal(expected, single.StatusCode);
+            using var mixed = await purge.PostAsJsonAsync(batch, request, ct);
+            Assert.Equal(expected, mixed.StatusCode);
+        }
     }
 
     /// <summary>

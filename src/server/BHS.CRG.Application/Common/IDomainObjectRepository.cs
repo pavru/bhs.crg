@@ -10,7 +10,9 @@ namespace BHS.CRG.Application.Common;
 /// </summary>
 public interface IDomainObjectRepository : IRepository<DomainObject>
 {
-    Task CreateCatalogEntryAsync(DomainObject entry, CancellationToken ct = default);
+    /// <summary>Проверка beforeSave выполняется в транзакции после захвата типа и до записи карточки.</summary>
+    Task CreateCatalogEntryAsync(DomainObject entry, CancellationToken ct = default,
+        Func<CancellationToken, Task>? beforeSave = null);
 
     Task<HashSet<Guid>> OnecMatchTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct);
     Task<HashSet<Guid>> NomenclatureGroupTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct);
@@ -114,12 +116,13 @@ public interface IDomainObjectRepository : IRepository<DomainObject>
     /// Сохранить правку объекта, собранную по версии <paramref name="seen" /> (issue #1214): строка
     /// блокируется, её версия сверяется с названной, и только потом идёт запись — сверка и запись
     /// неразрывны. Не совпала — <see cref="BHS.CRG.Domain.Common.ConflictException" />, и не записано
-    /// ничего.
+    /// ничего. Переданная проверка beforeSave выполняется после сверки версии под той же блокировкой.
     ///
     /// <para>Сверки при чтении мало: два сохранения, пришедшие почти разом, оба прочли бы запись, оба
     /// прошли бы сверку и оба записали — побеждало бы последнее, и оба получали бы «сохранено».</para>
     /// </summary>
-    Task SaveSeenAsync(DomainObject entry, string seen, CancellationToken ct = default);
+    Task SaveSeenAsync(DomainObject entry, string seen, CancellationToken ct = default,
+        Func<CancellationToken, Task>? beforeSave = null);
 
     /// <summary>
     /// Прочитать объекты ПОД БЛОКИРОВКОЙ строк — для писателя, который правит данные не по версии, а

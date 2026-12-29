@@ -10,9 +10,11 @@ import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
 import { SystemCommonDataPage } from './SystemCommonDataPage';
 
 vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn() } }));
+const grants = vi.hoisted(() => ({ purge: false }));
 vi.mock('@/shared/api/access', async importOriginal => ({
   ...await importOriginal<typeof import('@/shared/api/access')>(),
-  useCan: () => ({ permission: (right: string) => right === 'core.catalog.read' || right === 'core.worktypes.edit' }),
+  useCan: () => ({ permission: (right: string) =>
+    right === 'core.catalog.read' || right === 'core.worktypes.edit' || grants.purge && right === 'core.catalog.purge' }),
 }));
 
 const rootId = '93b1a04e-aa9a-4a2d-b897-6bc72d054e41';
@@ -51,6 +53,7 @@ function openBranch(typeId: string, catalog = projection) {
   });
   vi.mocked(apiClient.get).mockImplementation(async path => {
     if (path === '/common-data/system-catalog') return { data: catalog };
+    if (path === '/common-data/purge-batch/available') return { data: { available: true, limit: 200 } };
     if (path === '/work-types') return { data: [assigned, sibling] };
     if (path === '/work-types/groups') return {
       data: [{ id: branchId, name: 'Этаж', parentId: null, version: '1', path: ['Этаж'] }],
@@ -65,7 +68,28 @@ function openBranch(typeId: string, catalog = projection) {
   ]}><SnackbarProvider><SystemCommonDataPage /></SnackbarProvider></MemoryRouter></QueryClientProvider>);
 }
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); grants.purge = false; });
+
+it.each([false, true, undefined])('применяет разрешение пакетной очистки выбранного типа: %s', async canPurgeBatch => {
+  grants.purge = true;
+  const unitId = 'c65faf11-1a73-4286-bb58-d05ce1f926c6';
+  const unitType = { ...type(unitId, 'Единицы измерения'), canPurgeBatch };
+  openBranch(unitId, {
+    ...projection,
+    entries: [entry('unit', unitId, 'Метр')],
+    types: [unitType],
+    workTypeRootId: null,
+    workTypeTypeIds: [],
+  });
+  expect(await screen.findByText('Метр')).toBeTruthy();
+  const menu = { name: 'Очистка: Единицы измерения' };
+  if (canPurgeBatch === false) {
+    expect(screen.queryByRole('button', menu)).toBeNull();
+    expect(vi.mocked(apiClient.get).mock.calls.some(([path]) => path === '/common-data/purge-batch/available')).toBe(false);
+  } else {
+    expect(await screen.findByRole('button', menu)).toBeTruthy();
+  }
+});
 
 it.each([rootId, '__work-type__'])('читает общую ветку %s без схемы и экземпляров корня', async typeId => {
   openBranch(typeId);
