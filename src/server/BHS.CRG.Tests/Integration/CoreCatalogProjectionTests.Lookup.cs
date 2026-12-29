@@ -19,6 +19,42 @@ namespace BHS.CRG.Tests.Integration;
 public sealed partial class CoreCatalogProjectionTests
 {
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task LegacySupplierArticleKeepsItsPlaceInTheInvoiceForm(bool supplierRequired, bool canonicalRequired)
+    {
+        await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единицы");
+        const string supplierKey = "АртикулПоставщика";
+        var supplierRule = supplierRequired ? "\"required\":true" : """ "tags":["identity:2"] """;
+        var root = await seed.TypeAsync("LegacyInvoiceMaterials", "Материалы для счёта", $$"""
+            {"tags":["role.nomenclature"],"fields":[
+              {"key":"Наименование","type":"string","tags":["identity:1"]},
+              {"key":"Артикул","type":"string","required":{{JsonSerializer.Serialize(canonicalRequired)}}},
+              {"key":"{{supplierKey}}","type":"string",{{supplierRule}}}]}
+            """);
+        var before = await TypeSnapshotAsync(root.Id);
+        var inventory = await InventoryAsync(CoreRecordTypes.Nomenclature);
+        Assert.Equal(root.Id, inventory.RootId);
+        Assert.Contains($"поле «{supplierKey}»", inventory.Reason);
+        Assert.Equal(new CoreCatalogProjectionResult(false, inventory.Reason), await ProjectAsync(CoreRecordTypes.Nomenclature));
+        Assert.Equal(before, await TypeSnapshotAsync(root.Id));
+
+        using var scope = fixture.Services.CreateScope();
+        var intake = scope.ServiceProvider.GetRequiredService<INomenclatureIntake>();
+        var form = Assert.Single(await intake.DescribeAsync(), kind => kind.TypeId == root.Id);
+        Assert.Empty(form.Refusals);
+        var supplier = Assert.Single(form.Fields, field => field.Key == supplierKey);
+        Assert.Equal((supplierRequired, !supplierRequired), (supplier.Required, supplier.Identity));
+        Assert.Null(supplier.Tag);
+        Assert.DoesNotContain(FunctionalTag.NomenclatureArticle, form.Mapped ?? []);
+        if (canonicalRequired)
+            Assert.Equal(supplier, form.Fields.First(field => field.Key is "Артикул" || field.Key == supplierKey));
+        else
+            Assert.DoesNotContain(form.Fields, field => field.Key == "Артикул");
+    }
+
+    [Theory]
     [InlineData(false, "Изделие", "Марка", "Кабель", "ВВГ")]
     [InlineData(true, "Сокращение", "Классификатор", "шт", "ОКЕИ")]
     public async Task LegacyCatalog_KeepsSavedCsvMatchingByCompoundIdentity(bool isUnit, string firstKey,

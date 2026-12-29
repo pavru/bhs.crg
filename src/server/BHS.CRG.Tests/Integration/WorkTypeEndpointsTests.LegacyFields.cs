@@ -319,7 +319,7 @@ public partial class WorkTypeEndpointsTests
     [InlineData(true)]
     public async Task EstimateQuickCreate_UsesProjectedLegacyFieldsInBothEndpointsAndModulePort(bool useSubtype)
     {
-        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
+        var units = await ProjectEstimateUnitsAsync();
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
             {"fields":[{"key":"Шифр","type":"string","tags":["identity:1"]},
                 {"key":"Работа","type":"string","tags":["identity:2"]},
@@ -329,6 +329,7 @@ public partial class WorkTypeEndpointsTests
         var child = useSubtype ? await seed.TypeAsync("СпециальныеРаботы", "Специальные работы", parentId: type.Id) : null;
         var okei = await seed.TypeAsync("ОКЕИ", "ОКЕИ", parentId: units.Id);
         var metre = await seed.RecordAsync(okei.Id, "м");
+        await CheckEstimateProjectionAsync(type, refusal: null);
         using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
         using var created = await estimator.PostAsJsonAsync("/api/work-types", new
         {
@@ -364,7 +365,7 @@ public partial class WorkTypeEndpointsTests
     [InlineData(true, "doc-ref")]
     public async Task EstimateQuickCreate_UsesCanonicalFieldsWhileProjectionIsDeferred(bool hasSingleIdentity, string unitKind)
     {
-        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
+        var units = await ProjectEstimateUnitsAsync();
         var nameTags = hasSingleIdentity ? ""","tags":["identity"]""" : "";
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
             {"fields":[{"key":"Код","type":"string"},{"key":"Наименование","type":"string"{{nameTags}}},
@@ -372,6 +373,9 @@ public partial class WorkTypeEndpointsTests
             """);
         await seed.RecordAsync(type.Id, "Старая карточка", """{"Код":"00","Наименование":"Старая карточка"}""");
         var metre = await seed.RecordAsync(units.Id, "м");
+        var refusal = hasSingleIdentity ? "один компонент" : unitKind == "doc-ref"
+            ? "несовместимый вид или цель ссылки" : "карточек без допустимой ссылки";
+        await CheckEstimateProjectionAsync(type, refusal);
         using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
         using var created = await estimator.PostAsJsonAsync("/api/work-types", new
         {
@@ -406,7 +410,7 @@ public partial class WorkTypeEndpointsTests
     public async Task DeferredWorkType_ReadsStoredUnitAndKeepsTheCanonicalFieldForQuickWrite(
         string actualUnit, bool canonical, bool hasLegacy, bool hasBoth, string legacyKind)
     {
-        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
+        var units = await ProjectEstimateUnitsAsync();
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
             {"fields":[{"key":"Код","type":"string","tags":["identity:1"]},{"key":"Наименование","type":"string","tags":["identity:2"]},
               {"key":"ЕдиницаУчёта","type":"{{legacyKind}}","typeId":"{{units.Id}}"},
@@ -421,6 +425,7 @@ public partial class WorkTypeEndpointsTests
         if (hasBoth) fields[actualUnit] = WorkTypeSeed.Ref(await seed.RecordAsync(units.Id, "шт"));
         var old = await seed.RecordAsync(type.Id, "Трасса", JsonSerializer.Serialize(fields));
         var known = canonical || hasLegacy;
+        var catalog = await CheckEstimateProjectionAsync(type, "несколько полей");
 
         using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
         var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=01")).EnumerateArray());
@@ -431,8 +436,6 @@ public partial class WorkTypeEndpointsTests
         using var scope = fixture.Services.CreateScope();
         var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
         Assert.Equal(known ? (Guid?)metre.Id : null, Assert.Single((await port.GetAsync([old.Id]))!).UnitId);
-        var catalog = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()), item => item.RootId == type.Id);
-        Assert.Contains("несколько полей", catalog.Reason);
         Assert.Equal(new CoreCatalogUnitValue(known ? "reference" : "unknown", 1, 0), Assert.Single(catalog.Units));
         using var created = await estimator.PostAsJsonAsync("/api/work-types", new
         {
@@ -453,7 +456,7 @@ public partial class WorkTypeEndpointsTests
     [InlineData("identity:1")]
     public async Task DeferredWorkType_KeepsTaggedCipherForEstimateAndModuleLookup(string codeTag)
     {
-        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
+        var units = await ProjectEstimateUnitsAsync();
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
             {"fields":[{"key":"Шифр","type":"string","tags":["{{codeTag}}"]},
                 {"key":"Код","type":"string"},{"key":"Наименование","type":"string"},
@@ -462,6 +465,7 @@ public partial class WorkTypeEndpointsTests
         var old = await seed.RecordAsync(type.Id, "Монтаж", """
             {"Шифр":"PRJ-717","Код":"INTERNAL-019","Наименование":"Монтаж"}
             """);
+        await CheckEstimateProjectionAsync(type, "один компонент");
         using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
         var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=PRJ-717"))
             .EnumerateArray());
@@ -478,7 +482,7 @@ public partial class WorkTypeEndpointsTests
     [InlineData(true)]
     public async Task DeferredWorkType_UsesSecondIdentityComponentAsName(bool hasAuxiliaryName)
     {
-        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
+        var units = await ProjectEstimateUnitsAsync();
         var auxiliary = hasAuxiliaryName ? """,{"key":"Наименование","type":"string"}""" : "";
         var type = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Старый классификатор", $$"""
             {"fields":[{"key":"Код","type":"string"},{"key":"Работа","type":"string","tags":["identity:2"]},
@@ -486,6 +490,7 @@ public partial class WorkTypeEndpointsTests
             """);
         var old = await seed.RecordAsync(type.Id, "Монтаж", """{"Код":"PRJ-717","Работа":"Монтаж"}""");
         var metre = await seed.RecordAsync(units.Id, "м");
+        await CheckEstimateProjectionAsync(type, "один компонент");
         using var estimator = await AccessProbe.SignInAsync(fixture, "Estimator", "wt");
         var choice = Assert.Single((await estimator.GetFromJsonAsync<JsonElement>("/api/work-types?purpose=choice&q=PRJ-717"))
             .EnumerateArray());

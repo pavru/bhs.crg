@@ -8,6 +8,7 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Costs;
 using Mediator;
@@ -52,7 +53,7 @@ public partial class NomenclatureIntakeTests(InvoiceLineHost host) : InvoiceLine
         var type = await TypeAsync("ProjectionInvoiceItem", "Позиция из счёта", """
             {"fields":[{"key":"Название","type":"string","tags":["identity:1"]},
               {"key":"КодПоставщика","title":"Артикул поставщика","type":"string",
-                "tags":["identity:2","nomenclature.article"]}]}
+                "tags":["identity:2"]}]}
             """, root);
         using var scope = host.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
@@ -60,6 +61,17 @@ public partial class NomenclatureIntakeTests(InvoiceLineHost host) : InvoiceLine
         Assert.NotNull(plan.Reason);
         Assert.Equal(new CoreCatalogProjectionResult(false, plan.Reason),
             await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature)));
+
+        var kinds = (await client.GetFromJsonAsync<JsonElement>("/api/nomenclature/intake")).GetProperty("kinds");
+        var kind = Assert.Single(kinds.EnumerateArray(), item => item.GetProperty("typeId").GetGuid() == type);
+        Assert.Empty(kind.GetProperty("refusals").EnumerateArray());
+        Assert.DoesNotContain(kind.GetProperty("mapped").EnumerateArray(),
+            tag => tag.GetString() == FunctionalTag.NomenclatureArticle);
+        var articleField = Assert.Single(kind.GetProperty("fields").EnumerateArray(),
+            field => field.GetProperty("title").GetString() == "Артикул поставщика");
+        var articleKey = articleField.GetProperty("key").GetString()!;
+        Assert.Equal("КодПоставщика", articleKey);
+        Assert.Equal(JsonValueKind.Null, articleField.GetProperty("tag").ValueKind);
 
         var invoice = await CreateAsync(client);
         const string article = "BOX-2S3";
@@ -73,7 +85,7 @@ public partial class NomenclatureIntakeTests(InvoiceLineHost host) : InvoiceLine
             values = new Dictionary<string, string?>
             {
                 ["Название"] = source.GetProperty("supplierText").GetString(),
-                ["КодПоставщика"] = source.GetProperty("supplierCode").GetString(),
+                [articleKey] = source.GetProperty("supplierCode").GetString(),
             },
             refs = new Dictionary<string, Guid>(),
         });
