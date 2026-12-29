@@ -26,15 +26,8 @@ public sealed partial class ModuleTypeProjectionHandler
                 try
                 {
                     if (ProjectPreviousCatalog(spec, catalog, tags, schemas) is not { } projected) continue;
-                    if (originals.GetValueOrDefault(projected.Id) is { } original)
-                    {
-                        var projectedKeys = DocumentTypeSchemaReader.OwnFields(projected.Schema)
-                            .Select(field => field.Key).ToHashSet();
-                        var removed = DocumentTypeSchemaReader.OwnFields(original.Schema).Select(field => field.Key)
-                            .Where(key => !projectedKeys.Contains(key)).ToArray();
-                        if (removed.Length > 0)
-                            conflicts.Add((spec.Code, $"Прежний проектор удалит существующие поля: {string.Join(", ", removed)}."));
-                    }
+                    if (PreviousRemovedFieldsConflict(originals.GetValueOrDefault(projected.Id), projected) is { } removed)
+                        conflicts.Add((spec.Code, removed));
 
                     var index = catalog.FindIndex(type => type.Id == projected.Id);
                     if (index >= 0) catalog[index] = projected;
@@ -56,6 +49,15 @@ public sealed partial class ModuleTypeProjectionHandler
         {
             foreach (var schema in schemas) schema.Dispose();
         }
+    }
+
+    private static string? PreviousRemovedFieldsConflict(DocumentType? original, DocumentType projected)
+    {
+        if (original is null) return null;
+        var projectedKeys = DocumentTypeSchemaReader.OwnFields(projected.Schema).Select(field => field.Key).ToHashSet();
+        var removed = DocumentTypeSchemaReader.OwnFields(original.Schema).Select(field => field.Key)
+            .Where(key => !projectedKeys.Contains(key)).ToArray();
+        return removed.Length == 0 ? null : $"Прежний проектор удалит существующие поля: {string.Join(", ", removed)}.";
     }
 
     private static string? PreviousWorkLookupConflict(IReadOnlyList<DocumentType> before,
@@ -93,7 +95,7 @@ public sealed partial class ModuleTypeProjectionHandler
 
         if (existing is null && all.Any(type =>
             string.Equals(type.Name.Trim(), spec.Name.Trim(), StringComparison.OrdinalIgnoreCase))) return null;
-        var schema = JsonDocument.Parse(Schema(spec, existing?.Schema, targets).ToJsonString());
+        var schema = JsonDocument.Parse(Schema(spec, existing?.Schema, targets, checkPreviousTitles: true).ToJsonString());
         schemas.Add(schema);
         if (existing is not null)
         {
@@ -104,6 +106,19 @@ public sealed partial class ModuleTypeProjectionHandler
             null, schema, spec.Module, TypeVisibility.Shared, storage: spec.Storage, editLevel: spec.Level);
         EnsureCardinalityHolds(tags, projected, all, spec);
         return projected;
+    }
+
+    // 3.6.16 читает moduleTitle только при непустом title, оба значения — строго как строки.
+    private static void CheckPreviousTitle(JsonObject field, string key)
+    {
+        if (!string.IsNullOrEmpty(Text("title"))) _ = Text(SchemaFieldModuleTitle.Property);
+
+        string? Text(string property)
+        {
+            if (field[property] is not { } value) return null;
+            if (value is JsonValue scalar && scalar.TryGetValue<string>(out var text)) return text;
+            throw new ConflictException($"Прежний проектор ожидает строку в свойстве «{property}» поля «{key}».");
+        }
     }
 
     /// <summary>Неизменённое заводское определение, которое проекция может воссоздать.</summary>

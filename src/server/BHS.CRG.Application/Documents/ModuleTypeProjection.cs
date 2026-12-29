@@ -284,7 +284,8 @@ public sealed partial class ModuleTypeProjectionHandler(IRepository<DocumentType
     /// работа администратора, и проекция о ней ничего не знает.
     /// </summary>
     private static JsonObject Schema(
-        ModuleTypeSpec spec, JsonDocument? existing, IReadOnlyDictionary<string, Guid> targets)
+        ModuleTypeSpec spec, JsonDocument? existing, IReadOnlyDictionary<string, Guid> targets,
+        bool checkPreviousTitles = false)
     {
         var root = existing is null
             ? new JsonObject()
@@ -315,7 +316,12 @@ public sealed partial class ModuleTypeProjectionHandler(IRepository<DocumentType
         }
 
         var fields = new JsonArray();
-        foreach (var f in spec.Fields) fields.Add(Field(f, system.GetValueOrDefault(f.Key), targets));
+        foreach (var f in spec.Fields)
+        {
+            var saved = system.GetValueOrDefault(f.Key);
+            if (checkPreviousTitles && saved is not null) CheckPreviousTitle(saved, f.Key);
+            fields.Add(Field(f, saved, targets));
+        }
         foreach (var c in customer) fields.Add(c);
 
         root["fields"] = fields;

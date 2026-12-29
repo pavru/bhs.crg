@@ -4,7 +4,6 @@ using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
-using BHS.CRG.Modules.Work;
 using Mediator;
 
 namespace BHS.CRG.Api.Modules;
@@ -28,12 +27,14 @@ namespace BHS.CRG.Api.Modules;
 /// </summary>
 public static class ModuleTypeProjector
 {
+    private const string PreviousWorkLineCode = "СтрокаРаботыСведения";
+
     /// <summary>Порядок зависимых объявлений, который выполнялся в 3.6.16.</summary>
     public static IReadOnlyList<ModuleTypeSpec> PreviousCatalogSpecs(ModuleRegistry registry) =>
         [CoreRecordTypes.WorkType, CoreRecordTypes.WorkVariant,
-            .. registry.Enabled.Where(module => module.Code == WorkModule.ModuleCode).SelectMany(module => module.RecordTypes)
-                .Where(type => type.Code == WorkRecordTypes.LineDetailsCode)
-                .Select(type => Translate(WorkModule.ModuleCode, type))];
+            .. registry.Enabled.Where(module => module.Code == "work").SelectMany(module => module.RecordTypes
+                .Where(type => type.Code == PreviousWorkLineCode)
+                .Select(type => Translate(module.Code, type)))];
 
     public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default)
     {

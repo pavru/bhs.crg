@@ -6,11 +6,13 @@ using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
 using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Tests.Integration;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -48,6 +50,47 @@ public sealed class WorkSchemaCompatibilityTests(AssignmentHost fixture) : IAsyn
         Assert.Equal(SchemaEditLevel.Open, legacy.EditLevel);
         using var expected = JsonDocument.Parse($$"""{"fields":[{{fields}}]}""");
         Assert.True(JsonElement.DeepEquals(expected.RootElement, legacy.Schema.RootElement));
+    }
+
+    [Theory]
+    [InlineData(""" "title":"Старый код","moduleTitle":42 """, "moduleTitle")]
+    [InlineData(""" "title":42 """, "title")]
+    [InlineData(""" "title":"","moduleTitle":42 """, null)]
+    public async Task PreviousProjectionChecksTitleMetadataOnlyWhenTheOldProjectorReadsIt(
+        string titles, string? rejectedProperty)
+    {
+        using var schema = JsonDocument.Parse($$"""
+            {"fields":[{"key":"Код","type":"string","origin":"module","tags":["identity:1"],{{titles}}}]}
+            """);
+        var spec = CoreRecordTypes.WorkType;
+        var work = await seed.SendAsync(new CreateDocumentTypeCommand("Прежний вид работы", spec.Code, spec.Kind,
+            null, schema, spec.Module));
+        Assert.Empty(PreviousConflicts([work], [work]));
+
+        var unit = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Прежние единицы");
+        var conflicts = PreviousConflicts([work, unit], [work]);
+        if (rejectedProperty is null)
+            Assert.Empty(conflicts);
+        else
+        {
+            var conflict = Assert.Single(conflicts);
+            Assert.Equal(spec.Code, conflict.Code);
+            Assert.Equal($"Прежний проектор ожидает строку в свойстве «{rejectedProperty}» поля «Код».", conflict.Reason);
+        }
+
+        using var scope = fixture.Services.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
+        var unchanged = await repository.GetByIdAsync(work.Id);
+        Assert.NotNull(unchanged);
+        Assert.True(JsonElement.DeepEquals(schema.RootElement, unchanged.Schema.RootElement));
+        Assert.Equal(SchemaEditLevel.Open, unchanged.EditLevel);
+
+        var projected = Assert.IsType<DocumentType>(await seed.SendAsync(new ProjectModuleTypeCommand(spec)));
+        Assert.Equal(work.Id, projected.Id);
+        var code = Assert.Single(projected.Schema.RootElement.GetProperty("fields").EnumerateArray(),
+            field => field.GetProperty("key").GetString() == "Код");
+        Assert.Equal("Код", code.GetProperty("moduleTitle").GetString());
+        Assert.Equal(rejectedProperty == "moduleTitle" ? "Старый код" : "Код", code.GetProperty("title").GetString());
     }
 
     [Theory]
@@ -102,6 +145,11 @@ public sealed class WorkSchemaCompatibilityTests(AssignmentHost fixture) : IAsyn
             WorkRecordTypes.LineDetailsCode, DocumentTypeKind.Composite, null,
             JsonDocument.Parse("""{"fields":[{"key":"ПрежниеСведения","type":"string"}]}"""), WorkModule.ModuleCode)) : null;
 
+        using var initialScope = fixture.Services.CreateScope();
+        var history = await MigrationHistoryAsync(initialScope.ServiceProvider);
+        Assert.Contains(history, row => row.Schema == "public");
+        Assert.Contains(history, row => row.Schema == "work");
+
         Guid? previous = null;
         int[]? previousEfWarnings = null;
         for (var attempt = 0; attempt < 2; attempt++)
@@ -110,6 +158,7 @@ public sealed class WorkSchemaCompatibilityTests(AssignmentHost fixture) : IAsyn
             await using var restarted = fixture.WithWebHostBuilder(builder =>
                 builder.ConfigureLogging(logging => logging.AddProvider(logs)));
             using var scope = restarted.Services.CreateScope();
+            Assert.Equal(history, await MigrationHistoryAsync(scope.ServiceProvider));
             var repository = scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>();
             var type = Assert.Single(await repository.FindAsync(candidate =>
                 candidate.Code == WorkRecordTypes.LineDetailsCode));
@@ -130,6 +179,31 @@ public sealed class WorkSchemaCompatibilityTests(AssignmentHost fixture) : IAsyn
                 Assert.Single(logs.Events, log => log.Message.Contains(WorkRecordTypes.LineDetailsCode)
                     && log.Message.Contains("Сохранённая схема остаётся в силе."));
             }
+        }
+    }
+
+    private static async Task<(string Schema, string Migration, string ProductVersion)[]> MigrationHistoryAsync(
+        IServiceProvider services)
+    {
+        var database = services.GetRequiredService<AppDbContext>().Database;
+        await database.OpenConnectionAsync();
+        try
+        {
+            await using var command = database.GetDbConnection().CreateCommand();
+            command.CommandText = """
+                SELECT 'public', "MigrationId", "ProductVersion" FROM public."__EFMigrationsHistory"
+                UNION ALL
+                SELECT 'work', "MigrationId", "ProductVersion" FROM work."__EFMigrationsHistory"
+                ORDER BY 1, 2
+                """;
+            await using var reader = await command.ExecuteReaderAsync();
+            var rows = new List<(string, string, string)>();
+            while (await reader.ReadAsync()) rows.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+            return rows.ToArray();
+        }
+        finally
+        {
+            await database.CloseConnectionAsync();
         }
     }
 

@@ -221,20 +221,7 @@ public sealed class ReportWriter(
         var typeId = await types.FindAsync(WorkRecordTypes.LineDetailsCode, ct);
         if (typeId is not { } type)
         {
-            for (var i = 0; i < lines.Count; i++)
-            {
-                if (details[i] == "{}") continue;
-                using var incoming = JsonDocument.Parse(details[i]);
-                if (!incoming.RootElement.EnumerateObject().Any()) continue;
-                if (stored.TryGetValue(lines[i].Id, out var was))
-                {
-                    using var previous = JsonDocument.Parse(was.Details);
-                    if (JsonElement.DeepEquals(previous.RootElement, incoming.RootElement)) continue;
-                }
-                throw new ConflictException(
-                    $"Строка {i + 1}: сведения не принять — тип «{WorkRecordTypes.LineDetailsCode}» на экземпляре не " +
-                    "заведён (его справочники-цели появятся позже). Причину называет журнал запуска.");
-            }
+            EnsureDetailsAllowedWithoutSchema(lines, details, stored);
             return;
         }
 
@@ -257,6 +244,25 @@ public sealed class ReportWriter(
         var (position, refusals) = refused.First();
         throw new InvalidRequestException(
             $"Строка {position + 1}, сведения: " + string.Join("; ", refusals.Select(r => r.Message)));
+    }
+
+    private static void EnsureDetailsAllowedWithoutSchema(IReadOnlyList<ReportLineValues> lines,
+        IReadOnlyList<string> details, IReadOnlyDictionary<Guid, ReportLine> stored)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (details[i] == "{}") continue;
+            using var incoming = JsonDocument.Parse(details[i]);
+            if (!incoming.RootElement.EnumerateObject().Any()) continue;
+            if (stored.TryGetValue(lines[i].Id, out var was))
+            {
+                using var previous = JsonDocument.Parse(was.Details);
+                if (JsonElement.DeepEquals(previous.RootElement, incoming.RootElement)) continue;
+            }
+            throw new ConflictException(
+                $"Строка {i + 1}: сведения не принять — тип «{WorkRecordTypes.LineDetailsCode}» на экземпляре не " +
+                "заведён (его справочники-цели появятся позже). Причину называет журнал запуска.");
+        }
     }
 
     /// <summary>Сведения строки как они лягут в колонку: пусто — <c>{}</c>; не объект или часы в нём — отказ.</summary>
