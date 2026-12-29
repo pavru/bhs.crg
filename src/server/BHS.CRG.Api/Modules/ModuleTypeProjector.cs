@@ -25,7 +25,7 @@ namespace BHS.CRG.Api.Modules;
 /// модуля и у миграции справочников; тихая версия этого отказа кончается печатью, печатающей
 /// пустоту.</para>
 /// </summary>
-public static class ModuleTypeProjector
+public static partial class ModuleTypeProjector
 {
     private const string PreviousWorkLineCode = "СтрокаРаботыСведения";
 

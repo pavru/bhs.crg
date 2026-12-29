@@ -3,12 +3,14 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Modules.Work;
 using BHS.CRG.Tests.Support;
 using Mediator;
 using Microsoft.EntityFrameworkCore;
@@ -22,6 +24,44 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
     private const string CardName = "Параллельная единица";
     private const string GroupName = "Параллельно сохранённая группа";
     private const string HolderCode = "ConcurrentUnitHolder";
+
+    [Fact]
+    public async Task LegacyOpenWorkType_AllowsVariantAndLineDetailsProjection()
+    {
+        await host.ResetDatabaseAsync();
+        using var scope = host.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var unit = (await m.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!;
+        using var schema = JsonDocument.Parse($$"""
+            {"fields":[{"key":"Шифр","type":"string","tags":["identity"]},
+              {"key":"Ед","type":"complex","typeId":"{{unit.Id}}"}]}
+            """);
+        var work = await m.Send(new CreateDocumentTypeCommand("Старый классификатор", CoreRecordTypes.WorkTypeCode,
+            DocumentTypeKind.Composite, null, schema, TypeOwner.Core));
+
+        var warnings = new List<string>();
+        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        Assert.Contains(warnings, warning => warning.Contains(CoreRecordTypes.WorkTypeCode) && warning.Contains("один компонент"));
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var types = await db.DocumentTypes.AsNoTracking().ToDictionaryAsync(type => type.Id);
+        Assert.Equal(SchemaEditLevel.Open, types[work.Id].EditLevel);
+        Assert.True(JsonElement.DeepEquals(schema.RootElement, types[work.Id].Schema.RootElement));
+        var variant = Assert.Single(types.Values, type => type.Code == CoreRecordTypes.WorkVariantCode);
+        Assert.Equal(work.Id, DocumentTypeSchemaReader.Field(variant.Id, CoreRecordTypes.WorkVariantWorkTypeKey, types)?.TypeId);
+        var line = Assert.Single(types.Values, type => type.Code == WorkRecordTypes.LineDetailsCode);
+        Assert.Equal(work.Id, DocumentTypeSchemaReader.Field(line.Id, "ВидРаботы", types)?.TypeId);
+        Assert.Equal(variant.Id, DocumentTypeSchemaReader.Field(line.Id, "Вариант", types)?.TypeId);
+        Assert.Equal(unit.Id, DocumentTypeSchemaReader.Field(line.Id, "Единица", types)?.TypeId);
+
+        await scope.ServiceProvider.ProjectCatalogsAsync();
+        var repeatedLine = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == WorkRecordTypes.LineDetailsCode);
+        Assert.Equal((line.Id, line.UpdatedAt), (repeatedLine.Id, repeatedLine.UpdatedAt));
+        Assert.True(JsonElement.DeepEquals(line.Schema.RootElement, repeatedLine.Schema.RootElement));
+
+        using var http = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogRead);
+        using var response = await http.GetAsync("/api/work-variants?purpose=choice");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
 
     [Theory]
     [InlineData(true)]

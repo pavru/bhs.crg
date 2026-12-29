@@ -1,0 +1,90 @@
+using System.Data;
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Modules;
+using Mediator;
+using Microsoft.EntityFrameworkCore;
+
+namespace BHS.CRG.Api.Modules;
+
+public static partial class ModuleTypeProjector
+{
+    /// <summary>Проецирует справочники с зависимыми типами и проверяет совместимость с 3.6.16 перед фиксацией.</summary>
+    public static async Task ProjectCatalogsAsync(this IServiceProvider services,
+        ICollection<string>? warnings = null, CancellationToken ct = default)
+    {
+        var previous = PreviousCatalogSpecs(services.GetRequiredService<ModuleRegistry>());
+        var declarations = CoreRecordTypes.CatalogInventory.Append(CoreRecordTypes.WorkVariant)
+            .Concat(previous.Where(spec => spec.Code == PreviousWorkLineCode));
+        var log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
+        if (await TryProjectAsync(declarations) is not { } conflict) return;
+
+        Report($"Проекция справочников ожидает сверки: после отката прежний проектор "
+            + $"не сможет сохранить схему типа «{conflict.Code}». {conflict.Reason}");
+
+        // Если единиц ещё не было, повторяем без создания новой цели. На базе с единицами
+        // сохраняем прежнюю цепочку работ и отдельно пробуем номенклатуру.
+        if (!conflict.HadUnits && await TryProjectAsync(declarations.Where(spec => spec != CoreRecordTypes.Unit)) is null)
+            return;
+        await TryProjectAsync([CoreRecordTypes.Nomenclature]);
+
+        async Task<(string Code, string Reason, bool HadUnits)?> TryProjectAsync(IEnumerable<ModuleTypeSpec> specs)
+        {
+            await using var scope = services.CreateAsyncScope();
+            var provider = scope.ServiceProvider;
+            var db = provider.GetRequiredService<AppDbContext>();
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+            var mediator = provider.GetRequiredService<IMediator>();
+            var tags = provider.GetRequiredService<TagCatalog>();
+            var before = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+            var oldConflicts = ModuleTypeProjectionHandler.PreviousCatalogConflicts(previous, before, tags, before);
+            var deferred = new List<string>();
+            var skipped = new List<ModuleTypeSpec>();
+
+            foreach (var spec in specs)
+            {
+                if (TypeOwner.IsCore(spec.Module))
+                {
+                    var result = await mediator.Send(new ProjectCoreCatalogCommand(spec), ct);
+                    if (!result.NeedsCreation)
+                    {
+                        if (result.Reason is { } reason)
+                            deferred.Add($"Справочник «{spec.Code}» ожидает предварительной сверки: {reason}");
+                        continue;
+                    }
+                }
+                else if (before.FirstOrDefault(type => type.Code == spec.Code && type.Module == spec.Module) is { } current
+                    && ModuleTypeProjectionHandler.IsInitialType(current, spec, before))
+                {
+                    continue;
+                }
+
+                if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
+                    skipped.Add(spec);
+            }
+
+            var after = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+            var newConflicts = ModuleTypeProjectionHandler.PreviousCatalogConflicts(previous, after, tags, before)
+                .Except(oldConflicts).ToArray();
+            if (newConflicts.Length > 0)
+            {
+                await transaction.RollbackAsync(ct);
+                var (code, reason) = newConflicts[0];
+                return (code, reason, CoreDirectories.CompatibleRoots(before, CoreRecordTypes.UnitCode).Any());
+            }
+
+            await transaction.CommitAsync(ct);
+            foreach (var message in deferred) Report(message);
+            foreach (var spec in skipped) await LogSkipAsync(provider, spec, ct);
+            return null;
+        }
+
+        void Report(string message)
+        {
+            log.LogWarning("{Reason}", message);
+            warnings?.Add(message);
+        }
+    }
+}

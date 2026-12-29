@@ -722,8 +722,10 @@ core.types.edit ожидать 403 уже на PUT и при прямом POST. 
 
 После 2S3. Оценка 410–690 строк, 6–13 файлов. Порядок зависимых типов и откат всей цепочки проверяются одной транзакцией.
 
-- [ ] 2.53 [TYPE-8] Перенести из ModuleTypeProjector обход целевого списка 2Q, ProjectCatalogsAsync и проверку совместимости 2R в отдельный вызов для тестового хоста. Взять CoreCatalogProjectionTests.Rollback, LegacyWorkVariant_DoesNotStopProjectionWhenDependenciesAreCreated и LegacyOpenWorkType_AllowsVariantAndLineDetailsProjection. На старых типах и чистой базе проверить повтор, предупреждения и откат при конфликте. Из CatalogTransition перенести обе проверки CatalogProjection_* с инвентаризацией и подготовленным подбором 2D. Повторить их через штатную генерацию в 2U.
-- [ ] 2.54 [TYPE-8] До ревью 2S4 сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+- [x] 2.53 [TYPE-8] Перенести из ModuleTypeProjector обход целевого списка 2Q, ProjectCatalogsAsync и проверку совместимости 2R в отдельный вызов для тестового хоста. Взять CoreCatalogProjectionTests.Rollback, LegacyWorkVariant_DoesNotStopProjectionWhenDependenciesAreCreated и LegacyOpenWorkType_AllowsVariantAndLineDetailsProjection. На старых типах и чистой базе проверить повтор, предупреждения и откат при конфликте. Из CatalogTransition перенести обе проверки CatalogProjection_* с инвентаризацией и подготовленным подбором 2D. Повторить их через штатную генерацию в 2U.
+- [x] 2.54 [TYPE-8] До ревью 2S4 сравнить фактические строки и файлы с оценкой и порогами. При переходе выше пересмотреть разбиение и обновить план до ревью.
+
+Результат 2S4 — [отдельный вход проекции](../../../src/server/BHS.CRG.Api/Modules/ModuleTypeProjector.Catalogs.cs) сверяет совместимость перед фиксацией цепочки. [Откат](../../../src/server/BHS.CRG.Tests/Integration/CoreCatalogProjectionTests.Rollback.cs), [порядок и повтор](../../../src/server/BHS.CRG.Tests/Integration/CoreCatalogProjectionTests.Dependencies.cs) и [подбор 2D](../../../src/server/BHS.CRG.Tests/Integration/QualityDocContextShapeTests.CatalogTransition.cs) проверены на тестовых хостах. Штатное подключение следует в 2T. Продуктовый дифф — 149 строк в трёх файлах.
 
 ### PR 2S5. Восстановление зависимых заводских типов
 
