@@ -45,10 +45,10 @@ public static class TypeOwnershipRules
         return supports;
     }
 
-    /// <summary>Цели ссылок в объявлениях полей в любом формате UUID.</summary>
+    /// <summary>Цели ссылок в корневых и сгруппированных объявлениях полей в любом формате UUID.</summary>
     public static IEnumerable<Guid> ReferencedTypeIds(JsonElement schema)
     {
-        foreach (var field in LocalFields(schema))
+        foreach (var field in LocalFields(schema).Concat(GroupFields(schema)))
             if (!string.IsNullOrEmpty(field.GetProperty("key").GetString())
                 && TypeIdOf(field, ReferenceKinds) is { } id)
                 yield return id;
@@ -141,6 +141,12 @@ public static class TypeOwnershipRules
             && fields.ValueKind == JsonValueKind.Array
             ? fields.EnumerateArray().Where(field => field.ValueKind == JsonValueKind.Object
                 && field.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String)
+            : [];
+
+    private static IEnumerable<JsonElement> GroupFields(JsonElement schema) =>
+        schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("groups", out var groups)
+            && groups.ValueKind == JsonValueKind.Array
+            ? groups.EnumerateArray().SelectMany(LocalFields)
             : [];
 
     /// <summary>

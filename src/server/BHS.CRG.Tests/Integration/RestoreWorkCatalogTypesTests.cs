@@ -55,17 +55,19 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
     }
 
     [Theory]
-    [InlineData(true, "D")]
-    [InlineData(true, "N")]
-    [InlineData(false, "N")]
-    public async Task SchemaReferenceAndNamesakeRestoreKeepOnlyTheWinningWrite(bool writeFirst, string idFormat)
+    [InlineData(true, "D", false)]
+    [InlineData(true, "N", false)]
+    [InlineData(false, "N", false)]
+    [InlineData(true, "N", true)]
+    [InlineData(false, "N", true)]
+    public async Task SchemaReferenceAndNamesakeRestoreKeepOnlyTheWinningWrite(bool writeFirst, string idFormat, bool grouped)
     {
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
         var unit = await CreateTypeAsync(scope, CoreRecordTypes.UnitCode);
         var form = await CreateTypeAsync(scope, HolderCode);
         using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit);
-        var linked = $$"""{"fields":[{"key":"Ед","type":"complex","typeId":"{{unit.Id.ToString(idFormat)}}"}]}""";
+        var linked = SchemaWithField(new { key = "Ед", type = "complex", typeId = unit.Id.ToString(idFormat) }, grouped);
         async Task Write(CancellationToken ct)
         {
             using var response = await editor.PutAsJsonAsync(
@@ -79,7 +81,10 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
         await AssertResultAsync(scope, report, unit.Id, copyId, writeFirst ? "public.document_types.Schema" : null);
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var saved = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == form.Id);
-        Assert.Equal(writeFirst, DocumentTypeSchemaReader.ReferencesType(saved.Schema, unit.Id));
+        var refersToUnit = grouped
+            ? TypeOwnershipRules.SupportsOf(saved).Any(support => support.TypeId == unit.Id)
+            : DocumentTypeSchemaReader.ReferencesType(saved.Schema, unit.Id);
+        Assert.Equal(writeFirst, refersToUnit);
         if (!writeFirst)
         {
             using var retry = await editor.PutAsJsonAsync($"/api/document-types/{form.Id}/schema", new { schema = linked });
@@ -118,18 +123,17 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task SchemaWriteKeepsObjectDefaultWithExternalUuid(bool create)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task SchemaWriteKeepsObjectDefaultWithExternalUuid(bool create, bool grouped)
     {
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
         using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit);
         var value = new { Артикул = "17", type = "doc-ref", typeId = Guid.NewGuid() };
-        var schema = JsonSerializer.Serialize(new
-        {
-            fields = new[] { new { key = "Material", type = "number", defaultValue = value } },
-        });
+        var schema = SchemaWithField(new { key = "Material", type = "number", defaultValue = value }, grouped);
 
         var existing = create ? null : await CreateTypeAsync(scope, HolderCode);
         using var response = existing is not null
@@ -142,7 +146,8 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var stored = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == HolderCode);
-        var storedDefault = stored.Schema.RootElement.GetProperty("fields")[0].GetProperty("defaultValue");
+        var fieldContainer = grouped ? stored.Schema.RootElement.GetProperty("groups")[0] : stored.Schema.RootElement;
+        var storedDefault = fieldContainer.GetProperty("fields")[0].GetProperty("defaultValue");
         Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(value), storedDefault));
     }
 
@@ -174,6 +179,14 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
         host.BeforeTypeDelete.TypeId = typeId;
         host.BeforeTypeDelete.BeforeLock = writeFirst ? write : null;
         host.BeforeTypeDelete.AfterHolderCheck = writeFirst ? null : write;
+    }
+
+    private static string SchemaWithField<T>(T field, bool grouped)
+    {
+        var fields = new[] { field };
+        return grouped
+            ? JsonSerializer.Serialize(new { groups = new[] { new { name = GroupName, fields } } })
+            : JsonSerializer.Serialize(new { fields });
     }
 
     private static async Task<DocumentType> CreateTypeAsync(IServiceScope scope, string code)
