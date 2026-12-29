@@ -25,33 +25,54 @@ const unitsEdit = 'core.units.edit';
 const generalPermissions = ['core.catalog.read', 'core.catalog.purge', 'core.types.read'];
 const menu = { name: `Очистка: ${typeName}` };
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 function LevelCatalog({ scope }: { scope: CatalogScope }) {
   const { data: types = [] } = useListDocumentTypes();
   return <CatalogResource scope={scope} scopeId="level" allDocTypes={types} />;
+}
+
+function catalogFixture(scope: CatalogScope) {
+  const scopeId = scope === 'System' ? null : 'level';
+  const row: CommonDataEntry = {
+    id: 'metre', compositeTypeId: typeId, displayName: 'Метр', scope, scopeId,
+    data: {}, archived: false, version: '1', aliases: [], createdAt: '', updatedAt: '',
+  };
+  const definition = (parentId: string | null, canPurgeBatch: boolean): DocumentTypeListItem => ({
+    id: typeId, name: typeName, code: 'UnitSubtype', kind: 'Composite', parentId, canPurgeBatch,
+    isAbstract: false, allowsProxy: false, module: 'core', storage: 'SharedObject', editLevel: 'Open',
+    visibility: 'Shared', readChannels: [], schema: {}, pluginBindings: {}, group: null, createdAt: '', updatedAt: '',
+  });
+  const projection = (type: DocumentTypeListItem) => ({
+    entries: [row], types: [type], createTypeIds: [], workTypeTypeIds: [], groups: [], trees: [],
+  });
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={cache}>{children}</QueryClientProvider>;
+  const viewKey = scope === 'System' ? SYSTEM_CATALOG_KEY : ['document-types', 'all'];
+  const readType = () => scope === 'System' ? cache.getQueryData<SystemCatalog>(viewKey)?.types[0]
+    : cache.getQueryData<DocumentTypeListItem[]>(viewKey)?.[0];
+  const openCatalog = () => render(<MemoryRouter initialEntries={[`/?type=${typeId}`]}><SnackbarProvider>
+    {scope === 'System' ? <SystemCommonDataPage /> : <LevelCatalog scope={scope} />}
+  </SnackbarProvider></MemoryRouter>, { wrapper });
+  return { row, definition, projection, cache, wrapper, viewKey, readType, openCatalog };
 }
 
 it.each(['Construction', 'Section', 'Set', 'System'] as const)(
   'обновляет меню уровня %s после смены прав и семейства, даже если запросы ещё свежие', async scope => {
     let editUnits = true;
     let parentId: string | null = unitParent;
-    const scopeId = scope === 'System' ? null : 'level';
-    const row: CommonDataEntry = {
-      id: 'metre', compositeTypeId: typeId, displayName: 'Метр', scope, scopeId,
-      data: {}, archived: false, version: '1', aliases: [], createdAt: '', updatedAt: '',
-    };
-    const definition = (): DocumentTypeListItem => ({
-      id: typeId, name: typeName, code: 'UnitSubtype', kind: 'Composite', parentId,
-      canPurgeBatch: parentId === null || editUnits,
-      isAbstract: false, allowsProxy: false, module: 'core', storage: 'SharedObject', editLevel: 'Open',
-      visibility: 'Shared', readChannels: [], schema: {}, pluginBindings: {}, group: null, createdAt: '', updatedAt: '',
-    });
+    const { row, definition, projection, cache, wrapper, viewKey, readType, openCatalog } = catalogFixture(scope);
     vi.mocked(apiClient.get).mockImplementation(async path => {
       if (path === '/account/access') {
         return { data: { permissions: editUnits ? [...generalPermissions, unitsEdit] : generalPermissions, modules: [] } };
       }
-      if (path === '/document-types') return { data: [definition()] };
+      if (path === '/document-types') return { data: [definition(parentId, parentId === null || editUnits)] };
       if (path === '/common-data/system-catalog') {
-        return { data: { entries: [row], types: [definition()], createTypeIds: [], workTypeTypeIds: [], groups: [], trees: [] } };
+        return { data: projection(definition(parentId, parentId === null || editUnits)) };
       }
       if (path === '/common-data/purge-batch/available') return { data: { available: true, limit: 200 } };
       if (path === '/nomenclature/groups/context') return { data: { status: 'role-unavailable', types: [] } };
@@ -71,9 +92,6 @@ it.each(['Construction', 'Section', 'Set', 'System'] as const)(
       parentId = null;
       return { data: {} };
     });
-    const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
-    const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={cache}>{children}</QueryClientProvider>;
-    const viewKey = scope === 'System' ? SYSTEM_CATALOG_KEY : ['document-types', 'all'];
     const settings = renderHook(() => ({
       setPermissions: useSetRolePermissions(),
       changeRoles: useChangeUserRoles(),
@@ -82,15 +100,9 @@ it.each(['Construction', 'Section', 'Set', 'System'] as const)(
     }), { wrapper });
 
     async function checkMenu(offered: boolean) {
-      const page = render(<MemoryRouter initialEntries={[`/?type=${typeId}`]}><SnackbarProvider>
-        {scope === 'System' ? <SystemCommonDataPage /> : <LevelCatalog scope={scope} />}
-      </SnackbarProvider></MemoryRouter>, { wrapper });
+      const page = openCatalog();
       await screen.findByText('Метр');
-      await waitFor(() => {
-        const types = scope === 'System' ? cache.getQueryData<SystemCatalog>(viewKey)?.types
-          : cache.getQueryData<DocumentTypeListItem[]>(viewKey);
-        expect(types?.[0].canPurgeBatch).toBe(offered);
-      });
+      await waitFor(() => expect(readType()?.canPurgeBatch).toBe(offered));
       if (offered) expect(await screen.findByRole('button', menu)).toBeTruthy();
       else expect(screen.queryByRole('button', menu)).toBeNull();
       page.unmount();
@@ -119,5 +131,101 @@ it.each(['Construction', 'Section', 'Set', 'System'] as const)(
     await act(() => settings.result.current.restore.mutateAsync('ordinary-parent.zip'));
     expect(cache.getQueryData(viewKey)).toBeUndefined();
     await checkMenu(true);
+  },
+);
+
+it.each(['Construction', 'System'] as const)(
+  'не принимает запоздалое первое чтение уровня %s после сохранения роли', async scope => {
+    const { row, definition, projection, wrapper, readType, openCatalog } = catalogFixture(scope);
+    const role = deferred();
+    const late = deferred();
+    const viewPath = scope === 'System' ? '/common-data/system-catalog' : '/document-types';
+    let reads = 0;
+    let editUnits = true;
+    vi.mocked(apiClient.get).mockImplementation(async (path) => {
+      if (path === '/account/access') {
+        return { data: { permissions: editUnits ? [...generalPermissions, unitsEdit] : generalPermissions, modules: [] } };
+      }
+      if (path === viewPath) {
+        const type = definition(unitParent, editUnits);
+        if (++reads === 1) await late.promise;
+        return { data: scope === 'System' ? projection(type) : [type] };
+      }
+      if (path === '/document-types') return { data: [] };
+      if (path === '/nomenclature/groups/context') return { data: { status: 'role-unavailable', types: [] } };
+      if (path === '/common-data/purge-batch/available') return { data: { available: true, limit: 200 } };
+      return { data: [row] };
+    });
+    vi.mocked(apiClient.put).mockImplementation(async () => {
+      await role.promise;
+      editUnits = false;
+      return { data: {} };
+    });
+    const settings = renderHook(useSetRolePermissions, { wrapper });
+    let save: Promise<unknown>;
+    act(() => { save = settings.result.current.mutateAsync({ name: 'operator', permissions: generalPermissions }); });
+    settings.unmount();
+    openCatalog();
+    await waitFor(() => expect(reads).toBe(1));
+    await act(async () => { role.resolve(); });
+    try {
+      await waitFor(() => expect(readType()?.canPurgeBatch).toBe(false));
+    } finally {
+      await act(async () => { late.resolve(); await save; });
+    }
+    await screen.findByText('Метр');
+    expect(reads).toBe(2);
+    expect(readType()?.canPurgeBatch).toBe(false);
+    expect(screen.queryByRole('button', menu)).toBeNull();
+  },
+);
+
+it.each(['Construction', 'Section', 'Set'] as const)(
+  'скрывает меню уровня %s после 503 при перечитывании семейства и восстанавливает после успешного чтения', async scope => {
+    const { row, definition, cache, wrapper, viewKey, readType, openCatalog } = catalogFixture(scope);
+    let parentId: string | null = null;
+    let unavailable = false;
+    vi.mocked(apiClient.get).mockImplementation(async path => {
+      if (path === '/account/access') return { data: { permissions: generalPermissions, modules: [] } };
+      if (path === '/document-types') {
+        if (unavailable) throw Object.assign(new Error('Service unavailable'), { response: { status: 503 } });
+        return { data: [definition(parentId, parentId === null)] };
+      }
+      if (path === '/common-data/purge-batch/available') return { data: { available: true, limit: 200 } };
+      return { data: [row] };
+    });
+    vi.mocked(apiClient.put).mockImplementation(async () => {
+      parentId = unitParent;
+      unavailable = true;
+      return { data: {} };
+    });
+    const page = openCatalog();
+    await screen.findByRole('button', menu);
+    page.unmount();
+
+    const settings = renderHook(() => {
+      useListDocumentTypes();
+      return useUpdateDocumentType();
+    }, { wrapper });
+    await act(() => settings.result.current.mutateAsync({
+      id: typeId, name: typeName, code: 'UnitSubtype', parentId: unitParent,
+    }));
+    expect(cache.getQueryState(viewKey)?.error).toMatchObject({ response: { status: 503 } });
+    expect(readType()).toMatchObject({ parentId: null, canPurgeBatch: false });
+    settings.unmount();
+
+    openCatalog();
+    await screen.findByText('Метр');
+    expect(screen.queryByRole('button', menu)).toBeNull();
+    await waitFor(() => expect(cache.getQueryState(viewKey)?.status).toBe('error'));
+    expect(screen.queryByRole('button', menu)).toBeNull();
+
+    unavailable = false;
+    await act(() => cache.invalidateQueries({ queryKey: viewKey }));
+    expect(readType()).toMatchObject({ parentId: unitParent, canPurgeBatch: false });
+    expect(screen.queryByRole('button', menu)).toBeNull();
+    parentId = null;
+    await act(() => cache.invalidateQueries({ queryKey: viewKey }));
+    expect(await screen.findByRole('button', menu)).toBeTruthy();
   },
 );

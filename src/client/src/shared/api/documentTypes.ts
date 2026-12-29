@@ -33,9 +33,9 @@ export function useListDocumentTypes(kind?: DocumentTypeKind, enabled = true) {
   return useQuery({
     queryKey: ['document-types', kind ?? 'all'],
     enabled,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       apiClient
-        .get<DocumentTypeListItem[]>('/document-types', { params: kind ? { kind } : undefined })
+        .get<DocumentTypeListItem[]>('/document-types', { params: kind ? { kind } : undefined, signal })
         .then(r => r.data),
   });
 }

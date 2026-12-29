@@ -35,16 +35,25 @@ export interface SystemCatalog {
 
 export const SYSTEM_CATALOG_KEY = ['common-data', 'system-catalog'] as const;
 
-export function refreshCatalogTypeViews(cache: QueryClient) {
-  const views: QueryFilters[] = [
-    { queryKey: SYSTEM_CATALOG_KEY },
-    { queryKey: ['document-types'], predicate: query => query.queryKey.length === 2 },
-  ];
-  return Promise.all(views.map(view => {
-    // При возврате в каталог выдача действий должна быть свежей. Открытые редакторы перечитывают её без размонтирования.
-    cache.removeQueries({ ...view, type: 'inactive' });
-    return cache.invalidateQueries(view);
-  }));
+export async function refreshCatalogTypeViews(cache: QueryClient) {
+  const system = { queryKey: SYSTEM_CATALOG_KEY };
+  const definitions: QueryFilters = {
+    queryKey: ['document-types'], predicate: query => query.queryKey.length === 2,
+  };
+  const views = [system, definitions];
+  // Инвалидация может переиспользовать первое чтение, начатое до изменения прав или семейства.
+  await Promise.all(views.map(view => cache.cancelQueries(view)));
+  for (const view of views) cache.removeQueries({ ...view, type: 'inactive' });
+
+  // Активные экраны сохраняют строки и схемы, а очистка ждёт нового подтверждения сервера.
+  cache.setQueriesData<SystemCatalog>(system, catalog =>
+    catalog && { ...catalog, types: withoutBatchPurge(catalog.types) });
+  cache.setQueriesData<DocumentTypeListItem[]>(definitions, types => types && withoutBatchPurge(types));
+  return Promise.all(views.map(view => cache.invalidateQueries(view)));
+}
+
+function withoutBatchPurge<T extends CatalogType>(types: T[]): T[] {
+  return types.map(type => type.canPurgeBatch === false ? type : { ...type, canPurgeBatch: false });
 }
 
 export function useSystemCatalog(enabled: boolean) {
