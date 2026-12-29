@@ -29,6 +29,8 @@ public partial class RecordPurgeTests
         var subtype = unitType;
         for (var level = 1; level <= depth; level++)
             subtype = await TypeAsync($"PurgeUnitSubtype{level}", $"Подтип единицы {level}", parent: subtype);
+        // Проекция System показывает типы с карточками на этом уровне.
+        if (depth > 1) await EntryAsync(unitType, "дм");
         var single = await EntryAsync(depth == 1 ? unitType : subtype, "м");
         var child = await EntryAsync(subtype, "м²");
         var other = await OwnPositionAsync();
