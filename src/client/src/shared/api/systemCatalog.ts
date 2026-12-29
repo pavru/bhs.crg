@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryClient, type QueryFilters } from '@tanstack/react-query';
 import { apiClient } from './client';
 import type { DocumentTypeListItem } from './documentTypes';
 import type { CommonDataEntry } from './types';
@@ -34,6 +34,18 @@ export interface SystemCatalog {
 }
 
 export const SYSTEM_CATALOG_KEY = ['common-data', 'system-catalog'] as const;
+
+export function refreshCatalogTypeViews(cache: QueryClient) {
+  const views: QueryFilters[] = [
+    { queryKey: SYSTEM_CATALOG_KEY },
+    { queryKey: ['document-types'], predicate: query => query.queryKey.length === 2 },
+  ];
+  return Promise.all(views.map(view => {
+    // При возврате в каталог выдача действий должна быть свежей. Открытые редакторы перечитывают её без размонтирования.
+    cache.removeQueries({ ...view, type: 'inactive' });
+    return cache.invalidateQueries(view);
+  }));
+}
 
 export function useSystemCatalog(enabled: boolean) {
   return useQuery({

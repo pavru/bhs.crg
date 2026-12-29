@@ -1,10 +1,11 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { TYPEBLOCKS_KEY } from './typstUserLib';
 import type { DocumentType, DocumentTypeKind } from './types';
 import type { TypstRender } from './schema';
 import { reportDetailsSchemaKey } from './workReports';
 import { invalidateQualityMaterials } from './qualityDocs';
+import { refreshCatalogTypeViews } from './systemCatalog';
 
 /** Проблема сборки Typst-блоков (issue #309, фаза 2). Глобальна: `typeId` — где живёт блок. */
 export interface TypstBlockProblem {
@@ -68,10 +69,7 @@ export function useCreateDocumentType() {
       module: string;
       isAbstract?: boolean;
     }) => apiClient.post<DocumentType>('/document-types', payload).then(r => r.data),
-    onSuccess: () => Promise.all([
-      qc.invalidateQueries({ queryKey: ['document-types'] }),
-      invalidateQualityMaterials(qc),
-    ]),
+    onSuccess: () => refreshTypeDefinitions(qc),
   });
 }
 
@@ -80,10 +78,7 @@ export function useUpdateDocumentType() {
   return useMutation({
     mutationFn: ({ id, name, code, parentId }: { id: string; name: string; code: string; parentId: string | null }) =>
       apiClient.put<DocumentType>(`/document-types/${id}`, { name, code, parentId }).then(r => r.data),
-    onSuccess: () => Promise.all([
-      qc.invalidateQueries({ queryKey: ['document-types'] }),
-      invalidateQualityMaterials(qc),
-    ]),
+    onSuccess: () => refreshTypeDefinitions(qc),
   });
 }
 
@@ -201,11 +196,16 @@ export function useDeleteDocumentType() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => apiClient.delete(`/document-types/${id}`),
-    onSuccess: () => Promise.all([
-      qc.invalidateQueries({ queryKey: ['document-types'] }),
-      invalidateQualityMaterials(qc),
-    ]),
+    onSuccess: () => refreshTypeDefinitions(qc),
   });
+}
+
+function refreshTypeDefinitions(cache: QueryClient) {
+  return Promise.all([
+    refreshCatalogTypeViews(cache),
+    cache.invalidateQueries({ queryKey: ['document-types', 'one'] }),
+    invalidateQualityMaterials(cache),
+  ]);
 }
 
 /**
@@ -243,13 +243,12 @@ export function useUpdateDocumentTypeSchema() {
     mutationFn: ({ id, schema, fieldKeyRenames }: { id: string; schema: string; fieldKeyRenames?: FieldKeyRename[] }) =>
       apiClient.put<DocumentType>(`/document-types/${id}/schema`, { schema, fieldKeyRenames }).then(r => r.data),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['document-types'] });
       qc.invalidateQueries({ queryKey: reportDetailsSchemaKey });
       // Typst-блоки живут в схеме, а собранный typeblocks.typ показывается отдельным экраном
       // (issue #770). Без сброса он остался бы дореформенным до истечения таймера — экран
       // противоречил бы редактору, из которого только что сохранили.
       qc.invalidateQueries({ queryKey: TYPEBLOCKS_KEY });
-      void invalidateQualityMaterials(qc);
+      void refreshTypeDefinitions(qc);
     },
   });
 }

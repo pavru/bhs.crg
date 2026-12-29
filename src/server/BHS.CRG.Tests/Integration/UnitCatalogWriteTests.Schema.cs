@@ -120,6 +120,52 @@ public sealed partial class UnitCatalogWriteTests
         }
     }
 
+    [Theory]
+    [InlineData(31, HttpStatusCode.Forbidden)]
+    [InlineData(32, HttpStatusCode.OK)]
+    public async Task AncestorRenameUsesTheSameBoundaryAsMigration(int depth, HttpStatusCode expected)
+    {
+        await fixture.ResetDatabaseAsync();
+        using var scope = fixture.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var ancestor = Type("OrdinaryAncestor", schema: Schema(OldKey, containsOnec: false));
+        var parent = ancestor;
+        db.Add(ancestor);
+        for (var level = 1; level < depth; level++)
+        {
+            parent = Type($"OrdinaryLevel{level}", parent.Id);
+            db.Add(parent);
+        }
+        var unit = Type(CoreRecordTypes.UnitCode, parent.Id, """
+            {"fields":[{"key":"КлючВ1С","type":"string","origin":"module","locked":true}],
+             "excludedFields":["КраткоеИмя","Обозначение"]}
+            """, SchemaEditLevel.Extendable);
+        var ordinary = Card(ancestor.Id, """{"КраткоеИмя":"обычная запись"}""");
+        var unitCard = Card(unit.Id, """{"КлючВ1С":"unit","КраткоеИмя":"прежнее значение"}""");
+        db.AddRange(unit, ordinary, unitCard);
+        await db.SaveChangesAsync();
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
+        var route = $"{Types}/{ancestor.Id}";
+        using var saved = await editor.PutAsJsonAsync(route + "/schema", new
+        {
+            schema = Schema(NewKey, containsOnec: false),
+            fieldKeyRenames = new[] { new FieldKeyRename(OldKey, NewKey) },
+        });
+        Assert.Equal(expected, saved.StatusCode);
+        using var migration = await editor.PostAsJsonAsync(route + "/migrate-field-key", new { oldKey = OldKey, newKey = NewKey });
+        Assert.Equal(expected, migration.StatusCode);
+        var moved = await db.DomainObjects.AsNoTracking().SingleAsync(row => row.Id == ordinary.Id);
+        Assert.Equal("обычная запись", moved.Data.RootElement.GetProperty(expected == HttpStatusCode.OK ? NewKey : OldKey).GetString());
+
+        using var allowed = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit, CorePermissions.UnitsEdit);
+        using var protectedKey = await allowed.PostAsJsonAsync($"{Types}/{unit.Id}/migrate-field-key",
+            new { oldKey = CoreRecordTypes.OnecKey, newKey = NewKey });
+        Assert.Equal(HttpStatusCode.Conflict, protectedKey.StatusCode);
+        var unchanged = await db.DomainObjects.AsNoTracking().SingleAsync(row => row.Id == unitCard.Id);
+        Assert.True(JsonElement.DeepEquals(unitCard.Data.RootElement, unchanged.Data.RootElement));
+    }
+
     [Fact]
     public async Task MixedAuditBatchChecksLockedRecordTypesBeforeApplyingAnyFix()
     {

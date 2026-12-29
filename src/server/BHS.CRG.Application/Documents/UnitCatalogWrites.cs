@@ -54,7 +54,8 @@ public sealed class UnitCatalogWrites(IUnitCatalogWritePermission permission, ID
     {
         if (await permission.IsGrantedAsync(ct) || Family(definitions) is not { Count: > 0 } family) return;
         var before = definitions.ToDictionary(item => item.Id);
-        var affected = family.Where(id => RoleResolution.IsAncestorOrSelf(type, before[id], before)).ToArray();
+        // Область схемы и переноса ключа совпадает с эффективным наследованием.
+        var affected = family.Where(id => DocumentTypeSchemaReader.IsSameOrDescendant(id, type.Id, before)).ToArray();
         if (affected.Length == 0) return;
         if (renames?.Any(rename => rename is not null && rename.OldKey != rename.NewKey) == true)
             throw new ForbiddenException(KeyChangeRefusal);

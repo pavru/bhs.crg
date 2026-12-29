@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { refreshCatalogTypeViews } from './systemCatalog';
 
 const QK = 'users';
 
@@ -54,8 +55,11 @@ export function useChangeUserRoles() {
       // для следующего открытия меню ролей, и до обновления она предлагала бы прежний состав.
       qc.setQueryData<AppUser[]>([QK], prev =>
         prev?.map(u => (u.id === updated.id ? updated : u)));
-      qc.invalidateQueries({ queryKey: [QK] });
-      qc.invalidateQueries({ queryKey: ['account'] });
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: [QK] }),
+        qc.invalidateQueries({ queryKey: ['account'] }),
+        refreshCatalogTypeViews(qc),
+      ]);
     },
   });
 }

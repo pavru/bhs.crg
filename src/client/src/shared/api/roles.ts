@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { ACCESS_KEY } from './access';
+import { refreshCatalogTypeViews } from './systemCatalog';
 
 /**
  * Роли и их состав прав (issue #951, ТЗ AUTH-5).
@@ -117,8 +118,11 @@ export function useSetRolePermissions() {
       // возвращалась и снова снималась (ревью #983). Ответ и есть новое состояние роли.
       qc.setQueryData<AppRole[]>([QK], old =>
         old?.map(r => (r.name === saved.name ? saved : r)));
-      qc.invalidateQueries({ queryKey: ACCESS_KEY });
-      qc.invalidateQueries({ queryKey: ['users'] });
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: ACCESS_KEY }),
+        qc.invalidateQueries({ queryKey: ['users'] }),
+        refreshCatalogTypeViews(qc),
+      ]);
     },
   });
 }
