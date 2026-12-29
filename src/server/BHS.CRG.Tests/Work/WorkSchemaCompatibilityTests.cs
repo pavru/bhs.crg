@@ -52,6 +52,24 @@ public sealed class WorkSchemaCompatibilityTests(AssignmentHost fixture) : IAsyn
         Assert.True(JsonElement.DeepEquals(expected.RootElement, legacy.Schema.RootElement));
     }
 
+    [Fact]
+    public async Task PreviousProjectionReportsNumericOriginAfterItsTargetAppears()
+    {
+        using var schema = JsonDocument.Parse("""
+            {"fields":[{"key":"Код","type":"string","tags":["identity:1"],"origin":42}]}
+            """);
+        var spec = CoreRecordTypes.WorkType;
+        var work = await seed.SendAsync(new CreateDocumentTypeCommand("Прежний вид работы", spec.Code, spec.Kind,
+            null, schema, spec.Module));
+        Assert.Empty(PreviousConflicts([work], [work]));
+
+        var unit = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Прежние единицы");
+        var conflict = Assert.Single(PreviousConflicts([work, unit], [work]));
+        Assert.Equal((spec.Code, "Прежний проектор ожидает строку в свойстве «origin» поля «Код»."), conflict);
+        Assert.Equal(SchemaEditLevel.Open, work.EditLevel);
+        Assert.True(JsonElement.DeepEquals(schema.RootElement, work.Schema.RootElement));
+    }
+
     [Theory]
     [InlineData(""" "title":"Старый код","moduleTitle":42 """, "moduleTitle")]
     [InlineData(""" "title":42 """, "title")]

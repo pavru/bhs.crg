@@ -285,7 +285,7 @@ public sealed partial class ModuleTypeProjectionHandler(IRepository<DocumentType
     /// </summary>
     private static JsonObject Schema(
         ModuleTypeSpec spec, JsonDocument? existing, IReadOnlyDictionary<string, Guid> targets,
-        bool checkPreviousTitles = false)
+        bool checkPreviousMetadata = false)
     {
         var root = existing is null
             ? new JsonObject()
@@ -297,8 +297,9 @@ public sealed partial class ModuleTypeProjectionHandler(IRepository<DocumentType
         foreach (var f in wasFields)
         {
             if (f is not JsonObject obj) continue;
-            var key = obj["key"]?.GetValue<string>() ?? "";
-            var fromModule = obj[SchemaFieldOrigin.Property]?.GetValue<string>() == SchemaFieldOrigin.Module;
+            var key = ReadProjectionFieldText(obj, "key", checkPreviousMetadata) ?? "";
+            var origin = ReadProjectionFieldText(obj, SchemaFieldOrigin.Property, checkPreviousMetadata, key);
+            var fromModule = origin == SchemaFieldOrigin.Module;
             if (!fromModule)
             {
                 // Поле заказчика с тем же ключом, что у системного, — то самое расхождение, ради
@@ -319,7 +320,7 @@ public sealed partial class ModuleTypeProjectionHandler(IRepository<DocumentType
         foreach (var f in spec.Fields)
         {
             var saved = system.GetValueOrDefault(f.Key);
-            if (checkPreviousTitles && saved is not null) CheckPreviousTitle(saved, f.Key);
+            if (checkPreviousMetadata && saved is not null) CheckPreviousTitle(saved, f.Key);
             fields.Add(Field(f, saved, targets));
         }
         foreach (var c in customer) fields.Add(c);

@@ -95,7 +95,7 @@ public sealed partial class ModuleTypeProjectionHandler
 
         if (existing is null && all.Any(type =>
             string.Equals(type.Name.Trim(), spec.Name.Trim(), StringComparison.OrdinalIgnoreCase))) return null;
-        var schema = JsonDocument.Parse(Schema(spec, existing?.Schema, targets, checkPreviousTitles: true).ToJsonString());
+        var schema = JsonDocument.Parse(Schema(spec, existing?.Schema, targets, checkPreviousMetadata: true).ToJsonString());
         schemas.Add(schema);
         if (existing is not null)
         {
@@ -111,13 +111,21 @@ public sealed partial class ModuleTypeProjectionHandler
     // 3.6.16 читает moduleTitle только при непустом title, оба значения — строго как строки.
     private static void CheckPreviousTitle(JsonObject field, string key)
     {
-        if (!string.IsNullOrEmpty(Text("title"))) _ = Text(SchemaFieldModuleTitle.Property);
+        if (!string.IsNullOrEmpty(ReadProjectionFieldText(field, "title", checkPreviousMetadata: true, key: key)))
+            _ = ReadProjectionFieldText(field, SchemaFieldModuleTitle.Property, checkPreviousMetadata: true, key: key);
+    }
 
-        string? Text(string property)
+    private static string? ReadProjectionFieldText(JsonObject field, string property, bool checkPreviousMetadata,
+        string? key = null)
+    {
+        try
         {
-            if (field[property] is not { } value) return null;
-            if (value is JsonValue scalar && scalar.TryGetValue<string>(out var text)) return text;
-            throw new ConflictException($"Прежний проектор ожидает строку в свойстве «{property}» поля «{key}».");
+            return field[property]?.GetValue<string>();
+        }
+        catch (InvalidOperationException error) when (checkPreviousMetadata)
+        {
+            var location = string.IsNullOrEmpty(key) ? "поля" : $"поля «{key}»";
+            throw new ConflictException($"Прежний проектор ожидает строку в свойстве «{property}» {location}.", error);
         }
     }
 
