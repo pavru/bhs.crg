@@ -8,6 +8,7 @@ import { CatalogResource } from '@/features/document-sets/catalog/CatalogResourc
 import { apiClient } from '@/shared/api/client';
 import { useRestoreFromFile } from '@/shared/api/backup';
 import { useListDocumentTypes, useUpdateDocumentType, type DocumentTypeListItem } from '@/shared/api/documentTypes';
+import type { PurgeBatchPreview, PurgeBatchSource } from '@/shared/api/recordPurge';
 import { useSetRolePermissions } from '@/shared/api/roles';
 import { SYSTEM_CATALOG_KEY, type SystemCatalog, type SystemCatalogType } from '@/shared/api/systemCatalog';
 import { useChangeUserRoles } from '@/shared/api/users';
@@ -318,4 +319,122 @@ it('сохраняет ошибку системного каталога и с�
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByRole('button', edit)).toBeNull();
   expect(screen.queryByRole('button', menu)).toBeNull();
+});
+
+const purgePermission = 'core.catalog.purge';
+const boxes = { id: 'box', typeId: 'packaging', name: 'Ящик', typeName: 'Тара' };
+const purgePath = '/common-data/purge-batch';
+
+function purgePreview(row: CommonDataEntry): PurgeBatchPreview {
+  return {
+    records: [{ id: row.id, name: row.displayName, archived: false, references: 1, untraceable: 0, holders: [] }],
+    checked: 1, excluded: [], missing: 0, references: 1, untraceable: 0, more: 0, limit: 200,
+  };
+}
+
+function batchDialogFixture(revoke?: 'type' | 'role') {
+  const { row, definition, wrapper, cache, viewKey, openCatalog } = catalogFixture('Construction');
+  const nextRow = { ...row, id: boxes.id, compositeTypeId: boxes.typeId, displayName: boxes.name };
+  const role = deferred();
+  const read = deferred();
+  let saved = false;
+  const nextPermissions = revoke === 'role' ? generalPermissions.filter(code => code !== purgePermission) : generalPermissions;
+  vi.mocked(apiClient.get).mockImplementation(async path => {
+    if (path === '/account/access') {
+      return { data: { permissions: saved ? nextPermissions : generalPermissions, modules: [] } };
+    }
+    if (path === '/common-data/purge-batch/available') return { data: { available: true, limit: 200 } };
+    if (path === '/document-types') {
+      if (saved) await read.promise;
+      return { data: [definition(null, !saved || revoke !== 'type'), {
+        ...definition(null, true), id: boxes.typeId, name: boxes.typeName, code: 'Packaging',
+      }] };
+    }
+    return { data: [row, nextRow] };
+  });
+  vi.mocked(apiClient.put).mockImplementation(async () => {
+    await role.promise;
+    saved = true;
+    return { data: {} };
+  });
+  const preview = (payload: unknown) => {
+    const source = payload as PurgeBatchSource;
+    const next = 'typeId' in source ? source.typeId === boxes.typeId : source.ids.includes(boxes.id);
+    return { data: purgePreview(next ? nextRow : row) };
+  };
+  const settings = renderHook(useSetRolePermissions, { wrapper });
+  let save: Promise<unknown>;
+  act(() => { save = settings.result.current.mutateAsync({ name: 'operator', permissions: nextPermissions }); });
+  settings.unmount();
+  openCatalog();
+
+  async function beginRefresh() {
+    await act(async () => { role.resolve(); });
+    await waitFor(() => expect(cache.getQueryState(viewKey)).toMatchObject({ isInvalidated: true, fetchStatus: 'fetching' }));
+  }
+  const finishRefresh = () => act(async () => { read.resolve(); await save; });
+  return { row, preview, beginRefresh, finishRefresh };
+}
+
+async function openPurgeDialog(type: string) {
+  fireEvent.keyDown(await screen.findByRole('button', { name: `Очистка: ${type}` }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Найти занятые выключенными модулями…' }));
+  return screen.findByText(`Тип «${type}», проверено записей: 1`);
+}
+
+it('закрывает прежний диалог при смене типа во время перечитывания прав', async () => {
+  const { preview, beginRefresh, finishRefresh } = batchDialogFixture();
+  vi.mocked(apiClient.post).mockImplementation(async (_path, payload) => preview(payload));
+  await openPurgeDialog(typeName);
+  try {
+    await beginRefresh();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Тара/ }));
+    await screen.findByText(boxes.name);
+  } finally {
+    await finishRefresh();
+  }
+
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await openPurgeDialog(boxes.typeName);
+  expect(apiClient.post).toHaveBeenLastCalledWith(`${purgePath}/preview`, {
+    typeId: boxes.typeId, scope: 'Construction', scopeId: 'level',
+  });
+});
+
+it.each([
+  { revoke: 'type', outcome: 'network', message: /Удалены ли записи — неизвестно/ },
+  { revoke: 'role', outcome: 'forbidden', message: 'Пакет не удалён.' },
+  { revoke: 'role', outcome: 'success', message: /Удалено записей: 1/ },
+] as const)('показывает исход $outcome после отзыва права $revoke', async ({ revoke, outcome, message }) => {
+  const { row, preview, beginRefresh, finishRefresh } = batchDialogFixture(revoke);
+  const response = deferred();
+  vi.mocked(apiClient.post).mockImplementation(async (path, payload) => {
+    if (path === `${purgePath}/preview`) return preview(payload);
+    await response.promise;
+    if (outcome === 'network') throw new Error('Network Error');
+    if (outcome === 'forbidden') throw Object.assign(new Error(), { response: { status: 403 } });
+    return { data: { records: 1, references: 1, untraceable: 0 } };
+  });
+  await openPurgeDialog(typeName);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Число теряемых ссылок' }), { target: { value: '1' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить записи, потеряв ссылки' }));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(purgePath, {
+    records: [{ id: row.id, references: 1 }], references: 1,
+  }));
+
+  try {
+    try { await beginRefresh(); } finally { await finishRefresh(); }
+    expect(screen.getByRole('dialog').getAttribute('data-modal-state')).toBe('busy');
+  } finally {
+    await act(async () => { response.resolve(); });
+  }
+
+  await screen.findByText(message);
+  if (outcome === 'success') expect(screen.queryByRole('dialog')).toBeNull();
+  else expect(screen.getByRole('dialog').getAttribute('data-modal-state')).toBe('result');
+  if (outcome === 'network') {
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Проверить заново' }).disabled).toBe(true);
+    expect(apiClient.post).toHaveBeenCalledTimes(2);
+  }
 });
