@@ -9,6 +9,20 @@ namespace BHS.CRG.Infrastructure.Persistence;
 
 public sealed class DocumentTypeRepository(AppDbContext db) : Repository<DocumentType>(db), IDocumentTypeRepository
 {
+    public async Task SaveMetadataAsync(DocumentType type, CancellationToken ct)
+    {
+        // Тип отслеживается. Update пометил бы изменённой и схему, которую пишут отдельно.
+        await SaveChangesAsync(ct);
+        await Db.Entry(type).ReloadAsync(ct);
+    }
+
+    public async Task SaveWithReferencesAsync(IEnumerable<Guid> references, CancellationToken ct)
+    {
+        foreach (var id in references.Distinct().Order())
+            await CatalogTypeReplacementLock.EnsureReferenceAsync(Db, id, ct);
+        await SaveChangesAsync(ct);
+    }
+
     public async Task<IReadOnlyList<DocumentType>> ReadStableDefinitionsAsync(CancellationToken ct)
     {
         if (Db.Database.CurrentTransaction is null)

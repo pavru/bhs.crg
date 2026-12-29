@@ -10,6 +10,12 @@ public interface IDocumentTypeRepository : IRepository<DocumentType>
 
     /// <summary>Сериализует чтение, проверку и запись определения типа.</summary>
     Task<IDocumentTypeEdit> BeginDefinitionEditAsync(CancellationToken ct);
+
+    /// <summary>Записывает изменённые метаданные отслеживаемого типа и возвращает актуальное определение.</summary>
+    Task SaveMetadataAsync(DocumentType type, CancellationToken ct);
+
+    /// <summary>Записывает определение, удерживая его цели от замены в транзакции правки.</summary>
+    Task SaveWithReferencesAsync(IEnumerable<Guid> references, CancellationToken ct);
 }
 
 public interface IDocumentTypeEdit : IAsyncDisposable

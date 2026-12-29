@@ -1,6 +1,9 @@
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Objects;
 using BHS.CRG.Domain.Common;
+using BHS.CRG.Domain.Documents;
+using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Infrastructure.Backup;
@@ -37,15 +40,40 @@ public partial class BackupService
             // восстановление обновит само.
             if (namesake is null || copyIds.Contains(namesake.Id)) continue;
 
+            DocumentType? snapshot = null;
+            if (catalogTypeReplacement?.ProtectRestoreNamesakes == true)
+            {
+                snapshot = await db.DocumentTypes.AsNoTracking()
+                    .SingleOrDefaultAsync(type => type.Id == namesake.Id && type.Code == namesake.Code, ct)
+                    ?? throw TypeChangedDuringRestore(namesake.Name);
+                await CatalogTypeReplacementLock.LockForRemovalAsync(db, namesake.Id, ct);
+            }
+
             await RemoveUnusedFactoryTemplateAsync(namesake.Id, ct);
-            if (await HolderOfAsync(holders, namesake.Id, ct) is { } holder)
+            if (await HolderOfAsync(holders, namesake.Id, snapshot is not null, ct) is { } holder)
                 throw new ConflictException(Occupied(item, holder));
 
-            await db.DocumentTypes.Where(t => t.Id == namesake.Id).ExecuteDeleteAsync(ct);
+            if (snapshot is not null)
+                await RemoveUnchangedTypeAsync(snapshot, ct);
+            else
+                await db.DocumentTypes.Where(t => t.Id == namesake.Id).ExecuteDeleteAsync(ct);
             warnings.Add($"Тип «{namesake.Name}» этой системы заменён одноимённым из копии (код {item.Code}): " +
                          "данных у здешнего не было.");
         }
     }
+
+    private async Task RemoveUnchangedTypeAsync(DocumentType snapshot, CancellationToken ct)
+    {
+        // Проверка держателей читает, но не блокирует метаданные самого определения.
+        var removed = await db.DocumentTypes.Where(type => type.Id == snapshot.Id
+            && type.Code == snapshot.Code && type.UpdatedAt == snapshot.UpdatedAt
+            && type.Group == snapshot.Group && type.ParentId == snapshot.ParentId && type.Schema == snapshot.Schema)
+            .ExecuteDeleteAsync(ct);
+        if (removed == 0) throw TypeChangedDuringRestore(snapshot.Name);
+    }
+
+    private static ConflictException TypeChangedDuringRestore(string name) =>
+        new($"Тип «{name}» изменился во время восстановления. Начните восстановление заново.");
 
     /// <summary>Чистая установка успевает завести форму. Пользовательские шаблоны и держатели остаются под защитой.</summary>
     private async Task RemoveUnusedFactoryTemplateAsync(Guid typeId, CancellationToken ct)
@@ -79,10 +107,21 @@ public partial class BackupService
     /// записи ядра: данные модулей — в том числе выключенного — он находит по схеме модулей и называет
     /// словами. Не ответил — удалять нельзя: «проверить не удалось» не значит «никто не держит».</para>
     /// </summary>
-    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, CancellationToken ct)
+    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, bool checkSchemaReferences, CancellationToken ct)
     {
         var held = await modules.FindAsync([id], ct);
         if (held.Any) return held.IsUnverified ? "проверить не удалось: " + held.Lines[0] : held.Lines[0];
+        if (checkSchemaReferences)
+        {
+            // Строковый поиск UUID с дефисами пропускает другие допустимые написания typeId.
+            await foreach (var schema in db.DocumentTypes.AsNoTracking().Select(type => type.Schema)
+                .AsAsyncEnumerable().WithCancellation(ct))
+            {
+                using var current = schema;
+                if (TypeOwnershipRules.ReferencedTypeIds(current.RootElement).Contains(id))
+                    return "public.document_types.Schema";
+            }
+        }
         return (await CoreHolderOfAsync([id], TypeIdColumn, history: [], ct))?.Address;
     }
 

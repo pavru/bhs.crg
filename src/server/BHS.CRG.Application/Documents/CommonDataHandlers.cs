@@ -54,8 +54,7 @@ public partial class CommonDataHandlers(
         if (!cmd.CreateAnyway) await EnsureNoArchivedTwinAsync(cmd, ct);
 
         var entry = DomainObject.Create(cmd.CompositeTypeId, cmd.DisplayName, cmd.Data, cmd.Scope, cmd.ScopeId, cmd.Aliases);
-        await repo.AddAsync(entry, ct);
-        await repo.SaveChangesAsync(ct);
+        await objects.CreateCatalogEntryAsync(entry, ct);
         return entry;
     }
 

@@ -278,7 +278,7 @@ public class DocumentTypeHandlers(
         ValidateTagRestrictions(dt, all);
         EnsureOwnershipHolds(dt, [.. all, dt]);
         await repo.AddAsync(dt, ct);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveWithReferencesAsync(TypeOwnershipRules.SchemaReferences(dt, null, all), ct);
         await edit.CommitAsync(ct);
         return dt;
     }
@@ -302,8 +302,7 @@ public class DocumentTypeHandlers(
             await FieldTypeDependencies.ValidateNewAsync(cmd.Module, dt.Schema, null, primitiveRepo, enumRepo, ct);
         dt.SetOwner(cmd.Module);
         EnsureOwnershipHolds(dt, all);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         await edit.CommitAsync(ct);
 
         await journal.RecordAsync(ActivityActions.TypeOwnerChanged,
@@ -388,8 +387,7 @@ public class DocumentTypeHandlers(
         EnsureOwnershipHolds(draft, all);
         dt.Rename(draft.Name, draft.Code);
         dt.SetParent(draft.ParentId);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         await edit.CommitAsync(ct);
         return dt;
     }
@@ -446,11 +444,11 @@ public class DocumentTypeHandlers(
         // Прежнее состояние — ДО правки: после UpdateSchema сравнивать уже не с чем.
         var wasFields = SchemaChangeSummary.Describe(dt.Schema);
         var change = SchemaChangeSummary.Describe(dt.Schema, cmd.Schema);
+        var previous = dt.Schema;
 
         dt.UpdateSchema(cmd.Schema);
         EnsureOwnershipHolds(dt, all);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveWithReferencesAsync(TypeOwnershipRules.SchemaReferences(dt, previous, all), ct);
         await edit.CommitAsync(ct);
 
         // Правка схемы — в журнал действий (ТЗ CORE-28). Пишем ПОСЛЕ сохранения: запись о том, чего
@@ -518,8 +516,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetAbstract(cmd.IsAbstract);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         await edit.CommitAsync(ct);
         return dt;
     }
@@ -531,8 +528,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetAllowsProxy(cmd.AllowsProxy);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         await edit.CommitAsync(ct);
         return dt;
     }
@@ -544,8 +540,7 @@ public class DocumentTypeHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.Id} not found");
         EnsureMetadataEditable(dt);
         dt.SetGroup(cmd.Group);
-        repo.Update(dt);
-        await repo.SaveChangesAsync(ct);
+        await repo.SaveMetadataAsync(dt, ct);
         await edit.CommitAsync(ct);
         return dt;
     }

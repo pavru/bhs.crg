@@ -69,4 +69,7 @@ public static class AdvisoryLockKeys
 
     /// <summary>Обычные управляемые перечисления, включая проверку перед записью файлов при импорте.</summary>
     public const long ManagedEnumValues = 38_317_2026;
+
+    /// <summary>Пространство ключей замены типов. Второй ключ определяется идентификатором типа.</summary>
+    public const int CatalogTypeReplacement = 38_318_2026;
 }

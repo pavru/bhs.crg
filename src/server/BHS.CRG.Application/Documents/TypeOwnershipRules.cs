@@ -33,13 +33,35 @@ public static class TypeOwnershipRules
     private static readonly HashSet<string> Embedding = new(StringComparer.OrdinalIgnoreCase)
         { "complex", "array" };
 
+    private static readonly HashSet<string> ReferenceKinds = new(StringComparer.OrdinalIgnoreCase)
+        { "complex", "array", "doc-ref", "doc-array" };
+
     /// <summary>Опоры типа: родитель и вложенные типы его собственной схемы.</summary>
     public static IReadOnlyList<TypeSupport> SupportsOf(DocumentType type)
     {
         var supports = new List<TypeSupport>();
         if (type.ParentId is { } parent) supports.Add(new TypeSupport(parent, "родитель"));
-        CollectEmbedded(type.Schema.RootElement, supports);
+        Collect(type.Schema.RootElement, Embedding, supports);
         return supports;
+    }
+
+    /// <summary>Цели ссылок, включая поля групп и переопределений, в любом формате UUID.</summary>
+    public static IEnumerable<Guid> ReferencedTypeIds(JsonElement schema)
+    {
+        var references = new List<TypeSupport>();
+        Collect(schema, ReferenceKinds, references);
+        return references.Select(support => support.TypeId);
+    }
+
+    internal static IEnumerable<Guid> SchemaReferences(
+        DocumentType type, JsonDocument? previous, IReadOnlyList<DocumentType> currentTypes)
+    {
+        var old = previous is null ? [] : ReferencedTypeIds(previous.RootElement);
+        var known = currentTypes.Select(candidate => candidate.Id).ToHashSet();
+        // Уже оборванная ссылка может остаться при правке другого поля.
+        return ReferencedTypeIds(type.Schema.RootElement)
+            .Except(old.Where(id => !known.Contains(id)))
+            .Where(id => id != type.Id);
     }
 
     internal static bool DeclaresSystemOnecKey(DocumentType type) => SystemCatalogFields(type).Count > 0;
@@ -157,12 +179,12 @@ public static class TypeOwnershipRules
     /// верхнему <c>fields</c>: поля лежат ещё и в группах и в переопределениях, и список,
     /// пропустивший одно место, выглядел бы исчерпывающим, не будучи им.
     /// </summary>
-    private static void CollectEmbedded(JsonElement node, List<TypeSupport> into)
+    private static void Collect(JsonElement node, HashSet<string> kinds, List<TypeSupport> into)
     {
         switch (node.ValueKind)
         {
             case JsonValueKind.Array:
-                foreach (var item in node.EnumerateArray()) CollectEmbedded(item, into);
+                foreach (var item in node.EnumerateArray()) Collect(item, kinds, into);
                 break;
             case JsonValueKind.Object:
                 if (node.TryGetProperty("typeId", out var idNode)
@@ -170,13 +192,13 @@ public static class TypeOwnershipRules
                     && Guid.TryParse(idNode.GetString(), out var id)
                     && node.TryGetProperty("type", out var kindNode)
                     && kindNode.ValueKind == JsonValueKind.String
-                    && Embedding.Contains(kindNode.GetString() ?? ""))
+                    && kinds.Contains(kindNode.GetString() ?? ""))
                 {
                     var key = node.TryGetProperty("key", out var k) && k.ValueKind == JsonValueKind.String
                         ? k.GetString() : null;
                     into.Add(new TypeSupport(id, key is null ? "вложенное поле" : $"поле «{key}»"));
                 }
-                foreach (var property in node.EnumerateObject()) CollectEmbedded(property.Value, into);
+                foreach (var property in node.EnumerateObject()) Collect(property.Value, kinds, into);
                 break;
         }
     }
