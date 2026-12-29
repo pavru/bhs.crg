@@ -273,7 +273,6 @@ public class EndpointGateInventoryTests(IntegrationTestFixture fixture)
         [CorePermissions.OnecCategoriesEdit] = "правила назначения типов появятся с классификацией 1С",
         [CorePermissions.OnecClassifiersExport] = "экспорт появится с пакетами классификаторов",
         [CorePermissions.OnecClassifiersImport] = "импорт появится с пакетами классификаторов",
-        [CorePermissions.UnitsEdit] = "отдельная правка единиц появится с системными справочниками",
         ["core.views.share"] = "общие представления таблиц — отдельной группы адресов пока нет",
         ["*.read.all"] = "составное право: на дверях стоят права, в которые оно раскрывается "
             + "(AUTH-5.2, issue #1074), — само оно воротами не бывает",
@@ -289,6 +288,9 @@ public class EndpointGateInventoryTests(IntegrationTestFixture fixture)
         var catalog = fixture.Services.GetRequiredService<PermissionCatalog>();
 
         var used = EndpointInventory.GatingPermissions(Routes());
+        // Предметное право проверяет обработчик общей двери по типу записи или схемы.
+        // HTTP-сторожи — UnitCatalogWriteTests и RecordPurgeTests.UnitsRequireSubjectPermission.
+        used.Add(CorePermissions.UnitsEdit);
 
         var silent = catalog.Codes
             .Where(c => !used.Contains(c) && !NotYetUsed.ContainsKey(c))

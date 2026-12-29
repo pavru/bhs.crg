@@ -1,3 +1,4 @@
+using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Objects;
 using Microsoft.EntityFrameworkCore;
 
@@ -7,9 +8,24 @@ namespace BHS.CRG.Infrastructure.Persistence;
 /// Признак архива записи справочника — условным обновлением, мимо сохранения сущности
 /// (issue #1185). Почему так — <see cref="IRecordArchive" />.
 /// </summary>
-public class RecordArchive(AppDbContext db) : IRecordArchive
+public class RecordArchive(AppDbContext db, IDomainObjectRepository objects) : IRecordArchive
 {
-    public async Task<ArchiveOutcome> SetAsync(Guid id, bool archived, CancellationToken ct = default)
+    public async Task<ArchiveOutcome> SetAsync(Guid id, bool archived, CancellationToken ct = default,
+        Func<Guid, CancellationToken, Task>? beforeChange = null)
+    {
+        if (beforeChange is null) return await SetCoreAsync(id, archived, ct);
+
+        await using var own = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct) : null;
+        await using var rows = await objects.ReadForUpdateAsync([id], ct);
+        if (rows.Objects.SingleOrDefault() is not { } entry) return ArchiveOutcome.NotFound;
+        await beforeChange(entry.CompositeTypeId, ct);
+        var outcome = await SetCoreAsync(id, archived, ct);
+        if (own is not null) await own.CommitAsync(ct);
+        return outcome;
+    }
+
+    private async Task<ArchiveOutcome> SetCoreAsync(Guid id, bool archived, CancellationToken ct)
     {
         // Условия — в самом запросе: «уже в архиве», «это документ» и «это профиль» решаются тем же
         // обновлением, что и запись, и гонки между проверкой и изменением нет. UpdatedAt не трогаем:

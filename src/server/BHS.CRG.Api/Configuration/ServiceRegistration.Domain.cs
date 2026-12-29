@@ -1,3 +1,4 @@
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
@@ -51,6 +52,8 @@ internal static class DomainRegistration
     builder.Services.AddScoped<IRepository<BHS.CRG.Domain.Recognition.RecognitionProfile>, Repository<BHS.CRG.Domain.Recognition.RecognitionProfile>>();
     builder.Services.AddScoped<IDocumentTypeRepository, DocumentTypeRepository>();
     builder.Services.AddScoped<IRepository<DocumentType>>(sp => sp.GetRequiredService<IDocumentTypeRepository>());
+    builder.Services.AddScoped<IUnitCatalogWritePermission, UnitCatalogWritePermission>();
+    builder.Services.AddScoped<UnitCatalogWrites>();
     builder.Services.AddScoped<IRepository<Construction>, ConstructionRepository>();
     builder.Services.AddScoped<IRepository<Section>, Repository<Section>>();
     builder.Services.AddScoped<IRepository<WorkPlanItem>, Repository<WorkPlanItem>>();

@@ -19,8 +19,9 @@ import {
 } from '@/shared/api/commonData';
 import { useCan } from '@/shared/api/access';
 import { CLASSIFICATION_GROUP_TYPE_ID } from '@/shared/api/classificationTrees';
+import type { DocumentTypeListItem } from '@/shared/api/documentTypes';
 import { apiError, isConflict } from '@/shared/utils/apiError';
-import type { CommonDataEntry, CatalogScope, DocumentType } from '@/shared/api/types';
+import type { CommonDataEntry, CatalogScope } from '@/shared/api/types';
 import { SCOPE_LABELS } from '@/shared/api/types';
 import { FUNCTIONAL_TAG } from '@/shared/api/tags';
 import { CatalogEntryForm } from './index';
@@ -44,7 +45,7 @@ import { WorkTypeGroupTable } from './WorkTypeGroupTable';
 import { NOMENCLATURE_DIRECTORY, useNomenclatureBranch, useNomenclatureContext } from '@/shared/api/nomenclatureGroups';
 import { NomenclatureGroupSheet } from '../../common-data/NomenclatureGroupSheet';
 import { CatalogClassificationGroupEditor } from '../../common-data/CatalogClassificationGroupEditor';
-import type { CatalogType, SystemCatalog } from '@/shared/api/systemCatalog';
+import { useCatalogBatchPermission, type CatalogType, type SystemCatalog } from '@/shared/api/systemCatalog';
 import { CatalogGroupCard, CatalogGroupRows, CatalogGroupTreeFilter, GroupCatalogAdd } from './CatalogGroupView';
 import { CatalogRecordReadView } from './CatalogRecordReadView';
 import { catalogEditor } from './catalogInstanceEditors';
@@ -74,7 +75,7 @@ const isLive = (e: CommonDataEntry) => !e.archived;
  * Выбранный тип — в URL (`?type=id`, deep-link). Область выражается положением, заголовок даёт вызывающий.
  */
 export function CatalogResource({ scope, scopeId, allDocTypes, system, projectionUnavailable = false }: {
-  scope: CatalogScope; scopeId: string | null; allDocTypes: DocumentType[]; system?: SystemCatalog;
+  scope: CatalogScope; scopeId: string | null; allDocTypes: DocumentTypeListItem[]; system?: SystemCatalog;
   projectionUnavailable?: boolean;
 }) {
   const [addOpen, setAddOpen] = useState(false);
@@ -200,7 +201,12 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
     ? system.workTypeRecordTypeIds.includes(selectedType.id) : inWorkTypeFamily({ compositeTypeId: selectedType.id })));
   const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
   const branchRows = useWorkTypeBranch(branch, scope, scopeId);
-  const batch = usePurgeBatchControls({ scope, scopeId, type: groupDirectory ? undefined : selectedType, enabled: !projectionUnavailable });
+  const batchPermission = useCatalogBatchPermission(scope === 'System', selectedType);
+  const batch = usePurgeBatchControls({
+    scope, scopeId, type: groupDirectory ? undefined : selectedType,
+    enabled: batchPermission.enabled,
+    permissionsPending: projectionUnavailable || batchPermission.pending,
+  });
 
   // Записи справа: фильтр по тексту + выбранному типу.
   const matchType = (e: CommonDataEntry) =>
@@ -513,7 +519,7 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
         title={`Удалить «${deleteTarget?.displayName ?? ''}»?`} confirmLabel="Удалить"
         onConfirm={() => deleteTarget ? removeEntry(deleteTarget) : undefined}
         onRefused={e => (deleteTarget ? refusalExit(e, deleteTarget) : null)} />
-      {!projectionUnavailable && batch.dialog}
+      {batch.dialog}
       {!projectionUnavailable && purging && (
         <PurgeRecordDialog target={purging.target} offer={purging.offer} onClose={() => setPurging(null)} />
       )}

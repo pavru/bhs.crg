@@ -26,10 +26,12 @@ public partial class CommonDataHandlers :
         {
             var ids = named.Distinct().ToList();
             var found = await objects.RefsAmongAsync(ids, ct);
+            await unitWrites.EnsureAllowedAsync(found.Select(record => record.CompositeTypeId), ct);
             return await PreviewAsync(found, ids.Count, ids.Count - found.Count, named: true, describe: true, ct);
         }
 
         if (q.Of is not { } of) return new PurgeBatchPreview([], [], Checked: 0, Missing: 0, More: 0);
+        await unitWrites.EnsureAllowedAsync([of.TypeId], ct);
         var live = await objects.LiveRefsOfTypeAsync(of.TypeId, of.Scope, of.ScopeId, ct);
         return await PreviewAsync(live, live.Count, missing: 0, named: false, describe: true, ct);
     }
@@ -64,6 +66,7 @@ public partial class CommonDataHandlers :
         var ids = cmd.Seen.Keys.ToList();
         await using var locked = await objects.ReadForUpdateAsync(ids, ct);
         var entries = locked.Objects.Where(e => e.Facet == null).ToList();
+        await unitWrites.EnsureAllowedAsync(entries.Select(entry => entry.CompositeTypeId), ct);
         var now = await PreviewAsync(
             [.. entries.Select(e => new CommonDataRef(e.Id, e.CompositeTypeId, e.DisplayName, e.ArchivedAt != null))],
             ids.Count, ids.Count - entries.Count, named: true, describe: false, ct);
@@ -86,6 +89,7 @@ public partial class CommonDataHandlers :
                 "Ничего не удалено. Сверьте число и подтвердите заново.", now);
 
         // Одно сохранение — одна транзакция: отказ базы на любой записи оставляет на месте все.
+        await unitWrites.EnsureStableAllowedAsync(entries.Select(entry => entry.CompositeTypeId), ct);
         foreach (var entry in entries) repo.Remove(entry);
         await locked.SaveAsync(ct);
         return (entries, now);

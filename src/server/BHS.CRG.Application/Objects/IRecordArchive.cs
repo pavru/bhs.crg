@@ -33,9 +33,11 @@ public interface IRecordArchive
     /// <summary>
     /// Отправить запись в архив или вернуть из него. Исход назван явно: адресу действия нужно
     /// отличить «нет такой записи» и «нельзя» от безобидного повтора, не читая запись заранее —
-    /// чтение перед обновлением вернуло бы гонку «проверил — изменил».
+    /// чтение перед обновлением вернуло бы гонку «проверил — изменил». Переданная проверка
+    /// beforeChange получает фактический тип карточки под блокировкой в транзакции обновления.
     /// </summary>
-    Task<ArchiveOutcome> SetAsync(Guid id, bool archived, CancellationToken ct = default);
+    Task<ArchiveOutcome> SetAsync(Guid id, bool archived, CancellationToken ct = default,
+        Func<Guid, CancellationToken, Task>? beforeChange = null);
 
     /// <summary>
     /// Примет ли служба эту запись в архив прямо сейчас: она есть, не документ, не профиль уровня и

@@ -30,9 +30,12 @@ import { PurgeCountField } from './PurgeCountField';
  * показанный список или ничего. Изменилось что-то, пока диалог был открыт, — сервер присылает
  * свежий список, и он показывается заново с пустым полем.
  */
-export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
+export function PurgeBatchDialog({ source: opened, typeName, submitted, canRequest, onSubmit, onClose }: {
   source: PurgeBatchSource;
-  typeName?: string;
+  typeName: string;
+  submitted: boolean;
+  canRequest: boolean;
+  onSubmit: () => void;
   /** `done` — пакет удалён: вызывающий выходит из режима выбора. */
   onClose: (done: boolean) => void;
 }) {
@@ -54,6 +57,7 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   const asked = useQuery({
     queryKey: ['purge-batch-preview', source, attempt],
     queryFn: () => previewPurgeBatch(source),
+    enabled: canRequest,
     gcTime: 0, staleTime: Infinity, retry: false, refetchOnWindowFocus: false,
   });
   const preview = fresh?.now ?? asked.data;
@@ -91,8 +95,9 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   const matches = !!offer && countMatches(input, offer);
   const mismatch = !!offer && mismatchShown(input, offer, settled);
   const busy = purge.isPending;
+  const visible = canRequest || submitted;
   // «Назад» на телефоне (issue #1418) — «Закрыть»; пока идёт удаление, окно не закрывается ничем.
-  useHistoryLayer(true, () => {
+  useHistoryLayer(visible, () => {
     if (busy) return false;
     onClose(false);
     return true;
@@ -101,7 +106,8 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   async function submit(e: FormEvent) {
     e.preventDefault();
     setSettled(true);
-    if (!preview || !matches || busy) return;
+    if (!preview || !matches || busy || !canRequest) return;
+    onSubmit();
     try {
       const done = await purge.mutateAsync(preview);
       toast.success(batchToast(done, leftOut(preview)));
@@ -120,7 +126,7 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   // Перепроверка после сбоя — по записям пакета, а не по типу: отбор по типу ответил бы «удалять
   // нечего» и на удалённый пакет, и переодел бы «удалено» в «нечего было удалять».
   function recheck() {
-    if (!unknown) return;
+    if (!unknown || !canRequest) return;
     setSource({ ids: unknown });
     setAttempt(n => n + 1);
     setFresh(null);
@@ -141,7 +147,7 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
         <Alert tone="danger">Ответ сервера не получен. Удалены ли записи — неизвестно: проверьте, прежде чем повторять.</Alert>
         <div className="flex gap-2 justify-end mt-4">
           <Button variant="text" onClick={() => onClose(false)}>Закрыть</Button>
-          <Button variant="tonal" onClick={recheck}>Проверить заново</Button>
+          <Button variant="tonal" disabled={!canRequest} onClick={recheck}>Проверить заново</Button>
         </div>
       </>
     );
@@ -151,7 +157,7 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
         <Alert tone="danger">Не удалось проверить записи. {apiError(asked.error, '')}</Alert>
         <div className="flex gap-2 justify-end mt-4">
           <Button variant="text" onClick={() => onClose(false)}>Закрыть</Button>
-          <Button variant="tonal" loading={asked.isFetching} onClick={() => void asked.refetch()}>Повторить</Button>
+          <Button variant="tonal" disabled={!canRequest} loading={asked.isFetching} onClick={() => void asked.refetch()}>Повторить</Button>
         </div>
       </>
     );
@@ -194,11 +200,11 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
             <ul className="mt-3 text-body-small text-on-surface-variant list-disc pl-4 space-y-1">
               {batchConsequences(preview).map(line => <li key={line}>{line}</li>)}
             </ul>
-            <PurgeCountField value={input} disabled={busy} mismatch={mismatch}
+            <PurgeCountField value={input} disabled={busy || !canRequest} mismatch={mismatch}
               onChange={v => { setInput(v); setSettled(false); }} onSettle={() => setSettled(true)} />
             <div className="flex gap-2 justify-end items-start mt-4">
               <Button type="button" variant="text" className="shrink-0" disabled={busy} data-modal-exit="" onClick={() => onClose(false)}>Отмена</Button>
-              <Button type="submit" variant="filled" danger multiline className="min-w-0" disabled={!matches} loading={busy}>
+              <Button type="submit" variant="filled" danger multiline className="min-w-0" disabled={!matches || !canRequest} loading={busy}>
                 Удалить записи, потеряв ссылки
               </Button>
             </div>
@@ -209,7 +215,7 @@ export function PurgeBatchDialog({ source: opened, typeName, onClose }: {
   }
 
   return (
-    <Dialog.Root open onOpenChange={o => { if (!o && !busy) onClose(false); }}>
+    <Dialog.Root open={visible} onOpenChange={o => { if (!o && !busy) onClose(false); }}>
       <Dialog.Portal>
         <Dialog.Overlay className={DIALOG_SCRIM} />
         <Dialog.Content

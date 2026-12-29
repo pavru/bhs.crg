@@ -51,19 +51,24 @@ internal static class SystemCatalogEndpoints
         }).ToArray();
 
         var moduleEditors = ModuleCatalogEditors.For(modules, allTypes);
+        var restrictedUnits = access.Allows(CorePermissions.UnitsEdit) ? null : UnitCatalogWrites.Family(allTypes);
+        var canPurge = access.Allows(CorePermissions.CatalogPurge);
         var editors = displayTypes.Values.ToDictionary(t => t.Id, type =>
-            Editor(type, access, doors.ByType.GetValueOrDefault(type.Id)?.Door, moduleEditors.GetValueOrDefault(type.Id)));
+            restrictedUnits?.Contains(type.Id) == true ? null
+                : Editor(type, access, doors.ByType.GetValueOrDefault(type.Id)?.Door, moduleEditors.GetValueOrDefault(type.Id)));
         var summaries = visible.Select(r => r.CompositeTypeId).Distinct().Select(id =>
         {
             var type = displayTypes[id];
             var managed = type.Id == ClassificationTrees.GroupTypeId || moduleEditors.ContainsKey(id);
+            if (restrictedUnits?.Contains(id) == true)
+                return new TypeSummary(id, type.Code, type.Name, type.Kind, managed, null, null, null, null, false);
             var recordEditor = managed ? null : CommonEditor(access, doors.ByType.GetValueOrDefault(id)?.Door);
             var archiveEditor = TypeOwner.IsCore(type.Module) ? recordEditor : null;
             // Общий возврат работает и для записей со своей дверью, даже если доступен только core.catalog.edit.
             var unarchiveEditor = !managed && access.Allows(CorePermissions.CatalogEdit)
                 ? recordEditor ?? DefaultEditor : recordEditor;
             return new TypeSummary(id, type.Code, type.Name, type.Kind, managed, editors[id],
-                recordEditor, archiveEditor, unarchiveEditor);
+                recordEditor, archiveEditor, unarchiveEditor, canPurge);
         });
         var createTypeIds = access.Allows(CorePermissions.TypesRead)
             ? editors.Where(row => row.Value is not null && !moduleEditors.ContainsKey(row.Key)).Select(row => row.Key).ToArray()
@@ -109,7 +114,7 @@ internal static class SystemCatalogEndpoints
 
     private sealed record TypeSummary(
         Guid Id, string Code, string Name, DocumentTypeKind Kind, bool Managed, string? EditEditor,
-        string? DeleteEditor, string? ArchiveEditor, string? UnarchiveEditor);
+        string? DeleteEditor, string? ArchiveEditor, string? UnarchiveEditor, bool CanPurgeBatch);
 
     private sealed record Tree(string Code, string Label, string? CreateEditor);
 

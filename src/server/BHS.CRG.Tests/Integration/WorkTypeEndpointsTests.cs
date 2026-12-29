@@ -163,9 +163,11 @@ public partial class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IA
         Assert.Equal(work.Version, stored!.Version);
         Assert.Single(await seed.SendAsync(new ListCommonDataEntriesQuery(RecordsFor.Display, CompositeTypeId: type.Id)));
 
-        // Остальные записи общий адрес пишет как прежде — отказ стоит у вида работы, а не у адреса.
-        var archivedUnit = await engineer.PostAsync($"/api/common-data/{metre.Id}/archive", null);
-        Assert.Equal(HttpStatusCode.OK, archivedUnit.StatusCode);
+        // Пользовательский справочник общий адрес пишет по прежнему праву.
+        var ordinaryType = await seed.TypeAsync("UnrelatedDirectory", "Пользовательский справочник");
+        var ordinary = await seed.RecordAsync(ordinaryType.Id, "Карточка");
+        var archived = await engineer.PostAsync($"/api/common-data/{ordinary.Id}/archive", null);
+        Assert.Equal(HttpStatusCode.OK, archived.StatusCode);
     }
 
     /// <summary>

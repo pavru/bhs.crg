@@ -25,13 +25,28 @@ public sealed class DocumentTypeRepository(AppDbContext db) : Repository<Documen
 
     public async Task<IReadOnlyList<DocumentType>> ReadStableDefinitionsAsync(CancellationToken ct)
     {
-        if (Db.Database.CurrentTransaction is null)
-            throw new InvalidOperationException("Для чтения защищённых определений нужна транзакция блокировки карточек.");
+        EnsureWriteTransaction();
 
         // Карточки уже заблокированы. Если импорт идёт от типов к карточкам,
         // освобождаем карточки и предлагаем повторить операцию.
-        await LockDefinitionsAsync($"LOCK TABLE document_types IN SHARE MODE NOWAIT", ct);
+        await LockAsync($"LOCK TABLE document_types IN SHARE MODE NOWAIT", ct);
         return await Db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<DocumentType>> ReadStableDefinitionsForObjectWriteAsync(CancellationToken ct)
+    {
+        EnsureWriteTransaction();
+        // Continue-source занимает таблицу карточек до записи определений. Берём право на запись
+        // карточек до блокировки определений и возвращаем конфликт, если восстановление опередило нас.
+        await LockAsync($"LOCK TABLE domain_objects IN ROW EXCLUSIVE MODE NOWAIT", ct,
+            "Карточки сейчас проверяются другой операцией. Повторите сохранение.");
+        return await ReadStableDefinitionsAsync(ct);
+    }
+
+    private void EnsureWriteTransaction()
+    {
+        if (Db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Для чтения защищённых определений нужна транзакция блокировки карточек.");
     }
 
     public async Task<IDocumentTypeEdit> BeginDefinitionEditAsync(CancellationToken ct)
@@ -41,9 +56,9 @@ public sealed class DocumentTypeRepository(AppDbContext db) : Repository<Documen
         {
             // Самостоятельная правка ещё не брала блокировок и может дождаться предыдущей.
             if (own is null)
-                await LockDefinitionsAsync($"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE NOWAIT", ct);
+                await LockAsync($"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE NOWAIT", ct);
             else
-                await LockDefinitionsAsync($"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE", ct);
+                await LockAsync($"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE", ct);
             return new DefinitionEdit(own);
         }
         catch
@@ -53,7 +68,8 @@ public sealed class DocumentTypeRepository(AppDbContext db) : Repository<Documen
         }
     }
 
-    private async Task LockDefinitionsAsync(FormattableString sql, CancellationToken ct)
+    private async Task LockAsync(FormattableString sql, CancellationToken ct,
+        string conflict = "Определения типов сейчас сохраняются. Повторите операцию.")
     {
         try
         {
@@ -61,7 +77,7 @@ public sealed class DocumentTypeRepository(AppDbContext db) : Repository<Documen
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
         {
-            throw new ConflictException("Определения типов сейчас сохраняются. Повторите операцию.");
+            throw new ConflictException(conflict);
         }
     }
 
