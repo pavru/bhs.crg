@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Backup;
@@ -25,8 +26,10 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
     private const string GroupName = "Параллельно сохранённая группа";
     private const string HolderCode = "ConcurrentUnitHolder";
 
-    [Fact]
-    public async Task LegacyOpenWorkType_AllowsVariantAndLineDetailsProjection()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyOpenWorkType_AllowsVariantAndLineDetailsProjection(bool extend)
     {
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
@@ -53,6 +56,17 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         Assert.Equal(variant.Id, DocumentTypeSchemaReader.Field(line.Id, "Вариант", types)?.TypeId);
         Assert.Equal(unit.Id, DocumentTypeSchemaReader.Field(line.Id, "Единица", types)?.TypeId);
 
+        if (extend)
+        {
+            var draft = JsonNode.Parse(line.Schema.RootElement.GetRawText())!;
+            draft["fields"]!.AsArray().Add(new JsonObject { ["key"] = "ДопускЗаказчика", ["type"] = "string" });
+            using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit);
+            using var saved = await editor.PutAsJsonAsync($"/api/document-types/{line.Id}/schema",
+                new { schema = draft.ToJsonString() });
+            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+            line = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == line.Id);
+            Assert.Contains(DocumentTypeSchemaReader.OwnFields(line.Schema), field => field.Key == "ДопускЗаказчика");
+        }
         await scope.ServiceProvider.ProjectCatalogsAsync();
         var repeatedLine = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == WorkRecordTypes.LineDetailsCode);
         Assert.Equal((line.Id, line.UpdatedAt), (repeatedLine.Id, repeatedLine.UpdatedAt));
@@ -61,6 +75,52 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         using var http = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogRead);
         using var response = await http.GetAsync("/api/work-variants?purpose=choice");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false, TypeStorage.ModuleTable)]
+    [InlineData(true, TypeStorage.ModuleTable)]
+    [InlineData(true, TypeStorage.SharedObject)]
+    public async Task LegacyLineDetailsReportsConflictOrSkipAndKeepsStoredSchema(bool hasTargets, TypeStorage storage)
+    {
+        await host.ResetDatabaseAsync();
+        using var scope = host.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        if (hasTargets)
+            foreach (var spec in new[] { CoreRecordTypes.Unit, CoreRecordTypes.WorkType, CoreRecordTypes.WorkVariant })
+                Assert.NotNull(await m.Send(new ProjectModuleTypeCommand(spec)));
+
+        const string name = "Старые сведения строки";
+        const string code = WorkRecordTypes.LineDetailsCode;
+        using var schema = JsonDocument.Parse("""{"fields":[{"key":"Комментарий","type":"string"}]}""");
+        var legacy = DocumentType.Create(name, code, DocumentTypeKind.Composite, null, schema,
+            WorkModule.ModuleCode, TypeVisibility.Shared, storage: storage);
+        var draft = ReplacementManifest(legacy, legacy.Id, schema.RootElement);
+        var copied = Assert.Single(draft.DocumentTypes) with
+        {
+            Name = name, Code = code, Module = WorkModule.ModuleCode, Storage = storage.ToString(),
+            EditLevel = SchemaEditLevel.Open.ToString(),
+        };
+        var imported = await RestoreManifestAsync(scope, draft with { DocumentTypes = [copied] });
+        Assert.True(imported.Success, string.Join(" | ", imported.Warnings));
+        var before = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == code);
+        Assert.Equal((legacy.Id, storage, SchemaEditLevel.Open), (before.Id, before.Storage, before.EditLevel));
+
+        var warnings = new List<string>();
+        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        var saved = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == code);
+        Assert.Equal((before.Id, before.Storage, before.EditLevel, before.UpdatedAt),
+            (saved.Id, saved.Storage, saved.EditLevel, saved.UpdatedAt));
+        Assert.True(JsonElement.DeepEquals(schema.RootElement, saved.Schema.RootElement));
+        Assert.Equal(hasTargets, await db.DocumentTypes.AnyAsync(type => type.Code == CoreRecordTypes.UnitCode));
+        Assert.Equal(hasTargets, await db.DocumentTypes.AnyAsync(type => type.Code == CoreRecordTypes.WorkVariantCode));
+        if (storage == TypeStorage.ModuleTable)
+            Assert.Contains(warnings, warning => warning.Contains("отката") && warning.Contains(code)
+                && warning.Contains("Комментарий"));
+        else
+            Assert.Contains(warnings, warning => warning.Contains(code) && warning.Contains(nameof(TypeStorage.SharedObject))
+                && warning.Contains("Сохранённая схема остаётся в силе."));
     }
 
     [Theory]

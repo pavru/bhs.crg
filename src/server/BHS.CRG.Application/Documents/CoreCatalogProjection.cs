@@ -463,7 +463,7 @@ public sealed class CoreCatalogProjectionHandler(
             .OfType<Guid>().Distinct().ToArray();
         var targetIds = CoreDirectories.SystemFamily(all, targetCode, referenceField.TypeId!.Value).Keys.ToArray();
         var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && targetIds.Contains(row.CompositeTypeId)
-            && row.ScopeLevel == CatalogScope.System && row.Facet == null, ct)).Select(row => row.Id).ToHashSet();
+            && (variant || row.ScopeLevel == CatalogScope.System) && row.Facet == null, ct)).Select(row => row.Id).ToHashSet();
         var invalid = rows.Count(row => UnitKind(row.Data.RootElement, referenceField.Key) switch
         {
             "empty" => referenceField.Required,

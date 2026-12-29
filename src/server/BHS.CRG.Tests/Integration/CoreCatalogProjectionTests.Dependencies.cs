@@ -1,8 +1,14 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Tests.Support;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -10,6 +16,43 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class CoreCatalogProjectionTests
 {
+    [Fact]
+    public async Task LegacyVariantWithConstructionWorkTypeKeepsItsSavedReference()
+    {
+        var (units, workType) = await seed.ClassifierAsync();
+        var unit = await seed.RecordAsync(units.Id, "м");
+        var site = await seed.SendAsync(new CreateConstructionCommand("Стройка", Guid.NewGuid()));
+        var variantType = await seed.TypeAsync(CoreRecordTypes.WorkVariantCode, "Старые варианты работ", $$"""
+            {"fields":[{"key":"Наименование","type":"string"},
+                       {"key":"ВидРаботы","type":"complex","typeId":"{{workType.Id}}"}]}
+            """);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.WorkTypesEdit,
+            CorePermissions.CatalogRead);
+        using var workResponse = await editor.PostAsJsonAsync("/api/work-types", new
+        {
+            displayName = "Монтаж", scope = "Construction", scopeId = site.Id, compositeTypeId = workType.Id,
+            data = WorkTypeSeed.WorkTypeData("01", "Монтаж", unit),
+        });
+        Assert.Equal(HttpStatusCode.OK, workResponse.StatusCode);
+        var workId = (await workResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var work = (await seed.SendAsync(new GetCommonDataEntryQuery(workId)))!;
+        using var variantResponse = await editor.PostAsJsonAsync("/api/work-variants", new
+        {
+            displayName = "В лотке", scope = "Construction", scopeId = site.Id, compositeTypeId = variantType.Id,
+            data = WorkVariantSeed.Data(work, "В лотке"),
+        });
+        Assert.Equal(HttpStatusCode.OK, variantResponse.StatusCode);
+        var variantId = (await variantResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var row = await RowSnapshotAsync(variantId);
+
+        using var scope = fixture.Services.CreateScope();
+        var warnings = new List<string>();
+        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        Assert.Empty(warnings);
+        Assert.Equal(SchemaEditLevel.Extendable, (await TypeSnapshotAsync(variantType.Id)).Level);
+        Assert.Equal(row, await RowSnapshotAsync(variantId));
+    }
+
     [Fact]
     public async Task EmptyDatabaseProjectsCatalogsInDependencyOrderAndKeepsTheirVersionsOnRepeat()
     {

@@ -1,6 +1,7 @@
 using System.Data;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
@@ -43,42 +44,46 @@ public static partial class ModuleTypeProjector
             var deferred = new List<string>();
             var skipped = new List<ModuleTypeSpec>();
 
-            foreach (var spec in specs)
+            foreach (var spec in specs.Where(spec => TypeOwner.IsCore(spec.Module)))
             {
-                if (TypeOwner.IsCore(spec.Module))
-                {
-                    var result = await mediator.Send(new ProjectCoreCatalogCommand(spec), ct);
-                    if (!result.NeedsCreation)
-                    {
-                        if (result.Reason is { } reason)
-                            deferred.Add($"Справочник «{spec.Code}» ожидает предварительной сверки: {reason}");
-                        continue;
-                    }
-                }
-                else if (before.FirstOrDefault(type => type.Code == spec.Code && type.Module == spec.Module) is { } current
-                    && ModuleTypeProjectionHandler.IsInitialType(current, spec, before))
-                {
-                    continue;
-                }
-
-                if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
+                var result = await mediator.Send(new ProjectCoreCatalogCommand(spec), ct);
+                if (result.Reason is { } reason)
+                    deferred.Add($"Справочник «{spec.Code}» ожидает предварительной сверки: {reason}");
+                if (result.NeedsCreation && await ProjectTypeAsync(mediator, spec, ct) is null)
                     skipped.Add(spec);
             }
 
+            // Новые цели открывают прежнее объявление сведений строки. Проверяем его до записи.
             var after = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
             var newConflicts = ModuleTypeProjectionHandler.PreviousCatalogConflicts(previous, after, tags, before)
                 .Except(oldConflicts).ToArray();
             if (newConflicts.Length > 0)
             {
-                await transaction.RollbackAsync(ct);
                 var (code, reason) = newConflicts[0];
-                return (code, reason, CoreDirectories.CompatibleRoots(before, CoreRecordTypes.UnitCode).Any());
+                return await RollbackAsync(code, reason);
+            }
+            foreach (var spec in specs.Where(spec => !TypeOwner.IsCore(spec.Module)))
+            {
+                try
+                {
+                    if (await ProjectTypeAsync(mediator, spec, ct) is null) skipped.Add(spec);
+                }
+                catch (ConflictException error)
+                {
+                    return await RollbackAsync(spec.Code, error.Message);
+                }
             }
 
             await transaction.CommitAsync(ct);
             foreach (var message in deferred) Report(message);
-            foreach (var spec in skipped) await LogSkipAsync(provider, spec, ct);
+            foreach (var spec in skipped) await LogSkipAsync(provider, spec, ct, warnings);
             return null;
+
+            async Task<(string, string, bool)> RollbackAsync(string code, string reason)
+            {
+                await transaction.RollbackAsync(ct);
+                return (code, reason, CoreDirectories.CompatibleRoots(before, CoreRecordTypes.UnitCode).Any());
+            }
         }
 
         void Report(string message)
