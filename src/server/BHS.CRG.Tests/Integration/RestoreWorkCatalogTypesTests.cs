@@ -117,6 +117,58 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
             Assert.Equal("Примечание", saved.Schema.RootElement.GetProperty("fields")[0].GetProperty("key").GetString());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SchemaWriteKeepsObjectDefaultWithExternalUuid(bool create)
+    {
+        await host.ResetDatabaseAsync();
+        using var scope = host.Services.CreateScope();
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit);
+        var value = new { Артикул = "17", type = "doc-ref", typeId = Guid.NewGuid() };
+        var schema = JsonSerializer.Serialize(new
+        {
+            fields = new[] { new { key = "Material", type = "number", defaultValue = value } },
+        });
+
+        var existing = create ? null : await CreateTypeAsync(scope, HolderCode);
+        using var response = existing is not null
+            ? await editor.PutAsJsonAsync($"/api/document-types/{existing.Id}/schema", new { schema })
+            : await editor.PostAsJsonAsync("/api/document-types/", new
+            {
+                name = HolderCode, code = HolderCode, kind = "Composite", module = "core", schema,
+            });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var stored = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == HolderCode);
+        var storedDefault = stored.Schema.RootElement.GetProperty("fields")[0].GetProperty("defaultValue");
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(value), storedDefault));
+    }
+
+    [Fact]
+    public async Task GroupEditOnPreviouslyReadTypeKeepsRestoredSchema()
+    {
+        await host.ResetDatabaseAsync();
+        using var editor = host.Services.CreateScope();
+        using var importing = host.Services.CreateScope();
+        var form = await CreateTypeAsync(editor, HolderCode);
+        using var replacement = JsonDocument.Parse("""{"fields":[{"key":"Примечание","type":"string"}]}""");
+
+        var report = await RestoreTypeAsync(importing, form, form.Id, replacement.RootElement);
+        Assert.True(report.Success, string.Join(" | ", report.Warnings));
+        Assert.Empty(form.Schema.RootElement.GetProperty("fields").EnumerateArray());
+
+        var mediator = editor.ServiceProvider.GetRequiredService<IMediator>();
+        var updated = await mediator.Send(new SetDocumentTypeGroupCommand(form.Id, GroupName));
+        Assert.Equal(GroupName, updated.Group);
+        Assert.True(JsonElement.DeepEquals(replacement.RootElement, updated.Schema.RootElement));
+        var db = editor.ServiceProvider.GetRequiredService<AppDbContext>();
+        var stored = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == form.Id);
+        Assert.Equal(GroupName, stored.Group);
+        Assert.True(JsonElement.DeepEquals(replacement.RootElement, stored.Schema.RootElement));
+    }
+
     private void ArrangeWrite(Guid typeId, bool writeFirst, Func<CancellationToken, Task> write)
     {
         host.BeforeTypeDelete.TypeId = typeId;
@@ -134,10 +186,18 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
     private static async Task<(RestoreReport Report, Guid CopyId)> RestoreNamesakeAsync(
         IServiceScope scope, DocumentType unit)
     {
+        var copyId = Guid.NewGuid();
+        var report = await RestoreTypeAsync(scope, unit, copyId, unit.Schema.RootElement);
+        return (report, copyId);
+    }
+
+    private static async Task<RestoreReport> RestoreTypeAsync(
+        IServiceScope scope, DocumentType current, Guid copyId, JsonElement schema)
+    {
         var now = DateTimeOffset.UtcNow;
         using var options = JsonDocument.Parse("{}");
-        var type = new BackupDocumentType(Guid.NewGuid(), unit.Code, unit.Name, nameof(DocumentTypeKind.Composite),
-            null, false, unit.Schema.RootElement, options.RootElement, now, now, Module: "core");
+        var type = new BackupDocumentType(copyId, current.Code, current.Name, nameof(DocumentTypeKind.Composite),
+            null, false, schema, options.RootElement, now, now, Module: "core");
         var manifest = new BackupManifest(BackupService.CurrentSchemaVersion, BackupService.CurrentAppVersion, now,
             DocumentTypes: [type], Templates: [], CatalogEntities: [], CommonDataEntries: [], KnowsDirectoryRoles: true);
         using var stream = new MemoryStream();
@@ -147,8 +207,7 @@ public sealed class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost host) : 
             await JsonSerializer.SerializeAsync(entry, manifest);
         }
         stream.Position = 0;
-        var report = await scope.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(stream);
-        return (report, type.Id);
+        return await scope.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(stream);
     }
 
     private async Task AssertResultAsync(IServiceScope scope, RestoreReport report, Guid localId, Guid copyId, string? conflict)

@@ -41,16 +41,17 @@ public static class TypeOwnershipRules
     {
         var supports = new List<TypeSupport>();
         if (type.ParentId is { } parent) supports.Add(new TypeSupport(parent, "родитель"));
-        Collect(type.Schema.RootElement, Embedding, supports);
+        CollectEmbedded(type.Schema.RootElement, supports);
         return supports;
     }
 
-    /// <summary>Цели ссылок, включая поля групп и переопределений, в любом формате UUID.</summary>
+    /// <summary>Цели ссылок в объявлениях полей в любом формате UUID.</summary>
     public static IEnumerable<Guid> ReferencedTypeIds(JsonElement schema)
     {
-        var references = new List<TypeSupport>();
-        Collect(schema, ReferenceKinds, references);
-        return references.Select(support => support.TypeId);
+        foreach (var field in LocalFields(schema))
+            if (!string.IsNullOrEmpty(field.GetProperty("key").GetString())
+                && TypeIdOf(field, ReferenceKinds) is { } id)
+                yield return id;
     }
 
     internal static IEnumerable<Guid> SchemaReferences(
@@ -179,27 +180,29 @@ public static class TypeOwnershipRules
     /// верхнему <c>fields</c>: поля лежат ещё и в группах и в переопределениях, и список,
     /// пропустивший одно место, выглядел бы исчерпывающим, не будучи им.
     /// </summary>
-    private static void Collect(JsonElement node, HashSet<string> kinds, List<TypeSupport> into)
+    private static void CollectEmbedded(JsonElement node, List<TypeSupport> into)
     {
         switch (node.ValueKind)
         {
             case JsonValueKind.Array:
-                foreach (var item in node.EnumerateArray()) Collect(item, kinds, into);
+                foreach (var item in node.EnumerateArray()) CollectEmbedded(item, into);
                 break;
             case JsonValueKind.Object:
-                if (node.TryGetProperty("typeId", out var idNode)
-                    && idNode.ValueKind == JsonValueKind.String
-                    && Guid.TryParse(idNode.GetString(), out var id)
-                    && node.TryGetProperty("type", out var kindNode)
-                    && kindNode.ValueKind == JsonValueKind.String
-                    && kinds.Contains(kindNode.GetString() ?? ""))
+                if (TypeIdOf(node, Embedding) is { } id)
                 {
                     var key = node.TryGetProperty("key", out var k) && k.ValueKind == JsonValueKind.String
                         ? k.GetString() : null;
                     into.Add(new TypeSupport(id, key is null ? "вложенное поле" : $"поле «{key}»"));
                 }
-                foreach (var property in node.EnumerateObject()) Collect(property.Value, kinds, into);
+                foreach (var property in node.EnumerateObject()) CollectEmbedded(property.Value, into);
                 break;
         }
     }
+
+    private static Guid? TypeIdOf(JsonElement field, HashSet<string> kinds) =>
+        field.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String
+        && kinds.Contains(kind.GetString() ?? "")
+        && field.TryGetProperty("typeId", out var target) && target.ValueKind == JsonValueKind.String
+        && Guid.TryParse(target.GetString(), out var id)
+            ? id : null;
 }
