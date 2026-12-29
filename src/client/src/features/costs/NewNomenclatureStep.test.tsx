@@ -6,6 +6,7 @@ import { apiClient } from '@/shared/api/client';
 import type { IntakeKind } from '@/shared/api/nomenclatureIntake';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
 import { NewNomenclatureStep } from './NewNomenclatureStep';
+import type { LineWords } from './newNomenclature';
 
 /**
  * Подсказка в шаге «Новая позиция» (issue #1533, ТЗ CORE-8, CORE-9): подсказывается ли поле, шаг знает
@@ -25,9 +26,9 @@ const KIND: IntakeKind = {
   ],
 };
 
-function serve() {
+function serve(kind = KIND) {
   vi.mocked(apiClient.get).mockImplementation(url => Promise.resolve({
-    data: url === '/nomenclature/intake' ? { kinds: [KIND] }
+    data: url === '/nomenclature/intake' ? { kinds: [kind] }
       : url === '/field-suggestions' ? { items: [{ value: 'Камкабель', here: true }] } : [],
   }));
   vi.mocked(apiClient.post).mockResolvedValue({ data: { exact: null, similar: [], more: false, unreadable: 0 } });
@@ -36,15 +37,45 @@ const suggestCalls = () => vi.mocked(apiClient.get).mock.calls.filter(([url]) =>
 const similarCalls = () => vi.mocked(apiClient.post).mock.calls.filter(([url]) => url === '/nomenclature/similar');
 const pause = (ms: number) => act(() => new Promise(r => setTimeout(r, ms)));
 
-function step() {
+function step(from: LineWords = { name: 'ВВГнг 3х2,5' }) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <SnackbarProvider>
-        <NewNomenclatureStep from={{ name: 'ВВГнг 3х2,5' }} plate={null} narrow onBack={() => {}} onPick={() => {}} />
+        <NewNomenclatureStep from={from} plate={null} narrow onBack={() => {}} onPick={() => {}} />
       </SnackbarProvider>
     </QueryClientProvider>,
   );
 }
+
+it('сохраняет код из счёта в прежний артикул без сопоставленного тега', async () => {
+  const article = KIND.fields[2];
+  serve({
+    ...KIND, mapped: [],
+    fields: [
+      KIND.fields[0],
+      { ...article, key: 'КодПоставщика', title: 'Артикул поставщика', tag: null },
+      { ...article, identity: false, required: true, tag: null },
+    ],
+  });
+  vi.mocked(apiClient.post).mockImplementation(url => Promise.resolve({
+    data: url === '/nomenclature' ? { id: 'card-1', name: 'Коробка' }
+      : { exact: null, similar: [], more: false, unreadable: 0 },
+  }));
+  step({ name: 'Коробка', code: 'BOX-2S3' });
+
+  const supplier = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Артикул поставщика' });
+  const canonical = screen.getByRole<HTMLInputElement>('textbox', { name: 'Артикул' });
+  expect(supplier.value).toBe('BOX-2S3');
+  expect(canonical.value).toBe('');
+  fireEvent.change(canonical, { target: { value: 'LOCAL-17' } });
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Завести позицию' });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(save);
+
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/nomenclature', {
+    typeId: KIND.typeId, values: { Наименование: 'Коробка', КодПоставщика: 'BOX-2S3', Артикул: 'LOCAL-17' }, refs: {},
+  }));
+});
 
 describe('шаг «Новая позиция»: подсказка по введённому ранее', () => {
   it('производитель — из справочника уровня «вся система»; подстановка запускает поиск похожих', async () => {

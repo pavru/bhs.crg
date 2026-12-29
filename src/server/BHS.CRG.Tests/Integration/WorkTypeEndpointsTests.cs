@@ -3,9 +3,12 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Endpoints.Core;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
 
@@ -23,6 +26,34 @@ public partial class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IA
 
     public async Task InitializeAsync() => await fixture.ResetDatabaseAsync();
     public Task DisposeAsync() => Task.CompletedTask;
+
+    private async Task<DocumentType> ProjectEstimateUnitsAsync()
+    {
+        var original = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
+        var projected = Assert.IsType<DocumentType>(await seed.SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)));
+        Assert.Equal(original.Id, projected.Id);
+        Assert.Equal(SchemaEditLevel.Extendable, projected.EditLevel);
+        return projected;
+    }
+
+    private async Task<CoreCatalogInventory> CheckEstimateProjectionAsync(DocumentType original, string? refusal)
+    {
+        var inventory = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()), row => row.RootId == original.Id);
+        if (refusal is null) Assert.Null(inventory.Reason);
+        else Assert.Contains(refusal, inventory.Reason);
+        Assert.Equal(new CoreCatalogProjectionResult(false, inventory.Reason),
+            await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.TargetWorkType)));
+
+        using var scope = fixture.Services.CreateScope();
+        var stored = (await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(original.Id))!;
+        if (refusal is null) Assert.Equal(SchemaEditLevel.Extendable, stored.EditLevel);
+        else
+        {
+            Assert.Equal(original.EditLevel, stored.EditLevel);
+            Assert.True(JsonElement.DeepEquals(original.Schema.RootElement, stored.Schema.RootElement));
+        }
+        return inventory;
+    }
 
     [Fact]
     public async Task Сметчик_без_правки_общих_данных_заводит_вид_работы()

@@ -12,6 +12,11 @@ using Mediator;
 
 namespace BHS.CRG.Application.Documents;
 
+/// <summary>Применяет целевое объявление к одному существующему справочнику.</summary>
+public sealed record ProjectCoreCatalogCommand(ModuleTypeSpec Spec) : IRequest<CoreCatalogProjectionResult>;
+
+public sealed record CoreCatalogProjectionResult(bool NeedsCreation, string? Reason = null);
+
 /// <summary>Предварительная проверка справочников ядра по целевым объявлениям.</summary>
 public sealed record CoreCatalogInventoryQuery(bool IncludeIncomingReferrers = false)
     : IRequest<IReadOnlyList<CoreCatalogInventory>>;
@@ -34,9 +39,45 @@ public sealed class CoreCatalogProjectionHandler(
     IReferenceIndex references,
     TagCatalog tags,
     IMediator mediator)
-    : IRequestHandler<CoreCatalogInventoryQuery, IReadOnlyList<CoreCatalogInventory>>
+    : IRequestHandler<CoreCatalogInventoryQuery, IReadOnlyList<CoreCatalogInventory>>,
+      IRequestHandler<ProjectCoreCatalogCommand, CoreCatalogProjectionResult>
 {
     private const string FieldsProperty = "fields";
+
+    public async ValueTask<CoreCatalogProjectionResult> Handle(ProjectCoreCatalogCommand command, CancellationToken ct)
+    {
+        var spec = command.Spec;
+        var all = await types.GetAllAsync(ct);
+        var (root, reason) = Locate(spec, all);
+        if (root is null)
+        {
+            reason ??= TargetProblem(spec, all);
+            return new(reason is null, reason);
+        }
+
+        var family = Family(root, all);
+        var textPrimitives = spec == CoreRecordTypes.Nomenclature ? await ReadTextPrimitivesAsync(ct) : [];
+        var (draft, unitKey, problem) = Plan(spec, root, all, family, textPrimitives);
+        using var plannedSchema = draft;
+        var dataTypes = DataCheckTypes(spec, root, all, family);
+        reason ??= problem ?? VisibilityProblem(dataTypes);
+        if (reason is not null || draft is null) return new(false, reason);
+
+        var rows = await ReadRowsAsync(dataTypes, ct);
+        reason = await CheckDataAsync(spec, root, draft, unitKey, all, rows, await links.AnyAsync(ct), ct);
+        if (reason is not null) return new(false, reason);
+
+        if (TypeOwner.IsCore(root.Module) && root.EditLevel == spec.Level
+            && JsonElement.DeepEquals(root.Schema.RootElement, draft.RootElement))
+            return new(false);
+
+        root.UpdateSchema(JsonDocument.Parse(draft.RootElement.GetRawText()));
+        root.SetOwner(TypeOwner.Core);
+        root.SetLevel(spec.Level);
+        types.Update(root);
+        await types.SaveChangesAsync(ct);
+        return new(false);
+    }
 
     public async ValueTask<IReadOnlyList<CoreCatalogInventory>> Handle(CoreCatalogInventoryQuery query, CancellationToken ct)
     {
@@ -66,8 +107,7 @@ public sealed class CoreCatalogProjectionHandler(
             using var plannedSchema = draft;
             // Наследуемые поля могут меняться у типов, чьи карточки обслуживает другой справочник.
             var dataCheckTypes = spec == CoreRecordTypes.Unit ? catalogTypes : affectedTypes;
-            if (dataCheckTypes.Any(type => type.Visibility != TypeVisibility.Shared))
-                problem ??= "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам.";
+            problem ??= VisibilityProblem(dataCheckTypes);
             var schemaToCheck = reason is null && problem is null ? draft : null;
             var typesToRead = schemaToCheck is not null ? dataCheckTypes : readableTypes;
             var rows = await ReadRowsAsync(typesToRead, ct);
@@ -107,6 +147,15 @@ public sealed class CoreCatalogProjectionHandler(
         }
         return result;
     }
+
+    private static DocumentType[] DataCheckTypes(ModuleTypeSpec spec, DocumentType root,
+        IReadOnlyList<DocumentType> all, DocumentType[] affectedTypes) =>
+        spec == CoreRecordTypes.Unit ? CoreDirectories.SystemFamily(all, spec.Code, root.Id).Values.ToArray() : affectedTypes;
+
+    private static string? VisibilityProblem(DocumentType[] dataTypes) =>
+        dataTypes.Any(type => type.Visibility != TypeVisibility.Shared)
+            ? "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам."
+            : null;
 
     private static (DocumentType? Root, string? Reason) Locate(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
     {
@@ -376,9 +425,7 @@ public sealed class CoreCatalogProjectionHandler(
     private async Task<string?> CheckDataAsync(ModuleTypeSpec spec, DocumentType root, JsonDocument draft, string? unitKey,
         IReadOnlyList<DocumentType> all, IReadOnlyList<DomainObject> rows, bool hasLinks, CancellationToken ct)
     {
-        if (hasLinks && ((await mediator.Send(new IdentityImpactQuery(root.Id, draft), ct)).AffectedLinks > 0
-            || (await mediator.Send(new MaterialIdentityImpactQuery(root.Id, draft), ct)) is
-                { AffectedLinks: > 0 } or { UnverifiedLinks: > 0 }))
+        if (hasLinks && await HasQualityLinkRiskAsync(mediator, root.Id, draft, ct))
             return "Проекция изменила бы ключ подбора документов качества. Нужна предварительная сверка.";
 
         if (spec == CoreRecordTypes.Unit) return null;
@@ -416,6 +463,12 @@ public sealed class CoreCatalogProjectionHandler(
         });
         return invalid == 0 ? null : $"Поле «{unit.Key}»: карточек без допустимой ссылки на единицу — {invalid}.";
     }
+
+    internal static async ValueTask<bool> HasQualityLinkRiskAsync(IMediator mediator, Guid typeId, JsonDocument draft,
+        CancellationToken ct) =>
+        (await mediator.Send(new IdentityImpactQuery(typeId, draft), ct)).AffectedLinks > 0
+        || (await mediator.Send(new MaterialIdentityImpactQuery(typeId, draft), ct)) is
+            { AffectedLinks: > 0 } or { UnverifiedLinks: > 0 };
 
     private static bool Compatible(SchemaFieldInfo current, ModuleFieldSpec declared, IReadOnlySet<Guid> units) =>
         declared.Target is not null ? current.Type == declared.Type && current.TypeId is { } target && units.Contains(target)
