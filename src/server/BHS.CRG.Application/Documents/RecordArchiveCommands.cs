@@ -33,6 +33,7 @@ public class RecordArchiveHandlers(
     IRepository<DocumentType> types,
     IRepository<WorkPlanItem> plan,
     IRecordArchive archive,
+    UnitCatalogWrites unitWrites,
     IActivityLog journal) :
     IRequestHandler<SetRecordArchiveCommand, RecordArchiveResult>,
     IRequestHandler<CanArchiveRecordQuery, bool>
@@ -43,6 +44,7 @@ public class RecordArchiveHandlers(
         // «уже в архиве», «документ» и «профиль» решает условное обновление в службе, иначе между
         // проверкой и записью осталась бы щель.
         var entry = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();
+        await unitWrites.EnsureAllowedAsync([entry.CompositeTypeId], ct);
         TypeStorageRules.EnsureClassificationPath(entry.CompositeTypeId);
         var type = await types.GetByIdAsync(entry.CompositeTypeId, ct);
         // Владельца спрашиваем только на пути В архив. Вернуть можно любую запись (ревью PR #1226):

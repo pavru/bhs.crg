@@ -51,12 +51,16 @@ internal static class SystemCatalogEndpoints
         }).ToArray();
 
         var moduleEditors = ModuleCatalogEditors.For(modules, allTypes);
+        var restrictedUnits = access.Allows(CorePermissions.UnitsEdit) ? null : UnitCatalogWrites.Family(allTypes);
         var editors = displayTypes.Values.ToDictionary(t => t.Id, type =>
-            Editor(type, access, doors.ByType.GetValueOrDefault(type.Id)?.Door, moduleEditors.GetValueOrDefault(type.Id)));
+            restrictedUnits?.ContainsKey(type.Id) == true ? null
+                : Editor(type, access, doors.ByType.GetValueOrDefault(type.Id)?.Door, moduleEditors.GetValueOrDefault(type.Id)));
         var summaries = visible.Select(r => r.CompositeTypeId).Distinct().Select(id =>
         {
             var type = displayTypes[id];
             var managed = type.Id == ClassificationTrees.GroupTypeId || moduleEditors.ContainsKey(id);
+            if (restrictedUnits?.ContainsKey(id) == true)
+                return new TypeSummary(id, type.Code, type.Name, type.Kind, managed, null, null, null, null);
             var recordEditor = managed ? null : CommonEditor(access, doors.ByType.GetValueOrDefault(id)?.Door);
             var archiveEditor = TypeOwner.IsCore(type.Module) ? recordEditor : null;
             // Общий возврат работает и для записей со своей дверью, даже если доступен только core.catalog.edit.

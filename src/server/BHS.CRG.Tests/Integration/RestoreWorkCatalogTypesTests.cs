@@ -31,7 +31,7 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
         var unit = await CreateTypeAsync(scope, CoreRecordTypes.UnitCode);
-        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
         async Task Write(CancellationToken ct)
         {
             using var response = await editor.PostAsJsonAsync("/api/common-data/", new

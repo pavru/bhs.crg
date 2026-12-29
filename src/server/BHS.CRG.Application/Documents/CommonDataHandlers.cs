@@ -25,6 +25,7 @@ public partial class CommonDataHandlers(
     IActivityLog journal,
     IDataSetResolver dataSetResolver,
     ILevelProfileService levelProfiles,
+    UnitCatalogWrites unitWrites,
     BHS.CRG.Application.Resolution.IObjectResolver objectResolver) :
     IRequestHandler<CreateCommonDataEntryCommand, DomainObject>,
     IRequestHandler<UpdateCommonDataEntryCommand, DomainObject>,
@@ -44,6 +45,7 @@ public partial class CommonDataHandlers(
         // Запись общих данных — DomainObject БЕЗ документной фасеты (issue #84).
         var type = await typeRepo.GetByIdAsync(cmd.CompositeTypeId, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.CompositeTypeId} not found");
+        await unitWrites.EnsureAllowedAsync([type.Id], ct);
         TypeStorageRules.EnsureCommonPathAllowed(type);
         // Охрана записи (issue #957): у создания «как лежит» — ничего, поэтому всё содержимое
         // вносится этой записью, и запертое поле нельзя заполнить даже впервые.
@@ -95,6 +97,7 @@ public partial class CommonDataHandlers(
     public async ValueTask<DomainObject> Handle(UpdateCommonDataEntryCommand cmd, CancellationToken ct)
     {
         var entry = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();
+        await unitWrites.EnsureAllowedAsync([entry.CompositeTypeId], ct);
         await EnsureCommonPathAsync(entry, ct);
         // Версия сверяется ДВАЖДЫ (issue #1214): здесь — чтобы устаревшая правка получила отказ, не
         // дожидаясь чтения наборов и охраны, — и ещё раз при записи, под блокировкой строки.
@@ -173,6 +176,7 @@ public partial class CommonDataHandlers(
     {
         await using var locked = await objects.ReadForUpdateAsync([id], ct);
         var entry = locked.Objects.SingleOrDefault() ?? throw new NotFoundException();
+        await unitWrites.EnsureAllowedAsync([entry.CompositeTypeId], ct);
         TypeStorageRules.EnsureClassificationPath(entry.CompositeTypeId);
         await EnsureCoreFreeAsync(id, ct, offerPlanItemPurge);
         // issue #1094: и данные модулей. Индекс ссылок ядра видит только таблицы ядра — позиция

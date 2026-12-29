@@ -2,8 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Modules;
 using BHS.CRG.Modules.Costs;
+using BHS.CRG.Tests.Support;
 
 namespace BHS.CRG.Tests.Integration;
 
@@ -13,6 +15,44 @@ namespace BHS.CRG.Tests.Integration;
 /// </summary>
 public partial class RecordPurgeTests
 {
+    [Fact]
+    public async Task UnitsRequireSubjectPermission()
+    {
+        const string common = "/api/common-data";
+        const string batch = common + "/purge-batch";
+        var unitType = await TypeAsync(CoreRecordTypes.UnitCode, "Единицы измерения");
+        var subtype = await TypeAsync("PurgeUnitSubtype", "Подтип единицы", parent: unitType);
+        var single = await EntryAsync(unitType, "м");
+        var child = await EntryAsync(subtype, "м²");
+        var other = await OwnPositionAsync();
+        await using var probe = await HeldTogetherAsync((single, 1), (child, 2), (other, 1));
+
+        using var purge = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogRead, CorePermissions.CatalogPurge);
+        using var allowed = await GrantedSignIn.WithPermissionsAsync(host,
+            CorePermissions.CatalogRead, CorePermissions.CatalogPurge, CorePermissions.UnitsEdit);
+        using var subjectOnly = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.UnitsEdit);
+        var singleRequest = new { references = 1 };
+        var batchRequest = new { records = new[] { Seen(other, 1), Seen(child, 2) }, references = 3 };
+        Assert.Equal(HttpStatusCode.Forbidden, (await purge.PostAsJsonAsync($"{common}/{single}/purge", singleRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await subjectOnly.PostAsJsonAsync($"{common}/{single}/purge", singleRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await purge.PostAsJsonAsync(batch + "/preview",
+            new { ids = new[] { other, child } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await purge.PostAsJsonAsync(batch + "/preview",
+            new { typeId = subtype, scope = "System" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await purge.PostAsJsonAsync(batch, batchRequest)).StatusCode);
+        foreach (var id in new[] { single, child, other })
+            Assert.Equal(HttpStatusCode.OK, (await allowed.GetAsync($"{common}/{id}")).StatusCode);
+
+        var customPreview = await PreviewAsync(purge, new { ids = new[] { other } });
+        Assert.Equal(other, Assert.Single(customPreview.GetProperty("records").EnumerateArray()).GetProperty("id").GetGuid());
+        var unitPreview = await PreviewAsync(allowed, new { ids = new[] { other, child } });
+        Assert.Equal(3, unitPreview.GetProperty("references").GetInt32());
+        (await allowed.PostAsJsonAsync($"{common}/{single}/purge", singleRequest)).EnsureSuccessStatusCode();
+        (await allowed.PostAsJsonAsync(batch, batchRequest)).EnsureSuccessStatusCode();
+        foreach (var id in new[] { single, child, other })
+            Assert.Equal(HttpStatusCode.NotFound, (await allowed.GetAsync($"{common}/{id}")).StatusCode);
+    }
+
     /// <summary>
     /// СТОРОЖ ЗАДАЧИ. Из четырёх названных записей в пакет входят две занятые снятым модулем;
     /// свободная и занятая включённым модулем названы с причиной. Неверное число — отказ целиком;
