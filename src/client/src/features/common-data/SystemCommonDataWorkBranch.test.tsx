@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
+import { CatalogResource } from '@/features/document-sets/catalog/CatalogResource';
 import { apiClient } from '@/shared/api/client';
+import type { DocumentTypeListItem } from '@/shared/api/documentTypes';
 import type { SystemCatalog, SystemCatalogType } from '@/shared/api/systemCatalog';
 import type { CommonDataEntry } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
@@ -89,6 +91,35 @@ it.each([false, true, undefined])('применяет разрешение па�
   } else {
     expect(await screen.findByRole('button', menu)).toBeTruthy();
   }
+});
+
+it.each(['Construction', 'Section', 'Set'] as const)('учитывает разрешение пакетной очистки на уровне %s', async scope => {
+  grants.purge = true;
+  const unit: DocumentTypeListItem = {
+    id: 'uom', name: 'Подтип единицы', code: 'UnitSubtype', kind: 'Composite', canPurgeBatch: false,
+    isAbstract: false, allowsProxy: false, parentId: 'root', module: 'core', storage: 'SharedObject', editLevel: 'Open',
+    visibility: 'Shared', readChannels: [], schema: {}, pluginBindings: {}, group: null, createdAt: '', updatedAt: '',
+  };
+  const other = { ...unit, id: 'other', name: 'Обычный тип', code: 'Other', canPurgeBatch: true };
+  const scopeId = 'level';
+  const rows = [entry('unit', unit.id, 'Метр'), entry('other-row', other.id, 'Строка')].map(row => ({
+    ...row, scope, scopeId,
+  }));
+  vi.mocked(apiClient.get).mockImplementation(async path => ({
+    data: path === '/common-data/purge-batch/available' ? { available: true, limit: 200 } : rows,
+  }));
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={['/?type=uom']}>
+    <SnackbarProvider><CatalogResource scope={scope} scopeId={scopeId} allDocTypes={[unit, other]} /></SnackbarProvider>
+  </MemoryRouter></QueryClientProvider>);
+
+  expect(await screen.findByRole('button', { name: 'Редактировать «Метр»' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Очистка: Подтип единицы' })).toBeNull();
+  expect(apiClient.get).not.toHaveBeenCalledWith('/common-data/purge-batch/available');
+  fireEvent.click(within(screen.getByRole('complementary')).getByText('Обычный тип'));
+  fireEvent.keyDown(await screen.findByRole('button', { name: 'Очистка: Обычный тип' }), { key: 'Enter' });
+  expect(await screen.findByRole('menuitem', { name: 'Найти занятые выключенными модулями…' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'Выбрать записи для удаления с потерей ссылок' })).toBeTruthy();
 });
 
 it.each([rootId, '__work-type__'])('читает общую ветку %s без схемы и экземпляров корня', async typeId => {

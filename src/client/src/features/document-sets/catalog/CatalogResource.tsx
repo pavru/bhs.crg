@@ -19,8 +19,9 @@ import {
 } from '@/shared/api/commonData';
 import { useCan } from '@/shared/api/access';
 import { CLASSIFICATION_GROUP_TYPE_ID } from '@/shared/api/classificationTrees';
+import type { DocumentTypeListItem } from '@/shared/api/documentTypes';
 import { apiError, isConflict } from '@/shared/utils/apiError';
-import type { CommonDataEntry, CatalogScope, DocumentType } from '@/shared/api/types';
+import type { CommonDataEntry, CatalogScope } from '@/shared/api/types';
 import { SCOPE_LABELS } from '@/shared/api/types';
 import { FUNCTIONAL_TAG } from '@/shared/api/tags';
 import { CatalogEntryForm } from './index';
@@ -74,7 +75,7 @@ const isLive = (e: CommonDataEntry) => !e.archived;
  * Выбранный тип — в URL (`?type=id`, deep-link). Область выражается положением, заголовок даёт вызывающий.
  */
 export function CatalogResource({ scope, scopeId, allDocTypes, system, projectionUnavailable = false }: {
-  scope: CatalogScope; scopeId: string | null; allDocTypes: DocumentType[]; system?: SystemCatalog;
+  scope: CatalogScope; scopeId: string | null; allDocTypes: DocumentTypeListItem[]; system?: SystemCatalog;
   projectionUnavailable?: boolean;
 }) {
   const [addOpen, setAddOpen] = useState(false);
@@ -200,9 +201,9 @@ export function CatalogResource({ scope, scopeId, allDocTypes, system, projectio
     ? system.workTypeRecordTypeIds.includes(selectedType.id) : inWorkTypeFamily({ compositeTypeId: selectedType.id })));
   const branch = workTypeDirectory ? (system ? searchParams.get('branch') ?? '' : workBranch) : '';
   const branchRows = useWorkTypeBranch(branch, scope, scopeId);
-  const canPurgeBatch = !selectedType || typesById.get(selectedType.id)?.canPurgeBatch !== false;
   const batch = usePurgeBatchControls({
-    scope, scopeId, type: groupDirectory ? undefined : selectedType, enabled: !projectionUnavailable && canPurgeBatch,
+    scope, scopeId, type: groupDirectory ? undefined : selectedType,
+    enabled: !projectionUnavailable && selectedType?.canPurgeBatch !== false,
   });
 
   // Записи справа: фильтр по тексту + выбранному типу.

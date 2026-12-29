@@ -26,13 +26,15 @@ export function useValidateTypstBlocks() {
   });
 }
 
+export type DocumentTypeListItem = DocumentType & { canPurgeBatch?: boolean };
+
 export function useListDocumentTypes(kind?: DocumentTypeKind, enabled = true) {
   return useQuery({
     queryKey: ['document-types', kind ?? 'all'],
     enabled,
     queryFn: () =>
       apiClient
-        .get<DocumentType[]>('/document-types', { params: kind ? { kind } : undefined })
+        .get<DocumentTypeListItem[]>('/document-types', { params: kind ? { kind } : undefined })
         .then(r => r.data),
   });
 }

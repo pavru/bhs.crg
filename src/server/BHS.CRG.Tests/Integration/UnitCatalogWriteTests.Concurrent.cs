@@ -14,13 +14,21 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed partial class UnitCatalogWriteTests
 {
-    [Fact]
-    public async Task CommonWritesRequireAStableUnitFamily()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(32)]
+    public async Task CommonWritesRequireAStableUnitFamily(int depth)
     {
         await fixture.ResetDatabaseAsync();
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var root = Type(CoreRecordTypes.UnitCode);
+        var parent = root;
+        for (var level = 1; level < depth; level++)
+        {
+            parent = Type($"UnitAncestor{level}", parent.Id);
+            db.Add(parent);
+        }
         var changing = Type("ChangingUnitFamily");
         var live = Card(changing.Id);
         var archived = Card(changing.Id);
@@ -44,7 +52,7 @@ public sealed partial class UnitCatalogWriteTests
 
         await using (var definition = await db.Database.BeginTransactionAsync(ct))
         {
-            await mediator.Send(new UpdateDocumentTypeCommand(changing.Id, changing.Name, changing.Code, root.Id), ct);
+            await mediator.Send(new UpdateDocumentTypeCommand(changing.Id, changing.Name, changing.Code, parent.Id), ct);
             await AssertWritesAsync(HttpStatusCode.Conflict);
             await definition.CommitAsync(ct);
         }
@@ -56,6 +64,13 @@ public sealed partial class UnitCatalogWriteTests
         Assert.Equal(live.DisplayName, unchanged[live.Id].DisplayName);
         Assert.Null(unchanged[live.Id].ArchivedAt);
         Assert.NotNull(unchanged[archived.Id].ArchivedAt);
+
+        using var allowed = await GrantedSignIn.WithPermissionsAsync(fixture,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        using var created = await CreateAsync(allowed, changing.Id);
+        created.EnsureSuccessStatusCode();
+        using var updated = await UpdateAsync(allowed, live.Id);
+        updated.EnsureSuccessStatusCode();
 
         async Task AssertWritesAsync(HttpStatusCode expected)
         {

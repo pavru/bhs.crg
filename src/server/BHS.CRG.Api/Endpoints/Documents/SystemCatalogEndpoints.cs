@@ -54,13 +54,13 @@ internal static class SystemCatalogEndpoints
         var restrictedUnits = access.Allows(CorePermissions.UnitsEdit) ? null : UnitCatalogWrites.Family(allTypes);
         var canPurge = access.Allows(CorePermissions.CatalogPurge);
         var editors = displayTypes.Values.ToDictionary(t => t.Id, type =>
-            restrictedUnits?.ContainsKey(type.Id) == true ? null
+            restrictedUnits?.Contains(type.Id) == true ? null
                 : Editor(type, access, doors.ByType.GetValueOrDefault(type.Id)?.Door, moduleEditors.GetValueOrDefault(type.Id)));
         var summaries = visible.Select(r => r.CompositeTypeId).Distinct().Select(id =>
         {
             var type = displayTypes[id];
             var managed = type.Id == ClassificationTrees.GroupTypeId || moduleEditors.ContainsKey(id);
-            if (restrictedUnits?.ContainsKey(id) == true)
+            if (restrictedUnits?.Contains(id) == true)
                 return new TypeSummary(id, type.Code, type.Name, type.Kind, managed, null, null, null, null, false);
             var recordEditor = managed ? null : CommonEditor(access, doors.ByType.GetValueOrDefault(id)?.Door);
             var archiveEditor = TypeOwner.IsCore(type.Module) ? recordEditor : null;

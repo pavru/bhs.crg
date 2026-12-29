@@ -2,6 +2,7 @@ using System.Text.Json;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
+using BHS.CRG.Domain.Schema;
 
 namespace BHS.CRG.Application.Documents;
 
@@ -15,8 +16,17 @@ public sealed class UnitCatalogWrites(IUnitCatalogWritePermission permission, ID
 {
     private const string KeyChangeRefusal = "Для переноса ключей системных единиц измерения требуется предметное право.";
 
-    public static IReadOnlyDictionary<Guid, DocumentType>? Family(IReadOnlyList<DocumentType> definitions) =>
-        CoreDirectories.ReferenceFamily(definitions, CoreRecordTypes.UnitCode);
+    public static IReadOnlySet<Guid> Family(IReadOnlyList<DocumentType> definitions)
+    {
+        // Для прав учитываем всю цепочку типа, включая подтипы за пределом эффективной схемы.
+        var members = CoreDirectories.CompatibleRoots(definitions, CoreRecordTypes.UnitCode)
+            .SelectMany(root => RoleResolution.Family(root, definitions).Keys).ToHashSet();
+        if (members.Count == 0) return members;
+
+        members.IntersectWith(definitions.Where(RoleResolution.IsDirectory).Select(type => type.Id));
+        members.ExceptWith(RoleResolution.Role(FunctionalTag.RoleNomenclature, definitions).Family.Keys);
+        return members;
+    }
 
     public Task EnsureAllowedAsync(IEnumerable<Guid> typeIds, CancellationToken ct,
         IReadOnlyList<DocumentType>? definitions = null) =>
@@ -35,8 +45,7 @@ public sealed class UnitCatalogWrites(IUnitCatalogWritePermission permission, ID
         definitions ??= forObjectWrite
             ? await types.ReadStableDefinitionsForObjectWriteAsync(ct)
             : await types.GetAllAsync(ct);
-        var family = Family(definitions);
-        if (family is not null && targets.Overlaps(family.Keys))
+        if (Family(definitions).Overlaps(targets))
             throw new ForbiddenException("Для изменения системных единиц измерения требуется предметное право.");
     }
 
@@ -45,7 +54,7 @@ public sealed class UnitCatalogWrites(IUnitCatalogWritePermission permission, ID
     {
         if (await permission.IsGrantedAsync(ct) || Family(definitions) is not { Count: > 0 } family) return;
         var before = definitions.ToDictionary(item => item.Id);
-        var affected = family.Keys.Where(id => DocumentTypeSchemaReader.IsSameOrDescendant(id, type.Id, before)).ToArray();
+        var affected = family.Where(id => RoleResolution.IsAncestorOrSelf(type, before[id], before)).ToArray();
         if (affected.Length == 0) return;
         if (renames?.Any(rename => rename is not null && rename.OldKey != rename.NewKey) == true)
             throw new ForbiddenException(KeyChangeRefusal);

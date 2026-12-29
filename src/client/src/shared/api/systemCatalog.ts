@@ -1,15 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from './client';
-import type { CommonDataEntry, DocumentType } from './types';
+import type { DocumentTypeListItem } from './documentTypes';
+import type { CommonDataEntry } from './types';
 
-export type CatalogType = Pick<DocumentType, 'id' | 'code' | 'name' | 'kind'>;
+export type CatalogType = Pick<DocumentTypeListItem, 'id' | 'code' | 'name' | 'kind' | 'canPurgeBatch'>;
 export type SystemCatalogType = CatalogType & {
   managed: boolean;
   editEditor: string | null;
   deleteEditor: string | null;
   archiveEditor: string | null;
   unarchiveEditor: string | null;
-  canPurgeBatch?: boolean;
 };
 export type CatalogTree = { code: string; label: string; createEditor: string | null };
 export type CatalogGroup = {
