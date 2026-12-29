@@ -10,6 +10,8 @@ namespace BHS.CRG.Application.Common;
 /// </summary>
 public interface IDomainObjectRepository : IRepository<DomainObject>
 {
+    Task CreateCatalogEntryAsync(DomainObject entry, CancellationToken ct = default);
+
     Task<HashSet<Guid>> OnecMatchTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct);
     Task<HashSet<Guid>> NomenclatureGroupTargetsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct);
 

@@ -22,8 +22,8 @@ public partial class BackupService(AppDbContext db, IBlobStorage blob, ILogger<B
     BHS.CRG.Application.Settings.IAccountingCurrencyLock currencyLock,
     BHS.CRG.Application.Settings.IModuleSettingRestoreGuard settingGuard,
     IRestoreAftercare aftercare,
-    BHS.CRG.Application.Objects.IRecordHolders holders,
-    FieldTypeDeclarations? fieldTypeDeclarations = null)
+    BHS.CRG.Application.Objects.IRecordHolders holders, FieldTypeDeclarations? fieldTypeDeclarations = null,
+    CatalogTypeReplacementLock? catalogTypeReplacement = null)
 {
     private readonly FieldTypeDeclarations _fieldTypes = fieldTypeDeclarations ?? FieldTypeDeclarations.Core;
     private readonly InstanceIdentityStore _identity = new(db, journal);

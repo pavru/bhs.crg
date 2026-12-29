@@ -33,6 +33,9 @@ public static class TypeOwnershipRules
     private static readonly HashSet<string> Embedding = new(StringComparer.OrdinalIgnoreCase)
         { "complex", "array" };
 
+    private static readonly HashSet<string> ReferenceKinds = new(StringComparer.OrdinalIgnoreCase)
+        { "complex", "array", "doc-ref", "doc-array" };
+
     /// <summary>Опоры типа: родитель и вложенные типы его собственной схемы.</summary>
     public static IReadOnlyList<TypeSupport> SupportsOf(DocumentType type)
     {
@@ -40,6 +43,26 @@ public static class TypeOwnershipRules
         if (type.ParentId is { } parent) supports.Add(new TypeSupport(parent, "родитель"));
         CollectEmbedded(type.Schema.RootElement, supports);
         return supports;
+    }
+
+    /// <summary>Цели ссылок в корневых и сгруппированных объявлениях полей в любом формате UUID.</summary>
+    public static IEnumerable<Guid> ReferencedTypeIds(JsonElement schema)
+    {
+        foreach (var field in LocalFields(schema).Concat(GroupFields(schema)))
+            if (!string.IsNullOrEmpty(field.GetProperty("key").GetString())
+                && TypeIdOf(field, ReferenceKinds) is { } id)
+                yield return id;
+    }
+
+    internal static IEnumerable<Guid> SchemaReferences(
+        DocumentType type, JsonDocument? previous, IReadOnlyList<DocumentType> currentTypes)
+    {
+        var old = previous is null ? [] : ReferencedTypeIds(previous.RootElement);
+        var known = currentTypes.Select(candidate => candidate.Id).ToHashSet();
+        // Уже оборванная ссылка может остаться при правке другого поля.
+        return ReferencedTypeIds(type.Schema.RootElement)
+            .Except(old.Where(id => !known.Contains(id)))
+            .Where(id => id != type.Id);
     }
 
     internal static bool DeclaresSystemOnecKey(DocumentType type) => SystemCatalogFields(type).Count > 0;
@@ -120,6 +143,12 @@ public static class TypeOwnershipRules
                 && field.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String)
             : [];
 
+    private static IEnumerable<JsonElement> GroupFields(JsonElement schema) =>
+        schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("groups", out var groups)
+            && groups.ValueKind == JsonValueKind.Array
+            ? groups.EnumerateArray().SelectMany(LocalFields)
+            : [];
+
     /// <summary>
     /// Чем нарушено правило — словами, готовыми к показу человеку. Пусто — нарушений нет.
     /// </summary>
@@ -165,12 +194,7 @@ public static class TypeOwnershipRules
                 foreach (var item in node.EnumerateArray()) CollectEmbedded(item, into);
                 break;
             case JsonValueKind.Object:
-                if (node.TryGetProperty("typeId", out var idNode)
-                    && idNode.ValueKind == JsonValueKind.String
-                    && Guid.TryParse(idNode.GetString(), out var id)
-                    && node.TryGetProperty("type", out var kindNode)
-                    && kindNode.ValueKind == JsonValueKind.String
-                    && Embedding.Contains(kindNode.GetString() ?? ""))
+                if (TypeIdOf(node, Embedding) is { } id)
                 {
                     var key = node.TryGetProperty("key", out var k) && k.ValueKind == JsonValueKind.String
                         ? k.GetString() : null;
@@ -180,4 +204,11 @@ public static class TypeOwnershipRules
                 break;
         }
     }
+
+    private static Guid? TypeIdOf(JsonElement field, HashSet<string> kinds) =>
+        field.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String
+        && kinds.Contains(kind.GetString() ?? "")
+        && field.TryGetProperty("typeId", out var target) && target.ValueKind == JsonValueKind.String
+        && Guid.TryParse(target.GetString(), out var id)
+            ? id : null;
 }

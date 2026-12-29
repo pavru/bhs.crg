@@ -16,6 +16,15 @@ namespace BHS.CRG.Infrastructure.Persistence;
 public partial class DomainObjectRepository(AppDbContext db) : Repository<DomainObject>(db), IDomainObjectRepository,
     IDocumentReferenceSourceReader
 {
+    public async Task CreateCatalogEntryAsync(DomainObject entry, CancellationToken ct = default)
+    {
+        await using var own = await OwnTransactionAsync(ct);
+        await CatalogTypeReplacementLock.EnsureReferenceAsync(Db, entry.CompositeTypeId, ct);
+        await AddAsync(entry, ct);
+        await SaveChangesAsync(ct);
+        if (own is not null) await own.CommitAsync(ct);
+    }
+
     public async Task<IReadOnlyList<DomainObject>> ReadDocumentReferenceSourcesAsync(Guid[] ids, CancellationToken ct) =>
         await Db.DomainObjects.AsNoTracking().Include(row => row.Facet)
             .Where(row => ids.Contains(row.Id) && row.ScopeLevel == CatalogScope.Set && row.Facet != null).ToListAsync(ct);
