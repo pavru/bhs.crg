@@ -4,16 +4,14 @@ using Microsoft.EntityFrameworkCore;
 namespace BHS.CRG.Infrastructure.Persistence;
 
 /// <summary>Запись ссылки и замена типа согласуются до конца транзакции.</summary>
-public class CatalogTypeReplacementLock
+internal static class CatalogTypeReplacementLock
 {
-    // 2S1 подключает защиту импорта вместе с записью типов источников данных.
-    public virtual bool ProtectRestoreNamesakes => false;
-
     internal static Task LockForRemovalAsync(AppDbContext db, Guid typeId, CancellationToken ct) =>
         db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CatalogTypeReplacement}, hashtext(CAST({typeId} AS text)))", ct);
 
-    internal static async Task EnsureReferenceAsync(AppDbContext db, Guid typeId, CancellationToken ct)
+    internal static async Task EnsureReferenceAsync(
+        AppDbContext db, Guid typeId, CancellationToken ct, bool allowMissing = false)
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Блокировка ссылки на тип требует транзакции записи.");
@@ -29,7 +27,7 @@ public class CatalogTypeReplacementLock
         var present = await db.Database.SqlQuery<Guid>($"""
             SELECT "Id" AS "Value" FROM document_types WHERE "Id" = {typeId} FOR KEY SHARE
             """).ToListAsync(ct);
-        if (present.Count == 0)
+        if (present.Count == 0 && !allowMissing)
             throw new ConflictException($"Тип {typeId} отсутствует. Обновите список типов и повторите сохранение.");
     }
 }

@@ -18,7 +18,6 @@ namespace BHS.CRG.Infrastructure.DataSets;
 /// возвращала прежнее значение туда, где другой человек только что поставил своё. Переименование,
 /// тэги и копия сюда не относятся: они не строятся на прежнем состоянии.</para>
 ///
-/// <para>Своим файлом по той же причине, что соседние части: основной стоит в храповике размера.</para>
 /// </summary>
 public partial class DataSetSourceService
 {
@@ -38,18 +37,10 @@ public partial class DataSetSourceService
     /// </summary>
     private async Task<IDbContextTransaction> LockAsync(DataSetSource source, CancellationToken ct)
     {
-        // Имена таблицы и колонки — из модели, а не строкой: переименует их миграция — запрос уедет следом.
-        var entity = db.Model.FindEntityType(typeof(DataSetSource))!;
-        var stored = StoreObjectIdentifier.Table(entity.GetTableName()!, entity.GetSchema());
-        var quote = db.GetService<ISqlGenerationHelper>();
-        var table = quote.DelimitIdentifier(stored.Name, stored.Schema);
-        var id = quote.DelimitIdentifier(entity.FindProperty(nameof(DataSetSource.Id))!.GetColumnName(stored)!);
-
         var transaction = await db.Database.BeginTransactionAsync(ct);
         try
         {
-            await db.Database.ExecuteSqlRawAsync($"SELECT 1 FROM {table} WHERE {id} = {{0}} FOR UPDATE", [source.Id], ct);
-            await db.Entry(source).ReloadAsync(ct);
+            await LockSourceRowAsync(source, ct);
             return transaction;
         }
         catch
@@ -57,6 +48,19 @@ public partial class DataSetSourceService
             await transaction.DisposeAsync();
             throw;
         }
+    }
+
+    private async Task LockSourceRowAsync(DataSetSource source, CancellationToken ct)
+    {
+        // Имена таблицы и колонки — из модели, а не строкой: переименует их миграция — запрос уедет следом.
+        var entity = db.Model.FindEntityType(typeof(DataSetSource))!;
+        var stored = StoreObjectIdentifier.Table(entity.GetTableName()!, entity.GetSchema());
+        var quote = db.GetService<ISqlGenerationHelper>();
+        var table = quote.DelimitIdentifier(stored.Name, stored.Schema);
+        var id = quote.DelimitIdentifier(entity.FindProperty(nameof(DataSetSource.Id))!.GetColumnName(stored)!);
+
+        await db.Database.ExecuteSqlRawAsync($"SELECT 1 FROM {table} WHERE {id} = {{0}} FOR UPDATE", [source.Id], ct);
+        await db.Entry(source).ReloadAsync(ct);
     }
 
     /// <summary>Отказ правке, собранной по прежней копии источника. <paramref name="notSaved" /> —
@@ -80,14 +84,14 @@ public partial class DataSetSourceService
         MaterializeDiscriminatorConfig? discriminator, string? byIdColumn, CancellationToken ct,
         string? ifMatch = null)
     {
-        var source = await db.DataSetSources.Include(s => s.File).FirstOrDefaultAsync(s => s.Id == sourceId, ct);
-        if (source == null) return null;
-        EnsureMaterializationCurrent(source, ifMatch);
+        if (await ReadTypeSnapshotAsync(sourceId, typeId is not null, ifMatch, ct) is not { } snapshot)
+            return null;
+        var source = snapshot.Source;
 
         var effectiveMapping = mapping ?? new Dictionary<string, string>();
         if (typeId is { } id)
         {
-            var typesById = await db.DocumentTypes.AsNoTracking().ToDictionaryAsync(t => t.Id, ct);
+            var typesById = snapshot.Types!;
             if (!typesById.TryGetValue(id, out var type))
                 throw new NotFoundException($"Тип {id} не найден.");
             MaterializeConfigValidator.Validate(type, effectiveMapping, discriminator, typesById, byIdColumn);
@@ -98,7 +102,13 @@ public partial class DataSetSourceService
             ? null
             : JsonSerializer.Serialize(discriminator);
 
-        await using var transaction = await LockAsync(source, ct);
+        var proposed = snapshot.Settings with
+        {
+            TypeId = typeId, Mapping = mappingJson, Discriminator = discriminatorJson, ByIdColumn = byIdColumn,
+        };
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await LockTypeTargetsAsync(proposed, snapshot.Broken, ct);
+        await LockSourceSnapshotAsync(snapshot, copying: false, ct);
         EnsureMaterializationCurrent(source, ifMatch);
         source.SetMaterialization(typeId, mappingJson, discriminatorJson, byIdColumn);
         await db.SaveChangesAsync(ct);

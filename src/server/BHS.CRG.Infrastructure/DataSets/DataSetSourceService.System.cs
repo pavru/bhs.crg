@@ -10,9 +10,7 @@ namespace BHS.CRG.Infrastructure.DataSets;
 /// Системный набор в источниках: кандидаты консолидаций и создание источника на них
 /// (issue #580, #606; ворота доступа — issue #965).
 ///
-/// <para>Своим файлом, а не строками в <c>DataSetSourceService.cs</c>: тот стоит в храповике размера
-/// (571 строка кода), и параметр доступа добавил бы ему ещё. Разрез здесь не формальный — это ровно
-/// та половина, где живут ворота опубликованного набора (ТЗ CORE-24.1): «предложить» и «создать»
+/// <para>Здесь собраны ворота опубликованного набора (ТЗ CORE-24.1): «предложить» и «создать»
 /// оба ЧИТАЮТ строки, и решения у них разные — кандидат недоступного набора пропускается молча, а
 /// создание отказывает. Держать эти два решения рядом важнее, чем рядом с остальным CRUD.</para>
 /// </summary>
@@ -78,17 +76,17 @@ public partial class DataSetSourceService
         var file = await db.DataSetFiles.Include(f => f.Sources).OrderBy(f => f.CreatedAt).ThenBy(f => f.Id)
             .FirstOrDefaultAsync(
                 f => f.Format == DataSetFormat.System && f.Scope == CatalogScope.System && f.ScopeId == null, ct);
-        if (file is null)
-        {
-            file = DataSetFile.CreateSystem("Данные системы", CatalogScope.System, null);
-            db.DataSetFiles.Add(file);
-        }
-        else await EnsureNameFreeAsync(file.Id, name, null, ct);
+        var newFile = file is null;
+        if (file is not null) await EnsureNameFreeAsync(file.Id, name, null, ct);
+        file ??= DataSetFile.CreateSystem("Данные системы", CatalogScope.System, null);
 
-        var source = AddSystemSource(file, name, marker, provider.Declaration, provided);
-        source.SetProcessing(rowFilter, null, sortSpec);
-        db.DataSetSources.Add(source);
-        await db.SaveChangesAsync(ct);
+        var source = await SaveNewSourceWithTypeReferencesAsync(new(marker, SystemFile: true), () =>
+        {
+            if (newFile) db.DataSetFiles.Add(file);
+            var copy = AddSystemSource(file, name, marker, provider.Declaration, provided);
+            copy.SetProcessing(rowFilter, null, sortSpec);
+            return copy;
+        }, ct);
         await transaction.CommitAsync(ct);
         return MapCreatedSystemSource(source, provided);
     }
@@ -105,9 +103,8 @@ public partial class DataSetSourceService
         SystemDataSetGate.Ensure(provider.Declaration, access, name);
         var provided = await provider.ProvideAsync(marker, file.Scope, file.ScopeId, access, ct);
 
-        var source = AddSystemSource(file, name, marker, provider.Declaration, provided);
-        db.DataSetSources.Add(source);
-        await db.SaveChangesAsync(ct);
+        var source = await SaveNewSourceWithTypeReferencesAsync(new(marker, SystemFile: true),
+            () => AddSystemSource(file, name, marker, provider.Declaration, provided), ct);
         return MapCreatedSystemSource(source, provided);
     }
 

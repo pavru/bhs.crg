@@ -20,15 +20,7 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
     {
         base.ConfigureWebHost(builder);
         builder.ConfigureTestServices(services =>
-        {
-            services.AddScoped<CatalogTypeReplacementLock, ProtectedRestoreNamesakes>();
-            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(BeforeTypeDelete));
-        });
-    }
-
-    private sealed class ProtectedRestoreNamesakes : CatalogTypeReplacementLock
-    {
-        public override bool ProtectRestoreNamesakes => true;
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(BeforeTypeDelete)));
     }
 
     internal sealed class EditBeforeTypeDelete : DbCommandInterceptor
@@ -36,6 +28,21 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         public Guid TypeId { get; set; }
         public Func<CancellationToken, Task>? BeforeLock { get; set; }
         public Func<CancellationToken, Task>? AfterHolderCheck { get; set; }
+        public Func<CancellationToken, Task>? BeforeReferenceLock { get; set; }
+        public (string SqlPrefix, Func<CancellationToken, Task> Write)? AfterRestoreGate { get; set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (BeforeReferenceLock is { } write
+                && command.CommandText.Contains("pg_try_advisory_xact_lock_shared(", StringComparison.Ordinal)
+                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))
+            {
+                BeforeReferenceLock = null;
+                await write(cancellationToken);
+            }
+            return result;
+        }
 
         public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
@@ -52,6 +59,17 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
             {
                 AfterHolderCheck = null;
                 await edit(cancellationToken);
+            }
+            return result;
+        }
+
+        public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
+            int result, CancellationToken cancellationToken = default)
+        {
+            if (AfterRestoreGate is { } gate && command.CommandText.StartsWith(gate.SqlPrefix, StringComparison.Ordinal))
+            {
+                AfterRestoreGate = null;
+                await gate.Write(cancellationToken);
             }
             return result;
         }

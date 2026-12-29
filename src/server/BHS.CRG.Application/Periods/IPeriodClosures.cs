@@ -50,6 +50,9 @@ public interface IPeriodClosures
     /// <summary>Все записи — для резервной копии.</summary>
     Task<IReadOnlyList<PeriodClosure>> ExportAsync(CancellationToken ct = default);
 
+    /// <summary>Проверить наличие истории для предварительного чтения без блокировки записи.</summary>
+    Task<bool> HasHistoryAsync(CancellationToken ct);
+
     /// <summary>Проверить наличие истории под блокировкой записи в транзакции продолжения из копии.</summary>
     Task<bool> HasHistoryForContinuationAsync(CancellationToken ct);
 

@@ -41,6 +41,7 @@ public partial class BackupService
 
         string? conversionNotice = null;
         var warnings = new List<string>();
+        const string restoreErrorPrefix = "Ошибка восстановления БД: ";
 
         if (manifest.SchemaVersion > CurrentSchemaVersion)
             warnings.Add($"Резервная копия создана в более новой версии системы (schema v{manifest.SchemaVersion}). Часть данных могла быть пропущена.");
@@ -57,7 +58,33 @@ public partial class BackupService
         var lockManagedEnums = ImportsManagedEnums(manifest);
         await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null || lockManagedEnums
             ? await db.Database.BeginTransactionAsync(ct) : null;
-        var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
+        // Версию проверяем под замком экземпляра до работы с типами и сохраняем снимок до commit.
+        var continuationTarget = continueAtVersion is { } version ? await _identity.LockAsync(version, ct) : null;
+        var plan = continuationTarget is not null ? ValidateContinuation(manifest, continuationTarget) : null;
+        if (plan is { ChangesInstance: true })
+            await EnsureEmptyContinuationTargetAsync(lockTables: false, ct);
+
+        var typeError = ImportedTypeError(manifest.DocumentTypes);
+        Dictionary<Guid, TypeNamesake>? replacedTypes = null;
+        try
+        {
+            // Для применимой копии замки типов предшествуют блокировке таблиц продолжения.
+            if (earlyTransaction is not null && typeError is null)
+                replacedTypes = await LockImportedTypesAsync(manifest.DocumentTypes, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            warnings.Insert(0, restoreErrorPrefix + ex.Message);
+            return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+        if (plan is { ChangesInstance: true })
+            await EnsureEmptyContinuationTargetAsync(lockTables: true, ct);
+
+        if (typeError is not null)
+        {
+            warnings.Insert(0, restoreErrorPrefix + typeError);
+            return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
         var source = plan?.Source;
         if (source is null && manifest.IncludesProjectData == true && (manifest.InstanceId is null || manifest.InstanceId == Guid.Empty))
             warnings.Add("В полной копии нет UUID источника. Прежние полевые подключения из неё продолжить нельзя.");
@@ -74,7 +101,7 @@ public partial class BackupService
             }
             catch (ConflictException ex)
             {
-                warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+                warnings.Insert(0, restoreErrorPrefix + ex.Message);
                 return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
             }
         }
@@ -97,7 +124,7 @@ public partial class BackupService
         }
         catch (ConflictException ex)
         {
-            warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+            warnings.Insert(0, restoreErrorPrefix + ex.Message);
             return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
         }
 
@@ -149,6 +176,7 @@ public partial class BackupService
         var tx = earlyTransaction ?? ordinaryImport!;
         try
         {
+            replacedTypes ??= await LockImportedTypesAsync(manifest.DocumentTypes, ct);
             if (onec is not null && legacyOnec is null && !lockManagedEnums)
                 await OnecRefreshState.LockSettingsAsync(db, ct);
             var workTypeGroups = manifest.IncludesProjectData == true ? manifest.WorkTypeGroups : null;
@@ -171,7 +199,7 @@ public partial class BackupService
             // идентификатором, и вставка одноимённого из копии упала бы на уникальности кода.
             // Снимок удалённой старой версией связи не удерживает тёзку типа.
             await MaterialLinkHistory.RemoveOrphansAsync(db, ct);
-            await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, warnings, ct);
+            await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, replacedTypes, ct);
             await RestoreDocumentTypesAsync(manifest.DocumentTypes, stats, warnings, ct);
             await AssignDirectoryRolesAsync(manifest, warnings, ct);
             await RestoreTemplatesAsync(manifest.Templates, stats, warnings, ct);
@@ -220,7 +248,8 @@ public partial class BackupService
             // Наборы данных: файл → источники → привязки. Привязка адресует и источник, и объект-
             // владельца, поэтому идёт последней из трёх и после документов с общими данными.
             await RestoreDataSetFilesAsync(manifest.DataSetFiles ?? [], stats, warnings, ct);
-            await RestoreDataSetSourcesAsync(manifest.DataSetSources ?? [], stats, warnings, ct);
+            var copiedSources = await RestoreDataSetSourcesAsync(manifest.DataSetSources ?? [], stats, warnings, ct);
+            await CheckDataSetSourceTargetsAsync(replacedTypes, copiedSources, ct);
             await RestoreDataSetBindingsAsync(manifest.DataSetBindings ?? [], stats, warnings, ct);
             // Определение сверки адресует источники по идентификатору — только после них.
             await RestoreReconciliationsAsync(manifest.Reconciliations ?? [], stats, warnings, ct);
@@ -262,9 +291,8 @@ public partial class BackupService
                     throw new ConflictException("Некоторые данные модулей из полной копии не восстановлены.");
             }
             var cleanup = await WorkContentMaintenance.DuringRestoreAsync(db, ct);
-            if (source is { } next)
-                await _identity.ChangeAsync(await _identity.LockAsync(continueAtVersion!.Value, ct),
-                    next, ActivityActions.InstanceContinued, ct);
+            if (source is { } next && continuationTarget is not null)
+                await _identity.ChangeAsync(continuationTarget, next, ActivityActions.InstanceContinued, ct);
             await tx.CommitAsync(ct);
             cleanup.Log(logger);
             if (cleanedOfferAudit != 0)
@@ -273,7 +301,7 @@ public partial class BackupService
         catch (Exception ex)
         {
             await tx.RollbackAsync(CancellationToken.None);
-            warnings.Insert(0, $"Ошибка восстановления БД: {ex.Message}");
+            warnings.Insert(0, restoreErrorPrefix + ex.Message);
             // Записи объектов в хранилище не участвуют в транзакции БД. Удалять
             // их при откате нельзя: путь мог совпасть с уже существующим файлом.
             if (blobsRestored > 0)
@@ -287,6 +315,9 @@ public partial class BackupService
         // База зафиксирована: дальше только слова отчёта. Вне try нарочно — отказ или отмена здесь
         // не «ошибка восстановления», и откат уже зафиксированной транзакции бросил бы сам, превратив
         // восстановленную базу в отказ запроса без отчёта.
+        foreach (var namesake in replacedTypes.Values)
+            warnings.Add($"Тип «{namesake.Local.Name}» этой системы заменён одноимённым из копии (код {namesake.Copy.Code}): " +
+                         "данных у здешнего не было.");
         await WarnAboutMissingFilesAsync(manifest, archived, restored, warnings, ct);
         await WarnAboutModuleFilesAsync(restoredModules, archived, warnings, ct);
         // То, что старт делает после миграций, — и восстановлению (issue #1400): роль справочника

@@ -24,41 +24,71 @@ namespace BHS.CRG.Infrastructure.Backup;
 /// </summary>
 public partial class BackupService
 {
-    private async Task ReplaceTypeNamesakesAsync(
-        BackupDocumentType[] items, List<string> warnings, CancellationToken ct)
-    {
-        var copyIds = items.Select(i => i.Id).ToHashSet();
-        var here = await db.DocumentTypes.AsNoTracking()
-            .Select(t => new { t.Id, t.Code, t.Name })
-            .ToListAsync(ct);
+    private sealed record TypeNamesake(BackupDocumentType Copy, DocumentType Local);
 
+    private async Task<Dictionary<Guid, TypeNamesake>> LockImportedTypesAsync(
+        BackupDocumentType[] items, CancellationToken ct)
+    {
+        var namesakes = await ReadTypeNamesakesAsync(items, ct);
+        // Запись ссылок сначала блокирует типы, затем наборы, источники и карточки.
+        // Смена уникального кода под тем же UUID тоже ждёт FOR KEY SHARE. Включаем все UUID копии:
+        // тип с таким UUID мог появиться или сменить код после чтения тёзок.
+        // Параллельные импорты берут замки в порядке ключей PostgreSQL, включая совпадения хешей.
+        var ids = items.Select(item => item.Id).Concat(namesakes.Keys).Distinct().ToArray();
+        var order = ids.Length < 2 ? ids : await db.Database.SqlQuery<Guid>($"""
+            SELECT id AS "Value" FROM unnest({ids}) AS types(id)
+            ORDER BY hashtext(CAST(id AS text)), id
+            """).ToArrayAsync(ct);
+        foreach (var id in order)
+            await CatalogTypeReplacementLock.LockForRemovalAsync(db, id, ct);
+        return namesakes;
+    }
+
+    private static string? ImportedTypeError(BackupDocumentType[]? items)
+    {
+        if (items is null) return "В резервной копии отсутствует список типов.";
+
+        var codes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in items)
         {
-            // Сравнение — как у уникального индекса, по точному коду: отказывал именно он.
-            var namesake = here.FirstOrDefault(t => t.Code == item.Code && t.Id != item.Id);
-            // Здешний тип есть в копии под ДРУГИМ кодом — это переименование, а не тёзка: его строку
-            // восстановление обновит само.
-            if (namesake is null || copyIds.Contains(namesake.Id)) continue;
+            if (item is null || item.Code is null)
+                return "В резервной копии есть пустое определение типа или тип без кода.";
+            if (!codes.Add(item.Code))
+                return $"В резервной копии повторяется код типа «{item.Code}».";
+        }
+        return null;
+    }
 
-            DocumentType? snapshot = null;
-            if (catalogTypeReplacement?.ProtectRestoreNamesakes == true)
-            {
-                snapshot = await db.DocumentTypes.AsNoTracking()
-                    .SingleOrDefaultAsync(type => type.Id == namesake.Id && type.Code == namesake.Code, ct)
-                    ?? throw TypeChangedDuringRestore(namesake.Name);
-                await CatalogTypeReplacementLock.LockForRemovalAsync(db, namesake.Id, ct);
-            }
+    private async Task<Dictionary<Guid, TypeNamesake>> ReadTypeNamesakesAsync(
+        BackupDocumentType[] items, CancellationToken ct)
+    {
+        if (items.Length == 0) return [];
 
-            await RemoveUnusedFactoryTemplateAsync(namesake.Id, ct);
-            if (await HolderOfAsync(holders, namesake.Id, snapshot is not null, ct) is { } holder)
-                throw new ConflictException(Occupied(item, holder));
+        var copyIds = items.Select(i => i.Id).ToHashSet();
+        var codes = items.Select(i => i.Code).Distinct().ToArray();
+        // Тип с тем же UUID под другим кодом восстановление обновляет. Заменяем только точных тёзок.
+        var here = await db.DocumentTypes.AsNoTracking()
+            .Where(type => codes.Contains(type.Code) && !copyIds.Contains(type.Id))
+            .ToDictionaryAsync(type => type.Code, ct);
+        return items.Where(item => here.ContainsKey(item.Code))
+            .Select(item => new TypeNamesake(item, here[item.Code])).ToDictionary(item => item.Local.Id);
+    }
 
-            if (snapshot is not null)
-                await RemoveUnchangedTypeAsync(snapshot, ct);
-            else
-                await db.DocumentTypes.Where(t => t.Id == namesake.Id).ExecuteDeleteAsync(ct);
-            warnings.Add($"Тип «{namesake.Name}» этой системы заменён одноимённым из копии (код {item.Code}): " +
-                         "данных у здешнего не было.");
+    private async Task ReplaceTypeNamesakesAsync(
+        BackupDocumentType[] items, Dictionary<Guid, TypeNamesake> locked, CancellationToken ct)
+    {
+        var current = await ReadTypeNamesakesAsync(items, ct);
+        // Поздний тёзка требует нового прогона. Здесь импорт уже мог взять блокировки наборов и таблиц.
+        foreach (var (id, namesake) in current)
+            if (!locked.TryGetValue(id, out var saved) || saved.Copy.Id != namesake.Copy.Id)
+                throw TypeChangedDuringRestore(namesake.Local.Name);
+        foreach (var (id, namesake) in locked)
+        {
+            if (!current.ContainsKey(id)) throw TypeChangedDuringRestore(namesake.Local.Name);
+            await RemoveUnusedFactoryTemplateAsync(id, ct);
+            if (await HolderOfAsync(holders, id, ct) is { } holder)
+                throw new ConflictException(Occupied(namesake.Copy, holder));
+            await RemoveUnchangedTypeAsync(namesake.Local, ct);
         }
     }
 
@@ -107,20 +137,17 @@ public partial class BackupService
     /// записи ядра: данные модулей — в том числе выключенного — он находит по схеме модулей и называет
     /// словами. Не ответил — удалять нельзя: «проверить не удалось» не значит «никто не держит».</para>
     /// </summary>
-    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, bool checkSchemaReferences, CancellationToken ct)
+    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, CancellationToken ct)
     {
         var held = await modules.FindAsync([id], ct);
         if (held.Any) return held.IsUnverified ? "проверить не удалось: " + held.Lines[0] : held.Lines[0];
-        if (checkSchemaReferences)
+        // Строковый поиск UUID с дефисами пропускает другие допустимые написания typeId.
+        await foreach (var schema in db.DocumentTypes.AsNoTracking().Select(type => type.Schema)
+            .AsAsyncEnumerable().WithCancellation(ct))
         {
-            // Строковый поиск UUID с дефисами пропускает другие допустимые написания typeId.
-            await foreach (var schema in db.DocumentTypes.AsNoTracking().Select(type => type.Schema)
-                .AsAsyncEnumerable().WithCancellation(ct))
-            {
-                using var current = schema;
-                if (TypeOwnershipRules.ReferencedTypeIds(current.RootElement).Contains(id))
-                    return "public.document_types.Schema";
-            }
+            using var current = schema;
+            if (TypeOwnershipRules.ReferencedTypeIds(current.RootElement).Contains(id))
+                return "public.document_types.Schema";
         }
         return (await CoreHolderOfAsync([id], TypeIdColumn, history: [], ct))?.Address;
     }
