@@ -266,6 +266,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(preview.Before, warning.Before.ToArray());
         Assert.Equal(preview.After, warning.After.ToArray());
         Assert.Equal(2, warning.AffectedLinks);
+        Assert.True(await CoreCatalogProjectionHandler.HasQualityLinkRiskAsync(m, seed.MaterialTypeId, draft, default));
         var stored = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(seed.MaterialTypeId);
         using var originalSchema = J(original);
         Assert.True(JsonElement.DeepEquals(originalSchema.RootElement, stored!.Schema.RootElement));

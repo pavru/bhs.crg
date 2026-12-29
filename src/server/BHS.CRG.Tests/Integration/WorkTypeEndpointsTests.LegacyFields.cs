@@ -2,7 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Schema;
+using BHS.CRG.Domain.Documents;
 using BHS.CRG.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 using IModuleWorkTypes = BHS.CRG.Modules.Ports.IModuleWorkTypes;
@@ -11,6 +14,36 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class WorkTypeEndpointsTests
 {
+    [Fact]
+    public async Task CatalogProjectionKeepsTheSavedUnitTargetAfterAnExactRootAppears()
+    {
+        var code = CoreRecordTypes.UnitCode;
+        var earlier = await seed.TypeAsync(code.ToLowerInvariant(), "Прежние единицы");
+        var metre = await seed.RecordAsync(earlier.Id, "м");
+        var work = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Прежние виды работ", $$"""
+            {"fields":[{"key":"Код","type":"string","tags":["identity:1"]},
+              {"key":"Наименование","type":"string","tags":["identity:2"]},
+              {"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{earlier.Id}}"}]}
+            """);
+        var row = await seed.RecordAsync(work.Id, "Монтаж", WorkTypeSeed.WorkTypeData("01", "Монтаж", metre));
+        var exact = await seed.TypeAsync(code, "Точные единицы");
+        Assert.Null((await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.Unit))).Reason);
+        var inventory = await seed.SendAsync(new CoreCatalogInventoryQuery());
+        Assert.Equal(exact.Id, Assert.Single(inventory, item => item.Catalog == code).RootId);
+        Assert.Null(Assert.Single(inventory, item => item.RootId == work.Id).Reason);
+        Assert.Null((await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.TargetWorkType))).Reason);
+
+        using var scope = fixture.Services.CreateScope();
+        var projected = (await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(work.Id))!;
+        var field = Assert.Single(DocumentTypeSchemaReader.OwnFields(projected.Schema),
+            field => field.Key == "ЕдиницаИзмерения");
+        Assert.Equal(earlier.Id, field.TypeId);
+        Assert.True(field.ReferenceOnly);
+        var port = scope.ServiceProvider.GetRequiredService<IModuleWorkTypes>();
+        var saved = Assert.Single((await port.GetAsync([row.Id]))!);
+        Assert.Equal(((Guid?)metre.Id, "м"), (saved.UnitId, saved.UnitName));
+    }
+
     [Fact]
     public async Task Создание_без_явного_типа_находит_код_классификатора_в_другом_регистре()
     {

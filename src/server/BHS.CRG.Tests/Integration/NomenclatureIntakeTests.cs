@@ -44,6 +44,50 @@ public partial class NomenclatureIntakeTests(InvoiceLineHost host) : InvoiceLine
         """;
 
     [Fact]
+    public async Task RefusedProjectionKeepsTheSupplierArticleFromTheInvoice()
+    {
+        var (client, _) = await SignInAsync("Admin");
+        await TypeAsync(CoreRecordTypes.UnitCode, "Единицы");
+        var root = await TypeAsync(TestDirectories.NomenclatureCode, "Номенклатура");
+        var type = await TypeAsync("ProjectionInvoiceItem", "Позиция из счёта", """
+            {"fields":[{"key":"Название","type":"string","tags":["identity:1"]},
+              {"key":"КодПоставщика","title":"Артикул поставщика","type":"string",
+                "tags":["identity:2","nomenclature.article"]}]}
+            """, root);
+        using var scope = host.Services.CreateScope();
+        var m = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var plan = Assert.Single(await m.Send(new CoreCatalogInventoryQuery()), item => item.RootId == root);
+        Assert.NotNull(plan.Reason);
+        Assert.Equal(new CoreCatalogProjectionResult(false, plan.Reason),
+            await m.Send(new ProjectCoreCatalogCommand(CoreRecordTypes.Nomenclature)));
+
+        var invoice = await CreateAsync(client);
+        const string article = "BOX-2S3";
+        var line = Line(null, quantity: 1, price: 20, text: Unique("Коробка"));
+        line["supplierCode"] = article;
+        await LinesAsync(client, invoice, [line]);
+        var source = (await ReadAsync(client, invoice)).GetProperty("lines")[0];
+        using var created = await client.PostAsJsonAsync("/api/nomenclature", new
+        {
+            typeId = type,
+            values = new Dictionary<string, string?>
+            {
+                ["Название"] = source.GetProperty("supplierText").GetString(),
+                ["КодПоставщика"] = source.GetProperty("supplierCode").GetString(),
+            },
+            refs = new Dictionary<string, Guid>(),
+        });
+        await OkAsync(created);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var stored = (await m.Send(new GetCommonDataEntryQuery(id)))!.Data.RootElement;
+        Assert.Equal(article, stored.GetProperty("КодПоставщика").GetString());
+        Assert.False(stored.TryGetProperty("Артикул", out _));
+        line["id"] = source.GetProperty("id").GetString();
+        line["nomenclature"] = Reference(id);
+        Assert.Equal(id, (await LinesAsync(client, invoice, [line])).GetProperty("lines")[0].GetProperty("nomenclatureId").GetGuid());
+    }
+
+    [Fact]
     public async Task Описание_называет_что_спросить_и_какой_вид_отсюда_не_завести()
     {
         var (client, _) = await SignInAsync("Supplier");

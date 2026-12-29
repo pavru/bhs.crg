@@ -120,6 +120,8 @@ public sealed class CoreCatalogInventoryTests(IntegrationTestFixture fixture) : 
 
         var inventory = Assert.Single(await seed.SendAsync(new CoreCatalogInventoryQuery()), item => item.RootId == work.Id);
         Assert.Contains("один компонент", inventory.Reason);
+        var projection = await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.TargetWorkType));
+        Assert.Equal(new CoreCatalogProjectionResult(false, inventory.Reason), projection);
         Assert.Equal(new CoreCatalogUnitValue("reference", 1, 1), Assert.Single(inventory.Units));
         Assert.Equal(2, inventory.OutgoingReferences);
         var child = Assert.Single(inventory.Types, item => item.Id == subtype.Id);
