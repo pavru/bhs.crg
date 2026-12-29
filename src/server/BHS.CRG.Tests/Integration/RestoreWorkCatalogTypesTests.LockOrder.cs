@@ -21,6 +21,8 @@ namespace BHS.CRG.Tests.Integration;
 public sealed partial class RestoreWorkCatalogTypesTests
 {
     private const string DuplicateCode = "DuplicateArchiveTypeCode";
+    private const string ContinueSourceMode = "continue-source";
+    private const string StaleIdentityMessage = "Идентичность экземпляра уже изменилась";
 
     [Theory]
     [InlineData(true, false)]
@@ -117,9 +119,9 @@ public sealed partial class RestoreWorkCatalogTypesTests
 
     [Theory]
     [InlineData("preserve-target", 0, false, null)]
-    [InlineData("continue-source", 0, false, null)]
-    [InlineData("continue-source", -1, false, "Идентичность экземпляра уже изменилась")]
-    [InlineData("continue-source", 0, true, "только на чистом назначении")]
+    [InlineData(ContinueSourceMode, 0, false, null)]
+    [InlineData(ContinueSourceMode, -1, false, StaleIdentityMessage)]
+    [InlineData(ContinueSourceMode, 0, true, "только на чистом назначении")]
     public async Task RestoreChecksContinuationBeforeReportingDuplicateTypeCode(
         string identityMode, int versionOffset, bool occupied, string? conflict)
     {
@@ -139,10 +141,73 @@ public sealed partial class RestoreWorkCatalogTypesTests
         var duplicate = manifest.DocumentTypes[0] with { Id = Guid.NewGuid() };
         manifest = WithProjectSections(manifest with { DocumentTypes = [manifest.DocumentTypes[0], duplicate] }, Guid.NewGuid());
 
+        var report = await RestoreOverHttpAsync(setup, manifest, identityMode, before.Version + versionOffset, conflict);
+        if (conflict is null)
+        {
+            Assert.NotNull(report);
+            Assert.Contains(report.Warnings, warning => warning.Contains("повторяется код типа") && warning.Contains(DuplicateCode));
+        }
+
+        Assert.Equal(target.Id, await db.DocumentTypes.Where(type => type.Code == DuplicateCode).Select(type => type.Id).SingleAsync());
+        Assert.Equal(before, await identity.ReadAsync(default));
+        Assert.Equal(occupied, await db.Constructions.AnyAsync(item => item.Id == construction.Id));
+    }
+
+    [Theory]
+    [InlineData(false, 0, null, "пустое определение типа")]
+    [InlineData(false, -1, StaleIdentityMessage, null)]
+    [InlineData(true, 0, null, "отсутствует список типов")]
+    [InlineData(true, -1, StaleIdentityMessage, null)]
+    public async Task ContinueSourceChecksVersionBeforeReportingMissingType(
+        bool missingList, int versionOffset, string? conflict, string? warning)
+    {
+        await host.ResetDatabaseAsync();
+        using var setup = host.Services.CreateScope();
+        var target = await CreateTypeAsync(setup, "MissingTypeInCopy");
+        var identity = setup.ServiceProvider.GetRequiredService<InstanceIdentityStore>();
+        var before = await identity.ReadAsync(default);
+        var manifest = ReplacementManifest(target, Guid.NewGuid(), target.Schema.RootElement) with
+        {
+            DocumentTypes = missingList ? null! : [null!],
+        };
+        manifest = WithProjectSections(manifest, Guid.NewGuid());
+
+        var report = await RestoreOverHttpAsync(setup, manifest, ContinueSourceMode, before.Version + versionOffset, conflict);
+        if (warning is not null)
+        {
+            Assert.NotNull(report);
+            Assert.Contains(report.Warnings, item => item.Contains(warning));
+        }
+        Assert.Equal(before, await identity.ReadAsync(default));
+    }
+
+    [Fact]
+    public async Task ContinueSourceRejectsStaleVersionWhileTypeLockIsHeld()
+    {
+        await host.ResetDatabaseAsync();
+        using var setup = host.Services.CreateScope();
+        var target = await CreateTypeAsync(setup, "LockedTypeInCopy");
+        var identity = setup.ServiceProvider.GetRequiredService<InstanceIdentityStore>();
+        var before = await identity.ReadAsync(default);
+        var manifest = WithProjectSections(CopyWithTypeUpdate(target, renameInPlace: true), Guid.NewGuid());
+        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        await using var holding = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlAsync($"""
+            SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CatalogTypeReplacement}, hashtext(CAST({target.Id} AS text)))
+            """);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await RestoreOverHttpAsync(setup, manifest, ContinueSourceMode, before.Version - 1, StaleIdentityMessage, deadline.Token);
+        Assert.Equal(before, await identity.ReadAsync(default));
+    }
+
+    private async Task<RestoreReport?> RestoreOverHttpAsync(IServiceScope setup, BackupManifest manifest,
+        string identityMode, long version, string? conflict, CancellationToken ct = default)
+    {
         using var archive = new MemoryStream();
         await PackManifestAsync(archive, manifest);
         var store = setup.ServiceProvider.GetRequiredService<BackupFileStore>();
-        var file = await store.AcceptUploadAsync(archive, $"duplicate-type-{Guid.NewGuid():N}.zip", default);
+        var file = await store.AcceptUploadAsync(archive, $"restore-type-{Guid.NewGuid():N}.zip", ct);
         try
         {
             using var admin = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.SystemManage);
@@ -150,32 +215,26 @@ public sealed partial class RestoreWorkCatalogTypesTests
             {
                 Content = JsonContent.Create(new { file.FileName, identityMode }),
             };
-            if (identityMode == "continue-source")
-                request.Headers.TryAddWithoutValidation("If-Match", (before.Version + versionOffset).ToString(CultureInfo.InvariantCulture));
-            using var response = await admin.SendAsync(request);
+            if (identityMode == ContinueSourceMode)
+                request.Headers.TryAddWithoutValidation("If-Match", version.ToString(CultureInfo.InvariantCulture));
+            using var response = await admin.SendAsync(request, ct);
             if (conflict is not null)
             {
                 Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-                var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+                var error = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
                 Assert.Contains(conflict, error.GetProperty("error").GetString());
+                return null;
             }
-            else
-            {
-                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-                var report = await response.Content.ReadFromJsonAsync<RestoreReport>();
-                Assert.NotNull(report);
-                Assert.False(report.Success);
-                Assert.Contains(report.Warnings, warning => warning.Contains("повторяется код типа") && warning.Contains(DuplicateCode));
-            }
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var report = await response.Content.ReadFromJsonAsync<RestoreReport>(ct);
+            Assert.NotNull(report);
+            Assert.False(report.Success);
+            return report;
         }
         finally
         {
             store.Delete(file.FileName);
         }
-
-        Assert.Equal(target.Id, await db.DocumentTypes.Where(type => type.Code == DuplicateCode).Select(type => type.Id).SingleAsync());
-        Assert.Equal(before, await identity.ReadAsync(default));
-        Assert.Equal(occupied, await db.Constructions.AnyAsync(item => item.Id == construction.Id));
     }
 
     private static BackupManifest CopyWithTypeUpdate(DocumentType target, bool renameInPlace)

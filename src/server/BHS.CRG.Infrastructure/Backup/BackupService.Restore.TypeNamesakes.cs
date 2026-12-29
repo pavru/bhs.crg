@@ -44,12 +44,18 @@ public partial class BackupService
         return namesakes;
     }
 
-    private static BackupDocumentType? FindDuplicateImportedType(BackupDocumentType[] items)
+    private static string? ImportedTypeError(BackupDocumentType[]? items)
     {
+        if (items is null) return "В резервной копии отсутствует список типов.";
+
         var codes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in items)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Code))
+                return "В резервной копии есть пустое определение типа или тип без кода.";
             if (!codes.Add(item.Code))
-                return item;
+                return $"В резервной копии повторяется код типа «{item.Code}».";
+        }
         return null;
     }
 

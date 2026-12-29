@@ -58,13 +58,14 @@ public partial class BackupService
         var lockManagedEnums = ImportsManagedEnums(manifest);
         await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null || lockManagedEnums
             ? await db.Database.BeginTransactionAsync(ct) : null;
-        var duplicateType = FindDuplicateImportedType(manifest.DocumentTypes);
+        // Версию проверяем под замком экземпляра до работы с типами и сохраняем снимок до commit.
+        var continuationTarget = continueAtVersion is { } version ? await _identity.LockAsync(version, ct) : null;
+        var typeError = ImportedTypeError(manifest.DocumentTypes);
         Dictionary<Guid, TypeNamesake>? replacedTypes = null;
         try
         {
             // Для применимой копии замки типов предшествуют блокировке таблиц продолжения.
-            // Копия с дублем остановится после проверки условий продолжения, до записи типов.
-            if (earlyTransaction is not null && duplicateType is null)
+            if (earlyTransaction is not null && typeError is null)
                 replacedTypes = await LockImportedTypesAsync(manifest.DocumentTypes, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -72,10 +73,10 @@ public partial class BackupService
             warnings.Insert(0, restoreErrorPrefix + ex.Message);
             return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
         }
-        var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
-        if (duplicateType is not null)
+        var plan = continuationTarget is not null ? await CheckContinuationAsync(manifest, continuationTarget, ct) : null;
+        if (typeError is not null)
         {
-            warnings.Insert(0, restoreErrorPrefix + $"В резервной копии повторяется код типа «{duplicateType.Code}».");
+            warnings.Insert(0, restoreErrorPrefix + typeError);
             return new RestoreReport(false, conversionNotice, warnings, 0, 0, 0, 0, 0, 0, 0, 0);
         }
         var source = plan?.Source;
@@ -284,9 +285,8 @@ public partial class BackupService
                     throw new ConflictException("Некоторые данные модулей из полной копии не восстановлены.");
             }
             var cleanup = await WorkContentMaintenance.DuringRestoreAsync(db, ct);
-            if (source is { } next)
-                await _identity.ChangeAsync(await _identity.LockAsync(continueAtVersion!.Value, ct),
-                    next, ActivityActions.InstanceContinued, ct);
+            if (source is { } next && continuationTarget is not null)
+                await _identity.ChangeAsync(continuationTarget, next, ActivityActions.InstanceContinued, ct);
             await tx.CommitAsync(ct);
             cleanup.Log(logger);
             if (cleanedOfferAudit != 0)

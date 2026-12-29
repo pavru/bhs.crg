@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Domain.Storage;
+using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
 namespace BHS.CRG.Infrastructure.Backup;
@@ -9,9 +10,9 @@ public partial class BackupService
 {
     private sealed record InstanceContinuation(Guid Source, bool ChangesInstance);
 
-    private async Task<InstanceContinuation> CheckContinuationAsync(BackupManifest manifest, long version, CancellationToken ct)
+    private async Task<InstanceContinuation> CheckContinuationAsync(
+        BackupManifest manifest, InstanceIdentityState current, CancellationToken ct)
     {
-        var current = await _identity.LockAsync(version, ct);
         if (manifest.IncludesProjectData is not true || manifest.ModuleData is null)
             throw new ConflictException("Продолжить экземпляр можно только из полной резервной копии.");
         if (manifest.InstanceId is not { } source || source == Guid.Empty)
