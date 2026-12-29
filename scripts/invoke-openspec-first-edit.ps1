@@ -3,12 +3,13 @@
 Проверяет допуск OpenSpec и выполняет первую правку в том же вызове.
 
 .DESCRIPTION
-Card содержит step, planSha, baseSha, headSha и publishedAt. BaseRef должен указывать
-на уже обновлённую ссылку master. Передай Checks, собранные после публикации карточки.
+Card содержит step, planSha, baseSha, headSha, publishedAt и requiredPostgres из
+опубликованной карточки. BaseRef должен указывать на уже обновлённую ссылку master.
+Передай Checks, собранные после публикации карточки и не старше двух минут.
 Группы predecessors, files, contracts, migrations и testResources содержат status
 (clear, not-applicable, busy или unknown), checkedAt и evidence. Для predecessors
 можно передать commits с SHA слияний, которые должны присутствовать в базе.
-В testResources явно укажи postgres = @() или список требуемых подключений.
+В Card.requiredPostgres явно укажи список обязательных подключений или @(), если их нет.
 Для каждого подключения укажи host, port, database и user. Учётные данные получает
 psql через настройки libpq, например PGPASSFILE. Пароли в карточку и Checks не входят.
 
@@ -30,6 +31,13 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $shaPattern = '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'
 $groups = @('predecessors', 'files', 'contracts', 'migrations', 'testResources')
+$maxCheckAge = [timespan]::FromMinutes(2)
+
+function Assert-FreshChecks([datetimeoffset]$OldestCheck) {
+    if ([datetimeoffset]::UtcNow - $OldestCheck -gt $maxCheckAge) {
+        throw 'Сверка старше двух минут. Повтори проверку допуска перед первой правкой.'
+    }
+}
 
 function Get-GitValue([string[]]$Arguments, [string]$Failure) {
     $result = & git -c core.fsmonitor=false @Arguments 2>$null
@@ -121,23 +129,31 @@ try {
     }
 
     $publishedAt = [datetimeoffset]$Card.publishedAt
+    $now = [datetimeoffset]::UtcNow
+    $oldestCheck = $now
     foreach ($group in $groups) {
         $check = $Checks[$group]
-        if ($check -isnot [System.Collections.IDictionary] -or [string]::IsNullOrWhiteSpace($check.evidence) -or
-            -not $check.checkedAt -or [datetimeoffset]$check.checkedAt -lt $publishedAt -or
-            [datetimeoffset]$check.checkedAt -gt [datetimeoffset]::UtcNow) {
+        if ($check -isnot [System.Collections.IDictionary] -or
+            [string]::IsNullOrWhiteSpace($check.evidence) -or -not $check.checkedAt) {
             throw "Для $group требуется источник сверки, выполненной после публикации карточки."
         }
+        $checkedAt = [datetimeoffset]$check.checkedAt
+        if ($checkedAt -lt $publishedAt -or $checkedAt -gt $now) {
+            throw "Для $group требуется источник сверки, выполненной после публикации карточки."
+        }
+        if ($checkedAt -lt $oldestCheck) { $oldestCheck = $checkedAt }
         $decision.checks[$group] = @{ status = $check.status; checkedAt = $check.checkedAt; evidence = $check.evidence }
         if ($check.status -notin @('clear', 'not-applicable')) {
             throw "Группа $group не допущена, статус: $($check.status)."
         }
     }
+    Assert-FreshChecks $oldestCheck
 
-    $resources = $Checks.testResources
-    if ($resources.postgres -isnot [array] -or
-        ($resources.status -eq 'not-applicable' -and $resources.postgres.Count -gt 0)) {
-        throw 'В testResources явно перечисли требуемые PostgreSQL или передай пустой массив postgres.'
+    if ($Card.requiredPostgres -isnot [array]) {
+        throw 'В опубликованной карточке явно перечисли требуемые PostgreSQL или передай пустой массив requiredPostgres.'
+    }
+    if ($Checks.testResources.status -eq 'not-applicable' -and $Card.requiredPostgres.Count -gt 0) {
+        throw 'Сверка тестовых ресурсов обязательна для PostgreSQL, указанных в карточке.'
     }
 
     $repoRoot = Get-GitValue @('rev-parse', '--show-toplevel') 'Не удалось определить рабочую копию Git.'
@@ -151,11 +167,12 @@ try {
         }
     }
 
-    foreach ($database in $resources.postgres) {
+    foreach ($database in $Card.requiredPostgres) {
         if ($database -isnot [System.Collections.IDictionary]) { throw 'Требуется описание подключения PostgreSQL.' }
         $decision.postgres += Test-Postgres $database
     }
     Assert-CardRevision
+    Assert-FreshChecks $oldestCheck
 }
 catch {
     $decision.status = 'blocked'

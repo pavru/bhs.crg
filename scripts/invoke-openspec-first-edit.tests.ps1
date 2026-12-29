@@ -6,7 +6,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$gate = Join-Path $PSScriptRoot 'invoke-openspec-first-edit.ps1'
+$env:OPENSPEC_TELEMETRY = '0'
+$projectRoot = Split-Path -Parent $PSScriptRoot
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('bhs-oa-' + [guid]::NewGuid().ToString('N').Substring(0, 16))
 $checkout = Join-Path $scratch 'checkout'
 $tracked = Join-Path $checkout 'tracked.txt'
@@ -16,7 +17,7 @@ function Invoke-FixtureGit {
     & git -C $checkout -c core.longpaths=true -c core.fsmonitor=false -c core.hooksPath=$scratch @args
 }
 
-function New-Checks([hashtable[]]$Postgres = @()) {
+function New-Checks {
     $checks = @{}
     foreach ($group in @('predecessors', 'files', 'contracts', 'migrations', 'testResources')) {
         $checks[$group] = @{
@@ -26,8 +27,21 @@ function New-Checks([hashtable[]]$Postgres = @()) {
         }
     }
     $checks.predecessors.commits = @($sha)
-    $checks.testResources.postgres = $Postgres
     return $checks
+}
+
+function Get-ApplyBeforeAction {
+    $instructions = & openspec instructions apply --change first-edit-fixture --json | ConvertFrom-Json
+    $actions = @($instructions.lifecycle.before | Where-Object id -eq 'first-edit-admission')
+    if ($instructions.state -ne 'ready' -or $instructions.lifecycleError -or
+        $actions.Count -ne 1 -or $actions[0].mode -ne 'auto') {
+        throw 'OpenSpec Apply не вернул автоматический допуск перед первой правкой.'
+    }
+
+    $expectedCommand = '& ./scripts/invoke-openspec-first-edit.ps1 -Card $card -Checks $checks -PsqlPath $psqlPath -FirstEdit $firstEdit'
+    $command = ($actions[0].instructions -split '\r?\n').Where({ $_ -ceq $expectedCommand })
+    if ($command.Count -ne 1) { throw 'Изменена команда допуска в OpenSpec Apply.' }
+    return [scriptblock]::Create($command[0])
 }
 
 $firstEdit = {
@@ -40,8 +54,7 @@ function Assert-Blocked([hashtable]$Card, [hashtable]$Checks, [string]$ReasonPat
     $records = [System.Collections.Generic.List[string]]::new()
     $errorMessage = $null
     try {
-        & $gate -Card $Card -Checks $Checks -PsqlPath $PsqlPath -FirstEdit $firstEdit |
-            ForEach-Object { $records.Add($_) }
+        & $applyBefore | ForEach-Object { $records.Add($_) }
     }
     catch {
         $errorMessage = $_.Exception.Message
@@ -64,10 +77,17 @@ function Assert-Blocked([hashtable]$Card, [hashtable]$Checks, [string]$ReasonPat
 [void](New-Item -ItemType Directory -Path $checkout -Force)
 $scratchPath = (Resolve-Path -LiteralPath $scratch).ProviderPath
 try {
+    $plan = Join-Path $checkout 'openspec/changes/first-edit-fixture'
+    $fixtureScripts = Join-Path $checkout 'scripts'
+    [void](New-Item -ItemType Directory -Path $plan, $fixtureScripts -Force)
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'openspec/config.yaml') -Destination (Join-Path $checkout 'openspec/config.yaml')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'invoke-openspec-first-edit.ps1') -Destination $fixtureScripts
+    Set-Content -LiteralPath (Join-Path $plan 'tasks.md') -Value @('# Tasks', '', '## 1. Fixture', '', '- [ ] 1.1 Make the first edit')
+
     Invoke-FixtureGit -c init.defaultBranch=master init --quiet --template=
     Invoke-FixtureGit config core.longpaths true
     Set-Content -LiteralPath $tracked -Value 'before'
-    Invoke-FixtureGit add -- tracked.txt
+    Invoke-FixtureGit add -- tracked.txt openspec scripts
     Invoke-FixtureGit -c user.name='Fixture' -c user.email='fixture@example.invalid' -c commit.gpgSign=false commit -qm base
     $sha = Invoke-FixtureGit rev-parse HEAD
     Invoke-FixtureGit update-ref refs/remotes/origin/master $sha
@@ -77,16 +97,26 @@ try {
         planSha = $sha
         baseSha = $sha
         headSha = $sha
+        requiredPostgres = @()
     }
 
     Push-Location -LiteralPath $checkout
     try {
+        $applyBefore = Get-ApplyBeforeAction
         $socket = [System.Net.Sockets.Socket]::new('InterNetwork', 'Stream', 'Tcp')
         try {
             $socket.ExclusiveAddressUse = $true
             $socket.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
             $database = @{ host = '127.0.0.1'; port = $socket.LocalEndPoint.Port; database = 'postgres'; user = 'postgres' }
-            Assert-Blocked $card (New-Checks -Postgres @($database)) 'SELECT 1 не подтверждён, код psql [1-9]'
+            $databaseCard = $card.Clone()
+            $databaseCard.requiredPostgres = @($database)
+            Assert-Blocked $databaseCard (New-Checks) 'SELECT 1 не подтверждён, код psql [1-9]'
+            $emptyProbes = New-Checks
+            $emptyProbes.testResources.postgres = @()
+            Assert-Blocked $databaseCard $emptyProbes 'SELECT 1 не подтверждён, код psql [1-9]'
+            $inapplicable = New-Checks
+            $inapplicable.testResources.status = 'not-applicable'
+            Assert-Blocked $databaseCard $inapplicable 'Сверка тестовых ресурсов обязательна'
         }
         finally {
             $socket.Dispose()
@@ -98,26 +128,30 @@ try {
         $unknown = New-Checks
         $unknown.testResources.status = 'unknown'
         Assert-Blocked $card $unknown 'Группа testResources не допущена'
-        $missing = New-Checks
-        $missing.testResources.Remove('postgres')
-        Assert-Blocked $card $missing 'явно перечисли требуемые PostgreSQL'
+        $missing = $card.Clone()
+        $missing.Remove('requiredPostgres')
+        Assert-Blocked $missing (New-Checks) 'В опубликованной карточке явно перечисли'
         $early = New-Checks
         $early.files.checkedAt = $card.publishedAt.AddSeconds(-1)
         Assert-Blocked $card $early 'Для files требуется источник сверки'
+        $oldCard = $card.Clone()
+        $oldCard.publishedAt = $card.publishedAt.AddDays(-2)
+        $expired = New-Checks
+        $expired.files.checkedAt = $oldCard.publishedAt.AddMinutes(1)
+        Assert-Blocked $oldCard $expired 'Сверка старше двух минут'
         $stale = $card.Clone()
         $stale.baseSha = '1' * $sha.Length
         Assert-Blocked $stale (New-Checks) 'База .* изменилась'
 
-        $allowed = New-Checks
-        $allowed.testResources.status = 'not-applicable'
         if ($AvailablePostgresPort -gt 0) {
-            $allowed.testResources.status = 'clear'
-            $allowed.testResources.postgres = @(@{
+            $card.requiredPostgres = @(@{
                 host = '127.0.0.1'; port = $AvailablePostgresPort; database = 'postgres'; user = 'postgres'
             })
         }
+        $checks = New-Checks
+        if ($AvailablePostgresPort -eq 0) { $checks.testResources.status = 'not-applicable' }
 
-        $decision = & $gate -Card $card -Checks $allowed -PsqlPath $PsqlPath -FirstEdit $firstEdit | ConvertFrom-Json
+        $decision = & $applyBefore | ConvertFrom-Json
         if ($decision.status -ne 'allowed' -or -not (Test-Path -LiteralPath $marker) -or
             (Get-Content -Raw -LiteralPath $tracked).Trim() -ne 'after') {
             throw 'После допуска первая правка не выполнена.'
