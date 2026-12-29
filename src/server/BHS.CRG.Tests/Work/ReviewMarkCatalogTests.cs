@@ -78,17 +78,9 @@ public class ReviewMarkCatalogTests
 
     private static List<string> ClientCodes()
     {
-        var text = File.ReadAllText(Path.Combine(RepoRoot(), ClientFile));
+        var text = File.ReadAllText(Path.Combine(RepoPaths.Root, ClientFile));
         var block = Regex.Match(text, @"WORK_MARK_CODES\s*=\s*\[(?<body>[^\]]*)\]", RegexOptions.Singleline);
         if (!block.Success) return [];
         return [.. Regex.Matches(block.Groups["body"].Value, @"'(?<code>[^']+)'").Select(m => m.Groups["code"].Value)];
-    }
-
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "CLAUDE.md"))) dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException(
-            "Не найден корень репозитория (CLAUDE.md) выше " + AppContext.BaseDirectory + " — тест сверяет коды клиента.");
     }
 }

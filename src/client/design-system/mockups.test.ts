@@ -21,7 +21,7 @@ describe('Restored Claude mockups', () => {
   });
   it('resolves the updated documentation links to actual projects and pages', () => {
     const files = (folder: string): string[] => readdirSync(folder, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(resolve(folder, entry.name)) : entry.name.endsWith('.md') ? [resolve(folder, entry.name)] : []);
-    const paths = [...files(resolve(root, 'docs')), ...files(resolve(root, 'openspec')), resolve(root, 'CLAUDE.md'), resolve(root, 'AGENTS.md')];
+    const paths = [...files(resolve(root, 'docs')), ...files(resolve(root, 'openspec')), resolve(root, 'AGENTS.md')];
     const invalid: string[] = [];
     let checked = 0;
     for (const path of paths) for (const match of readFileSync(path, 'utf8').matchAll(/http:\/\/127\.0\.0\.1:5200\/\?section=mockups[^\s)>`,;:]+/g)) {
@@ -35,6 +35,5 @@ describe('Restored Claude mockups', () => {
     }
     expect(checked).toBeGreaterThan(140);
     expect(invalid).toEqual([]);
-    expect(readFileSync(resolve(root, 'CLAUDE.md'), 'utf8')).toBe(readFileSync(resolve(root, 'AGENTS.md'), 'utf8'));
   });
 });

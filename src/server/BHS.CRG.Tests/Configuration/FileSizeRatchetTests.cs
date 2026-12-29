@@ -28,11 +28,7 @@ public class FileSizeRatchetTests
     /// <summary>Порог, с которого файл попадает под присмотр. Ниже него никто ничего не считает.</summary>
     private const int Threshold = 500;
 
-    /// <summary>
-    /// Свойством, а не полем: инициализаторы статических полей выполняются в порядке ТЕКСТА, и поле
-    /// получило бы <c>RepoRoot</c> ещё пустым (объявлен ниже) — падало с «Value cannot be null».
-    /// </summary>
-    private static string BaselinePath => Path.Combine(RepoRoot, "src", "file-size-baseline.json");
+    private static string BaselinePath => Path.Combine(RepoPaths.Root, "src", "file-size-baseline.json");
 
     /// <summary>
     /// Что смотрим — ВЕСЬ рукописный код репозитория, а не только два дерева `src`.
@@ -122,12 +118,12 @@ public class FileSizeRatchetTests
         var result = new Dictionary<string, FileSize>(StringComparer.Ordinal);
         foreach (var dir in ScannedDirs)
         {
-            var full = Path.Combine(RepoRoot, dir.Replace('/', Path.DirectorySeparatorChar));
+            var full = Path.Combine(RepoPaths.Root, dir.Replace('/', Path.DirectorySeparatorChar));
             if (!Directory.Exists(full)) continue;
             foreach (var file in Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories))
             {
                 if (!ScannedExt.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase)) continue;
-                var rel = Path.GetRelativePath(RepoRoot, file).Replace('\\', '/');
+                var rel = Path.GetRelativePath(RepoPaths.Root, file).Replace('\\', '/');
                 if (SkipSegments.Any(s => ("/" + rel).Contains(s, StringComparison.Ordinal))) continue;
                 result[rel] = CodeLines(file);
             }
@@ -177,19 +173,5 @@ public class FileSizeRatchetTests
             count++;
         }
         return new FileSize(count, inBlock);
-    }
-
-    /// <summary>Корень репозитория: решение лежит в <c>src/server</c>, остальные деревья — выше.</summary>
-    private static string RepoRoot { get; } = FindRepoRoot();
-
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "CLAUDE.md")))
-            dir = dir.Parent;
-        return dir?.FullName
-            ?? throw new InvalidOperationException(
-                "Не найден корень репозитория (CLAUDE.md) выше " + AppContext.BaseDirectory +
-                " — сторож меряет исходники всего репозитория, и без корня мерить нечего.");
     }
 }

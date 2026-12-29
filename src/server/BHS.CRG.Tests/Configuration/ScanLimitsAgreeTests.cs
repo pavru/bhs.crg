@@ -15,11 +15,11 @@ namespace BHS.CRG.Tests.Configuration;
 public class ScanLimitsAgreeTests
 {
     private static readonly string Screen = File.ReadAllText(Path.Combine(
-        RepoRoot(), "src", "client", "src", "features", "costs", "scanBatch.ts"));
+        RepoPaths.Root, "src", "client", "src", "features", "costs", "scanBatch.ts"));
 
     /// <summary>Предпроверка файла — своим файлом с costs-invoice-screen-14: её зовут и пакет, и проверка броска.</summary>
     private static readonly string Precheck = File.ReadAllText(Path.Combine(
-        RepoRoot(), "src", "client", "src", "features", "costs", "scanPrecheck.ts"));
+        RepoPaths.Root, "src", "client", "src", "features", "costs", "scanPrecheck.ts"));
 
     /// <summary>
     /// Предел модуля — предел вложения ядра: от него считается предел тела запроса, и скан больше
@@ -59,18 +59,9 @@ public class ScanLimitsAgreeTests
     [Fact]
     public void Части_вопроса_клиента_по_пределу_сервера()
     {
-        var api = File.ReadAllText(Path.Combine(RepoRoot(), "src", "client", "src", "shared", "api", "invoiceSameFile.ts"));
+        var api = File.ReadAllText(Path.Combine(RepoPaths.Root, "src", "client", "src", "shared", "api", "invoiceSameFile.ts"));
         var match = System.Text.RegularExpressions.Regex.Match(api, @"export const MAX_FINGERPRINTS = (\d+);");
         Assert.True(match.Success, "В invoiceSameFile.ts не найден предел части вопроса MAX_FINGERPRINTS.");
         Assert.Equal(InvoiceSameFiles.MaxFingerprints, int.Parse(match.Groups[1].Value));
-    }
-
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "CLAUDE.md")))
-            dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException(
-            "Не найден корень репозитория (CLAUDE.md) выше " + AppContext.BaseDirectory + ".");
     }
 }
