@@ -13,7 +13,7 @@ namespace BHS.CRG.Api.Endpoints.Templates;
 public static class TemplateAssetEndpoints
 {
     // Тип файла определяется расширением (не Content-Type — браузеры часто шлют
-    // application/octet-stream для .ttf/.otf/.ttc), см. CLAUDE.md "типы файлов по возможностям Typst".
+    // application/octet-stream для .ttf/.otf/.ttc), см. AGENTS.md "типы файлов по возможностям Typst".
     private static readonly Dictionary<string, (TemplateAssetKind Kind, string MimeType)> ExtMap =
         new(StringComparer.OrdinalIgnoreCase)
         {

@@ -51,7 +51,7 @@ public class RecordRoutesTests
     public void Право_экрана_групп_id_совпадает_со_списком_клиентской_переписи()
     {
         const string census = "src/client/src/shared/ui/recordScreenRights.test.ts";
-        var text = File.ReadAllText(Path.Combine(RepoRoot, census));
+        var text = File.ReadAllText(Path.Combine(RepoPaths.Root, census));
         var block = Regex.Match(text, @"SERVER_SCREEN_RIGHTS[^=]*=\s*\{(?<body>[^}]*)\}", RegexOptions.Singleline);
         Assert.True(block.Success, $"В {census} не нашёлся список SERVER_SCREEN_RIGHTS — сверять нечего.");
         var client = Regex.Matches(block.Groups["body"].Value, @"(?<code>\w+):\s*'(?<right>[^']+)'")
@@ -63,22 +63,9 @@ public class RecordRoutesTests
     /// <summary>Ключи списка <c>RECORD_ROUTES</c> — коды типов в кавычках до двоеточия.</summary>
     private static List<string> RoutedTypes()
     {
-        var text = File.ReadAllText(Path.Combine(RepoRoot, ClientFile));
+        var text = File.ReadAllText(Path.Combine(RepoPaths.Root, ClientFile));
         var block = Regex.Match(text, @"RECORD_ROUTES[^=]*=\s*\{(?<body>[^}]*)\}", RegexOptions.Singleline);
         Assert.True(block.Success, $"В {ClientFile} не нашёлся список RECORD_ROUTES — сверять нечего.");
         return [.. Regex.Matches(block.Groups["body"].Value, @"'(?<type>[^']+)'\s*:").Select(m => m.Groups["type"].Value)];
-    }
-
-    private static string RepoRoot { get; } = FindRepoRoot();
-
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "CLAUDE.md")))
-            dir = dir.Parent;
-        return dir?.FullName
-            ?? throw new InvalidOperationException(
-                "Не найден корень репозитория (CLAUDE.md) выше " + AppContext.BaseDirectory +
-                " — тест сверяет список экранов клиента с объявлениями модулей.");
     }
 }

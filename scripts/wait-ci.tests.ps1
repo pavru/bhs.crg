@@ -119,6 +119,46 @@ try {
     Assert-Equal 2 $result.attempt
     Assert-Equal 6 $fixture.requests
     Assert-Equal 'line one|line two' ((Get-Content -LiteralPath $log) -join '|')
+    Assert-Equal $false (Test-Path -LiteralPath "$log.event.json.pending")
+
+    # Simulate a process stopping after it moved the log and before it published the receipt.
+    Reset-Fixture
+    Move-Item -LiteralPath "$log.event.json" -Destination "$log.event.json.pending"
+    $result = & $watcher @watcherOptions -JobId 202 -LogPath $log | ConvertFrom-Json
+    Assert-Equal 'log_ready' $result.event
+    Assert-Equal 0 $fixture.requests
+    Assert-Equal $true (Test-Path -LiteralPath "$log.event.json")
+    Assert-Equal $false (Test-Path -LiteralPath "$log.event.json.pending")
+
+    # Receipts from before -Repo was added still work for the original repository.
+    Reset-Fixture
+    $legacyReceipt = Get-Content -Raw -LiteralPath "$log.event.json" | ConvertFrom-Json -AsHashtable
+    [void]$legacyReceipt.Remove('repo')
+    $legacyReceipt | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$log.event.json"
+    $result = & $watcher @watcherOptions -JobId 202 -LogPath $log | ConvertFrom-Json
+    Assert-Equal 'log_ready' $result.event
+    Assert-Equal 0 $fixture.requests
+
+    Reset-Fixture
+    $otherJobPath = 'repos/example/other-project/actions/jobs/202'
+    $otherLog = Join-Path $scratch 'other-repo.log'
+    Add-Response $otherJobPath $job
+    Add-Response "$otherJobPath/logs" 'other repository evidence'
+    $result = & $watcher @watcherOptions -Repo example/other-project -JobId 202 -LogPath $otherLog | ConvertFrom-Json
+    Assert-Equal 'log_ready' $result.event
+    Assert-Equal 2 $fixture.requests
+    Assert-Throws 'Saved log does not match*' {
+        & $watcher @watcherOptions -JobId 202 -LogPath $otherLog
+    }
+    Assert-Equal 2 $fixture.requests
+
+    Reset-Fixture
+    $repoThread = [guid]::NewGuid()
+    Add-Response 'repos/example/other-project/actions/runs/101' $complete
+    Add-Response $runPath $complete
+    Assert-Equal 'delivered' (& $watcher @watcherOptions -Repo example/other-project -RunId 101 -ResumeThreadId $repoThread)
+    Assert-Equal 'delivered' (& $watcher @watcherOptions -RunId 101 -ResumeThreadId $repoThread)
+    Assert-Equal 2 $fixture.modelCalls
 
     Reset-Fixture
     Add-Response $jobPath $skippedJob

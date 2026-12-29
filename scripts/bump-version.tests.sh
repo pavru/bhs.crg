@@ -183,8 +183,8 @@ put 'ТЗ и OpenSpec вместе (#4)' docs/tz/README.md openspec/config.yaml
 check 'только docs/tz и openspec — не повод повышать' '' "$(pending)"
 check 'planning-only: да — код 0'        0 "$(bash "$PLAN" HEAD^ HEAD; echo $?)"
 
-put 'ТЗ и CLAUDE.md (#5)' 'docs/tz/50-планирование.md' CLAUDE.md
-check 'один файл вне — обычное слияние'   'after ТЗ и CLAUDE.md (#5);' "$(pending)"
+put 'ТЗ и AGENTS.md (#5)' 'docs/tz/50-планирование.md' AGENTS.md
+check 'один файл вне — обычное слияние'   'after ТЗ и AGENTS.md (#5);' "$(pending)"
 check 'planning-only: нет — код 1'       1 "$(bash "$PLAN" HEAD^ HEAD; echo $?)"
 version 1.0.1 'chore: bump version to 1.0.1 [skip bump]'
 

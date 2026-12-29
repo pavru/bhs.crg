@@ -216,7 +216,7 @@ export function refreshInvoiceLists(qc: QueryClient) {
 
 /**
  * «Распознать ещё раз». Версию счёта не называет — и не должен: в счёт запуск не пишет, только ставит
- * фоновую задачу (исключение названо в CLAUDE.md).
+ * фоновую задачу (исключение названо в AGENTS.md).
  */
 export function useStartRecognition() {
   const qc = useQueryClient();

@@ -24,7 +24,7 @@ namespace BHS.CRG.Modules.Costs.Data;
 /// той базе: применяет миграции модуля приложение при старте, и обычно руками этого делать не
 /// нужно.</para>
 ///
-/// <para>Команда — в <c>CLAUDE.md</c> и <c>AGENTS.md</c>: у модуля свой <c>--context</c> и свой
+/// <para>Команда — в <c>AGENTS.md</c>: у модуля свой <c>--context</c> и свой
 /// <c>--project</c>, и без них миграция уезжает в набор ядра.</para>
 /// </summary>
 public sealed class CostsDbContextFactory : IDesignTimeDbContextFactory<CostsDbContext>
