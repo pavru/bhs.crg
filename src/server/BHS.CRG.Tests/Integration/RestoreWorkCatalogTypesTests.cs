@@ -205,16 +205,22 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         return (report, copyId);
     }
 
-    internal static async Task<RestoreReport> RestoreTypeAsync(
+    internal static Task<RestoreReport> RestoreTypeAsync(
         IServiceScope scope, DocumentType current, Guid copyId, JsonElement schema, BackupDataSetSource[]? sources = null)
+        => RestoreManifestAsync(scope, ReplacementManifest(current, copyId, schema) with { DataSetSources = sources });
+
+    private static BackupManifest ReplacementManifest(DocumentType current, Guid copyId, JsonElement schema)
     {
         var now = DateTimeOffset.UtcNow;
-        using var options = JsonDocument.Parse("{}");
         var type = new BackupDocumentType(copyId, current.Code, current.Name, current.Kind.ToString(),
-            null, false, schema, options.RootElement, now, now, Module: "core");
-        var manifest = new BackupManifest(BackupService.CurrentSchemaVersion, BackupService.CurrentAppVersion, now,
-            DocumentTypes: [type], Templates: [], CatalogEntities: [], CommonDataEntries: [], KnowsDirectoryRoles: true,
-            DataSetSources: sources);
+            null, false, schema, JsonSerializer.SerializeToElement(new { }), now, now, Module: "core");
+        return new BackupManifest(BackupService.CurrentSchemaVersion, BackupService.CurrentAppVersion, now,
+            DocumentTypes: [type], Templates: [], CatalogEntities: [], CommonDataEntries: [], KnowsDirectoryRoles: true);
+    }
+
+    private static async Task<RestoreReport> RestoreManifestAsync(
+        IServiceScope scope, BackupManifest manifest, long? continueAtVersion = null)
+    {
         using var stream = new MemoryStream();
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
         {
@@ -222,7 +228,7 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
             await JsonSerializer.SerializeAsync(entry, manifest);
         }
         stream.Position = 0;
-        return await scope.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(stream);
+        return await scope.ServiceProvider.GetRequiredService<BackupService>().ImportAsync(stream, continueAtVersion: continueAtVersion);
     }
 
     private async Task AssertResultAsync(IServiceScope scope, RestoreReport report, Guid localId, Guid copyId, string? conflict)

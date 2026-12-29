@@ -57,6 +57,8 @@ public partial class BackupService
         var lockManagedEnums = ImportsManagedEnums(manifest);
         await using var earlyTransaction = continueAtVersion.HasValue || legacyOnec is not null || lockManagedEnums
             ? await db.Database.BeginTransactionAsync(ct) : null;
+        var replacedTypes = earlyTransaction is null
+            ? null : await LockTypeNamesakesAsync(manifest.DocumentTypes, ct);
         var plan = continueAtVersion is { } version ? await CheckContinuationAsync(manifest, version, ct) : null;
         var source = plan?.Source;
         if (source is null && manifest.IncludesProjectData == true && (manifest.InstanceId is null || manifest.InstanceId == Guid.Empty))
@@ -149,6 +151,7 @@ public partial class BackupService
         var tx = earlyTransaction ?? ordinaryImport!;
         try
         {
+            replacedTypes ??= await LockTypeNamesakesAsync(manifest.DocumentTypes, ct);
             if (onec is not null && legacyOnec is null && !lockManagedEnums)
                 await OnecRefreshState.LockSettingsAsync(db, ct);
             var workTypeGroups = manifest.IncludesProjectData == true ? manifest.WorkTypeGroups : null;
@@ -171,7 +174,7 @@ public partial class BackupService
             // идентификатором, и вставка одноимённого из копии упала бы на уникальности кода.
             // Снимок удалённой старой версией связи не удерживает тёзку типа.
             await MaterialLinkHistory.RemoveOrphansAsync(db, ct);
-            var replacedTypes = await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, warnings, ct);
+            await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, replacedTypes, ct);
             await RestoreDocumentTypesAsync(manifest.DocumentTypes, stats, warnings, ct);
             await AssignDirectoryRolesAsync(manifest, warnings, ct);
             await RestoreTemplatesAsync(manifest.Templates, stats, warnings, ct);
@@ -220,8 +223,8 @@ public partial class BackupService
             // Наборы данных: файл → источники → привязки. Привязка адресует и источник, и объект-
             // владельца, поэтому идёт последней из трёх и после документов с общими данными.
             await RestoreDataSetFilesAsync(manifest.DataSetFiles ?? [], stats, warnings, ct);
-            await RestoreDataSetSourcesAsync(manifest.DataSetSources ?? [], stats, warnings, ct);
-            await CheckDataSetSourceTargetsAsync(replacedTypes, ct);
+            var copiedSources = await RestoreDataSetSourcesAsync(manifest.DataSetSources ?? [], stats, warnings, ct);
+            await CheckDataSetSourceTargetsAsync(replacedTypes, copiedSources, ct);
             await RestoreDataSetBindingsAsync(manifest.DataSetBindings ?? [], stats, warnings, ct);
             // Определение сверки адресует источники по идентификатору — только после них.
             await RestoreReconciliationsAsync(manifest.Reconciliations ?? [], stats, warnings, ct);
@@ -288,6 +291,9 @@ public partial class BackupService
         // База зафиксирована: дальше только слова отчёта. Вне try нарочно — отказ или отмена здесь
         // не «ошибка восстановления», и откат уже зафиксированной транзакции бросил бы сам, превратив
         // восстановленную базу в отказ запроса без отчёта.
+        foreach (var namesake in replacedTypes.Values)
+            warnings.Add($"Тип «{namesake.Local.Name}» этой системы заменён одноимённым из копии (код {namesake.Copy.Code}): " +
+                         "данных у здешнего не было.");
         await WarnAboutMissingFilesAsync(manifest, archived, restored, warnings, ct);
         await WarnAboutModuleFilesAsync(restoredModules, archived, warnings, ct);
         // То, что старт делает после миграций, — и восстановлению (issue #1400): роль справочника

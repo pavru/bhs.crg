@@ -38,21 +38,61 @@ public sealed partial class RestoreWorkCatalogTypesTests
         var old = await CreateTypeAsync(setup, "SourceOption", DocumentTypeKind.Document);
         var working = await CreateTypeAsync(setup, "WorkingOption", DocumentTypeKind.Document);
         var union = await CreateTypeAsync(setup, "SourceUnion", schema: VariantSchema);
-        var source = await CreateCsvAsync(DataSets(setup), working.Code, old.Code);
+        var selector = targetKind == "rule" ? old : await CreateTypeAsync(setup, "StableSelector", DocumentTypeKind.Document);
+        var source = await CreateCsvAsync(DataSets(setup), working.Code, selector.Code);
 
-        async Task<DataSetSourceDto?> Configure(Guid target, string? version, CancellationToken ct)
+        async Task<DataSetSourceDto> Configure(Guid? target, string? version, CancellationToken ct)
         {
             using var editor = host.Services.CreateScope();
             var (mapping, rules) = CsvSettings(working.Id, target, targetKind);
-            return await DataSets(editor).SetMaterializationAsync(source.Id, union.Id, mapping, rules, null, ct, version);
+            if (targetKind != "rule") rules.Rules[First] = [selector.Id];
+            var saved = await DataSets(editor).SetMaterializationAsync(source.Id, union.Id, mapping, rules, null, ct, version);
+            Assert.NotNull(saved);
+            if (target is { } id)
+            {
+                if (targetKind == "rule")
+                    Assert.Equal(id, Assert.Single(saved.MaterializeDiscriminator!.Rules[First]));
+                else
+                {
+                    var map = saved.MaterializeMapping![First];
+                    for (var level = 0; level < 2; level++)
+                        map = DataSetMappingValue.ParseInline(map)!.Fields["Nested"];
+                    var storedTarget = targetKind == "ref"
+                        ? DataSetMappingValue.ParseRef(map)!.TypeId
+                        : DataSetMappingValue.ParseInline(map)!.TypeId;
+                    Assert.Equal(id, storedTarget);
+                }
+            }
+            return saved;
         }
 
+        async Task AssertPreview(bool hasTarget, CancellationToken ct)
+        {
+            using var read = host.Services.CreateScope();
+            var preview = await DataSets(read).MaterializePreviewAsync(source.Id, 10, null, null, null, null, TestAccess.All, ct);
+            Assert.NotNull(preview);
+            Assert.Null(preview.Error);
+            Assert.Equal(hasTarget || targetKind != "rule" ? [Other, First] : new[] { Other }, preview.Variants);
+            Assert.Equal("строка", preview.Rows[0][Other]);
+            if (preview.Rows.Count == 1) return;
+            var first = JsonSerializer.SerializeToElement(preview.Rows[1][First]);
+            if (hasTarget && targetKind != "rule")
+                for (var level = 0; level < (targetKind == "ref" ? 2 : 3); level++)
+                    first = first.GetProperty("Nested");
+            Assert.Equal(hasTarget && targetKind == "ref" ? "🔗 строка" : "строка", first.GetString());
+        }
+
+        var initial = await Configure(null, source.MaterializationVersion, default);
+        await AssertPreview(hasTarget: false, default);
         ArrangeWrite(old.Id, writeFirst, async ct =>
         {
             if (writeFirst)
-                Assert.NotNull(await Configure(old.Id, source.MaterializationVersion, ct));
+            {
+                await Configure(old.Id, initial.MaterializationVersion, ct);
+                await AssertPreview(hasTarget: true, ct);
+            }
             else
-                await Assert.ThrowsAsync<ConflictException>(() => Configure(old.Id, source.MaterializationVersion, ct));
+                await Assert.ThrowsAsync<ConflictException>(() => Configure(old.Id, initial.MaterializationVersion, ct));
         });
 
         using var importing = host.Services.CreateScope();
@@ -62,17 +102,14 @@ public sealed partial class RestoreWorkCatalogTypesTests
         Assert.Equal(writeFirst ? old.Id : copyId,
             await db.DocumentTypes.Where(t => t.Code == old.Code).Select(t => t.Id).SingleAsync());
 
+        await AssertPreview(hasTarget: writeFirst, default);
         if (!writeFirst)
         {
-            Assert.Null(await db.DataSetSources.Where(s => s.Id == source.Id).Select(s => s.MaterializeTypeId).SingleAsync());
-            await Assert.ThrowsAsync<ConflictException>(() => Configure(old.Id, source.MaterializationVersion, default));
-            Assert.NotNull(await Configure(copyId, source.MaterializationVersion, default));
+            await Assert.ThrowsAsync<ConflictException>(() => Configure(old.Id, initial.MaterializationVersion, default));
+            await AssertPreview(hasTarget: false, default);
+            await Configure(copyId, initial.MaterializationVersion, default);
+            await AssertPreview(hasTarget: true, default);
         }
-        var selected = await DataSets(importing).MaterializePreviewAsync(source.Id, 10, null, null, null, null,
-            TestAccess.All, default);
-        Assert.NotNull(selected);
-        Assert.Null(selected.Error);
-        Assert.Equal(targetKind == "rule" ? [Other, First] : new[] { Other }, selected.Variants);
     }
 
     [Theory]
@@ -89,6 +126,13 @@ public sealed partial class RestoreWorkCatalogTypesTests
         var source = await CreateCsvAsync(DataSets(setup), working.Code);
         var copyTypeId = Guid.NewGuid();
         var incomingId = Guid.NewGuid();
+        var unrelatedMissing = Guid.NewGuid();
+        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        var existing = await db.DataSetSources.SingleAsync(item => item.Id == source.Id);
+        var (previousMapping, previousRules) = CsvSettings(working.Id, unrelatedMissing, targetKind);
+        existing.SetMaterialization(union.Id, JsonSerializer.Serialize(previousMapping), JsonSerializer.Serialize(previousRules));
+        await db.SaveChangesAsync();
+        await db.Entry(existing).ReloadAsync();
 
         async Task<RestoreReport> Import(Guid target)
         {
@@ -102,14 +146,19 @@ public sealed partial class RestoreWorkCatalogTypesTests
 
         var rejected = await Import(old.Id);
         Assert.False(rejected.Success);
-        Assert.Contains(rejected.Warnings, item => item.Contains("public.dataset_sources.Materialize"));
-        var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Contains(rejected.Warnings, item => item.Contains("«Из копии»") && item.Contains("из копии ссылается")
+            && item.Contains(incomingId.ToString()) && item.Contains(old.Id.ToString())
+            && item.Contains("public.dataset_sources.Materialize"));
+        Assert.DoesNotContain(rejected.Warnings, item => item.Contains("на пустую систему") || item.Contains("заменён одноимённым"));
         Assert.False(await db.DataSetSources.AnyAsync(s => s.Id == incomingId));
         Assert.True(await db.DocumentTypes.AnyAsync(t => t.Id == old.Id));
 
-        Assert.True((await Import(Guid.NewGuid())).Success);
+        Assert.True((await Import(unrelatedMissing)).Success);
         Assert.True(await db.DataSetSources.AnyAsync(s => s.Id == incomingId));
         Assert.False(await db.DocumentTypes.AnyAsync(t => t.Id == old.Id));
+        var kept = await db.DataSetSources.AsNoTracking().SingleAsync(item => item.Id == source.Id);
+        Assert.Equal((existing.MaterializeMapping, existing.MaterializeDiscriminator),
+            (kept.MaterializeMapping, kept.MaterializeDiscriminator));
     }
 
     [Theory]
@@ -207,9 +256,10 @@ public sealed partial class RestoreWorkCatalogTypesTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CopyAndEditRecheckConfigurationAfterTakingTypeLocks(bool duplicate)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task CopyAndEditRecheckConfigurationAndVersionAfterTakingTypeLocks(bool duplicate, bool processingOnly)
     {
         await host.ResetDatabaseAsync();
         using var setup = host.Services.CreateScope();
@@ -222,19 +272,31 @@ public sealed partial class RestoreWorkCatalogTypesTests
         host.BeforeTypeDelete.BeforeReferenceLock = async ct =>
         {
             using var editor = host.Services.CreateScope();
-            Assert.NotNull(await DataSets(editor).SetMaterializationAsync(
-                source.Id, row.Id, new() { ["Value"] = "Type" }, null, null, ct, first.MaterializationVersion));
+            if (processingOnly)
+            {
+                using var sort = JsonDocument.Parse("""[{"column":"Type","direction":"desc"}]""");
+                var changed = await DataSets(editor).SetSourceProcessingAsync(source.Id,
+                    new SetSourceProcessingInput { SortSpec = ProcessingPart.Of(sort.RootElement.Clone()) }, TestAccess.All, ct);
+                Assert.NotNull(changed);
+                Assert.NotEqual(first.MaterializationVersion, changed.MaterializationVersion);
+            }
+            else
+                Assert.NotNull(await DataSets(editor).SetMaterializationAsync(
+                    source.Id, row.Id, new() { ["Value"] = "Type" }, null, null, ct, first.MaterializationVersion));
         };
         if (duplicate)
             await Assert.ThrowsAsync<ConflictException>(() => svc.DuplicateSourceAsync(source.Id, "Устаревшая копия", default));
         else
             await Assert.ThrowsAsync<ConflictException>(() => svc.SetMaterializationAsync(
-                source.Id, row.Id, new() { ["Value"] = Payload }, null, null, default, first.MaterializationVersion));
+                source.Id, row.Id, new() { ["Value"] = processingOnly ? "Type" : Payload },
+                null, null, default, first.MaterializationVersion));
         Assert.Null(host.BeforeTypeDelete.BeforeReferenceLock);
         var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.False(await db.DataSetSources.AnyAsync(s => s.Name == "Устаревшая копия"));
         var stored = await db.DataSetSources.AsNoTracking().SingleAsync(s => s.Id == source.Id);
-        Assert.Equal("Type", JsonSerializer.Deserialize<Dictionary<string, string>>(stored.MaterializeMapping!)!["Value"]);
+        Assert.Equal(processingOnly ? Payload : "Type",
+            JsonSerializer.Deserialize<Dictionary<string, string>>(stored.MaterializeMapping!)!["Value"]);
+        if (processingOnly) Assert.NotNull(stored.SortSpec);
     }
 
     [Theory]
@@ -285,17 +347,18 @@ public sealed partial class RestoreWorkCatalogTypesTests
     }
 
     private static (Dictionary<string, string> Mapping, MaterializeDiscriminatorConfig Rules) CsvSettings(
-        Guid working, Guid target, string targetKind)
+        Guid working, Guid? target, string targetKind)
     {
         var mapping = new Dictionary<string, string> { [First] = Payload, [Other] = Payload };
         var rules = new MaterializeDiscriminatorConfig("Type", MaterializeDiscriminatorConfig.ByTypeCode,
             new() { [Other] = [working] });
-        if (targetKind == "rule") rules.Rules[First] = [target];
+        if (target is not { } id) return (mapping, rules);
+        if (targetKind == "rule") rules.Rules[First] = [id];
         else
         {
             var inner = targetKind == "ref"
-                ? DataSetMappingValue.RefPrefix + JsonSerializer.Serialize(new DataSetRefMapping(Payload, null, target))
-                : Inline(target, Payload);
+                ? DataSetMappingValue.RefPrefix + JsonSerializer.Serialize(new DataSetRefMapping(Payload, null, id))
+                : Inline(id, Payload);
             mapping[First] = Inline(Guid.Empty, Inline(Guid.Empty, inner));
         }
         return (mapping, rules);

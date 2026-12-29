@@ -24,38 +24,55 @@ namespace BHS.CRG.Infrastructure.Backup;
 /// </summary>
 public partial class BackupService
 {
-    private async Task<Dictionary<Guid, BackupDocumentType>> ReplaceTypeNamesakesAsync(
-        BackupDocumentType[] items, List<string> warnings, CancellationToken ct)
+    private sealed record TypeNamesake(BackupDocumentType Copy, DocumentType Local);
+
+    private async Task<Dictionary<Guid, TypeNamesake>> LockTypeNamesakesAsync(
+        BackupDocumentType[] items, CancellationToken ct)
     {
-        var replaced = new Dictionary<Guid, BackupDocumentType>();
+        var namesakes = await ReadTypeNamesakesAsync(items, ct);
+        // Запись ссылок сначала блокирует типы, затем наборы, источники и карточки.
+        // Параллельные импорты берут замки в порядке ключей PostgreSQL, включая совпадения хешей.
+        var ids = namesakes.Keys.ToArray();
+        var order = ids.Length < 2 ? ids : await db.Database.SqlQuery<Guid>($"""
+            SELECT id AS "Value" FROM unnest({ids}) AS types(id)
+            ORDER BY hashtext(CAST(id AS text)), id
+            """).ToArrayAsync(ct);
+        foreach (var id in order)
+            await CatalogTypeReplacementLock.LockForRemovalAsync(db, id, ct);
+        return namesakes;
+    }
+
+    private async Task<Dictionary<Guid, TypeNamesake>> ReadTypeNamesakesAsync(
+        BackupDocumentType[] items, CancellationToken ct)
+    {
+        if (items.Length == 0) return [];
+
         var copyIds = items.Select(i => i.Id).ToHashSet();
+        var codes = items.Select(i => i.Code).Distinct().ToArray();
+        // Тип с тем же UUID под другим кодом восстановление обновляет. Заменяем только точных тёзок.
         var here = await db.DocumentTypes.AsNoTracking()
-            .Select(t => new { t.Id, t.Code, t.Name })
-            .ToListAsync(ct);
+            .Where(type => codes.Contains(type.Code) && !copyIds.Contains(type.Id))
+            .ToDictionaryAsync(type => type.Code, ct);
+        return items.Where(item => here.ContainsKey(item.Code))
+            .Select(item => new TypeNamesake(item, here[item.Code])).ToDictionary(item => item.Local.Id);
+    }
 
-        foreach (var item in items)
+    private async Task ReplaceTypeNamesakesAsync(
+        BackupDocumentType[] items, Dictionary<Guid, TypeNamesake> locked, CancellationToken ct)
+    {
+        var current = await ReadTypeNamesakesAsync(items, ct);
+        // Поздний тёзка требует нового прогона. Здесь импорт уже мог взять блокировки наборов и таблиц.
+        foreach (var (id, namesake) in current)
+            if (!locked.TryGetValue(id, out var saved) || saved.Copy.Id != namesake.Copy.Id)
+                throw TypeChangedDuringRestore(namesake.Local.Name);
+        foreach (var (id, namesake) in locked)
         {
-            // Сравнение — как у уникального индекса, по точному коду: отказывал именно он.
-            var namesake = here.FirstOrDefault(t => t.Code == item.Code && t.Id != item.Id);
-            // Здешний тип есть в копии под ДРУГИМ кодом — это переименование, а не тёзка: его строку
-            // восстановление обновит само.
-            if (namesake is null || copyIds.Contains(namesake.Id)) continue;
-
-            var snapshot = await db.DocumentTypes.AsNoTracking()
-                .SingleOrDefaultAsync(type => type.Id == namesake.Id && type.Code == namesake.Code, ct)
-                ?? throw TypeChangedDuringRestore(namesake.Name);
-            await CatalogTypeReplacementLock.LockForRemovalAsync(db, namesake.Id, ct);
-
-            await RemoveUnusedFactoryTemplateAsync(namesake.Id, ct);
-            if (await HolderOfAsync(holders, namesake.Id, ct) is { } holder)
-                throw new ConflictException(Occupied(item, holder));
-
-            await RemoveUnchangedTypeAsync(snapshot, ct);
-            replaced.Add(namesake.Id, item);
-            warnings.Add($"Тип «{namesake.Name}» этой системы заменён одноимённым из копии (код {item.Code}): " +
-                         "данных у здешнего не было.");
+            if (!current.ContainsKey(id)) throw TypeChangedDuringRestore(namesake.Local.Name);
+            await RemoveUnusedFactoryTemplateAsync(id, ct);
+            if (await HolderOfAsync(holders, id, ct) is { } holder)
+                throw new ConflictException(Occupied(namesake.Copy, holder));
+            await RemoveUnchangedTypeAsync(namesake.Local, ct);
         }
-        return replaced;
     }
 
     private async Task RemoveUnchangedTypeAsync(DocumentType snapshot, CancellationToken ct)
