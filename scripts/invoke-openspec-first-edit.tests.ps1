@@ -45,7 +45,7 @@ function Get-ApplyBeforeAction {
 }
 
 $firstEdit = {
-    Set-Content -LiteralPath 'first-edit-started' -Value 'invoked'
+    Set-Content -LiteralPath 'first-edit-started' -Value ([datetimeoffset]::UtcNow.ToString('o'))
     Set-Content -LiteralPath 'tracked.txt' -Value 'after'
 }
 
@@ -148,19 +148,32 @@ try {
                 host = '127.0.0.1'; port = $AvailablePostgresPort; database = 'postgres'; user = 'postgres'
             })
         }
+        $card.publishedAt = [datetimeoffset]::UtcNow.AddMinutes(-3)
         $checks = New-Checks
         if ($AvailablePostgresPort -eq 0) { $checks.testResources.status = 'not-applicable' }
+        $checks.files.checkedAt = [datetimeoffset]::UtcNow.AddSeconds(-105)
+        $checkExpiresAt = $checks.files.checkedAt.AddMinutes(2)
 
-        $decision = & $applyBefore | ConvertFrom-Json
+        $decision = & $applyBefore | ForEach-Object {
+            $remaining = $checkExpiresAt - [datetimeoffset]::UtcNow
+            if ($remaining.TotalMilliseconds -gt 0) {
+                Start-Sleep -Milliseconds ([math]::Ceiling($remaining.TotalMilliseconds) + 50)
+            }
+            $_
+        } | ConvertFrom-Json
         if ($decision.status -ne 'allowed' -or -not (Test-Path -LiteralPath $marker) -or
             (Get-Content -Raw -LiteralPath $tracked).Trim() -ne 'after') {
             throw 'После допуска первая правка не выполнена.'
+        }
+        $firstEditStartedAt = [datetimeoffset](Get-Content -LiteralPath $marker -Raw)
+        if ($firstEditStartedAt -ge $checkExpiresAt -or [datetimeoffset]::UtcNow -lt $checkExpiresAt) {
+            throw 'Задержка получателя записи о допуске повлияла на время начала первой правки.'
         }
         if ($AvailablePostgresPort -gt 0 -and
             ($decision.postgres.Count -ne 1 -or $decision.postgres[0].result -ne 1)) {
             throw 'В результате допуска отсутствует ответ PostgreSQL.'
         }
-        Write-Output 'OK: после допуска первая правка выполнена.'
+        Write-Output 'OK: первая правка началась до истечения сверки, запись получена после задержки конвейера.'
     }
     finally {
         Pop-Location

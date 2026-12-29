@@ -12,6 +12,7 @@ Card содержит step, planSha, baseSha, headSha, publishedAt и requiredPo
 В Card.requiredPostgres явно укажи список обязательных подключений или @(), если их нет.
 Для каждого подключения укажи host, port, database и user. Учётные данные получает
 psql через настройки libpq, например PGPASSFILE. Пароли в карточку и Checks не входят.
+При успешном допуске запись allowed выдаётся после завершения FirstEdit.
 
 .EXAMPLE
 & ./scripts/invoke-openspec-first-edit.ps1 -Card $card -Checks $checks -FirstEdit {
@@ -172,24 +173,28 @@ try {
         $decision.postgres += Test-Postgres $database
     }
     Assert-CardRevision
-    Assert-FreshChecks $oldestCheck
+
+    Push-Location -LiteralPath $repoRoot
+    try {
+        Assert-FreshChecks $oldestCheck
+        $decision.status = 'allowed'
+        $decision.checkedAt = [datetimeoffset]::UtcNow.ToString('o')
+        $PSNativeCommandUseErrorActionPreference = $true
+        & $FirstEdit
+    }
+    finally {
+        Pop-Location
+    }
 }
 catch {
-    $decision.status = 'blocked'
-    $decision.checkedAt = [datetimeoffset]::UtcNow.ToString('o')
-    $decision.reason = $_.Exception.Message
-    Write-Output ($decision | ConvertTo-Json -Depth 6 -Compress)
+    if ($decision.status -ne 'allowed') {
+        $decision.status = 'blocked'
+        $decision.checkedAt = [datetimeoffset]::UtcNow.ToString('o')
+        $decision.reason = $_.Exception.Message
+    }
     throw
 }
-
-Push-Location -LiteralPath $repoRoot
-try {
-    $decision.status = 'allowed'
-    $decision.checkedAt = [datetimeoffset]::UtcNow.ToString('o')
-    Write-Output ($decision | ConvertTo-Json -Depth 6 -Compress)
-    $PSNativeCommandUseErrorActionPreference = $true
-    & $FirstEdit
-}
 finally {
-    Pop-Location
+    # Обработчик конвейера выполняется синхронно при выдаче записи.
+    Write-Output ($decision | ConvertTo-Json -Depth 6 -Compress)
 }
