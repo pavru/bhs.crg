@@ -28,7 +28,7 @@ public sealed partial class CoreCatalogProjectionTests
             DocumentTypeKind.Document, null, JsonDocument.Parse("""{"fields":[]}"""), "id"));
 
         var warnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
         using var read = fixture.Services.CreateScope();
         var saved = await read.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
         Assert.Equal("id", Assert.Single(saved, type => type.Id == units.Id).Module);
@@ -66,8 +66,8 @@ public sealed partial class CoreCatalogProjectionTests
         }
 
         var warnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
 
         using var read = fixture.Services.CreateScope();
         var savedTypes = await read.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();

@@ -15,9 +15,11 @@ namespace BHS.CRG.Tests.Integration;
 public sealed partial class UnitCatalogWriteTests
 {
     [Theory]
-    [InlineData(1)]
-    [InlineData(32)]
-    public async Task CommonWritesRequireAStableUnitFamily(int depth)
+    [InlineData(1, false)]
+    [InlineData(32, false)]
+    [InlineData(1, true)]
+    [InlineData(32, true)]
+    public async Task CommonWritesRequireAStableUnitFamily(int depth, bool moveAncestor)
     {
         await fixture.ResetDatabaseAsync();
         using var scope = fixture.Services.CreateScope();
@@ -30,8 +32,10 @@ public sealed partial class UnitCatalogWriteTests
             db.Add(parent);
         }
         var changing = Type("ChangingUnitFamily");
-        var live = Card(changing.Id);
-        var archived = Card(changing.Id);
+        var cardType = moveAncestor ? Type("NestedCardType", changing.Id) : changing;
+        if (moveAncestor) db.Add(cardType);
+        var live = Card(cardType.Id);
+        var archived = Card(cardType.Id);
         db.AddRange(root, changing, live, archived);
         await db.SaveChangesAsync();
         var archive = scope.ServiceProvider.GetRequiredService<IRecordArchive>();
@@ -58,7 +62,7 @@ public sealed partial class UnitCatalogWriteTests
         }
 
         await AssertWritesAsync(HttpStatusCode.Forbidden);
-        var unchanged = await db.DomainObjects.AsNoTracking().Where(row => row.CompositeTypeId == changing.Id)
+        var unchanged = await db.DomainObjects.AsNoTracking().Where(row => row.CompositeTypeId == cardType.Id)
             .ToDictionaryAsync(row => row.Id, ct);
         Assert.Equal(2, unchanged.Count);
         Assert.Equal(live.DisplayName, unchanged[live.Id].DisplayName);
@@ -67,7 +71,7 @@ public sealed partial class UnitCatalogWriteTests
 
         using var allowed = await GrantedSignIn.WithPermissionsAsync(fixture,
             CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
-        using var created = await CreateAsync(allowed, changing.Id);
+        using var created = await CreateAsync(allowed, cardType.Id);
         created.EnsureSuccessStatusCode();
         using var updated = await UpdateAsync(allowed, live.Id);
         updated.EnsureSuccessStatusCode();
@@ -76,7 +80,7 @@ public sealed partial class UnitCatalogWriteTests
         {
             using var create = await editor.PostAsJsonAsync(Common, new
             {
-                displayName = "Параллельная карточка", compositeTypeId = changing.Id, scope = "System", data = "{}",
+                displayName = "Параллельная карточка", compositeTypeId = cardType.Id, scope = "System", data = "{}",
             }, ct);
             Assert.Equal(expected, create.StatusCode);
 

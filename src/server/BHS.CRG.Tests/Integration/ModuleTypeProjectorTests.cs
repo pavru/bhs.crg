@@ -15,13 +15,16 @@ namespace BHS.CRG.Tests.Integration;
 public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
 {
     [Theory]
-    [InlineData(false, "отсутствует в системе")]
-    [InlineData(true, "существует, но несовместима со справочником «ЕдиницаИзмерения»")]
-    public async Task StartupReportsWhyTheStoredUnitTargetBlocksProjection(bool targetExists, string reason)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartupReportsWhyTheStoredUnitTargetBlocksProjection(bool targetExists)
     {
         await fixture.ResetDatabaseAsync();
         var seed = new WorkTypeSeed(fixture);
-        var (unit, work) = await seed.ClassifierAsync();
+        var unit = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Прежние единицы");
+        var work = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Прежний классификатор", $$"""
+            {"fields":[{"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{unit.Id}}"}]}
+            """);
         if (targetExists)
             await seed.SendAsync(new UpdateDocumentTypeCommand(unit.Id, unit.Name, "ПрежниеЕдиницы", unit.ParentId));
         else
@@ -38,10 +41,9 @@ public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
         await using var restarted = fixture.WithWebHostBuilder(builder => builder.ConfigureLogging(logging => logging.AddProvider(log)));
         _ = restarted.Services;
 
-        var warning = Assert.Single(log.Messages, message => message.Contains($"Тип «{work.Code}»"));
-        Assert.Contains($"Тип «{work.Code}»: проекция отложена", warning);
-        Assert.Contains($"сохранённая цель «{CoreRecordTypes.UnitCode}» ({unit.Id}) {reason}", warning);
-        Assert.Contains("Сохранённая схема остаётся в силе.", warning);
+        var warning = Assert.Single(log.Messages, message => message.Contains($"Справочник «{work.Code}»"));
+        Assert.Contains("ожидает предварительной сверки", warning);
+        Assert.Contains($"Поле «{CoreRecordTypes.UnitCode}» имеет несовместимый вид или цель ссылки.", warning);
 
         using var afterStartup = restarted.Services.CreateScope();
         var saved = await afterStartup.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(work.Id);
@@ -55,6 +57,7 @@ public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
     {
         await fixture.ResetDatabaseAsync();
         var seed = new WorkTypeSeed(fixture);
+        await seed.TypeAsync("ДругоеНазначениеЕдиниц", CoreRecordTypes.Unit.Name);
         var work = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Прежний классификатор",
             """{"fields":[{"key":"Комментарий","type":"string"}]}""");
 
@@ -62,9 +65,9 @@ public sealed class ModuleTypeProjectorTests(IntegrationTestFixture fixture)
         await using var restarted = fixture.WithWebHostBuilder(builder => builder.ConfigureLogging(logging => logging.AddProvider(log)));
         _ = restarted.Services;
 
-        var warning = Assert.Single(log.Messages, message => message.Contains($"Тип «{work.Code}»"));
-        Assert.Contains($"нет совместимого корня «{CoreRecordTypes.UnitCode}»", warning);
-        Assert.Contains("Сохранённая схема остаётся в силе.", warning);
+        var warning = Assert.Single(log.Messages, message => message.Contains($"Справочник «{work.Code}»"));
+        Assert.Contains("ожидает предварительной сверки", warning);
+        Assert.Contains("Системный справочник единиц ещё не готов.", warning);
 
         using var scope = restarted.Services.CreateScope();
         var saved = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(work.Id);

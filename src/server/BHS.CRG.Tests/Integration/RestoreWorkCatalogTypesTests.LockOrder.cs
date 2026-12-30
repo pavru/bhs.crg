@@ -90,7 +90,9 @@ public sealed partial class RestoreWorkCatalogTypesTests
     {
         await host.ResetDatabaseAsync();
         using var setup = host.Services.CreateScope();
-        var target = await CreateTypeAsync(setup, CoreRecordTypes.UnitCode);
+        var target = renameInPlace
+            ? await CreateTypeAsync(setup, "ContinueSourceCatalog")
+            : await ProjectUnitAsync(setup);
         var identity = setup.ServiceProvider.GetRequiredService<InstanceIdentityStore>();
         var before = await identity.ReadAsync(default);
         var next = Guid.NewGuid();
@@ -111,7 +113,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
         var report = await RestoreAfterRacingWriteAsync(importing, manifest, before.Version);
         var restoreWins = renameInPlace || !writeFirst;
         Assert.True(report.Success == restoreWins, string.Join(" | ", report.Warnings));
-        if (!restoreWins) Assert.Contains(report.Warnings, warning => warning.Contains("уже занят"));
+        if (!restoreWins) Assert.Contains(report.Warnings, warning => warning.Contains("public.domain_objects.CompositeTypeId"));
         Assert.Equal(restoreWins ? next : before.InstanceId, (await identity.ReadAsync(default)).InstanceId);
         var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
         await AssertRestoredCodeAsync(db, target, manifest.DocumentTypes[0], restoreWins);

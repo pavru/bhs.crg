@@ -34,12 +34,13 @@ public static partial class ModuleTypeProjector
 
     /// <summary>Порядок зависимых объявлений, который выполнялся в 3.6.16.</summary>
     public static IReadOnlyList<ModuleTypeSpec> PreviousCatalogSpecs(ModuleRegistry registry) =>
-        [CoreRecordTypes.WorkType, CoreRecordTypes.WorkVariant,
+        [CoreRecordTypes.PreviousWorkType, CoreRecordTypes.WorkVariant,
             .. registry.Enabled.Where(module => module.Code == "work").SelectMany(module => module.RecordTypes
                 .Where(type => type.Code == PreviousWorkLineCode)
                 .Select(type => Translate(module.Code, type)))];
 
-    public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default)
+    public static async Task ProjectModuleTypesAsync(this IServiceProvider services, CancellationToken ct = default,
+        ICollection<string>? warnings = null)
     {
         var db = services.GetRequiredService<AppDbContext>();
         await new MaterialLinkHistory(db).CaptureLegacyAsync(ct);
@@ -54,25 +55,23 @@ public static partial class ModuleTypeProjector
         // ядра (ТЗ CORE-30), и опора должна существовать к моменту проекции наследника. Обратной
         // зависимости не бывает — ядро о модулях не знает (CORE-2), — поэтому порядок здесь
         // односторонний и спорить с ним нечему.
-        foreach (var core in CoreRecordTypes.All)
+        foreach (var core in CoreRecordTypes.All.TakeWhile(spec => spec != CoreRecordTypes.Unit))
             if (await mediator.Send(new ProjectModuleTypeCommand(core), ct) is null)
                 // Не завели — и об этом надо сказать вслух, назвав ПРИЧИНУ. Молчание означало бы,
                 // что типа в системе нет, а почему — не знает никто: администратор ищет его
                 // в списке типов и не находит, а в журнале запуска ровно ничего.
                 await LogSkipAsync(services, core, ct);
 
-        foreach (var module in registry.Enabled)
-            foreach (var declared in module.RecordTypes)
-            {
-                var spec = Translate(module.Code, declared);
+        await ProjectCatalogsAsync(services, warnings, ct);
 
-                // Пропуск типа МОДУЛЯ тоже называется вслух (issue #1076). Прежде здесь ответ команды
-                // не смотрели вовсе: у модулей не было ни одного типа с послаблением, и пропуск был
-                // недостижим. С первым же таким типом молчание означало бы «модуль включён, а его
-                // записей в системе нет», и объяснения этому не нашлось бы ни в журнале, ни на экране.
-                if (await mediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
-                    await LogSkipAsync(services, spec, ct);
-            }
+        // После транзакции справочников прочитать их заново. Сведения строки входят в ту
+        // транзакцию и при отказе не проецируются повторно за её пределами.
+        await using var moduleScope = services.CreateAsyncScope();
+        var moduleServices = moduleScope.ServiceProvider;
+        var moduleMediator = moduleServices.GetRequiredService<IMediator>();
+        foreach (var spec in ModuleTypes(registry.Enabled).Where(spec => !IsWorkLine(spec)))
+            if (await moduleMediator.Send(new ProjectModuleTypeCommand(spec), ct) is null)
+                await LogSkipAsync(moduleServices, spec, ct);
     }
 
     /// <summary>
@@ -182,6 +181,8 @@ public static partial class ModuleTypeProjector
             warnings.Add(formatter(state, exception));
         }
     }
+
+    private static bool IsWorkLine(ModuleTypeSpec spec) => spec.Module == "work" && spec.Code == PreviousWorkLineCode;
 
     internal static IReadOnlyList<ModuleTypeSpec> ModuleTypes(IEnumerable<IAppModule> modules) =>
         [.. modules.SelectMany(module => module.RecordTypes.Select(type => Translate(module.Code, type)))];

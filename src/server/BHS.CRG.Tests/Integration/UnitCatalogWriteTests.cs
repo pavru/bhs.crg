@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -29,13 +30,14 @@ public sealed partial class UnitCatalogWriteTests(IntegrationTestFixture fixture
         await fixture.ResetDatabaseAsync();
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var root = Type(CoreRecordTypes.UnitCode);
+        await scope.ServiceProvider.ProjectModuleTypesAsync();
+        var root = await db.DocumentTypes.SingleAsync(type => type.Code == CoreRecordTypes.UnitCode);
         var legacy = Type(CoreRecordTypes.UnitCode.ToLowerInvariant());
         var child = Type("UnitSubtype", (previous ? legacy : root).Id);
         var custom = Type("CustomDirectory");
         var unit = Card(child.Id);
         var ordinary = Card(custom.Id);
-        db.AddRange(root, legacy, child, custom, unit, ordinary, Card(root.Id), Card(legacy.Id));
+        db.AddRange(legacy, child, custom, unit, ordinary, Card(root.Id), Card(legacy.Id));
         await db.SaveChangesAsync();
 
         string[] rights = [CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.TypesRead];

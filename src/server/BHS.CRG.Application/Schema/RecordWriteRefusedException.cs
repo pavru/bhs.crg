@@ -58,7 +58,7 @@ public static class WriteGuard
         // Справочник типов тяжёл и нужен обоим вопросам не всегда: читается по требованию и один раз.
         IReadOnlyDictionary<Guid, DocumentType>? loaded = null;
         async Task<IReadOnlyDictionary<Guid, DocumentType>> TypesById() =>
-            loaded ??= (await types.GetAllAsync(ct)).ToDictionary(t => t.Id);
+            loaded ??= (await types.FindAsync(_ => true, ct)).ToDictionary(t => t.Id);
 
         var was = (stored ?? Nothing).RootElement;
         List<AuditIssue> refusals =
@@ -115,7 +115,8 @@ public static class WriteGuard
         // Дешёвый выход прежде тяжёлого чтения: у типа без родителя собственный уровень и есть
         // эффективный, а таких типов сегодня все 70 из 70. Полный справочник читается только там,
         // где охрана действительно работает.
-        var type = await types.GetByIdAsync(typeId, ct);
+        // В той же области могла остаться схема, прочитанная до блокировки записи.
+        var type = (await types.FindAsync(candidate => candidate.Id == typeId, ct)).SingleOrDefault();
         if (type is null || (type.EditLevel == SchemaEditLevel.Open && type.ParentId is null)) return [];
 
         var byId = await typesById();

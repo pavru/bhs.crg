@@ -88,7 +88,7 @@ public sealed class CoreCatalogProjectionHandler(
         knownUnitTypes.UnionWith(unitTypes);
         var textPrimitives = await ReadTextPrimitivesAsync(ct);
         bool? hasLinks = null;
-        foreach (var spec in CoreRecordTypes.CatalogInventory)
+        foreach (var spec in CoreRecordTypes.All.Where(CoreRecordTypes.IsCatalog))
         {
             var (root, reason) = Locate(spec, all);
             if (root is null)
@@ -151,6 +151,25 @@ public sealed class CoreCatalogProjectionHandler(
     private static DocumentType[] DataCheckTypes(ModuleTypeSpec spec, DocumentType root,
         IReadOnlyList<DocumentType> all, DocumentType[] affectedTypes) =>
         spec == CoreRecordTypes.Unit ? CoreDirectories.SystemFamily(all, spec.Code, root.Id).Values.ToArray() : affectedTypes;
+
+    public static HashSet<Guid> ProjectionTypeIds(IEnumerable<ModuleTypeSpec> specs, IReadOnlyList<DocumentType> all)
+    {
+        var ids = new HashSet<Guid>();
+        foreach (var spec in specs)
+        {
+            if (!TypeOwner.IsCore(spec.Module)) continue;
+            if (Locate(spec, all).Root is { } root)
+                ids.UnionWith(DataCheckTypes(spec, root, all, Family(root, all)).Select(type => type.Id));
+        }
+        return ids;
+    }
+
+    public static void EnsureLockedProjectionTypes(IEnumerable<ModuleTypeSpec> specs,
+        IReadOnlyList<DocumentType> all, IReadOnlySet<Guid> locked)
+    {
+        if (!ProjectionTypeIds(specs, all).IsSubsetOf(locked))
+            throw new ConflictException("Состав справочников изменился во время подготовки проекции. Повторите операцию.");
+    }
 
     private static string? VisibilityProblem(DocumentType[] dataTypes) =>
         dataTypes.Any(type => type.Visibility != TypeVisibility.Shared)

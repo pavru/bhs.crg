@@ -16,8 +16,6 @@ namespace BHS.CRG.Application.Backup;
 /// </summary>
 public interface IRestoreAftercare
 {
-    bool RestoreCatalogDefinitions { get; }
-
     /// <summary>Заводские объявления, включая типы выключенных модулей.</summary>
     IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes { get; }
 

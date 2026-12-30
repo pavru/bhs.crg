@@ -1,6 +1,5 @@
 using System.Data.Common;
-using BHS.CRG.Api.Modules;
-using BHS.CRG.Application.Backup;
+using BHS.CRG.Domain.Common;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Work;
 using Microsoft.AspNetCore.Hosting;
@@ -13,16 +12,11 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
 {
-    private readonly bool restoreCatalogDefinitions;
     private readonly bool workEnabled = true;
 
     public WorkCatalogRestoreHost() { }
 
-    internal WorkCatalogRestoreHost(bool restoreCatalogDefinitions, bool workEnabled = true)
-    {
-        this.restoreCatalogDefinitions = restoreCatalogDefinitions;
-        this.workEnabled = workEnabled;
-    }
+    internal WorkCatalogRestoreHost(bool workEnabled) => this.workEnabled = workEnabled;
 
     internal EditBeforeTypeDelete BeforeTypeDelete { get; } = new();
     protected override string ModuleCode => workEnabled ? WorkModule.ModuleCode : "id";
@@ -35,9 +29,6 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         builder.ConfigureTestServices(services =>
         {
             services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(BeforeTypeDelete));
-            if (restoreCatalogDefinitions)
-                services.AddScoped<IRestoreAftercare>(provider =>
-                    ActivatorUtilities.CreateInstance<ModuleTypesRestoreAftercare>(provider, true));
         });
     }
 
@@ -47,11 +38,28 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         public Func<CancellationToken, Task>? BeforeLock { get; set; }
         public Func<CancellationToken, Task>? AfterHolderCheck { get; set; }
         public Func<CancellationToken, Task>? BeforeReferenceLock { get; set; }
+        public Func<CancellationToken, Task>? AfterTypeLocks { get; set; }
+        public Func<CancellationToken, Task>? BeforeProjectionUpdate { get; set; }
+        public Func<CancellationToken, Task>? BeforeCatalogInsert { get; set; }
         public (string SqlPrefix, Func<CancellationToken, Task> Write)? AfterRestoreGate { get; set; }
 
         public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
+            await BeforeTypeRemovalAsync(command, cancellationToken);
+            if (BeforeCatalogInsert is { } beforeInsert
+                && command.CommandText.StartsWith("INSERT INTO domain_objects", StringComparison.Ordinal))
+            {
+                BeforeCatalogInsert = null;
+                await beforeInsert(cancellationToken);
+            }
+            if (BeforeProjectionUpdate is { } beforeUpdate
+                && command.CommandText.StartsWith("UPDATE document_types", StringComparison.Ordinal)
+                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))
+            {
+                BeforeProjectionUpdate = null;
+                await beforeUpdate(cancellationToken);
+            }
             if (BeforeReferenceLock is { } write
                 && command.CommandText.Contains("pg_try_advisory_xact_lock_shared(", StringComparison.Ordinal)
                 && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))
@@ -72,18 +80,30 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
                 BeforeLock = null;
                 await beforeLock(cancellationToken);
             }
+            await BeforeTypeRemovalAsync(command, cancellationToken);
+            return result;
+        }
+
+        private async Task BeforeTypeRemovalAsync(DbCommand command, CancellationToken ct)
+        {
             if (AfterHolderCheck is { } edit
-                && command.CommandText.StartsWith("DELETE FROM document_types", StringComparison.Ordinal))
+                && command.CommandText.StartsWith("DELETE FROM document_types", StringComparison.Ordinal)
+                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))
             {
                 AfterHolderCheck = null;
-                await edit(cancellationToken);
+                await edit(ct);
             }
-            return result;
         }
 
         public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
             int result, CancellationToken cancellationToken = default)
         {
+            if (AfterTypeLocks is { } afterTypeLocks
+                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, AdvisoryLockKeys.WorkTypeGroups)))
+            {
+                AfterTypeLocks = null;
+                await afterTypeLocks(cancellationToken);
+            }
             if (AfterRestoreGate is { } gate && command.CommandText.StartsWith(gate.SqlPrefix, StringComparison.Ordinal))
             {
                 AfterRestoreGate = null;

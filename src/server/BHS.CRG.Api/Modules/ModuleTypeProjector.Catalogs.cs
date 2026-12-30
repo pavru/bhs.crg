@@ -1,4 +1,3 @@
-using System.Data;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Common;
@@ -13,12 +12,12 @@ namespace BHS.CRG.Api.Modules;
 public static partial class ModuleTypeProjector
 {
     /// <summary>Проецирует справочники с зависимыми типами и проверяет совместимость с 3.6.16 перед фиксацией.</summary>
-    public static async Task ProjectCatalogsAsync(this IServiceProvider services,
-        ICollection<string>? warnings = null, CancellationToken ct = default)
+    private static async Task ProjectCatalogsAsync(IServiceProvider services,
+        ICollection<string>? warnings, CancellationToken ct)
     {
         var previous = PreviousCatalogSpecs(services.GetRequiredService<ModuleRegistry>());
-        var declarations = CoreRecordTypes.CatalogInventory.Append(CoreRecordTypes.WorkVariant)
-            .Concat(previous.Where(spec => spec.Code == PreviousWorkLineCode));
+        var declarations = CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit)
+            .Concat(previous.Where(IsWorkLine));
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
         if (await TryProjectAsync(declarations) is not { } conflict) return;
 
@@ -36,10 +35,16 @@ public static partial class ModuleTypeProjector
             await using var scope = services.CreateAsyncScope();
             var provider = scope.ServiceProvider;
             var db = provider.GetRequiredService<AppDbContext>();
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var mediator = provider.GetRequiredService<IMediator>();
             var tags = provider.GetRequiredService<TagCatalog>();
+            var planned = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+            var locked = CoreCatalogProjectionHandler.ProjectionTypeIds(specs, planned);
+            await CatalogTypeReplacementLock.LockForChangesAsync(db, locked, ct);
+            await using var definitions = await provider.GetRequiredService<IDocumentTypeRepository>().BeginDefinitionEditAsync(ct);
+            // Снимок читаем после ожидания писателей карточек и под блокировкой изменения схем.
             var before = await db.DocumentTypes.AsNoTracking().ToListAsync(ct);
+            CoreCatalogProjectionHandler.EnsureLockedProjectionTypes(specs, before, locked);
             var oldConflicts = ModuleTypeProjectionHandler.PreviousCatalogConflicts(previous, before, tags, before);
             var deferred = new List<string>();
             var skipped = new List<ModuleTypeSpec>();

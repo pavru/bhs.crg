@@ -31,7 +31,7 @@ public partial class WorkTypeEndpointsTests
         var inventory = await seed.SendAsync(new CoreCatalogInventoryQuery());
         Assert.Equal(exact.Id, Assert.Single(inventory, item => item.Catalog == code).RootId);
         Assert.Null(Assert.Single(inventory, item => item.RootId == work.Id).Reason);
-        Assert.Null((await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.TargetWorkType))).Reason);
+        Assert.Null((await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType))).Reason);
 
         using var scope = fixture.Services.CreateScope();
         var projected = (await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(work.Id))!;
@@ -97,7 +97,7 @@ public partial class WorkTypeEndpointsTests
     [Fact]
     public async Task EstimateQuickCreate_KeepsStoredUnitAfterSchemaEdit()
     {
-        var (units, root) = await seed.ClassifierAsync();
+        var (units, root) = await seed.ClassifierAsync(previousSchema: true);
         var type = await seed.TypeAsync("СтарыйПодтип", "Старый подтип", parentId: root.Id);
         var metre = await seed.RecordAsync(units.Id, "м");
         var piece = await seed.RecordAsync(units.Id, "шт");

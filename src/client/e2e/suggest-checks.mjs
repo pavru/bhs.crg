@@ -45,6 +45,7 @@ export async function suggestChecks({ page, check, stamp, api }) {
           field('Примечание', 'text'),
           field('Код', 'string', { computed: true, expression: '1' }),
           field('Номер', 'string', { tags: ['doc.number'] }),
+          field('Артикул', 'string', { tags: ['nomenclature.article'] }),
         ],
       }),
       isAbstract: false, module: 'core',
@@ -146,14 +147,13 @@ export async function suggestChecks({ page, check, stamp, api }) {
   await check('шаг «Новая позиция»: производитель прошлой позиции в списке, Enter подставляет', async () => {
     if (!nomenclature) throw new Error('справочника номенклатуры нет: ни один тип не несёт role.nomenclature (посев?)');
     if (organizations.length === 0) throw new Error('в справочнике нет организаций — посев не отработал');
-    // Вид со своим ключом: у посеянного корня поля «Идентификатор» нет, и шаг назвал бы его негодным.
+    // Вид со своими полями ключа. Артикул системного справочника остаётся унаследованным.
     kindId = (await api('POST', '/document-types', {
       name: kindName, code: `ПозицияПодсказок${stamp}`, kind: 'Composite', parentId: nomenclature.id,
       schema: JSON.stringify({
         fields: [
           field('Название', 'string', { required: true, tags: ['identity:1'] }),
           field('Производитель', 'string', { tags: ['identity:2'] }),
-          field('Артикул', 'string', { tags: ['identity:3', 'nomenclature.article'] }),
         ],
       }),
       isAbstract: false, module: 'core',
@@ -253,11 +253,12 @@ export async function suggestChecks({ page, check, stamp, api }) {
     if ((await flag().count()) !== 0) throw new Error('у номера документа есть флажок');
     await page.getByText('Не подсказывается: номер у каждого документа свой.').waitFor({ timeout: 5_000 });
 
-    if (!kindId) throw new Error('вид позиции не заведён — шаг «Новая позиция» упал раньше');
-    await openTypePage(`${BASE}/composite-types?type=${kindId}`);
     await openCard('Артикул');
     if ((await flag().count()) !== 0) throw new Error('у артикула есть флажок');
     await page.getByText(/^Не подсказывается: артикул/).waitFor({ timeout: 5_000 });
+
+    if (!kindId) throw new Error('вид позиции не заведён — шаг «Новая позиция» упал раньше');
+    await openTypePage(`${BASE}/composite-types?type=${kindId}`);
     await openCard('Производитель');
     // «Идентификатор» — компонент ключа, не однозначность (решение 23.10.2026): флажок стоит.
     if (!(await flag().isChecked())) throw new Error('у производителя (компонент ключа) флажок не стоит');

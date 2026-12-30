@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
+using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.DataSets;
@@ -25,6 +26,7 @@ public sealed partial class UnitCatalogWriteTests
 
     [Theory]
     [InlineData("root")]
+    [InlineData("projected")]
     [InlineData("subtype")]
     [InlineData("ancestor")]
     public async Task SchemaEditorRequiresSubjectPermissionBeforeSavingAndMigrating(string level)
@@ -33,10 +35,16 @@ public sealed partial class UnitCatalogWriteTests
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var ancestor = Type("OrdinaryAncestor", schema: Schema(OldKey, containsOnec: false));
-        var root = Type(CoreRecordTypes.UnitCode, level == "ancestor" ? ancestor.Id : null,
-            level == "root" ? Schema(OldKey, containsOnec: true) : OnecSchema, SchemaEditLevel.Extendable);
+        var projected = level == "projected";
+        if (projected) await scope.ServiceProvider.ProjectModuleTypesAsync();
+        var root = projected ? await db.DocumentTypes.SingleAsync(type => type.Code == CoreRecordTypes.UnitCode)
+            : Type(CoreRecordTypes.UnitCode, level == "ancestor" ? ancestor.Id : null,
+                level == "root" ? Schema(OldKey, containsOnec: true) : OnecSchema, SchemaEditLevel.Extendable);
+        Assert.Equal(SchemaEditLevel.Extendable, root.EditLevel);
+        var basis = projected ? root.Schema.RootElement.GetRawText() : null;
+        if (projected) root.UpdateSchema(JsonDocument.Parse(Schema(OldKey, containsOnec: true, basis: basis)));
         var child = Type("UnitSubtype", root.Id, level == "subtype" ? Schema(OldKey, containsOnec: false) : EmptySchema);
-        var target = level == "root" ? root : level == "subtype" ? child : ancestor;
+        var target = level == "subtype" ? child : level == "ancestor" ? ancestor : root;
         var card = Card(child.Id, """{"КраткоеИмя":"м","КлючВ1С":"unit"}""");
         var outside = Type("IndependentType", schema: Schema(OldKey, containsOnec: false));
         var outsideCard = Card(outside.Id, """{"КраткоеИмя":"произвольное"}""");
@@ -44,7 +52,8 @@ public sealed partial class UnitCatalogWriteTests
         var source = file.AddSource("Сокращения", "Сокращения", "{}", 0);
         var binding = DataSetBinding.For(card.Id, source.Id, null, OldMapping);
         var template = DataSetBindingTemplate.Create(child.Id, "Импорт единиц", null, OldMapping);
-        db.AddRange(ancestor, root, child, card, outside, outsideCard, file, binding, template);
+        if (!projected) db.Add(root);
+        db.AddRange(ancestor, child, card, outside, outsideCard, file, binding, template);
         await db.SaveChangesAsync();
 
         using var edit = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
@@ -53,16 +62,16 @@ public sealed partial class UnitCatalogWriteTests
         var route = $"{Types}/{target.Id}";
         var hasOnec = target.Id == root.Id;
         const string additionalField = "Подсказка";
-        var draft = Schema(NewKey, hasOnec, additionalKey: additionalField);
+        var draft = Schema(NewKey, hasOnec, additionalKey: additionalField, basis: basis);
         var rename = new[] { new FieldKeyRename(OldKey, NewKey) };
         var migration = new { oldKey = OldKey, newKey = NewKey };
 
         (await edit.PutAsJsonAsync(route + "/schema", new
         {
-            schema = Schema(OldKey, hasOnec, title: "Новая подпись", additionalKey: additionalField),
+            schema = Schema(OldKey, hasOnec, title: "Новая подпись", additionalKey: additionalField, basis: basis),
         })).EnsureSuccessStatusCode();
         var before = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == target.Id);
-        var keepOldKey = Schema(OldKey, hasOnec, additionalKey: NewKey);
+        var keepOldKey = Schema(OldKey, hasOnec, additionalKey: NewKey, basis: basis);
         Assert.Equal(HttpStatusCode.Forbidden, (await edit.PutAsJsonAsync(route + "/schema",
             new { schema = keepOldKey, fieldKeyRenames = rename })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await edit.PutAsJsonAsync(route + "/schema",
@@ -172,12 +181,13 @@ public sealed partial class UnitCatalogWriteTests
         await fixture.ResetDatabaseAsync();
         using var scope = fixture.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var root = Type(CoreRecordTypes.UnitCode, schema: OnecSchema, level: SchemaEditLevel.Extendable);
+        await scope.ServiceProvider.ProjectModuleTypesAsync();
+        var root = await db.DocumentTypes.SingleAsync(type => type.Code == CoreRecordTypes.UnitCode);
         var child = Type("UnitSubtype", root.Id);
         var otherType = Type("OrdinaryAuditType");
         var unit = Card(child.Id, """{"КлючВ1С":"unit","СтарыйРеквизит":"лишнее"}""");
         var ordinary = Card(otherType.Id, """{"СтарыйРеквизит":"лишнее"}""");
-        db.AddRange(root, child, otherType, unit, ordinary);
+        db.AddRange(child, otherType, unit, ordinary);
         await db.SaveChangesAsync();
 
         using var edit = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit);
@@ -207,9 +217,10 @@ public sealed partial class UnitCatalogWriteTests
             (await db.DomainObjects.AsNoTracking().SingleAsync(row => row.Id == id)).Data.RootElement;
     }
 
-    private static string Schema(string key, bool containsOnec, string title = "Название", string? additionalKey = null)
+    private static string Schema(string key, bool containsOnec, string title = "Название", string? additionalKey = null,
+        string? basis = null)
     {
-        var schema = System.Text.Json.Nodes.JsonNode.Parse(containsOnec ? OnecSchema : EmptySchema)!;
+        var schema = System.Text.Json.Nodes.JsonNode.Parse(basis ?? (containsOnec ? OnecSchema : EmptySchema))!;
         var fields = schema["fields"]!.AsArray();
         fields.Add(JsonSerializer.SerializeToNode(new { key, type = "string", title }));
         if (additionalKey is not null)

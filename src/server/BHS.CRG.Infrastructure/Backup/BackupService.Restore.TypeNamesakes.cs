@@ -32,20 +32,14 @@ public partial class BackupService
         BackupDocumentType[] items, CancellationToken ct)
     {
         var namesakes = await ReadTypeNamesakesAsync(items, ct);
-        var catalogs = aftercare.RestoreCatalogDefinitions && items.Length > 0
+        var catalogs = items.Length > 0
             ? await PlanCatalogRestoreAsync(ct) : null;
         // Запись ссылок сначала блокирует типы, затем наборы, источники и карточки.
         // Смена уникального кода под тем же UUID тоже ждёт FOR KEY SHARE. Включаем все UUID копии:
         // тип с таким UUID мог появиться или сменить код после чтения тёзок.
-        // Параллельные импорты берут замки в порядке ключей PostgreSQL, включая совпадения хешей.
-        var ids = items.Select(item => item.Id).Concat(namesakes.Keys)
-            .Concat(catalogs?.Factories.Keys.AsEnumerable() ?? []).Distinct().ToArray();
-        var order = ids.Length < 2 ? ids : await db.Database.SqlQuery<Guid>($"""
-            SELECT id AS "Value" FROM unnest({ids}) AS types(id)
-            ORDER BY hashtext(CAST(id AS text)), id
-            """).ToArrayAsync(ct);
-        foreach (var id in order)
-            await CatalogTypeReplacementLock.LockForRemovalAsync(db, id, ct);
+        var shells = catalogs is null ? [] : CatalogShellsToLock(catalogs, items);
+        await CatalogTypeReplacementLock.LockForChangesAsync(db,
+            items.Select(item => item.Id).Concat(namesakes.Keys).Concat(shells), ct);
         return new(namesakes, catalogs);
     }
 

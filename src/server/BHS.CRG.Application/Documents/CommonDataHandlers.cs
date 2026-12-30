@@ -47,16 +47,18 @@ public partial class CommonDataHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.CompositeTypeId} not found");
         await unitWrites.EnsureAllowedAsync([type.Id], ct);
         TypeStorageRules.EnsureCommonPathAllowed(type);
-        // Охрана записи (issue #957): у создания «как лежит» — ничего, поэтому всё содержимое
-        // вносится этой записью, и запертое поле нельзя заполнить даже впервые.
-        await Schema.WriteGuard.EnsureAllowedAsync(
-            null, cmd.Data, cmd.CompositeTypeId, typeRepo, primitiveRepo, objects, ct,
-            await RefsStandingInAsync(cmd.RefsStandIn, ct));
-        // После охраны: «есть в архиве» говорят про запись, которую иначе создали бы (ревью PR #1229).
-        if (!cmd.CreateAnyway) await EnsureNoArchivedTwinAsync(cmd, ct);
+        async Task ValidateAsync(CancellationToken token)
+        {
+            await unitWrites.EnsureStableAllowedAsync([type.Id], token);
+            await Schema.WriteGuard.EnsureAllowedAsync(
+                null, cmd.Data, type.Id, typeRepo, primitiveRepo, objects, token,
+                await RefsStandingInAsync(cmd.RefsStandIn, token));
+            // После охраны: «есть в архиве» говорят про запись, которую иначе создали бы (ревью PR #1229).
+            if (!cmd.CreateAnyway) await EnsureNoArchivedTwinAsync(cmd, token);
+        }
 
         var entry = DomainObject.Create(cmd.CompositeTypeId, cmd.DisplayName, cmd.Data, cmd.Scope, cmd.ScopeId, cmd.Aliases);
-        await objects.CreateCatalogEntryAsync(entry, ct, token => unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], token));
+        await objects.CreateCatalogEntryAsync(entry, ct, ValidateAsync);
         return entry;
     }
 
@@ -111,14 +113,12 @@ public partial class CommonDataHandlers(
             cmd.Id, entry.CompositeTypeId, entry.ScopeLevel, entry.ScopeId,
             CatalogRefs.IdsIn(entry.Data.RootElement), cmd.Access, null, ct);
         var data = resolved.Count == 0 ? cmd.Data : CommonDataBindingMerge.Merge(cmd.Data, resolved);
-        // ⚠️ Охрана — ПОСЛЕ слияния с привязками, а не над телом запроса: иначе привязка набора
-        // пронесла бы мимо охраны что угодно (issue #957).
-        await Schema.WriteGuard.EnsureAllowedAsync(
-            entry.Data, data, entry.CompositeTypeId, typeRepo, primitiveRepo, objects, ct);
-
         async Task ApplyAsync(CancellationToken token)
         {
             await unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], token);
+            // Проверяем слитые данные под той же блокировкой типа, под которой сохраняем запись.
+            await Schema.WriteGuard.EnsureAllowedAsync(
+                entry.Data, data, entry.CompositeTypeId, typeRepo, primitiveRepo, objects, token);
             entry.Update(cmd.DisplayName, data, cmd.Aliases);
             repo.Update(entry);
         }

@@ -14,7 +14,7 @@ namespace BHS.CRG.Infrastructure.Backup;
 public partial class BackupService
 {
     private static readonly ModuleTypeSpec[] CatalogSpecs =
-        [.. CoreRecordTypes.CatalogInventory, CoreRecordTypes.WorkVariant];
+        [.. CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit)];
 
     private static bool IsCatalogType(string code) =>
         CatalogSpecs.Any(spec => string.Equals(spec.Code, code, StringComparison.OrdinalIgnoreCase));
@@ -41,7 +41,6 @@ public partial class BackupService
                 .Select(field => field.TypeId).OfType<Guid>().ToHashSet();
             factories.TryAdd(type.Id, new(type, CatalogSpecs.Contains(spec), targets));
         }
-        // Блокировки заводских определений входят в общий порядок с UUID копии и тёзками.
         return new(before, factories);
     }
 
@@ -71,8 +70,31 @@ public partial class BackupService
             aftercare.PreviousCatalogRollbackConflicts(types).Where(conflict => !known.Contains(conflict)).ToArray();
     }
 
-    private async Task RemoveUnoccupiedCatalogShellsAsync(CatalogRestorePlan plan, IReadOnlyList<DocumentType> all,
-        BackupDocumentType[] items, IRecordHolders recordHolders, CancellationToken ct, Guid? obsoleteUnitId = null)
+    private HashSet<Guid> CatalogShellsToLock(CatalogRestorePlan plan, BackupDocumentType[] items)
+    {
+        var shells = CatalogShellsToRemove(plan, plan.Before, items, obsoleteUnitId: null);
+        // Старая копия классификатора может потребовать убрать добавленную локально цель единиц.
+        // Занимаем её и её зависимости в том же порядке, что определения из копии.
+        var affectedCodes = CatalogSpecs.Concat(aftercare.ProjectedModuleTypes
+                .Where(spec => spec.Fields.Any(field => field.Target == CoreRecordTypes.UnitCode)))
+            .Select(spec => spec.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var incomingIds = items.Select(item => item.Id).ToHashSet();
+        if ((items.Any(item => affectedCodes.Contains(item.Code))
+                || plan.Before.Any(type => incomingIds.Contains(type.Id) && affectedCodes.Contains(type.Code)))
+            && CoreDirectories.Root(plan.Before, CoreRecordTypes.UnitCode).Type is { } unit
+            && plan.Factories.ContainsKey(unit.Id))
+            shells.UnionWith(CatalogShellsToRemove(plan, plan.Before, items, unit.Id));
+        return shells;
+    }
+
+    private static bool ImportsNomenclature(BackupDocumentType[] items) =>
+        items.Count(item => item.Schema.ValueKind == JsonValueKind.Object
+            && item.Schema.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
+            && tags.EnumerateArray().Any(tag => tag.ValueKind == JsonValueKind.String
+                && TagCode.CodeOf(tag.GetString()) == FunctionalTag.RoleNomenclature)) == 1;
+
+    private static HashSet<Guid> CatalogShellsToRemove(CatalogRestorePlan plan, IReadOnlyList<DocumentType> all,
+        BackupDocumentType[] items, Guid? obsoleteUnitId)
     {
         var copyIds = items.Select(item => item.Id).ToHashSet();
         // Допустимый вариант регистра сохраняется, если из копии появился точный корень под другим кодом.
@@ -80,10 +102,7 @@ public partial class BackupService
         var codesIgnoringCase = codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var replaced = all.Where(type => codes.Contains(type.Code) && !copyIds.Contains(type.Id))
             .Select(type => type.Id).ToHashSet();
-        var incomingNomenclature = items.Count(item => item.Schema.ValueKind == JsonValueKind.Object
-            && item.Schema.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
-            && tags.EnumerateArray().Any(tag => tag.ValueKind == JsonValueKind.String
-                && TagCode.CodeOf(tag.GetString()) == FunctionalTag.RoleNomenclature)) == 1;
+        var incomingNomenclature = ImportsNomenclature(items);
         var currentIds = all.Select(type => type.Id).ToHashSet();
         // Совпадение только по регистру сохраняет корень и при проверке роли, и при разборе цепочки.
         var available = plan.Factories.Values.Where(entry => currentIds.Contains(entry.Type.Id) && !copyIds.Contains(entry.Type.Id)
@@ -96,14 +115,27 @@ public partial class BackupService
         while (available.FirstOrDefault(entry => !removed.Contains(entry.Type.Id)
             && entry.Targets.Overlaps(removed)) is { } dependent)
             removed.Add(dependent.Type.Id);
+        return removed;
+    }
 
-        if (incomingNomenclature && all.FirstOrDefault(type => !copyIds.Contains(type.Id)
+    private async Task RemoveUnoccupiedCatalogShellsAsync(CatalogRestorePlan plan, IReadOnlyList<DocumentType> all,
+        BackupDocumentType[] items, IRecordHolders recordHolders, CancellationToken ct, Guid? obsoleteUnitId = null)
+    {
+        var removed = CatalogShellsToRemove(plan, all, items, obsoleteUnitId);
+        var copyIds = items.Select(item => item.Id).ToHashSet();
+        var codes = items.Select(item => item.Code).ToHashSet(StringComparer.Ordinal);
+        if (ImportsNomenclature(items) && all.FirstOrDefault(type => !copyIds.Contains(type.Id)
             && !codes.Contains(type.Code) && !removed.Contains(type.Id)
             && SchemaTags.SchemaHasTypeTag(type.Schema, FunctionalTag.RoleNomenclature)) is { } existing)
             throw new ConflictException("В копии и на этой системе разные справочники номенклатуры. "
                 + $"Существующий тип «{existing.Code}» уже несёт эту роль.");
 
         if (removed.Count == 0) return;
+        // Потребность в откате обнаруживается после слияния. Здесь уже есть другие замки,
+        // поэтому дополнительное определение можно занять только без ожидания.
+        if (obsoleteUnitId is not null)
+            foreach (var id in removed)
+                await CatalogTypeReplacementLock.EnsureRemovalAsync(db, id, ct);
         var incoming = items.Where(item => Enum.TryParse<DocumentTypeKind>(item.Kind, out _)).ToArray();
         var incomingReferences = incoming.SelectMany(item => TypeOwnershipRules.ReferencedTypeIds(item.Schema)).ToHashSet();
         var incomingSchemas = incoming.Select(item => item.Schema.GetRawText()).ToArray();
@@ -123,8 +155,13 @@ public partial class BackupService
             if (holder is null)
             {
                 if (overwritten.Length > 0)
-                    await db.DocumentTypes.Where(type => type.ParentId == leaf && overwritten.Contains(type.Id))
-                        .ExecuteUpdateAsync(setters => setters.SetProperty(type => type.ParentId, (Guid?)null), ct);
+                {
+                    var replacedChildren = db.DocumentTypes.Where(type => type.ParentId == leaf && overwritten.Contains(type.Id));
+                    // Если дочерних типов из копии ещё нет в базе, UPDATE не нужен.
+                    // Даже без строк он взял бы замок таблицы до проверки держателей.
+                    if (await replacedChildren.AnyAsync(ct))
+                        await replacedChildren.ExecuteUpdateAsync(setters => setters.SetProperty(type => type.ParentId, (Guid?)null), ct);
+                }
                 holder = await HolderOfAsync(recordHolders, leaf, ct, overwritten);
             }
             if (holder is not null)

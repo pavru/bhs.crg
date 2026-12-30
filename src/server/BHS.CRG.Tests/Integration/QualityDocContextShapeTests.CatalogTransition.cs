@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Generation;
 using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
@@ -128,7 +129,7 @@ public partial class QualityDocContextShapeTests
         Assert.Contains("ключ подбора документов качества", inventory.Reason);
         var beforeLinks = await LinkSnapshotAsync();
         var warnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
         Assert.Contains($"Справочник «{CoreRecordTypes.NomenclatureCode}» ожидает предварительной сверки: {inventory.Reason}",
             warnings);
         using var read = fixture.Services.CreateScope();
@@ -141,6 +142,86 @@ public partial class QualityDocContextShapeTests
             using var snapshot = fixture.Services.CreateScope();
             var links = await snapshot.ServiceProvider.GetRequiredService<IRepository<MaterialQualityLink>>().GetAllAsync();
             return links.OrderBy(link => link.Id).Select(link => (link.Id, link.MaterialKey, link.QualityDocumentId)).ToArray();
+        }
+    }
+
+    [Fact]
+    public async Task PreparedReferenceKeysKeepBothCertificatesInPdf()
+    {
+        TypstRequired.Ensure();
+        using var scope = fixture.Services.CreateScope();
+        var m = M(scope);
+        var seed = await SeedAsync(scope);
+        var units = await DefineUnitsAsync(scope);
+        var firstUnit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
+        var secondUnit = await AddCatalogRowAsync(scope, units.Id, "Упаковка", J("{'Наименование':'Упаковка'}"));
+        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, MaterialSchema(units.Id, true)));
+        var subtype = await m.Send(new CreateDocumentTypeCommand("Подтип материала", "QualityPdfSubtype",
+            DocumentTypeKind.Composite, seed.MaterialTypeId, J("{'fields':[]}")));
+        var stored = await AddCatalogRowAsync(scope, subtype.Id, "Муфта", JsonDocument.Parse(MaterialRow(secondUnit.Id)));
+        var first = await AddCertAsync(scope, seed.CertTypeId, "QA-FIRST");
+        var second = await AddCertAsync(scope, seed.CertTypeId, "QA-SECOND");
+        var legacy = await AddCertAsync(scope, seed.CertTypeId, "QA-LEGACY");
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new($"муфта | {firstUnit.Id}")], first.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"муфта | {secondUnit.Id}")], second.Id));
+        await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new("муфта | ")], legacy.Id));
+
+        var sourceType = await m.Send(new CreateDocumentTypeCommand("Источник единицы", "QualityPdfSource",
+            DocumentTypeKind.Document, null, J($$"""
+                {'fields':[{'key':'Единица','type':'complex','typeId':'{{units.Id}}'}]}
+                """)));
+        var source = await m.Send(new AddDocumentToSetCommand(seed.SetId, sourceType.Id));
+        await m.Send(new UpdateRequisitesCommand(source.Id, J($$"""
+            {'Единица':{'$ref':'catalog','entryId':'{{firstUnit.Id}}'} }
+            """)));
+        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
+        await m.Send(new UpdateRequisitesCommand(act.Id, JsonDocument.Parse($$"""
+            {"Материалы":[
+                {"Артикул":"Муфта","Единица":{"$ref":"document","instanceId":"{{source.Id}}","fieldKey":"Единица"} },
+                {"$ref":"catalog","entryId":"{{stored.Id}}"}],
+              "Идентификаторы":{"_entryId":"внешняя запись","_instanceId":"внешний экземпляр"} }
+            """)));
+
+        var ctx = await BuildPreparedAsync(scope, act.Id);
+        var rows = (JsonElement)ctx.Data["Материалы"]!;
+        Assert.Equal(subtype.Id, rows[1].GetProperty(TypeStamper.TypeIdKey).GetGuid());
+        Assert.Equal(new[] { "QA-FIRST", "QA-SECOND" }, rows.EnumerateArray().Select(CertificateName));
+        var identifiers = (JsonElement)ctx.Data["Идентификаторы"]!;
+        Assert.Equal("внешняя запись", identifiers.GetProperty(RefProvenance.EntryIdKey).GetString());
+        Assert.Equal("внешний экземпляр", identifiers.GetProperty(RefProvenance.InstanceIdKey).GetString());
+        Assert.DoesNotContain("$quality-entry-", JsonSerializer.Serialize(ctx.Data));
+
+        var generator = scope.ServiceProvider.GetRequiredService<IDocumentGeneratorFactory>().Create(OutputFormat.Pdf);
+        var bytes = await generator.GenerateAsync(new("""
+            #let rows = json("data.json").at("Материалы")
+            #rows.at(0).at("Качество").at("displayName") / #rows.at(1).at("Качество").at("displayName")
+            """, OutputFormat.Pdf, ctx));
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(bytes);
+        var printed = pdf.GetPage(1).Text;
+        Assert.Contains("QA-FIRST", printed);
+        Assert.Contains("QA-SECOND", printed);
+
+        var before = await ReadOrdinaryPdfAsync(scope);
+        await using var projected = fixture.Services.CreateAsyncScope();
+        await projected.ServiceProvider.ProjectModuleTypesAsync();
+        Assert.Equal(before, await ReadOrdinaryPdfAsync(projected));
+
+        async Task<string> ReadOrdinaryPdfAsync(IServiceScope read)
+        {
+            var instance = (await M(read).Send(new GetDocumentInstanceQuery(act.Id)))!;
+            var builder = read.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+            var built = await builder.BuildAsync(DocumentView.From(instance), TestAccess.All,
+                await builder.LoadSchemasAsync(default), default);
+            var ordinaryRows = (JsonElement)built.Context.Data["Материалы"]!;
+            Assert.Equal(new[] { "QA-LEGACY", "QA-LEGACY" }, ordinaryRows.EnumerateArray().Select(CertificateName));
+            var ordinaryPdf = await generator.GenerateAsync(new("""
+                #let rows = json("data.json").at("Материалы")
+                #rows.at(0).at("Качество").at("displayName") / #rows.at(1).at("Качество").at("displayName")
+                """, OutputFormat.Pdf, built.Context));
+            using var document = UglyToad.PdfPig.PdfDocument.Open(ordinaryPdf);
+            var text = document.GetPage(1).Text;
+            Assert.Contains("QA-LEGACY", text);
+            return text;
         }
     }
 }
