@@ -121,6 +121,21 @@ describe('bestSuggestion (issue #682)', () => {
     expect(s?.doc).toBe('Сертификат EKF AV-125');
   });
 
+  it('справочная единица в подписи не подменяет артикул при подборе', () => {
+    const row = { label: 'A17 · Комплект', idValues: ['A17'] };
+    const exact = 'A17 Автоматы выключатели силовые защиты электрические';
+    const wrong = 'Комплекты крепежа болты винты гайки дюбели';
+    expect(bestSuggestion(row, lib([exact, []], [wrong, []]))?.doc).toBe(exact);
+  });
+
+  it('производитель различает сертификаты с одинаковым артикулом', () => {
+    const row = { label: 'A17 · Комплект · Север', idValues: ['A17', 'Север'] };
+    const exact = 'A17 Север изделие крепление муфта стальная кабельная';
+    const other = 'A17 Восток изделие крепление муфта стальная кабельная';
+    expect(bestSuggestion(row, lib([other, []], [exact, []]))?.doc).toBe(exact);
+    expect(assessBulkLink([row], item => item.idValues.join(' '), [other]).mismatched).toEqual([row]);
+  });
+
   /**
    * Непохожий документ не должен уносить подсказку с собой. Он набирает максимум на цифрах, но
    * рядом в библиотеке стоит верный — просто с меньшим счётом. Проверка «после выбора лучшего»

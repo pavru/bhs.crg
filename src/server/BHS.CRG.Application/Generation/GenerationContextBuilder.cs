@@ -61,18 +61,27 @@ public class GenerationContextBuilder(
         DocumentView view, DataAccess access, SchemaCatalog schemas, CancellationToken ct)
     {
         var resolution = new List<ResolutionDiagnostic>();
-        var context = await entityResolver.ResolveAsync(view, ct: ct);
-        await dataSetResolver.InjectAsync(context, view, access, resolution, ct);
-        // Значения по умолчанию из схемы типа (issue #53) — для полей, оставшихся без значения
-        // после реквизитов и привязок (самый низкий приоритет).
-        await entityResolver.ApplyDefaultsAsync(context, view, ct);
-        // Enum-поля: код → отображаемое имя (issue #59) — иначе в PDF попадёт сырой код.
-        await entityResolver.ResolveEnumLabelsAsync(context, view, ct);
-        // Документы качества по идентичности материала (issue #585): без этого шага проверка не увидела
-        // бы ни привязанных сертификатов, ни их отсутствия.
-        await qualityLinkResolver.InjectAsync(context, view, ct);
-        // Наборы данных могли добавить ссылки на каталог ($ref) — второй проход (идемпотентно).
-        await entityResolver.ResolveContextRefsAsync(context, view.DocumentSetId, ct);
+        var useMaterialKeys = MaterialIdentity.QualityDocFieldOf(schemas.AllTypes) is not null
+            && MaterialIdentity.KeysOf(schemas.AllTypes).Length > 0;
+        var context = await ReadInputAsync(view, access, true, useMaterialKeys, resolution, ct);
+        QualityAuditSources? sources = null;
+        IReadOnlyDictionary<Guid, QualityReferenceInfo>? references = null;
+        if (useMaterialKeys)
+        {
+            var unresolved = new Dictionary<string, object?>(context.Data, context.FieldKeyComparer);
+            await entityResolver.ResolveQualityInputRefsAsync(context, view.DocumentSetId, ct);
+            var keySchema = new MaterialKeySchema(schemas.AllTypes);
+            references = await ReadMaterialReferencesAsync(context, view.DocumentSetId, schemas, keySchema, ct);
+            await qualityLinkResolver.InjectResolvedExactAsync(context, view, entityResolver, ct);
+            sources = new(unresolved, new Dictionary<string, object?>(context.Data, context.FieldKeyComparer),
+                context.QualityReferenceKey);
+            RefProvenance.RemoveQualityReferenceMarkers(context);
+        }
+        else
+        {
+            // Привязки могли добавить ссылки на каталог ($ref) и в документ без материалов.
+            await entityResolver.ResolveContextRefsAsync(context, view.DocumentSetId, ct);
+        }
         // Расчётные поля (issue #368): ПОСЛЕ финализации входов, ДО проверок полноты. Цикл — ошибка,
         // ошибка формулы — предупреждение.
         await entityResolver.ResolveComputedFieldsAsync(context, view, resolution, ct);
@@ -95,7 +104,8 @@ public class GenerationContextBuilder(
         ValueTypeScanner.Scan(context, fields, schemas.DocumentTypes, schemas.Primitives, checks);
         // Материалы без документа качества (issue #585) — предупреждениями: выпуск не блокируем, но и
         // молчать нельзя.
-        QualityLinkScanner.Scan(context, view.DocumentTypeId, schemas.AllTypes, checks);
+        if (sources is not null)
+            QualityLinkScanner.ScanResolved(context, view.DocumentTypeId, schemas, sources, references, checks);
 
         return new BuiltGenerationContext(context, resolution, checks);
     }
@@ -105,18 +115,32 @@ public class GenerationContextBuilder(
     {
         var schemas = await LoadSchemasAsync(ct);
         var schema = new MaterialKeySchema(schemas.AllTypes);
-        var context = await entityResolver.ResolveForQualityLinksAsync(view, ct);
-        if (includeDataSets) await dataSetResolver.InjectAsync(context, view, access, null, ct);
+        var context = await ReadInputAsync(view, access, includeDataSets, true, null, ct);
+        await entityResolver.ResolveQualityInputRefsAsync(context, view.DocumentSetId, ct);
+        var references = await ReadMaterialReferencesAsync(context, view.DocumentSetId, schemas, schema, ct);
+        return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, schema, references);
+    }
+
+    private async Task<GenerationContext> ReadInputAsync(DocumentView view, DataAccess access, bool includeDataSets,
+        bool useMaterialKeys, List<ResolutionDiagnostic>? diagnostics, CancellationToken ct)
+    {
+        var context = useMaterialKeys
+            ? await entityResolver.ResolveForQualityLinksAsync(view, ct)
+            : await entityResolver.ResolveAsync(view, ct: ct);
+        if (includeDataSets) await dataSetResolver.InjectAsync(context, view, access, diagnostics, ct);
         await entityResolver.ApplyDefaultsAsync(context, view, ct);
         await entityResolver.ResolveEnumLabelsAsync(context, view, ct);
-        await entityResolver.ResolveQualityInputRefsAsync(context, view.DocumentSetId, ct);
+        return context;
+    }
 
+    private async Task<IReadOnlyDictionary<Guid, QualityReferenceInfo>?> ReadMaterialReferencesAsync(
+        GenerationContext context, Guid setId, SchemaCatalog schemas, MaterialKeySchema schema, CancellationToken ct)
+    {
         var refs = schema.HasReferenceFields
             ? context.Data.Values.OfType<JsonElement>()
                 .SelectMany(value => MaterialIdentity.ReferenceIdsIn(value, context.QualityReferenceKey)).Distinct().ToArray()
             : [];
-        var references = refs.Length == 0 ? null
-            : await entityResolver.ReadQualityReferencesAsync(view.DocumentSetId, refs, schemas.DocumentTypes, ct);
-        return QualityMaterialRow.Collect(context, view.DocumentTypeId, schemas.AllTypes, schema, references);
+        return refs.Length == 0 ? null
+            : await entityResolver.ReadQualityReferencesAsync(setId, refs, schemas.DocumentTypes, ct);
     }
 }

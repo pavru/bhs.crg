@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
@@ -6,6 +7,7 @@ using BHS.CRG.Application.QualityDocs;
 using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
+using BHS.CRG.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -274,8 +276,8 @@ public partial class QualityDocContextShapeTests
         Assert.False(after.TryGetProperty("Качество", out _));
 
         async Task<JsonElement> ReadPartAsync() =>
-            scalar ? Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Материал"))
-                : (await ReadPreparedCsvRowAsync(act.Id, "Строки")).GetProperty("Материал");
+            scalar ? Assert.IsType<JsonElement>((await BuildQualityDocumentAsync(act.Id)).Context.Data["Материал"])
+                : (await ReadFirstRowAsync(act.Id, "Строки")).GetProperty("Материал");
 
         static JsonDocument PartSchema(string sku, string extra = "string") => J($$"""
             {'fields':[{'key':'Артикул','type':'{{sku}}'},{'key':'Партия','type':'string'},
@@ -329,7 +331,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(legacy.Id, Assert.Single(links, link => link.MaterialKey == "17 | ").QualityDocumentId);
         Assert.Equal(exact.Id, Assert.Single(links, link => link.MaterialKey == $"17 | {piece.Id}").QualityDocumentId);
 
-        async Task<string?> CertificateAsync() => (await ReadPreparedCsvRowAsync(act.Id, "Материалы"))
+        async Task<string?> CertificateAsync() => (await ReadFirstRowAsync(act.Id, "Материалы"))
             .GetProperty("Качество").GetProperty("displayName").GetString();
         static JsonDocument UnitSchema(bool identity) => J(identity
             ? "{'fields':[{'key':'Наименование','type':'string','tags':['identity']}]}"
@@ -358,7 +360,7 @@ public partial class QualityDocContextShapeTests
         await BindAsync(scope, act.Id, "Строки", "A,Q\n17,\n", mapping);
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-CSV-DEFAULT");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
-        Assert.Equal("QA-CSV-DEFAULT", (await ReadPreparedCsvRowAsync(act.Id, "Строки"))
+        Assert.Equal("QA-CSV-DEFAULT", (await ReadFirstRowAsync(act.Id, "Строки"))
             .GetProperty("Качество").GetProperty("displayName").GetString());
 
         var serializedDefault = JsonSerializer.Serialize(defaultValue);
@@ -370,7 +372,7 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(affected, impact.Changed);
         Assert.Equal(affected ? 1 : 0, impact.UnverifiedLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(rowType.Id, draft));
-        var quality = (await ReadPreparedCsvRowAsync(act.Id, "Строки")).GetProperty("Качество");
+        var quality = (await ReadFirstRowAsync(act.Id, "Строки")).GetProperty("Качество");
         if (affected) Assert.Equal(defaultValue, quality.GetString());
         else Assert.Equal("QA-CSV-DEFAULT", quality.GetProperty("displayName").GetString());
     }
@@ -398,7 +400,7 @@ public partial class QualityDocContextShapeTests
         });
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "QA-AUTOMATIC");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("17", null)], certificate.Id));
-        Assert.Equal("QA-AUTOMATIC", (await ReadPreparedCsvRowAsync(act.Id, "Материалы"))
+        Assert.Equal("QA-AUTOMATIC", (await ReadFirstRowAsync(act.Id, "Материалы"))
             .GetProperty("Качество").GetProperty("displayName").GetString());
 
         using var draft = Schema("string");
@@ -406,7 +408,7 @@ public partial class QualityDocContextShapeTests
         Assert.True(impact.Changed);
         Assert.Equal(1, impact.UnverifiedLinks);
         await m.Send(new UpdateDocumentTypeSchemaCommand(certificateFields.Id, draft));
-        var quality = (await ReadPreparedCsvRowAsync(act.Id, "Материалы")).GetProperty("Качество");
+        var quality = (await ReadFirstRowAsync(act.Id, "Материалы")).GetProperty("Качество");
         Assert.Equal("", quality.GetProperty("Примечание").GetString());
         Assert.False(quality.TryGetProperty("displayName", out _));
 
@@ -513,9 +515,15 @@ public partial class QualityDocContextShapeTests
 
     private async Task<MaterialIdentityImpact> ReadCsvImpactAsync(Guid type, JsonDocument draft)
     {
-        using var scope = fixture.Services.CreateScope();
-        return await M(scope).Send(new MaterialIdentityImpactQuery(type, draft));
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "core.types.edit");
+        using var response = await editor.PostAsJsonAsync($"/api/document-types/{type}/identity-impact",
+            new { Schema = draft.RootElement.GetRawText() });
+        response.EnsureSuccessStatusCode();
+        return Assert.IsType<MaterialIdentityImpact>(await response.Content.ReadFromJsonAsync<MaterialIdentityImpact>());
     }
+
+    private async Task<JsonElement> ReadFirstRowAsync(Guid document, string field) =>
+        Assert.Single(Assert.IsType<JsonElement>((await BuildQualityDocumentAsync(document)).Context.Data[field]).EnumerateArray());
 
     private async Task<JsonElement> ReadPreparedCsvRowAsync(Guid document, string field)
     {

@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSets;
@@ -194,13 +195,6 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(["Материалы[0].Качество", "Материалы[1].Качество"], report.Checks.Select(row => row.Path));
         Assert.All(report.Checks, row => Assert.Equal(QualityLinkScanner.Code, row.Code));
 
-        // Штатный BuildAsync до 2U по-прежнему исходит из объявленного типа поля документа.
-        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
-        var view = DocumentView.From((await m.Send(new GetDocumentInstanceQuery(act.Id)))!);
-        var legacy = await builder.BuildAsync(view, TestAccess.All, await builder.LoadSchemasAsync(default), default);
-        var legacyMissing = Assert.Single(legacy.Checks, row => row.Code == QualityLinkScanner.Code);
-        Assert.Equal("Исключения[0].Качество", legacyMissing.Path);
-
         var certificate = await AddCertAsync(scope, seed.CertTypeId, "A41");
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("a41", null)], certificate.Id));
         var after = await BuildQualityAuditAsync(act.Id);
@@ -309,7 +303,14 @@ public partial class QualityDocContextShapeTests
             await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("a17 изделие | восток", null)], wrong.Id));
             await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new("a17 изделие | север", null)], right.Id));
             Assert.Equal(key, row.Key);
-            Assert.Equal(right.Id, Assert.Single(await ReadHistoryAsync(scope, seed.SetId, row.Key)).QualityDocumentId);
+            using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+            using var suggestion = await editor.PostAsJsonAsync("/api/quality-docs/suggest", new
+            {
+                seed.SetId,
+                materials = new[] { new { row.Key, Name = row.Label, row.MaterialTypeId } },
+            });
+            suggestion.EnsureSuccessStatusCode();
+            Assert.Equal(right.Id, Assert.Single((await suggestion.Content.ReadFromJsonAsync<LinkSuggestion[]>())!).QualityDocumentId);
         }
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new(key, null)], wrong.Id));
 
@@ -335,33 +336,16 @@ public partial class QualityDocContextShapeTests
 
     private async Task<BuiltGenerationContext> BuildQualityAuditAsync(Guid documentId)
     {
-        using var scope = fixture.Services.CreateScope();
-        var services = scope.ServiceProvider;
-        var view = DocumentView.From((await M(scope).Send(new GetDocumentInstanceQuery(documentId)))!);
-        var schemas = await services.GetRequiredService<IGenerationContextBuilder>().LoadSchemasAsync(default);
-        var entity = services.GetRequiredService<IEntityResolver>();
-        var context = await entity.ResolveForQualityLinksAsync(view);
-        var resolution = new List<ResolutionDiagnostic>();
-        await services.GetRequiredService<IDataSetResolver>().InjectAsync(context, view, TestAccess.All, resolution);
-        await entity.ApplyDefaultsAsync(context, view);
-        await entity.ResolveEnumLabelsAsync(context, view);
-        var unresolved = new Dictionary<string, object?>(context.Data, context.FieldKeyComparer);
-        await entity.ResolveQualityInputRefsAsync(context, view.DocumentSetId, default);
-        var quality = Assert.IsType<QualityLinkResolver>(services.GetRequiredService<IQualityLinkResolver>());
-        await quality.InjectResolvedExactAsync(context, view, entity);
-        var sources = new QualityAuditSources(unresolved, new Dictionary<string, object?>(context.Data,
-            context.FieldKeyComparer), context.QualityReferenceKey);
-        var ids = context.Data.Values.OfType<JsonElement>()
-            .SelectMany(value => MaterialIdentity.ReferenceIdsIn(value, sources.ReferenceMarker)).Distinct().ToArray();
-        var references = ids.Length == 0 ? null
-            : await entity.ReadQualityReferencesAsync(view.DocumentSetId, ids, schemas.DocumentTypes, default);
-        RefProvenance.RemoveQualityReferenceMarkers(context);
-        await entity.ResolveComputedFieldsAsync(context, view, resolution);
-        ResolutionScanner.ScanLeftoverRefs(context, resolution);
-        Assert.DoesNotContain(resolution, row => row.Severity == DiagnosticSeverity.Error);
+        var built = await BuildQualityDocumentAsync(documentId);
+        Assert.DoesNotContain(built.Resolution, row => row.Severity == DiagnosticSeverity.Error);
+        return built with { Checks = built.Checks.Where(row => row.Code is QualityLinkScanner.Code or QualityLinkScanner.ImplausibleCode).ToArray() };
+    }
 
-        var diagnostics = new List<ResolutionDiagnostic>();
-        QualityLinkScanner.ScanResolved(context, view.DocumentTypeId, schemas, sources, references, diagnostics);
-        return new BuiltGenerationContext(context, resolution, diagnostics);
+    private async Task<BuiltGenerationContext> BuildQualityDocumentAsync(Guid documentId)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var view = DocumentView.From((await M(scope).Send(new GetDocumentInstanceQuery(documentId)))!);
+        var builder = scope.ServiceProvider.GetRequiredService<IGenerationContextBuilder>();
+        return await builder.BuildAsync(view, TestAccess.All, await builder.LoadSchemasAsync(default), default);
     }
 }

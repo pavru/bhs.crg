@@ -495,8 +495,7 @@ public sealed class CoreCatalogProjectionHandler(
 
     internal static async ValueTask<bool> HasQualityLinkRiskAsync(IMediator mediator, Guid typeId, JsonDocument draft,
         CancellationToken ct) =>
-        (await mediator.Send(new IdentityImpactQuery(typeId, draft), ct)).AffectedLinks > 0
-        || (await mediator.Send(new MaterialIdentityImpactQuery(typeId, draft), ct)) is
+        (await mediator.Send(new MaterialIdentityImpactQuery(typeId, draft), ct)) is
             { AffectedLinks: > 0 } or { UnverifiedLinks: > 0 };
 
     private static bool Compatible(SchemaFieldInfo current, ModuleFieldSpec declared, IReadOnlySet<Guid> units) =>

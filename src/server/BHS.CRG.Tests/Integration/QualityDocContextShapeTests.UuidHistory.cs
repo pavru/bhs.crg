@@ -34,9 +34,13 @@ public partial class QualityDocContextShapeTests
             {'Материалы':[{'Код':'{{code}}','Наименование':'{{name}}'}]}
             """)));
         var cert = await AddCertAsync(scope, seed.CertTypeId, $"Паспорт {name}");
-        await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
-            [new(key, MaterialTypeId: seed.MaterialTypeId)], cert.Id));
         using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, "id.quality.edit");
+        using var initial = await editor.PostAsJsonAsync("/api/quality-docs/links", new
+        {
+            scope = "Set", scopeId = seed.SetId, qualityDocumentId = cert.Id,
+            materials = new[] { new MaterialLinkInput(key, MaterialTypeId: seed.MaterialTypeId) },
+        });
+        initial.EnsureSuccessStatusCode();
         await CheckSuggestionAsync();
         using (var maintenance = fixture.Services.CreateScope())
         {
@@ -66,8 +70,13 @@ public partial class QualityDocContextShapeTests
 
         async Task CheckSuggestionAsync()
         {
-            var matches = await m.Send(new SuggestLinksFromHistoryQuery(seed.SetId,
-                [new($"{code} | провод", "Провод") { MaterialTypeId = cableType }]));
+            using var response = await editor.PostAsJsonAsync("/api/quality-docs/suggest", new
+            {
+                seed.SetId,
+                materials = new[] { new SuggestMaterial($"{code} | провод", "Провод") { MaterialTypeId = cableType } },
+            });
+            response.EnsureSuccessStatusCode();
+            var matches = (await response.Content.ReadFromJsonAsync<LinkSuggestion[]>())!;
             if (article) Assert.Equal(cert.Id, Assert.Single(matches).QualityDocumentId);
             else Assert.Empty(matches);
         }

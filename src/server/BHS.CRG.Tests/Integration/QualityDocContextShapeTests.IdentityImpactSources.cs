@@ -77,9 +77,9 @@ public partial class QualityDocContextShapeTests
             Assert.Equal(new[] { "Артикул" }, preview.Before);
             Assert.Equal(new[] { "Марка" }, preview.After);
 
-            var prepared = await BuildPreparedAsync(scope, act.Id);
-            var rows = profile is null ? (JsonElement)prepared.Data[field]!
-                : ((JsonElement)prepared.Data["уровень"]!).GetProperty(profile).GetProperty(field);
+            var built = (await BuildQualityDocumentAsync(act.Id)).Context;
+            var rows = profile is null ? (JsonElement)built.Data[field]!
+                : ((JsonElement)built.Data["уровень"]!).GetProperty(profile).GetProperty(field);
             var row = Assert.Single(rows.EnumerateArray());
             Assert.Equal(article, row.GetProperty("Артикул").GetString());
             Assert.Equal("QA-PARITY", CertificateName(row));
@@ -274,7 +274,7 @@ public partial class QualityDocContextShapeTests
             {'fields':[{'key':'Артикул','type':'string'},{'key':'Марка','type':'string','tags':['identity']},
               {'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}
             """);
-        var impact = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, draft));
+        var impact = await ReadCsvImpactAsync(seed.MaterialTypeId, draft);
         Assert.True(impact.Changed);
         Assert.Equal(1, impact.AffectedLinks);
         Assert.Equal(1, impact.ConflictingLinks);
@@ -285,7 +285,7 @@ public partial class QualityDocContextShapeTests
 
         async Task<bool> HasCertificateAsync(string key)
         {
-            var value = (JsonElement)(await BuildPreparedAsync(scope, act.Id)).Data[key]!;
+            var value = (JsonElement)(await BuildQualityDocumentAsync(act.Id)).Context.Data[key]!;
             var row = value.ValueKind == JsonValueKind.Array ? value.EnumerateArray().Single() : value;
             return row.TryGetProperty("Качество", out _);
         }

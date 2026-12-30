@@ -21,7 +21,7 @@ public class QualityLinkResolver(AppDbContext db) : IQualityLinkResolver
     }
 
     /// <summary>Подбирает сертификаты в раскрытом контексте. Временные метки ещё доступны для сверки.</summary>
-    internal Task InjectResolvedExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
+    public Task InjectResolvedExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
         CancellationToken ct = default) => InjectAsync(ctx, instance, entity, ct);
 
     private async Task InjectAsync(GenerationContext ctx, DocumentView instance, IEntityResolver? certificateRefs,

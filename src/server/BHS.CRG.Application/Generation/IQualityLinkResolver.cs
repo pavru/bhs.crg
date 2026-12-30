@@ -8,4 +8,8 @@ namespace BHS.CRG.Application.Generation;
 public interface IQualityLinkResolver
 {
     Task InjectAsync(GenerationContext ctx, DocumentView instance, CancellationToken ct = default);
+
+    /// <summary>Подбирает сертификаты по ссылочному ключу после раскрытия реквизитов материала.</summary>
+    Task InjectResolvedExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
+        CancellationToken ct = default);
 }

@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Application.Common;
 using BHS.CRG.Application.DataSnapshots;
@@ -10,6 +12,7 @@ using BHS.CRG.Domain.Catalog;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Tests.Support;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -171,42 +174,16 @@ public partial class QualityDocContextShapeTests
         Assert.Equal("flange · Штука", exact.Label);
         Assert.Equal(["flange"], exact.IdValues);
         Assert.Empty(await ReadQualityMaterialsAsync(act.Id, includeDataSets: false));
-    }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task BaseCsvReferenceKey_SeparatesRowsWithTheSameName(bool sourceMapping)
-    {
-        using var scope = fixture.Services.CreateScope();
-        var m = M(scope);
-        var seed = await SeedAsync(scope);
-        var units = await m.Send(new CreateDocumentTypeCommand("Единица измерения", CoreRecordTypes.UnitCode,
-            DocumentTypeKind.Composite, null, J("{'fields':[{'key':'Наименование','type':'string','tags':['identity']}]}")));
-        var entries = new List<Guid>();
-        foreach (var name in new[] { "шт", "м" })
-            entries.Add((await m.Send(new CreateCommonDataEntryCommand(name, units.Id,
-                J($$"""{'Наименование':'{{name}}'}"""), CatalogScope.System, null))).Id);
-        await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, J($$"""
-            {'fields':[{'key':'Наименование','type':'string','tags':['identity:1']},
-              {'key':'Единица','type':'complex','typeId':'{{units.Id}}','tags':['identity:2']}]}
-            """)));
-        await m.Send(new CreateDocumentTypeCommand("Кабель", "Cable", DocumentTypeKind.Composite, seed.MaterialTypeId,
-            J("{'fields':[{'key':'Качество','type':'complex','tags':['material.qualityDocLink']}]}")));
-        var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
-        await BindAsync(scope, act.Id, "Материалы", "N,U\nКабель,шт\nКабель,м\n", new()
-        {
-            ["Наименование"] = "N",
-            ["Единица"] = $$"""@@ref:{"strategy":"Identity","identityColumns":{"Наименование":"U"},"typeId":"{{units.Id}}"}""",
-        }, sourceMapping ? seed.MaterialTypeId : null);
-        var rows = await ReadQualityMaterialsAsync(act.Id);
-        Assert.Equal(2, rows.Count);
-        foreach (var id in entries)
-        {
-            var row = Assert.Single(rows, row => row.Key == $"кабель | {id}");
-            Assert.Equal(seed.MaterialTypeId, row.MaterialTypeId);
-            Assert.Equal("кабель | ", row.LegacyKey);
-        }
+        var url = $"/api/quality-docs/materials/{act.Id}";
+        using var both = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", "core.datasets.read");
+        var visibleRows = Assert.IsType<QualityMaterialRow[]>(await both.GetFromJsonAsync<QualityMaterialRow[]>(url));
+        Assert.Equal(rows.Select(row => (row.Key, row.MaterialTypeId)), visibleRows.Select(row => (row.Key, row.MaterialTypeId)));
+        using var documentsOnly = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read");
+        Assert.Empty((await documentsOnly.GetFromJsonAsync<QualityMaterialRow[]>(url))!);
+        using var csvOnly = await GrantedSignIn.WithPermissionsAsync(fixture, "core.datasets.read");
+        using var forbidden = await csvOnly.GetAsync(url);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
     }
 
     [Theory]

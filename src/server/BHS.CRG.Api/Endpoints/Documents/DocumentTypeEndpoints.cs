@@ -102,7 +102,7 @@ public static class DocumentTypeEndpoints
         // сколько связок «материал → документ качества» это осиротит. Не мутирует — предпросчёт по
         // черновику схемы, тот же, что уйдёт в PUT /schema.
         admin.MapPost("/{id:guid}/identity-impact", async (Guid id, UpdateSchemaRequest req, IMediator m)
-            => Results.Ok(await m.Send(new IdentityImpactQuery(id, JsonDocument.Parse(req.Schema)))));
+            => Results.Ok(await m.Send(new MaterialIdentityImpactQuery(id, JsonDocument.Parse(req.Schema)))));
 
         admin.MapGet("/core-catalog-inventory", async (IMediator m, IUserPermissions permissions,
             ClaimsPrincipal user, ModuleRegistry modules, CancellationToken ct) =>
