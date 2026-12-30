@@ -9,6 +9,7 @@ using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules;
+using BHS.CRG.Modules.Ports;
 using BHS.CRG.Modules.Work;
 using Mediator;
 using Microsoft.EntityFrameworkCore;
@@ -200,6 +201,52 @@ public sealed partial class RestoreWorkCatalogTypesTests
         var saved = await ReadTypesAsync(scope);
         Assert.True(JsonElement.DeepEquals(legacy.Schema, saved[legacy.Id].Schema.RootElement));
         Assert.False(saved.Values.Any(type => type.Code == WorkRecordTypes.LineDetailsCode && type.EditLevel == SchemaEditLevel.Extendable));
+        var moduleTypes = scope.ServiceProvider.GetRequiredService<IModuleTypes>();
+        Assert.Null(await moduleTypes.FindAsync(WorkRecordTypes.LineDetailsCode));
+    }
+
+    [Theory]
+    [InlineData("НОМЕНКЛАТУРА", false, false)]
+    [InlineData("НОМЕНКЛАТУРА", true, false)]
+    [InlineData(CoreRecordTypes.NomenclatureCode, false, true)]
+    [InlineData("ImportedNomenclature", false, true)]
+    public async Task RestoreNomenclaturePreservesLocalRootWhenCodesDifferOnlyByCase(
+        string code, bool replaceUnit, bool expectedSuccess)
+    {
+        await using var host = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true);
+        await host.ResetDatabaseAsync();
+        BackupDocumentType incoming;
+        using (var source = host.Services.CreateScope())
+        {
+            using var schema = JsonDocument.Parse("""
+                {"tags":["role.nomenclature"],"fields":[{"key":"Наименование","type":"string","tags":["identity"]}]}
+                """);
+            var definition = await source.ServiceProvider.GetRequiredService<IMediator>().Send(new CreateDocumentTypeCommand(
+                "Номенклатура источника", code, DocumentTypeKind.Composite, null, schema, TypeOwner.Core));
+            incoming = CopyDefinition(definition) with
+            {
+                Schema = definition.Schema.RootElement.Clone(),
+                PluginBindings = definition.PluginBindings.RootElement.Clone(),
+            };
+        }
+
+        await host.ResetDatabaseAsync();
+        using var target = host.Services.CreateScope();
+        await target.ServiceProvider.ProjectCatalogsAsync();
+        var before = await ReadTypesAsync(target);
+        var local = TypeByCode(before, CoreRecordTypes.NomenclatureCode);
+        var unit = TypeByCode(before, CoreRecordTypes.UnitCode);
+        var incomingUnit = CopyDefinition(unit) with { Id = Guid.NewGuid() };
+        var report = await RestoreManifestAsync(target, replaceUnit ? CatalogCopy(incoming, incomingUnit) : CatalogCopy(incoming));
+
+        Assert.True(report.Success == expectedSuccess, string.Join(" | ", report.Warnings));
+        var saved = await ReadTypesAsync(target);
+        Assert.Equal(expectedSuccess, saved.ContainsKey(incoming.Id));
+        Assert.Equal(!expectedSuccess, saved.ContainsKey(local.Id));
+        Assert.Contains(unit.Id, saved.Keys);
+        Assert.DoesNotContain(incomingUnit.Id, saved.Keys);
+        if (!expectedSuccess)
+            Assert.Contains(report.Warnings, warning => warning.Contains("разные справочники номенклатуры"));
     }
 
     [Theory]

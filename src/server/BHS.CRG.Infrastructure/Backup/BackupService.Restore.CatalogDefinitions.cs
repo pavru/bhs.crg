@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BHS.CRG.Application.Backup;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Application.Objects;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Common;
 using BHS.CRG.Domain.Documents;
@@ -58,7 +59,7 @@ public partial class BackupService
         var units = CoreDirectories.Root(merged, CoreRecordTypes.UnitCode).Type;
         if (units is not null && !copyIds.Contains(units.Id) && plan.Factories.ContainsKey(units.Id))
         {
-            await RemoveUnoccupiedCatalogShellsAsync(plan, merged, items, ct, units.Id);
+            await RemoveUnoccupiedCatalogShellsAsync(plan, merged, items, holders, ct, units.Id);
             conflicts = NewConflicts(await db.DocumentTypes.AsNoTracking().ToListAsync(ct));
         }
         if (conflicts is [var first, ..])
@@ -71,11 +72,12 @@ public partial class BackupService
     }
 
     private async Task RemoveUnoccupiedCatalogShellsAsync(CatalogRestorePlan plan, IReadOnlyList<DocumentType> all,
-        BackupDocumentType[] items, CancellationToken ct, Guid? obsoleteUnitId = null)
+        BackupDocumentType[] items, IRecordHolders recordHolders, CancellationToken ct, Guid? obsoleteUnitId = null)
     {
         var copyIds = items.Select(item => item.Id).ToHashSet();
         // Допустимый вариант регистра сохраняется, если из копии появился точный корень под другим кодом.
         var codes = items.Select(item => item.Code).ToHashSet(StringComparer.Ordinal);
+        var codesIgnoringCase = codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var replaced = all.Where(type => codes.Contains(type.Code) && !copyIds.Contains(type.Id))
             .Select(type => type.Id).ToHashSet();
         var incomingNomenclature = items.Count(item => item.Schema.ValueKind == JsonValueKind.Object
@@ -83,8 +85,10 @@ public partial class BackupService
             && tags.EnumerateArray().Any(tag => tag.ValueKind == JsonValueKind.String
                 && TagCode.CodeOf(tag.GetString()) == FunctionalTag.RoleNomenclature)) == 1;
         var currentIds = all.Select(type => type.Id).ToHashSet();
+        // Совпадение только по регистру сохраняет корень и при проверке роли, и при разборе цепочки.
         var available = plan.Factories.Values.Where(entry => currentIds.Contains(entry.Type.Id) && !copyIds.Contains(entry.Type.Id)
-            && !plan.Removed.ContainsKey(entry.Type.Id)).ToArray();
+            && !plan.Removed.ContainsKey(entry.Type.Id)
+            && (!entry.Catalog || codes.Contains(entry.Type.Code) || !codesIgnoringCase.Contains(entry.Type.Code))).ToArray();
         var removed = available.Where(entry => entry.Catalog && (entry.Type.Id == obsoleteUnitId
             || replaced.Contains(entry.Type.Id) || entry.Targets.Overlaps(replaced)
             || incomingNomenclature && entry.Type.Code == CoreRecordTypes.NomenclatureCode))
@@ -121,7 +125,7 @@ public partial class BackupService
                 if (overwritten.Length > 0)
                     await db.DocumentTypes.Where(type => type.ParentId == leaf && overwritten.Contains(type.Id))
                         .ExecuteUpdateAsync(setters => setters.SetProperty(type => type.ParentId, (Guid?)null), ct);
-                holder = await HolderOfAsync(holders, leaf, ct, overwritten);
+                holder = await HolderOfAsync(recordHolders, leaf, ct, overwritten);
             }
             if (holder is not null)
                 throw new ConflictException(

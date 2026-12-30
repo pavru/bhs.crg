@@ -99,7 +99,7 @@ public partial class BackupService
                     + "местная схема отличается от заводской.");
         }
         if (plan.Catalogs is { } catalogPlan)
-            await RemoveUnoccupiedCatalogShellsAsync(catalogPlan, catalogPlan.Before, items, ct);
+            await RemoveUnoccupiedCatalogShellsAsync(catalogPlan, catalogPlan.Before, items, holders, ct);
         foreach (var (id, namesake) in locked)
         {
             if (plan.Catalogs?.Removed.ContainsKey(id) == true) continue;
