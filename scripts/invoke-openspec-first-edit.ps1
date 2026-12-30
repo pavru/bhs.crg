@@ -12,7 +12,7 @@ Card содержит step, planSha, baseSha, headSha, publishedAt и requiredPo
 В Card.requiredPostgres явно укажи список обязательных подключений или @(), если их нет.
 Для каждого подключения укажи host, port, database и user. Учётные данные получает
 psql через настройки libpq, например PGPASSFILE. Пароли в карточку и Checks не входят.
-При успешном допуске запись allowed выдаётся после завершения FirstEdit.
+Вывод FirstEdit и запись allowed выдаются после завершения FirstEdit.
 
 .EXAMPLE
 & ./scripts/invoke-openspec-first-edit.ps1 -Card $card -Checks $checks -FirstEdit {
@@ -121,6 +121,7 @@ $decision = [ordered]@{
     checks = [ordered]@{}
     postgres = @()
 }
+$firstEditOutput = [System.Collections.Generic.List[object]]::new()
 
 try {
     if ([string]::IsNullOrWhiteSpace($Card.step) -or $BaseRef -notmatch '^refs/(heads|remotes)/' -or
@@ -180,7 +181,7 @@ try {
         $decision.status = 'allowed'
         $decision.checkedAt = [datetimeoffset]::UtcNow.ToString('o')
         $PSNativeCommandUseErrorActionPreference = $true
-        & $FirstEdit
+        & $FirstEdit | ForEach-Object { $firstEditOutput.Add($_) }
     }
     finally {
         Pop-Location
@@ -195,6 +196,9 @@ catch {
     throw
 }
 finally {
-    # Обработчик конвейера выполняется синхронно при выдаче записи.
+    # Внешний обработчик конвейера получает вывод только после завершения правки.
+    foreach ($item in $firstEditOutput) {
+        $PSCmdlet.WriteObject($item)
+    }
     Write-Output ($decision | ConvertTo-Json -Depth 6 -Compress)
 }
