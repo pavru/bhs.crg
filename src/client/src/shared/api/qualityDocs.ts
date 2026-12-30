@@ -62,6 +62,7 @@ export function useQualityMaterials(documentId: string, version: string, enabled
   return useQuery({
     queryKey: [...qualityMaterialsKey, documentId, version],
     queryFn: ({ signal }) => apiClient.get<QualityMaterial[]>(`/quality-docs/materials/${documentId}`, { signal }).then(r => r.data),
+    refetchOnMount: 'always',
     enabled,
   });
 }

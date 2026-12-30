@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
-import { invalidateQualityMaterials } from '@/shared/api/qualityDocs';
+import { invalidateQualityMaterials, type LinkSuggestion } from '@/shared/api/qualityDocs';
 import type { DocumentInstance, DocumentType } from '@/shared/api/types';
 import { SnackbarProvider } from '@/shared/ui/SnackbarProvider';
 import { QualityLinksTab } from './QualityLinksTab';
@@ -60,6 +60,49 @@ it('передаёт тип строки в подбор по истории и 
     scope: 'Set', scopeId: 'set', qualityDocumentId: 'certificate',
     materials: [{ key: first.key, label: first.label, materialTypeId: first.materialTypeId }],
   }));
+});
+
+it.each([
+  { late: true, typeChanged: true }, { late: false, typeChanged: true }, { late: true, typeChanged: false },
+])('отклоняет подбор из прежнего чтения материалов ($late, $typeChanged)', async ({ late, typeChanged }) => {
+  const original = {
+    key: '0982ca87-da5b-493d-8b26-78a5767c0fc0 | провод',
+    label: 'Провод', idValues: ['Провод'], materialTypeId: 'article-type',
+  };
+  const suggestion: LinkSuggestion = {
+    materialKey: original.key, materialName: original.label, qualityDocumentId: 'article-certificate',
+    docDisplayName: 'Сертификат из истории артикула', score: 1,
+  };
+  let rows = [original];
+  vi.mocked(apiClient.get).mockImplementation(async url => ({
+    data: url === '/quality-docs/materials/act' ? rows : [],
+  }));
+  let finishSuggestion!: (result: { data: LinkSuggestion[] }) => void;
+  const request = new Promise<{ data: LinkSuggestion[] }>(resolve => { finishSuggestion = resolve; });
+  vi.mocked(apiClient.post).mockReturnValueOnce(request);
+
+  const cache = new QueryClient();
+  render(<QueryClientProvider client={cache}><SnackbarProvider>
+    <QualityLinksTab instance={instance} setId="set" allDocTypes={[]} />
+  </SnackbarProvider></QueryClientProvider>);
+  await screen.findByText(original.label);
+  fireEvent.click(screen.getByRole('button', { name: 'Предложить по истории' }));
+  expect(apiClient.post).toHaveBeenCalledExactlyOnceWith('/quality-docs/suggest', {
+    setId: 'set', materials: [{ key: original.key, name: original.label, materialTypeId: original.materialTypeId }],
+  });
+
+  const apply = { name: 'Применить выбранные (1)' };
+  if (!late) {
+    finishSuggestion({ data: [suggestion] });
+    await screen.findByRole('button', apply);
+  }
+  if (typeChanged) rows = [{ ...original, materialTypeId: 'batch-type' }];
+  await act(() => invalidateQualityMaterials(cache));
+  if (late) finishSuggestion({ data: [suggestion] });
+  else fireEvent.click(screen.getByRole('button', apply));
+  expect(await screen.findByText(/Материалы изменились или ещё загружаются/)).toBeDefined();
+  expect(apiClient.post).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('button', apply)).toBeNull();
 });
 
 it.each([

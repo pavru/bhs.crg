@@ -60,7 +60,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     docId: string; docName: string; chosen: MaterialRow[];
     assessment: BulkLinkAssessment<MaterialRow>;
   } | null>(null);
-  const [suggestions, setSuggestions] = useState<LinkSuggestion[] | null>(null);
+  const [suggestions, setSuggestions] = useState<{ items: LinkSuggestion[]; revision?: number } | null>(null);
   const [suggestSel, setSuggestSel] = useState<Set<string>>(new Set());
   const [suggesting, setSuggesting] = useState(false);
   const [viewDoc, setViewDoc] = useState<QualityDocument | null>(null);
@@ -245,17 +245,22 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     setSingleTarget(null);
   }
 
-  function readCurrentRows(rows: readonly MaterialLinkInput[], saved = 0) {
+  const materialsQueryState = () =>
+    queryClient.getQueryState<MaterialRow[]>([...qualityMaterialsKey, instance.id, instance.updatedAt]);
+
+  function readCurrentRows(rows: readonly MaterialLinkInput[], saved = 0, revision?: number) {
     // Импорт из пикера может завершиться после перечитывания: проверяем текущий ответ кэша.
     const savedSet = queryClient.getQueryData<DocumentSet>(['document-sets', setId]);
     const savedVersion = savedSet?.instances?.find(doc => doc.id === instance.id)?.updatedAt ?? instance.updatedAt;
-    const latest = queryClient.getQueryState<MaterialRow[]>([...qualityMaterialsKey, instance.id, instance.updatedAt]);
+    const latest = materialsQueryState();
     const currentRows = new Map(latest?.data?.map(row => [row.key, row]));
     if (savedVersion === instance.updatedAt && rows.length > 0 && latest?.status === 'success' && latest.fetchStatus === 'idle'
-      && !latest.isInvalidated && rows.every(row => currentRows.has(row.key))) return currentRows;
+      && !latest.isInvalidated && (revision === undefined || latest.dataUpdateCount === revision)
+      && rows.every(row => currentRows.has(row.key))) return currentRows;
+    const retry = revision === undefined ? 'Обновите список и выберите материалы снова.' : 'Повторите подбор по истории.';
     linksToast.error(saved > 0
-      ? 'Часть связей сохранена. Материалы обновляются или изменились. Проверьте оставшиеся строки и выберите их снова.'
-      : 'Материалы изменились или ещё загружаются. Обновите список и выберите материалы снова.');
+      ? `Часть связей сохранена. Материалы изменились или ещё загружаются. ${retry}`
+      : `Материалы изменились или ещё загружаются. ${retry}`);
     return null;
   }
 
@@ -289,7 +294,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * комплектах. Возвращает false, если отправлять было некуда, — вызывающий тогда не закрывает
    * окно и не сбрасывает выбор.
    */
-  async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[]): Promise<boolean> {
+  async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[], revision?: number): Promise<boolean> {
     // Уровень выбран, а его id ещё не доехал (комплект перезагружается) — связку класть некуда:
     // с пустым scopeId она стала бы «на все разделы разом», чего в селекторе никто не выбирал.
     // Спрашиваем, только если селектор вообще участвует: перепривязке в своей области он не нужен.
@@ -299,7 +304,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     let saved = 0;
     for (const group of groupByTargetScope(rows, existingScopeOf, { scope, scopeId })) {
       // Пока предыдущая область сохранялась, CSV мог перечитаться с другими ключами.
-      const currentRows = readCurrentRows(rows, saved);
+      const currentRows = readCurrentRows(rows, saved, revision);
       if (!currentRows) return false;
       await setLinks.mutateAsync({
         scope: group.scope, scopeId: group.scopeId,
@@ -323,14 +328,18 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   }
 
   async function handleSuggest() {
+    const source = materialsQueryState();
+    if (!source?.data?.length || !readCurrentRows(source.data)) return;
     setSuggesting(true);
     try {
       const s = await suggestLinks({
-        setId, materials: materials.filter(m => !findLink(m)).map(m => ({
+        setId, materials: source.data.filter(m => !findLink(m)).map(m => ({
           key: m.key, name: m.label, materialTypeId: m.materialTypeId,
         })),
       });
-      setSuggestions(s);
+      // Повторное чтение может изменить назначение UUID даже при прежнем ключе и типе строки.
+      if (!readCurrentRows(source.data, 0, source.dataUpdateCount)) return;
+      setSuggestions({ items: s, revision: source.dataUpdateCount });
       setSuggestSel(new Set(s.map(x => x.materialKey)));
     } catch (e) {
       // Без этого отказ (например, 403 у роли без права вести документы качества) уходил
@@ -362,12 +371,12 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
         qualityDocumentId: s.doc.id, docDisplayName: s.doc.displayName, score: s.score,
       });
     }
-    setSuggestions(list);
+    setSuggestions({ items: list });
     setSuggestSel(new Set(list.map(x => x.materialKey)));
   }
 
   async function applySuggestions() {
-    const chosen = (suggestions ?? []).filter(s => suggestSel.has(s.materialKey));
+    const chosen = (suggestions?.items ?? []).filter(s => suggestSel.has(s.materialKey));
     // группируем по документу — один вызов на документ (внутри разойдётся ещё и по областям)
     const byDoc = new Map<string, MaterialLinkInput[]>();
     for (const s of chosen) {
@@ -376,8 +385,12 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
       arr.push({ key: s.materialKey, label: s.materialName });
       byDoc.set(s.qualityDocumentId, arr);
     }
-    for (const [docId, items] of byDoc)
-      if (!await linkMaterials(docId, items)) return;
+    for (const [docId, items] of byDoc) {
+      if (await linkMaterials(docId, items, suggestions?.revision)) continue;
+      if (suggestions?.revision !== undefined && materialsQueryState()?.dataUpdateCount !== suggestions.revision)
+        setSuggestions(null);
+      return;
+    }
     setSuggestions(null);
   }
 
@@ -451,7 +464,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
         )}
       </Modal>
 
-      <SuggestionsModal suggestions={suggestions} setSuggestions={setSuggestions}
+      <SuggestionsModal suggestions={suggestions?.items ?? null} setSuggestions={() => setSuggestions(null)}
         suggestSel={suggestSel} setSuggestSel={setSuggestSel}
         applySuggestions={applySuggestions} applying={setLinks.isPending} />
     </div>
