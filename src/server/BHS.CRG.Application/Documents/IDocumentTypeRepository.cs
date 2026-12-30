@@ -11,8 +11,8 @@ public interface IDocumentTypeRepository : IRepository<DocumentType>
     /// <summary>Удерживает цепочки типов карточек. Для возможных единиц возвращает защищённые определения.</summary>
     Task<IReadOnlyList<DocumentType>> ReadUnitDefinitionsForObjectWriteAsync(IReadOnlySet<Guid> typeIds, CancellationToken ct);
 
-    /// <summary>Сериализует чтение, проверку и запись определения типа.</summary>
-    Task<IDocumentTypeEdit> BeginDefinitionEditAsync(CancellationToken ct);
+    /// <summary>Сериализует правку определения. При удалении также удерживает тип от новых ссылок.</summary>
+    Task<IDocumentTypeEdit> BeginDefinitionEditAsync(CancellationToken ct, Guid? removingTypeId = null);
 
     /// <summary>Записывает изменённые метаданные отслеживаемого типа и возвращает актуальное определение.</summary>
     Task SaveMetadataAsync(DocumentType type, CancellationToken ct);

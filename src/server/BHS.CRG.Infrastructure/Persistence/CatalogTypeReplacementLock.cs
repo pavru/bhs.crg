@@ -22,14 +22,15 @@ public static class CatalogTypeReplacementLock
         db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock({AdvisoryLockKeys.CatalogTypeReplacement}, hashtext(CAST({typeId} AS text)))", ct);
 
-    internal static async Task EnsureRemovalAsync(AppDbContext db, Guid typeId, CancellationToken ct)
+    internal static async Task EnsureRemovalAsync(AppDbContext db, Guid typeId, CancellationToken ct,
+        string conflict = "Справочник изменяется при восстановлении. Повторите восстановление.")
     {
         var locked = await db.Database.SqlQuery<bool>($"""
             SELECT pg_try_advisory_xact_lock({AdvisoryLockKeys.CatalogTypeReplacement},
                 hashtext(CAST({typeId} AS text))) AS "Value"
             """).SingleAsync(ct);
         if (!locked)
-            throw new ConflictException("Справочник изменяется при восстановлении. Повторите восстановление.");
+            throw new ConflictException(conflict);
     }
 
     internal static async Task EnsureReferenceAsync(
@@ -44,7 +45,7 @@ public static class CatalogTypeReplacementLock
             """).SingleAsync(ct);
         if (!locked)
             throw new ConflictException(
-                "Восстановление проверяет тип, на который ссылается запись. Повторите сохранение после восстановления.");
+                "Другая операция проверяет тип, на который ссылается запись. Повторите сохранение.");
 
         var present = await db.Database.SqlQuery<Guid>($"""
             SELECT "Id" AS "Value" FROM document_types WHERE "Id" = {typeId} FOR KEY SHARE

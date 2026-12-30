@@ -46,6 +46,7 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
+            await BeforeTypeRemovalAsync(command, cancellationToken);
             if (BeforeCatalogInsert is { } beforeInsert
                 && command.CommandText.StartsWith("INSERT INTO domain_objects", StringComparison.Ordinal))
             {
@@ -79,13 +80,19 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
                 BeforeLock = null;
                 await beforeLock(cancellationToken);
             }
+            await BeforeTypeRemovalAsync(command, cancellationToken);
+            return result;
+        }
+
+        private async Task BeforeTypeRemovalAsync(DbCommand command, CancellationToken ct)
+        {
             if (AfterHolderCheck is { } edit
-                && command.CommandText.StartsWith("DELETE FROM document_types", StringComparison.Ordinal))
+                && command.CommandText.StartsWith("DELETE FROM document_types", StringComparison.Ordinal)
+                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))
             {
                 AfterHolderCheck = null;
-                await edit(cancellationToken);
+                await edit(ct);
             }
-            return result;
         }
 
         public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,

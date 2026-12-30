@@ -73,12 +73,14 @@ public sealed class DocumentTypeRepository(AppDbContext db) : Repository<Documen
         // Пока брали построчные блокировки, правка могла уже сменить родителя. Каждый родитель
         // в прочитанной цепочке должен быть среди фактически удерживаемых строк.
         var locked = ancestors.Select(type => type.Id).ToHashSet();
-        if (!locked.IsSupersetOf(typeIds) || ancestors.Any(type => type.ParentId is { } parent && !locked.Contains(parent)))
+        if (ancestors.Any(type => type.ParentId is { } parent && !locked.Contains(parent)))
             throw new ConflictException(DefinitionConflict);
 
-        // Роль номенклатуры может исключить даже потомка корня единиц. Для такого дерева
-        // нужна прежняя проверка полных определений, включая носителя роли.
-        return ancestors.Any(type => string.Equals(type.Code, CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase))
+        // У старой карточки тип может отсутствовать. Полная блокировка защищает этот результат
+        // до конца операции и позволяет проверить права, если тип уже вернулся из копии.
+        // Полные определения нужны и для исключения семейства номенклатуры из единиц.
+        return !locked.IsSupersetOf(typeIds)
+            || ancestors.Any(type => string.Equals(type.Code, CoreRecordTypes.UnitCode, StringComparison.OrdinalIgnoreCase))
             ? await ReadStableDefinitionsAsync(ct) : [];
     }
 
@@ -88,11 +90,16 @@ public sealed class DocumentTypeRepository(AppDbContext db) : Repository<Documen
             throw new InvalidOperationException("Для чтения защищённых определений нужна транзакция блокировки карточек.");
     }
 
-    public async Task<IDocumentTypeEdit> BeginDefinitionEditAsync(CancellationToken ct)
+    public async Task<IDocumentTypeEdit> BeginDefinitionEditAsync(CancellationToken ct, Guid? removingTypeId = null)
     {
         var own = Db.Database.CurrentTransaction is null ? await Db.Database.BeginTransactionAsync(ct) : null;
         try
         {
+            // До проверки использования и в том же порядке, что восстановление: сначала тип.
+            if (removingTypeId is { } id)
+                await CatalogTypeReplacementLock.EnsureRemovalAsync(Db, id, ct,
+                    "Тип используется другой операцией. Повторите удаление.");
+
             // Самостоятельная правка ещё не брала блокировок и может дождаться предыдущей.
             if (own is null)
                 await LockAsync($"LOCK TABLE document_types IN SHARE ROW EXCLUSIVE MODE NOWAIT", ct);

@@ -553,7 +553,7 @@ public class DocumentTypeHandlers(
     // общий источник для guard'а удаления И проактивного показа (issue #275), чтобы не разъехались.
     public async ValueTask<Unit> Handle(DeleteDocumentTypeCommand cmd, CancellationToken ct)
     {
-        await using var edit = await repo.BeginDefinitionEditAsync(ct);
+        await using var edit = await repo.BeginDefinitionEditAsync(ct, removingTypeId: cmd.Id);
         var dt = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();
         var all = await repo.GetAllAsync(ct);
         EnsureMetadataEditable(dt);
