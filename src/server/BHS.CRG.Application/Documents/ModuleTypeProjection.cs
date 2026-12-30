@@ -110,7 +110,7 @@ public sealed record ModuleTypeSpec(
 /// прав модуля и у миграции справочников). Тихая версия этого отказа — печать, печатающая
 /// пустоту, и искать её будут долго.</para>
 /// </summary>
-public sealed record ProjectModuleTypeCommand(ModuleTypeSpec Spec) : IRequest<DocumentType?>;
+public sealed record ProjectModuleTypeCommand(ModuleTypeSpec Spec, bool SkipUnchanged = false) : IRequest<DocumentType?>;
 
 public sealed partial class ModuleTypeProjectionHandler(IRepository<DocumentType> repo, TagCatalog tags,
     IRepository<PrimitiveType> primitiveTypes, IRepository<EnumType> enumTypes)
@@ -202,10 +202,17 @@ public sealed partial class ModuleTypeProjectionHandler(IRepository<DocumentType
         //
         // Ставим ДО проверки кратности: она считает по цепочке наследования, и посчитанная по
         // прежней цепочке сказала бы про набор полей, которого уже не будет.
-        if (spec.Parent is { Length: > 0 }) type.SetParent(parentId);
+        var parentChanged = spec.Parent is { Length: > 0 } && type.ParentId != parentId;
+        if (parentChanged) type.SetParent(parentId);
         EnsureCarrierUnchanged(type, spec);
         EnsureKindUnchanged(type, spec);
         EnsureCardinalityHolds(tags, type.WithSchema(projected), all, spec);
+        if (cmd.SkipUnchanged && !parentChanged && type.EditLevel == spec.Level && type.Module == spec.Module
+            && JsonElement.DeepEquals(type.Schema.RootElement, projected.RootElement))
+        {
+            projected.Dispose();
+            return type;
+        }
         type.UpdateSchema(projected);
         // Уровень и владелец — свойства модуля, и он их подтверждает каждым стартом.
         // Название и группу НЕ трогаем после создания: их правит администратор, и возвращать их
