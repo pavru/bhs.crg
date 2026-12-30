@@ -39,11 +39,19 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         public Func<CancellationToken, Task>? AfterHolderCheck { get; set; }
         public Func<CancellationToken, Task>? BeforeReferenceLock { get; set; }
         public Func<CancellationToken, Task>? AfterTypeLocks { get; set; }
+        public Func<CancellationToken, Task>? BeforeProjectionUpdate { get; set; }
         public (string SqlPrefix, Func<CancellationToken, Task> Write)? AfterRestoreGate { get; set; }
 
         public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
+            if (BeforeProjectionUpdate is { } beforeUpdate
+                && command.CommandText.StartsWith("UPDATE document_types", StringComparison.Ordinal)
+                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))
+            {
+                BeforeProjectionUpdate = null;
+                await beforeUpdate(cancellationToken);
+            }
             if (BeforeReferenceLock is { } write
                 && command.CommandText.Contains("pg_try_advisory_xact_lock_shared(", StringComparison.Ordinal)
                 && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))

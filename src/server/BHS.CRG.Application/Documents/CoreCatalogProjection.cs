@@ -152,6 +152,18 @@ public sealed class CoreCatalogProjectionHandler(
         IReadOnlyList<DocumentType> all, DocumentType[] affectedTypes) =>
         spec == CoreRecordTypes.Unit ? CoreDirectories.SystemFamily(all, spec.Code, root.Id).Values.ToArray() : affectedTypes;
 
+    public static HashSet<Guid> ProjectionTypeIds(IEnumerable<ModuleTypeSpec> specs, IReadOnlyList<DocumentType> all)
+    {
+        var ids = new HashSet<Guid>();
+        foreach (var spec in specs)
+        {
+            if (!TypeOwner.IsCore(spec.Module)) continue;
+            if (Locate(spec, all).Root is { } root)
+                ids.UnionWith(DataCheckTypes(spec, root, all, Family(root, all)).Select(type => type.Id));
+        }
+        return ids;
+    }
+
     private static string? VisibilityProblem(DocumentType[] dataTypes) =>
         dataTypes.Any(type => type.Visibility != TypeVisibility.Shared)
             ? "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам."

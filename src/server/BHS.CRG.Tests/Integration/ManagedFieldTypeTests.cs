@@ -5,6 +5,7 @@ using BHS.CRG.Api.Auth;
 using BHS.CRG.Api.Modules;
 using BHS.CRG.Application.Schema;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using BHS.CRG.Application.Catalog;
 using BHS.CRG.Application.Common;
@@ -17,6 +18,7 @@ using BHS.CRG.Tests.Support;
 using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace BHS.CRG.Tests.Integration;
 
@@ -141,8 +143,6 @@ public sealed class ManagedFieldTypeTests(IntegrationTestFixture fixture) : IAsy
     [Fact]
     public async Task ModuleDeclarationsProjectBeforeTheirSchemaAndSkipDisabledModules()
     {
-        using var scope = fixture.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var optionId = Guid.NewGuid();
         var primitiveId = Guid.NewGuid();
         var disabledId = Guid.NewGuid();
@@ -158,16 +158,13 @@ public sealed class ManagedFieldTypeTests(IntegrationTestFixture fixture) : IAsy
         ])]);
         var disabled = new FieldTypeProbeModule("probe-disabled",
             [new ModuleEnumType(disabledId, "probe-disabled-list", "Перечисление отключённого модуля", [])], []);
-        using var services = new ServiceCollection()
-            .AddSingleton(new ModuleRegistry([enabled], [disabled]))
-            .AddSingleton(db)
-            .AddSingleton(scope.ServiceProvider.GetRequiredService<IMediator>())
-            .AddSingleton(scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>())
-            .AddLogging()
-            .BuildServiceProvider();
-
-        await services.ProjectModuleTypesAsync();
-        await services.ProjectModuleTypesAsync();
+        var registry = fixture.Services.GetRequiredService<ModuleRegistry>();
+        await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.Replace(ServiceDescriptor.Singleton(new ModuleRegistry(
+                [.. registry.Enabled, enabled], [.. registry.Disabled, disabled])))));
+        using var scope = host.Services.CreateScope();
+        await scope.ServiceProvider.ProjectModuleTypesAsync();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
         var saved = await db.EnumTypes.SingleAsync(type => type.Id == optionId);
         Assert.Equal(enabled.Code, saved.Module);

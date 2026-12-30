@@ -58,6 +58,7 @@ public partial class DomainObjectRepository(AppDbContext db) : Repository<Domain
         await using var own = Db.Database.CurrentTransaction is null
             ? await Db.Database.BeginTransactionAsync(ct)
             : null;
+        await CatalogTypeReplacementLock.EnsureReferenceAsync(Db, entry.CompositeTypeId, ct);
         // Версию читаем ТЕМ ЖЕ запросом, что берёт блокировку: прочитанная до неё была бы прошлым.
         // «xid» приводится через текст — прямого приведения к числу у него нет.
         var stored = await Db.Database
