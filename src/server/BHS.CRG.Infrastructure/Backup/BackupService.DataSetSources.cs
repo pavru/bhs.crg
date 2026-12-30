@@ -9,9 +9,10 @@ namespace BHS.CRG.Infrastructure.Backup;
 public partial class BackupService
 {
     private async Task CheckDataSetSourceTargetsAsync(
-        Dictionary<Guid, TypeNamesake> replaced, HashSet<Guid> copiedSources, CancellationToken ct)
+        TypeReplacementPlan replaced, HashSet<Guid> copiedSources, CancellationToken ct)
     {
-        if (replaced.Count == 0) return;
+        var catalogTypes = replaced.Catalogs?.Removed;
+        if (replaced.Namesakes.Count == 0 && (catalogTypes is null || catalogTypes.Count == 0)) return;
 
         // Включает источники из копии. Прежние оборванные ссылки вне заменяемых типов допустимы.
         var configured = db.DataSetSources
@@ -27,15 +28,21 @@ public partial class BackupService
 
         await foreach (var source in configured.AsAsyncEnumerable().WithCancellation(ct))
             foreach (var target in source.Settings.Targets())
-                if (replaced.TryGetValue(target.TypeId, out var type))
+            {
+                var namesake = replaced.Namesakes.GetValueOrDefault(target.TypeId);
+                var type = namesake?.Local ?? catalogTypes?.GetValueOrDefault(target.TypeId);
+                if (type is not null)
                 {
                     var location = $"public.dataset_sources.{target.Location}";
                     if (copiedSources.Contains(source.Id))
                         throw new ConflictException($"Источник данных «{source.Name}» ({source.Id}) из копии ссылается " +
-                            $"на заменяемый тип «{type.Local.Name}» ({target.TypeId}) в {location}. " +
+                            $"на заменяемый тип «{type.Name}» ({target.TypeId}) в {location}. " +
                             "Исправьте ссылку в источнике данных и создайте новую резервную копию.");
-                    throw new ConflictException(Occupied(type.Copy, $"источник данных «{source.Name}» ({source.Id}), {location}"));
+                    throw new ConflictException(namesake is not null
+                        ? Occupied(namesake.Copy, $"источник данных «{source.Name}» ({source.Id}), {location}")
+                        : $"Справочник «{type.Name}» нельзя заменить: его держит источник данных «{source.Name}», {location}.");
                 }
+            }
     }
 
     private static BackupDataSetSource StructuralTableSource(BackupDataSetSource source, HashSet<Guid> systemFileIds)

@@ -1,4 +1,6 @@
 using System.Data.Common;
+using BHS.CRG.Api.Modules;
+using BHS.CRG.Application.Backup;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Work;
 using Microsoft.AspNetCore.Hosting;
@@ -11,8 +13,19 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
 {
+    private readonly bool restoreCatalogDefinitions;
+    private readonly bool workEnabled = true;
+
+    public WorkCatalogRestoreHost() { }
+
+    internal WorkCatalogRestoreHost(bool restoreCatalogDefinitions, bool workEnabled = true)
+    {
+        this.restoreCatalogDefinitions = restoreCatalogDefinitions;
+        this.workEnabled = workEnabled;
+    }
+
     internal EditBeforeTypeDelete BeforeTypeDelete { get; } = new();
-    protected override string ModuleCode => WorkModule.ModuleCode;
+    protected override string ModuleCode => workEnabled ? WorkModule.ModuleCode : "id";
     protected override string DatabaseSuffix => "unfworkrestore";
     protected override bool UseConnectionPooling => false;
 
@@ -20,7 +33,12 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
     {
         base.ConfigureWebHost(builder);
         builder.ConfigureTestServices(services =>
-            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(BeforeTypeDelete)));
+        {
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(BeforeTypeDelete));
+            if (restoreCatalogDefinitions)
+                services.AddScoped<IRestoreAftercare>(provider =>
+                    ActivatorUtilities.CreateInstance<ModuleTypesRestoreAftercare>(provider, true));
+        });
     }
 
     internal sealed class EditBeforeTypeDelete : DbCommandInterceptor
