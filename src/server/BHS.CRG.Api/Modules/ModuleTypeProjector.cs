@@ -25,9 +25,12 @@ namespace BHS.CRG.Api.Modules;
 /// модуля и у миграции справочников; тихая версия этого отказа кончается печатью, печатающей
 /// пустоту.</para>
 /// </summary>
-public static class ModuleTypeProjector
+public static partial class ModuleTypeProjector
 {
     private const string PreviousWorkLineCode = "СтрокаРаботыСведения";
+
+    private static ValueTask<DocumentType?> ProjectTypeAsync(IMediator mediator, ModuleTypeSpec spec, CancellationToken ct) =>
+        mediator.Send(new ProjectModuleTypeCommand(spec, SkipUnchanged: true), ct);
 
     /// <summary>Порядок зависимых объявлений, который выполнялся в 3.6.16.</summary>
     public static IReadOnlyList<ModuleTypeSpec> PreviousCatalogSpecs(ModuleRegistry registry) =>
@@ -84,10 +87,12 @@ public static class ModuleTypeProjector
     /// не гадаем: сообщение, разошедшееся с действительностью, отправило бы администратора чинить
     /// не то.
     /// </summary>
-    private static async Task LogSkipAsync(IServiceProvider services, ModuleTypeSpec spec, CancellationToken ct)
+    private static async Task LogSkipAsync(IServiceProvider services, ModuleTypeSpec spec, CancellationToken ct,
+        ICollection<string>? warnings = null)
     {
         var all = await services.GetRequiredService<IRepository<DocumentType>>().GetAllAsync(ct);
-        var log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
+        ILogger log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
+        if (warnings is not null) log = new RestoreWarningLogger(log, warnings);
 
         if (TypeOwner.IsCore(spec.Module) && CoreDirectories.IsSystemDirectory(spec.Code)
             && CoreDirectories.Root(all, spec.Code).Ambiguous)
@@ -163,6 +168,19 @@ public static class ModuleTypeProjector
             "Тип «{Code}» не заведён, а причину по базе установить не удалось. Сообщите о " +
             "находке: пропуск без объяснения — это отсутствующая запись, которую никто не искал.",
             spec.Code);
+    }
+
+    private sealed class RestoreWarningLogger(ILogger logger, ICollection<string> warnings) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => logger.BeginScope(state);
+        public bool IsEnabled(LogLevel level) => logger.IsEnabled(level);
+
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            logger.Log(level, id, state, exception, formatter);
+            warnings.Add(formatter(state, exception));
+        }
     }
 
     private static ModuleTypeSpec Translate(string moduleCode, ModuleRecordType declared) => new(

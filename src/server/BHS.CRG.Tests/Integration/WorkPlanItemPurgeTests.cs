@@ -126,7 +126,8 @@ public sealed class WorkPlanItemPurgeTests(WorkPlanItemPurgeHost host) : IClassF
         var metre = (await seed.SendAsync(new GetCommonDataEntryQuery(world.Unit)))!;
         var unit = await seed.RecordAsync(metre.CompositeTypeId, "Условная единица");
         var item = await AddItemAsync(world.WorkType, world.SiteA, unit.Id);
-        using var admin = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogPurge, CorePermissions.CatalogEdit);
+        using var admin = await GrantedSignIn.WithPermissionsAsync(host,
+            CorePermissions.CatalogPurge, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
 
         var blocked = await ConflictAsync(admin.DeleteAsync($"/api/common-data/{unit.Id}"));
         AssertCounts(blocked.GetProperty("planItemsPurge"), planItems: 1, constructions: 1, references: 0);

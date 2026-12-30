@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { apiClient } from '@/shared/api/client';
 import type { SchemaDefinition } from '@/shared/api/schema';
@@ -41,10 +41,14 @@ function openEditor(child: DocumentType, ancestors: DocumentType[]) {
       </TypeEditorProvider>
     </SnackbarProvider>
   </QueryClientProvider>);
-  return async () => {
+  return async (expectedError?: string) => {
     const registration = publish.mock.lastCall;
     expect(registration?.[1]).toBe(true);
-    await act(async () => { await registration?.[2](); });
+    await act(async () => {
+      const saved = registration?.[2]();
+      if (expectedError) await expect(saved).rejects.toThrow(expectedError);
+      else await saved;
+    });
     const [url, body] = vi.mocked(apiClient.put).mock.lastCall ?? [];
     expect(url).toBe(`/document-types/${child.id}/schema`);
     return JSON.parse((body as { schema: string }).schema) as SchemaDefinition;
@@ -52,6 +56,33 @@ function openEditor(child: DocumentType, ancestors: DocumentType[]) {
 }
 
 const inclusion = (key: string) => screen.getByRole<HTMLButtonElement>('switch', { name: `Поле ${key}: включено` });
+
+it.each(['ЕдиницаИзмерения', 'Подтип единицы'])('предлагает перенос ключа только после успешного сохранения %s', async code => {
+  const root = type('ЕдиницаИзмерения', { fields: [] });
+  const unit = type(code, { fields: [{ key: 'КраткоеИмя', title: 'Краткое имя', type: 'string' }] },
+    code === root.id ? {} : { parentId: root.id });
+  const apply = openEditor(unit, code === root.id ? [] : [root]);
+  const oldKey = 'КраткоеИмя';
+  const newKey = 'Обозначение';
+  const migrationUrl = `/document-types/${unit.id}/migrate-field-key`;
+  fireEvent.click(screen.getByRole('button', { name: /Краткое имя/ }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Ключ поля' }), { target: { value: newKey } });
+
+  const refusal = 'Для переноса ключей системных единиц измерения требуется предметное право.';
+  vi.mocked(apiClient.put).mockRejectedValueOnce(Object.assign(new Error(refusal), {
+    response: { status: 403, data: { error: refusal } },
+  }));
+  await apply(refusal);
+  expect(screen.getByText(refusal)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Перенести данные' })).toBeNull();
+  expect(apiClient.post).not.toHaveBeenCalledWith(migrationUrl, expect.anything());
+
+  await apply();
+  expect(apiClient.put).toHaveBeenLastCalledWith(`/document-types/${unit.id}/schema`,
+    expect.objectContaining({ fieldKeyRenames: [{ oldKey, newKey }] }));
+  fireEvent.click(screen.getByRole('button', { name: 'Перенести данные' }));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(migrationUrl, { oldKey, newKey }));
+});
 
 it('сохраняет возврат защищённого поля на двух уровнях и исключение обычного поля', async () => {
   const root = type('Справочник', { fields: [

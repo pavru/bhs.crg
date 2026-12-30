@@ -95,7 +95,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
         var before = await identity.ReadAsync(default);
         var next = Guid.NewGuid();
         var manifest = WithProjectSections(CopyWithTypeUpdate(target, renameInPlace), next);
-        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit);
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
         ArrangeWriteAtRestoreGate(target.Id, writeFirst, "LOCK TABLE constructions", async ct =>
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);

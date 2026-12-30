@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
 import { saveBlob } from './attachments';
+import { refreshCatalogTypeViews } from './systemCatalog';
 import type {
   BackupFileInfo, BackupFilesResponse, BackupScheduleSettings, BackupScope, BackupSizeEstimate,
   RestoreReport,
@@ -99,9 +100,11 @@ export function useDeleteBackupFile() {
  * транспорта перестал решать, какую копию система согласна принять.
  */
 export function useRestoreFromFile() {
+  const cache = useQueryClient();
   return useMutation({
     mutationFn: async (fileName: string) =>
       (await apiClient.post<RestoreReport>('/backup/restore', { fileName })).data,
+    onSuccess: () => refreshCatalogTypeViews(cache),
   });
 }
 

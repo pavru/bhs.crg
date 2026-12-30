@@ -25,6 +25,7 @@ public partial class CommonDataHandlers(
     IActivityLog journal,
     IDataSetResolver dataSetResolver,
     ILevelProfileService levelProfiles,
+    UnitCatalogWrites unitWrites,
     BHS.CRG.Application.Resolution.IObjectResolver objectResolver) :
     IRequestHandler<CreateCommonDataEntryCommand, DomainObject>,
     IRequestHandler<UpdateCommonDataEntryCommand, DomainObject>,
@@ -44,6 +45,7 @@ public partial class CommonDataHandlers(
         // Запись общих данных — DomainObject БЕЗ документной фасеты (issue #84).
         var type = await typeRepo.GetByIdAsync(cmd.CompositeTypeId, ct)
             ?? throw new NotFoundException($"DocumentType {cmd.CompositeTypeId} not found");
+        await unitWrites.EnsureAllowedAsync([type.Id], ct);
         TypeStorageRules.EnsureCommonPathAllowed(type);
         // Охрана записи (issue #957): у создания «как лежит» — ничего, поэтому всё содержимое
         // вносится этой записью, и запертое поле нельзя заполнить даже впервые.
@@ -54,7 +56,7 @@ public partial class CommonDataHandlers(
         if (!cmd.CreateAnyway) await EnsureNoArchivedTwinAsync(cmd, ct);
 
         var entry = DomainObject.Create(cmd.CompositeTypeId, cmd.DisplayName, cmd.Data, cmd.Scope, cmd.ScopeId, cmd.Aliases);
-        await objects.CreateCatalogEntryAsync(entry, ct);
+        await objects.CreateCatalogEntryAsync(entry, ct, token => unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], token));
         return entry;
     }
 
@@ -95,6 +97,7 @@ public partial class CommonDataHandlers(
     public async ValueTask<DomainObject> Handle(UpdateCommonDataEntryCommand cmd, CancellationToken ct)
     {
         var entry = await repo.GetByIdAsync(cmd.Id, ct) ?? throw new NotFoundException();
+        await unitWrites.EnsureAllowedAsync([entry.CompositeTypeId], ct);
         await EnsureCommonPathAsync(entry, ct);
         // Версия сверяется ДВАЖДЫ (issue #1214): здесь — чтобы устаревшая правка получила отказ, не
         // дожидаясь чтения наборов и охраны, — и ещё раз при записи, под блокировкой строки.
@@ -112,9 +115,15 @@ public partial class CommonDataHandlers(
         // пронесла бы мимо охраны что угодно (issue #957).
         await Schema.WriteGuard.EnsureAllowedAsync(
             entry.Data, data, entry.CompositeTypeId, typeRepo, primitiveRepo, objects, ct);
-        entry.Update(cmd.DisplayName, data, cmd.Aliases);
-        repo.Update(entry);
-        await objects.SaveSeenAsync(entry, cmd.Seen, ct);
+
+        async Task ApplyAsync(CancellationToken token)
+        {
+            await unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], token);
+            entry.Update(cmd.DisplayName, data, cmd.Aliases);
+            repo.Update(entry);
+        }
+
+        await objects.SaveSeenAsync(entry, cmd.Seen, ct, ApplyAsync);
         return entry;
     }
 
@@ -173,6 +182,7 @@ public partial class CommonDataHandlers(
     {
         await using var locked = await objects.ReadForUpdateAsync([id], ct);
         var entry = locked.Objects.SingleOrDefault() ?? throw new NotFoundException();
+        await unitWrites.EnsureAllowedAsync([entry.CompositeTypeId], ct);
         TypeStorageRules.EnsureClassificationPath(entry.CompositeTypeId);
         await EnsureCoreFreeAsync(id, ct, offerPlanItemPurge);
         // issue #1094: и данные модулей. Индекс ссылок ядра видит только таблицы ядра — позиция
@@ -180,6 +190,7 @@ public partial class CommonDataHandlers(
         // ⚠️ ПОСЛЕДНИМ из отказов: по нему адрес предлагает принудительное удаление, а предлагать
         // его записи, которую держит ещё и ядро, нельзя.
         var release = moduleGate(await holders.FindAsync([id], ct));
+        await unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], ct);
         repo.Remove(entry);
         await locked.SaveAsync(ct);
         return (entry, release);

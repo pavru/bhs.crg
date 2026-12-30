@@ -24,6 +24,7 @@ public class DocumentTypeHandlers(
     IRecordHolders holders,
     IActivityLog journal,
     TagCatalog tags,
+    UnitCatalogWrites unitWrites,
     IDocumentTypeCapabilities capabilities) :
     IRequestHandler<CreateDocumentTypeCommand, DocumentType>,
     IRequestHandler<UpdateDocumentTypeCommand, DocumentType>,
@@ -70,6 +71,7 @@ public class DocumentTypeHandlers(
                 DocumentTypeSchemaReader.IsSameOrDescendant(type.Id, cmd.TypeId, current)).ToArray();
             if (!typeIds.SetEquals(affectedTypes.Select(type => type.Id)))
                 throw new ConflictException("Состав подтипов изменился. Повторите перенос ключа.");
+            await unitWrites.EnsureAllowedAsync(typeIds, ct, current.Values.ToArray());
             foreach (var type in affectedTypes)
                 SchemaEditPolicy.EnsureCanMigrateFieldKey(type, cmd.OldKey, cmd.NewKey, current);
 
@@ -122,9 +124,10 @@ public class DocumentTypeHandlers(
         await using var rows = await objectRepo.ReadForUpdateAsync(
             cmd.Fixes.Select(f => f.InstanceId).Distinct().ToList(), ct);
         var locked = rows.Objects.ToDictionary(o => o.Id);
-        foreach (var row in rows.Objects) TypeStorageRules.EnsureClassificationPath(row.CompositeTypeId);
         Dictionary<Guid, DocumentType> typesById = locked.Count == 0
             ? [] : (await repo.ReadStableDefinitionsAsync(ct)).ToDictionary(t => t.Id);
+        await unitWrites.EnsureAllowedAsync(rows.Objects.Select(row => row.CompositeTypeId), ct, typesById.Values.ToArray());
+        foreach (var row in rows.Objects) TypeStorageRules.EnsureClassificationPath(row.CompositeTypeId);
         Dictionary<Guid, PrimitiveType>? primitivesById = null;
         // Группируем по инстансу — одну мутацию Data на инстанс. Осиротевшие пути — ключи
         // объектов (не индексы массива), поэтому порядок применения внутри инстанса не сдвигает пути.
@@ -437,6 +440,7 @@ public class DocumentTypeHandlers(
 
         // Уровень правки (ТЗ CORE-19.1): что администратору можно сделать со схемой ЭТОГО типа.
         // Проверка идёт ДО записи и сравнивает старую схему с новой по полям модуля.
+        await unitWrites.EnsureSchemaKeyChangeAllowedAsync(dt, cmd.Schema, cmd.FieldKeyRenames, all, ct);
         EnsureSchemaEdit(dt, dt.Schema, cmd.Schema);
         SchemaEditPolicy.EnsureCanChangeFieldKeys(dt, cmd.Schema, cmd.FieldKeyRenames, all);
         await FieldTypeDependencies.ValidateNewAsync(dt.Module, cmd.Schema, dt.Schema, primitiveRepo, enumRepo, ct);

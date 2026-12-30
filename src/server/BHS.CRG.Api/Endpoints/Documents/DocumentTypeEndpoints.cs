@@ -33,10 +33,13 @@ public static class DocumentTypeEndpoints
             var byId = types.ToDictionary(type => type.Id);
             var doors = OwnDoorTypes.Select(types);
             var units = WorkTypeEndpoints.UnitTypes(types);
-            var canEdit = (await permissions.ForAsync(user, ct)).Contains(CorePermissions.TypesEdit);
+            var grants = await permissions.ForAsync(user, ct);
+            var canEdit = grants.Contains(CorePermissions.TypesEdit);
+            var canPurge = grants.Contains(CorePermissions.CatalogPurge);
+            var restrictedUnits = canPurge && !grants.Contains(CorePermissions.UnitsEdit) ? UnitCatalogWrites.Family(types) : null;
             return Results.Ok(types.Where(dt => filter is null || dt.Kind == filter)
                 .Select(dt => TypeView(dt, capabilities, canEdit, fields.GetValueOrDefault(dt.Id) ?? [], byId,
-                    doors, types, units)));
+                    doors, types, units, canPurge && restrictedUnits?.Contains(dt.Id) != true)));
         });
 
         g.MapGet("/{id:guid}", async (Guid id, IMediator m, IDocumentTypeCapabilities capabilities,
@@ -175,7 +178,7 @@ public static class DocumentTypeEndpoints
     private static object TypeView(DocumentType dt, IDocumentTypeCapabilities capabilities,
         bool canEdit, IReadOnlyList<ClassificationMembershipField> systemFields,
         IReadOnlyDictionary<Guid, DocumentType> byId, OwnDoorTypes.Selection doors,
-        IReadOnlyList<DocumentType> types, IReadOnlyCollection<Guid> units)
+        IReadOnlyList<DocumentType> types, IReadOnlyCollection<Guid> units, bool? canPurgeBatch = null)
     {
         var managed = capabilities.IsSystemManaged(dt);
         var protectedKeys = TypeOwnershipRules.ProtectedInheritedFieldKeys(dt, byId);
@@ -188,6 +191,7 @@ public static class DocumentTypeEndpoints
             dt.Module, dt.Storage, dt.EditLevel, dt.Visibility, dt.ReadChannels, dt.Schema, dt.PluginBindings,
             dt.CreatedAt, dt.UpdatedAt, AcceptanceFields = capabilities.SupportsAcceptance(dt),
             IsSystemManaged = managed,
+            CanPurgeBatch = canPurgeBatch,
             OwnDoorCode = family?.Door.TypeCode,
             OwnDoorRootId = family?.RootId,
             OwnDoorPreferredRootId = family is null ? null : doors.ByCode.GetValueOrDefault(family.Door.TypeCode)?.RootId,

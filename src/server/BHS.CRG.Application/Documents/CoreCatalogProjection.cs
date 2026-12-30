@@ -12,6 +12,11 @@ using Mediator;
 
 namespace BHS.CRG.Application.Documents;
 
+/// <summary>Применяет целевое объявление к одному существующему справочнику.</summary>
+public sealed record ProjectCoreCatalogCommand(ModuleTypeSpec Spec) : IRequest<CoreCatalogProjectionResult>;
+
+public sealed record CoreCatalogProjectionResult(bool NeedsCreation, string? Reason = null);
+
 /// <summary>Предварительная проверка справочников ядра по целевым объявлениям.</summary>
 public sealed record CoreCatalogInventoryQuery(bool IncludeIncomingReferrers = false)
     : IRequest<IReadOnlyList<CoreCatalogInventory>>;
@@ -34,9 +39,45 @@ public sealed class CoreCatalogProjectionHandler(
     IReferenceIndex references,
     TagCatalog tags,
     IMediator mediator)
-    : IRequestHandler<CoreCatalogInventoryQuery, IReadOnlyList<CoreCatalogInventory>>
+    : IRequestHandler<CoreCatalogInventoryQuery, IReadOnlyList<CoreCatalogInventory>>,
+      IRequestHandler<ProjectCoreCatalogCommand, CoreCatalogProjectionResult>
 {
     private const string FieldsProperty = "fields";
+
+    public async ValueTask<CoreCatalogProjectionResult> Handle(ProjectCoreCatalogCommand command, CancellationToken ct)
+    {
+        var spec = command.Spec;
+        var all = await types.GetAllAsync(ct);
+        var (root, reason) = Locate(spec, all);
+        if (root is null)
+        {
+            reason ??= TargetProblem(spec, all);
+            return new(reason is null, reason);
+        }
+
+        var family = Family(root, all);
+        var textPrimitives = spec == CoreRecordTypes.Nomenclature ? await ReadTextPrimitivesAsync(ct) : [];
+        var (draft, unitKey, problem) = Plan(spec, root, all, family, textPrimitives);
+        using var plannedSchema = draft;
+        var dataTypes = DataCheckTypes(spec, root, all, family);
+        reason ??= problem ?? VisibilityProblem(dataTypes);
+        if (reason is not null || draft is null) return new(false, reason);
+
+        var rows = await ReadRowsAsync(dataTypes, ct);
+        reason = await CheckDataAsync(spec, root, draft, unitKey, all, rows, await links.AnyAsync(ct), ct);
+        if (reason is not null) return new(false, reason);
+
+        if (TypeOwner.IsCore(root.Module) && root.EditLevel == spec.Level
+            && JsonElement.DeepEquals(root.Schema.RootElement, draft.RootElement))
+            return new(false);
+
+        root.UpdateSchema(JsonDocument.Parse(draft.RootElement.GetRawText()));
+        root.SetOwner(TypeOwner.Core);
+        root.SetLevel(spec.Level);
+        types.Update(root);
+        await types.SaveChangesAsync(ct);
+        return new(false);
+    }
 
     public async ValueTask<IReadOnlyList<CoreCatalogInventory>> Handle(CoreCatalogInventoryQuery query, CancellationToken ct)
     {
@@ -66,8 +107,7 @@ public sealed class CoreCatalogProjectionHandler(
             using var plannedSchema = draft;
             // Наследуемые поля могут меняться у типов, чьи карточки обслуживает другой справочник.
             var dataCheckTypes = spec == CoreRecordTypes.Unit ? catalogTypes : affectedTypes;
-            if (dataCheckTypes.Any(type => type.Visibility != TypeVisibility.Shared))
-                problem ??= "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам.";
+            problem ??= VisibilityProblem(dataCheckTypes);
             var schemaToCheck = reason is null && problem is null ? draft : null;
             var typesToRead = schemaToCheck is not null ? dataCheckTypes : readableTypes;
             var rows = await ReadRowsAsync(typesToRead, ct);
@@ -108,6 +148,15 @@ public sealed class CoreCatalogProjectionHandler(
         return result;
     }
 
+    private static DocumentType[] DataCheckTypes(ModuleTypeSpec spec, DocumentType root,
+        IReadOnlyList<DocumentType> all, DocumentType[] affectedTypes) =>
+        spec == CoreRecordTypes.Unit ? CoreDirectories.SystemFamily(all, spec.Code, root.Id).Values.ToArray() : affectedTypes;
+
+    private static string? VisibilityProblem(DocumentType[] dataTypes) =>
+        dataTypes.Any(type => type.Visibility != TypeVisibility.Shared)
+            ? "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам."
+            : null;
+
     private static (DocumentType? Root, string? Reason) Locate(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
     {
         if (spec == CoreRecordTypes.Nomenclature)
@@ -120,7 +169,7 @@ public sealed class CoreCatalogProjectionHandler(
         var (root, ambiguous) = CoreDirectories.IsSystemDirectory(spec.Code)
             ? CoreDirectories.Root(all, spec.Code)
             : CoreDirectories.ChooseRoot(all, spec.Code, type => type.Code);
-        if (root is null && !ambiguous && spec.Code == CoreRecordTypes.WorkTypeCode)
+        if (root is null && !ambiguous && spec.Code is CoreRecordTypes.WorkTypeCode or CoreRecordTypes.WorkVariantCode)
             (root, ambiguous) = CoreDirectories.ChooseRoot(all, spec.Code, type => type.Code);
         if (ambiguous)
             return (null, $"Нет однозначного корня «{spec.Code}»: найдены варианты кода в разных регистрах.");
@@ -145,9 +194,10 @@ public sealed class CoreCatalogProjectionHandler(
             || schema[FieldsProperty] is { } member && member is not JsonArray)
             return (null, null, $"Определение «{root.Code}» не содержит корректную схему полей.");
 
-        var target = CoreDirectories.Root(all, CoreRecordTypes.UnitCode).Type;
+        var targetCode = TargetCode(spec);
+        var target = CoreDirectories.Root(all, targetCode).Type;
         var byId = all.ToDictionary(type => type.Id);
-        var targetFamily = CoreDirectories.ReferenceFamily(all, CoreRecordTypes.UnitCode)?.Keys.ToHashSet() ?? [];
+        var targetFamily = CoreDirectories.ReferenceFamily(all, targetCode)?.Keys.ToHashSet() ?? [];
         var effective = DocumentTypeSchemaReader.EffectiveFields(root.Id, byId);
         var tagged = SchemaTags.TaggedFieldsInSchemaOrder(root, all);
         var local = LocalFields(root.Schema.RootElement).GroupBy(field => field.GetProperty("key").GetString()!).ToArray();
@@ -170,7 +220,8 @@ public sealed class CoreCatalogProjectionHandler(
                 CoreRecordTypes.NameField => workIdentity.ElementAtOrDefault(1),
                 _ => null,
             } : null;
-            var fallbackName = declared.Key == CoreRecordTypes.NameField && spec.Code != CoreRecordTypes.WorkTypeCode
+            var fallbackName = declared.Key == CoreRecordTypes.NameField
+                && spec.Code is not (CoreRecordTypes.WorkTypeCode or CoreRecordTypes.WorkVariantCode)
                 && !effective.Any(field => field.Key == declared.Key)
                 ? tagged.Where(tag => tag.Tag.Code == FunctionalTag.Identity).Select(tag => tag.Key)
                     .Distinct().Take(2).ToArray() : [];
@@ -373,49 +424,61 @@ public sealed class CoreCatalogProjectionHandler(
     private static bool LooksLikeArticle(SchemaFieldInfo field) => field.Type is CoreRecordTypes.StringFieldType or "text"
         && !field.Locked && !field.Computed && CoreDirectories.IsLegacyArticleField(field.Key, field.Title);
 
-    private async Task<string?> CheckDataAsync(ModuleTypeSpec spec, DocumentType root, JsonDocument draft, string? unitKey,
+    private async Task<string?> CheckDataAsync(ModuleTypeSpec spec, DocumentType root, JsonDocument draft, string? referenceKey,
         IReadOnlyList<DocumentType> all, IReadOnlyList<DomainObject> rows, bool hasLinks, CancellationToken ct)
     {
-        if (hasLinks && ((await mediator.Send(new IdentityImpactQuery(root.Id, draft), ct)).AffectedLinks > 0
-            || (await mediator.Send(new MaterialIdentityImpactQuery(root.Id, draft), ct)) is
-                { AffectedLinks: > 0 } or { UnverifiedLinks: > 0 }))
+        if (hasLinks && await HasQualityLinkRiskAsync(mediator, root.Id, draft, ct))
             return "Проекция изменила бы ключ подбора документов качества. Нужна предварительная сверка.";
 
         if (spec == CoreRecordTypes.Unit) return null;
-        var units = CoreDirectories.ReferenceFamily(all, CoreRecordTypes.UnitCode);
-        if (units is null) return TargetProblem(spec, all);
+        var variant = spec.Code == CoreRecordTypes.WorkVariantCode;
+        var targetCode = TargetCode(spec);
+        var targets = CoreDirectories.ReferenceFamily(all, targetCode);
+        if (targets is null) return TargetProblem(spec, all);
         var after = all.ToDictionary(type => type.Id);
         after[root.Id] = root.WithSchema(draft);
-        var unit = DocumentTypeSchemaReader.EffectiveFields(root.Id, after)
-            .FirstOrDefault(field => field.Key == unitKey && field.ReferenceOnly
-                && field.TypeId is { } target && units.ContainsKey(target));
-        if (unit is null) return "Поле системной единицы не найдено.";
+        var referenceField = DocumentTypeSchemaReader.EffectiveFields(root.Id, after)
+            .FirstOrDefault(field => field.Key == referenceKey && (variant || field.ReferenceOnly)
+                && field.TypeId is { } target && targets.ContainsKey(target));
+        if (referenceField is null)
+            return variant ? "Поле ссылки на вид работы не найдено." : "Поле системной единицы не найдено.";
         if (spec.Code == CoreRecordTypes.WorkTypeCode)
         {
             var workFamily = CoreDirectories.ReferenceFamily(all, spec.Code)
                 ?? CoreDirectories.SystemFamily(all, spec.Code, root.Id);
             var workRows = rows.Where(row => workFamily.ContainsKey(row.CompositeTypeId)).ToArray();
-            var unitTypes = units.Keys.ToHashSet();
+            var unitTypes = targets.Keys.ToHashSet();
             var previous = workRows.Select(row => row.CompositeTypeId).Distinct()
                 .ToDictionary(id => id, id => WorkTypeKeys.Of(workFamily[id], all, unitTypes));
             if (workRows.Any(row => CoreDirectories.Reference(row.Data.RootElement,
                 previous[row.CompositeTypeId].ReadUnitKey(row.Data.RootElement)) is { } old
-                && old != CoreDirectories.Reference(row.Data.RootElement, unit.Key)))
+                && old != CoreDirectories.Reference(row.Data.RootElement, referenceField.Key)))
                 return "Проекция изменила бы действующую единицу вида работы. Требуется предварительная сверка.";
         }
-        var ids = rows.Select(row => CoreDirectories.Reference(row.Data.RootElement, unit.Key))
+        if (variant && rows.Any(row => string.IsNullOrWhiteSpace(
+                CoreDirectories.Text(row.Data.RootElement, CoreRecordTypes.WorkVariantNameKey))))
+            return "Есть варианты работ без наименования. Требуется предварительная сверка.";
+
+        var ids = rows.Select(row => CoreDirectories.Reference(row.Data.RootElement, referenceField.Key))
             .OfType<Guid>().Distinct().ToArray();
-        var unitIds = CoreDirectories.SystemFamily(all, CoreRecordTypes.UnitCode, unit.TypeId!.Value).Keys.ToArray();
-        var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && unitIds.Contains(row.CompositeTypeId)
-            && row.ScopeLevel == CatalogScope.System && row.Facet == null, ct)).Select(row => row.Id).ToHashSet();
-        var invalid = rows.Count(row => UnitKind(row.Data.RootElement, unit.Key) switch
+        var targetIds = CoreDirectories.SystemFamily(all, targetCode, referenceField.TypeId!.Value).Keys.ToArray();
+        var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && targetIds.Contains(row.CompositeTypeId)
+            && (variant || row.ScopeLevel == CatalogScope.System) && row.Facet == null, ct)).Select(row => row.Id).ToHashSet();
+        var invalid = rows.Count(row => UnitKind(row.Data.RootElement, referenceField.Key) switch
         {
-            "empty" => unit.Required,
-            "reference" => !valid.Contains(CoreDirectories.Reference(row.Data.RootElement, unit.Key)!.Value),
+            "empty" => referenceField.Required,
+            "reference" => !valid.Contains(CoreDirectories.Reference(row.Data.RootElement, referenceField.Key)!.Value),
             _ => true,
         });
-        return invalid == 0 ? null : $"Поле «{unit.Key}»: карточек без допустимой ссылки на единицу — {invalid}.";
+        var targetName = variant ? "вид работы" : "единицу";
+        return invalid == 0 ? null : $"Поле «{referenceField.Key}»: карточек без допустимой ссылки на {targetName} — {invalid}.";
     }
+
+    internal static async ValueTask<bool> HasQualityLinkRiskAsync(IMediator mediator, Guid typeId, JsonDocument draft,
+        CancellationToken ct) =>
+        (await mediator.Send(new IdentityImpactQuery(typeId, draft), ct)).AffectedLinks > 0
+        || (await mediator.Send(new MaterialIdentityImpactQuery(typeId, draft), ct)) is
+            { AffectedLinks: > 0 } or { UnverifiedLinks: > 0 };
 
     private static bool Compatible(SchemaFieldInfo current, ModuleFieldSpec declared, IReadOnlySet<Guid> units) =>
         declared.Target is not null ? current.Type == declared.Type && current.TypeId is { } target && units.Contains(target)
@@ -430,11 +493,16 @@ public sealed class CoreCatalogProjectionHandler(
 
     private static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
+    private static string TargetCode(ModuleTypeSpec spec) =>
+        spec.Code == CoreRecordTypes.WorkVariantCode ? CoreRecordTypes.WorkTypeCode : CoreRecordTypes.UnitCode;
+
     private static string? TargetProblem(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
     {
         if (spec == CoreRecordTypes.Unit) return null;
-        var (root, ambiguous) = CoreDirectories.Root(all, CoreRecordTypes.UnitCode);
+        var (root, ambiguous) = CoreDirectories.Root(all, TargetCode(spec));
         if (root is not null) return null;
+        if (spec.Code == CoreRecordTypes.WorkVariantCode)
+            return ambiguous ? "Нет однозначного корня справочника видов работ." : "Системный справочник видов работ ещё не готов.";
         return ambiguous ? "Нет однозначного корня справочника единиц измерения."
             : "Системный справочник единиц ещё не готов.";
     }
