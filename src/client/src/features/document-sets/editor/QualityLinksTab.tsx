@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Icon } from '@/shared/ui/Icon';
 import { Check, VerifiedUser } from '@/shared/ui/icons';
 import { toggleInSet } from '@/shared/utils/toggleInSet';
@@ -6,7 +7,7 @@ import { Modal } from '@/shared/ui/Modal';
 import { useGetDocumentSet } from '@/shared/api/documentSets';
 import {
   useListQualityDocs, useListMaterialLinks, useSetMaterialLinks, useRemoveMaterialLink,
-  suggestLinks, useQualityMaterials,
+  qualityMaterialsKey, suggestLinks, useQualityMaterials,
   type LinkSuggestion, type QualityDocument, type MaterialLinkInput,
   type MaterialQualityLink,
 } from '@/shared/api/qualityDocs';
@@ -45,7 +46,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // подставился в чужой документ).
   const [scope, setScope] = useState<CatalogScope>('Set');
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerRows, setPickerRows] = useState<MaterialRow[]>([]);
   /**
    * Строка, для которой пикер открыт «в одиночку» (issue #680).
    *
@@ -68,7 +69,8 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // пустой (до #554), а в строке имя материала под рукой.
   const [breaking, setBreaking] = useState<{ link: MaterialQualityLink; label: string; row: MaterialRow } | null>(null);
 
-  const { data: materials = EMPTY_MATERIALS, isFetching, isError, refetch } =
+  const queryClient = useQueryClient();
+  const { data: materials = EMPTY_MATERIALS, isFetching, isError, isSuccess, refetch } =
     useQualityMaterials(instance.id, instance.updatedAt, true);
   // Цепочка уровней комплекта (issue #587): раздел и стройка нужны и чтобы ЗАВЕСТИ связку выше
   // комплекта, и чтобы УВИДЕТЬ заведённую там — резолвер их учитывает с самого начала.
@@ -163,6 +165,18 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   // были разные — побеждала именная, потому что «Наименование» стоит в схеме раньше «Артикула».
   const findLink = (m: MaterialRow) => materialLinkFor(m, key => linkByKey.get(key));
   const materialsByKey = new Map(materials.map(row => [row.key, row]));
+  const selectedRows = materials.filter(row => selected.has(row.key));
+  const currentSelection = new Set(selectedRows.map(row => row.key));
+  if (isSuccess && !isFetching) {
+    // Устаревший ключ не должен вернуться в выбор при следующем перечитывании CSV.
+    if (currentSelection.size !== selected.size) setSelected(currentSelection);
+    // Уже открытый подбор относится ко всему исходному набору, а не к его оставшейся части.
+    if (pickerRows.some(row => !materialsByKey.has(row.key))) closePicker();
+    if (pendingLink?.chosen.some(row => !materialsByKey.has(row.key))) {
+      setPendingLink(null);
+      setSingleTarget(null);
+    }
+  }
   const otherBreakingRows = breaking ? materials.filter(row => row.key !== breaking.row.key
     && findLink(row)?.id === breaking.link.id) : [];
   const breaksLegacyLink = breaking !== null && [breaking.row, ...otherBreakingRows]
@@ -205,9 +219,6 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     return l ? { scope: l.scope, scopeId: l.scopeId ?? null } : undefined;
   };
 
-  /** Пикер открыт для одной строки — иначе для всего отмеченного. */
-  const pickerRows = singleTarget ? [singleTarget] : materials.filter(m => selected.has(m.key));
-
   /**
    * Область, которую видит пикер: САМАЯ ШИРОКАЯ из тех, куда лягут связки.
    *
@@ -221,17 +232,27 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
 
   function openPickerFor(m: MaterialRow) {
     setSingleTarget(m);
-    setPickerOpen(true);
+    setPickerRows([m]);
   }
 
   function openPickerForSelected() {
     setSingleTarget(null); // иначе окно откроется для строки, оставшейся от прошлого одиночного захода
-    setPickerOpen(true);
+    setPickerRows(selectedRows);
   }
 
   function closePicker() {
-    setPickerOpen(false);
+    setPickerRows([]);
     setSingleTarget(null);
+  }
+
+  function readCurrentRows(rows: readonly MaterialLinkInput[]) {
+    // Импорт из пикера может завершиться после перечитывания: проверяем текущий ответ кэша.
+    const latest = queryClient.getQueryState<MaterialRow[]>([...qualityMaterialsKey, instance.id, instance.updatedAt]);
+    const currentRows = new Map(latest?.data?.map(row => [row.key, row]));
+    if (rows.length > 0 && latest?.status === 'success' && latest.fetchStatus === 'idle'
+      && !latest.isInvalidated && rows.every(row => currentRows.has(row.key))) return currentRows;
+    linksToast.error('Материалы изменились или ещё загружаются. Обновите список и выберите материалы снова.');
+    return null;
   }
 
   /**
@@ -244,10 +265,11 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    */
   async function handlePick(doc: QualityDocument) {
     const chosen = pickerRows;
+    if (!readCurrentRows(chosen)) return;
     const assessment = assessBulkLink(chosen, m => m.idValues.join(' '), docHaystackText(doc));
 
     if (assessment.mismatched.length > 0) {
-      setPickerOpen(false);
+      setPickerRows([]);
       setPendingLink({ docId: doc.id, docName: doc.displayName, chosen, assessment });
       return;
     }
@@ -264,10 +286,8 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * окно и не сбрасывает выбор.
    */
   async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[]): Promise<boolean> {
-    if (isFetching || isError || rows.some(row => !materialsByKey.has(row.key))) {
-      linksToast.error('Материалы изменились или ещё загружаются. Обновите список и выберите материалы снова.');
-      return false;
-    }
+    const currentRows = readCurrentRows(rows);
+    if (!currentRows) return false;
     // Уровень выбран, а его id ещё не доехал (комплект перезагружается) — связку класть некуда:
     // с пустым scopeId она стала бы «на все разделы разом», чего в селекторе никто не выбирал.
     // Спрашиваем, только если селектор вообще участвует: перепривязке в своей области он не нужен.
@@ -278,7 +298,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
       await setLinks.mutateAsync({
         scope: group.scope, scopeId: group.scopeId,
         materials: group.materials.map(m => ({
-          key: m.key, label: m.label, materialTypeId: materialsByKey.get(m.key)?.materialTypeId,
+          key: m.key, label: m.label, materialTypeId: currentRows.get(m.key)?.materialTypeId,
         })),
         qualityDocumentId: docId,
       });
@@ -357,14 +377,13 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   const suggestCount = suggestionByKey.size;
 
   /** Выбранные строки, чья связка живёт ШИРЕ выбранного в селекторе уровня, — им правка уйдёт туда. */
-  const widerThanSelector = materials
-    .filter(m => selected.has(m.key))
+  const widerThanSelector = selectedRows
     .map(findLink)
     .filter((l): l is MaterialQualityLink => !!l && SCOPE_PRIORITY[l.scope] > SCOPE_PRIORITY[scope]);
 
   return (
     <div className="space-y-4">
-      <BulkSelectionBar selected={selected} setSelected={setSelected}
+      <BulkSelectionBar selected={currentSelection} setSelected={setSelected}
         openPickerForSelected={openPickerForSelected} scope={scope} widerThanSelector={widerThanSelector}>
         <ScopeToolbar isFetching={isFetching} refetch={refetch} materialsCount={materials.length}
           linkedCount={linkedCount} scope={scope} setScope={setScope}
@@ -380,7 +399,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
         </p>
       ) : (
         <MaterialsTable
-          materials={materials} selected={selected} toggle={toggle} colliding={colliding}
+          materials={materials} selected={currentSelection} toggle={toggle} colliding={colliding}
           findLink={findLink} suggestionByKey={suggestionByKey} scope={scope} scopeId={scopeId}
           docById={docById} docName={docName} setViewDoc={setViewDoc}
           openPickerFor={openPickerFor} setBreaking={setBreaking} acceptSuggestion={acceptSuggestion} />
@@ -414,7 +433,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
 
       {/* Область здесь — только про показ библиотеки и создание нового документа. Куда ляжет
           связка, решает linkMaterials: у строки со связкой это область ЕЁ связки (issue #681). */}
-      <LinkPickerModal open={pickerOpen} onClose={closePicker} allDocTypes={allDocTypes}
+      <LinkPickerModal open={pickerRows.length > 0} onClose={closePicker} allDocTypes={allDocTypes}
         scope={pickerScope.scope} scopeId={pickerScope.scopeId} materials={pickerRows} onPick={handlePick} />
 
       <Modal open={viewDoc !== null} onOpenChange={o => { if (!o) setViewDoc(null); }} title="Документ качества" wide>

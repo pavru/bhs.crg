@@ -369,6 +369,51 @@ it.each([
   else expect(validate).not.toHaveBeenCalled();
 });
 
+it.each([
+  { sourceMapping: true, canReadCsv: true }, { sourceMapping: false, canReadCsv: true },
+  { sourceMapping: false, canReadCsv: false },
+])('открывает качество для базовых строк CSV ($sourceMapping, право на CSV: $canReadCsv)', async ({ sourceMapping, canReadCsv }) => {
+  const docType = { ...sourceType, schema: { fields: [{ key: 'Материалы', type: 'array', typeId: materialType.id }] } };
+  const subtype = { ...materialType, id: 'material-subtype', parentId: materialType.id,
+    schema: { fields: [{ key: 'Качество', type: 'complex', tags: ['material.qualityDocLink'] }] } };
+  const instance = { ...originalDocument, requisites: {} };
+  const set: DocumentSet = { id: 'set', name: 'Комплект', sectionId: 'section',
+    createdAt: instance.createdAt, updatedAt: instance.updatedAt, instances: [instance] };
+  const mapping = { Наименование: 'N', Единица: '@@ref:{"strategy":"Identity","identityColumns":{"Наименование":"U"}}' };
+  const csv = { ...binding, targetFieldKey: 'Материалы', mapping: sourceMapping ? {} : mapping,
+    source: { ...binding.source, file: { format: 'Csv' }, materializeTypeId: sourceMapping ? materialType.id : null,
+      materializeMapping: sourceMapping ? mapping : null } };
+  const materialRows = ['м', 'шт'].map((unit, i) => ({
+    key: `кабель | 72c1e833-e267-4eba-8a02-19059049410${i}`, legacyKey: 'кабель | ',
+    label: `Кабель · ${unit}`, idValues: ['Кабель', unit], materialTypeId: materialType.id,
+  }));
+  const account = { permissions: ['id.document.read', 'core.types.read', ...(canReadCsv ? ['core.datasets.read'] : [])], modules: [] };
+  const materialsUrl = '/quality-docs/materials/doc';
+  const materials = vi.fn().mockResolvedValue({ data: materialRows });
+  vi.mocked(apiClient.get).mockImplementation(async url => {
+    if (url === '/account/access') return { data: account };
+    if (url === '/document-sets/set') return { data: set };
+    if (url === '/document-types') return { data: [docType, materialType, subtype] };
+    if (url === '/datasets/bindings') return { data: [csv] };
+    if (url === materialsUrl) return materials();
+    return { data: [] };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderDocumentEditor(client);
+  const quality = { name: 'Документы качества' };
+  if (!canReadCsv) {
+    await screen.findByRole('tab', { name: 'Генерация' });
+    await waitFor(() => expect(client.getQueryData(['datasets', 'bindings', instance.id])).toEqual([csv]));
+    expect(screen.queryByRole('tab', quality)).toBeNull();
+    expect(materials).not.toHaveBeenCalled();
+    return;
+  }
+  fireEvent.click(await screen.findByRole('tab', quality));
+  const panel = await screen.findByRole('tabpanel', quality);
+  for (const row of materialRows)
+    expect(await within(panel).findByRole('checkbox', { name: `Выбрать «${row.label}»` })).toBeDefined();
+});
+
 it.each([false, true])('игнорирует запоздалый GET привязок после удаления файла (редактор открыт: %s)', async keepOpen => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
   const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
