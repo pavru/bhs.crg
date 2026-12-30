@@ -164,6 +164,13 @@ public sealed class CoreCatalogProjectionHandler(
         return ids;
     }
 
+    public static void EnsureLockedProjectionTypes(IEnumerable<ModuleTypeSpec> specs,
+        IReadOnlyList<DocumentType> all, IReadOnlySet<Guid> locked)
+    {
+        if (!ProjectionTypeIds(specs, all).IsSubsetOf(locked))
+            throw new ConflictException("Состав справочников изменился во время подготовки проекции. Повторите операцию.");
+    }
+
     private static string? VisibilityProblem(DocumentType[] dataTypes) =>
         dataTypes.Any(type => type.Visibility != TypeVisibility.Shared)
             ? "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам."

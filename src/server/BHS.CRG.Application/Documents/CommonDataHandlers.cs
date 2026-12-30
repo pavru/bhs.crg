@@ -47,19 +47,19 @@ public partial class CommonDataHandlers(
             ?? throw new NotFoundException($"DocumentType {cmd.CompositeTypeId} not found");
         await unitWrites.EnsureAllowedAsync([type.Id], ct);
         TypeStorageRules.EnsureCommonPathAllowed(type);
-        var entry = DomainObject.Create(cmd.CompositeTypeId, cmd.DisplayName, cmd.Data, cmd.Scope, cmd.ScopeId, cmd.Aliases);
-        await objects.CreateCatalogEntryAsync(entry, ct, ValidateAsync);
-        return entry;
-
         async Task ValidateAsync(CancellationToken token)
         {
-            await unitWrites.EnsureStableAllowedAsync([entry.CompositeTypeId], token);
+            await unitWrites.EnsureStableAllowedAsync([type.Id], token);
             await Schema.WriteGuard.EnsureAllowedAsync(
-                null, cmd.Data, entry.CompositeTypeId, typeRepo, primitiveRepo, objects, token,
+                null, cmd.Data, type.Id, typeRepo, primitiveRepo, objects, token,
                 await RefsStandingInAsync(cmd.RefsStandIn, token));
             // После охраны: «есть в архиве» говорят про запись, которую иначе создали бы (ревью PR #1229).
             if (!cmd.CreateAnyway) await EnsureNoArchivedTwinAsync(cmd, token);
         }
+
+        var entry = DomainObject.Create(cmd.CompositeTypeId, cmd.DisplayName, cmd.Data, cmd.Scope, cmd.ScopeId, cmd.Aliases);
+        await objects.CreateCatalogEntryAsync(entry, ct, ValidateAsync);
+        return entry;
     }
 
     /// <summary>
