@@ -10,8 +10,8 @@ public partial class ArchiveReadInventoryTests
             "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|return objects.FindAsync(row => ids.Contains(row.CompositeTypeId) && row.Facet == null, ct);",
             Service("инвентаризация считает действующие и архивные карточки раздельно"));
         reads.Add(
-            "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && unitIds.Contains(row.CompositeTypeId)",
-            Shown("инвентаризация сверяет сохранённую ссылку на единицу, включая архивную цель"));
+            "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && targetIds.Contains(row.CompositeTypeId)",
+            Shown("инвентаризация и проекция сверяют сохранённую ссылку на единицу или вид работы, включая архивную цель"));
         reads.Add(
             "BHS.CRG.Api/Endpoints/Onec/OnecMatchEndpoints.cs|await using var targetLock = targetId is { } id ? await records.ReadForUpdateAsync([id], ct) : null;",
             Service("блокировка цели, пригодность проверяется под замком выборкой RecordsFor.Choice"));
