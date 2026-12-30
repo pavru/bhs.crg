@@ -40,11 +40,18 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         public Func<CancellationToken, Task>? BeforeReferenceLock { get; set; }
         public Func<CancellationToken, Task>? AfterTypeLocks { get; set; }
         public Func<CancellationToken, Task>? BeforeProjectionUpdate { get; set; }
+        public Func<CancellationToken, Task>? BeforeCatalogInsert { get; set; }
         public (string SqlPrefix, Func<CancellationToken, Task> Write)? AfterRestoreGate { get; set; }
 
         public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
+            if (BeforeCatalogInsert is { } beforeInsert
+                && command.CommandText.StartsWith("INSERT INTO domain_objects", StringComparison.Ordinal))
+            {
+                BeforeCatalogInsert = null;
+                await beforeInsert(cancellationToken);
+            }
             if (BeforeProjectionUpdate is { } beforeUpdate
                 && command.CommandText.StartsWith("UPDATE document_types", StringComparison.Ordinal)
                 && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, TypeId)))

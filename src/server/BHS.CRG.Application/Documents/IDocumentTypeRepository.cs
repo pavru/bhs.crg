@@ -8,8 +8,8 @@ public interface IDocumentTypeRepository : IRepository<DocumentType>
     /// <summary>Читает определения под общей блокировкой до конца транзакции правки карточек.</summary>
     Task<IReadOnlyList<DocumentType>> ReadStableDefinitionsAsync(CancellationToken ct);
 
-    /// <summary>Удерживает определения и доступ записи к таблице карточек до конца текущей транзакции.</summary>
-    Task<IReadOnlyList<DocumentType>> ReadStableDefinitionsForObjectWriteAsync(CancellationToken ct);
+    /// <summary>Удерживает цепочки типов карточек. Для возможных единиц возвращает защищённые определения.</summary>
+    Task<IReadOnlyList<DocumentType>> ReadUnitDefinitionsForObjectWriteAsync(IReadOnlySet<Guid> typeIds, CancellationToken ct);
 
     /// <summary>Сериализует чтение, проверку и запись определения типа.</summary>
     Task<IDocumentTypeEdit> BeginDefinitionEditAsync(CancellationToken ct);

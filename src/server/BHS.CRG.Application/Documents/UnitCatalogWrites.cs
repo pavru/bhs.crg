@@ -43,7 +43,7 @@ public sealed class UnitCatalogWrites(IUnitCatalogWritePermission permission, ID
         var targets = typeIds.ToHashSet();
         if (targets.Count == 0) return;
         definitions ??= forObjectWrite
-            ? await types.ReadStableDefinitionsForObjectWriteAsync(ct)
+            ? await types.ReadUnitDefinitionsForObjectWriteAsync(targets, ct)
             : await types.GetAllAsync(ct);
         if (Family(definitions).Overlaps(targets))
             throw new ForbiddenException("Для изменения системных единиц измерения требуется предметное право.");

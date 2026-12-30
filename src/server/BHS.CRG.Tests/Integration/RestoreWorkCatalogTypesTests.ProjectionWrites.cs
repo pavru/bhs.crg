@@ -29,12 +29,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
         await host.ResetDatabaseAsync();
         using var setup = host.Services.CreateScope();
         var units = await ProjectUnitAsync(setup);
-        var type = await CreateTypeAsync(setup, "SupplierMaterials", schema: $$"""
-            {"tags":["role.nomenclature"],"fields":[
-              {"key":"Наименование","type":"string","tags":["identity"]},
-              {"key":"КодПоставщика","title":"Артикул поставщика","type":"string","required":true},
-              {"key":"ЕдПоставщика","type":"complex","typeId":"{{units.Id}}","required":true}]}
-            """);
+        var type = await CreateLegacyMaterialAsync(setup, units.Id);
         var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
         var unit = DomainObject.Create(units.Id, "Штука", JsonDocument.Parse("{}"), CatalogScope.System, null);
         db.Add(unit);
@@ -136,4 +131,84 @@ public sealed partial class RestoreWorkCatalogTypesTests
         }
         finally { gate.AfterTypeLocks = null; }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnrelatedEditorAndRestoreProjectionCanWriteInEitherOrder(bool writerFirst)
+    {
+        await host.ResetDatabaseAsync();
+        using var setup = host.Services.CreateScope();
+        var unit = await ProjectUnitAsync(setup);
+        var material = await CreateLegacyMaterialAsync(setup, unit.Id);
+        var ordinary = await CreateTypeAsync(setup, "UnrelatedDirectory");
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit);
+        var gate = host.BeforeTypeDelete;
+        gate.TypeId = material.Id;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var writerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? write = null;
+        try
+        {
+            if (writerFirst)
+            {
+                gate.BeforeLock = async token =>
+                {
+                    gate.BeforeCatalogInsert = async ct =>
+                    {
+                        writerReady.SetResult();
+                        await releaseWriter.Task.WaitAsync(ct);
+                    };
+                    write = CreateCardAsync(deadline.Token);
+                    await writerReady.Task.WaitAsync(deadline.Token);
+                };
+            }
+            else
+            {
+                gate.BeforeProjectionUpdate = token => write = CreateCardAsync(deadline.Token);
+            }
+
+            var report = await RestoreManifestAsync(setup, CatalogCopy(CatalogDefinition("NeutralType", "Чужой тип")));
+            Assert.True(report.Success, string.Join(" | ", report.Warnings));
+            Assert.DoesNotContain(report.Warnings, warning => warning.Contains("после восстановления не сверены"));
+            var db = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+            var projected = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == material.Id, deadline.Token);
+            Assert.Equal(SchemaEditLevel.Extendable, projected.EditLevel);
+            Assert.True(Assert.Single(DocumentTypeSchemaReader.OwnFields(projected.Schema),
+                field => field.Key == "ЕдПоставщика").ReferenceOnly);
+
+            if (writerFirst) Assert.False(await db.DomainObjects.AnyAsync(row => row.CompositeTypeId == ordinary.Id, deadline.Token));
+            releaseWriter.SetResult();
+            Assert.NotNull(write);
+            await write;
+            Assert.True(await db.DomainObjects.AnyAsync(row => row.CompositeTypeId == ordinary.Id
+                && row.DisplayName == CardName, deadline.Token));
+        }
+        finally
+        {
+            gate.BeforeLock = null;
+            gate.BeforeProjectionUpdate = null;
+            gate.BeforeCatalogInsert = null;
+            releaseWriter.TrySetResult();
+            if (write is not null) await write;
+        }
+
+        async Task CreateCardAsync(CancellationToken ct)
+        {
+            using var response = await editor.PostAsJsonAsync("/api/common-data/", new
+            {
+                compositeTypeId = ordinary.Id, displayName = CardName, scope = "System", data = "{}",
+            }, ct);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+    }
+
+    private static Task<DocumentType> CreateLegacyMaterialAsync(IServiceScope scope, Guid unitId) =>
+        CreateTypeAsync(scope, "SupplierMaterials", schema: $$"""
+            {"tags":["role.nomenclature"],"fields":[
+              {"key":"Наименование","type":"string","tags":["identity"]},
+              {"key":"КодПоставщика","title":"Артикул поставщика","type":"string","required":true},
+              {"key":"ЕдПоставщика","type":"complex","typeId":"{{unitId}}","required":true}]}
+            """);
 }
