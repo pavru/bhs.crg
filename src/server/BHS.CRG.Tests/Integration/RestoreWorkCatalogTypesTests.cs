@@ -214,8 +214,11 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
     {
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
-        var unit = await ProjectUnitAsync(scope);
+        // Заводское определение закрывает редактирование метаданных. Группу
+        // меняем через штатный редактор открытого типа, схему — у единицы.
+        var unit = editGroup ? await CreateTypeAsync(scope, "RestoreGroupNamesake") : await ProjectUnitAsync(scope);
         using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit);
+        var fieldCount = unit.Schema.RootElement.GetProperty("fields").GetArrayLength();
         var draft = JsonNode.Parse(unit.Schema.RootElement.GetRawText())!;
         draft["fields"]!.AsArray().Add(new JsonObject { ["key"] = "Примечание", ["type"] = "string" });
         var changedSchema = draft.ToJsonString();
@@ -230,12 +233,12 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         ArrangeWrite(unit.Id, writeFirst: false, Write);
         var (report, copyId) = await RestoreNamesakeAsync(scope, unit);
 
-        await AssertResultAsync(scope, report, unit.Id, copyId, "изменился во время восстановления");
+        await AssertResultAsync(scope, report, unit.Id, copyId, "изменился во время восстановления", unit.Code);
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var saved = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == unit.Id);
         Assert.Equal(editGroup ? GroupName : null, saved.Group);
         var fields = saved.Schema.RootElement.GetProperty("fields").EnumerateArray().ToArray();
-        Assert.Equal(CoreRecordTypes.Unit.Fields.Count + (editGroup ? 0 : 1), fields.Length);
+        Assert.Equal(fieldCount + (editGroup ? 0 : 1), fields.Length);
         if (!editGroup)
             Assert.Contains(fields, field => field.GetProperty("key").GetString() == "Примечание");
     }
@@ -354,14 +357,15 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         stream.Position = 0;
     }
 
-    private async Task AssertResultAsync(IServiceScope scope, RestoreReport report, Guid localId, Guid copyId, string? conflict)
+    private async Task AssertResultAsync(IServiceScope scope, RestoreReport report, Guid localId, Guid copyId, string? conflict,
+        string code = CoreRecordTypes.UnitCode)
     {
         Assert.True(report.Success == (conflict is null), string.Join(" | ", report.Warnings));
         Assert.Null(host.BeforeTypeDelete.BeforeLock);
         Assert.Null(host.BeforeTypeDelete.AfterHolderCheck);
         if (conflict is not null) Assert.Contains(report.Warnings, warning => warning.Contains(conflict));
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var saved = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == CoreRecordTypes.UnitCode);
+        var saved = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == code);
         Assert.Equal(conflict is null ? copyId : localId, saved.Id);
     }
 }
