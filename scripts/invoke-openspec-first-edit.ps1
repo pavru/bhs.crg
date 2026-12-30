@@ -12,7 +12,8 @@ Card содержит step, planSha, baseSha, headSha, publishedAt и requiredPo
 В Card.requiredPostgres явно укажи список обязательных подключений или @(), если их нет.
 Для каждого подключения укажи host, port, database и user. Учётные данные получает
 psql через настройки libpq, например PGPASSFILE. Пароли в карточку и Checks не входят.
-Вывод FirstEdit и запись allowed выдаются после завершения FirstEdit.
+Буферизуется только основной поток PowerShell (поток 1) из FirstEdit.
+После завершения FirstEdit скрипт выдаёт накопленный вывод, затем запись allowed.
 
 .EXAMPLE
 & ./scripts/invoke-openspec-first-edit.ps1 -Card $card -Checks $checks -FirstEdit {
