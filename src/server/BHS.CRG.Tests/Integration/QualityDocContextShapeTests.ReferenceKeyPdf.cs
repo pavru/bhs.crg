@@ -168,6 +168,7 @@ public partial class QualityDocContextShapeTests
         {
             var row = Assert.Single(rows, row => row.Key == $"кабель | {id}");
             Assert.Equal(rowType, row.MaterialTypeId);
+            Assert.True(row.IsMaterialFamily);
             Assert.Equal("кабель | ", row.LegacyKey);
             var certificate = await AddCertAsync(scope, seed.CertTypeId, certificates[index]);
             using var linked = await editor.PostAsJsonAsync("/api/quality-docs/links", new

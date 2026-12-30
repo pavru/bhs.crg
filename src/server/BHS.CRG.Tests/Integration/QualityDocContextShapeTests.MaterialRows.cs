@@ -144,6 +144,8 @@ public partial class QualityDocContextShapeTests
         var unit = await AddCatalogRowAsync(scope, units.Id, "Штука", J("{'Наименование':'Штука'}"));
         var plain = await m.Send(new CreateDocumentTypeCommand("Основа строки", "CSVBase", DocumentTypeKind.Composite,
             null, J("{'fields':[]}")));
+        var room = await m.Send(new CreateDocumentTypeCommand("Помещение", "CSVRoom", DocumentTypeKind.Composite,
+            null, J("{'fields':[{'key':'Артикул','type':'string'}]}")));
         var subtype = await m.Send(new CreateDocumentTypeCommand("Подтип материала", "CSVMaterial", DocumentTypeKind.Composite,
             plain.Id, J($$"""
                 {'fields':[{'key':'Артикул','type':'string','tags':['identity:1']},
@@ -153,10 +155,12 @@ public partial class QualityDocContextShapeTests
         var actType = await m.Send(new CreateDocumentTypeCommand("Акт с CSV", "CSVAct", DocumentTypeKind.Document,
             null, J($$"""
                 {'fields':[{'key':'Материалы','type':'array','typeId':'{{seed.MaterialTypeId}}'},
-                  {'key':'ПростойCSV','type':'array'},{'key':'ТипизированныйCSV','type':'array','typeId':'{{plain.Id}}'}]}
+                  {'key':'ПростойCSV','type':'array'},{'key':'ТипизированныйCSV','type':'array','typeId':'{{plain.Id}}'},
+                  {'key':'Помещения','type':'array','typeId':'{{room.Id}}'}]}
                 """)));
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, actType.Id));
         await BindAsync(scope, act.Id, "ПростойCSV", "A\ncoupling\n", new() { ["Артикул"] = "A" });
+        await BindAsync(scope, act.Id, "Помещения", "N\nЩитовая\n", new() { ["Артикул"] = "N" });
         await BindAsync(scope, act.Id, "ТипизированныйCSV", "A,U\nflange,Штука\n", new()
         {
             ["Артикул"] = "A",
@@ -166,10 +170,13 @@ public partial class QualityDocContextShapeTests
         await m.Send(new SetRecordArchiveCommand(unit.Id, true));
 
         var rows = await ReadQualityMaterialsAsync(act.Id);
-        Assert.Equal(2, rows.Count);
-        Assert.Contains(rows, row => row.Key == "coupling | " && row.MaterialTypeId is null);
+        Assert.Equal(3, rows.Count);
+        Assert.Contains(rows, row => row.Key == "coupling | " && row.MaterialTypeId is null && !row.IsMaterialFamily);
+        var roomRow = Assert.Single(rows, row => row.MaterialTypeId == room.Id);
+        Assert.False(roomRow.IsMaterialFamily);
         var exact = Assert.Single(rows, row => row.Key == exactKey);
         Assert.Equal(subtype.Id, exact.MaterialTypeId);
+        Assert.True(exact.IsMaterialFamily);
         Assert.Equal("flange | ", exact.LegacyKey);
         Assert.Equal("flange · Штука", exact.Label);
         Assert.Equal(["flange"], exact.IdValues);
@@ -178,7 +185,8 @@ public partial class QualityDocContextShapeTests
         var url = $"/api/quality-docs/materials/{act.Id}";
         using var both = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read", "core.datasets.read");
         var visibleRows = Assert.IsType<QualityMaterialRow[]>(await both.GetFromJsonAsync<QualityMaterialRow[]>(url));
-        Assert.Equal(rows.Select(row => (row.Key, row.MaterialTypeId)), visibleRows.Select(row => (row.Key, row.MaterialTypeId)));
+        Assert.Equal(rows.Select(row => (row.Key, row.MaterialTypeId, row.IsMaterialFamily)),
+            visibleRows.Select(row => (row.Key, row.MaterialTypeId, row.IsMaterialFamily)));
         using var documentsOnly = await GrantedSignIn.WithPermissionsAsync(fixture, "id.document.read");
         Assert.Empty((await documentsOnly.GetFromJsonAsync<QualityMaterialRow[]>(url))!);
         using var csvOnly = await GrantedSignIn.WithPermissionsAsync(fixture, "core.datasets.read");

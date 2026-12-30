@@ -12,7 +12,7 @@ import {
   type MaterialQualityLink,
 } from '@/shared/api/qualityDocs';
 import {
-  SCOPE_PRIORITY, type DocumentInstance, type DocumentType, type CatalogScope,
+  SCOPE_PRIORITY, type DocumentInstance, type DocumentSet, type DocumentType, type CatalogScope,
 } from '@/shared/api/types';
 import { groupByTargetScope, needsFallbackScope, widestTargetScope, type LinkScope } from './linkTargets';
 import { normalizeKey } from '@/shared/api/identityKey';
@@ -245,13 +245,17 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     setSingleTarget(null);
   }
 
-  function readCurrentRows(rows: readonly MaterialLinkInput[]) {
+  function readCurrentRows(rows: readonly MaterialLinkInput[], saved = 0) {
     // Импорт из пикера может завершиться после перечитывания: проверяем текущий ответ кэша.
+    const savedSet = queryClient.getQueryData<DocumentSet>(['document-sets', setId]);
+    const savedVersion = savedSet?.instances?.find(doc => doc.id === instance.id)?.updatedAt ?? instance.updatedAt;
     const latest = queryClient.getQueryState<MaterialRow[]>([...qualityMaterialsKey, instance.id, instance.updatedAt]);
     const currentRows = new Map(latest?.data?.map(row => [row.key, row]));
-    if (rows.length > 0 && latest?.status === 'success' && latest.fetchStatus === 'idle'
+    if (savedVersion === instance.updatedAt && rows.length > 0 && latest?.status === 'success' && latest.fetchStatus === 'idle'
       && !latest.isInvalidated && rows.every(row => currentRows.has(row.key))) return currentRows;
-    linksToast.error('Материалы изменились или ещё загружаются. Обновите список и выберите материалы снова.');
+    linksToast.error(saved > 0
+      ? 'Часть связей сохранена. Материалы обновляются или изменились. Проверьте оставшиеся строки и выберите их снова.'
+      : 'Материалы изменились или ещё загружаются. Обновите список и выберите материалы снова.');
     return null;
   }
 
@@ -286,15 +290,17 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * окно и не сбрасывает выбор.
    */
   async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[]): Promise<boolean> {
-    const currentRows = readCurrentRows(rows);
-    if (!currentRows) return false;
     // Уровень выбран, а его id ещё не доехал (комплект перезагружается) — связку класть некуда:
     // с пустым scopeId она стала бы «на все разделы разом», чего в селекторе никто не выбирал.
     // Спрашиваем, только если селектор вообще участвует: перепривязке в своей области он не нужен.
     if (needsFallbackScope(rows, existingScopeOf) && scopeNotReady()) return false;
     // Метку материала кладём в связку сразу (issue #554): человеческое имя есть только здесь —
     // строки наборов данных не хранятся, и на экране контроля восстановить его будет неоткуда.
-    for (const group of groupByTargetScope(rows, existingScopeOf, { scope, scopeId }))
+    let saved = 0;
+    for (const group of groupByTargetScope(rows, existingScopeOf, { scope, scopeId })) {
+      // Пока предыдущая область сохранялась, CSV мог перечитаться с другими ключами.
+      const currentRows = readCurrentRows(rows, saved);
+      if (!currentRows) return false;
       await setLinks.mutateAsync({
         scope: group.scope, scopeId: group.scopeId,
         materials: group.materials.map(m => ({
@@ -302,7 +308,9 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
         })),
         qualityDocumentId: docId,
       });
-    return true;
+      saved += group.materials.length;
+    }
+    return saved > 0;
   }
 
   async function linkChosen(docId: string, chosen: MaterialRow[]) {

@@ -44,6 +44,7 @@ export interface QualityMaterial {
   key: string;
   legacyKey: string | null;
   materialTypeId: string | null;
+  isMaterialFamily: boolean;
   label: string;
   idValues: string[];
 }

@@ -124,3 +124,74 @@ it.each([
     expect(wireCheckbox().checked).toBe(false);
   }
 });
+
+it.each(['one', 'both', 'version', 'unchanged'] as const)('проверяет ключи перед второй областью записи (%s)', async change => {
+  const cable = {
+    key: 'кабель | 0982ca87-da5b-493d-8b26-78a5767c0fc0', legacyKey: 'кабель | ',
+    label: 'Кабель · м', idValues: ['Кабель'], materialTypeId: 'material',
+  };
+  const wire = {
+    key: 'провод | 67150255-0156-45c5-87bd-02bb52492711', legacyKey: 'провод | ',
+    label: 'Провод · м', idValues: ['Провод'], materialTypeId: 'material',
+  };
+  const library = [{ id: 'certificate', documentTypeId: 'cert-type', displayName: 'Сертификат на кабель и провод',
+    requisites: {}, source: 'Manual', scope: 'System', createdAt: '', updatedAt: '' }];
+  const existing = [
+    { id: 'link-a', scope: 'System', materialKey: cable.key, qualityDocumentId: 'old-a',
+      qualityDocumentName: 'Первый прежний сертификат', createdAt: '', updatedAt: '' },
+    { id: 'link-b', scope: 'Set', scopeId: 'set', materialKey: wire.key, qualityDocumentId: 'old-b',
+      qualityDocumentName: 'Второй прежний сертификат', createdAt: '', updatedAt: '' },
+  ];
+  let rows = [cable, wire];
+  vi.mocked(apiClient.get).mockImplementation(async (url, config) => ({ data:
+    url === '/quality-docs/materials/act' ? rows : url === '/quality-docs' ? library :
+      url === '/quality-docs/links' ? existing.filter(link => link.scope === config?.params?.scope) : [] }));
+  let finishFirst!: (response: { data: { linked: number } }) => void;
+  const first = new Promise<{ data: { linked: number } }>(resolve => { finishFirst = resolve; });
+  vi.mocked(apiClient.post).mockReturnValueOnce(first).mockResolvedValue({ data: { linked: 1 } });
+  const cache = new QueryClient();
+  render(<QueryClientProvider client={cache}><SnackbarProvider>
+    <QualityLinksTab instance={instance} setId="set" allDocTypes={[]} />
+  </SnackbarProvider></QueryClientProvider>);
+  const cableCheckbox = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Выбрать «Кабель · м»' });
+  const wireCheckbox = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Выбрать «Провод · м»' });
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Перепривязать к другому документу' })).toHaveLength(2));
+  fireEvent.click(cableCheckbox());
+  fireEvent.click(wireCheckbox());
+  fireEvent.click(screen.getByRole('button', { name: 'Связать выбранные' }));
+  const title = { name: 'Документ качества для 2 материал(ов)' };
+  const dialog = await screen.findByRole('dialog', title);
+  fireEvent.click(await within(dialog).findByRole('button', { name: /Сертификат на кабель и провод/ }));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledExactlyOnceWith('/quality-docs/links', {
+    scope: 'System', scopeId: null, qualityDocumentId: 'certificate',
+    materials: [{ key: cable.key, label: cable.label, materialTypeId: cable.materialTypeId }],
+  }));
+
+  if (change === 'one' || change === 'both') {
+    rows = [
+      change === 'both' ? { ...cable, key: 'кабель | 72c1e833-e267-4eba-8a02-19059049410a' } : cable,
+      { ...wire, key: 'провод | 4aeb0d65-5ee2-4eac-9999-062fa713e126' },
+    ];
+    await act(() => invalidateQualityMaterials(cache));
+    await waitFor(() => expect(wireCheckbox().checked).toBe(false));
+    expect(cableCheckbox().checked).toBe(change === 'one');
+    expect(screen.queryByRole('dialog', title)).toBeNull();
+  }
+  if (change === 'version') {
+    await act(() => cache.setQueryData(['document-sets', 'set'], {
+      instances: [{ ...instance, updatedAt: 'next-version' }],
+    }));
+  }
+  expect(apiClient.post).toHaveBeenCalledTimes(1);
+
+  finishFirst({ data: { linked: 1 } });
+  if (change !== 'unchanged') {
+    expect(await screen.findByText(/Часть связей сохранена/)).toBeDefined();
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    return;
+  }
+  await waitFor(() => expect(apiClient.post).toHaveBeenNthCalledWith(2, '/quality-docs/links', {
+    scope: 'Set', scopeId: 'set', qualityDocumentId: 'certificate',
+    materials: [{ key: wire.key, label: wire.label, materialTypeId: wire.materialTypeId }],
+  }));
+});

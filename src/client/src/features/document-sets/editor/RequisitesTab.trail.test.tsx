@@ -370,9 +370,13 @@ it.each([
 });
 
 it.each([
-  { sourceMapping: true, canReadCsv: true }, { sourceMapping: false, canReadCsv: true },
-  { sourceMapping: false, canReadCsv: false },
-])('открывает качество для базовых строк CSV ($sourceMapping, право на CSV: $canReadCsv)', async ({ sourceMapping, canReadCsv }) => {
+  { sourceMapping: true, canReadCsv: true, isMaterialFamily: true },
+  { sourceMapping: false, canReadCsv: true, isMaterialFamily: true },
+  { sourceMapping: false, canReadCsv: false, isMaterialFamily: true },
+  { sourceMapping: false, canReadCsv: true, isMaterialFamily: false },
+])('открывает качество только для материалов CSV ($sourceMapping, $canReadCsv, $isMaterialFamily)', async ({
+  sourceMapping, canReadCsv, isMaterialFamily,
+}) => {
   const docType = { ...sourceType, schema: { fields: [{ key: 'Материалы', type: 'array', typeId: materialType.id }] } };
   const subtype = { ...materialType, id: 'material-subtype', parentId: materialType.id,
     schema: { fields: [{ key: 'Качество', type: 'complex', tags: ['material.qualityDocLink'] }] } };
@@ -385,7 +389,7 @@ it.each([
       materializeMapping: sourceMapping ? mapping : null } };
   const materialRows = ['м', 'шт'].map((unit, i) => ({
     key: `кабель | 72c1e833-e267-4eba-8a02-19059049410${i}`, legacyKey: 'кабель | ',
-    label: `Кабель · ${unit}`, idValues: ['Кабель', unit], materialTypeId: materialType.id,
+    label: `Кабель · ${unit}`, idValues: ['Кабель', unit], materialTypeId: materialType.id, isMaterialFamily,
   }));
   const account = { permissions: ['id.document.read', 'core.types.read', ...(canReadCsv ? ['core.datasets.read'] : [])], modules: [] };
   const materialsUrl = '/quality-docs/materials/doc';
@@ -406,6 +410,11 @@ it.each([
     await waitFor(() => expect(client.getQueryData(['datasets', 'bindings', instance.id])).toEqual([csv]));
     expect(screen.queryByRole('tab', quality)).toBeNull();
     expect(materials).not.toHaveBeenCalled();
+    return;
+  }
+  if (!isMaterialFamily) {
+    await waitFor(() => expect(client.getQueryData(['quality-materials', instance.id, instance.updatedAt])).toEqual(materialRows));
+    expect(screen.queryByRole('tab', quality)).toBeNull();
     return;
   }
   fireEvent.click(await screen.findByRole('tab', quality));

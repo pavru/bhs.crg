@@ -8,6 +8,8 @@ namespace BHS.CRG.Application.QualityDocs;
 public sealed record QualityMaterialRow(string Key, string? LegacyKey, string Label, IReadOnlyList<string> IdValues)
 {
     public Guid? MaterialTypeId { get; init; }
+    /// <summary>Тип строки, включая базовый тип материала, подтверждает применимость вкладки.</summary>
+    public bool IsMaterialFamily { get; init; }
 
     internal static IReadOnlyList<QualityMaterialRow> Collect(GenerationContext context, Guid documentTypeId,
         IReadOnlyList<DocumentType> allTypes, MaterialKeySchema schema,
@@ -42,13 +44,19 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
             if (value.ValueKind != JsonValueKind.Object || value.TryGetProperty("$ref", out _)) return;
             var schemaType = schema.TypeOf(value, declared);
             var type = schemaType ?? schema.MappedTypeOf(value, inlineTypeKey);
-            if ((tabular || type is { } id && materialTypes.Contains(id)) && fields.Length != 0)
+            var isMaterialFamily = type is { } id && materialTypes.Contains(id);
+            if ((tabular || isMaterialFamily) && fields.Length != 0)
             {
                 var referenceFields = schema.ReferenceFields(type);
                 var keys = MaterialIdentity.MatchKeysOf(value, fields, referenceFields, context.QualityReferenceKey);
                 if (unique.TryGetValue(keys.Current, out var previous))
                 {
-                    if (previous.MaterialTypeId != type) unique[keys.Current] = previous with { MaterialTypeId = null };
+                    if (previous.MaterialTypeId != type || previous.IsMaterialFamily != isMaterialFamily)
+                        unique[keys.Current] = previous with
+                        {
+                            MaterialTypeId = previous.MaterialTypeId == type ? type : null,
+                            IsMaterialFamily = previous.IsMaterialFamily || isMaterialFamily,
+                        };
                 }
                 else if (!IdentityKey.IsEmpty(keys.Current))
                 {
@@ -64,7 +72,11 @@ public sealed record QualityMaterialRow(string Key, string? LegacyKey, string La
                         if (searchText is not null) idValues.Add(searchText);
                     }
                     unique.Add(keys.Current, new(keys.Current, keys.Legacy == keys.Current || IdentityKey.IsEmpty(keys.Legacy)
-                        ? null : keys.Legacy, string.Join(" · ", label), idValues) { MaterialTypeId = type });
+                        ? null : keys.Legacy, string.Join(" · ", label), idValues)
+                    {
+                        MaterialTypeId = type,
+                        IsMaterialFamily = isMaterialFamily,
+                    });
                 }
             }
             if (schemaType is { } known)

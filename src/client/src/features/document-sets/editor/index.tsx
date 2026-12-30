@@ -159,8 +159,11 @@ export function InstanceEditor({ instance: fallbackInstance, setId, docType, all
   // Основа также может передать привязки. Обе формы маппинга разбирает сервер.
   const checkCsvMaterials = !schemaRequiresQuality && permission('id.document.read') && permission('core.datasets.read')
     && (docBindings.some(binding => !!binding.targetFieldKey) || !!instance.requisites?._baseRef);
-  const { data: csvMaterials } = useQualityMaterials(instance.id, instance.updatedAt, checkCsvMaterials);
-  const requiresQuality = schemaRequiresQuality || tab === 'quality' || (checkCsvMaterials && !!csvMaterials?.length);
+  const csvMaterials = useQualityMaterials(instance.id, instance.updatedAt, checkCsvMaterials);
+  const hasCsvMaterials = checkCsvMaterials && csvMaterials.data?.some(row => row.isMaterialFamily);
+  const csvConfirmedAbsent = !checkCsvMaterials || (csvMaterials.isSuccess && !csvMaterials.isFetching && !hasCsvMaterials);
+  if (tab === 'quality' && !schemaRequiresQuality && csvConfirmedAbsent) setTab('requisites');
+  const requiresQuality = schemaRequiresQuality || hasCsvMaterials || (tab === 'quality' && !csvConfirmedAbsent);
   const tabs: [InstanceTab, string][] = [
     ['requisites', 'Реквизиты'],
     ...(requiresQuality ? [['quality', 'Документы качества'] as [InstanceTab, string]] : []),
