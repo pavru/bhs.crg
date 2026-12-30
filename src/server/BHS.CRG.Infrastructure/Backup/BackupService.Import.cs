@@ -65,7 +65,7 @@ public partial class BackupService
             await EnsureEmptyContinuationTargetAsync(lockTables: false, ct);
 
         var typeError = ImportedTypeError(manifest.DocumentTypes);
-        Dictionary<Guid, TypeNamesake>? replacedTypes = null;
+        TypeReplacementPlan? replacedTypes = null;
         try
         {
             // Для применимой копии замки типов предшествуют блокировке таблиц продолжения.
@@ -202,6 +202,8 @@ public partial class BackupService
             await ReplaceTypeNamesakesAsync(manifest.DocumentTypes, replacedTypes, ct);
             await RestoreDocumentTypesAsync(manifest.DocumentTypes, stats, warnings, ct);
             await AssignDirectoryRolesAsync(manifest, warnings, ct);
+            if (replacedTypes.Catalogs is { } catalogs)
+                await PreserveCatalogRollbackAsync(catalogs, manifest.DocumentTypes, ct);
             await RestoreTemplatesAsync(manifest.Templates, stats, warnings, ct);
             await RestoreTemplateAssetsAsync(manifest.TemplateAssets ?? [], stats, warnings, ct);
             await RestoreTypstUserLibAsync(manifest.TypstUserLib, stats, ct);
@@ -315,7 +317,10 @@ public partial class BackupService
         // База зафиксирована: дальше только слова отчёта. Вне try нарочно — отказ или отмена здесь
         // не «ошибка восстановления», и откат уже зафиксированной транзакции бросил бы сам, превратив
         // восстановленную базу в отказ запроса без отчёта.
-        foreach (var namesake in replacedTypes.Values)
+        if (replacedTypes.Catalogs is { } projectedCatalogs)
+            foreach (var type in projectedCatalogs.Removed.Values)
+                warnings.Add($"Пустое системное определение «{type.Name}» уступило место справочникам из копии.");
+        foreach (var namesake in replacedTypes.Namesakes.Values)
             warnings.Add($"Тип «{namesake.Local.Name}» этой системы заменён одноимённым из копии (код {namesake.Copy.Code}): " +
                          "данных у здешнего не было.");
         await WarnAboutMissingFilesAsync(manifest, archived, restored, warnings, ct);

@@ -26,22 +26,27 @@ public partial class BackupService
 {
     private sealed record TypeNamesake(BackupDocumentType Copy, DocumentType Local);
 
-    private async Task<Dictionary<Guid, TypeNamesake>> LockImportedTypesAsync(
+    private sealed record TypeReplacementPlan(Dictionary<Guid, TypeNamesake> Namesakes, CatalogRestorePlan? Catalogs);
+
+    private async Task<TypeReplacementPlan> LockImportedTypesAsync(
         BackupDocumentType[] items, CancellationToken ct)
     {
         var namesakes = await ReadTypeNamesakesAsync(items, ct);
+        var catalogs = aftercare.RestoreCatalogDefinitions && items.Length > 0
+            ? await PlanCatalogRestoreAsync(ct) : null;
         // Запись ссылок сначала блокирует типы, затем наборы, источники и карточки.
         // Смена уникального кода под тем же UUID тоже ждёт FOR KEY SHARE. Включаем все UUID копии:
         // тип с таким UUID мог появиться или сменить код после чтения тёзок.
         // Параллельные импорты берут замки в порядке ключей PostgreSQL, включая совпадения хешей.
-        var ids = items.Select(item => item.Id).Concat(namesakes.Keys).Distinct().ToArray();
+        var ids = items.Select(item => item.Id).Concat(namesakes.Keys)
+            .Concat(catalogs?.Factories.Keys.AsEnumerable() ?? []).Distinct().ToArray();
         var order = ids.Length < 2 ? ids : await db.Database.SqlQuery<Guid>($"""
             SELECT id AS "Value" FROM unnest({ids}) AS types(id)
             ORDER BY hashtext(CAST(id AS text)), id
             """).ToArrayAsync(ct);
         foreach (var id in order)
             await CatalogTypeReplacementLock.LockForRemovalAsync(db, id, ct);
-        return namesakes;
+        return new(namesakes, catalogs);
     }
 
     private static string? ImportedTypeError(BackupDocumentType[]? items)
@@ -75,16 +80,29 @@ public partial class BackupService
     }
 
     private async Task ReplaceTypeNamesakesAsync(
-        BackupDocumentType[] items, Dictionary<Guid, TypeNamesake> locked, CancellationToken ct)
+        BackupDocumentType[] items, TypeReplacementPlan plan, CancellationToken ct)
     {
         var current = await ReadTypeNamesakesAsync(items, ct);
+        var locked = plan.Namesakes;
         // Поздний тёзка требует нового прогона. Здесь импорт уже мог взять блокировки наборов и таблиц.
         foreach (var (id, namesake) in current)
             if (!locked.TryGetValue(id, out var saved) || saved.Copy.Id != namesake.Copy.Id)
                 throw TypeChangedDuringRestore(namesake.Local.Name);
         foreach (var (id, namesake) in locked)
         {
-            if (!current.ContainsKey(id)) throw TypeChangedDuringRestore(namesake.Local.Name);
+            if (!current.TryGetValue(id, out var latest) || plan.Catalogs is not null
+                && (latest.Local.UpdatedAt != namesake.Local.UpdatedAt || latest.Local.Group != namesake.Local.Group))
+                throw TypeChangedDuringRestore(namesake.Local.Name);
+            if (plan.Catalogs is { } catalogs && IsCatalogType(namesake.Local.Code)
+                && !catalogs.Factories.ContainsKey(id))
+                throw new ConflictException($"Справочник «{namesake.Local.Name}» нельзя заменить определением из копии: "
+                    + "местная схема отличается от заводской.");
+        }
+        if (plan.Catalogs is { } catalogPlan)
+            await RemoveUnoccupiedCatalogShellsAsync(catalogPlan, catalogPlan.Before, items, ct);
+        foreach (var (id, namesake) in locked)
+        {
+            if (plan.Catalogs?.Removed.ContainsKey(id) == true) continue;
             await RemoveUnusedFactoryTemplateAsync(id, ct);
             if (await HolderOfAsync(holders, id, ct) is { } holder)
                 throw new ConflictException(Occupied(namesake.Copy, holder));
@@ -137,19 +155,26 @@ public partial class BackupService
     /// записи ядра: данные модулей — в том числе выключенного — он находит по схеме модулей и называет
     /// словами. Не ответил — удалять нельзя: «проверить не удалось» не значит «никто не держит».</para>
     /// </summary>
-    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, CancellationToken ct)
+    private async Task<string?> HolderOfAsync(IRecordHolders modules, Guid id, CancellationToken ct,
+        Guid[]? overwrittenSchemas = null)
     {
         var held = await modules.FindAsync([id], ct);
         if (held.Any) return held.IsUnverified ? "проверить не удалось: " + held.Lines[0] : held.Lines[0];
         // Строковый поиск UUID с дефисами пропускает другие допустимые написания typeId.
-        await foreach (var schema in db.DocumentTypes.AsNoTracking().Select(type => type.Schema)
+        var types = db.DocumentTypes.AsNoTracking();
+        if (overwrittenSchemas is { Length: > 0 })
+            types = types.Where(type => !overwrittenSchemas.Contains(type.Id));
+        await foreach (var schema in types.Select(type => type.Schema)
             .AsAsyncEnumerable().WithCancellation(ct))
         {
             using var current = schema;
-            if (TypeOwnershipRules.ReferencedTypeIds(current.RootElement).Contains(id))
+            if (TypeOwnershipRules.ReferencedTypeIds(current.RootElement).Contains(id)
+                || overwrittenSchemas is not null
+                    && current.RootElement.GetRawText().Contains(id.ToString(), StringComparison.OrdinalIgnoreCase))
                 return "public.document_types.Schema";
         }
-        return (await CoreHolderOfAsync([id], TypeIdColumn, history: [], ct))?.Address;
+        return (await CoreHolderOfAsync([id], TypeIdColumn, history: [], ct,
+            skipTypeSchemas: overwrittenSchemas is not null))?.Address;
     }
 
     /// <summary>
@@ -172,7 +197,8 @@ public partial class BackupService
     /// есть на чужой для копии системе.</para>
     /// </summary>
     private async Task<(Guid Id, string Address)?> CoreHolderOfAsync(
-        IReadOnlyList<Guid> ids, (string Table, string Column) own, string[] history, CancellationToken ct)
+        IReadOnlyList<Guid> ids, (string Table, string Column) own, string[] history, CancellationToken ct,
+        bool skipTypeSchemas = false)
     {
         if (ids.Count == 0) return null;
         var (ownTable, ownColumn) = own;
@@ -184,6 +210,7 @@ public partial class BackupService
               AND data_type IN ('uuid', 'jsonb', 'json', 'text', 'character varying', 'ARRAY')
               AND NOT (table_schema = 'public' AND table_name = {ownTable} AND column_name = {ownColumn})
               AND NOT (table_schema = 'public' AND table_name = ANY({history}))
+              AND NOT ({skipTypeSchemas} AND table_schema = 'public' AND table_name = 'document_types' AND column_name = 'Schema')
               AND EXISTS (SELECT 1 FROM information_schema.tables t
                           WHERE t.table_schema = c.table_schema AND t.table_name = c.table_name
                             AND t.table_type = 'BASE TABLE')
