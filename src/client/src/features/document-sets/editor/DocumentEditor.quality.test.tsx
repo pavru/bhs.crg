@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { apiClient } from '@/shared/api/client';
@@ -94,4 +94,53 @@ it.each([
   fireEvent.click(screen.getByRole('tab', quality));
   await waitFor(() => expect(materials).toHaveBeenCalledTimes(readsBeforeReopen + 1));
   await waitFor(() => expect(client.getQueryData(queryKey)).toEqual(currentRows));
+});
+
+it('отклоняет открытую подсказку после смены версии при совпадении ключа и счётчиков', async () => {
+  const taggedType = { ...materialType, schema: { fields: [{ key: 'Качество', type: 'complex', tags: ['material.qualityDocLink'] }] } };
+  const row = { key: 'кабель | 72c1e833-e267-4eba-8a02-19059049410a', label: 'Кабель', idValues: ['Кабель'], materialTypeId: 'article' };
+  const nextInstance = { ...instance, updatedAt: '2026-05-12T10:01:00Z' };
+  const nextRow = { ...row, materialTypeId: 'batch' };
+  let saved = instance;
+  let rows = [row];
+  vi.mocked(apiClient.get).mockImplementation(async url => {
+    if (url === '/account/access') return { data: { permissions: ['id.document.read', 'id.quality.edit', 'core.types.read'], modules: [] } };
+    if (url === '/document-sets/set') return { data: { id: 'set', name: 'Комплект', sectionId: 'section', instances: [saved] } };
+    if (url === '/document-types') return { data: [documentType, taggedType] };
+    if (url === '/quality-docs/materials/doc') return { data: rows };
+    return { data: [] };
+  });
+  const suggestion = { materialKey: row.key, materialName: row.label, docDisplayName: 'Сертификат', score: 1 };
+  vi.mocked(apiClient.post)
+    .mockResolvedValueOnce({ data: [{ ...suggestion, qualityDocumentId: 'previous-cert' }] })
+    .mockResolvedValueOnce({ data: [{ ...suggestion, qualityDocumentId: 'current-cert' }] })
+    .mockResolvedValueOnce({ data: { linked: 1 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  renderDocumentEditor(client);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Документы качества' }));
+  await screen.findByText(row.label);
+  const suggest = { name: 'Предложить по истории' };
+  const apply = { name: 'Применить выбранные (1)' };
+  fireEvent.click(screen.getByRole('button', suggest));
+  await screen.findByRole('button', apply);
+  expect(client.getQueryState([...qualityMaterialsKey, instance.id, instance.updatedAt])?.dataUpdateCount).toBe(1);
+
+  saved = nextInstance;
+  rows = [nextRow];
+  await act(() => client.refetchQueries({ queryKey: ['document-sets', 'set'], exact: true }));
+  const nextKey = [...qualityMaterialsKey, instance.id, nextInstance.updatedAt];
+  await waitFor(() => expect(client.getQueryData(nextKey)).toEqual([nextRow]));
+  expect(client.getQueryState(nextKey)?.dataUpdateCount).toBe(1);
+
+  fireEvent.click(screen.getByRole('button', apply));
+  expect(await screen.findByText(/Повторите подбор по истории/)).toBeDefined();
+  expect(apiClient.post).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('button', apply)).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', suggest));
+  fireEvent.click(await screen.findByRole('button', apply));
+  await waitFor(() => expect(apiClient.post).toHaveBeenNthCalledWith(3, '/quality-docs/links', {
+    scope: 'Set', scopeId: 'set', qualityDocumentId: 'current-cert',
+    materials: [{ key: nextRow.key, label: nextRow.label, materialTypeId: nextRow.materialTypeId }],
+  }));
 });

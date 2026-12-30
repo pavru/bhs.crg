@@ -36,6 +36,7 @@ import { Button } from '@/shared/ui/Button';
 
 // ─── Вкладка «Документы качества» ───────────────────────────────────────────────
 const EMPTY_MATERIALS: MaterialRow[] = [];
+type MaterialRead = { documentId: string; updatedAt: string; count: number };
 
 export function QualityLinksTab({ instance, setId, allDocTypes }: {
   instance: DocumentInstance; setId: string; allDocTypes: DocumentType[];
@@ -60,7 +61,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
     docId: string; docName: string; chosen: MaterialRow[];
     assessment: BulkLinkAssessment<MaterialRow>;
   } | null>(null);
-  const [suggestions, setSuggestions] = useState<{ items: LinkSuggestion[]; revision?: number } | null>(null);
+  const [suggestions, setSuggestions] = useState<{ items: LinkSuggestion[]; revision?: MaterialRead } | null>(null);
   const [suggestSel, setSuggestSel] = useState<Set<string>>(new Set());
   const [suggesting, setSuggesting] = useState(false);
   const [viewDoc, setViewDoc] = useState<QualityDocument | null>(null);
@@ -248,14 +249,18 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   const materialsQueryState = () =>
     queryClient.getQueryState<MaterialRow[]>([...qualityMaterialsKey, instance.id, instance.updatedAt]);
 
-  function readCurrentRows(rows: readonly MaterialLinkInput[], saved = 0, revision?: number) {
+  function matchesMaterialRead(revision: MaterialRead, count: number | undefined) {
+    return revision.documentId === instance.id && revision.updatedAt === instance.updatedAt && revision.count === count;
+  }
+
+  function readCurrentRows(rows: readonly MaterialLinkInput[], saved = 0, revision?: MaterialRead) {
     // Импорт из пикера может завершиться после перечитывания: проверяем текущий ответ кэша.
     const savedSet = queryClient.getQueryData<DocumentSet>(['document-sets', setId]);
     const savedVersion = savedSet?.instances?.find(doc => doc.id === instance.id)?.updatedAt ?? instance.updatedAt;
     const latest = materialsQueryState();
     const currentRows = new Map(latest?.data?.map(row => [row.key, row]));
     if (savedVersion === instance.updatedAt && rows.length > 0 && latest?.status === 'success' && latest.fetchStatus === 'idle'
-      && !latest.isInvalidated && (revision === undefined || latest.dataUpdateCount === revision)
+      && !latest.isInvalidated && (!revision || matchesMaterialRead(revision, latest.dataUpdateCount))
       && rows.every(row => currentRows.has(row.key))) return currentRows;
     const retry = revision === undefined ? 'Обновите список и выберите материалы снова.' : 'Повторите подбор по истории.';
     linksToast.error(saved > 0
@@ -294,17 +299,16 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
    * комплектах. Возвращает false, если отправлять было некуда, — вызывающий тогда не закрывает
    * окно и не сбрасывает выбор.
    */
-  async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[], revision?: number): Promise<boolean> {
+  async function linkMaterials(docId: string, rows: readonly MaterialLinkInput[], revision?: MaterialRead, progress = { saved: 0 }): Promise<boolean> {
     // Уровень выбран, а его id ещё не доехал (комплект перезагружается) — связку класть некуда:
     // с пустым scopeId она стала бы «на все разделы разом», чего в селекторе никто не выбирал.
     // Спрашиваем, только если селектор вообще участвует: перепривязке в своей области он не нужен.
     if (needsFallbackScope(rows, existingScopeOf) && scopeNotReady()) return false;
     // Метку материала кладём в связку сразу (issue #554): человеческое имя есть только здесь —
     // строки наборов данных не хранятся, и на экране контроля восстановить его будет неоткуда.
-    let saved = 0;
     for (const group of groupByTargetScope(rows, existingScopeOf, { scope, scopeId })) {
       // Пока предыдущая область сохранялась, CSV мог перечитаться с другими ключами.
-      const currentRows = readCurrentRows(rows, saved, revision);
+      const currentRows = readCurrentRows(rows, progress.saved, revision);
       if (!currentRows) return false;
       await setLinks.mutateAsync({
         scope: group.scope, scopeId: group.scopeId,
@@ -313,9 +317,9 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
         })),
         qualityDocumentId: docId,
       });
-      saved += group.materials.length;
+      progress.saved += group.materials.length;
     }
-    return saved > 0;
+    return rows.length > 0;
   }
 
   async function linkChosen(docId: string, chosen: MaterialRow[]) {
@@ -330,6 +334,7 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
   async function handleSuggest() {
     const source = materialsQueryState();
     if (!source?.data?.length || !readCurrentRows(source.data)) return;
+    const revision = { documentId: instance.id, updatedAt: instance.updatedAt, count: source.dataUpdateCount };
     setSuggesting(true);
     try {
       const s = await suggestLinks({
@@ -338,8 +343,8 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
         })),
       });
       // Повторное чтение может изменить назначение UUID даже при прежнем ключе и типе строки.
-      if (!readCurrentRows(source.data, 0, source.dataUpdateCount)) return;
-      setSuggestions({ items: s, revision: source.dataUpdateCount });
+      if (!readCurrentRows(source.data, 0, revision)) return;
+      setSuggestions({ items: s, revision });
       setSuggestSel(new Set(s.map(x => x.materialKey)));
     } catch (e) {
       // Без этого отказ (например, 403 у роли без права вести документы качества) уходил
@@ -385,9 +390,11 @@ export function QualityLinksTab({ instance, setId, allDocTypes }: {
       arr.push({ key: s.materialKey, label: s.materialName });
       byDoc.set(s.qualityDocumentId, arr);
     }
+    const revision = suggestions?.revision;
+    const progress = { saved: 0 };
     for (const [docId, items] of byDoc) {
-      if (await linkMaterials(docId, items, suggestions?.revision)) continue;
-      if (suggestions?.revision !== undefined && materialsQueryState()?.dataUpdateCount !== suggestions.revision)
+      if (await linkMaterials(docId, items, revision, progress)) continue;
+      if (revision && !matchesMaterialRead(revision, materialsQueryState()?.dataUpdateCount))
         setSuggestions(null);
       return;
     }

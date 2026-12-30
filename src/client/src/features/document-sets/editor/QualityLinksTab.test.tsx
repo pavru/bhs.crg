@@ -105,6 +105,42 @@ it.each([
   expect(screen.queryByRole('button', apply)).toBeNull();
 });
 
+it.each([false, true])('учитывает сохранённую связь при переходе к другому сертификату (перечитывание: %s)', async reread => {
+  const rows = [
+    { key: 'кабель | 0982ca87-da5b-493d-8b26-78a5767c0fc0', label: 'Кабель', idValues: ['Кабель'], materialTypeId: 'material' },
+    { key: 'провод | 67150255-0156-45c5-87bd-02bb52492711', label: 'Провод', idValues: ['Провод'], materialTypeId: 'material' },
+  ];
+  const suggestions = rows.map((row, index) => ({
+    materialKey: row.key, materialName: row.label, qualityDocumentId: `certificate-${index}`,
+    docDisplayName: `Сертификат на ${row.label}`, score: 1,
+  }));
+  vi.mocked(apiClient.get).mockImplementation(async url => ({ data: url === '/quality-docs/materials/act' ? rows : [] }));
+  let finishFirst!: (response: { data: { linked: number } }) => void;
+  const first = new Promise<{ data: { linked: number } }>(resolve => { finishFirst = resolve; });
+  vi.mocked(apiClient.post).mockResolvedValueOnce({ data: suggestions }).mockReturnValueOnce(first)
+    .mockResolvedValue({ data: { linked: 1 } });
+  const cache = new QueryClient();
+  render(<QueryClientProvider client={cache}><SnackbarProvider>
+    <QualityLinksTab instance={instance} setId="set" allDocTypes={[]} />
+  </SnackbarProvider></QueryClientProvider>);
+  await screen.findByText(rows[0].label);
+  fireEvent.click(screen.getByRole('button', { name: 'Предложить по истории' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Применить выбранные (2)' }));
+  const payload = (index: number) => ({
+    scope: 'Set', scopeId: 'set', qualityDocumentId: suggestions[index].qualityDocumentId,
+    materials: [{ key: rows[index].key, label: rows[index].label, materialTypeId: rows[index].materialTypeId }],
+  });
+  await waitFor(() => expect(apiClient.post).toHaveBeenNthCalledWith(2, '/quality-docs/links', payload(0)));
+  if (reread) await act(() => invalidateQualityMaterials(cache));
+  finishFirst({ data: { linked: 1 } });
+  if (reread) {
+    expect(await screen.findByText(/Часть связей сохранена.*Повторите подбор по истории/)).toBeDefined();
+    expect(apiClient.post).toHaveBeenCalledTimes(2);
+  } else {
+    await waitFor(() => expect(apiClient.post).toHaveBeenNthCalledWith(3, '/quality-docs/links', payload(1)));
+  }
+});
+
 it.each([
   { stable: true, pickerOpen: false }, { stable: false, pickerOpen: false },
   { stable: true, pickerOpen: true }, { stable: false, pickerOpen: true },
