@@ -183,6 +183,9 @@ public static partial class ModuleTypeProjector
         }
     }
 
+    internal static IReadOnlyList<ModuleTypeSpec> ModuleTypes(IEnumerable<IAppModule> modules) =>
+        [.. modules.SelectMany(module => module.RecordTypes.Select(type => Translate(module.Code, type)))];
+
     private static ModuleTypeSpec Translate(string moduleCode, ModuleRecordType declared) => new(
         moduleCode, declared.Code, declared.Name, Level(declared.Level),
         [.. declared.Fields.Select(f =>

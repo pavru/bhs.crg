@@ -1,3 +1,6 @@
+using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Documents;
+
 namespace BHS.CRG.Application.Backup;
 
 /// <summary>
@@ -13,6 +16,13 @@ namespace BHS.CRG.Application.Backup;
 /// </summary>
 public interface IRestoreAftercare
 {
+    bool RestoreCatalogDefinitions { get; }
+
+    /// <summary>Заводские объявления, включая типы выключенных модулей.</summary>
+    IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes { get; }
+
+    IReadOnlyList<(string Code, string Reason)> PreviousCatalogRollbackConflicts(IReadOnlyList<DocumentType> types);
+
     /// <summary>
     /// Выполнить шаги ПОСЛЕ фиксации восстановления.
     /// </summary>
