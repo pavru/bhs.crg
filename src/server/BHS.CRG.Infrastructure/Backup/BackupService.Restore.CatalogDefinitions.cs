@@ -14,7 +14,7 @@ namespace BHS.CRG.Infrastructure.Backup;
 public partial class BackupService
 {
     private static readonly ModuleTypeSpec[] CatalogSpecs =
-        [.. CoreRecordTypes.CatalogInventory, CoreRecordTypes.WorkVariant];
+        [.. CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit)];
 
     private static bool IsCatalogType(string code) =>
         CatalogSpecs.Any(spec => string.Equals(spec.Code, code, StringComparison.OrdinalIgnoreCase));
@@ -123,8 +123,13 @@ public partial class BackupService
             if (holder is null)
             {
                 if (overwritten.Length > 0)
-                    await db.DocumentTypes.Where(type => type.ParentId == leaf && overwritten.Contains(type.Id))
-                        .ExecuteUpdateAsync(setters => setters.SetProperty(type => type.ParentId, (Guid?)null), ct);
+                {
+                    var replacedChildren = db.DocumentTypes.Where(type => type.ParentId == leaf && overwritten.Contains(type.Id));
+                    // Если дочерних типов из копии ещё нет в базе, UPDATE не нужен.
+                    // Даже без строк он взял бы замок таблицы до проверки держателей.
+                    if (await replacedChildren.AnyAsync(ct))
+                        await replacedChildren.ExecuteUpdateAsync(setters => setters.SetProperty(type => type.ParentId, (Guid?)null), ct);
+                }
                 holder = await HolderOfAsync(recordHolders, leaf, ct, overwritten);
             }
             if (holder is not null)

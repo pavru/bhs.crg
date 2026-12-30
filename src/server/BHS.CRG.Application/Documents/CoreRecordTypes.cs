@@ -148,7 +148,7 @@ public static class CoreRecordTypes
     /// переписывать схемы у заказчиков; сказано это и в описаниях тэгов в реестре — обещать
     /// разметкой поведение нельзя.</para>
     /// </summary>
-    public static ModuleTypeSpec WorkType { get; } = new(
+    public static ModuleTypeSpec PreviousWorkType { get; } = new(
         TypeOwner.Core,
         WorkTypeCode,
         "Вид работы",
@@ -245,19 +245,20 @@ public static class CoreRecordTypes
 
     public static ClassificationMembershipField WorkTypeMembership { get; } = new(ClassificationTrees.WorkType);
 
-    public static IReadOnlyList<ModuleTypeSpec> All { get; } = [Employee, ClassificationGroup, WorkType, WorkVariant];
-
-    public static ModuleTypeSpec TargetWorkType { get; } = WorkType with
+    public static ModuleTypeSpec WorkType { get; } = PreviousWorkType with
     {
         Fields =
         [
-            ..WorkType.Fields.Select(field => field.Target == UnitCode ? field with { ReferenceOnly = true } : field),
+            ..PreviousWorkType.Fields.Select(field => field.Target == UnitCode ? field with { ReferenceOnly = true } : field),
             new("ПапкаВ1С", "Папка в 1С", StringFieldType, Locked: false),
             new("КатегорияВ1С", "Категория в 1С", StringFieldType, Locked: false),
             OnecReferenceKey,
         ],
     };
 
-    /// <summary>Целевые объявления для предварительной проверки. Рабочий проектор читает <see cref="All"/>.</summary>
-    public static IReadOnlyList<ModuleTypeSpec> CatalogInventory { get; } = [Unit, Nomenclature, TargetWorkType];
+    /// <summary>Типы ядра в порядке проекции. С единиц начинается семья, проверяемая в одной транзакции.</summary>
+    public static IReadOnlyList<ModuleTypeSpec> All { get; } =
+        [Employee, ClassificationGroup, Unit, Nomenclature, WorkType, WorkVariant];
+
+    public static bool IsCatalog(ModuleTypeSpec spec) => spec == Unit || spec == Nomenclature || spec == WorkType;
 }

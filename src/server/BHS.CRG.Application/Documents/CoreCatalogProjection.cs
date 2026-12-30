@@ -88,7 +88,7 @@ public sealed class CoreCatalogProjectionHandler(
         knownUnitTypes.UnionWith(unitTypes);
         var textPrimitives = await ReadTextPrimitivesAsync(ct);
         bool? hasLinks = null;
-        foreach (var spec in CoreRecordTypes.CatalogInventory)
+        foreach (var spec in CoreRecordTypes.All.Where(CoreRecordTypes.IsCatalog))
         {
             var (root, reason) = Locate(spec, all);
             if (root is null)

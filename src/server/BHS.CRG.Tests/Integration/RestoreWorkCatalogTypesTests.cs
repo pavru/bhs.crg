@@ -44,7 +44,7 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
             DocumentTypeKind.Composite, null, schema, TypeOwner.Core));
 
         var warnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
         Assert.Contains(warnings, warning => warning.Contains(CoreRecordTypes.WorkTypeCode) && warning.Contains("один компонент"));
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var types = await db.DocumentTypes.AsNoTracking().ToDictionaryAsync(type => type.Id);
@@ -69,7 +69,7 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
             Assert.Contains(DocumentTypeSchemaReader.OwnFields(line.Schema), field => field.Key == "ДопускЗаказчика");
         }
         var repeatedWarnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(repeatedWarnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: repeatedWarnings);
         Assert.Equal(warnings, repeatedWarnings);
         var repeatedLine = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == WorkRecordTypes.LineDetailsCode);
         Assert.Equal((line.Id, line.UpdatedAt), (repeatedLine.Id, repeatedLine.UpdatedAt));
@@ -101,19 +101,15 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
             : """{"fields":[{"key":"Комментарий","type":"string"}]}""");
         var legacy = DocumentType.Create(name, code, DocumentTypeKind.Composite, null, schema,
             WorkModule.ModuleCode, TypeVisibility.Shared, storage: storage);
-        var draft = ReplacementManifest(legacy, legacy.Id, schema.RootElement);
-        var copied = Assert.Single(draft.DocumentTypes) with
-        {
-            Name = name, Code = code, Module = WorkModule.ModuleCode, Storage = storage.ToString(),
-            EditLevel = SchemaEditLevel.Open.ToString(),
-        };
-        var imported = await RestoreManifestAsync(scope, draft with { DocumentTypes = [copied] });
-        Assert.True(imported.Success, string.Join(" | ", imported.Warnings));
+        // Состояние уже установленной старой версии. Импорт проверяется отдельно
+        // и может удалить свободную новую цепочку до запуска проектора.
+        db.DocumentTypes.Add(legacy);
+        await db.SaveChangesAsync();
         var before = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == code);
         Assert.Equal((legacy.Id, storage, SchemaEditLevel.Open), (before.Id, before.Storage, before.EditLevel));
 
         var warnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
         var saved = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == code);
         Assert.Equal((before.Id, before.Storage, before.EditLevel, before.UpdatedAt),
             (saved.Id, saved.Storage, saved.EditLevel, saved.UpdatedAt));
@@ -149,7 +145,7 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
     {
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
-        var unit = await CreateTypeAsync(scope, CoreRecordTypes.UnitCode);
+        var unit = await ProjectUnitAsync(scope);
         using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
         async Task Write(CancellationToken ct)
         {
@@ -166,7 +162,7 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         ArrangeWrite(unit.Id, writeFirst, Write);
         var (report, copyId) = await RestoreNamesakeAsync(scope, unit);
 
-        await AssertResultAsync(scope, report, unit.Id, copyId, writeFirst ? "уже занят" : null);
+        await AssertResultAsync(scope, report, unit.Id, copyId, writeFirst ? "public.domain_objects.CompositeTypeId" : null);
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var cards = await db.DomainObjects.AsNoTracking().Where(row => row.DisplayName == CardName).ToListAsync();
         if (writeFirst) Assert.Equal(unit.Id, Assert.Single(cards).CompositeTypeId);
@@ -183,7 +179,7 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
     {
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
-        var unit = await CreateTypeAsync(scope, CoreRecordTypes.UnitCode);
+        var unit = await ProjectUnitAsync(scope);
         var form = await CreateTypeAsync(scope, HolderCode);
         using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit);
         var linked = SchemaWithField(new { key = "Ед", type = "complex", typeId = unit.Id.ToString(idFormat) }, grouped);
@@ -218,9 +214,11 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
     {
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
-        var unit = await CreateTypeAsync(scope, CoreRecordTypes.UnitCode);
+        var unit = await ProjectUnitAsync(scope);
         using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit);
-        const string changedSchema = """{"fields":[{"key":"Примечание","type":"string"}]}""";
+        var draft = JsonNode.Parse(unit.Schema.RootElement.GetRawText())!;
+        draft["fields"]!.AsArray().Add(new JsonObject { ["key"] = "Примечание", ["type"] = "string" });
+        var changedSchema = draft.ToJsonString();
         async Task Write(CancellationToken ct)
         {
             using var response = editGroup
@@ -236,9 +234,10 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var saved = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == unit.Id);
         Assert.Equal(editGroup ? GroupName : null, saved.Group);
-        Assert.Equal(editGroup ? 0 : 1, saved.Schema.RootElement.GetProperty("fields").GetArrayLength());
+        var fields = saved.Schema.RootElement.GetProperty("fields").EnumerateArray().ToArray();
+        Assert.Equal(CoreRecordTypes.Unit.Fields.Count + (editGroup ? 0 : 1), fields.Length);
         if (!editGroup)
-            Assert.Equal("Примечание", saved.Schema.RootElement.GetProperty("fields")[0].GetProperty("key").GetString());
+            Assert.Contains(fields, field => field.GetProperty("key").GetString() == "Примечание");
     }
 
     [Theory]
@@ -308,6 +307,10 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
             : JsonSerializer.Serialize(new { fields });
     }
 
+    private static async Task<DocumentType> ProjectUnitAsync(IServiceScope scope) =>
+        Assert.IsType<DocumentType>(await scope.ServiceProvider.GetRequiredService<IMediator>()
+            .Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)));
+
     private static async Task<DocumentType> CreateTypeAsync(IServiceScope scope, string code,
         DocumentTypeKind kind = DocumentTypeKind.Composite, string schema = """{"fields":[]}""")
     {
@@ -330,11 +333,7 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
 
     private static BackupManifest ReplacementManifest(DocumentType current, Guid copyId, JsonElement schema)
     {
-        var now = DateTimeOffset.UtcNow;
-        var type = new BackupDocumentType(copyId, current.Code, current.Name, current.Kind.ToString(),
-            null, false, schema, JsonSerializer.SerializeToElement(new { }), now, now, Module: "core");
-        return new BackupManifest(BackupService.CurrentSchemaVersion, BackupService.CurrentAppVersion, now,
-            DocumentTypes: [type], Templates: [], CatalogEntities: [], CommonDataEntries: [], KnowsDirectoryRoles: true);
+        return CatalogCopy(CopyDefinition(current) with { Id = copyId, Schema = schema });
     }
 
     private static async Task<RestoreReport> RestoreManifestAsync(
@@ -357,9 +356,9 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
 
     private async Task AssertResultAsync(IServiceScope scope, RestoreReport report, Guid localId, Guid copyId, string? conflict)
     {
+        Assert.True(report.Success == (conflict is null), string.Join(" | ", report.Warnings));
         Assert.Null(host.BeforeTypeDelete.BeforeLock);
         Assert.Null(host.BeforeTypeDelete.AfterHolderCheck);
-        Assert.True(report.Success == (conflict is null), string.Join(" | ", report.Warnings));
         if (conflict is not null) Assert.Contains(report.Warnings, warning => warning.Contains(conflict));
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var saved = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == CoreRecordTypes.UnitCode);

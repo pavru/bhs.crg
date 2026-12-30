@@ -42,7 +42,7 @@ public partial class WorkTypeEndpointsTests(IntegrationTestFixture fixture) : IA
         if (refusal is null) Assert.Null(inventory.Reason);
         else Assert.Contains(refusal, inventory.Reason);
         Assert.Equal(new CoreCatalogProjectionResult(false, inventory.Reason),
-            await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.TargetWorkType)));
+            await seed.SendAsync(new ProjectCoreCatalogCommand(CoreRecordTypes.WorkType)));
 
         using var scope = fixture.Services.CreateScope();
         var stored = (await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(original.Id))!;

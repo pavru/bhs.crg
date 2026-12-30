@@ -1,6 +1,5 @@
 using System.Data.Common;
-using BHS.CRG.Api.Modules;
-using BHS.CRG.Application.Backup;
+using BHS.CRG.Domain.Common;
 using BHS.CRG.Infrastructure.Persistence;
 using BHS.CRG.Modules.Work;
 using Microsoft.AspNetCore.Hosting;
@@ -13,16 +12,11 @@ namespace BHS.CRG.Tests.Integration;
 
 public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
 {
-    private readonly bool restoreCatalogDefinitions;
     private readonly bool workEnabled = true;
 
     public WorkCatalogRestoreHost() { }
 
-    internal WorkCatalogRestoreHost(bool restoreCatalogDefinitions, bool workEnabled = true)
-    {
-        this.restoreCatalogDefinitions = restoreCatalogDefinitions;
-        this.workEnabled = workEnabled;
-    }
+    internal WorkCatalogRestoreHost(bool workEnabled) => this.workEnabled = workEnabled;
 
     internal EditBeforeTypeDelete BeforeTypeDelete { get; } = new();
     protected override string ModuleCode => workEnabled ? WorkModule.ModuleCode : "id";
@@ -35,9 +29,6 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         builder.ConfigureTestServices(services =>
         {
             services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(BeforeTypeDelete));
-            if (restoreCatalogDefinitions)
-                services.AddScoped<IRestoreAftercare>(provider =>
-                    ActivatorUtilities.CreateInstance<ModuleTypesRestoreAftercare>(provider, true));
         });
     }
 
@@ -47,6 +38,7 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         public Func<CancellationToken, Task>? BeforeLock { get; set; }
         public Func<CancellationToken, Task>? AfterHolderCheck { get; set; }
         public Func<CancellationToken, Task>? BeforeReferenceLock { get; set; }
+        public Func<CancellationToken, Task>? AfterTypeLocks { get; set; }
         public (string SqlPrefix, Func<CancellationToken, Task> Write)? AfterRestoreGate { get; set; }
 
         public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
@@ -84,6 +76,12 @@ public sealed class WorkCatalogRestoreHost : ModuleOnlyHost
         public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
             int result, CancellationToken cancellationToken = default)
         {
+            if (AfterTypeLocks is { } afterTypeLocks
+                && command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, AdvisoryLockKeys.WorkTypeGroups)))
+            {
+                AfterTypeLocks = null;
+                await afterTypeLocks(cancellationToken);
+            }
             if (AfterRestoreGate is { } gate && command.CommandText.StartsWith(gate.SqlPrefix, StringComparison.Ordinal))
             {
                 AfterRestoreGate = null;

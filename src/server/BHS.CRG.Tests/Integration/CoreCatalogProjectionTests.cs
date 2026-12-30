@@ -32,7 +32,7 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
 
         Assert.Equal(new CoreCatalogProjectionResult(false), await ProjectAsync(CoreRecordTypes.Unit));
         Assert.Equal("Пометка", Assert.Single(Assert.Single((await InventoryAsync(CoreRecordTypes.Unit)).Types).ExtensionFields));
-        Assert.Equal(new CoreCatalogProjectionResult(false), await ProjectAsync(CoreRecordTypes.TargetWorkType));
+        Assert.Equal(new CoreCatalogProjectionResult(false), await ProjectAsync(CoreRecordTypes.WorkType));
         using var scope = fixture.Services.CreateScope();
         var all = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();
         var projected = Assert.Single(all, type => type.Id == work.Id);
@@ -161,10 +161,10 @@ public sealed partial class CoreCatalogProjectionTests(IntegrationTestFixture fi
             {"fields":[{"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{saved}}"}]}
             """);
         var before = await TypeSnapshotAsync(work.Id);
-        var inventory = await InventoryAsync(CoreRecordTypes.TargetWorkType);
+        var inventory = await InventoryAsync(CoreRecordTypes.WorkType);
         Assert.Equal(work.Id, inventory.RootId);
         Assert.Contains("несовместимый вид или цель ссылки", inventory.Reason);
-        Assert.Equal(new CoreCatalogProjectionResult(false, inventory.Reason), await ProjectAsync(CoreRecordTypes.TargetWorkType));
+        Assert.Equal(new CoreCatalogProjectionResult(false, inventory.Reason), await ProjectAsync(CoreRecordTypes.WorkType));
         Assert.Equal(before, await TypeSnapshotAsync(work.Id));
     }
 

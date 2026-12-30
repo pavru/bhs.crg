@@ -32,7 +32,7 @@ public partial class BackupService
         BackupDocumentType[] items, CancellationToken ct)
     {
         var namesakes = await ReadTypeNamesakesAsync(items, ct);
-        var catalogs = aftercare.RestoreCatalogDefinitions && items.Length > 0
+        var catalogs = items.Length > 0
             ? await PlanCatalogRestoreAsync(ct) : null;
         // Запись ссылок сначала блокирует типы, затем наборы, источники и карточки.
         // Смена уникального кода под тем же UUID тоже ждёт FOR KEY SHARE. Включаем все UUID копии:

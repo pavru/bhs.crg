@@ -459,7 +459,7 @@ public class CoreRecordTypeProjectionTests(IntegrationTestFixture fixture) : IAs
         var stillThere = await after.ServiceProvider.GetRequiredService<IRepository<DocumentType>>()
             .GetByIdAsync(before.Id);
         Assert.NotNull(stillThere);
-        Assert.Equal(6, stillThere.Schema!.RootElement.GetProperty("fields").GetArrayLength());
+        Assert.Equal(CoreRecordTypes.WorkType.Fields.Count, stillThere.Schema!.RootElement.GetProperty("fields").GetArrayLength());
 
         // И причину пропуска проекция называет — ею живёт предупреждение в журнале запуска.
         var all = await after.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetAllAsync();

@@ -13,12 +13,12 @@ namespace BHS.CRG.Api.Modules;
 public static partial class ModuleTypeProjector
 {
     /// <summary>Проецирует справочники с зависимыми типами и проверяет совместимость с 3.6.16 перед фиксацией.</summary>
-    public static async Task ProjectCatalogsAsync(this IServiceProvider services,
-        ICollection<string>? warnings = null, CancellationToken ct = default)
+    private static async Task ProjectCatalogsAsync(IServiceProvider services,
+        ICollection<string>? warnings, CancellationToken ct)
     {
         var previous = PreviousCatalogSpecs(services.GetRequiredService<ModuleRegistry>());
-        var declarations = CoreRecordTypes.CatalogInventory.Append(CoreRecordTypes.WorkVariant)
-            .Concat(previous.Where(spec => spec.Code == PreviousWorkLineCode));
+        var declarations = CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit)
+            .Concat(previous.Where(IsWorkLine));
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ModuleTypeProjector));
         if (await TryProjectAsync(declarations) is not { } conflict) return;
 

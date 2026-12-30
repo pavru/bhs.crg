@@ -225,7 +225,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
     {
         await host.ResetDatabaseAsync();
         using var setup = host.Services.CreateScope();
-        var unit = await CreateTypeAsync(setup, CoreRecordTypes.UnitCode);
+        var unit = await ProjectUnitAsync(setup);
         var independent = await CreateTypeAsync(setup, "IndependentSource");
         var file = await DataSets(setup).CreateSystemFileAsync(new CreateSystemFileInput("System", null, null), default);
         var marker = SystemDataSets.ObjectsMarkerPrefix + unit.Id.ToString(format);

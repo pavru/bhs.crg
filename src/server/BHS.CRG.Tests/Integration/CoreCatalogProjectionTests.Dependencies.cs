@@ -47,7 +47,7 @@ public sealed partial class CoreCatalogProjectionTests
 
         using var scope = fixture.Services.CreateScope();
         var warnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
         Assert.Empty(warnings);
         Assert.Equal(SchemaEditLevel.Extendable, (await TypeSnapshotAsync(variantType.Id)).Level);
         Assert.Equal(row, await RowSnapshotAsync(variantId));
@@ -57,10 +57,10 @@ public sealed partial class CoreCatalogProjectionTests
     public async Task EmptyDatabaseProjectsCatalogsInDependencyOrderAndKeepsTheirVersionsOnRepeat()
     {
         using var scope = fixture.Services.CreateScope();
-        var codes = CoreRecordTypes.CatalogInventory.Append(CoreRecordTypes.WorkVariant).Select(spec => spec.Code).ToArray();
+        var codes = CoreRecordTypes.All.SkipWhile(spec => spec != CoreRecordTypes.Unit).Select(spec => spec.Code).ToArray();
         Assert.Empty(await CatalogsAsync());
         var warnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
         Assert.Empty(warnings);
         var catalogs = await CatalogsAsync();
         Assert.Equal(codes.Order(), catalogs.Select(type => type.Code).Order());
@@ -73,7 +73,7 @@ public sealed partial class CoreCatalogProjectionTests
         Assert.Equal(units.Id, DocumentTypeSchemaReader.Field(work.Id, CoreRecordTypes.UnitCode, byId)?.TypeId);
         Assert.Equal(work.Id, DocumentTypeSchemaReader.Field(variant.Id, CoreRecordTypes.WorkVariantWorkTypeKey, byId)?.TypeId);
 
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
         Assert.Empty(warnings);
         Assert.Equal(catalogs.Select(Version), (await CatalogsAsync()).Select(Version));
 
@@ -100,7 +100,7 @@ public sealed partial class CoreCatalogProjectionTests
         (Guid Id, Guid TypeId, string Data, bool Archived)? initialRow = row is null ? null : await RowSnapshotAsync(row.Id);
 
         var warnings = new List<string>();
-        await scope.ServiceProvider.ProjectCatalogsAsync(warnings);
+        await scope.ServiceProvider.ProjectModuleTypesAsync(warnings: warnings);
         var saved = await TypeSnapshotAsync(variant.Id);
         Assert.Equal(hasUnmappedRows ? SchemaEditLevel.Open : SchemaEditLevel.Extendable, saved.Level);
         if (row is not null)

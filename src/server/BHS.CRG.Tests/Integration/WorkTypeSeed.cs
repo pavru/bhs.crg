@@ -10,8 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace BHS.CRG.Tests.Integration;
 
 /// <summary>
-/// Справочник единиц и классификатор видов работ — как их получает установка: единицы заводит человек,
-/// классификатор проецирует ядро своим объявлением (<see cref="CoreRecordTypes.WorkType" />). Общий для
+/// Справочник единиц и классификатор видов работ проецирует ядро своими объявлениями (<see cref="CoreRecordTypes.WorkType" />). Общий для
 /// тестов двери видов работ и портов справочников (plan-03).
 /// </summary>
 internal sealed class WorkTypeSeed(IntegrationTestFixture fixture)
@@ -36,11 +35,12 @@ internal sealed class WorkTypeSeed(IntegrationTestFixture fixture)
     }
 
     /// <summary>Справочник единиц и классификатор от объявления ядра.</summary>
-    public async Task<(DocumentType Unit, DocumentType WorkType)> ClassifierAsync()
+    public async Task<(DocumentType Unit, DocumentType WorkType)> ClassifierAsync(bool previousSchema = false)
     {
-        var unit = await TypeAsync(CoreRecordTypes.UnitCode, "Единица измерения");
-        var workType = await SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.WorkType));
-        return (unit, workType!);
+        var unit = await SendAsync(new ProjectModuleTypeCommand(CoreRecordTypes.Unit));
+        var spec = previousSchema ? CoreRecordTypes.PreviousWorkType : CoreRecordTypes.WorkType;
+        var workType = await SendAsync(new ProjectModuleTypeCommand(spec));
+        return (unit!, workType!);
     }
 
     public Task<DomainObject> RecordAsync(Guid typeId, string name, string data = "{}") =>

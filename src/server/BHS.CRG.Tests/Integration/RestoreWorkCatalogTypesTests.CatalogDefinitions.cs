@@ -28,19 +28,19 @@ public sealed partial class RestoreWorkCatalogTypesTests
         BackupManifest manifest;
         Guid oldLine;
         Guid oldUnit;
-        await using (var enabled = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true))
+        await using (var enabled = new WorkCatalogRestoreHost())
         {
             await enabled.ResetDatabaseAsync();
             using (var source = enabled.Services.CreateScope())
             {
-                await source.ServiceProvider.ProjectCatalogsAsync();
+                await source.ServiceProvider.ProjectModuleTypesAsync();
                 var types = await ReadTypesAsync(source);
                 manifest = CatalogCopy(types.Values.Where(type => copyLine || type.Code != WorkRecordTypes.LineDetailsCode)
                     .Select(CopyDefinition).ToArray());
             }
             await enabled.ResetDatabaseAsync();
             using var target = enabled.Services.CreateScope();
-            await target.ServiceProvider.ProjectCatalogsAsync();
+            await target.ServiceProvider.ProjectModuleTypesAsync();
             var local = await ReadTypesAsync(target);
             oldLine = TypeByCode(local, WorkRecordTypes.LineDetailsCode).Id;
             oldUnit = TypeByCode(local, CoreRecordTypes.UnitCode).Id;
@@ -51,11 +51,11 @@ public sealed partial class RestoreWorkCatalogTypesTests
             }
         }
 
-        await using var disabled = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true, workEnabled: false);
+        await using var disabled = new WorkCatalogRestoreHost(workEnabled: false);
         using var disabledScope = disabled.Services.CreateScope();
         Assert.False(disabledScope.ServiceProvider.GetRequiredService<ModuleRegistry>().IsEnabled(WorkModule.ModuleCode));
-        // 2T ещё не подключил целевую проекцию к штатному запуску нового хоста.
-        await disabledScope.ServiceProvider.ProjectCatalogsAsync();
+        // Отключённый модуль сохраняет объявление, оставленное предыдущим запуском.
+        await disabledScope.ServiceProvider.ProjectModuleTypesAsync();
         Assert.Contains(oldLine, (await ReadTypesAsync(disabledScope)).Keys);
         await VerifyRestoreAsync(disabledScope);
 
@@ -88,10 +88,10 @@ public sealed partial class RestoreWorkCatalogTypesTests
     [InlineData(true, true)]
     public async Task ForeignCopy_ReplacesUnitsWhenSharedWorkTypeIsUpdated(bool retainedHolder, bool sharedSubtype)
     {
-        await using var target = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true);
+        await using var target = new WorkCatalogRestoreHost();
         await target.ResetDatabaseAsync();
         using var scope = target.Services.CreateScope();
-        await scope.ServiceProvider.ProjectCatalogsAsync();
+        await scope.ServiceProvider.ProjectModuleTypesAsync();
         var local = await ReadTypesAsync(scope);
         var unit = TypeByCode(local, CoreRecordTypes.UnitCode);
         var work = TypeByCode(local, CoreRecordTypes.WorkTypeCode);
@@ -133,7 +133,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
     [Fact]
     public async Task LegacyCopyWithUnits_CannotOpenConflictingPreviousProjectionOnTarget()
     {
-        await using var target = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true);
+        await using var target = new WorkCatalogRestoreHost();
         await target.ResetDatabaseAsync();
         using var scope = target.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
@@ -157,7 +157,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
     [Fact]
     public async Task LegacyWorkCopy_RemovesLocalEmptyUnitsBeforeActivatingAnOldConflict()
     {
-        await using var target = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true);
+        await using var target = new WorkCatalogRestoreHost();
         await target.ResetDatabaseAsync();
         using var scope = target.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
@@ -181,10 +181,10 @@ public sealed partial class RestoreWorkCatalogTypesTests
     [InlineData(true)]
     public async Task LegacyWorkCopy_ReportsDeferredLineProjectionAndPreservesLegacyType(bool incompatibleTarget)
     {
-        await using var target = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true);
+        await using var target = new WorkCatalogRestoreHost();
         await target.ResetDatabaseAsync();
         using var scope = target.Services.CreateScope();
-        await scope.ServiceProvider.ProjectCatalogsAsync();
+        await scope.ServiceProvider.ProjectModuleTypesAsync();
         var (code, name, field, module) = incompatibleTarget
             ? (CoreRecordTypes.WorkVariantCode, "Старый вариант работ", "ВидРаботы", "id")
             : (WorkRecordTypes.LineDetailsCode, "Старые сведения строки", "Сведение", WorkModule.ModuleCode);
@@ -213,7 +213,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
     public async Task RestoreNomenclaturePreservesLocalRootWhenCodesDifferOnlyByCase(
         string code, bool replaceUnit, bool expectedSuccess)
     {
-        await using var host = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true);
+        await using var host = new WorkCatalogRestoreHost();
         await host.ResetDatabaseAsync();
         BackupDocumentType incoming;
         using (var source = host.Services.CreateScope())
@@ -232,7 +232,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
 
         await host.ResetDatabaseAsync();
         using var target = host.Services.CreateScope();
-        await target.ServiceProvider.ProjectCatalogsAsync();
+        await target.ServiceProvider.ProjectModuleTypesAsync();
         var before = await ReadTypesAsync(target);
         var local = TypeByCode(before, CoreRecordTypes.NomenclatureCode);
         var unit = TypeByCode(before, CoreRecordTypes.UnitCode);
@@ -258,7 +258,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
     [InlineData(false, "race")]
     public async Task ExactRootRestoreDoesNotReplaceCaseVariantAndUsesSavedFactoryTarget(bool usedUnits, string obstruction)
     {
-        await using var target = new WorkCatalogRestoreHost(restoreCatalogDefinitions: true);
+        await using var target = new WorkCatalogRestoreHost();
         await target.ResetDatabaseAsync();
         using var scope = target.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
@@ -266,7 +266,7 @@ public sealed partial class RestoreWorkCatalogTypesTests
         if (usedUnits)
             await m.Send(new CreateCommonDataEntryCommand("м", lowerUnits.Id, JsonDocument.Parse("{}"),
                 CatalogScope.System, null));
-        await scope.ServiceProvider.ProjectCatalogsAsync();
+        await scope.ServiceProvider.ProjectModuleTypesAsync();
         var before = await ReadTypesAsync(scope);
         var work = TypeByCode(before, CoreRecordTypes.WorkTypeCode);
         Assert.Equal(lowerUnits.Id, DocumentTypeSchemaReader.Field(work.Id, CoreRecordTypes.UnitCode, before)?.TypeId);

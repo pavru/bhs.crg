@@ -25,7 +25,9 @@ public partial class RecordPurgeTests
     {
         const string common = "/api/common-data";
         const string batch = common + "/purge-batch";
-        var unitType = await TypeAsync(CoreRecordTypes.UnitCode, "Единицы измерения");
+        using var scope = host.Services.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var unitType = (await mediator.Send(new ProjectModuleTypeCommand(CoreRecordTypes.Unit)))!.Id;
         var subtype = unitType;
         for (var level = 1; level <= depth; level++)
             subtype = await TypeAsync($"PurgeUnitSubtype{level}", $"Подтип единицы {level}", parent: subtype);

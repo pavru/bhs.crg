@@ -17,11 +17,9 @@ namespace BHS.CRG.Api.Modules;
 /// в отчёте, а остановит его следующий старт — с тем же текстом.</para>
 /// </summary>
 public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, ModuleRegistry modules, TagCatalog tags,
-    ILogger<ModuleTypesRestoreAftercare> log, bool restoreCatalogDefinitions = false)
+    ILogger<ModuleTypesRestoreAftercare> log)
     : IRestoreAftercare
 {
-    public bool RestoreCatalogDefinitions => restoreCatalogDefinitions;
-
     public IReadOnlyList<ModuleTypeSpec> ProjectedModuleTypes =>
         ModuleTypeProjector.ModuleTypes(modules.Enabled.Concat(modules.Disabled));
 
@@ -34,8 +32,7 @@ public sealed class ModuleTypesRestoreAftercare(IServiceScopeFactory scopes, Mod
         await using var scope = scopes.CreateAsyncScope();
         try
         {
-            if (RestoreCatalogDefinitions) await scope.ServiceProvider.ProjectCatalogsAsync(warnings, ct);
-            else await scope.ServiceProvider.ProjectModuleTypesAsync(ct);
+            await scope.ServiceProvider.ProjectModuleTypesAsync(ct, warnings);
             await scope.ServiceProvider.SeedModulePrintTemplatesAsync(ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

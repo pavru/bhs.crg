@@ -124,7 +124,7 @@ public sealed class SystemCatalogEndpointsTests(IntegrationTestFixture fixture) 
     public async Task EmployeeDirectoryUnderWorkTypesKeepsItsOwnEditorAndWritePermission(bool inlineUnit)
     {
         var seed = new WorkTypeSeed(fixture);
-        var (unitType, workType) = await seed.ClassifierAsync();
+        var (unitType, workType) = await seed.ClassifierAsync(previousSchema: true);
         var metre = await seed.RecordAsync(unitType.Id, "м");
         var piece = await seed.RecordAsync(unitType.Id, "шт");
         var schema = JsonNode.Parse(workType.Schema.RootElement.GetRawText())!;
