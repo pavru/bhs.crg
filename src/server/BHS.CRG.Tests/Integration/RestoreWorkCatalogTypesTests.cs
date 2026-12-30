@@ -11,6 +11,7 @@ using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Documents;
 using BHS.CRG.Infrastructure.Backup;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Modules;
 using BHS.CRG.Modules.Work;
 using BHS.CRG.Tests.Support;
 using Mediator;
@@ -67,7 +68,9 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
             line = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Id == line.Id);
             Assert.Contains(DocumentTypeSchemaReader.OwnFields(line.Schema), field => field.Key == "ДопускЗаказчика");
         }
-        await scope.ServiceProvider.ProjectCatalogsAsync();
+        var repeatedWarnings = new List<string>();
+        await scope.ServiceProvider.ProjectCatalogsAsync(repeatedWarnings);
+        Assert.Equal(warnings, repeatedWarnings);
         var repeatedLine = await db.DocumentTypes.AsNoTracking().SingleAsync(type => type.Code == WorkRecordTypes.LineDetailsCode);
         Assert.Equal((line.Id, line.UpdatedAt), (repeatedLine.Id, repeatedLine.UpdatedAt));
         Assert.True(JsonElement.DeepEquals(line.Schema.RootElement, repeatedLine.Schema.RootElement));
@@ -78,22 +81,24 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
     }
 
     [Theory]
-    [InlineData(false, TypeStorage.ModuleTable)]
-    [InlineData(true, TypeStorage.ModuleTable)]
-    [InlineData(true, TypeStorage.SharedObject)]
-    public async Task LegacyLineDetailsReportsConflictOrSkipAndKeepsStoredSchema(bool hasTargets, TypeStorage storage)
+    [InlineData(false, TypeStorage.ModuleTable, false)]
+    [InlineData(true, TypeStorage.ModuleTable, false)]
+    [InlineData(true, TypeStorage.SharedObject, false)]
+    [InlineData(false, TypeStorage.ModuleTable, true)]
+    public async Task LegacyLineDetailsReportsConflictOrSkipAndKeepsStoredSchema(
+        bool hasTargets, TypeStorage storage, bool previousProjectorOnly)
     {
         await host.ResetDatabaseAsync();
         using var scope = host.Services.CreateScope();
         var m = scope.ServiceProvider.GetRequiredService<IMediator>();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        if (hasTargets)
-            foreach (var spec in new[] { CoreRecordTypes.Unit, CoreRecordTypes.WorkType, CoreRecordTypes.WorkVariant })
-                Assert.NotNull(await m.Send(new ProjectModuleTypeCommand(spec)));
+        if (hasTargets) await CreateLineTargetsAsync();
 
         const string name = "Старые сведения строки";
         const string code = WorkRecordTypes.LineDetailsCode;
-        using var schema = JsonDocument.Parse("""{"fields":[{"key":"Комментарий","type":"string"}]}""");
+        using var schema = JsonDocument.Parse(previousProjectorOnly
+            ? """{"fields":[{"key":"Комментарий","type":"text","origin":"module","title":"Прежняя подпись","moduleTitle":42}]}"""
+            : """{"fields":[{"key":"Комментарий","type":"string"}]}""");
         var legacy = DocumentType.Create(name, code, DocumentTypeKind.Composite, null, schema,
             WorkModule.ModuleCode, TypeVisibility.Shared, storage: storage);
         var draft = ReplacementManifest(legacy, legacy.Id, schema.RootElement);
@@ -117,10 +122,24 @@ public sealed partial class RestoreWorkCatalogTypesTests(WorkCatalogRestoreHost 
         Assert.Equal(hasTargets, await db.DocumentTypes.AnyAsync(type => type.Code == CoreRecordTypes.WorkVariantCode));
         if (storage == TypeStorage.ModuleTable)
             Assert.Contains(warnings, warning => warning.Contains("отката") && warning.Contains(code)
-                && warning.Contains("Комментарий"));
+                && warning.Contains(previousProjectorOnly
+                    ? "Прежний проектор ожидает строку в свойстве «moduleTitle» поля «Комментарий»." : "Комментарий"));
         else
             Assert.Contains(warnings, warning => warning.Contains(code) && warning.Contains(nameof(TypeStorage.SharedObject))
                 && warning.Contains("Сохранённая схема остаётся в силе."));
+
+        if (!previousProjectorOnly) return;
+        await CreateLineTargetsAsync();
+        var lineSpec = Assert.Single(ModuleTypeProjector.PreviousCatalogSpecs(
+            scope.ServiceProvider.GetRequiredService<ModuleRegistry>()), spec => spec.Code == code);
+        var projected = Assert.IsType<DocumentType>(await m.Send(new ProjectModuleTypeCommand(lineSpec)));
+        Assert.Equal((legacy.Id, SchemaEditLevel.Extendable), (projected.Id, projected.EditLevel));
+
+        async Task CreateLineTargetsAsync()
+        {
+            foreach (var spec in new[] { CoreRecordTypes.Unit, CoreRecordTypes.WorkType, CoreRecordTypes.WorkVariant })
+                Assert.NotNull(await m.Send(new ProjectModuleTypeCommand(spec)));
+        }
     }
 
     [Theory]
