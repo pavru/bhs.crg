@@ -1,6 +1,6 @@
 # Проверки UNF-02. Системные справочники
 
-Источник перенесённых записей — [tasks.md на 86a8c3c84](https://github.com/pavru/bhs.crg/blob/86a8c3c84f827cdf9c9cc1b544e77fb25ec481e2/openspec/changes/unf-02-system-catalogs/tasks.md).
+Источники перенесённых записей — [план на 86a8c3c84](https://github.com/pavru/bhs.crg/blob/86a8c3c84f827cdf9c9cc1b544e77fb25ec481e2/openspec/changes/unf-02-system-catalogs/tasks.md) и [план после поставок 2S2–2S4 на df981636](https://github.com/pavru/bhs.crg/blob/df981636b7b7c9cba8c1dc4bc35a05cd287058d4/openspec/changes/unf-02-system-catalogs/tasks.md).
 Условия запуска, приёмки и статусы задач опубликованы в [плане](tasks.md).
 
 <a id="start"></a>
@@ -208,6 +208,17 @@
 ключей между API, портом модулей и формой. Проверки проходят для одного набора схем и записей.
 Порядок ревью — выбор ключей, контракт HTTP и порт, короткие формы, фикстуры графика и счёта.
 
+<a id="pr-2p0"></a>
+## PR 2P0
+
+[PR #2385](https://github.com/pavru/bhs.crg/pull/2385) · [проверенная ревизия bdb4990c](https://github.com/pavru/bhs.crg/commit/bdb4990c0ba742e4010a3d0eeb40779040c17cc2) · [слияние e2ad66a81](https://github.com/pavru/bhs.crg/commit/e2ad66a81a0506078b01ddde4de7838bb8d3d378) · [CI, попытка 1](https://github.com/pavru/bhs.crg/actions/runs/52022679005/attempts/1).
+
+Фактический дифф — 834 изменённые строки в 25 файлах (728 добавлений и 106 удалений).
+По согласованным правилам этого окна превышение 800 строк потребовало обоснования общей поставки.
+Решение сохранить один PR и порядок его ревью зафиксированы в [плане](tasks.md#pr-2p0-серверный-выбор-семейства-в-формах).
+
+Серверный выбор семейства, проверка версии и архив подтверждены в [фикстурах сотрудников](../../../src/server/BHS.CRG.Tests/Integration/EmployeeDirectoryTests.Door.cs). Клиентские проверки покрывают [ответ API](../../../src/client/src/shared/api/commonData.door.test.ts) и [форму сотрудника](../../../src/client/src/features/employees/EmployeesPage.door.test.tsx). [Тесты редактора назначений](../../../src/client/src/features/document-sets/catalog/WorkTypeGroups.test.tsx) проверяют позднее чтение, конфликт снятия и восстановление подтверждения после повтора.
+
 <a id="pr-2p1"></a>
 ## PR 2P1
 
@@ -254,3 +265,43 @@
 общего чтения ссылок и раннего порядка замков оставила бы окно потери ссылки и взаимоблокировки.
 Порядок ревью — захват типов до замены профиля и блокировки таблиц `continue-source`, итоговая проверка
 ссылок из копии, затем обе очередности и повторы CSV, PDF и `If-Match`.
+
+<a id="pr-2s2"></a>
+## PR 2S2
+
+[PR #2400](https://github.com/pavru/bhs.crg/pull/2400) · [проверенная ревизия 91c3dbe74](https://github.com/pavru/bhs.crg/commit/91c3dbe74b7b6d34688f7100207af9704bb285e1) · [слияние 592db1ab7](https://github.com/pavru/bhs.crg/commit/592db1ab752b158b752faf9b59215b065c5b5302) · [CI, попытка 2](https://github.com/pavru/bhs.crg/actions/runs/52620373457/attempts/2).
+
+База — [master 3.6.49](https://github.com/pavru/bhs.crg/commit/daba88289715dfd0393a2cc13585a0cd41800ec5) после [#2398](https://github.com/pavru/bhs.crg/pull/2398) и [архива #2334](https://github.com/pavru/bhs.crg/pull/2334).
+
+После ревью замер в плане составлял 36 файлов. Полный дифф PR включает 37 файлов и 1506
+изменённых строк с учётом файла плана. Решение об общей поставке и порядок ревью остаются
+в [плане](tasks.md#pr-2s2-защита-записи-системных-единиц-до-автопроекции).
+
+Матрицу составили [запись единиц](../../../src/server/BHS.CRG.Tests/Integration/UnitCatalogWriteTests.cs),
+[параллельная смена семейства](../../../src/server/BHS.CRG.Tests/Integration/UnitCatalogWriteTests.Concurrent.cs),
+[правка схемы и ключей](../../../src/server/BHS.CRG.Tests/Integration/UnitCatalogWriteTests.Schema.cs),
+[пакетная очистка](../../../src/server/BHS.CRG.Tests/Integration/RecordPurgeTests.Batch.cs),
+[меню каталогов](../../../src/client/src/features/common-data/CatalogBatchPurgeRefresh.test.tsx)
+и [редактор схемы](../../../src/client/src/features/settings/SchemaEditor.inheritance.test.tsx).
+При повторном ревью проверены закрытие старого диалога при смене типа и показ результата уже
+отправленной очистки после отзыва права. Серверные проверки закрепляют защиту КлючВ1С.
+
+<a id="pr-2s3"></a>
+## PR 2S3
+
+[PR #2404](https://github.com/pavru/bhs.crg/pull/2404) · [проверенная ревизия 484ee64ba](https://github.com/pavru/bhs.crg/commit/484ee64baa8269662bf1cdb5d9e40a4d135d7d8e) · [слияние 4a48552d6](https://github.com/pavru/bhs.crg/commit/4a48552d67685e6cd0a142ea879909d98755ca4e) · [CI, попытка 1](https://github.com/pavru/bhs.crg/actions/runs/52628257876/attempts/1).
+
+Результат 2S3 — [команда и инвентаризация](../../../src/server/BHS.CRG.Application/Documents/CoreCatalogProjection.cs) используют одну проверку схемы и данных. [Фикстуры проекции](../../../src/server/BHS.CRG.Tests/Integration/CoreCatalogProjectionTests.cs) и [поиска по CSV](../../../src/server/BHS.CRG.Tests/Integration/CoreCatalogProjectionTests.Lookup.cs) подтвердили сохранность при отказе и повтор без записи. Штатное подключение следует в 2T. Продуктовый дифф — 65 строк в одном файле.
+
+Полный дифф PR — 652 изменённые строки в 11 файлах. На повторном ревью проверены оба проектора
+в матрице сметы и сверка причин отказа, а также поле артикула без тега в короткой форме счёта.
+
+<a id="pr-2s4"></a>
+## PR 2S4
+
+[PR #2406](https://github.com/pavru/bhs.crg/pull/2406) · [проверенная ревизия 811908a9a](https://github.com/pavru/bhs.crg/commit/811908a9a9d3caee16137acaa99d7fa553fa0d80) · [слияние db6db84ec](https://github.com/pavru/bhs.crg/commit/db6db84ec76f118443047e4e5542da2fe7a80e7f) · [CI, попытка 1](https://github.com/pavru/bhs.crg/actions/runs/52642894541/attempts/1).
+
+Результат 2S4 — [отдельный вход проекции](../../../src/server/BHS.CRG.Api/Modules/ModuleTypeProjector.Catalogs.cs) сверяет совместимость до записи сведений строки. [Откат](../../../src/server/BHS.CRG.Tests/Integration/CoreCatalogProjectionTests.Rollback.cs), [порядок и вариант стройки](../../../src/server/BHS.CRG.Tests/Integration/CoreCatalogProjectionTests.Dependencies.cs), [сведения строки и повтор с расширением](../../../src/server/BHS.CRG.Tests/Integration/RestoreWorkCatalogTypesTests.cs) и [подбор 2D](../../../src/server/BHS.CRG.Tests/Integration/QualityDocContextShapeTests.CatalogTransition.cs) проверены на тестовых хостах. Штатное подключение следует в 2T. Продуктовый дифф — 189 строк в четырёх файлах.
+
+Полный дифф PR — 690 изменённых строк в 10 файлах. На повторном ревью подтверждены конфликт
+числового moduleTitle только в прежнем проекторе 3.6.16 и повтор проекции с расширением без отката.
