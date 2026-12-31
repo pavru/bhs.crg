@@ -15,7 +15,7 @@ internal static class CoreCatalogTransitionEndpoint
     {
         var subjectPermission = catalog switch
         {
-            "nomenclature" => NomenclatureIntakeEndpoints.Permission,
+            "nomenclature" => CorePermissions.CatalogEdit,
             "work-types" => CorePermissions.WorkTypesEdit,
             _ => null,
         };

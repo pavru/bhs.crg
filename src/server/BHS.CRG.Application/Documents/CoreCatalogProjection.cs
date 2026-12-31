@@ -43,6 +43,8 @@ public sealed partial class CoreCatalogProjectionHandler(
       IRequestHandler<ProjectCoreCatalogCommand, CoreCatalogProjectionResult>
 {
     private const string FieldsProperty = "fields";
+    private const string IncompleteFamily =
+        "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам.";
 
     public async ValueTask<CoreCatalogProjectionResult> Handle(ProjectCoreCatalogCommand command, CancellationToken ct)
     {
@@ -172,9 +174,7 @@ public sealed partial class CoreCatalogProjectionHandler(
     }
 
     private static string? VisibilityProblem(DocumentType[] dataTypes) =>
-        dataTypes.Any(type => type.Visibility != TypeVisibility.Shared)
-            ? "Доступна только часть семейства. Полная предварительная проверка требует доступа ко всем его типам."
-            : null;
+        dataTypes.Any(type => type.Visibility != TypeVisibility.Shared) ? IncompleteFamily : null;
 
     private static (DocumentType? Root, string? Reason) Locate(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
     {

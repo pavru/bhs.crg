@@ -22,7 +22,7 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
 {
     private const string WorkUrl = "/api/document-types/core-catalog-transition/work-types";
     private const string NomenclatureUrl = "/api/document-types/core-catalog-transition/nomenclature";
-    private const string NomenclatureEdit = "core.nomenclature.edit";
+    private const string NomenclatureCreate = "core.nomenclature.edit";
     private const string UnitField = "Единица";
     private const string UnitSchema = """{"fields":[{"key":"Единица","type":"string"}]}""";
     private const string Missing = "компл.";
@@ -53,7 +53,7 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
         var reference = await AddRawAsync(type.Id, "Сохранённая ссылка",
             JsonSerializer.Serialize(new Dictionary<string, object> { [UnitField] = WorkTypeSeed.Ref(pieces) }));
 
-        using var http = await SignedInAsync(NomenclatureEdit, CorePermissions.UnitsEdit);
+        using var http = await SignedInAsync(CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
         var before = await StoredAsync(type.Id);
         var proposal = (await http.GetFromJsonAsync<CoreCatalogTransition>(NomenclatureUrl))!;
         Assert.Equal(type.Id, proposal.RootId);
@@ -135,12 +135,111 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
                      hidden.DisplayName!, unit.Id.ToString(), unit.DisplayName! })
             Assert.DoesNotContain(detail, json, StringComparison.OrdinalIgnoreCase);
         var result = (await response.Content.ReadFromJsonAsync<CoreCatalogTransition>())!;
+        Assert.StartsWith("Доступна только часть семейства.", result.Reason);
         Assert.Equal(root.Id, Assert.Single(result.Schemas).Id);
         Assert.False(result.CanSelectUnits);
         var group = Assert.Single(result.Groups);
         Assert.Empty(group.Candidates);
         Assert.Equal("unavailable", group.State);
         Assert.Equal(work.Id, Assert.Single(group.Cards).Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreviewReadsSharedLegacyCatalogsWithoutIdRights(bool idEnabled)
+    {
+        await using var disabledHost = idEnabled ? null : new TransitionWithoutIdHost();
+        var host = (IntegrationTestFixture?)disabledHost ?? fixture;
+        if (disabledHost is not null) await disabledHost.ResetDatabaseAsync();
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit,
+            CorePermissions.CatalogRead, CorePermissions.WorkTypesEdit, CorePermissions.UnitsEdit);
+        Assert.Equal(idEnabled, host.Services.GetRequiredService<ModuleRegistry>().IsEnabled("id"));
+
+        var legacySeed = new WorkTypeSeed(host);
+        var root = await legacySeed.SendAsync(new CreateDocumentTypeCommand("Прежние виды работ", CoreRecordTypes.WorkTypeCode,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse(UnitSchema), "id"));
+        var work = await AddRawAsync(root.Id, "Вид работы", Data("шт."), host: host);
+        var units = await legacySeed.SendAsync(new CreateDocumentTypeCommand("Прежние единицы", CoreRecordTypes.UnitCode,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse("""{"fields":[]}"""), "id"));
+        var unitSubtype = await legacySeed.SendAsync(new CreateDocumentTypeCommand("Прежний подтип единиц",
+            "PreviousUnitSubtype", DocumentTypeKind.Composite, units.Id, JsonDocument.Parse("""{"fields":[]}"""), "id"));
+        var unit = await AddRawAsync(unitSubtype.Id, "шт.", host: host);
+        using (var scope = host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DocumentTypes.Add(DocumentType.Create("Закрытый подтип ИД", "ClosedIdWork", DocumentTypeKind.Composite,
+                root.Id, JsonDocument.Parse(UnitSchema), "id", TypeVisibility.Closed));
+            await db.SaveChangesAsync();
+        }
+
+        var preview = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.Equal(root.Id, preview.RootId);
+        Assert.Equal(root.Id, Assert.Single(preview.Schemas).Id);
+        Assert.StartsWith("Доступна только часть семейства.", preview.Reason);
+        Assert.True(preview.CanSelectUnits);
+        var group = Assert.Single(preview.Groups);
+        Assert.Equal(work.Id, Assert.Single(group.Cards).Id);
+        Assert.Equal(unit.Id, Assert.Single(group.Candidates).Id);
+    }
+
+    private sealed class TransitionWithoutIdHost : ModuleOnlyHost
+    {
+        protected override string ModuleCode => "work";
+        protected override string DatabaseSuffix => "transition_no_id";
+    }
+
+    [Theory]
+    [InlineData(TypeOwner.Core)]
+    [InlineData("id")]
+    public async Task PreviewSelectsUnitsFromTheirOwnFamilyAndRequiresCatalogEdit(string workOwner)
+    {
+        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единицы");
+        var workCode = workOwner == "id" ? CoreRecordTypes.WorkTypeCode.ToLowerInvariant() : CoreRecordTypes.WorkTypeCode;
+        var work = await seed.SendAsync(new CreateDocumentTypeCommand("Вложенные виды работ", workCode,
+            DocumentTypeKind.Composite, units.Id, JsonDocument.Parse("""{"fields":[]}"""), workOwner));
+        if (workOwner == "id") await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Восстановленный точный корень видов работ");
+        await AddRawAsync(work.Id, "Кабельная работа", aliases: ["шт."]);
+        var material = await seed.TypeAsync("OldMaterial", "Материал",
+            """{"tags":["role.nomenclature"],"fields":[{"key":"Единица","type":"string"}]}""");
+        await AddRawAsync(material.Id, "Кабель", Data("шт."));
+
+        using var creator = await SignedInAsync(NomenclatureCreate, CorePermissions.UnitsEdit);
+        using var denied = await creator.GetAsync(NomenclatureUrl);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var editor = await SignedInAsync(CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        using var crossSubject = await editor.GetAsync(WorkUrl);
+        Assert.Equal(HttpStatusCode.Forbidden, crossSubject.StatusCode);
+        var before = (await editor.GetFromJsonAsync<CoreCatalogTransition>(NomenclatureUrl))!;
+        var missing = Assert.Single(before.Groups);
+        Assert.Equal("missing", missing.State);
+        Assert.Empty(missing.Candidates);
+
+        var actualSubtype = await seed.TypeAsync("UnitSubtype", "Подтип единиц", parentId: units.Id);
+        var actual = await AddRawAsync(actualSubtype.Id, "Штука", aliases: ["шт."]);
+        var after = (await editor.GetFromJsonAsync<CoreCatalogTransition>(NomenclatureUrl))!;
+        var matched = Assert.Single(after.Groups);
+        Assert.Equal("unique", matched.State);
+        Assert.Equal(actual.Id, Assert.Single(matched.Candidates).Id);
+    }
+
+    [Fact]
+    public async Task PreviewExplainsIncompleteFamilyEvenWhenVisibleRowsNeedNoDecision()
+    {
+        var (_, work) = await seed.ClassifierAsync();
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var hidden = DocumentType.Create("Закрытый подтип", "HiddenWork", DocumentTypeKind.Composite, work.Id,
+                JsonDocument.Parse("""{"fields":[]}"""), TypeOwner.Core, TypeVisibility.Closed);
+            db.DocumentTypes.Add(hidden);
+            await db.SaveChangesAsync();
+        }
+        using var editor = await SignedInAsync(CorePermissions.WorkTypesEdit);
+        var preview = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.Equal(work.Id, Assert.Single(preview.Schemas).Id);
+        Assert.Empty(preview.Groups);
+        Assert.StartsWith("Доступна только часть семейства.", preview.Reason);
     }
 
     [Fact]
@@ -195,9 +294,10 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
 
     private static string Data(string text) => JsonSerializer.Serialize(new Dictionary<string, string> { [UnitField] = text });
 
-    private async Task<DomainObject> AddRawAsync(Guid typeId, string name, string data = "{}", string[]? aliases = null)
+    private async Task<DomainObject> AddRawAsync(Guid typeId, string name, string data = "{}",
+        string[]? aliases = null, IntegrationTestFixture? host = null)
     {
-        using var scope = fixture.Services.CreateScope();
+        using var scope = (host ?? fixture).Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var row = DomainObject.Create(typeId, name, JsonDocument.Parse(data), CatalogScope.System, null, aliases);
         db.DomainObjects.Add(row);

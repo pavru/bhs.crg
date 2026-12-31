@@ -1,3 +1,4 @@
+using BHS.CRG.Tests.Integration;
 using BHS.CRG.Tests.Onec;
 
 namespace BHS.CRG.Tests.Configuration;
@@ -12,6 +13,10 @@ public partial class ArchiveReadInventoryTests
         reads.Add(
             "BHS.CRG.Application/Documents/CoreCatalogProjection.cs|var valid = (await objects.FindAsync(row => ids.Contains(row.Id) && targetIds.Contains(row.CompositeTypeId)",
             Shown("инвентаризация и проекция сверяют сохранённую ссылку на единицу или вид работы, включая архивную цель"));
+        reads.Add(
+            "BHS.CRG.Application/Documents/CoreCatalogTransition.cs|var units = await objects.FindAsync(row => ids.Contains(row.CompositeTypeId) && row.Facet == null",
+            Choice("предварительная сверка предлагает действующие системные единицы",
+                nameof(CoreCatalogTransitionTests.PreviewGroupsTextUnitsFromTheWholeFamilyAndChangesVersionWithItsInputs)));
         reads.Add(
             "BHS.CRG.Api/Endpoints/Onec/OnecMatchEndpoints.cs|await using var targetLock = targetId is { } id ? await records.ReadForUpdateAsync([id], ct) : null;",
             Service("блокировка цели, пригодность проверяется под замком выборкой RecordsFor.Choice"));

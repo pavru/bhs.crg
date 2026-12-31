@@ -25,34 +25,42 @@ public sealed record TransitionUnitGroup(string Value, string State, IReadOnlyLi
 
 public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreCatalogTransitionQuery, CoreCatalogTransition>
 {
-    public async ValueTask<CoreCatalogTransition> Handle(CoreCatalogTransitionQuery query, CancellationToken ct)
+    public async ValueTask<CoreCatalogTransition> Handle(CoreCatalogTransitionQuery query, CancellationToken cancellationToken)
     {
-        var all = await types.GetAllAsync(ct);
+        var all = await types.GetAllAsync(cancellationToken);
         var byId = all.ToDictionary(type => type.Id);
-        var visible = all.Where(type => VisiblePath(type, byId, query.Access)).ToDictionary(type => type.Id);
         var (root, _) = Locate(query.Spec, all);
-        if (root is null || !visible.ContainsKey(root.Id) || !RoleResolution.IsDirectory(root))
-            return WithVersion(new(query.Spec.Code, null, "Не найден доступный однозначный корень справочника.",
-                false, "", [], []), [], [], []);
+        if (root is null || !RoleResolution.IsDirectory(root)) return Unavailable(query.Spec);
 
         var roots = DirectoryRoots(all, root.Id);
-        var family = Family(root, all)
-            .Where(type => visible.ContainsKey(type.Id) && RoleResolution.IsDirectory(type)
-                && CoreDirectories.NearestRoot(type, byId, roots) == root.Id)
-            .OrderBy(type => type.Id).ToArray();
-        var rows = (await ReadRowsAsync(family, ct)).OrderBy(row => row.Id).ToArray();
-        var textPrimitives = await ReadTextPrimitivesAsync(ct);
+        var affected = Family(root, all);
+        var members = affected.Where(type => RoleResolution.IsDirectory(type)
+            && CoreDirectories.NearestRoot(type, byId, roots) == root.Id).ToArray();
+        var unitRoot = CoreDirectories.Root(all, CoreRecordTypes.UnitCode).Type;
+        var unitMembers = unitRoot is null ? [] : CoreDirectories.SystemFamily(all, CoreRecordTypes.UnitCode, unitRoot.Id)
+            .Values.Where(type => CoreDirectories.NearestRoot(type, byId, roots) == unitRoot.Id).ToArray();
+
+        // Общие справочники могли остаться за ИД после отложенной проекции. Их путь наследования нужен ядру.
+        var sharedCatalogPath = members.Concat(unitMembers).SelectMany(type => Ancestors(type, byId))
+            .Select(type => type.Id).ToHashSet();
+        var visible = all.Where(type => VisiblePath(type, byId, query.Access, sharedCatalogPath))
+            .ToDictionary(type => type.Id);
+        if (!visible.ContainsKey(root.Id)) return Unavailable(query.Spec);
+
+        var family = members.Where(type => visible.ContainsKey(type.Id)).OrderBy(type => type.Id).ToArray();
+        var rows = (await ReadRowsAsync(family, cancellationToken)).OrderBy(row => row.Id).ToArray();
+        var textPrimitives = await ReadTextPrimitivesAsync(cancellationToken);
         var visibleTypes = visible.Values.ToArray();
         var (draft, _, reason) = Plan(query.Spec, root, visibleTypes, family, textPrimitives);
         draft?.Dispose();
+        if (affected.Any(type => !visible.ContainsKey(type.Id)))
+            reason = reason is null ? IncompleteFamily : $"{IncompleteFamily} {reason}";
 
-        var unitRoot = query.CanReadUnitCandidates ? CoreDirectories.Root(all, CoreRecordTypes.UnitCode).Type : null;
-        var canSelect = unitRoot is not null && visible.ContainsKey(unitRoot.Id);
+        var canSelect = query.CanReadUnitCandidates && unitRoot is not null && visible.ContainsKey(unitRoot.Id);
         var unitTypes = canSelect
-            ? CoreDirectories.SystemFamily(all, CoreRecordTypes.UnitCode, unitRoot!.Id).Values
-                .Where(type => visible.ContainsKey(type.Id)).OrderBy(type => type.Id).ToArray()
+            ? unitMembers.Where(type => visible.ContainsKey(type.Id)).OrderBy(type => type.Id).ToArray()
             : [];
-        var units = await ReadActiveUnitsAsync(unitTypes, ct);
+        var units = await ReadActiveUnitsAsync(unitTypes, cancellationToken);
 
         var fields = family.ToDictionary(type => type.Id, type =>
         {
@@ -67,6 +75,10 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         return WithVersion(new(query.Spec.Code, root.Id, reason, canSelect, "", schemas, groups), inputs, rows, units);
     }
 
+    private static CoreCatalogTransition Unavailable(ModuleTypeSpec spec) =>
+        WithVersion(new(spec.Code, null, "Не найден доступный однозначный корень справочника.",
+            false, "", [], []), [], [], []);
+
     private static HashSet<Guid> DirectoryRoots(IReadOnlyList<DocumentType> all, Guid rootId)
     {
         string[] codes = [CoreRecordTypes.WorkTypeCode, CoreRecordTypes.WorkVariantCode,
@@ -74,6 +86,9 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         var roots = codes.SelectMany(code => CoreDirectories.CompatibleRoots(all, code))
             .Select(type => type.Id).ToHashSet();
         roots.Add(rootId);
+        roots.UnionWith(all.Where(type => IsSharedLegacyDirectory(type)
+            && (Same(type.Code, CoreRecordTypes.WorkTypeCode) || Same(type.Code, CoreRecordTypes.WorkVariantCode)))
+            .Select(type => type.Id));
         if (Locate(CoreRecordTypes.Nomenclature, all).Root is { } nomenclature) roots.Add(nomenclature.Id);
         return roots;
     }
@@ -87,18 +102,26 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         return units.OrderBy(row => row.DisplayName, StringComparer.Ordinal).ThenBy(row => row.Id).ToArray();
     }
 
-    private static bool VisiblePath(DocumentType type, IReadOnlyDictionary<Guid, DocumentType> byId, DataAccess access)
+    private static bool VisiblePath(DocumentType type, IReadOnlyDictionary<Guid, DocumentType> byId,
+        DataAccess access, IReadOnlySet<Guid> sharedCatalogPath)
     {
         foreach (var ancestor in Ancestors(type, byId))
         {
-            if (ancestor.Visibility != TypeVisibility.Shared) return false;
-            if (!TypeOwner.IsCore(ancestor.Module) &&
-                (!Same(ancestor.Module, "id") || !access.EnabledModules.Contains("id") || !access.Allows("id")))
+            if (ancestor.Visibility != TypeVisibility.Shared || !CanReadOwner(ancestor, access, sharedCatalogPath))
                 return false;
             if (ancestor.ParentId is null) return true;
         }
         return false;
     }
+
+    private static bool CanReadOwner(DocumentType type, DataAccess access, IReadOnlySet<Guid> sharedCatalogPath) =>
+        TypeOwner.IsCore(type.Module) || Same(type.Module, "id") &&
+            (access.EnabledModules.Contains("id") && access.Allows("id")
+                || sharedCatalogPath.Contains(type.Id) && IsSharedLegacyDirectory(type));
+
+    private static bool IsSharedLegacyDirectory(DocumentType type) =>
+        Same(type.Module, "id") && type.EditLevel == SchemaEditLevel.Open
+            && type.Visibility == TypeVisibility.Shared && RoleResolution.IsDirectory(type);
 
     private static IEnumerable<DocumentType> Ancestors(DocumentType type, IReadOnlyDictionary<Guid, DocumentType> byId)
     {
@@ -126,8 +149,14 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
             {
                 var candidates = index[group.Key.Value.Trim()].DistinctBy(unit => unit.Id)
                     .Select(unit => new TransitionUnitCandidate(unit.Id, unit.DisplayName)).ToArray();
-                var state = group.Key.AmbiguousField ? "ambiguous-field" : !canSelect ? "unavailable"
-                    : candidates.Length switch { 0 => "missing", 1 => "unique", _ => "ambiguous" };
+                var state = candidates.Length switch
+                {
+                    _ when group.Key.AmbiguousField => "ambiguous-field",
+                    _ when !canSelect => "unavailable",
+                    0 => "missing",
+                    1 => "unique",
+                    _ => "ambiguous",
+                };
                 var cards = group.Select(item => new TransitionCard(item.Row.Id, item.Row.CompositeTypeId,
                     item.Row.DisplayName, item.Row.Version, item.Row.IsArchived, item.Field)).ToArray();
                 return new TransitionUnitGroup(group.Key.Value, state, cards, candidates);
