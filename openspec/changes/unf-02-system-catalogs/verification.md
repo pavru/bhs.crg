@@ -510,3 +510,94 @@ Chromium на чистом API 2T с заводской номенклатуро
 - Дорожная карта собрана и прочитала все шесть отметок 2U. Приёмка 2.4 открыта. В наборе из 123 тестов дорожной
   карты тест мобильного выпуска вернул `unknown` вместо `waiting`. Тот же результат воспроизведён
   на исходном `099a2661a` без правок 2U.
+
+<a id="acceptance-2"></a>
+## Приёмка вехи 2
+
+База приёмки — [`10985cfe6`](https://github.com/pavru/bhs.crg/commit/10985cfe6ba6a8affe3d1947e30773f7dfc666be)
+(`master`, 3.6.60). [Поставка 2U](https://github.com/pavru/bhs.crg/pull/2412) слита коммитом
+[`bbd763594`](https://github.com/pavru/bhs.crg/commit/bbd7635949b585926eb2ed9fd1ee5357b3b77607).
+Его дерево совпадает с проверенным CI-коммитом `613aa56d17598819cbb4eaf8c9c4551ad22b53ba`
+из базы `fba04275fd718cf5a22ad3c98a8347b4599f0771` и head `9d05940a7ca2fe067429a27b3632fc7f14cd3776`.
+[CI, попытка 1](https://github.com/pavru/bhs.crg/actions/runs/52870768689/attempts/1) и
+[SonarCloud](https://sonarcloud.io/dashboard?id=pavru_bhs.crg&pullRequest=2412) прошли.
+[Повышение версии, попытка 1](https://github.com/pavru/bhs.crg/actions/runs/52873238847/attempts/1) подтверждено в master.
+
+### 2.1. Штатная проекция
+
+Принят результат [2T](https://github.com/pavru/bhs.crg/pull/2410) на
+[`91f11a52d`](https://github.com/pavru/bhs.crg/commit/91f11a52d) с
+[финальным CI](https://github.com/pavru/bhs.crg/actions/runs/52690367203).
+[Протокол запуска и отката](#pr-2t) подтверждает чистую базу с одним id и откат на 3.6.16
+в обоих порядках корней. На базе приёмки повторены порядок и идемпотентность проекции,
+принятие существующей роли, защита определения, права на запись и сохранение ссылок.
+
+### 2.2. Коллизия ключа и выпуск
+
+- На [фикстурах отказа проекции](../../../src/server/BHS.CRG.Tests/Integration/QualityDocContextShapeTests.CatalogTransition.cs)
+  штатный `BuildAsync` сохранил QA-PROJECTION в типизированной и нетипизированной строках CSV
+  и прежний сертификат во вложенных реквизитах. Вложенный сценарий проверен в обоих вариантах схемы.
+  После отказа схема и снимок связей совпали с исходными.
+- При [смене поля поиска @@ref](../../../src/server/BHS.CRG.Tests/Integration/QualityDocContextShapeTests.IdentityImpactTabularCsv.cs)
+  с Uom на Code HTTP-предпросчёт вернул одну затронутую и одну непроверенную связь при прежнем составе ключа.
+  Штатная генерация показала QA-CSV-LOOKUP до изменения. После сохранения схемы поле качества исчезло
+  только в затронутом документе, а в соседнем комплекте подбор по имени сохранился.
+  Прошли оба табличных маппинга и скалярный `@@inline`.
+- В [общей фикстуре предпросчёта и PDF](../../../src/server/BHS.CRG.Tests/Integration/QualityDocContextShapeTests.ReferenceKeyPdf.cs)
+  обе текстовые единицы разрешены в одну ссылку. При неизменном наборе полей предпросчёт нашёл
+  две конфликтующие связи в одной области, повторный PDF показал прежние сертификаты.
+  После моделирования раздельной замены штатный PDF сохранил QA-FIRST и QA-SECOND. Проверены
+  общая и локальная связи, а также две связи в одной области.
+
+Отдельный прогон на PostgreSQL 18.7 и Typst 0.15.1 — 13 из 13. Он охватил эти три группы,
+матрицу областей `UnitReplacement_PreservesScopeAndPriority` и штатный резервный подбор QA-LEGACY.
+
+### 2.3. Инвентаризация
+
+Принят результат [2Q](https://github.com/pavru/bhs.crg/pull/2390) с
+[финальным CI](https://github.com/pavru/bhs.crg/actions/runs/52408054146).
+Сверены расширения, архив и ссылки, причина отложения проекции и отсутствие записи.
+В [ADMIN_GUIDE](../../../docs/ADMIN_GUIDE.md#312-уровень-правки-схемы) описаны маршрут, права,
+состав результата и ограничения на входящие ссылки. Выборка проекции и инвентаризации,
+включая охранные тесты архива и размера файлов, прошла на PostgreSQL 18.7 — 111 из 111.
+
+### 2.4. Поставки и допуск вехи 3
+
+Все 29 коммитов поставки найдены в первой родительской цепочке `master` 3.6.60.
+На финальных head подтверждены обязательные Backend, Frontend и проверка скрипта обновления.
+На обоих уровнях графа сверены обязательные предшественники. [Архив UNF-04](../archive/2026-12-14-unf-04-access/tasks.md)
+и [отметка в зонтике](../unf-00-epic/tasks.md) находятся в той же базе. Старт 3A следует после
+приёмки вехи 2 по [условиям дорожной карты](../../roadmap/milestones-unf.json). С отметками
+2.1–2.4 карта завершает веху 2 и показывает доступными задачи 3.5 и 3.6 шага 3A.
+
+| Шаг | PR | Финальный head | Слияние | Обязательный CI |
+| --- | --- | --- | --- | --- |
+| 2A | [#2354](https://github.com/pavru/bhs.crg/pull/2354) | `b2f9dbfc5` | [`ed4ef2a1d`](https://github.com/pavru/bhs.crg/commit/ed4ef2a1d7e44dc8bdfda04bcb81d65783c7a101) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/49725722250) |
+| 2B | [#2355](https://github.com/pavru/bhs.crg/pull/2355) | `d3d99729b` | [`218ce7c45`](https://github.com/pavru/bhs.crg/commit/218ce7c451f47fec07de45fe935e2512dd1f4033) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/49911562017) |
+| 2B1 | [#2361](https://github.com/pavru/bhs.crg/pull/2361) | `53f50979f` | [`0cd90a926`](https://github.com/pavru/bhs.crg/commit/0cd90a9269e8f7cbfc7474759946094c7b8eed76) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/49952634633) |
+| 2C | [#2360](https://github.com/pavru/bhs.crg/pull/2360) | `0c2483b82` | [`3929ace87`](https://github.com/pavru/bhs.crg/commit/3929ace878c71eadb27419cfd6ba93fa93ed5664) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/49956303735) |
+| 2D | [#2363](https://github.com/pavru/bhs.crg/pull/2363) | `40b015c42` | [`6fc19dc51`](https://github.com/pavru/bhs.crg/commit/6fc19dc510d3ae7abf160dedb1de5440ef2ade4b) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/50561183211) |
+| 2E | [#2365](https://github.com/pavru/bhs.crg/pull/2365) | `82d6e1dff` | [`107d18f07`](https://github.com/pavru/bhs.crg/commit/107d18f07045631814f1eb319ef03d6ba7b6c496) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/50603112913) |
+| 2F | [#2366](https://github.com/pavru/bhs.crg/pull/2366) | `3a7c22a06` | [`f8c0dafa4`](https://github.com/pavru/bhs.crg/commit/f8c0dafa491341a8194be8263f0be414fedb9efc) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/50609878910) |
+| 2G | [#2367](https://github.com/pavru/bhs.crg/pull/2367) | `49b160689` | [`be61a196e`](https://github.com/pavru/bhs.crg/commit/be61a196eb645e65803525812d2e500c0fe65096) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/50613730756) |
+| 2H | [#2368](https://github.com/pavru/bhs.crg/pull/2368) | `72a527f79` | [`eeddd0878`](https://github.com/pavru/bhs.crg/commit/eeddd0878a3cbc5f8c476e99bde72e304ce5047b) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/50686129382) |
+| 2I | [#2369](https://github.com/pavru/bhs.crg/pull/2369) | `8a7d7cc53` | [`31eb34449`](https://github.com/pavru/bhs.crg/commit/31eb34449598a3930935a2e75534291d3c2db0d7) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/50693194889) |
+| 2J | [#2370](https://github.com/pavru/bhs.crg/pull/2370) | `c6b71bc0a` | [`f019c82a5`](https://github.com/pavru/bhs.crg/commit/f019c82a5df34fafb0cef3c4be8eb2f6b51a16a7) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/50916153067) |
+| 2K | [#2375](https://github.com/pavru/bhs.crg/pull/2375) | `1df065042` | [`1a172656c`](https://github.com/pavru/bhs.crg/commit/1a172656c052d2a60dc07e49c31f482853d7a6eb) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/50948778503) |
+| 2L | [#2377](https://github.com/pavru/bhs.crg/pull/2377) | `6afc51f84` | [`78fc814a2`](https://github.com/pavru/bhs.crg/commit/78fc814a25e4b9271a2960961be9fa114273931e) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/51006975794) |
+| 2M | [#2378](https://github.com/pavru/bhs.crg/pull/2378) | `94c1a0f55` | [`cfa4de7cd`](https://github.com/pavru/bhs.crg/commit/cfa4de7cd57845e68b9989e66041accaca152f92) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/51452390377) |
+| 2N | [#2381](https://github.com/pavru/bhs.crg/pull/2381) | `6b8e1986b` | [`145433fd2`](https://github.com/pavru/bhs.crg/commit/145433fd297b6ea5dd7d1130cbbee8820b208631) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/51669178468) |
+| 2O | [#2382](https://github.com/pavru/bhs.crg/pull/2382) | `a40b1c201` | [`b0351af9c`](https://github.com/pavru/bhs.crg/commit/b0351af9cf0b67506f287456f0f3b8bc2deb6c77) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/51708947963) |
+| 2P | [#2384](https://github.com/pavru/bhs.crg/pull/2384) | `f51685274` | [`1a061ba4f`](https://github.com/pavru/bhs.crg/commit/1a061ba4f89e4ed0080d29a8812be964859e1521) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/51873669540) |
+| 2P0 | [#2385](https://github.com/pavru/bhs.crg/pull/2385) | `bdb4990c0` | [`e2ad66a81`](https://github.com/pavru/bhs.crg/commit/e2ad66a81a0506078b01ddde4de7838bb8d3d378) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52022679005) |
+| 2P1 | [#2387](https://github.com/pavru/bhs.crg/pull/2387) | `cab0eb162` | [`e9ec1b982`](https://github.com/pavru/bhs.crg/commit/e9ec1b982536d261ff3ac76cb9b267e763a352a0) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52165493569) |
+| 2Q | [#2390](https://github.com/pavru/bhs.crg/pull/2390) | `94d64e57b` | [`d4dae65d4`](https://github.com/pavru/bhs.crg/commit/d4dae65d40b59a8f84ea5412e37fcea6262f61f5) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52408054146) |
+| 2R | [#2394](https://github.com/pavru/bhs.crg/pull/2394) | `27b3e7b02` | [`fa0c32dc1`](https://github.com/pavru/bhs.crg/commit/fa0c32dc1575f7cf7bd145b2cdd339bcbe6bf93e) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52423613755) |
+| 2S | [#2396](https://github.com/pavru/bhs.crg/pull/2396) | `fd52b4c7b` | [`4c77bc25a`](https://github.com/pavru/bhs.crg/commit/4c77bc25a84a0319c29ba19ab9b7e18dfcd898b5) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52449478016) |
+| 2S1 | [#2398](https://github.com/pavru/bhs.crg/pull/2398) | `485c5eed1` | [`c4d820fb0`](https://github.com/pavru/bhs.crg/commit/c4d820fb042673f8476b29f8de6eeebef4a06144) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52479910088) |
+| 2S2 | [#2400](https://github.com/pavru/bhs.crg/pull/2400) | `91c3dbe74` | [`592db1ab7`](https://github.com/pavru/bhs.crg/commit/592db1ab752b158b752faf9b59215b065c5b5302) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52620373457) |
+| 2S3 | [#2404](https://github.com/pavru/bhs.crg/pull/2404) | `484ee64ba` | [`4a48552d6`](https://github.com/pavru/bhs.crg/commit/4a48552d67685e6cd0a142ea879909d98755ca4e) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52628257876) |
+| 2S4 | [#2406](https://github.com/pavru/bhs.crg/pull/2406) | `811908a9a` | [`db6db84ec`](https://github.com/pavru/bhs.crg/commit/db6db84ec76f118443047e4e5542da2fe7a80e7f) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52642894541) |
+| 2S5 | [#2407](https://github.com/pavru/bhs.crg/pull/2407) | `2d3bd81db` | [`f4f6f67f0`](https://github.com/pavru/bhs.crg/commit/f4f6f67f04d6cdea53e4a1a468d408190e7ebaa3) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52660391461) |
+| 2T | [#2410](https://github.com/pavru/bhs.crg/pull/2410) | `91f11a52d` | [`28481e34a`](https://github.com/pavru/bhs.crg/commit/28481e34afcf9b3886b44bd671d8714bd60d91f5) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52690367203) |
+| 2U | [#2412](https://github.com/pavru/bhs.crg/pull/2412) | `9d05940a7` | [`bbd763594`](https://github.com/pavru/bhs.crg/commit/bbd7635949b585926eb2ed9fd1ee5357b3b77607) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52870768689/attempts/1) |

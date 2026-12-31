@@ -48,12 +48,12 @@ public partial class QualityDocContextShapeTests
         foreach (var key in new[] { "Строки", "Материалы" })
         {
             await BindAsync(scope, act.Id, key, "A,U\nflange,Штука\n", mapping);
-            Assert.Equal("QA-PROJECTION", CertificateName(await ReadPreparedCsvRowAsync(act.Id, key)));
+            Assert.Equal("QA-PROJECTION", CertificateName(await ReadFirstRowAsync(act.Id, key)));
         }
 
         await CheckDeferredCatalogProjectionAsync(scope, catalog.Id, original);
         foreach (var key in new[] { "Строки", "Материалы" })
-            Assert.Equal("QA-PROJECTION", CertificateName(await ReadPreparedCsvRowAsync(act.Id, key)));
+            Assert.Equal("QA-PROJECTION", CertificateName(await ReadFirstRowAsync(act.Id, key)));
     }
 
     [Theory]
@@ -114,8 +114,7 @@ public partial class QualityDocContextShapeTests
 
         async Task<string?> ReadCertificateAsync()
         {
-            using var read = fixture.Services.CreateScope();
-            var value = (JsonElement)(await BuildPreparedAsync(read, act.Id)).Data["Вложение"]!;
+            var value = Assert.IsType<JsonElement>((await BuildQualityDocumentAsync(act.Id)).Context.Data["Вложение"]);
             var row = value.GetProperty("ЕдиницаИзмерения");
             return row.TryGetProperty("Качество", out var certificate) ? certificate.GetProperty("displayName").GetString() : null;
         }

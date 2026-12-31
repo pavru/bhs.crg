@@ -115,8 +115,8 @@ public partial class QualityDocContextShapeTests
             ["Артикул"] = "A",
             ["Единица"] = $$"""@@ref:{"strategy":"Name","column":"U","typeId":"{{units.Id}}"}""",
         });
-        Assert.True((await ReadPreparedCsvRowAsync(unrelatedAct.Id, "Материалы")).TryGetProperty("Качество", out _));
-        Assert.True(await HasCertificateAsync());
+        Assert.Equal(cert.DisplayName, CertificateName(await ReadFirstRowAsync(unrelatedAct.Id, "Материалы")));
+        Assert.Equal(cert.DisplayName, CertificateName(await ReadMaterialAsync()));
 
         using var sameLookup = J("""
             {'fields':[{'key':'Uom','type':'string','title':'Обозначение','tags':['identity']},{'key':'Code','type':'string'}]}
@@ -131,15 +131,12 @@ public partial class QualityDocContextShapeTests
         Assert.Equal(0, impact.LostLinks);
 
         await m.Send(new UpdateDocumentTypeSchemaCommand(units.Id, newLookup));
-        Assert.False(await HasCertificateAsync());
-        Assert.True((await ReadPreparedCsvRowAsync(unrelatedAct.Id, "Материалы")).TryGetProperty("Качество", out _));
+        Assert.False((await ReadMaterialAsync()).TryGetProperty("Качество", out _));
+        Assert.Equal(cert.DisplayName, CertificateName(await ReadFirstRowAsync(unrelatedAct.Id, "Материалы")));
 
-        async Task<bool> HasCertificateAsync()
-        {
-            var material = scalar ? Assert.IsType<JsonElement>(await ReadPreparedScalarValueAsync(act.Id, "Материал"))
-                : await ReadPreparedCsvRowAsync(act.Id, "Материалы");
-            return material.TryGetProperty("Качество", out _);
-        }
+        async Task<JsonElement> ReadMaterialAsync() =>
+            scalar ? Assert.IsType<JsonElement>((await BuildQualityDocumentAsync(act.Id)).Context.Data["Материал"])
+                : await ReadFirstRowAsync(act.Id, "Материалы");
     }
 
     [Fact]
