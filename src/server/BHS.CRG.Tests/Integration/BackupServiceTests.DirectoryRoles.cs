@@ -1,9 +1,13 @@
 using System.IO.Compression;
+using System.Net.Http.Json;
 using System.Text.Json;
+using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Backup;
+using BHS.CRG.Application.Documents;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Schema;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Tests.Support;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -139,6 +143,52 @@ public partial class BackupServiceTests
 
         Assert.Contains(result.Warnings, w =>
             w.Contains("несут несколько типов") && w.Contains("«Контрагент»") && w.Contains("«Организация»"));
+    }
+
+    [Fact]
+    public async Task RestoredNomenclatureRoleConflictKeepsWorkRowsAndUnitCandidatesSeparate()
+    {
+        const string empty = """{"fields":[]}""";
+        var materialSchema = $$"""{"tags":["{{FunctionalTag.RoleNomenclature}}"],"fields":[]}""";
+        var units = LegacyType(CoreRecordTypes.UnitCode, empty);
+        var unitSubtype = LegacyType("UnitSubtype", empty) with { ParentId = units.Id };
+        var work = LegacyType(CoreRecordTypes.WorkTypeCode, """{"fields":[{"key":"ЕдиницаИзмерения","type":"string"}]}""");
+        var materialUnderUnits = LegacyType("MaterialsBelowUnits", materialSchema) with { ParentId = units.Id };
+        var materialUnderWork = LegacyType("MaterialsBelowWorkTypes", materialSchema) with { ParentId = work.Id };
+        var now = DateTimeOffset.UtcNow;
+        var unitId = Guid.NewGuid();
+        var workId = Guid.NewGuid();
+        var textUnit = JsonSerializer.SerializeToElement(new { ЕдиницаИзмерения = "шт." });
+
+        var result = await ImportManifestZipAsync(ManifestWith([units, unitSubtype, work, materialUnderUnits, materialUnderWork]) with
+        {
+            KnowsDirectoryRoles = true,
+            CommonDataEntries =
+            [
+                new(unitId, "Штука", unitSubtype.Id, JsonSerializer.SerializeToElement(new { }),
+                    "System", null, now, now, ["шт."]),
+                new(workId, "Вид работы", work.Id, textUnit, "System", null, now, now),
+                new(Guid.NewGuid(), "Материал под единицами", materialUnderUnits.Id, JsonSerializer.SerializeToElement(new { }),
+                    "System", null, now, now, ["шт."]),
+                new(Guid.NewGuid(), "Материал под видами работ", materialUnderWork.Id, textUnit, "System", null, now, now),
+            ],
+        });
+        Assert.True(result.Success, string.Join(" | ", result.Warnings));
+        Assert.Contains(result.Warnings, warning =>
+            warning.Contains(FunctionalTag.RoleNomenclature) && warning.Contains("несут несколько типов"));
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit, CorePermissions.CatalogRead,
+            CorePermissions.CatalogEdit, CorePermissions.WorkTypesEdit, CorePermissions.UnitsEdit);
+        const string transition = "/api/document-types/core-catalog-transition/";
+        var preview = (await editor.GetFromJsonAsync<CoreCatalogTransition>(transition + "work-types"))!;
+        var group = Assert.Single(preview.Groups);
+        Assert.Equal(workId, Assert.Single(group.Cards).Id);
+        Assert.Equal("unique", group.State);
+        Assert.Equal(unitId, Assert.Single(group.Candidates).Id);
+
+        var nomenclature = (await editor.GetFromJsonAsync<CoreCatalogTransition>(transition + "nomenclature"))!;
+        Assert.Null(nomenclature.RootId);
+        Assert.Empty(nomenclature.Groups);
     }
 
     [Fact]

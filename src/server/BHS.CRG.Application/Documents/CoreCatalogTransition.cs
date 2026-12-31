@@ -89,7 +89,11 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         roots.UnionWith(all.Where(type => IsSharedLegacyDirectory(type)
             && (Same(type.Code, CoreRecordTypes.WorkTypeCode) || Same(type.Code, CoreRecordTypes.WorkVariantCode)))
             .Select(type => type.Id));
-        if (Locate(CoreRecordTypes.Nomenclature, all).Root is { } nomenclature) roots.Add(nomenclature.Id);
+        // Спор о корне номенклатуры не превращает её подтипы в карточки соседних справочников.
+        var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all);
+        roots.UnionWith(nomenclature.Bearers.Where(RoleResolution.IsDirectory).Select(type => type.Id));
+        if (nomenclature.Bearers.Count == 0 && Locate(CoreRecordTypes.Nomenclature, all).Root is { } fallback)
+            roots.Add(fallback.Id);
         return roots;
     }
 
