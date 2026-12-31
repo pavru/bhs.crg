@@ -191,6 +191,61 @@ public partial class BackupServiceTests
         Assert.Empty(nomenclature.Groups);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestoredNomenclatureSubtypesCannotBecomeUnitRoot(bool hasCompatibleRoot)
+    {
+        const string empty = """{"fields":[]}""";
+        var materialSchema = $$"""{"tags":["{{FunctionalTag.RoleNomenclature}}"],"fields":[]}""";
+        var compatible = LegacyType(CoreRecordTypes.UnitCode.ToLowerInvariant(), empty);
+        var materials = LegacyType("MaterialsWithNestedUnits", materialSchema) with
+        {
+            ParentId = hasCompatibleRoot ? compatible.Id : null,
+        };
+        var nestedUnits = LegacyType(CoreRecordTypes.UnitCode, empty) with { ParentId = materials.Id };
+        var work = LegacyType(CoreRecordTypes.WorkTypeCode,
+            """{"fields":[{"key":"ЕдиницаИзмерения","type":"string"}]}""");
+        var otherMaterials = LegacyType("OtherMaterials", materialSchema) with { ParentId = work.Id };
+        var otherNestedUnits = LegacyType(CoreRecordTypes.UnitCode.ToUpperInvariant(), empty) with { ParentId = otherMaterials.Id };
+        var now = DateTimeOffset.UtcNow;
+        var unitId = Guid.NewGuid();
+        var workId = Guid.NewGuid();
+        var textUnit = JsonSerializer.SerializeToElement(new { ЕдиницаИзмерения = "шт." });
+        var types = new List<BackupDocumentType> { materials, nestedUnits, work, otherMaterials, otherNestedUnits };
+        var cards = new List<BackupCommonDataEntry>
+        {
+            new(workId, "Вид работы", work.Id, textUnit, "System", null, now, now),
+            new(Guid.NewGuid(), "Материал в первом подтипе", nestedUnits.Id, textUnit, "System", null, now, now, ["шт."]),
+            new(Guid.NewGuid(), "Материал во втором подтипе", otherNestedUnits.Id, textUnit, "System", null, now, now, ["шт."]),
+        };
+        if (hasCompatibleRoot)
+        {
+            types.Add(compatible);
+            cards.Add(new(unitId, "Штука", compatible.Id, JsonSerializer.SerializeToElement(new { }),
+                "System", null, now, now, ["шт."]));
+        }
+
+        var report = await ImportManifestZipAsync(ManifestWith([.. types]) with
+        {
+            KnowsDirectoryRoles = true,
+            CommonDataEntries = [.. cards],
+        });
+        Assert.True(report.Success, string.Join(" | ", report.Warnings));
+        Assert.Contains(report.Warnings, warning =>
+            warning.Contains(FunctionalTag.RoleNomenclature) && warning.Contains("несут несколько типов"));
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit,
+            CorePermissions.CatalogRead, CorePermissions.WorkTypesEdit, CorePermissions.UnitsEdit);
+        var preview = (await editor.GetFromJsonAsync<CoreCatalogTransition>(
+            "/api/document-types/core-catalog-transition/work-types"))!;
+        var group = Assert.Single(preview.Groups);
+        Assert.Equal(workId, Assert.Single(group.Cards).Id);
+        Assert.Equal(hasCompatibleRoot, preview.CanSelectUnits);
+        Assert.Equal(hasCompatibleRoot ? "unique" : "unavailable", group.State);
+        Assert.Equal(hasCompatibleRoot ? [unitId] : Array.Empty<Guid>(), group.Candidates.Select(candidate => candidate.Id));
+    }
+
     [Fact]
     public async Task Новая_копия_говорит_что_знает_о_ролях()
     {

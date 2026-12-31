@@ -32,12 +32,22 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         var (root, _) = Locate(query.Spec, all);
         if (root is null || !RoleResolution.IsDirectory(root)) return Unavailable(query.Spec);
 
-        var roots = DirectoryRoots(all, root.Id);
+        var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all);
+        var nomenclatureRoots = nomenclature.Bearers.Where(RoleResolution.IsDirectory).ToArray();
+        // Сначала отсекаем подтипы всех носителей, затем выбираем между написаниями кода единиц.
+        var materialTypes = nomenclatureRoots.SelectMany(type => RoleResolution.Family(type, all).Keys).ToHashSet();
+        var unitDirectoryTypes = all.Where(type => !materialTypes.Contains(type.Id)).ToArray();
+        var unitRoots = CoreDirectories.CompatibleRoots(unitDirectoryTypes, CoreRecordTypes.UnitCode).ToArray();
+        var roots = DirectoryRoots(all, root.Id, unitRoots);
+        roots.UnionWith(nomenclatureRoots.Select(type => type.Id));
+        if (nomenclature.Bearers.Count == 0 && Locate(CoreRecordTypes.Nomenclature, all).Root is { } fallback)
+            roots.Add(fallback.Id);
+
         var affected = Family(root, all);
         var members = affected.Where(type => RoleResolution.IsDirectory(type)
             && CoreDirectories.NearestRoot(type, byId, roots) == root.Id).ToArray();
-        var unitRoot = CoreDirectories.Root(all, CoreRecordTypes.UnitCode).Type;
-        var unitMembers = unitRoot is null ? [] : CoreDirectories.SystemFamily(all, CoreRecordTypes.UnitCode, unitRoot.Id)
+        var unitRoot = CoreDirectories.ChooseRoot(unitRoots, CoreRecordTypes.UnitCode, type => type.Code).Type;
+        var unitMembers = unitRoot is null ? [] : CoreDirectories.SystemFamily(unitDirectoryTypes, CoreRecordTypes.UnitCode, unitRoot.Id)
             .Values.Where(type => CoreDirectories.NearestRoot(type, byId, roots) == unitRoot.Id).ToArray();
 
         // Общие справочники могли остаться за ИД после отложенной проекции. Их путь наследования нужен ядру.
@@ -51,7 +61,8 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         var rows = (await ReadRowsAsync(family, cancellationToken)).OrderBy(row => row.Id).ToArray();
         var textPrimitives = await ReadTextPrimitivesAsync(cancellationToken);
         var visibleTypes = visible.Values.ToArray();
-        var (draft, _, reason) = Plan(query.Spec, root, visibleTypes, family, textPrimitives);
+        var visibleUnitDirectoryTypes = unitDirectoryTypes.Where(type => visible.ContainsKey(type.Id)).ToArray();
+        var (draft, _, reason) = Plan(query.Spec, root, visibleTypes, family, textPrimitives, visibleUnitDirectoryTypes);
         draft?.Dispose();
         if (affected.Any(type => !visible.ContainsKey(type.Id)))
             reason = reason is null ? IncompleteFamily : $"{IncompleteFamily} {reason}";
@@ -79,21 +90,17 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         WithVersion(new(spec.Code, null, "Не найден доступный однозначный корень справочника.",
             false, "", [], []), [], [], []);
 
-    private static HashSet<Guid> DirectoryRoots(IReadOnlyList<DocumentType> all, Guid rootId)
+    private static HashSet<Guid> DirectoryRoots(IReadOnlyList<DocumentType> all, Guid rootId,
+        IReadOnlyList<DocumentType> unitRoots)
     {
         string[] codes = [CoreRecordTypes.WorkTypeCode, CoreRecordTypes.WorkVariantCode,
-            CoreRecordTypes.EmployeeCode, CoreRecordTypes.UnitCode];
+            CoreRecordTypes.EmployeeCode];
         var roots = codes.SelectMany(code => CoreDirectories.CompatibleRoots(all, code))
-            .Select(type => type.Id).ToHashSet();
+            .Concat(unitRoots).Select(type => type.Id).ToHashSet();
         roots.Add(rootId);
         roots.UnionWith(all.Where(type => IsSharedLegacyDirectory(type)
             && (Same(type.Code, CoreRecordTypes.WorkTypeCode) || Same(type.Code, CoreRecordTypes.WorkVariantCode)))
             .Select(type => type.Id));
-        // Спор о корне номенклатуры не превращает её подтипы в карточки соседних справочников.
-        var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all);
-        roots.UnionWith(nomenclature.Bearers.Where(RoleResolution.IsDirectory).Select(type => type.Id));
-        if (nomenclature.Bearers.Count == 0 && Locate(CoreRecordTypes.Nomenclature, all).Root is { } fallback)
-            roots.Add(fallback.Id);
         return roots;
     }
 

@@ -201,7 +201,7 @@ public sealed partial class CoreCatalogProjectionHandler(
 
     private (JsonDocument? Schema, string? UnitKey, string? Reason) Plan(
         ModuleTypeSpec spec, DocumentType root, IReadOnlyList<DocumentType> all, IReadOnlyList<DocumentType> family,
-        IReadOnlySet<Guid> textPrimitives)
+        IReadOnlySet<Guid> textPrimitives, IReadOnlyList<DocumentType>? unitDirectoryTypes = null)
     {
         if (!RoleResolution.IsDirectory(root) || root.Visibility != TypeVisibility.Shared)
             return (null, null, $"Тип «{root.Code}» не является действующим общим справочником.");
@@ -214,9 +214,10 @@ public sealed partial class CoreCatalogProjectionHandler(
             return (null, null, $"Определение «{root.Code}» не содержит корректную схему полей.");
 
         var targetCode = TargetCode(spec);
-        var target = CoreDirectories.Root(all, targetCode).Type;
+        var targetTypes = targetCode == CoreRecordTypes.UnitCode ? unitDirectoryTypes ?? all : all;
+        var target = CoreDirectories.Root(targetTypes, targetCode).Type;
         var byId = all.ToDictionary(type => type.Id);
-        var targetFamily = CoreDirectories.ReferenceFamily(all, targetCode)?.Keys.ToHashSet() ?? [];
+        var targetFamily = CoreDirectories.ReferenceFamily(targetTypes, targetCode)?.Keys.ToHashSet() ?? [];
         var effective = DocumentTypeSchemaReader.EffectiveFields(root.Id, byId);
         var tagged = SchemaTags.TaggedFieldsInSchemaOrder(root, all);
         var local = LocalFields(root.Schema.RootElement).GroupBy(field => field.GetProperty("key").GetString()!).ToArray();
@@ -270,7 +271,7 @@ public sealed partial class CoreCatalogProjectionHandler(
             if (!claimed.Add(key) || existing is not null && !fields.ContainsKey(key))
                 return (null, unitKey, $"Поле «{key}» унаследовано или используется в нескольких назначениях.");
             if (declared.Target is not null && existing is null && target is null)
-                return (null, unitKey, TargetProblem(spec, all));
+                return (null, unitKey, TargetProblem(spec, targetTypes));
             if (declared.Target == CoreRecordTypes.UnitCode && existing?.Type is CoreRecordTypes.StringFieldType or "text" or "primitive")
                 return (null, unitKey, $"Поле «{key}» хранит текстовые единицы. Требуется сверка со справочником.");
             if (existing is not null && (existing.Computed || !Compatible(existing, declared, targetFamily)))
