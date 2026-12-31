@@ -48,12 +48,14 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         var affected = Family(root, all);
         var members = affected.Where(type => RoleResolution.IsDirectory(type)
             && CoreDirectories.NearestRoot(type, byId, roots) == root.Id).ToArray();
+        var unitsByRoot = unitDirectoryTypes.ToLookup(type => CoreDirectories.NearestRoot(type, byId, roots));
+        var unitFamilies = unitRoots.SelectMany(type => unitsByRoot[type.Id]).ToArray();
         var unitRoot = CoreDirectories.ChooseRoot(unitRoots, CoreRecordTypes.UnitCode, type => type.Code).Type;
-        var unitMembers = unitRoot is null ? [] : CoreDirectories.SystemFamily(unitDirectoryTypes, CoreRecordTypes.UnitCode, unitRoot.Id)
-            .Values.Where(type => CoreDirectories.NearestRoot(type, byId, roots) == unitRoot.Id).ToArray();
+        var unitMembers = unitRoot is null ? [] : unitsByRoot[unitRoot.Id].Where(RoleResolution.IsDirectory).ToArray();
 
         // Общие справочники могли остаться за ИД после отложенной проекции. Их путь наследования нужен ядру.
-        var sharedCatalogPath = members.Concat(unitMembers).SelectMany(type => Ancestors(type, byId))
+        var sharedCatalogPath = members.Concat(unitFamilies.Where(RoleResolution.IsDirectory))
+            .SelectMany(type => Ancestors(type, byId))
             .Select(type => type.Id).ToHashSet();
         var visible = all.Where(type => VisiblePath(type, byId, query.Access, sharedCatalogPath))
             .ToDictionary(type => type.Id);
@@ -63,7 +65,8 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         var rows = (await ReadRowsAsync(family, cancellationToken)).OrderBy(row => row.Id).ToArray();
         var textPrimitives = await ReadTextPrimitivesAsync(cancellationToken);
         var visibleTypes = visible.Values.ToArray();
-        var visibleUnitDirectoryTypes = unitDirectoryTypes.Where(type => visible.ContainsKey(type.Id)).ToArray();
+        // Сохранённая цель может принадлежать любому совместимому корню.
+        var visibleUnitDirectoryTypes = unitFamilies.Where(type => visible.ContainsKey(type.Id)).ToArray();
         var (draft, _, reason) = Plan(query.Spec, root, visibleTypes, family, textPrimitives, visibleUnitDirectoryTypes);
         draft?.Dispose();
         if (affected.Any(type => !visible.ContainsKey(type.Id)))

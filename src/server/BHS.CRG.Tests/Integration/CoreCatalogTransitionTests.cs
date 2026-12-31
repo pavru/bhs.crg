@@ -224,6 +224,78 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
     }
 
     [Fact]
+    public async Task PreviewDoesNotTreatReferenceToNestedWorkTypeAsASecondUnitField()
+    {
+        const string empty = """{"fields":[]}""";
+        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единицы измерения");
+        var work = await seed.SendAsync(new CreateDocumentTypeCommand("Виды работ", CoreRecordTypes.WorkTypeCode,
+            DocumentTypeKind.Composite, units.Id, JsonDocument.Parse(empty)));
+        var material = await seed.SendAsync(new CreateDocumentTypeCommand("Номенклатура", CoreRecordTypes.NomenclatureCode,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
+                {"tags":["role.nomenclature"],"fields":[
+                    {"key":"ЕдиницаИзмерения","type":"string","tags":["nomenclature.unit"]},
+                    {"key":"РаботаПрименения","type":"complex","typeId":"{{work.Id}}"}
+                ]}
+                """)));
+        var unit = await seed.RecordAsync(units.Id, "шт.");
+        var workRow = await seed.RecordAsync(work.Id, "Кабельная работа");
+        var materialRow = await seed.RecordAsync(material.Id, "Кабель", JsonSerializer.Serialize(
+            new Dictionary<string, object>
+            {
+                [CoreRecordTypes.UnitCode] = "шт.",
+                ["РаботаПрименения"] = WorkTypeSeed.Ref(workRow),
+            }));
+
+        using var editor = await SignedInAsync(CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        var preview = (await editor.GetFromJsonAsync<CoreCatalogTransition>(NomenclatureUrl))!;
+        var group = Assert.Single(preview.Groups);
+        var card = Assert.Single(group.Cards);
+        Assert.Equal(materialRow.Id, card.Id);
+        Assert.Equal(CoreRecordTypes.UnitCode, card.Field);
+        Assert.Equal("unique", group.State);
+        Assert.Equal(unit.Id, Assert.Single(group.Candidates).Id);
+        Assert.Contains("хранит текстовые единицы", preview.Reason);
+    }
+
+    [Theory]
+    [InlineData(TypeOwner.Core, false)]
+    [InlineData(TypeOwner.Core, true)]
+    [InlineData("id", false)]
+    [InlineData("id", true)]
+    public async Task PreviewAcceptsSavedUnitTargetFromCompatibleHistoricalRoot(string owner, bool useSubtype)
+    {
+        const string empty = """{"fields":[]}""";
+        var legacy = await seed.SendAsync(new CreateDocumentTypeCommand("Прежние единицы",
+            CoreRecordTypes.UnitCode.ToLowerInvariant(), DocumentTypeKind.Composite, null, JsonDocument.Parse(empty), owner));
+        var target = useSubtype
+            ? await seed.SendAsync(new CreateDocumentTypeCommand("Прежний подтип единиц", "LegacyUnitsSubtype",
+                DocumentTypeKind.Composite, legacy.Id, JsonDocument.Parse(empty), owner))
+            : legacy;
+        var unit = await seed.RecordAsync(target.Id, "шт.");
+        var material = await seed.SendAsync(new CreateDocumentTypeCommand("Номенклатура", CoreRecordTypes.NomenclatureCode,
+            DocumentTypeKind.Composite, null, JsonDocument.Parse($$"""
+                {"tags":["role.nomenclature"],"fields":[
+                    {"key":"ЕдиницаИзмерения","type":"complex","typeId":"{{target.Id}}","tags":["nomenclature.unit"]}
+                ]}
+                """), owner));
+        await seed.RecordAsync(material.Id, "Кабель", JsonSerializer.Serialize(
+            new Dictionary<string, object> { [CoreRecordTypes.UnitCode] = WorkTypeSeed.Ref(unit) }));
+        await seed.TypeAsync(CoreRecordTypes.UnitCode, "Восстановленные единицы");
+        var before = await StoredAsync(material.Id);
+
+        using var editor = await SignedInAsync(CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        var preview = (await editor.GetFromJsonAsync<CoreCatalogTransition>(NomenclatureUrl))!;
+        Assert.Equal(material.Id, preview.RootId);
+        Assert.True(preview.CanSelectUnits);
+        if (owner == TypeOwner.Core)
+            Assert.Null(preview.Reason);
+        else
+            Assert.Contains($"тип «{target.Name}» — принадлежит модулю «id»", preview.Reason);
+        Assert.Empty(preview.Groups);
+        Assert.Equal(before, await StoredAsync(material.Id));
+    }
+
+    [Fact]
     public async Task PreviewExplainsIncompleteFamilyEvenWhenVisibleRowsNeedNoDecision()
     {
         var (_, work) = await seed.ClassifierAsync();
