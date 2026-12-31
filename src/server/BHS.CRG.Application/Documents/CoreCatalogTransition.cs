@@ -34,14 +34,16 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
 
         var nomenclature = RoleResolution.Role(FunctionalTag.RoleNomenclature, all);
         var nomenclatureRoots = nomenclature.Bearers.Where(RoleResolution.IsDirectory).ToArray();
-        // Сначала отсекаем подтипы всех носителей, затем выбираем между написаниями кода единиц.
+        if (nomenclature.Bearers.Count == 0 && Locate(CoreRecordTypes.Nomenclature, all).Root is { } fallback
+            && RoleResolution.IsDirectory(fallback))
+            nomenclatureRoots = [fallback];
+
+        // Исключаем семейства номенклатуры до сравнения написаний кода единиц.
         var materialTypes = nomenclatureRoots.SelectMany(type => RoleResolution.Family(type, all).Keys).ToHashSet();
         var unitDirectoryTypes = all.Where(type => !materialTypes.Contains(type.Id)).ToArray();
         var unitRoots = CoreDirectories.CompatibleRoots(unitDirectoryTypes, CoreRecordTypes.UnitCode).ToArray();
         var roots = DirectoryRoots(all, root.Id, unitRoots);
         roots.UnionWith(nomenclatureRoots.Select(type => type.Id));
-        if (nomenclature.Bearers.Count == 0 && Locate(CoreRecordTypes.Nomenclature, all).Root is { } fallback)
-            roots.Add(fallback.Id);
 
         var affected = Family(root, all);
         var members = affected.Where(type => RoleResolution.IsDirectory(type)

@@ -246,6 +246,57 @@ public partial class BackupServiceTests
         Assert.Equal(hasCompatibleRoot ? [unitId] : Array.Empty<Guid>(), group.Candidates.Select(candidate => candidate.Id));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestoredNomenclatureWithRemovedRoleKeepsRowsAndExcludesMaterialsFromUnits(bool hasCompatibleRoot)
+    {
+        const string textSchema = """{"fields":[{"key":"ЕдиницаИзмерения","type":"string"}]}""";
+        const string empty = """{"fields":[]}""";
+        var materials = LegacyType(CoreRecordTypes.NomenclatureCode, textSchema);
+        var materialSubtype = LegacyType(CoreRecordTypes.UnitCode, empty) with { ParentId = materials.Id };
+        var work = LegacyType(CoreRecordTypes.WorkTypeCode, textSchema);
+        var compatible = LegacyType(CoreRecordTypes.UnitCode.ToLowerInvariant(), empty);
+        var now = DateTimeOffset.UtcNow;
+        var textUnit = JsonSerializer.SerializeToElement(new { ЕдиницаИзмерения = "шт." });
+        var materialRow = new BackupCommonDataEntry(Guid.NewGuid(), "Материал", materialSubtype.Id,
+            textUnit, "System", null, now, now, ["шт."]);
+        var workRow = new BackupCommonDataEntry(Guid.NewGuid(), "Вид работы", work.Id,
+            textUnit, "System", null, now, now);
+        var unit = new BackupCommonDataEntry(Guid.NewGuid(), "Штука", compatible.Id,
+            JsonSerializer.SerializeToElement(new { }), "System", null, now, now, ["шт."]);
+
+        var manifest = ManifestWith(hasCompatibleRoot
+            ? [materials, materialSubtype, work, compatible] : [materials, materialSubtype, work]) with
+        {
+            KnowsDirectoryRoles = true,
+            CommonDataEntries = hasCompatibleRoot ? [materialRow, workRow, unit] : [materialRow, workRow],
+        };
+        var report = await ImportManifestZipAsync(manifest);
+        Assert.True(report.Success, string.Join(" | ", report.Warnings));
+        Assert.False((await SchemaOfAsync(materials.Code)).TryGetProperty("tags", out _));
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.WorkTypesEdit, CorePermissions.UnitsEdit);
+        const string transition = "/api/document-types/core-catalog-transition/";
+        var nomenclature = (await editor.GetFromJsonAsync<CoreCatalogTransition>(transition + "nomenclature"))!;
+        var workTypes = (await editor.GetFromJsonAsync<CoreCatalogTransition>(transition + "work-types"))!;
+
+        Assert.Equal(materials.Id, nomenclature.RootId);
+        Assert.Equal(work.Id, workTypes.RootId);
+        AssertPreview(nomenclature, materialRow.Id);
+        AssertPreview(workTypes, workRow.Id);
+
+        void AssertPreview(CoreCatalogTransition preview, Guid rowId)
+        {
+            var group = Assert.Single(preview.Groups);
+            Assert.Equal(rowId, Assert.Single(group.Cards).Id);
+            Assert.Equal(hasCompatibleRoot, preview.CanSelectUnits);
+            Assert.Equal(hasCompatibleRoot ? "unique" : "unavailable", group.State);
+            Assert.Equal(hasCompatibleRoot ? [unit.Id] : Array.Empty<Guid>(), group.Candidates.Select(candidate => candidate.Id));
+        }
+    }
+
     [Fact]
     public async Task Новая_копия_говорит_что_знает_о_ролях()
     {
