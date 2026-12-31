@@ -601,3 +601,38 @@ Chromium на чистом API 2T с заводской номенклатуро
 | 2S5 | [#2407](https://github.com/pavru/bhs.crg/pull/2407) | `2d3bd81db` | [`f4f6f67f0`](https://github.com/pavru/bhs.crg/commit/f4f6f67f04d6cdea53e4a1a468d408190e7ebaa3) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52660391461) |
 | 2T | [#2410](https://github.com/pavru/bhs.crg/pull/2410) | `91f11a52d` | [`28481e34a`](https://github.com/pavru/bhs.crg/commit/28481e34afcf9b3886b44bd671d8714bd60d91f5) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52690367203) |
 | 2U | [#2412](https://github.com/pavru/bhs.crg/pull/2412) | `9d05940a7` | [`bbd763594`](https://github.com/pavru/bhs.crg/commit/bbd7635949b585926eb2ed9fd1ee5357b3b77607) | [зелёный](https://github.com/pavru/bhs.crg/actions/runs/52870768689/attempts/1) |
+
+## PR 3A
+
+База [`a00b36582`](https://github.com/pavru/bhs.crg/commit/a00b365827e5b5858aff90b076b0578631dc96bd)
+(master 3.6.61). [Приёмка 2.4](#24-поставки-и-допуск-вехи-3) опубликована в
+[PR #2415](https://github.com/pavru/bhs.crg/pull/2415), [архив UNF-04](../archive/2026-12-14-unf-04-access/tasks.md)
+в [PR #2334](https://github.com/pavru/bhs.crg/pull/2334). Сборщик карты подтвердил обе зависимости для 3.5 и 3.6.
+
+[Предпросмотр](../../../src/server/BHS.CRG.Api/Endpoints/Documents/CoreCatalogTransitionEndpoint.cs)
+доступен по `GET /api/document-types/core-catalog-transition/{catalog}` для `nomenclature` и `work-types`.
+Нужны право настройки типов, чтение каталога и предметное право. Право `core.units.edit` открывает
+кандидатов из действующих системных единиц. Имя и псевдонимы дают точные совпадения без учёта регистра.
+В выдаче остаются исходное написание, доступные карточки подтипов и архива, неоднозначности и версии.
+Результат и версия вычисляются в транзакции PostgreSQL `REPEATABLE READ READ ONLY`.
+Применение решений и изменение схемы относятся к следующим шагам.
+
+Из базы вехи 2 повторно использованы правила выбора корня, обнаружения текстового поля,
+чтения карточек и причин отказа проекции из [инвентаризации](../../../src/server/BHS.CRG.Application/Documents/CoreCatalogProjection.cs),
+перенесённой из [PR #2332](https://github.com/pavru/bhs.crg/pull/2332). Для нового HTTP-контракта добавлены
+[интеграционные сценарии](../../../src/server/BHS.CRG.Tests/Integration/CoreCatalogTransitionTests.cs).
+
+| Сценарий | Результат HTTP-проверки на PostgreSQL 18.7 |
+| --- | --- |
+| `PreviewGroupsTextUnitsFromTheWholeFamilyAndChangesVersionWithItsInputs` | Единственная единица найдена по псевдониму, для «уп.» оставлены два кандидата, архивная единица исключена из выбора. Прочитаны корень и подтип, включая архивную карточку. Существующая ссылка и вложенный справочник другого назначения исключены из предложений. Повтор сохранил схему, данные и версию; изменение архивной карточки, добавление записи и кандидата обновили версию. |
+| `PreviewNeedsOperationAndSubjectRightsAndOmitsClosedDetailsWithModuleDisabled` | Без входа получен 401, без предметного права и на чужой справочник — 403. Доступный вид работы виден при выключенном модуле; закрытые схема и карточка и кандидаты без права скрыты. |
+| `ProposalAndVersionShareASnapshotWhenARowAndSchemaChangeDuringTheRead` | После чтения схемы другой сеанс зафиксировал новую схему и значение карточки. Текущий ответ сохранил прежнее значение и версию, следующий вернул изменённые значение, версию схемы и версию предложения. |
+
+3.6. Продуктовый дифф от базы — 193 строки в 4 файлах. Тесты — 217 строк в одном файле.
+Оценка 3A в плане — 340–570 строк в 6–12 файлах. Один GET и расчёт предложения составляют один проверяемый результат.
+
+Итоговый прогон на PostgreSQL 18.7 с `C.UTF-8` — 159 из 159, включая три сценария выше,
+инвентаризацию, проекцию, номенклатуру, ворота, границы модулей и размер файлов.
+Строгий OpenSpec — 29 из 29, проверки карты УНФ — 102 из 102. В полном прогоне карты
+мобильный тест `test_mobile_release_gate_and_independent_first_milestones` вернул `unknown` вместо
+`waiting`. Такой же результат получен на файлах базы `a00b36582`.

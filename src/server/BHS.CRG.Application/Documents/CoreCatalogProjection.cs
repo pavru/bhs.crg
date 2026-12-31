@@ -30,7 +30,7 @@ public sealed record CoreCatalogFamilyMember(Guid Id, string Name, DateTimeOffse
 
 public sealed record CoreCatalogUnitValue(string Kind, int Active, int Archived);
 
-public sealed class CoreCatalogProjectionHandler(
+public sealed partial class CoreCatalogProjectionHandler(
     IRepository<DocumentType> types,
     IRepository<PrimitiveType> primitives,
     IRepository<DomainObject> objects,
