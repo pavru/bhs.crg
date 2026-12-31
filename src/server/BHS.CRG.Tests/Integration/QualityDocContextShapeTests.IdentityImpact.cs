@@ -222,7 +222,7 @@ public partial class QualityDocContextShapeTests
         """);
 
     [Fact]
-    public async Task IdentityOrderPreviewPreservesExactMatchAndLegacyHttpWarning()
+    public async Task IdentityOrderPreviewAndPdfPreserveTheExactMatch()
     {
         TypstRequired.Ensure();
         using var scope = fixture.Services.CreateScope();
@@ -245,7 +245,7 @@ public partial class QualityDocContextShapeTests
         await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId, [new($"{unit.Id} | ")], legacy.Id));
         var beforePrepared = await BuildPreparedAsync(scope, act.Id);
         Assert.Equal("QA-EXACT", CertificateName(MaterialOf(beforePrepared)));
-        Assert.Contains("QA-LEGACY", await PrintOrdinaryPdfAsync());
+        Assert.Contains("QA-EXACT", await PrintOrdinaryPdfAsync());
 
         using var draft = J(Schema(2, 1));
         var preview = await m.Send(new MaterialIdentityImpactQuery(seed.MaterialTypeId, draft));
@@ -261,20 +261,20 @@ public partial class QualityDocContextShapeTests
         using var response = await client.PostAsJsonAsync($"/api/document-types/{seed.MaterialTypeId}/identity-impact",
             new { Schema = draft.RootElement.GetRawText() });
         response.EnsureSuccessStatusCode();
-        var warning = Assert.IsType<IdentityImpact>(await response.Content.ReadFromJsonAsync<IdentityImpact>());
+        var warning = Assert.IsType<MaterialIdentityImpact>(await response.Content.ReadFromJsonAsync<MaterialIdentityImpact>());
         Assert.True(warning.Changed);
         Assert.Equal(preview.Before, warning.Before.ToArray());
         Assert.Equal(preview.After, warning.After.ToArray());
-        Assert.Equal(2, warning.AffectedLinks);
-        Assert.True(await CoreCatalogProjectionHandler.HasQualityLinkRiskAsync(m, seed.MaterialTypeId, draft, default));
+        Assert.Equal(0, warning.AffectedLinks);
+        Assert.False(await CoreCatalogProjectionHandler.HasQualityLinkRiskAsync(m, seed.MaterialTypeId, draft, default));
         var stored = await scope.ServiceProvider.GetRequiredService<IRepository<DocumentType>>().GetByIdAsync(seed.MaterialTypeId);
         using var originalSchema = J(original);
         Assert.True(JsonElement.DeepEquals(originalSchema.RootElement, stored!.Schema.RootElement));
-        Assert.Contains("QA-LEGACY", await PrintOrdinaryPdfAsync());
+        Assert.Contains("QA-EXACT", await PrintOrdinaryPdfAsync());
 
         await m.Send(new UpdateDocumentTypeSchemaCommand(seed.MaterialTypeId, draft));
         Assert.Equal("QA-EXACT", CertificateName(MaterialOf(await BuildPreparedAsync(scope, act.Id))));
-        Assert.Contains("NO-CERT", await PrintOrdinaryPdfAsync());
+        Assert.Contains("QA-EXACT", await PrintOrdinaryPdfAsync());
         var links = await scope.ServiceProvider.GetRequiredService<IRepository<MaterialQualityLink>>().GetAllAsync();
         Assert.Equal(new[] { $"{unit.Id} | ", $"{unit.Id} | {unit.Id}" }, links.Select(link => link.MaterialKey).Order());
 

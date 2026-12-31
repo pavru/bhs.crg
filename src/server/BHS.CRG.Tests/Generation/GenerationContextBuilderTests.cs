@@ -48,6 +48,9 @@ public class GenerationContextBuilderTests
         public Task InjectAsync(GenerationContext ctx, DocumentView instance, CancellationToken ct = default)
         { Steps.Add("quality"); return Task.CompletedTask; }
 
+        public Task InjectResolvedExactAsync(GenerationContext ctx, DocumentView instance, IEntityResolver entity,
+            CancellationToken ct = default) => InjectAsync(ctx, instance, ct);
+
         public Task ResolveContextRefsAsync(GenerationContext ctx, Guid documentSetId, CancellationToken ct = default)
         { Steps.Add("context-refs"); return Task.CompletedTask; }
 
@@ -93,7 +96,7 @@ public class GenerationContextBuilderTests
 
         await Builder(r).BuildAsync(view, TestAccess.All, schemas, CancellationToken.None);
 
-        Assert.Equal(["resolve", "datasets", "defaults", "enum-labels", "quality", "context-refs", "computed"], r.Steps);
+        Assert.Equal(["resolve", "datasets", "defaults", "enum-labels", "context-refs", "computed"], r.Steps);
     }
 
     /// <summary>

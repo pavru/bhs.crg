@@ -37,12 +37,14 @@ export interface MaterialQualityLink {
 export interface MaterialLinkInput {
   key: string;
   label?: string | null;
+  materialTypeId?: string | null;
 }
 
 export interface QualityMaterial {
   key: string;
   legacyKey: string | null;
   materialTypeId: string | null;
+  isMaterialFamily: boolean;
   label: string;
   idValues: string[];
 }
@@ -60,6 +62,7 @@ export function useQualityMaterials(documentId: string, version: string, enabled
   return useQuery({
     queryKey: [...qualityMaterialsKey, documentId, version],
     queryFn: ({ signal }) => apiClient.get<QualityMaterial[]>(`/quality-docs/materials/${documentId}`, { signal }).then(r => r.data),
+    refetchOnMount: 'always',
     enabled,
   });
 }
@@ -160,7 +163,10 @@ export interface LinkSuggestion {
   score: number;
 }
 
-export async function suggestLinks(req: { setId: string; materials: { key: string; name: string }[] }): Promise<LinkSuggestion[]> {
+export async function suggestLinks(req: {
+  setId: string;
+  materials: { key: string; name: string; materialTypeId?: string | null }[];
+}): Promise<LinkSuggestion[]> {
   const { data } = await apiClient.post<LinkSuggestion[]>('/quality-docs/suggest', req);
   return data;
 }

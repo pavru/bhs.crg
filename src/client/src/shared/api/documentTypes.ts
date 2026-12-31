@@ -221,8 +221,11 @@ export interface IdentityImpact {
   before: string[];
   /** Компоненты ключа после сохранения. */
   after: string[];
-  /** Сколько связок перестанут находиться (либо все, либо ни одной — ключ у материалов общий). */
+  /** Сколько связок затронуто изменением или требует сверки. */
   affectedLinks: number;
+  lostLinks?: number;
+  conflictingLinks?: number;
+  unverifiedLinks?: number;
 }
 
 export function useIdentityImpact() {

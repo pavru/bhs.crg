@@ -4,6 +4,8 @@ import { ArrowBack, Edit, RightPanelClose, RightPanelOpen } from '@/shared/ui/ic
 import { DocumentObservationsChip } from './DocumentObservations';
 import { useGetDocumentSet, useRenameDocumentInstance, useResolutionDiagnostics, brokenRefPaths } from '@/shared/api/documentSets';
 import { useListDataSetBindings } from '@/shared/api/datasets';
+import { useCan } from '@/shared/api/access';
+import { useQualityMaterials } from '@/shared/api/qualityDocs';
 import { FUNCTIONAL_TAG } from '@/shared/api/tags';
 import type { DocumentInstance, DocumentType } from '@/shared/api/types';
 import { resolveEffectiveFields, compositeFieldHasTag } from '@/shared/api/schema';
@@ -151,9 +153,17 @@ export function InstanceEditor({ instance: fallbackInstance, setId, docType, all
   const guardedLeave = useGuardedLeave();
   function proceedLeave() { const go = leave; setLeave(null); go?.(); }
 
-  // Вкладка «Документы качества» — только для типов, требующих их (есть материал-массив
-  // с полем-ссылкой на документ качества, тэг material.qualityDocLink).
-  const requiresQuality = !!docType && compositeFieldHasTag(docType, FUNCTIONAL_TAG.materialQualityDocLink, allDocTypes);
+  const schemaRequiresQuality = !!docType && compositeFieldHasTag(docType, FUNCTIONAL_TAG.materialQualityDocLink, allDocTypes);
+  const { permission } = useCan();
+  // Табличная привязка может дать материалы, даже если поле качества объявлено только у подтипа.
+  // Основа также может передать привязки. Обе формы маппинга разбирает сервер.
+  const checkCsvMaterials = !schemaRequiresQuality && permission('id.document.read') && permission('core.datasets.read')
+    && (docBindings.some(binding => !!binding.targetFieldKey) || !!instance.requisites?._baseRef);
+  const csvMaterials = useQualityMaterials(instance.id, instance.updatedAt, checkCsvMaterials);
+  const hasCsvMaterials = checkCsvMaterials && csvMaterials.data?.some(row => row.isMaterialFamily);
+  const csvConfirmedAbsent = !checkCsvMaterials || (csvMaterials.isSuccess && !csvMaterials.isFetching && !hasCsvMaterials);
+  if (tab === 'quality' && !schemaRequiresQuality && csvConfirmedAbsent) setTab('requisites');
+  const requiresQuality = schemaRequiresQuality || hasCsvMaterials || (tab === 'quality' && !csvConfirmedAbsent);
   const tabs: [InstanceTab, string][] = [
     ['requisites', 'Реквизиты'],
     ...(requiresQuality ? [['quality', 'Документы качества'] as [InstanceTab, string]] : []),

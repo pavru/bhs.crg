@@ -201,10 +201,10 @@ public partial class QualityDocContextShapeTests
         Assert.Contains("QA-FIRST", printed);
         Assert.Contains("QA-SECOND", printed);
 
-        var before = await ReadOrdinaryPdfAsync(scope);
+        Assert.Equal(printed, await ReadOrdinaryPdfAsync(scope));
         await using var projected = fixture.Services.CreateAsyncScope();
         await projected.ServiceProvider.ProjectModuleTypesAsync();
-        Assert.Equal(before, await ReadOrdinaryPdfAsync(projected));
+        Assert.Equal(printed, await ReadOrdinaryPdfAsync(projected));
 
         async Task<string> ReadOrdinaryPdfAsync(IServiceScope read)
         {
@@ -213,14 +213,15 @@ public partial class QualityDocContextShapeTests
             var built = await builder.BuildAsync(DocumentView.From(instance), TestAccess.All,
                 await builder.LoadSchemasAsync(default), default);
             var ordinaryRows = (JsonElement)built.Context.Data["Материалы"]!;
-            Assert.Equal(new[] { "QA-LEGACY", "QA-LEGACY" }, ordinaryRows.EnumerateArray().Select(CertificateName));
+            Assert.Equal(new[] { "QA-FIRST", "QA-SECOND" }, ordinaryRows.EnumerateArray().Select(CertificateName));
             var ordinaryPdf = await generator.GenerateAsync(new("""
                 #let rows = json("data.json").at("Материалы")
                 #rows.at(0).at("Качество").at("displayName") / #rows.at(1).at("Качество").at("displayName")
                 """, OutputFormat.Pdf, built.Context));
             using var document = UglyToad.PdfPig.PdfDocument.Open(ordinaryPdf);
             var text = document.GetPage(1).Text;
-            Assert.Contains("QA-LEGACY", text);
+            Assert.Contains("QA-FIRST", text);
+            Assert.Contains("QA-SECOND", text);
             return text;
         }
     }

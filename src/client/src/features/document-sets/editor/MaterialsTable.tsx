@@ -34,7 +34,7 @@ export function MaterialsTable({
   docName: Map<string, string>;
   setViewDoc: (doc: QualityDocument) => void;
   openPickerFor: (m: MaterialRow) => void;
-  setBreaking: (v: { link: MaterialQualityLink; label: string }) => void;
+  setBreaking: (v: { link: MaterialQualityLink; label: string; row: MaterialRow }) => void;
   acceptSuggestion: (m: MaterialRow, docId: string) => Promise<void>;
 }) {
   // Фиксированная раскладка (`fixed`) — ради ВИДИМОСТИ действий, а не ради вида. Клетка таблицы с
@@ -102,7 +102,7 @@ export function MaterialsTable({
                 <IconButton label="Перепривязать к другому документу" onClick={() => openPickerFor(m)} icon={ChangeCircle} />
                 <IconButton label="Снять связь"
                   danger
-                  onClick={() => setBreaking({ link, label: m.label })} icon={LinkOff} />
+                  onClick={() => setBreaking({ link, label: m.label, row: m })} icon={LinkOff} />
               </span>
             ) : suggestion ? (
               <span className="flex items-center gap-1.5">
