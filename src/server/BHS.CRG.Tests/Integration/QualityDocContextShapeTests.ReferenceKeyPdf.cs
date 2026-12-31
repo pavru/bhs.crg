@@ -16,8 +16,10 @@ namespace BHS.CRG.Tests.Integration;
 
 public partial class QualityDocContextShapeTests
 {
-    [Fact]
-    public async Task UnitInIdentity_PdfKeepsBothCertificatesAfterDistinctReferenceReplacements()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnitInIdentity_PdfKeepsBothCertificatesAfterDistinctReferenceReplacements(bool sameScope)
     {
         TypstRequired.Ensure();
         using var scope = fixture.Services.CreateScope();
@@ -44,6 +46,8 @@ public partial class QualityDocContextShapeTests
         await records.SaveChangesAsync();
         var cert1 = await AddCertAsync(scope, seed.CertTypeId, "QA-FIRST");
         var cert2 = await AddCertAsync(scope, seed.CertTypeId, "QA-SECOND");
+        var firstScope = sameScope ? CatalogScope.Set : CatalogScope.System;
+        Guid? firstScopeId = sameScope ? seed.SetId : null;
         await SetLinksAsync();
 
         var act = await m.Send(new AddDocumentToSetCommand(seed.SetId, seed.ActTypeId));
@@ -57,6 +61,16 @@ public partial class QualityDocContextShapeTests
         var newFirst = DataWithUnit(firstUnit.Id);
         var newSecond = DataWithUnit(secondUnit.Id);
         var newRequisites = Requisites(newFirst, DataWithUnit(missingUnit.Id));
+        if (sameScope)
+        {
+            var collision = await m.Send(new MaterialIdentityImpactQuery(material.Id, draft,
+                [new(first.Id, newFirst.RootElement), new(second.Id, newFirst.RootElement), new(act.Id, newRequisites.RootElement)]));
+            Assert.Equal(collision.Before, collision.After);
+            Assert.Equal(2, collision.AffectedLinks);
+            Assert.Equal(2, collision.ConflictingLinks);
+            Assert.Equal(before, await PrintAsync(act.Id));
+        }
+
         var impact = await m.Send(new MaterialIdentityImpactQuery(material.Id, draft,
             [new(first.Id, newFirst.RootElement), new(second.Id, newSecond.RootElement), new(act.Id, newRequisites.RootElement)]));
         Assert.Equal(0, impact.ConflictingLinks);
@@ -79,7 +93,7 @@ public partial class QualityDocContextShapeTests
         Assert.Contains(materialRows!, row => row.Key == exactKey);
         var replacement = await AddCertAsync(scope, seed.CertTypeId, "QA-REPLACEMENT");
         using (var editScope = fixture.Services.CreateScope())
-            await M(editScope).Send(new SetMaterialLinksCommand(CatalogScope.System, null, [new(exactKey, null)], replacement.Id));
+            await M(editScope).Send(new SetMaterialLinksCommand(firstScope, firstScopeId, [new(exactKey, null)], replacement.Id));
         Assert.DoesNotContain("QA-FIRST", await PrintAsync(act.Id, "QA-REPLACEMENT"));
 
         static JsonDocument DataWithUnit(Guid unit) =>
@@ -94,7 +108,7 @@ public partial class QualityDocContextShapeTests
         async Task SetLinksAsync()
         {
             var referenceFields = new HashSet<string> { "Артикул" };
-            await m.Send(new SetMaterialLinksCommand(CatalogScope.System, null,
+            await m.Send(new SetMaterialLinksCommand(firstScope, firstScopeId,
                 [new(MaterialIdentity.KeyOf(first.Data.RootElement, ["Артикул"], referenceFields))], cert1.Id));
             await m.Send(new SetMaterialLinksCommand(CatalogScope.Set, seed.SetId,
                 [new(MaterialIdentity.KeyOf(second.Data.RootElement, ["Артикул"], referenceFields))], cert2.Id));
