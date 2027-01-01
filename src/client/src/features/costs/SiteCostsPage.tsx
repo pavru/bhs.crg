@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { startTransition, useOptimistic, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Icon } from '@/shared/ui/Icon';
 import { ArrowOutward, BarChart, HistoryIcon } from '@/shared/ui/icons';
@@ -10,6 +10,7 @@ import { REVEAL_CHOICE, useSiteChoices } from '@/shared/siteFilter/siteReveal';
 import { useSiteFilterState } from '@/shared/siteFilter/siteFilterContext';
 import { SitesFilter } from '@/shared/siteFilter/SitesFilter';
 import { useDocumentTitle } from '@/shared/ui/DocumentTitle';
+import { useComposedSearchParams } from '@/shared/hooks/useComposedSearchParams';
 import { apiError } from '@/shared/utils/apiError';
 import { useCostsConstructions } from '@/shared/api/invoices';
 import { useSiteCosts, type CostCorrections, type CostFigure, type SiteCosts } from '@/shared/api/siteCosts';
@@ -62,7 +63,7 @@ export function SiteCostsPage() {
  * перезагрузку и «назад» из реестра.
  */
 function SiteCostsReport() {
-  const [params, setParams] = useSearchParams();
+  const [params, updateParams] = useComposedSearchParams();
   const site = params.get('site');
   const withVat = params.get('vat') !== 'without';
   // Срез затрат стройки: по контрагентам либо по разделам (G5b, issue #1198). В адресе — как всё остальное.
@@ -77,27 +78,25 @@ function SiteCostsReport() {
   const report = useSiteCosts(query);
   const data = report.data;
 
-  /**
-   * Параметр в адрес — заменой записи истории: «назад» уводит с отчёта, а не листает его настройки.
-   * Следующая запись строится на предыдущей, а не на адресе отрисовки: уход из поля периода поправляет
-   * границы, и щелчок «без НДС» в том же событии иначе вернул бы прежний период (issue #1466) — `prev`
-   * у `setParams` — адрес на момент вызова, записи одного такта он не копит.
-   */
-  const written = useRef(params);
-  useEffect(() => { written.current = params; }, [params]);
+  // При уходе из поля исправление периода и переключение НДС могут записать адрес подряд.
   const set = (changes: Record<string, string | null>) => {
-    const next = new URLSearchParams(written.current);
-    for (const [key, value] of Object.entries(changes)) {
-      if (value === null) next.delete(key); else next.set(key, value);
-    }
-    written.current = next;
-    setParams(next, { replace: true });
+    updateParams(next => {
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === null) next.delete(key); else next.set(key, value);
+      }
+    }, { replace: true });
   };
 
   // Период в полях — тот, что посчитал сервер: без параметров это текущий месяц компании, и назвать
   // его может только он («сегодня» у компании своё).
   const from = query.from ?? data?.from ?? '';
   const to = query.to ?? data?.to ?? from;
+  // Поле получает уже набранный месяц сразу, чтобы отложенная отрисовка адреса не сбрасывала ввод года.
+  const [period, setPeriod] = useOptimistic({ from, to });
+  const changePeriod = (from: string, to: string) => startTransition(() => {
+    setPeriod({ from, to });
+    set({ from, to });
+  });
 
   return (
       <div className="space-y-4">
@@ -119,7 +118,7 @@ function SiteCostsReport() {
               сворачивать нечего. */}
           {site === null && <div className="h-8 flex items-center"><SitesFilter /></div>}
 
-          <MonthRange from={from} to={to} onChange={(f, t) => set({ from: f, to: t })} />
+          <MonthRange from={period.from} to={period.to} onChange={changePeriod} />
 
           {/* Режим отчёта — выбор значения без панели ([UI-42], [UI-68]): радиогруппа, стрелка выбирает. */}
           <SegmentedButton aria-label="Суммы" value={withVat ? 'with' : 'without'}

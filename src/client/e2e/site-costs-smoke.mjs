@@ -288,13 +288,15 @@ await check('all-sites-folds-non-favorite-and-keeps-the-total', async () => {
 
 // ── 5. Период — поле месяца маской языка (issue #1466): ранняя «по» тянет «с», адрес — ГГГГ-ММ ────────
 await check('period-month-field-keeps-the-address-and-pulls-from', async () => {
-  const [y, m] = month.split('-').map(Number);
-  const prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+  // Граница года нужна при любом месяце прогона: вместе с месяцем должен сохраниться набранный год.
+  const year = Number(month.slice(0, 4));
+  const january = `${year}-01`;
+  const prev = `${year - 1}-12`;
   const refused = [];
   const watch = r => { if (r.url().includes('/api/costs/site-costs') && r.status() >= 400) refused.push(`${r.status()} ${r.url()}`); };
   page.on('response', watch);
   try {
-    await open(`from=${month}&to=${month}`);
+    await open(`from=${january}&to=${january}`);
     if (await page.locator('input[type="month"]').count()) throw new Error('на странице осталось нативное поле месяца');
     const to = page.getByRole('group', { name: 'Учётный период, по', exact: true });
     await to.getByRole('textbox', { name: 'месяц' }).click();
@@ -310,6 +312,8 @@ await check('period-month-field-keeps-the-address-and-pulls-from', async () => {
     const from = await page.getByRole('group', { name: 'Учётный период, с', exact: true }).getByRole('textbox')
       .evaluateAll(els => els.map(e => e.value).join('.'));
     if (from !== `${prev.slice(5)}.${prev.slice(0, 4)}`) throw new Error(`«с» не подтянулась к «по»: ${from}`);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('radio', { name: 'без НДС', checked: true }).waitFor({ timeout: 5_000 });
     if (refused.length) throw new Error(`сервер отказал отчёту: ${refused.join('; ')}`);
   } finally {
     page.off('response', watch);
