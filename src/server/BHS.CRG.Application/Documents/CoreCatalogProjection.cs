@@ -201,7 +201,8 @@ public sealed partial class CoreCatalogProjectionHandler(
 
     private (JsonDocument? Schema, string? UnitKey, string? Reason) Plan(
         ModuleTypeSpec spec, DocumentType root, IReadOnlyList<DocumentType> all, IReadOnlyList<DocumentType> family,
-        IReadOnlySet<Guid> textPrimitives, IReadOnlyList<DocumentType>? unitDirectoryTypes = null)
+        IReadOnlySet<Guid> textPrimitives,
+        (IReadOnlyList<DocumentType> Types, DocumentType? Root, bool Ambiguous)? previewUnits = null)
     {
         if (!RoleResolution.IsDirectory(root) || root.Visibility != TypeVisibility.Shared)
             return (null, null, $"Тип «{root.Code}» не является действующим общим справочником.");
@@ -214,8 +215,10 @@ public sealed partial class CoreCatalogProjectionHandler(
             return (null, null, $"Определение «{root.Code}» не содержит корректную схему полей.");
 
         var targetCode = TargetCode(spec);
-        var targetTypes = targetCode == CoreRecordTypes.UnitCode ? unitDirectoryTypes ?? all : all;
-        var target = CoreDirectories.Root(targetTypes, targetCode).Type;
+        var unitTargets = targetCode == CoreRecordTypes.UnitCode ? previewUnits : null;
+        var targetTypes = unitTargets?.Types ?? all;
+        var (target, ambiguousTarget) = unitTargets is { } units
+            ? (units.Root, units.Ambiguous) : CoreDirectories.Root(all, targetCode);
         var byId = all.ToDictionary(type => type.Id);
         var targetFamily = CoreDirectories.ReferenceFamily(targetTypes, targetCode)?.Keys.ToHashSet() ?? [];
         var effective = DocumentTypeSchemaReader.EffectiveFields(root.Id, byId);
@@ -271,7 +274,7 @@ public sealed partial class CoreCatalogProjectionHandler(
             if (!claimed.Add(key) || existing is not null && !fields.ContainsKey(key))
                 return (null, unitKey, $"Поле «{key}» унаследовано или используется в нескольких назначениях.");
             if (declared.Target is not null && existing is null && target is null)
-                return (null, unitKey, TargetProblem(spec, targetTypes));
+                return (null, unitKey, MissingTargetProblem(spec, ambiguousTarget));
             if (declared.Target == CoreRecordTypes.UnitCode && existing?.Type is CoreRecordTypes.StringFieldType or "text" or "primitive")
                 return (null, unitKey, $"Поле «{key}» хранит текстовые единицы. Требуется сверка со справочником.");
             if (existing is not null && (existing.Computed || !Compatible(existing, declared, targetFamily)))
@@ -517,9 +520,13 @@ public sealed partial class CoreCatalogProjectionHandler(
 
     private static string? TargetProblem(ModuleTypeSpec spec, IReadOnlyList<DocumentType> all)
     {
-        if (spec == CoreRecordTypes.Unit) return null;
         var (root, ambiguous) = CoreDirectories.Root(all, TargetCode(spec));
-        if (root is not null) return null;
+        return root is null ? MissingTargetProblem(spec, ambiguous) : null;
+    }
+
+    private static string? MissingTargetProblem(ModuleTypeSpec spec, bool ambiguous)
+    {
+        if (spec == CoreRecordTypes.Unit) return null;
         if (spec.Code == CoreRecordTypes.WorkVariantCode)
             return ambiguous ? "Нет однозначного корня справочника видов работ." : "Системный справочник видов работ ещё не готов.";
         return ambiguous ? "Нет однозначного корня справочника единиц измерения."

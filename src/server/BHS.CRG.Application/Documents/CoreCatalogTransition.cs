@@ -50,8 +50,7 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
             && CoreDirectories.NearestRoot(type, byId, roots) == root.Id).ToArray();
         var unitsByRoot = unitDirectoryTypes.ToLookup(type => CoreDirectories.NearestRoot(type, byId, roots));
         var unitFamilies = unitRoots.SelectMany(type => unitsByRoot[type.Id]).ToArray();
-        var unitRoot = CoreDirectories.ChooseRoot(unitRoots, CoreRecordTypes.UnitCode, type => type.Code).Type;
-        var unitMembers = unitRoot is null ? [] : unitsByRoot[unitRoot.Id].Where(RoleResolution.IsDirectory).ToArray();
+        var (unitRoot, ambiguousUnitRoot) = CoreDirectories.ChooseRoot(unitRoots, CoreRecordTypes.UnitCode, type => type.Code);
 
         // Общие справочники могли остаться за ИД после отложенной проекции. Их путь наследования нужен ядру.
         var sharedCatalogPath = members.Concat(unitFamilies.Where(RoleResolution.IsDirectory))
@@ -60,6 +59,7 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         var visible = all.Where(type => VisiblePath(type, byId, query.Access, sharedCatalogPath))
             .ToDictionary(type => type.Id);
         if (!visible.ContainsKey(root.Id)) return Unavailable(query.Spec);
+        var visibleUnitRoot = unitRoot is not null && visible.ContainsKey(unitRoot.Id) ? unitRoot : null;
 
         var family = members.Where(type => visible.ContainsKey(type.Id)).OrderBy(type => type.Id).ToArray();
         var rows = (await ReadRowsAsync(family, cancellationToken)).OrderBy(row => row.Id).ToArray();
@@ -67,14 +67,16 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
         var visibleTypes = visible.Values.ToArray();
         // Сохранённая цель может принадлежать любому совместимому корню.
         var visibleUnitDirectoryTypes = unitFamilies.Where(type => visible.ContainsKey(type.Id)).ToArray();
-        var (draft, _, reason) = Plan(query.Spec, root, visibleTypes, family, textPrimitives, visibleUnitDirectoryTypes);
+        var (draft, _, reason) = Plan(query.Spec, root, visibleTypes, family, textPrimitives,
+            (visibleUnitDirectoryTypes, visibleUnitRoot, ambiguousUnitRoot));
         draft?.Dispose();
         if (affected.Any(type => !visible.ContainsKey(type.Id)))
             reason = reason is null ? IncompleteFamily : $"{IncompleteFamily} {reason}";
 
-        var canSelect = query.CanReadUnitCandidates && unitRoot is not null && visible.ContainsKey(unitRoot.Id);
+        var canSelect = query.CanReadUnitCandidates && visibleUnitRoot is not null;
         var unitTypes = canSelect
-            ? unitMembers.Where(type => visible.ContainsKey(type.Id)).OrderBy(type => type.Id).ToArray()
+            ? unitsByRoot[visibleUnitRoot!.Id].Where(type => RoleResolution.IsDirectory(type) && visible.ContainsKey(type.Id))
+                .OrderBy(type => type.Id).ToArray()
             : [];
         var units = await ReadActiveUnitsAsync(unitTypes, cancellationToken);
 

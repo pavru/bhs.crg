@@ -297,6 +297,45 @@ public partial class BackupServiceTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestoredAmbiguousUnitRootsAreReportedWithoutClosedDetails(bool closedRoot)
+    {
+        const string empty = """{"fields":[]}""";
+        var material = LegacyType(CoreRecordTypes.NomenclatureCode,
+            """{"tags":["role.nomenclature"],"fields":[]}""");
+        var lower = LegacyType(CoreRecordTypes.UnitCode.ToLowerInvariant(), empty);
+        var upper = LegacyType(CoreRecordTypes.UnitCode.ToUpperInvariant(), empty) with
+        {
+            Name = "Второй справочник единиц",
+            Visibility = closedRoot ? "Closed" : "Shared",
+        };
+        var report = await ImportManifestZipAsync(ManifestWith([material, lower, upper]) with { KnowsDirectoryRoles = true });
+        Assert.True(report.Success, string.Join(" | ", report.Warnings));
+        Assert.Empty((await SchemaOfAsync(material.Code)).GetProperty("fields").EnumerateArray());
+
+        var inventory = await new WorkTypeSeed(fixture).SendAsync(new CoreCatalogInventoryQuery());
+        var materialInventory = Assert.Single(inventory, row => row.Catalog == material.Code);
+        Assert.Equal("Нет однозначного корня справочника единиц измерения.", materialInventory.Reason);
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        using var response = await editor.GetAsync("/api/document-types/core-catalog-transition/nomenclature");
+        response.EnsureSuccessStatusCode();
+        var proposal = (await response.Content.ReadFromJsonAsync<CoreCatalogTransition>())!;
+        Assert.Equal(material.Id, proposal.RootId);
+        Assert.Equal(materialInventory.Reason, proposal.Reason);
+        Assert.False(proposal.CanSelectUnits);
+        Assert.Empty(proposal.Groups);
+        if (closedRoot)
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            foreach (var detail in new[] { upper.Id.ToString(), upper.Code, upper.Name })
+                Assert.DoesNotContain(detail, body, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     [Fact]
     public async Task Новая_копия_говорит_что_знает_о_ролях()
     {
