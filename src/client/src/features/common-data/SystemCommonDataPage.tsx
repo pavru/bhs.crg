@@ -8,6 +8,7 @@ import { PageHeader } from '@/shared/ui/PageHeader';
 import { useSystemCatalog } from '@/shared/api/systemCatalog';
 import { ONEC_NOMENCLATURE_READ } from '@/shared/api/onecNomenclature';
 import { apiError } from '@/shared/utils/apiError';
+import { CatalogTransitionAction } from './CatalogTransitionAction';
 
 /**
  * Системный каталог общих данных (scope='System', приоритет 5). Тонкая обёртка над общим
@@ -23,6 +24,7 @@ export function SystemCommonDataPage() {
       <PageHeader title="Системный каталог" subtitle="Общие данные, доступные во всех проектах (приоритет 5)"
         className="mb-4" actions={<>
           <Button variant="outlined" onClick={() => void navigate(CLASSIFICATION_TREES_PATH)}>Деревья групп</Button>
+          <CatalogTransitionAction />
           {can.permission('core.catalog.read') && ONEC_NOMENCLATURE_READ.some(code => can.permission(code)) &&
             <Button variant="tonal" onClick={() => void navigate('/common-data/onec-nomenclature')}>Сопоставление с 1С</Button>}
         </>} />
