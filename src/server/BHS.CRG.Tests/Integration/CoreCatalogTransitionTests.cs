@@ -258,15 +258,19 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
     }
 
     [Theory]
-    [InlineData(TypeOwner.Core, false, true)]
-    [InlineData(TypeOwner.Core, true, true)]
-    [InlineData("id", false, true)]
-    [InlineData("id", true, true)]
-    [InlineData(TypeOwner.Core, false, false)]
-    [InlineData(TypeOwner.Core, true, false)]
-    [InlineData("id", false, false)]
-    [InlineData("id", true, false)]
-    public async Task PreviewAcceptsSavedUnitTargetFromCompatibleHistoricalRoot(string owner, bool useSubtype, bool hasExactRoot)
+    [InlineData(TypeOwner.Core, false, "exact")]
+    [InlineData(TypeOwner.Core, true, "exact")]
+    [InlineData("id", false, "exact")]
+    [InlineData("id", true, "exact")]
+    [InlineData(TypeOwner.Core, false, "ambiguous")]
+    [InlineData(TypeOwner.Core, true, "ambiguous")]
+    [InlineData("id", false, "ambiguous")]
+    [InlineData("id", true, "ambiguous")]
+    [InlineData(TypeOwner.Core, false, "closed-exact")]
+    [InlineData(TypeOwner.Core, true, "closed-exact")]
+    [InlineData("id", false, "closed-exact")]
+    [InlineData("id", true, "closed-exact")]
+    public async Task PreviewAcceptsSavedUnitTargetFromCompatibleHistoricalRoot(string owner, bool useSubtype, string unitRoot)
     {
         const string empty = """{"fields":[]}""";
         var legacy = await seed.SendAsync(new CreateDocumentTypeCommand("Прежние единицы",
@@ -284,14 +288,23 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
                 """), owner));
         await seed.RecordAsync(material.Id, "Кабель", JsonSerializer.Serialize(
             new Dictionary<string, object> { [CoreRecordTypes.UnitCode] = WorkTypeSeed.Ref(unit) }));
-        await seed.TypeAsync(hasExactRoot ? CoreRecordTypes.UnitCode : CoreRecordTypes.UnitCode.ToUpperInvariant(),
-            "Восстановленные единицы");
+        if (unitRoot == "closed-exact")
+        {
+            using var scope = fixture.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DocumentTypes.Add(DocumentType.Create("Закрытые единицы", CoreRecordTypes.UnitCode,
+                DocumentTypeKind.Composite, null, JsonDocument.Parse(empty), TypeOwner.Core, TypeVisibility.Closed));
+            await db.SaveChangesAsync();
+        }
+        else
+            await seed.TypeAsync(unitRoot == "exact" ? CoreRecordTypes.UnitCode : CoreRecordTypes.UnitCode.ToUpperInvariant(),
+                "Восстановленные единицы");
         var before = await StoredAsync(material.Id);
 
         using var editor = await SignedInAsync(CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
         var preview = (await editor.GetFromJsonAsync<CoreCatalogTransition>(NomenclatureUrl))!;
         Assert.Equal(material.Id, preview.RootId);
-        Assert.Equal(hasExactRoot, preview.CanSelectUnits);
+        Assert.Equal(unitRoot == "exact", preview.CanSelectUnits);
         if (owner == TypeOwner.Core)
             Assert.Null(preview.Reason);
         else

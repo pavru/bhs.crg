@@ -38,64 +38,83 @@ public partial class BackupServiceTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task RestoredTextUnitsExplainAmbiguousCandidateRoot(bool useSubtype, bool hasExactRoot)
+    [InlineData("root", "ambiguous", true)]
+    [InlineData("root", "exact", true)]
+    [InlineData("root", "closed-exact", true)]
+    [InlineData("inherited", "ambiguous", true)]
+    [InlineData("inherited", "exact", true)]
+    [InlineData("local", "ambiguous", true)]
+    [InlineData("local", "exact", true)]
+    [InlineData("local", "closed-exact", true)]
+    [InlineData("root", "closed-exact", false)]
+    public async Task RestoredTextUnitsExplainCandidateRoot(string fieldLocation, string unitRoot, bool canEditUnits)
     {
         const string empty = """{"fields":[]}""";
         const string ambiguity = "Нет однозначного корня справочника единиц измерения.";
-        var material = LegacyType(CoreRecordTypes.NomenclatureCode, """
-            {"tags":["role.nomenclature"],"fields":[{"key":"ЕдиницаИзмерения","type":"string"}]}
+        const string unavailable = "Системный справочник единиц ещё не готов.";
+        const string reconciliation = "требуется сверка со справочником.";
+        const string textFields = """[{"key":"ЕдиницаИзмерения","type":"string"}]""";
+        var material = LegacyType(CoreRecordTypes.NomenclatureCode, $$"""
+            {"tags":["role.nomenclature"],"fields":{{(fieldLocation == "local" ? "[]" : textFields)}}}
             """);
-        var subtype = LegacyType("MaterialWithInheritedTextUnit", empty) with { ParentId = material.Id };
+        var subtype = LegacyType("MaterialSubtype", fieldLocation == "local" ? $$"""{"fields":{{textFields}}}""" : empty)
+            with { ParentId = material.Id };
         var lower = LegacyType(CoreRecordTypes.UnitCode.ToLowerInvariant(), empty);
         var upper = LegacyType(CoreRecordTypes.UnitCode.ToUpperInvariant(), empty) with
         {
             Name = "Закрытый справочник единиц",
             Visibility = "Closed",
         };
-        var exact = LegacyType(CoreRecordTypes.UnitCode, empty);
+        var exact = LegacyType(CoreRecordTypes.UnitCode, empty) with
+        {
+            Name = "Справочник с точным кодом",
+            Visibility = unitRoot == "closed-exact" ? "Closed" : "Shared",
+        };
         var time = DateTimeOffset.UtcNow;
-        var row = new BackupCommonDataEntry(Guid.NewGuid(), "Материал", useSubtype ? subtype.Id : material.Id,
+        var row = new BackupCommonDataEntry(Guid.NewGuid(), "Материал", fieldLocation == "root" ? material.Id : subtype.Id,
             JsonSerializer.SerializeToElement(new { ЕдиницаИзмерения = "шт." }), "System", null, time, time);
         var alternate = new BackupCommonDataEntry(Guid.NewGuid(), "Прежняя единица", lower.Id,
             JsonSerializer.SerializeToElement(new { }), "System", null, time, time, ["шт."]);
         var unit = alternate with { Id = Guid.NewGuid(), CompositeTypeId = exact.Id, DisplayName = "Точная единица" };
+        var hiddenUnit = alternate with { Id = Guid.NewGuid(), CompositeTypeId = upper.Id, DisplayName = "Закрытая единица" };
+        var hasExactRoot = unitRoot != "ambiguous";
         var report = await ImportManifestZipAsync(ManifestWith(hasExactRoot
             ? [material, subtype, lower, upper, exact] : [material, subtype, lower, upper]) with
         {
             KnowsDirectoryRoles = true,
-            CommonDataEntries = hasExactRoot ? [row, alternate, unit] : [row, alternate],
+            CommonDataEntries = hasExactRoot ? [row, alternate, hiddenUnit, unit] : [row, alternate, hiddenUnit],
         });
         Assert.True(report.Success, string.Join(" | ", report.Warnings));
 
-        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit,
-            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        string[] permissions = [CorePermissions.TypesEdit, CorePermissions.CatalogRead, CorePermissions.CatalogEdit];
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture,
+            canEditUnits ? [.. permissions, CorePermissions.UnitsEdit] : permissions);
         using var response = await editor.GetAsync("/api/document-types/core-catalog-transition/nomenclature");
         response.EnsureSuccessStatusCode();
         var proposal = (await response.Content.ReadFromJsonAsync<CoreCatalogTransition>())!;
         Assert.Equal(material.Id, proposal.RootId);
-        Assert.Equal(hasExactRoot, proposal.CanSelectUnits);
+        var canSelect = unitRoot == "exact" && canEditUnits;
+        Assert.Equal(canSelect, proposal.CanSelectUnits);
         var group = Assert.Single(proposal.Groups);
         var card = Assert.Single(group.Cards);
         Assert.Equal(row.Id, card.Id);
         Assert.Equal(row.CompositeTypeId, card.TypeId);
         Assert.Equal(CoreRecordTypes.UnitCode, card.Field);
-        Assert.Contains("хранит текстовые единицы", proposal.Reason);
-        Assert.Equal(hasExactRoot ? "unique" : "unavailable", group.State);
-        Assert.Equal(hasExactRoot ? [unit.Id] : Array.Empty<Guid>(), group.Candidates.Select(candidate => candidate.Id));
+        Assert.NotNull(proposal.Reason);
+        Assert.Equal(2, proposal.Reason.ToLowerInvariant().Split(reconciliation).Length);
+        Assert.Equal(canSelect ? "unique" : "unavailable", group.State);
+        Assert.Equal(canSelect ? [unit.Id] : Array.Empty<Guid>(), group.Candidates.Select(candidate => candidate.Id));
 
         var body = await response.Content.ReadAsStringAsync();
         Assert.DoesNotContain(upper.Code, body, StringComparison.Ordinal);
-        Assert.DoesNotContain(upper.Id.ToString(), body, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(upper.Name, body, StringComparison.OrdinalIgnoreCase);
+        Assert.All(new[] { upper.Id.ToString(), upper.Name, hiddenUnit.Id.ToString(), hiddenUnit.DisplayName },
+            detail => Assert.DoesNotContain(detail, body, StringComparison.OrdinalIgnoreCase));
+        if (unitRoot == "closed-exact")
+            Assert.All(new[] { exact.Id.ToString(), exact.Name, unit.Id.ToString(), unit.DisplayName },
+                detail => Assert.DoesNotContain(detail, body, StringComparison.OrdinalIgnoreCase));
 
-        if (hasExactRoot)
-            Assert.DoesNotContain(ambiguity, proposal.Reason);
-        else
-            Assert.Contains(ambiguity, proposal.Reason);
+        Assert.Equal(unitRoot == "ambiguous" ? 2 : 1, proposal.Reason.Split(ambiguity).Length);
+        Assert.Equal(unitRoot == "closed-exact" && canEditUnits ? 2 : 1, proposal.Reason.Split(unavailable).Length);
     }
 
     [Fact]

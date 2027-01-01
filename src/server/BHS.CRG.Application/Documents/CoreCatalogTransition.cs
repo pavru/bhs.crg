@@ -87,15 +87,25 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
                 .Select(field => field.Key).ToArray();
         });
         var groups = UnitGroups(rows, fields, units, canSelect);
-        if (query.CanReadUnitCandidates && ambiguousUnitRoot && groups.Length > 0
-            && MissingTargetProblem(query.Spec, ambiguous: true) is { } rootProblem
-            && reason?.Contains(rootProblem, StringComparison.Ordinal) != true)
-            reason = reason is null ? rootProblem : $"{reason} {rootProblem}";
+        reason = ExplainTextUnitSelection(query, groups, reason, ambiguousUnitRoot, unitRoot != visibleUnitRoot);
 
         var schemas = family.Select(type => new TransitionSchemaVersion(type.Id, type.Name, type.UpdatedAt)).ToArray();
         var inputs = family.Concat(unitTypes).SelectMany(type => Ancestors(type, visible))
             .DistinctBy(type => type.Id).OrderBy(type => type.Id);
         return WithVersion(new(query.Spec.Code, root.Id, reason, canSelect, "", schemas, groups), inputs, rows, units);
+    }
+
+    private static string? ExplainTextUnitSelection(CoreCatalogTransitionQuery query, TransitionUnitGroup[] groups,
+        string? reason, bool ambiguousRoot, bool unavailableRoot)
+    {
+        if (!query.CanReadUnitCandidates || groups.Length == 0 || !(ambiguousRoot || unavailableRoot)) return reason;
+
+        const string reconciliation = "требуется сверка со справочником.";
+        if (reason?.Contains(reconciliation, StringComparison.OrdinalIgnoreCase) != true)
+            reason = $"{reason} Для текстовых единиц {reconciliation}".TrimStart();
+
+        var rootProblem = MissingTargetProblem(query.Spec, ambiguousRoot);
+        return rootProblem is null || reason.Contains(rootProblem, StringComparison.Ordinal) ? reason : $"{reason} {rootProblem}";
     }
 
     private static CoreCatalogTransition Unavailable(ModuleTypeSpec spec) =>
