@@ -270,7 +270,7 @@ public partial class ArchiveReadInventoryTests
         // базе своего класса — на общей базе хоста счетов профиль-тип достался бы всем его стройкам.
         var probes = new[] { typeof(ArchiveReadPurposeTests), typeof(LevelProfileTests), typeof(InvoiceArchiveTests),
                 typeof(SupplierMatchTests), typeof(SupplierMatchListTests), typeof(SupplierTermsTests),
-                typeof(NomenclatureIntakeTests), typeof(FieldSuggestionTests),
+                typeof(NomenclatureIntakeTests), typeof(CoreCatalogTransitionTests), typeof(FieldSuggestionTests),
                 typeof(BHS.CRG.Tests.Onec.OnecNomenclatureApiTests),
                 typeof(WorkTypeEndpointsTests), typeof(WorkVariantEndpointsTests), typeof(ModuleWorkTypesPortTests), typeof(BackupServiceTests),
                 typeof(BHS.CRG.Tests.Plan.EstimateRowReferencesTests), typeof(BHS.CRG.Tests.Plan.ResourceMatchingTests),
