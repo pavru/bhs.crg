@@ -87,7 +87,7 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
                 .Select(field => field.Key).ToArray();
         });
         var groups = UnitGroups(rows, fields, units, canSelect);
-        reason = ExplainTextUnitSelection(query, groups, reason, ambiguousUnitRoot, unitRoot != visibleUnitRoot);
+        reason = ExplainTextUnitSelection(query, groups, reason, ambiguousUnitRoot, visibleUnitRoot is null);
 
         var schemas = family.Select(type => new TransitionSchemaVersion(type.Id, type.Name, type.UpdatedAt)).ToArray();
         var inputs = family.Concat(unitTypes).SelectMany(type => Ancestors(type, visible))
@@ -98,7 +98,7 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
     private static string? ExplainTextUnitSelection(CoreCatalogTransitionQuery query, TransitionUnitGroup[] groups,
         string? reason, bool ambiguousRoot, bool unavailableRoot)
     {
-        if (!query.CanReadUnitCandidates || groups.Length == 0 || !(ambiguousRoot || unavailableRoot)) return reason;
+        if (!query.CanReadUnitCandidates || groups.Length == 0 || !unavailableRoot) return reason;
 
         const string reconciliation = "требуется сверка со справочником.";
         if (reason?.Contains(reconciliation, StringComparison.OrdinalIgnoreCase) != true)

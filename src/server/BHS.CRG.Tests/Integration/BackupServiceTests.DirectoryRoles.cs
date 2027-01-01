@@ -369,11 +369,15 @@ public partial class BackupServiceTests
 
         void AssertPreview(CoreCatalogTransition preview, Guid rowId)
         {
+            const string unavailable = "Системный справочник единиц ещё не готов.";
             var group = Assert.Single(preview.Groups);
             Assert.Equal(rowId, Assert.Single(group.Cards).Id);
             Assert.Equal(hasCompatibleRoot, preview.CanSelectUnits);
             Assert.Equal(hasCompatibleRoot ? "unique" : "unavailable", group.State);
             Assert.Equal(hasCompatibleRoot ? [unit.Id] : Array.Empty<Guid>(), group.Candidates.Select(candidate => candidate.Id));
+            Assert.NotNull(preview.Reason);
+            Assert.Contains("Требуется сверка со справочником.", preview.Reason);
+            Assert.Equal(hasCompatibleRoot ? 1 : 2, preview.Reason.Split(unavailable).Length);
         }
     }
 
