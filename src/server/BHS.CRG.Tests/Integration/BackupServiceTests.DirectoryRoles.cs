@@ -37,6 +37,67 @@ public partial class BackupServiceTests
         return (await db.DocumentTypes.AsNoTracking().SingleAsync(t => t.Code == code)).Schema.RootElement.Clone();
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RestoredTextUnitsExplainAmbiguousCandidateRoot(bool useSubtype, bool hasExactRoot)
+    {
+        const string empty = """{"fields":[]}""";
+        const string ambiguity = "Нет однозначного корня справочника единиц измерения.";
+        var material = LegacyType(CoreRecordTypes.NomenclatureCode, """
+            {"tags":["role.nomenclature"],"fields":[{"key":"ЕдиницаИзмерения","type":"string"}]}
+            """);
+        var subtype = LegacyType("MaterialWithInheritedTextUnit", empty) with { ParentId = material.Id };
+        var lower = LegacyType(CoreRecordTypes.UnitCode.ToLowerInvariant(), empty);
+        var upper = LegacyType(CoreRecordTypes.UnitCode.ToUpperInvariant(), empty) with
+        {
+            Name = "Закрытый справочник единиц",
+            Visibility = "Closed",
+        };
+        var exact = LegacyType(CoreRecordTypes.UnitCode, empty);
+        var time = DateTimeOffset.UtcNow;
+        var row = new BackupCommonDataEntry(Guid.NewGuid(), "Материал", useSubtype ? subtype.Id : material.Id,
+            JsonSerializer.SerializeToElement(new { ЕдиницаИзмерения = "шт." }), "System", null, time, time);
+        var alternate = new BackupCommonDataEntry(Guid.NewGuid(), "Прежняя единица", lower.Id,
+            JsonSerializer.SerializeToElement(new { }), "System", null, time, time, ["шт."]);
+        var unit = alternate with { Id = Guid.NewGuid(), CompositeTypeId = exact.Id, DisplayName = "Точная единица" };
+        var report = await ImportManifestZipAsync(ManifestWith(hasExactRoot
+            ? [material, subtype, lower, upper, exact] : [material, subtype, lower, upper]) with
+        {
+            KnowsDirectoryRoles = true,
+            CommonDataEntries = hasExactRoot ? [row, alternate, unit] : [row, alternate],
+        });
+        Assert.True(report.Success, string.Join(" | ", report.Warnings));
+
+        using var editor = await GrantedSignIn.WithPermissionsAsync(fixture, CorePermissions.TypesEdit,
+            CorePermissions.CatalogRead, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        using var response = await editor.GetAsync("/api/document-types/core-catalog-transition/nomenclature");
+        response.EnsureSuccessStatusCode();
+        var proposal = (await response.Content.ReadFromJsonAsync<CoreCatalogTransition>())!;
+        Assert.Equal(material.Id, proposal.RootId);
+        Assert.Equal(hasExactRoot, proposal.CanSelectUnits);
+        var group = Assert.Single(proposal.Groups);
+        var card = Assert.Single(group.Cards);
+        Assert.Equal(row.Id, card.Id);
+        Assert.Equal(row.CompositeTypeId, card.TypeId);
+        Assert.Equal(CoreRecordTypes.UnitCode, card.Field);
+        Assert.Contains("хранит текстовые единицы", proposal.Reason);
+        Assert.Equal(hasExactRoot ? "unique" : "unavailable", group.State);
+        Assert.Equal(hasExactRoot ? [unit.Id] : Array.Empty<Guid>(), group.Candidates.Select(candidate => candidate.Id));
+
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(upper.Code, body, StringComparison.Ordinal);
+        Assert.DoesNotContain(upper.Id.ToString(), body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(upper.Name, body, StringComparison.OrdinalIgnoreCase);
+
+        if (hasExactRoot)
+            Assert.DoesNotContain(ambiguity, proposal.Reason);
+        else
+            Assert.Contains(ambiguity, proposal.Reason);
+    }
+
     [Fact]
     public async Task Копия_прежней_версии_получает_роли_справочников_и_тэги_полей()
     {

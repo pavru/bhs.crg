@@ -258,11 +258,15 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
     }
 
     [Theory]
-    [InlineData(TypeOwner.Core, false)]
-    [InlineData(TypeOwner.Core, true)]
-    [InlineData("id", false)]
-    [InlineData("id", true)]
-    public async Task PreviewAcceptsSavedUnitTargetFromCompatibleHistoricalRoot(string owner, bool useSubtype)
+    [InlineData(TypeOwner.Core, false, true)]
+    [InlineData(TypeOwner.Core, true, true)]
+    [InlineData("id", false, true)]
+    [InlineData("id", true, true)]
+    [InlineData(TypeOwner.Core, false, false)]
+    [InlineData(TypeOwner.Core, true, false)]
+    [InlineData("id", false, false)]
+    [InlineData("id", true, false)]
+    public async Task PreviewAcceptsSavedUnitTargetFromCompatibleHistoricalRoot(string owner, bool useSubtype, bool hasExactRoot)
     {
         const string empty = """{"fields":[]}""";
         var legacy = await seed.SendAsync(new CreateDocumentTypeCommand("Прежние единицы",
@@ -280,13 +284,14 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
                 """), owner));
         await seed.RecordAsync(material.Id, "Кабель", JsonSerializer.Serialize(
             new Dictionary<string, object> { [CoreRecordTypes.UnitCode] = WorkTypeSeed.Ref(unit) }));
-        await seed.TypeAsync(CoreRecordTypes.UnitCode, "Восстановленные единицы");
+        await seed.TypeAsync(hasExactRoot ? CoreRecordTypes.UnitCode : CoreRecordTypes.UnitCode.ToUpperInvariant(),
+            "Восстановленные единицы");
         var before = await StoredAsync(material.Id);
 
         using var editor = await SignedInAsync(CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
         var preview = (await editor.GetFromJsonAsync<CoreCatalogTransition>(NomenclatureUrl))!;
         Assert.Equal(material.Id, preview.RootId);
-        Assert.True(preview.CanSelectUnits);
+        Assert.Equal(hasExactRoot, preview.CanSelectUnits);
         if (owner == TypeOwner.Core)
             Assert.Null(preview.Reason);
         else

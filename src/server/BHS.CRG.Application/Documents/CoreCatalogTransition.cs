@@ -87,6 +87,11 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
                 .Select(field => field.Key).ToArray();
         });
         var groups = UnitGroups(rows, fields, units, canSelect);
+        if (query.CanReadUnitCandidates && ambiguousUnitRoot && groups.Length > 0
+            && MissingTargetProblem(query.Spec, ambiguous: true) is { } rootProblem
+            && reason?.Contains(rootProblem, StringComparison.Ordinal) != true)
+            reason = reason is null ? rootProblem : $"{reason} {rootProblem}";
+
         var schemas = family.Select(type => new TransitionSchemaVersion(type.Id, type.Name, type.UpdatedAt)).ToArray();
         var inputs = family.Concat(unitTypes).SelectMany(type => Ancestors(type, visible))
             .DistinctBy(type => type.Id).OrderBy(type => type.Id);
