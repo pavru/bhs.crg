@@ -4,8 +4,12 @@ using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
 using BHS.CRG.Domain.Objects;
+using BHS.CRG.Domain.Settings;
 using BHS.CRG.Infrastructure.Persistence;
+using BHS.CRG.Tests.Support;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BHS.CRG.Tests.Integration;
@@ -125,6 +129,92 @@ public sealed partial class CoreCatalogTransitionTests
         Assert.Empty(refreshed.Decisions);
     }
 
+    [Theory]
+    [InlineData(false, "1.0", "1", "2")]
+    [InlineData(true, "1.0", "1", "2")]
+    [InlineData(false, "-0.000", "0", "0.0001")]
+    [InlineData(true, "9007199254740993.0", "9007199254740993", "9007199254740992")]
+    public async Task EquivalentNumbersInPutPreserveDecisionButKeepVersionCheck(bool updateUnit,
+        string original, string equivalent, string different)
+    {
+        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единицы",
+            """{"fields":[{"key":"Множитель","type":"number"}]}""");
+        var unit = await AddRawAsync(units.Id, "Штука", $"{{\"Множитель\":{original}}}", aliases: ["шт."]);
+        var root = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Виды работ",
+            """{"fields":[{"key":"Единица","type":"string"},{"key":"Множитель","type":"number"}]}""");
+        var card = await AddRawAsync(root.Id, "Вид работы", $"{{\"Единица\":\"шт.\",\"Множитель\":{original}}}");
+        using var editor = await SignedInAsync(CorePermissions.WorkTypesEdit, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        var proposal = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        using var saved = await SaveDecision(editor, proposal.Version, Guid.NewGuid(), ("шт.", unit.Id));
+        saved.EnsureSuccessStatusCode();
+        var before = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        var decision = Assert.Single(before.Decisions);
+
+        var target = updateUnit ? unit : card;
+        var url = updateUnit ? $"/api/common-data/{target.Id}" : $"/api/work-types/{target.Id}";
+        var json = target.Data.RootElement.GetRawText();
+        using var unchanged = await PutDecisionInput(editor, url, target, target.DisplayName, target.Version,
+            json.Replace(original, equivalent, StringComparison.Ordinal));
+        unchanged.EnsureSuccessStatusCode();
+        var after = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.NotEqual(before.Version, after.Version);
+        Assert.Equal(decision, Assert.Single(after.Decisions));
+        using var stale = await SaveDecision(editor, before.Version, Guid.NewGuid(), ("шт.", unit.Id));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+
+        var group = Assert.Single(after.Groups);
+        var version = updateUnit ? Assert.Single(group.Candidates).Version : Assert.Single(group.Cards).Version;
+        using var changed = await PutDecisionInput(editor, url, target, target.DisplayName, version,
+            json.Replace(original, different, StringComparison.Ordinal));
+        changed.EnsureSuccessStatusCode();
+        Assert.Empty((await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!.Decisions);
+    }
+
+    [Fact]
+    public async Task ParallelFirstSavesWriteDraftBeforeReceiptAndReturnIdenticalResponse()
+    {
+        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единицы");
+        var unit = await AddRawAsync(units.Id, "Штука", aliases: ["шт."]);
+        var root = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Виды работ", UnitSchema);
+        var card = await AddRawAsync(root.Id, "Вид работы", Data("шт."));
+        var gate = new FirstDraftWrites();
+        await using var host = fixture.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(gate))));
+        using var editor = await GrantedSignIn.WithPermissionsAsync(host, CorePermissions.TypesEdit,
+            CorePermissions.CatalogRead, CorePermissions.WorkTypesEdit, CorePermissions.UnitsEdit);
+        var proposal = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        var command = Guid.NewGuid();
+        var replies = await Task.WhenAll(SaveDecision(editor, proposal.Version, command, ("шт.", unit.Id)),
+            SaveDecision(editor, proposal.Version, command, ("шт.", unit.Id)));
+        using var first = replies[0];
+        using var second = replies[1];
+        first.EnsureSuccessStatusCode();
+        second.EnsureSuccessStatusCode();
+        Assert.Equal(await first.Content.ReadAsStringAsync(), await second.Content.ReadAsStringAsync());
+        var after = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.Equal(new TransitionDecision(card.Id, UnitField, "шт.", unit.Id), Assert.Single(after.Decisions));
+    }
+
+    private sealed class FirstDraftWrites : SaveChangesInterceptor
+    {
+        private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int arrivals;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context is not { } db) return result;
+            var added = db.ChangeTracker.Entries<ServiceStateEntity>().Where(entry => entry.State == EntityState.Added)
+                .Select(entry => entry.Entity.Key).ToArray();
+            if (!added.Any(key => key.StartsWith("unf02:draft:", StringComparison.Ordinal))) return result;
+
+            Assert.Single(added);
+            if (Interlocked.Increment(ref arrivals) == 2) ready.SetResult();
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            return result;
+        }
+    }
+
     [Fact]
     public async Task DecisionWritesRequireCurrentVersionAndBothSubjectAndUnitRights()
     {
@@ -175,11 +265,11 @@ public sealed partial class CoreCatalogTransitionTests
     }
 
     private static async Task<HttpResponseMessage> PutDecisionInput(HttpClient client, string url, DomainObject row,
-        string? displayName, string version)
+        string? displayName, string version, string? data = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Put, url)
         {
-            Content = JsonContent.Create(new { displayName, data = row.Data.RootElement.GetRawText(), aliases = row.Aliases }),
+            Content = JsonContent.Create(new { displayName, data = data ?? row.Data.RootElement.GetRawText(), aliases = row.Aliases }),
         };
         request.Headers.TryAddWithoutValidation("If-Match", version);
         return await client.SendAsync(request);

@@ -60,7 +60,12 @@ internal sealed class CoreCatalogTransitionDraft(AppDbContext db, Guid userId, s
         foreach (var item in additions) decisions[Key(item.Decision)] = item;
         var next = new Draft(proposal.RootId, Guid.NewGuid(), [.. decisions.Values]);
         var data = JsonSerializer.SerializeToDocument(next);
-        if (row is null) db.ServiceState.Add(ServiceStateEntity.Create(DraftKey, data));
+        if (row is null)
+        {
+            // Both first saves must acquire the draft key before inserting a receipt in the same transaction.
+            db.ServiceState.Add(ServiceStateEntity.Create(DraftKey, data));
+            await db.SaveChangesAsync(ct);
+        }
         else row.Update(data);
 
         var result = new SavedReceipt(command.OperationId, next.Version(proposal), additions.Count);
@@ -121,9 +126,13 @@ internal sealed class CoreCatalogTransitionDraft(AppDbContext db, Guid userId, s
         string? CardContentStamp = null, string? UnitContentStamp = null)
     {
         internal bool Matches(TransitionUnitGroup group, TransitionCard card) => Decision.Value == group.Value
-            && (CardContentStamp is null ? CardVersion == card.Version : CardContentStamp == card.ContentStamp)
+            && SameContent(CardContentStamp, CardVersion, card.ContentStamp, card.Version)
             && TryTarget(group, Decision.UnitId, out var unit)
-            && (UnitContentStamp is null ? UnitVersion == unit?.Version : UnitContentStamp == unit?.ContentStamp);
+            && SameContent(UnitContentStamp, UnitVersion, unit?.ContentStamp, unit?.Version);
+
+        private static bool SameContent(string? previousStamp, string? previousVersion, string? stamp, string? version) =>
+            previousStamp?.StartsWith(CoreCatalogTransition.ContentStampPrefix, StringComparison.Ordinal) == true
+                ? previousStamp == stamp : previousVersion == version;
     }
     private sealed record SavedReceipt(Guid OperationId, string Version, int Count);
     private sealed record Receipt(string Catalog, string Seen, TransitionDecisionInput?[] Input, SavedReceipt Result);
