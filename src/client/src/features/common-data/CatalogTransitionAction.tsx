@@ -20,7 +20,10 @@ export function CatalogTransitionAction() {
     allowed={allowed} canReadUnits={can.permission('core.units.edit')} />;
 }
 
-function TransitionDialog({ allowed, canReadUnits }: { allowed: (typeof catalogs)[number][]; canReadUnits: boolean }) {
+function TransitionDialog({ allowed, canReadUnits }: Readonly<{
+  allowed: (typeof catalogs)[number][];
+  canReadUnits: boolean;
+}>) {
   const [active, setActive] = useState<TransitionCatalog | null>(null);
   const current = allowed.find(catalog => catalog.value === active);
 

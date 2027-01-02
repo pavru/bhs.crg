@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -34,7 +34,7 @@ function launcher() {
   return screen.getByRole('button', { name: 'Сверка справочников' });
 }
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); onlineManager.setOnline(true); vi.resetAllMocks(); });
 
 it.each([
   ['core.catalog.edit', 'core.types.edit'],
@@ -96,4 +96,65 @@ it('после переключения показывает только отв
   expect(vi.mocked(apiClient.get).mock.calls.map(([path]) => path)).toEqual([nomenclature, workTypes]);
   expect(vi.mocked(apiClient.get).mock.calls[0][1]?.signal?.aborted).toBe(true);
   expect(dialog.queryByText(reason)).toBeNull();
+});
+
+it.each([false, true])('показывает паузу без сети и возобновляет чтение, повторное: %s', async refresh => {
+  vi.mocked(apiClient.get).mockResolvedValue({ data: preview });
+  mount([...commonRights, 'core.catalog.edit']);
+  if (refresh) {
+    fireEvent.click(launcher());
+    await screen.findByText(reason);
+  }
+
+  onlineManager.setOnline(false);
+  if (refresh) fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку' }));
+  else fireEvent.click(launcher());
+  expect(await screen.findByText('Нет подключения. Сверка возобновится после восстановления связи.')).toBeTruthy();
+  expect(screen.queryByRole('navigation', { name: 'Очередь сверки' })).toBeNull();
+  expect(screen.queryByText('Сверяем типы и карточки, включая архив…')).toBeNull();
+  expect(apiClient.get).toHaveBeenCalledTimes(refresh ? 1 : 0);
+
+  onlineManager.setOnline(true);
+  expect(await screen.findByText(reason)).toBeTruthy();
+  expect(apiClient.get).toHaveBeenCalledTimes(refresh ? 2 : 1);
+});
+
+it('объясняет 403 без тела и перечитывает после восстановления доступа', async () => {
+  vi.mocked(apiClient.get)
+    .mockResolvedValueOnce({ data: preview })
+    .mockRejectedValueOnce({ isAxiosError: true, message: 'Request failed with status code 403', response: { status: 403, data: '' } })
+    .mockResolvedValueOnce({ data: preview });
+  mount([...commonRights, 'core.catalog.edit']);
+  fireEvent.click(launcher());
+  await screen.findByText(reason);
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Недостаточно прав для сверки этого справочника.');
+  expect(screen.queryByText(reason)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить чтение' }));
+  expect(await screen.findByText(reason)).toBeTruthy();
+});
+
+it('считает карточку с двумя полями один раз и различает тёзок по ID', async () => {
+  const group = preview.groups[0];
+  const card = { ...group.cards[0], name: 'Провод', archived: false };
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { ...preview, groups: [
+    { ...group, value: 'шт.', state: 'ambiguous-field', cards: [card, { ...card, field: 'Единица склада' }] },
+    { ...group, value: 'м', cards: [card, { ...card, id: 'row2' }] },
+  ] } });
+  mount([...commonRights, 'core.catalog.edit']);
+  fireEvent.click(launcher());
+
+  const first = await screen.findByRole('button', { name: /«шт\.»/ });
+  expect(within(first).getByText(/записей: 1/)).toBeTruthy();
+  fireEvent.click(first);
+  expect(screen.getByRole('heading', { name: 'Карточки · 1' })).toBeTruthy();
+  expect(screen.getByText('Подтип · Поля «Единица», «Единица склада»')).toBeTruthy();
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+
+  const second = screen.getByRole('button', { name: /«м»/ });
+  expect(within(second).getByText(/записей: 2/)).toBeTruthy();
+  fireEvent.click(second);
+  expect(screen.getByRole('heading', { name: 'Карточки · 2' })).toBeTruthy();
+  expect(screen.getByText('ID row1')).toBeTruthy();
+  expect(screen.getByText('ID row2')).toBeTruthy();
 });
