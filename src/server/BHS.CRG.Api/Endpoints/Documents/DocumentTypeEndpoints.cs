@@ -20,6 +20,9 @@ public static class DocumentTypeEndpoints
         var admin = app.MapGroup("/api/document-types").RequireAuthorization(AppPolicies.Permission(CorePermissions.TypesEdit));
         admin.MapGet("/core-catalog-transition/{catalog}", CoreCatalogTransitionEndpoint.ReadAsync)
             .RequireAuthorization(AppPolicies.Permission(CorePermissions.CatalogRead));
+        admin.MapPost("/core-catalog-transition/{catalog}/decisions", CoreCatalogTransitionEndpoint.SaveAsync)
+            .RequireAuthorization(AppPolicies.Permission(CorePermissions.CatalogRead))
+            .RequireAuthorization(AppPolicies.Permission(CorePermissions.UnitsEdit));
 
         g.MapGet("/", async (string? kind, IMediator m, IDocumentTypeCapabilities capabilities,
             ClaimsPrincipal user, IUserPermissions permissions, CancellationToken ct) =>

@@ -7,7 +7,7 @@ import { ACCESS_KEY } from '@/shared/api/access';
 import { apiClient } from '@/shared/api/client';
 import { CatalogTransitionAction } from './CatalogTransitionAction';
 
-vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn() } }));
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }));
 
 const commonRights = ['core.catalog.read', 'core.types.edit'];
 const nomenclature = '/document-types/core-catalog-transition/nomenclature';
@@ -162,4 +162,54 @@ it.each([
   expect(screen.getAllByRole('listitem').map(row => row.firstChild?.textContent)).toEqual([name, twinName]);
   expect(screen.getByText('ID row1')).toBeTruthy();
   expect(screen.getByText('ID row2')).toBeTruthy();
+});
+
+it('повторяет ту же команду после потери ответа и показывает серверный черновик после открытия', async () => {
+  const group = preview.groups[0];
+  const missing = { ...group, value: 'компл.', state: 'missing', candidates: [] };
+  const initial = { ...preview, groups: [missing], decisions: [] };
+  const saved = { ...initial, version: 'v2', decisions: [
+    { cardId: group.cards[0].id, field: group.cards[0].field, value: missing.value, unitId: null },
+  ] };
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: initial }).mockResolvedValue({ data: saved });
+  vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('Ответ потерян')).mockResolvedValueOnce({});
+  mount([...commonRights, 'core.catalog.edit', 'core.units.edit']);
+  fireEvent.click(launcher());
+  fireEvent.click(await screen.findByRole('button', { name: /«компл\.»/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Согласовать создание' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Повторить сохранение' }));
+  expect(await screen.findByText('Сохранено в черновике: 1 из 1')).toBeTruthy();
+  const calls = vi.mocked(apiClient.post).mock.calls;
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual([`${nomenclature}/decisions`, {
+    operationId: expect.any(String), decisions: [{ value: missing.value, unitId: null }],
+  }, { headers: { 'If-Match': 'v1' } }]);
+  expect(calls[1]).toEqual(calls[0]);
+  fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+  fireEvent.click(launcher());
+  fireEvent.click(await screen.findByRole('button', { name: /«компл\.».*Решение сохранено/ }));
+  expect(screen.getByRole('button', { name: 'Создание согласовано' })).toHaveProperty('disabled', true);
+});
+
+it('показывает сохранённый выбор карточки отдельно от решения для оставшейся строки', async () => {
+  const original = preview.groups[0];
+  const first = original.cards[0];
+  const next = { ...first, id: 'row2', name: 'Новая карточка', archived: false };
+  const existing = { cardId: first.id, field: first.field, value: original.value, unitId: 'unit1' };
+  const initial = { ...preview, groups: [{ ...original, cards: [first, next] }], decisions: [existing] };
+  const saved = { ...initial, version: 'v2', decisions: [existing, { ...existing, cardId: next.id, unitId: 'unit2' }] };
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: initial }).mockResolvedValue({ data: saved });
+  vi.mocked(apiClient.post).mockResolvedValueOnce({});
+  mount([...commonRights, 'core.catalog.edit', 'core.units.edit']);
+  fireEvent.click(launcher());
+  fireEvent.click(await screen.findByRole('button', { name: /«уп\.»/ }));
+  const rows = screen.getAllByRole('listitem');
+  expect(within(rows[0]).getByText('В черновике: Упаковка')).toBeTruthy();
+  expect(within(rows[1]).getByText('Требует решения')).toBeTruthy();
+  const choices = screen.getByRole('radiogroup', { name: 'Выбрать единицу для оставшихся карточек' });
+  fireEvent.click(within(choices).getByRole('radio', { name: /Пачка/ }));
+  expect(await screen.findByText('Сохранено в черновике: 2 из 2')).toBeTruthy();
+  const confirmed = screen.getAllByRole('listitem');
+  expect(within(confirmed[0]).getByText('В черновике: Упаковка')).toBeTruthy();
+  expect(within(confirmed[1]).getByText('В черновике: Пачка')).toBeTruthy();
 });

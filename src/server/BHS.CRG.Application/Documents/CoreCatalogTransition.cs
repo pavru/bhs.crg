@@ -1,5 +1,8 @@
+using System.Globalization;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
@@ -15,16 +18,29 @@ public sealed record CoreCatalogTransitionQuery(ModuleTypeSpec Spec, DataAccess 
 
 public sealed record CoreCatalogTransition(
     string Catalog, Guid? RootId, string? Reason, bool CanSelectUnits, string Version,
-    IReadOnlyList<TransitionSchemaVersion> Schemas, IReadOnlyList<TransitionUnitGroup> Groups);
+    IReadOnlyList<TransitionSchemaVersion> Schemas, IReadOnlyList<TransitionUnitGroup> Groups)
+{
+    public const string ContentStampPrefix = "n:";
+    public IReadOnlyList<TransitionDecision> Decisions { get; init; } = [];
+}
+public sealed record TransitionDecision(Guid CardId, string Field, string Value, Guid? UnitId);
 
 public sealed record TransitionSchemaVersion(Guid Id, string Name, DateTimeOffset Version);
-public sealed record TransitionCard(Guid Id, Guid TypeId, string? Name, string Version, bool Archived, string Field);
-public sealed record TransitionUnitCandidate(Guid Id, string? Name);
+public sealed record TransitionCard(Guid Id, Guid TypeId, string? Name, string Version, bool Archived, string Field)
+{
+    [JsonIgnore] public string? ContentStamp { get; init; }
+}
+public sealed record TransitionUnitCandidate(Guid Id, string? Name, string Version)
+{
+    [JsonIgnore] public string? ContentStamp { get; init; }
+}
 public sealed record TransitionUnitGroup(string Value, string State, IReadOnlyList<TransitionCard> Cards,
     IReadOnlyList<TransitionUnitCandidate> Candidates);
 
 public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreCatalogTransitionQuery, CoreCatalogTransition>
 {
+    private static readonly JsonSerializerOptions DecisionJson = new() { Converters = { new DecisionJsonConverter() } };
+
     public async ValueTask<CoreCatalogTransition> Handle(CoreCatalogTransitionQuery query, CancellationToken cancellationToken)
     {
         var all = await types.GetAllAsync(cancellationToken);
@@ -169,8 +185,13 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
     private static TransitionUnitGroup[] UnitGroups(IEnumerable<DomainObject> rows, Dictionary<Guid, string[]> fields,
         IEnumerable<DomainObject> units, bool canSelect)
     {
-        var index = units.SelectMany(unit => unit.Aliases.Append(unit.DisplayName)
-                .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => (Value: value!.Trim(), Unit: unit)))
+        var index = units.SelectMany(unit =>
+            {
+                var candidate = new TransitionUnitCandidate(unit.Id, unit.DisplayName, unit.Version)
+                    { ContentStamp = DecisionContent(unit) };
+                return unit.Aliases.Append(unit.DisplayName).Where(value => !string.IsNullOrWhiteSpace(value))
+                    .Select(value => (Value: value!.Trim(), Unit: candidate));
+            })
             .ToLookup(item => item.Value, item => item.Unit, StringComparer.OrdinalIgnoreCase);
 
         return rows.SelectMany(row => fields[row.CompositeTypeId]
@@ -180,8 +201,7 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
             .OrderBy(group => group.Key.Value, StringComparer.Ordinal).ThenBy(group => group.Key.AmbiguousField)
             .Select(group =>
             {
-                var candidates = index[group.Key.Value.Trim()].DistinctBy(unit => unit.Id)
-                    .Select(unit => new TransitionUnitCandidate(unit.Id, unit.DisplayName)).ToArray();
+                var candidates = index[group.Key.Value.Trim()].DistinctBy(unit => unit.Id).ToArray();
                 var state = candidates.Length switch
                 {
                     _ when group.Key.AmbiguousField => "ambiguous-field",
@@ -191,7 +211,10 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
                     _ => "ambiguous",
                 };
                 var cards = group.Select(item => new TransitionCard(item.Row.Id, item.Row.CompositeTypeId,
-                    item.Row.DisplayName, item.Row.Version, item.Row.IsArchived, item.Field)).ToArray();
+                    item.Row.DisplayName, item.Row.Version, item.Row.IsArchived, item.Field)
+                {
+                    ContentStamp = canSelect && !group.Key.AmbiguousField ? DecisionContent(item.Row) : null,
+                }).ToArray();
                 return new TransitionUnitGroup(group.Key.Value, state, cards, candidates);
             }).ToArray();
     }
@@ -202,14 +225,72 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
 
     private static CoreCatalogTransition WithVersion(CoreCatalogTransition proposal, IEnumerable<DocumentType> types,
         IEnumerable<DomainObject> rows, IEnumerable<DomainObject> units)
-    {
-        var input = JsonSerializer.SerializeToUtf8Bytes(new
+        => proposal with { Version = Stamp(new
         {
             Proposal = proposal,
             Schemas = types.Select(type => new { type.Id, type.UpdatedAt }),
             Rows = rows.Select(row => new { row.Id, row.Version }),
             Units = units.Select(unit => new { unit.Id, unit.Version }),
-        });
-        return proposal with { Version = Convert.ToHexStringLower(SHA256.HashData(input)) };
+        }) };
+
+    private static string DecisionContent(DomainObject row) => CoreCatalogTransition.ContentStampPrefix + Stamp(new
+    {
+        row.CompositeTypeId, row.DisplayName, row.IsArchived, Data = row.Data.RootElement,
+        Aliases = row.Aliases.Order(StringComparer.Ordinal),
+    }, DecisionJson);
+
+    private static string Stamp<T>(T value, JsonSerializerOptions? options = null) =>
+        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, options)));
+
+    private sealed class DecisionJsonConverter : JsonConverter<JsonElement>
+    {
+        public override JsonElement Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            using var document = JsonDocument.ParseValue(ref reader);
+            return document.RootElement.Clone();
+        }
+
+        public override void Write(Utf8JsonWriter writer, JsonElement value, JsonSerializerOptions options)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    writer.WriteStartObject();
+                    foreach (var property in value.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
+                    {
+                        writer.WritePropertyName(property.Name);
+                        Write(writer, property.Value, options);
+                    }
+                    writer.WriteEndObject();
+                    break;
+                case JsonValueKind.Array:
+                    writer.WriteStartArray();
+                    foreach (var item in value.EnumerateArray()) Write(writer, item, options);
+                    writer.WriteEndArray();
+                    break;
+                case JsonValueKind.Number:
+                    writer.WriteRawValue(ExactNumber(value.GetRawText()));
+                    break;
+                default:
+                    value.WriteTo(writer);
+                    break;
+            }
+        }
+
+        // Keep the decimal coefficient and exponent without conversion to double or decimal.
+        private static string ExactNumber(string number)
+        {
+            var parts = number.Split(['e', 'E'], 2);
+            var exponent = parts.Length == 1 ? BigInteger.Zero : BigInteger.Parse(parts[1], CultureInfo.InvariantCulture);
+            var mantissa = parts[0];
+            var dot = mantissa.IndexOf('.');
+            if (dot >= 0) exponent -= mantissa.Length - dot - 1;
+            var coefficient = mantissa.Replace(".", "", StringComparison.Ordinal).TrimStart('-', '0');
+            if (coefficient.Length == 0) return "0";
+            var digits = coefficient.TrimEnd('0');
+            exponent += coefficient.Length - digits.Length;
+            var sign = number[0] == '-' ? "-" : "";
+            return $"{sign}{digits}e{exponent.ToString(CultureInfo.InvariantCulture)}";
+        }
     }
 }

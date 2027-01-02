@@ -18,7 +18,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace BHS.CRG.Tests.Integration;
 
 [Collection("Integration")]
-public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) : IAsyncLifetime
+public sealed partial class CoreCatalogTransitionTests(IntegrationTestFixture fixture) : IAsyncLifetime
 {
     private const string WorkUrl = "/api/document-types/core-catalog-transition/work-types";
     private const string NomenclatureUrl = "/api/document-types/core-catalog-transition/nomenclature";
@@ -181,6 +181,11 @@ public sealed class CoreCatalogTransitionTests(IntegrationTestFixture fixture) :
         var group = Assert.Single(preview.Groups);
         Assert.Equal(work.Id, Assert.Single(group.Cards).Id);
         Assert.Equal(unit.Id, Assert.Single(group.Candidates).Id);
+
+        using var saved = await SaveDecision(editor, preview.Version, Guid.NewGuid(), ("шт.", unit.Id));
+        saved.EnsureSuccessStatusCode();
+        var reopened = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.Equal(new TransitionDecision(work.Id, UnitField, "шт.", unit.Id), Assert.Single(reopened.Decisions));
     }
 
     private sealed class TransitionWithoutIdHost : ModuleOnlyHost
