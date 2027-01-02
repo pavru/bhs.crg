@@ -40,15 +40,20 @@ internal sealed class CoreCatalogTransitionDraft(AppDbContext db, Guid userId, s
 
         var groups = proposal.Groups.Where(group => group.State != "ambiguous-field")
             .ToDictionary(group => group.Value, StringComparer.Ordinal);
+        var resolved = draft.Current(proposal).Select(item => Key(item.Decision)).ToHashSet();
         var additions = new List<SavedDecision>();
         foreach (var input in command.Decisions!)
         {
-            if (!groups.TryGetValue(input!.Value, out var group) || !TryTarget(group, input.UnitId, out var unitVersion))
+            if (!groups.TryGetValue(input!.Value, out var group) || !TryTarget(group, input.UnitId, out var unit))
                 return Results.BadRequest(new { error = "Выберите допустимое решение для текущей группы единиц." });
             if (command.Decisions.Length > 1 && group.State != "unique")
                 return Results.BadRequest(new { error = "Массово можно подтвердить только однозначные замены." });
-            additions.AddRange(group.Cards.Select(card => new SavedDecision(
-                new(card.Id, card.Field, group.Value, input.UnitId), card.Version, unitVersion)));
+            var unresolved = group.Cards.Where(card => !resolved.Contains((card.Id, card.Field))).ToArray();
+            // В частичной группе новый выбор относится к оставшимся строкам. Полностью разобранную группу можно изменить явно.
+            var targets = unresolved.Length == 0 ? group.Cards : unresolved;
+            additions.AddRange(targets.Select(card => new SavedDecision(
+                new(card.Id, card.Field, group.Value, input.UnitId), card.Version, unit?.Version,
+                card.ContentStamp, unit?.ContentStamp)));
         }
 
         var decisions = (draft.RootId == proposal.RootId ? draft.Items : []).ToDictionary(item => Key(item.Decision));
@@ -74,12 +79,12 @@ internal sealed class CoreCatalogTransitionDraft(AppDbContext db, Guid userId, s
 
     private static (Guid, string) Key(TransitionDecision decision) => (decision.CardId, decision.Field);
 
-    private static bool TryTarget(TransitionUnitGroup group, Guid? id, out string? version)
+    private static bool TryTarget(TransitionUnitGroup group, Guid? id, out TransitionUnitCandidate? unit)
     {
-        version = group.Candidates.FirstOrDefault(candidate => candidate.Id == id)?.Version;
+        unit = group.Candidates.FirstOrDefault(candidate => candidate.Id == id);
         return group.State switch
         {
-            "unique" or "ambiguous" => version is not null,
+            "unique" or "ambiguous" => unit is not null,
             "missing" => id is null,
             _ => false,
         };
@@ -102,17 +107,24 @@ internal sealed class CoreCatalogTransitionDraft(AppDbContext db, Guid userId, s
             if (Items.Length == 0 || RootId != proposal.RootId || !proposal.CanSelectUnits) yield break;
             var prior = Items.ToDictionary(item => Key(item.Decision));
             foreach (var group in proposal.Groups)
-            foreach (var card in group.Cards)
             {
-                if (prior.TryGetValue((card.Id, card.Field), out var item) && item.Decision.Value == group.Value
-                    && item.CardVersion == card.Version && TryTarget(group, item.Decision.UnitId, out var unitVersion)
-                    && item.UnitVersion == unitVersion)
-                    yield return item;
+                foreach (var card in group.Cards)
+                {
+                    if (prior.TryGetValue((card.Id, card.Field), out var item) && item.Matches(group, card))
+                        yield return item;
+                }
             }
         }
     }
 
-    internal sealed record SavedDecision(TransitionDecision Decision, string CardVersion, string? UnitVersion);
+    internal sealed record SavedDecision(TransitionDecision Decision, string CardVersion, string? UnitVersion,
+        string? CardContentStamp = null, string? UnitContentStamp = null)
+    {
+        internal bool Matches(TransitionUnitGroup group, TransitionCard card) => Decision.Value == group.Value
+            && (CardContentStamp is null ? CardVersion == card.Version : CardContentStamp == card.ContentStamp)
+            && TryTarget(group, Decision.UnitId, out var unit)
+            && (UnitContentStamp is null ? UnitVersion == unit?.Version : UnitContentStamp == unit?.ContentStamp);
+    }
     private sealed record SavedReceipt(Guid OperationId, string Version, int Count);
     private sealed record Receipt(string Catalog, string Seen, TransitionDecisionInput?[] Input, SavedReceipt Result);
 }

@@ -24,7 +24,7 @@ internal static class CoreCatalogTransitionEndpoint
         // The schema, rows and candidate lists must describe one database snapshot.
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
-        var proposal = await ReadProposal(catalog, access, mediator, ct);
+        var proposal = await mediator.Send(ProposalQuery(catalog, access), ct);
         if (proposal.CanSelectUnits)
         {
             var draft = await new CoreCatalogTransitionDraft(db, userId, catalog).ReadAsync(ct);
@@ -46,27 +46,28 @@ internal static class CoreCatalogTransitionEndpoint
             return Results.BadRequest(new { error = "Укажите версию сверки из поля version в заголовке If-Match." });
         if (!command.IsValid()) return Results.BadRequest(new { error = "Укажите команду и разные группы единиц." });
 
+        var store = new CoreCatalogTransitionDraft(db, userId, catalog);
+        var query = ProposalQuery(catalog, access);
         try
         {
-            return await SaveInSnapshot(catalog, command, seen, userId, access, mediator, db, ct);
+            return await SaveInSnapshot(store, command, seen, query, mediator, db, ct);
         }
         catch (Exception ex) when (ConcurrentDraftWrite(ex))
         {
             db.ChangeTracker.Clear();
-            try { return await SaveInSnapshot(catalog, command, seen, userId, access, mediator, db, ct); }
+            try { return await SaveInSnapshot(store, command, seen, query, mediator, db, ct); }
             catch (Exception retry) when (ConcurrentDraftWrite(retry)) { return CoreCatalogTransitionDraft.Changed(); }
         }
     }
 
-    private static async Task<IResult> SaveInSnapshot(string catalog, TransitionDecisionCommand command, string seen,
-        Guid userId, DataAccess access, IMediator mediator, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> SaveInSnapshot(CoreCatalogTransitionDraft store, TransitionDecisionCommand command,
+        string seen, CoreCatalogTransitionQuery query, IMediator mediator, AppDbContext db, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var store = new CoreCatalogTransitionDraft(db, userId, catalog);
         var replay = await store.ReplayAsync(command, seen, ct);
         if (replay is not null) return replay;
 
-        var proposal = await ReadProposal(catalog, access, mediator, ct);
+        var proposal = await mediator.Send(query, ct);
         var result = await store.SaveAsync(proposal, command, seen, ct);
         await transaction.CommitAsync(ct);
         return result;
@@ -97,8 +98,7 @@ internal static class CoreCatalogTransitionEndpoint
         _ => null,
     };
 
-    private static ValueTask<CoreCatalogTransition> ReadProposal(string catalog, DataAccess access, IMediator mediator,
-        CancellationToken ct) => mediator.Send(new CoreCatalogTransitionQuery(
+    private static CoreCatalogTransitionQuery ProposalQuery(string catalog, DataAccess access) => new(
         catalog == "nomenclature" ? CoreRecordTypes.Nomenclature : CoreRecordTypes.WorkType,
-        access, access.Allows(CorePermissions.UnitsEdit)), ct);
+        access, access.Allows(CorePermissions.UnitsEdit));
 }

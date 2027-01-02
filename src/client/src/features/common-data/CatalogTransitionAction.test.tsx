@@ -190,3 +190,26 @@ it('повторяет ту же команду после потери отве
   fireEvent.click(await screen.findByRole('button', { name: /«компл\.».*Решение сохранено/ }));
   expect(screen.getByRole('button', { name: 'Создание согласовано' })).toHaveProperty('disabled', true);
 });
+
+it('показывает сохранённый выбор карточки отдельно от решения для оставшейся строки', async () => {
+  const original = preview.groups[0];
+  const first = original.cards[0];
+  const next = { ...first, id: 'row2', name: 'Новая карточка', archived: false };
+  const existing = { cardId: first.id, field: first.field, value: original.value, unitId: 'unit1' };
+  const initial = { ...preview, groups: [{ ...original, cards: [first, next] }], decisions: [existing] };
+  const saved = { ...initial, version: 'v2', decisions: [existing, { ...existing, cardId: next.id, unitId: 'unit2' }] };
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: initial }).mockResolvedValue({ data: saved });
+  vi.mocked(apiClient.post).mockResolvedValueOnce({});
+  mount([...commonRights, 'core.catalog.edit', 'core.units.edit']);
+  fireEvent.click(launcher());
+  fireEvent.click(await screen.findByRole('button', { name: /«уп\.»/ }));
+  const rows = screen.getAllByRole('listitem');
+  expect(within(rows[0]).getByText('В черновике: Упаковка')).toBeTruthy();
+  expect(within(rows[1]).getByText('Требует решения')).toBeTruthy();
+  const choices = screen.getByRole('radiogroup', { name: 'Выбрать единицу для оставшихся карточек' });
+  fireEvent.click(within(choices).getByRole('radio', { name: /Пачка/ }));
+  expect(await screen.findByText('Сохранено в черновике: 2 из 2')).toBeTruthy();
+  const confirmed = screen.getAllByRole('listitem');
+  expect(within(confirmed[0]).getByText('В черновике: Упаковка')).toBeTruthy();
+  expect(within(confirmed[1]).getByText('В черновике: Пачка')).toBeTruthy();
+});

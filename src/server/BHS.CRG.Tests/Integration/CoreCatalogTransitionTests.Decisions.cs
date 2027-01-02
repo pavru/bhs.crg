@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BHS.CRG.Api.Auth;
 using BHS.CRG.Application.Documents;
+using BHS.CRG.Domain.Objects;
 using BHS.CRG.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,7 +18,7 @@ public sealed partial class CoreCatalogTransitionTests
         var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единицы");
         var piece = await AddRawAsync(units.Id, "Штука", aliases: ["шт.", "шт"]);
         var pack = await AddRawAsync(units.Id, "уп.");
-        await AddRawAsync(units.Id, "Упаковка", aliases: ["уп."]);
+        var otherPack = await AddRawAsync(units.Id, "Упаковка", aliases: ["уп."]);
         var root = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Виды работ", UnitSchema);
         var first = await AddRawAsync(root.Id, "Первая", Data("шт."));
         var second = await AddRawAsync(root.Id, "Вторая", Data("шт."));
@@ -72,6 +73,56 @@ public sealed partial class CoreCatalogTransitionTests
         Assert.Equal(new[] { second.Id, third.Id, ambiguous.Id, missing.Id }.Order(),
             refreshed.Decisions.Select(decision => decision.CardId).Order());
         Assert.Contains(refreshed.Groups.SelectMany(group => group.Cards), card => card.Id == added.Id);
+
+        using var partial = await SaveDecision(editor, refreshed.Version, Guid.NewGuid(), ("уп.", otherPack.Id));
+        partial.EnsureSuccessStatusCode();
+        var resolved = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.Equal(pack.Id, Assert.Single(resolved.Decisions, decision => decision.CardId == ambiguous.Id).UnitId);
+        Assert.Equal(otherPack.Id, Assert.Single(resolved.Decisions, decision => decision.CardId == first.Id).UnitId);
+
+        using var remainingUnique = await SaveDecision(editor, resolved.Version, Guid.NewGuid(), ("шт.", piece.Id));
+        remainingUnique.EnsureSuccessStatusCode();
+        var result = await remainingUnique.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, result.GetProperty("count").GetInt32());
+        var after = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.Equal(new[] { added.Id, second.Id }.Order(), after.Decisions
+            .Where(decision => decision.Value == "шт." && decision.UnitId == piece.Id)
+            .Select(decision => decision.CardId).Order());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KeepsDecisionAfterUnchangedPutButRejectsStaleTokenAndRechecksChangedContent(bool updateUnit)
+    {
+        var units = await seed.TypeAsync(CoreRecordTypes.UnitCode, "Единицы");
+        var unit = await AddRawAsync(units.Id, "Штука", aliases: ["шт."]);
+        var root = await seed.TypeAsync(CoreRecordTypes.WorkTypeCode, "Виды работ", UnitSchema);
+        var card = await AddRawAsync(root.Id, "Работа", Data("шт."));
+        using var editor = await SignedInAsync(CorePermissions.WorkTypesEdit, CorePermissions.CatalogEdit, CorePermissions.UnitsEdit);
+        var proposal = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        using var saved = await SaveDecision(editor, proposal.Version, Guid.NewGuid(), ("шт.", unit.Id));
+        saved.EnsureSuccessStatusCode();
+        var before = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        var decision = new TransitionDecision(card.Id, UnitField, "шт.", unit.Id);
+        Assert.Equal(decision, Assert.Single(before.Decisions));
+
+        var target = updateUnit ? unit : card;
+        var url = updateUnit ? $"/api/common-data/{target.Id}" : $"/api/work-types/{target.Id}";
+        using var unchanged = await PutDecisionInput(editor, url, target, target.DisplayName, target.Version);
+        unchanged.EnsureSuccessStatusCode();
+        var after = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.NotEqual(before.Version, after.Version);
+        using var stale = await SaveDecision(editor, before.Version, Guid.NewGuid(), ("шт.", unit.Id));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal(decision, Assert.Single(after.Decisions));
+
+        var group = Assert.Single(after.Groups);
+        var current = updateUnit ? Assert.Single(group.Candidates).Version : Assert.Single(group.Cards).Version;
+        using var changed = await PutDecisionInput(editor, url, target, "Уточнённое название", current);
+        changed.EnsureSuccessStatusCode();
+        var refreshed = (await editor.GetFromJsonAsync<CoreCatalogTransition>(WorkUrl))!;
+        Assert.Empty(refreshed.Decisions);
     }
 
     [Fact]
@@ -120,6 +171,17 @@ public sealed partial class CoreCatalogTransitionTests
             Content = JsonContent.Create(new { operationId, decisions = decisions.Select(item => new { item.Value, item.UnitId }) }),
         };
         if (version is not null) request.Headers.TryAddWithoutValidation("If-Match", version);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> PutDecisionInput(HttpClient client, string url, DomainObject row,
+        string? displayName, string version)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, url)
+        {
+            Content = JsonContent.Create(new { displayName, data = row.Data.RootElement.GetRawText(), aliases = row.Aliases }),
+        };
+        request.Headers.TryAddWithoutValidation("If-Match", version);
         return await client.SendAsync(request);
     }
 }

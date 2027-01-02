@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BHS.CRG.Application.DataSets;
 using BHS.CRG.Application.Schema;
 using BHS.CRG.Domain.Catalog;
@@ -22,8 +23,14 @@ public sealed record CoreCatalogTransition(
 public sealed record TransitionDecision(Guid CardId, string Field, string Value, Guid? UnitId);
 
 public sealed record TransitionSchemaVersion(Guid Id, string Name, DateTimeOffset Version);
-public sealed record TransitionCard(Guid Id, Guid TypeId, string? Name, string Version, bool Archived, string Field);
-public sealed record TransitionUnitCandidate(Guid Id, string? Name, string Version);
+public sealed record TransitionCard(Guid Id, Guid TypeId, string? Name, string Version, bool Archived, string Field)
+{
+    [JsonIgnore] public string? ContentStamp { get; init; }
+}
+public sealed record TransitionUnitCandidate(Guid Id, string? Name, string Version)
+{
+    [JsonIgnore] public string? ContentStamp { get; init; }
+}
 public sealed record TransitionUnitGroup(string Value, string State, IReadOnlyList<TransitionCard> Cards,
     IReadOnlyList<TransitionUnitCandidate> Candidates);
 
@@ -173,8 +180,13 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
     private static TransitionUnitGroup[] UnitGroups(IEnumerable<DomainObject> rows, Dictionary<Guid, string[]> fields,
         IEnumerable<DomainObject> units, bool canSelect)
     {
-        var index = units.SelectMany(unit => unit.Aliases.Append(unit.DisplayName)
-                .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => (Value: value!.Trim(), Unit: unit)))
+        var index = units.SelectMany(unit =>
+            {
+                var candidate = new TransitionUnitCandidate(unit.Id, unit.DisplayName, unit.Version)
+                    { ContentStamp = DecisionContent(unit) };
+                return unit.Aliases.Append(unit.DisplayName).Where(value => !string.IsNullOrWhiteSpace(value))
+                    .Select(value => (Value: value!.Trim(), Unit: candidate));
+            })
             .ToLookup(item => item.Value, item => item.Unit, StringComparer.OrdinalIgnoreCase);
 
         return rows.SelectMany(row => fields[row.CompositeTypeId]
@@ -184,8 +196,7 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
             .OrderBy(group => group.Key.Value, StringComparer.Ordinal).ThenBy(group => group.Key.AmbiguousField)
             .Select(group =>
             {
-                var candidates = index[group.Key.Value.Trim()].DistinctBy(unit => unit.Id)
-                    .Select(unit => new TransitionUnitCandidate(unit.Id, unit.DisplayName, unit.Version)).ToArray();
+                var candidates = index[group.Key.Value.Trim()].DistinctBy(unit => unit.Id).ToArray();
                 var state = candidates.Length switch
                 {
                     _ when group.Key.AmbiguousField => "ambiguous-field",
@@ -195,7 +206,10 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
                     _ => "ambiguous",
                 };
                 var cards = group.Select(item => new TransitionCard(item.Row.Id, item.Row.CompositeTypeId,
-                    item.Row.DisplayName, item.Row.Version, item.Row.IsArchived, item.Field)).ToArray();
+                    item.Row.DisplayName, item.Row.Version, item.Row.IsArchived, item.Field)
+                {
+                    ContentStamp = canSelect && !group.Key.AmbiguousField ? DecisionContent(item.Row) : null,
+                }).ToArray();
                 return new TransitionUnitGroup(group.Key.Value, state, cards, candidates);
             }).ToArray();
     }
@@ -206,14 +220,19 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
 
     private static CoreCatalogTransition WithVersion(CoreCatalogTransition proposal, IEnumerable<DocumentType> types,
         IEnumerable<DomainObject> rows, IEnumerable<DomainObject> units)
-    {
-        var input = JsonSerializer.SerializeToUtf8Bytes(new
+        => proposal with { Version = Stamp(new
         {
             Proposal = proposal,
             Schemas = types.Select(type => new { type.Id, type.UpdatedAt }),
             Rows = rows.Select(row => new { row.Id, row.Version }),
             Units = units.Select(unit => new { unit.Id, unit.Version }),
-        });
-        return proposal with { Version = Convert.ToHexStringLower(SHA256.HashData(input)) };
-    }
+        }) };
+
+    private static string DecisionContent(DomainObject row) => Stamp(new
+    {
+        row.CompositeTypeId, row.DisplayName, row.IsArchived, row.Data,
+        Aliases = row.Aliases.Order(StringComparer.Ordinal),
+    });
+
+    private static string Stamp<T>(T value) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
 }

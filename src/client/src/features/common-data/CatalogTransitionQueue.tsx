@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { isAxiosError } from 'axios';
 import { useMutation } from '@tanstack/react-query';
-import { saveTransitionDecisions, useCoreCatalogTransition, type TransitionCatalog, type TransitionDecision,
+import { saveTransitionDecisions, useCoreCatalogTransition, type CatalogTransition, type TransitionCatalog, type TransitionDecision,
   type TransitionDecisionCommand, type TransitionDecisionInput, type TransitionUnitGroup } from '@/shared/api/coreCatalogTransition';
 import { Button } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
@@ -31,6 +31,25 @@ function readError(error: unknown) {
   return apiError(error, 'Не удалось прочитать состав справочника');
 }
 
+function prepareDraft(preview: CatalogTransition | undefined, canReadUnits: boolean) {
+  const available = canReadUnits && !!preview?.canSelectUnits && preview.decisions !== undefined;
+  const decisions = new Map<string, TransitionDecision[]>();
+  for (const decision of (available ? preview?.decisions : undefined) ?? []) {
+    const group = decisions.get(decision.value);
+    if (group) group.push(decision);
+    else decisions.set(decision.value, [decision]);
+  }
+  const forGroup = (group: TransitionUnitGroup) => group.state === 'ambiguous-field' ? [] : decisions.get(group.value) ?? [];
+  const confirmed = (group: TransitionUnitGroup) => forGroup(group).length === group.cards.length;
+  const batch = available ? (preview?.groups ?? []).filter(group => group.state === 'unique' && !confirmed(group)) : [];
+  const batchCount = batch.reduce((count, group) => count + group.cards.length - forGroup(group).length, 0);
+  return { available, forGroup, confirmed, batch, batchCount };
+}
+
+function uncertainDelivery(error: unknown) {
+  return !isAxiosError(error) || !error.response || error.response.status >= 500;
+}
+
 export function CatalogTransitionQueue({ catalog, label, canReadUnits }: Readonly<{
   catalog: TransitionCatalog;
   label: string;
@@ -44,6 +63,7 @@ export function CatalogTransitionQueue({ catalog, label, canReadUnits }: Readonl
   const idle = query.fetchStatus === 'idle';
   const preview = idle && query.isSuccess ? query.data : undefined;
   const selected = preview?.groups.find(group => groupKey(group) === selectedKey);
+  const draft = prepareDraft(preview, canReadUnits);
   const save = useMutation({
     mutationFn: ({ version, command }: { version: string; command: TransitionDecisionCommand }) =>
       saveTransitionDecisions(catalog, version, command),
@@ -52,20 +72,8 @@ export function CatalogTransitionQueue({ catalog, label, canReadUnits }: Readonl
       if (isAxiosError(error) && error.response?.status === 403) await query.refetch();
     },
   });
-  const canSave = canReadUnits && !!preview?.canSelectUnits && preview.decisions !== undefined;
-  const decisions = new Map<string, TransitionDecision[]>();
-  for (const decision of (canSave ? preview?.decisions : undefined) ?? []) {
-    const group = decisions.get(decision.value);
-    if (group) group.push(decision);
-    else decisions.set(decision.value, [decision]);
-  }
-  const confirmed = (group: TransitionUnitGroup) => group.state !== 'ambiguous-field'
-    && decisions.get(group.value)?.length === group.cards.length;
-  const batch = canSave ? (preview?.groups ?? []).filter(group => group.state === 'unique' && !confirmed(group)) : [];
-  const uncertainDelivery = save.isError && (!isAxiosError(save.error) || !save.error.response || save.error.response.status >= 500);
-
   function submit(inputs: TransitionDecisionInput[]) {
-    if (!preview || !canSave || save.isPending) return;
+    if (!preview || !draft.available || save.isPending) return;
     save.mutate({ version: preview.version, command: { operationId: newUuid(), decisions: inputs } });
   }
 
@@ -95,10 +103,10 @@ export function CatalogTransitionQueue({ catalog, label, canReadUnits }: Readonl
     </Card>}
     {save.isError && <Card title="Не удалось подтвердить сохранение" invalid>
       <p role="alert">{apiError(save.error, 'Не удалось сохранить решения.')}</p>
-      {canSave && uncertainDelivery && save.variables && <Button variant="outlined"
+      {draft.available && uncertainDelivery(save.error) && save.variables && <Button variant="outlined"
         onClick={() => { if (save.variables) save.mutate(save.variables); }}>Повторить сохранение</Button>}
     </Card>}
-    {canSave && save.isSuccess && <output className="block">Решения сохранены в черновике.</output>}
+    {draft.available && save.isSuccess && <output className="block">Решения сохранены в черновике.</output>}
     {preview && <div className="grid items-start gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <Card flush title="Очередь сверки" className="min-w-0">
         <nav aria-label="Очередь сверки" className={LIST_CONTAINER}>
@@ -106,7 +114,7 @@ export function CatalogTransitionQueue({ catalog, label, canReadUnits }: Readonl
             supporting={preview.schemas.length ? `Типов в сверке: ${preview.schemas.length}` : undefined}
             onClick={() => openGroup(null)} />
           {preview.groups.map(group => <ListItem key={groupKey(group)} headline={unitLabel(group)}
-            supporting={`${confirmed(group) ? 'Решение сохранено' : reasons[group.state]} · записей: ${cardCount(group)}`} selected={group === selected}
+            supporting={`${draft.confirmed(group) ? 'Решение сохранено' : reasons[group.state]} · записей: ${cardCount(group)}`} selected={group === selected}
             onClick={() => openGroup(groupKey(group))} />)}
         </nav>
       </Card>
@@ -115,9 +123,10 @@ export function CatalogTransitionQueue({ catalog, label, canReadUnits }: Readonl
           {selected ? `Единица ${unitLabel(selected)}` : 'Состав семейства'}
         </h3>
         {selected ? <GroupDetails group={selected}
-          showCandidates={canReadUnits && preview.canSelectUnits && !(canSave && selected.state === 'ambiguous')}
+          showCandidates={canReadUnits && preview.canSelectUnits && !(draft.available && selected.state === 'ambiguous')}
+          saved={draft.forGroup(selected)}
           typeNames={new Map(preview.schemas.map(schema => [schema.id, schema.name]))}>
-          {canSave && <DecisionActions group={selected} saved={selected.state === 'ambiguous-field' ? [] : decisions.get(selected.value) ?? []}
+          {draft.available && <DecisionActions group={selected} saved={draft.forGroup(selected)}
             disabled={save.isPending} onSave={unitId => submit([{ value: selected.value, unitId }])} />}
         </GroupDetails> : <>
           {preview.reason && <p className="text-body-medium">{preview.reason}</p>}
@@ -125,9 +134,9 @@ export function CatalogTransitionQueue({ catalog, label, canReadUnits }: Readonl
             {preview.schemas.map(schema => <li key={schema.id}>{schema.name}</li>)}
           </ul>}
           {preview.rootId && preview.groups.length === 0 && <output className="block">Текстовых единиц для сверки нет.</output>}
-          {batch.length > 0 && <Button variant="tonal" loading={save.isPending}
-            onClick={() => submit(batch.map(group => ({ value: group.value, unitId: group.candidates[0].id })))}>
-            Подтвердить однозначные замены ({batch.reduce((count, group) => count + cardCount(group), 0)})
+          {draft.batchCount > 0 && <Button variant="tonal" loading={save.isPending}
+            onClick={() => submit(draft.batch.map(group => ({ value: group.value, unitId: group.candidates[0].id })))}>
+            Подтвердить однозначные замены ({draft.batchCount})
           </Button>}
         </>}
       </Card>
@@ -153,13 +162,22 @@ function groupCards(cards: TransitionUnitGroup['cards']) {
   return { cards: [...byId.values()], nameCounts };
 }
 
-function GroupDetails({ group, typeNames, showCandidates, children }: Readonly<{
+function GroupDetails({ group, typeNames, showCandidates, saved, children }: Readonly<{
   group: TransitionUnitGroup;
   typeNames: ReadonlyMap<string, string>;
   showCandidates: boolean;
+  saved: readonly TransitionDecision[];
   children?: ReactNode;
 }>) {
   const { cards, nameCounts } = groupCards(group.cards);
+  const savedByCard = new Map(saved.map(decision => [decision.cardId, decision.unitId]));
+  const candidateNames = new Map(group.candidates.map(candidate => [candidate.id, candidate.name]));
+  const decisionLabel = (cardId: string) => {
+    const unitId = savedByCard.get(cardId);
+    if (unitId === undefined) return 'Требует решения';
+    if (unitId === null) return 'В черновике: создание единицы';
+    return `В черновике: ${candidateNames.get(unitId) || unitId}`;
+  };
   return <>
     <p className="text-body-medium">{reasons[group.state]}</p>
     <h4 className="text-title-medium">Карточки · {cards.length}</h4>
@@ -172,6 +190,7 @@ function GroupDetails({ group, typeNames, showCandidates, children }: Readonly<{
         {card.name && (nameCounts.get(cardNameKey(card.name)) ?? 0) > 1 && (
           <div className="text-body-small text-on-surface-variant">ID {card.id}</div>
         )}
+        {saved.length > 0 && <div className="text-body-small text-on-surface-variant">{decisionLabel(card.id)}</div>}
       </li>)}
     </ul>
     {showCandidates && group.candidates.length > 0 && <>
@@ -195,7 +214,8 @@ function DecisionActions({ group, saved, disabled, onSave }: Readonly<{
   const selection = complete && saved.every(decision => decision.unitId === unitId) ? unitId : undefined;
   return <>
     {saved.length > 0 && <p className="text-body-small">Сохранено в черновике: {saved.length} из {group.cards.length}</p>}
-    {group.state === 'ambiguous' && <RadioGroup label="Связать с записью справочника"
+    {group.state === 'ambiguous' && <RadioGroup
+      label={saved.length > 0 && !complete ? 'Выбрать единицу для оставшихся карточек' : 'Связать с записью справочника'}
       items={group.candidates.map(candidate => ({ value: candidate.id, label: candidate.name || candidate.id, description: candidate.id }))}
       value={selection ?? undefined} disabled={disabled} confirm onChange={onSave} />}
     {group.state === 'unique' && !complete && <Button variant="tonal" loading={disabled}
