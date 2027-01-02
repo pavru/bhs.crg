@@ -134,12 +134,15 @@ it('объясняет 403 без тела и перечитывает посл�
   expect(await screen.findByText(reason)).toBeTruthy();
 });
 
-it('считает карточку с двумя полями один раз и различает тёзок по ID', async () => {
+it.each([
+  ['Провод', 'Провод'],
+  ['Провод медный', 'Провод  медный'],
+])('считает карточку с двумя полями один раз и различает тёзок по ID (%s / %s)', async (name, twinName) => {
   const group = preview.groups[0];
-  const card = { ...group.cards[0], name: 'Провод', archived: false };
+  const card = { ...group.cards[0], name, archived: false };
   vi.mocked(apiClient.get).mockResolvedValue({ data: { ...preview, groups: [
     { ...group, value: 'шт.', state: 'ambiguous-field', cards: [card, { ...card, field: 'Единица склада' }] },
-    { ...group, value: 'м', cards: [card, { ...card, id: 'row2' }] },
+    { ...group, value: 'м', cards: [card, { ...card, id: 'row2', name: twinName }] },
   ] } });
   mount([...commonRights, 'core.catalog.edit']);
   fireEvent.click(launcher());
@@ -155,6 +158,7 @@ it('считает карточку с двумя полями один раз �
   expect(within(second).getByText(/записей: 2/)).toBeTruthy();
   fireEvent.click(second);
   expect(screen.getByRole('heading', { name: 'Карточки · 2' })).toBeTruthy();
+  expect(screen.getAllByRole('listitem').map(row => row.firstChild?.textContent)).toEqual([name, twinName]);
   expect(screen.getByText('ID row1')).toBeTruthy();
   expect(screen.getByText('ID row2')).toBeTruthy();
 });

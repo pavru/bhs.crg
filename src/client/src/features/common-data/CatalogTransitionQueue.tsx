@@ -18,6 +18,7 @@ const reasons = {
 const groupKey = (group: TransitionUnitGroup) => JSON.stringify([group.value, group.state === 'ambiguous-field']);
 const unitLabel = (group: TransitionUnitGroup) => `«${group.value}»`;
 const cardCount = (group: TransitionUnitGroup) => new Set(group.cards.map(card => card.id)).size;
+const cardNameKey = (name: string) => name.replaceAll(/[ \t\r\n\f]+/g, ' ').trim();
 
 function readError(error: unknown) {
   if (isAxiosError(error) && error.response?.status === 403) {
@@ -99,7 +100,10 @@ function groupCards(cards: TransitionUnitGroup['cards']) {
       continue;
     }
     byId.set(card.id, { card, fields: new Set([card.field]) });
-    if (card.name) nameCounts.set(card.name, (nameCounts.get(card.name) ?? 0) + 1);
+    if (card.name) {
+      const nameKey = cardNameKey(card.name);
+      nameCounts.set(nameKey, (nameCounts.get(nameKey) ?? 0) + 1);
+    }
   }
   return { cards: [...byId.values()], nameCounts };
 }
@@ -119,7 +123,7 @@ function GroupDetails({ group, typeNames, canSelectUnits }: Readonly<{
         <div className="text-body-small text-on-surface-variant">
           {typeNames.get(card.typeId)} · {fields.size > 1 ? 'Поля' : 'Поле'} {[...fields].map(field => `«${field}»`).join(', ')}
         </div>
-        {card.name && (nameCounts.get(card.name) ?? 0) > 1 && (
+        {card.name && (nameCounts.get(cardNameKey(card.name)) ?? 0) > 1 && (
           <div className="text-body-small text-on-surface-variant">ID {card.id}</div>
         )}
       </li>)}
