@@ -582,24 +582,20 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
 
           // Простые поля (string/number/date/enum/boolean/primitive) — MD3 floating-label (G1), у
           // привязанных к источнику и запертых тоже ([UI-86]).
-          const fixed = bound || locked;
           const checkbox = field.type === 'boolean';
-          // Per-field привязка «линза» (issue #296, фаза 1) — привязать/изменить/отвязать. Запертому полю
-          // источник не назначается — «линзы» у него нет. Но если привязка ДОСТАЛАСЬ ему от прежней версии
-          // типа (замок модуль объявляет поверх живых данных), линзу показываем: иначе единственный выход —
-          // снять привязку — оказался бы закрыт, а поле навсегда заполнялось бы источником вместо модуля.
-          // У поля только для чтения линза — в хвосте и слита со знаком происхождения (D7 sharedui-md3-19):
-          // в углу ячейки она накрыла бы хвост. У редактируемого поля и флажка — в углу, как была.
-          const lens = (!locked || bound) && (
+          const readOnlyInputLayout = !checkbox && (bound || locked);
+          // Старую привязку запертого поля можно снять. Связанное поле показывает кнопку
+          // вместе со знаком происхождения в хвосте, а флажок оставляет её в углу.
+          const lens = (bound || !locked) && (
             <FieldSourceBinding instanceId={instance.id} setId={setId} field={field}
               scalarFields={scalarSchemaFields} bindings={dsBindings}
-              origin={fixed && !checkbox
+              origin={readOnlyInputLayout
                 ? { recognized, stale, staleReason: staleReasonOf(field.key), describeId: originId } : undefined} />
           );
           return (
             <div key={field.key} className="col-span-1 min-w-0 relative group">
-              {lens && (!fixed || checkbox) && <div className="absolute top-0.5 right-0.5 z-10">{lens}</div>}
-              {fixed && checkbox ? (
+              {lens && !readOnlyInputLayout && <div className="absolute top-0.5 right-0.5 z-10">{lens}</div>}
+              {checkbox && (bound || locked) ? (
                 <span className="flex items-center gap-1.5">
                   <PrimitiveInput field={field} value={displayValue} label={field.title}
                     onChange={v => setValue(field.key, v, primitiveDef)}
@@ -612,14 +608,14 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
                       stale={stale} staleReason={staleReasonOf(field.key)} />
                   )}
                 </span>
-              ) : fixed ? (
+              ) : readOnlyInputLayout ? (
                 // Больше двух знаков в хвосте нет: замок и кнопка привязки, которая сама называет
                 // происхождение. Её пояснение диктор слышит вместе с полем.
                 <PrimitiveInput field={field} value={displayValue} label={field.title} readOnly
                   onChange={v => setValue(field.key, v, primitiveDef)}
                   invalid={hasError} hint={fixedHint} error={fixedError}
                   primitiveTypeDef={primitiveDef} enumTypeDef={getEnumDef(field)}
-                  trailing={<>{locked && <LockedFieldIcon described />}{bound && lens}</>}
+                  trailing={<>{locked && <LockedFieldIcon described />}{lens}</>}
                   trailingMark={locked && bound} describedBy={bound ? originId : undefined} />
               ) : (
                 <PrimitiveInput field={field} value={displayValue} label={field.title}
@@ -631,7 +627,7 @@ export function RequisitesTab({ instance, setId, schemaFields, allDocTypes, docT
                 {boundEmpty && <BoundStateHint loading={previewingBindings} error={hasBindingError} />}
                 {locked && <LockedFieldNote />}
               </>}
-              {(!fixed || checkbox) && <>
+              {!readOnlyInputLayout && <>
                 {missing && <p className="text-label-small text-error mt-0.5">Обязательное поле</p>}
                 {!missing && constraintError && <p className="text-label-small text-error mt-0.5">{constraintError}</p>}
               </>}
