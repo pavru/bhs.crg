@@ -18,7 +18,7 @@ const reasons = {
 const groupKey = (group: TransitionUnitGroup) => JSON.stringify([group.value, group.state === 'ambiguous-field']);
 const unitLabel = (group: TransitionUnitGroup) => `«${group.value}»`;
 const cardCount = (group: TransitionUnitGroup) => new Set(group.cards.map(card => card.id)).size;
-const cardNameKey = (name: string) => name.replaceAll(/[ \t\r\n\f]+/g, ' ').trim();
+const cardNameKey = (name: string) => name.replaceAll(/[ \t\r\n\f\u00a0]+/g, ' ').trim();
 
 function readError(error: unknown) {
   if (isAxiosError(error) && error.response?.status === 403) {
