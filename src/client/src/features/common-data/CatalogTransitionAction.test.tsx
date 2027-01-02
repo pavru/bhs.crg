@@ -7,7 +7,7 @@ import { ACCESS_KEY } from '@/shared/api/access';
 import { apiClient } from '@/shared/api/client';
 import { CatalogTransitionAction } from './CatalogTransitionAction';
 
-vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn() } }));
+vi.mock('@/shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }));
 
 const commonRights = ['core.catalog.read', 'core.types.edit'];
 const nomenclature = '/document-types/core-catalog-transition/nomenclature';
@@ -162,4 +162,31 @@ it.each([
   expect(screen.getAllByRole('listitem').map(row => row.firstChild?.textContent)).toEqual([name, twinName]);
   expect(screen.getByText('ID row1')).toBeTruthy();
   expect(screen.getByText('ID row2')).toBeTruthy();
+});
+
+it('повторяет ту же команду после потери ответа и показывает серверный черновик после открытия', async () => {
+  const group = preview.groups[0];
+  const missing = { ...group, value: 'компл.', state: 'missing', candidates: [] };
+  const initial = { ...preview, groups: [missing], decisions: [] };
+  const saved = { ...initial, version: 'v2', decisions: [
+    { cardId: group.cards[0].id, field: group.cards[0].field, value: missing.value, unitId: null },
+  ] };
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: initial }).mockResolvedValue({ data: saved });
+  vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('Ответ потерян')).mockResolvedValueOnce({});
+  mount([...commonRights, 'core.catalog.edit', 'core.units.edit']);
+  fireEvent.click(launcher());
+  fireEvent.click(await screen.findByRole('button', { name: /«компл\.»/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Согласовать создание' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Повторить сохранение' }));
+  expect(await screen.findByText('Сохранено в черновике: 1 из 1')).toBeTruthy();
+  const calls = vi.mocked(apiClient.post).mock.calls;
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual([`${nomenclature}/decisions`, {
+    operationId: expect.any(String), decisions: [{ value: missing.value, unitId: null }],
+  }, { headers: { 'If-Match': 'v1' } }]);
+  expect(calls[1]).toEqual(calls[0]);
+  fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+  fireEvent.click(launcher());
+  fireEvent.click(await screen.findByRole('button', { name: /«компл\.».*Решение сохранено/ }));
+  expect(screen.getByRole('button', { name: 'Создание согласовано' })).toHaveProperty('disabled', true);
 });

@@ -15,11 +15,15 @@ public sealed record CoreCatalogTransitionQuery(ModuleTypeSpec Spec, DataAccess 
 
 public sealed record CoreCatalogTransition(
     string Catalog, Guid? RootId, string? Reason, bool CanSelectUnits, string Version,
-    IReadOnlyList<TransitionSchemaVersion> Schemas, IReadOnlyList<TransitionUnitGroup> Groups);
+    IReadOnlyList<TransitionSchemaVersion> Schemas, IReadOnlyList<TransitionUnitGroup> Groups)
+{
+    public IReadOnlyList<TransitionDecision> Decisions { get; init; } = [];
+}
+public sealed record TransitionDecision(Guid CardId, string Field, string Value, Guid? UnitId);
 
 public sealed record TransitionSchemaVersion(Guid Id, string Name, DateTimeOffset Version);
 public sealed record TransitionCard(Guid Id, Guid TypeId, string? Name, string Version, bool Archived, string Field);
-public sealed record TransitionUnitCandidate(Guid Id, string? Name);
+public sealed record TransitionUnitCandidate(Guid Id, string? Name, string Version);
 public sealed record TransitionUnitGroup(string Value, string State, IReadOnlyList<TransitionCard> Cards,
     IReadOnlyList<TransitionUnitCandidate> Candidates);
 
@@ -181,7 +185,7 @@ public sealed partial class CoreCatalogProjectionHandler : IRequestHandler<CoreC
             .Select(group =>
             {
                 var candidates = index[group.Key.Value.Trim()].DistinctBy(unit => unit.Id)
-                    .Select(unit => new TransitionUnitCandidate(unit.Id, unit.DisplayName)).ToArray();
+                    .Select(unit => new TransitionUnitCandidate(unit.Id, unit.DisplayName, unit.Version)).ToArray();
                 var state = candidates.Length switch
                 {
                     _ when group.Key.AmbiguousField => "ambiguous-field",
